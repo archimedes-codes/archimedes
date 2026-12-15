@@ -292,11 +292,14 @@ impl SessionManager {
     /// path joined `mail-workspace/` onto it while Mail Mode existed — which is why
     /// one reader can reach both tenants' rows and no second plumbing is invented.
     ///
-    /// `None` means what it means in
-    /// [`super::mail_workspace::mail_workspace_cwd_keys`]: no Mail Session ever ran
-    /// here (or no data dir was handed to the manager at all), so the leg excludes
-    /// NOBODY — never "exclude everything". That is the fail-open arm the recency
-    /// test in `commands/history/tests/mod.rs` pins.
+    /// `None` here means only that NO DATA DIR was handed to the manager at all — the
+    /// leg then excludes NOBODY, never "exclude everything" (the fail-open arm the
+    /// recency test in `commands/history/tests/mod.rs` pins). A wired manager whose
+    /// `mail-workspace/` directory is GONE no longer answers `None`: nothing recreates
+    /// that directory, so its absence is not evidence of an absence, and the raw
+    /// configured spelling is contributed regardless — see
+    /// [`super::mail_workspace::mail_workspace_cwd_keys`]'s header for the upgrader's
+    /// machine this exists for.
     ///
     /// There is NO marker read here, deliberately: the tenant's `mail_sessions`
     /// table left with the email surface, so the `cwd` is the whole evidence this

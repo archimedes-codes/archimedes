@@ -28,11 +28,20 @@
 //!     side effect of asking where it is — and here the reason is stronger: creating
 //!     `mail-workspace/` on a machine that never used Mail Mode would answer "a Mail
 //!     Session once ran here" with a directory this module just made;
-//!   * it answers `None` when the directory does not resolve on disk, and `None`
-//!     means "no Mail Session ever ran here", NEVER "hide every row". The deleted
-//!     Mail start path CREATED the directory, so an absent one is real evidence of an
-//!     absence, and a filter that read it as "exclude everything" would empty the
-//!     Spaces sidebar of every ordinary coding Session.
+//!   * it answers `None` only when the workspace AND its parent both fail to resolve,
+//!     and `None` means "this app data dir is not one a Mail Session could have run
+//!     in", NEVER "hide every row" — a filter that read it as "exclude everything"
+//!     would empty the Spaces sidebar of every ordinary coding Session.
+//!
+//! ⚠️ The second of those two bullets is NOT the Chat twin's, and the difference is the
+//! one this module exists for. Chat's start path recreates `chat-workspace/` on every
+//! start, so an absent one is real evidence that no Chat Session ran. NOTHING recreates
+//! this directory, so an absent one is evidence of nothing: an upgrader who removes the
+//! obsolete `mail-workspace/` and keeps `archimedes.db` has deleted the directory and
+//! kept every row that pointed at it, with the `mail_sessions` marker table already
+//! gone. The raw configured spelling is therefore always contributed, and the canonical
+//! one is recovered from the parent when the directory itself is gone
+//! ([`mail_workspace_cwd_keys`]'s header has the whole argument).
 //!
 //! Matching is the `cwd_matches` PATH-EQUALITY rule in `storage/db/tenant_filter.rs`
 //! — the same two spellings for the same reason (a `cwd` column carries either), and
@@ -69,10 +78,12 @@ pub(super) fn mail_workspace_dir(app_data_dir: &Path) -> std::path::PathBuf {
     app_data_dir.join(MAIL_WORKSPACE_DIR_NAME)
 }
 
-/// Both spellings a stored Mail-Session row's `cwd` can carry, or `None` when the
-/// directory does not resolve on disk — the `cwd_keys` for a tenant filter's mail
+/// Both spellings a stored Mail-Session row's `cwd` can carry, or `None` when neither
+/// the workspace nor its parent resolves — the `cwd_keys` for a tenant filter's mail
 /// leg, and the twin of
-/// [`super::chat_workspace::chat_workspace_cwd_keys`].
+/// [`super::chat_workspace::chat_workspace_cwd_keys`]. The twinship stops at the shape:
+/// this one does NOT go `None` when the workspace itself is gone, and the reason is
+/// four paragraphs down.
 ///
 /// `pub(crate)`, and only because the second filter site is outside this tree:
 /// [`SessionManager::mail_workspace_cwd_keys`] (`chat_session.rs`) is the door
@@ -86,9 +97,9 @@ pub(super) fn mail_workspace_dir(app_data_dir: &Path) -> std::path::PathBuf {
 /// creates this directory any more, and a creating half here would be the first code
 /// in the tree to materialize it.
 ///
-/// `None` means **"no Mail Session ever ran here"**, not "exclude everything" (both
-/// reasons are in the module header). The caller hands it to
-/// [`crate::storage::TenantFilter::cwd_keys`] unchanged, where `None` — like
+/// `None` means **"this app data dir is not one a Mail Session could have run in"**,
+/// not "exclude everything" (both reasons are in the module header). The caller hands
+/// it to [`crate::storage::TenantFilter::cwd_keys`] unchanged, where `None` — like
 /// `Some(vec![])` — excludes nobody.
 ///
 /// Canonical FIRST, then raw: the canonical one is what the deleted start path stored
@@ -96,11 +107,36 @@ pub(super) fn mail_workspace_dir(app_data_dir: &Path) -> std::path::PathBuf {
 /// the raw configured one is the backstop for a row written by a path that skipped
 /// canonicalization. A spelling that is not UTF-8 cannot have been stored in a
 /// `sessions.cwd` TEXT column in the first place, so skipping one is not a hole.
+///
+/// ⚠️ AN ABSENT DIRECTORY IS **NOT** EVIDENCE OF AN ABSENCE, and the raw key is kept
+/// for that reason — which is a departure from this module's Chat twin, and deliberate.
+/// Chat's start path recreates its directory on every start, so an absent
+/// `chat-workspace/` really does mean no Chat Session ran. Nothing recreates this one:
+/// an upgrader who removes the obsolete `mail-workspace/` and keeps `archimedes.db`
+/// leaves the directory gone WITH the rows intact, and `mail_sessions` — the primary
+/// marker — is gone too. Returning `None` there drops even the raw path, the filter
+/// matches nothing, and those rows surface as ordinary coding Sessions: Settings →
+/// Detached sessions files them there (their `cwd` matches no `spaces.path`), so
+/// "Clear all" permanently deletes their transcripts, and "Reopen Space" resumes a
+/// Session under the FULL toolset instead of the mail allowlist it was started with.
+///
+/// The raw key is the conservative direction: on a machine where no Mail Session ever
+/// ran the key simply matches no row, so it costs nothing, while dropping it makes the
+/// exclusion unavailable exactly where it is needed. It is one spelling, and the
+/// canonical one is still preferred when it can be recovered.
+///
+/// Recovering the canonical spelling canonicalizes the PARENT, never the directory
+/// itself: the parent is the one ancestor that EXISTS on both the upgrader's machine
+/// and a machine that never used Mail Mode, and a canonical spelling derived from it
+/// says nothing about whether the workspace was ever there. `canonicalize` still
+/// requires existence, so a non-UTF-8 or missing parent just yields the raw key — and
+/// a `cwd` column that holds no UTF-8 cannot exist in the first place.
 pub(crate) fn mail_workspace_cwd_keys(app_data_dir: &Path) -> Option<Vec<String>> {
-    let canonical = std::fs::canonicalize(mail_workspace_dir(app_data_dir)).ok()?;
-    let raw = mail_workspace_dir(app_data_dir);
+    let configured = mail_workspace_dir(app_data_dir);
+    // Canonical where it can be recovered, raw otherwise — see the header.
+    let canonical = canonical_recovery(app_data_dir);
     let mut keys = Vec::with_capacity(2);
-    for path in [&canonical, raw.as_path()] {
+    for path in canonical.iter().chain(std::iter::once(&configured)) {
         if let Some(key) = path.to_str() {
             let key = key.to_string();
             if !keys.contains(&key) {
@@ -109,6 +145,42 @@ pub(crate) fn mail_workspace_cwd_keys(app_data_dir: &Path) -> Option<Vec<String>
         }
     }
     (!keys.is_empty()).then_some(keys)
+}
+
+/// The CANONICAL spelling of the mail workspace, recovered without creating it, or
+/// `None` when it cannot be recovered — and "recovered" carries a rule that is
+/// load-bearing rather than a detail.
+///
+/// The workspace directory itself, when it is on disk, is the easy case: canonicalize
+/// it and the answer is about the workspace. The hard case is the one a deleted
+/// directory leaves. The parent still exists, so it canonicalizes, and re-joining the
+/// workspace's name onto it produces a PLAUSIBLE spelling that may name a different
+/// directory — `/tmp/mail-workspace` is a real directory on a developer's machine and on
+/// a CI runner, and an unscoped join would report it as the canonical spelling of a
+/// workspace that lived somewhere else entirely.
+///
+/// So the recovery does not try to guess. It canonicalizes the app data dir's PARENT —
+/// the workspace's own parent, by construction, for an absolute app data dir — and joins
+/// the workspace's name onto that. The join therefore cannot land anywhere else: a
+/// same-named directory in some unrelated place is never consulted. An unresolvable or
+/// non-UTF-8 parent yields `None`, and the raw key still carries the exclusion; a wrong
+/// canonical key would not merely be useless, it would push a real Mail Session's row
+/// out of the filter's reach while looking like it had been handled.
+///
+/// `std::fs::canonicalize` requiring existence is what makes the read safe.
+fn canonical_recovery(app_data_dir: &Path) -> Option<std::path::PathBuf> {
+    let configured = mail_workspace_dir(app_data_dir);
+    if let Ok(canonical) = std::fs::canonicalize(&configured) {
+        return Some(canonical);
+    }
+    // The directory is gone. Its parent is the one ancestor that exists on both an
+    // upgrader's machine and one that never used Mail Mode, so reading it says nothing
+    // about whether the workspace was ever there — which is the point. `canonicalize`
+    // resolves a relative parent against the current directory, which is also the only
+    // way a relative app data dir is reachable (a hand-built `SessionManager`;
+    // `lib.rs`'s `setup()` hands the manager `dirs::data_dir().join(..)`, absolute).
+    let canonical_parent = std::fs::canonicalize(app_data_dir.parent()?).ok()?;
+    Some(canonical_parent.join(MAIL_WORKSPACE_DIR_NAME))
 }
 
 /// [`mail_workspace_cwd_keys`] applied to the app data dir a manager was handed, or
@@ -136,6 +208,13 @@ mod tests {
     fn the_directory_is_the_mail_workspace_spelling_and_asking_does_not_create_it() {
         let app_data = ScratchDir::in_env_temp("mail-workspace-", "appdata");
         let configured = mail_workspace_dir(app_data.path());
+        // A workspace directly under the app data dir is the shape every fixture has, and
+        // it means recovery CAN canonicalize the parent — so the answer is both
+        // spellings, canonical (of the parent, joined) first. What this test is about is
+        // the NAME and the NON-CREATING half, so it asserts membership rather than
+        // spelling the whole vector out.
+        let keys = mail_workspace_cwd_keys(app_data.path())
+            .expect("the raw configured spelling is always contributed");
 
         assert_eq!(
             configured.file_name().and_then(|n| n.to_str()),
@@ -149,16 +228,96 @@ mod tests {
             "the fixture must start in the state a machine that never used Mail Mode is in"
         );
 
-        assert_eq!(
-            mail_workspace_cwd_keys(app_data.path()),
-            None,
-            "an absent directory answers None - 'no Mail Session ever ran here'"
+        // NOT `None` on a machine that never used Mail Mode, and that is the shape of
+        // the fix: the raw configured spelling is contributed unconditionally, because
+        // an absent directory proves nothing (see the function header). The keys match no
+        // row here — there are no rows — so the filter excludes nobody, which is the
+        // behaviour the old `None` existed to express, arrived at without a read that can
+        // be wrong.
+        assert!(
+            keys.contains(&configured.display().to_string()),
+            "the RAW configured spelling must be a key on a machine that never used \
+             Mail Mode: {keys:?}"
         );
         assert!(
             !configured.exists(),
             "a LIST filter calls this on the boot path; a filter that materialized \
-             `mail-workspace/` would make its own `None` unreachable on the very machines \
-             it exists for"
+             `mail-workspace/` would make its own absence unreachable on the very \
+             machines it exists for"
+        );
+    }
+
+    #[test]
+    fn a_deleted_directory_still_excludes_the_rows_that_point_at_it() {
+        // THE REGRESSION THIS MODULE'S FIRST REVIEW MISSED. The fixture is an upgrader:
+        // `archimedes.db` survived with Session rows whose `cwd` is the mail workspace,
+        // the obsolete `mail-workspace/` directory was deleted, and `mail_sessions` —
+        // the primary marker — is gone with the email surface. The directory is the ONLY
+        // evidence left, and it is gone too.
+        let app_data = ScratchDir::in_env_temp("mail-workspace-", "appdata");
+        let configured = mail_workspace_dir(app_data.path());
+        // The shape a well-behaved row carries, recorded while the directory still
+        // existed and then deleted — which is exactly what an upgrader's cleanup does.
+        std::fs::create_dir_all(&configured).unwrap();
+        let stored = std::fs::canonicalize(&configured).unwrap();
+        std::fs::remove_dir(&configured).unwrap();
+        assert!(
+            !configured.exists(),
+            "the fixture must be the upgrader's machine, not the deleted-Mail-Mode one"
+        );
+
+        let keys = mail_workspace_cwd_keys(app_data.path())
+            .expect("the exclusion must survive a deleted directory");
+        assert!(
+            keys.iter().any(|k| Path::new(k) == stored.as_path()),
+            "the CANONICAL spelling of the deleted workspace must still be a key, \
+             recovered from the parent — without it those rows are indistinguishable \
+             from coding Sessions and \"Clear all\" wipes their transcripts: {keys:?}"
+        );
+        assert!(
+            keys.iter().any(|k| Path::new(k) == configured.as_path()),
+            "and the RAW configured spelling too, for a row written by a path that \
+             skipped canonicalization: {keys:?}"
+        );
+        assert!(
+            !configured.exists(),
+            "recovering the spelling must not resurrect the directory - the fix is a \
+             read of the PARENT, and a filter that recreated `mail-workspace/` would \
+             contradict the module header's own constraint"
+        );
+    }
+
+    #[test]
+    fn an_unresolvable_parent_leaves_the_raw_spelling_and_nothing_invented() {
+        // The other half of the parent recovery: `canonicalize` requires EXISTENCE, so a
+        // parent that is not there yields the raw key rather than a canonicalized guess.
+        // The raw key is still the right answer — it is the spelling a `cwd` column
+        // would carry for a workspace under this app data dir.
+        //
+        // ⚠ The app data dir must be a path whose PARENT is also absent, which rules out
+        // naming one directly under the temp root: `/tmp` resolves, so recovery would
+        // canonicalize it and contribute both spellings — a correct answer to a
+        // different question. Nesting one level down makes the parent genuinely absent.
+        let root =
+            std::env::temp_dir().join(format!("mail-workspace-no-parent-{}", uuid::Uuid::new_v4()));
+        let missing_parent = root.join("appdata");
+        assert!(
+            !missing_parent.exists() && !root.exists(),
+            "the fixture must name an app data dir AND its parent, neither of which is \
+             on disk, or this is not the case it claims to test"
+        );
+
+        let keys = mail_workspace_cwd_keys(&missing_parent)
+            .expect("the raw configured spelling is always contributed");
+        assert_eq!(
+            keys,
+            vec![mail_workspace_dir(&missing_parent).display().to_string()],
+            "with no parent to recover from, the raw spelling is the whole answer - \
+             and nothing was created to reach it"
+        );
+        assert!(
+            !root.exists(),
+            "answering must not have materialized the app data dir or its parent"
         );
     }
 
@@ -190,32 +349,35 @@ mod tests {
     }
 
     #[test]
-    fn the_door_the_recency_read_goes_through_excludes_nobody_when_unwired() {
+    fn the_door_the_recency_read_goes_through_keeps_the_exclusion_when_the_dir_is_gone() {
         // The SAME rule as the test above, read through the door
         // `commands/history.rs`'s recency filter is handed:
-        // `SessionManager::mail_workspace_cwd_keys()` answers `None` for a manager
-        // with no data dir wired, so the mail leg contributes an empty filter and the
-        // recency read excludes nobody rather than hiding every row on a guess.
-        // `list_sessions` reaches the same answer through its own
-        // `if let Some(app_data)` guard, and the two must not diverge: the surfaces
-        // agree on WHICH rows are Mail's or the exclusion is only half applied.
-        let manager = SessionManager::new(std::env::temp_dir());
-        assert_eq!(
-            manager.mail_workspace_cwd_keys(),
-            None,
-            "an unwired manager has no mail workspace to exclude"
-        );
-
+        // `SessionManager::mail_workspace_cwd_keys()` is the recency read's source, so
+        // whatever it answers is what that surface excludes by — and the two surfaces
+        // must not diverge, or the exclusion is only half applied and a Mail row shows
+        // up in one of them.
+        //
+        // ⚠ The app data dir must be a NESTED path, not the fixture root itself: the
+        // manager's data dir is the workspace's PARENT, so handing it a root whose parent
+        // is `/tmp` would make recovery canonicalize `/tmp` and report
+        // `/tmp/mail-workspace` — a directory that is not this fixture's and whose
+        // existence on a given runner is not this test's to depend on. A dir inside the
+        // fixture keeps the workspace's parent inside the fixture too.
         let app_data = ScratchDir::in_env_temp("mail-workspace-", "appdata");
-        manager.attach_chat_workspace(app_data.path().to_path_buf());
-        assert_eq!(
-            manager.mail_workspace_cwd_keys(),
-            None,
-            "a wired manager whose directory is absent answers `None` - 'no Mail \
-             Session ever ran here' - and created nothing on the way to that answer"
+        let data_dir = app_data.path().join("archimedes");
+        let manager = SessionManager::new(app_data.path().to_path_buf());
+        manager.attach_chat_workspace(data_dir.clone());
+        let keys = manager
+            .mail_workspace_cwd_keys()
+            .expect("a wired manager with a resolvable parent contributes the exclusion");
+        assert!(
+            keys.contains(&mail_workspace_dir(&data_dir).display().to_string()),
+            "a wired manager whose workspace directory is absent still contributes the \
+             raw configured spelling - the exclusion cannot be switched off by a deleted \
+             directory: {keys:?}"
         );
         assert!(
-            !mail_workspace_dir(app_data.path()).exists(),
+            !mail_workspace_dir(&data_dir).exists(),
             "the recency read is a boot-path read and must not materialize the \
              directory it is asking about"
         );
@@ -230,10 +392,21 @@ mod tests {
         assert_eq!(manager_mail_workspace_cwd_keys(None), None);
 
         let app_data = ScratchDir::in_env_temp("mail-workspace-", "appdata");
-        assert_eq!(manager_mail_workspace_cwd_keys(Some(app_data.path())), None);
+        // NOT `vec![raw]`: the app data dir is the workspace's parent, so recovery
+        // canonicalizes it and contributes BOTH spellings even though the workspace
+        // itself is absent. Asserting the raw spelling is IN the answer, rather than
+        // spelling the whole vector out, keeps this about the half the guard owns.
+        let keys = manager_mail_workspace_cwd_keys(Some(app_data.path()))
+            .expect("a wired data dir always contributes the raw spelling");
+        assert!(
+            keys.contains(&mail_workspace_dir(app_data.path()).display().to_string()),
+            "a data dir that is wired contributes the raw configured spelling; only an \
+             UNWIRED manager answers `None`, because then there is no dir to name at all: \
+             {keys:?}"
+        );
         assert!(
             !mail_workspace_dir(app_data.path()).exists(),
-            "and answering `None` created nothing"
+            "and answering created nothing"
         );
     }
 }
