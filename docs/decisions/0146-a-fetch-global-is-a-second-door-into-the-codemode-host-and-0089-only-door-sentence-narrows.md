@@ -32,7 +32,7 @@ The amendment, in the two halves 0089 itself separates:
    existed. Nothing in this change widens a script's reach over the model's.
 
 2. **The "only door" half NARROWS.** `tools.<name>(args)` is no longer the only door into the host;
-   `fetch` is a second one. ADR 0089 is **not edited** — ADR 0140:163-166 limits the condensation
+   `fetch` is a second one. ADR 0089 is **not edited** — ADR 0140:164-166 limits the condensation
    licence to "the files this fold touches, and only for the fold", and 0089 is not in that fold, so
    ADR 0093's append-only rule still governs it and the amendment is this file.
 

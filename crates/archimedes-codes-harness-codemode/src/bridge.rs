@@ -405,6 +405,19 @@ globalThis.fetch = async function (url, opts) {
   // `String(url)` so a non-string cannot silently become the literal "undefined"
   // and be requested as a relative path.
   var answer = JSON.parse(await __codemodeFetch(String(url), options));
+  // A REFUSAL CARRIES `{text, isError, details}` AND NOT THE FOUR KEYS — so check
+  // `isError` BEFORE reading `body`. `details` is `{}` on a refusal, which includes a
+  // CANCELLED turn: `spawn_fetch`'s pre-await short-circuit settles with
+  // `cancelled_tool_result()`, whose `details` is `None` and therefore serialises to
+  // `json!({})`, so `await fetch(u)` on a torn-down turn resolves
+  // `{text: "cancelled", isError: true, details: {}}`. A script doing `r.body.length`
+  // without checking `isError` first gets a `TypeError`.
+  //
+  // That is DELIBERATE and is not a bug to fix here: every `tools.*` refusal has the
+  // same three-key shape (the card's Decision 5 — a refusal is a sentence, not a
+  // result), the turn is already being torn down, and inventing a four-key cancellation
+  // object would make `fetch` the one door whose refusal lies about its shape. Recorded
+  // in `codemode-known-gaps.md` §11.
   if (answer.isError === true) { return answer; }
   // THE FOUR KEYS COME OUT OF `answer.details`, NOT OFF `answer` ITSELF. The host
   // answers the uniform `{text, isError, details}` triple — the same envelope every
@@ -422,17 +435,9 @@ globalThis.fetch = async function (url, opts) {
 globalThis.__codemodeStringify = function (value) {
   if (typeof value === "string") { return value; }
   if (value === undefined || value === null) { return ""; }
-  // A function or symbol has NO JSON spelling, and `JSON.stringify` returns the
-  // `undefined` VALUE (not a string) for it — which the old `encoded === undefined`
-  // branch caught by falling through to `String(value)`. A `Map`, a `Set`, a boxed
-  // `Number` or an object with a throwing `toJSON` also stringify to `undefined`, and
-  // that case was NOT caught: the `undefined` value reached `String()` and became the
-  // literal string `"undefined"`, which is indistinguishable from a script that really
-  // returned the string `"undefined"`. A nullish coercion (`??`) is the branch that
-  // catches all of them, so the guard stays and the conversion is total.
   try {
-    var encoded = JSON.stringify(value) ?? String(value);
-    return encoded;
+    var encoded = JSON.stringify(value);
+    return encoded === undefined ? String(value) : encoded;
   } catch (e) {
     return String(value);
   }
@@ -1431,5 +1436,278 @@ mod tests {
             is_error: false,
         };
         assert_eq!(joined_text(&result), "");
+    }
+
+    /// One engine for the `PRELUDE` pins below, with a test-sized memory cap and a
+    /// generous wall clock: `CodemodeEngine::new` is the crate's own constructor, so
+    /// these tests run the REAL realm rather than a stand-in for it.
+    async fn engine_for_prelude_tests() -> CodemodeEngine {
+        let limits = EngineLimits {
+            memory_bytes: 32 * 1024 * 1024,
+            stack_bytes: STACK_BYTES,
+            wall_clock: Duration::from_secs(10),
+        };
+        CodemodeEngine::new(CancellationToken::new(), limits)
+            .await
+            .expect("the engine constructs")
+    }
+
+    /// Evaluate `script` in a context that already holds the `PRELUDE`'s globals, and
+    /// hand back what the script produced:
+    ///
+    /// - the value as a string when it IS a string;
+    /// - `NOT-A-STRING(<js type>)` when it is not, so a guard that leaked `undefined`
+    ///   or `null` is a distinct answer rather than a silent `""`;
+    /// - `THREW: <message>` when the script raises.
+    ///
+    /// The realm is driven through `engine.context().async_with(...)`, NOT through
+    /// `engine.with_context(...)`: the latter forwards to `rquickjs::AsyncContext::with`,
+    /// whose closure is an `FnOnce` and whose own docs say it "can't return a future".
+    /// The `async` block plus the `Box::pin` are copied from `run_script`, which drives
+    /// the script the same way.
+    ///
+    /// The `PRELUDE` is evaluated in its OWN `eval`, after an empty `ALL_TOOLS` catalog
+    /// is installed, because the `PRELUDE` dereferences `ALL_TOOLS` in its
+    /// `for (var __i = 0; …)` loop. An empty catalog is all this pin needs: it exercises
+    /// a `PRELUDE` GLOBAL, and standing up a [`CodemodeHost`] to reach a tool binding
+    /// would test the bridge instead of the guard.
+    ///
+    /// Deliberately NOT `exec_codemode`, for the same reason.
+    async fn eval_prelude_script(engine: &CodemodeEngine, script: &str) -> String {
+        let owned = script.to_string();
+        let outcome = engine.context().async_with(async move |ctx| {
+            // `ALL_TOOLS` FIRST, then the `PRELUDE` in its OWN `eval`, then the
+            // expression under test in a THIRD — so a failure in any of the three names
+            // its own cause instead of surfacing as one bare QuickJS exception.
+            let catalog: rquickjs::Value<'_> = match ctx.json_parse("[]") {
+                Ok(value) => value,
+                Err(error) => return format!("THREW: catalog {error}"),
+            };
+            if let Err(error) = ctx.globals().set("ALL_TOOLS", catalog) {
+                return format!("THREW: ALL_TOOLS {error}");
+            }
+            // The `PRELUDE` is evaluated in a SEPARATE `eval` from the expression under
+            // test, and a failure there is reported as such rather than surfacing as a
+            // bare QuickJS exception.
+            if let Err(error) = ctx.eval::<(), _>(PRELUDE) {
+                let message =
+                    rquickjs::String::from_str(ctx.clone(), &format!("PRELUDE-FAILED: {error}"))
+                        .expect("a message string builds");
+                ctx.throw(message.into_value());
+                return format!("THREW: {error}");
+            }
+            // PLAIN `eval`, NOT `eval_promise`: every expression here is a synchronous
+            // call, and `eval_promise` wraps its source in `(async () => { … })()`, so
+            // the `() => {}` case would be a syntax error inside an arrow body rather
+            // than the value under test. The PRODUCTION path does go through
+            // `eval_promise` (`run_script`), but it reads the completion value of a
+            // whole SCRIPT, and `__codemodeStringify` is a synchronous function whose
+            // answer is the same either way.
+            let evaluated = ctx.eval::<rquickjs::Value<'_>, _>(owned.as_str());
+            match evaluated {
+                // `Value`, NOT `String`: a JS `Error` OBJECT is not a string, and
+                // converting it would hide a throw inside a conversion error. The JS
+                // type is read off the value so a leaked `undefined` is a distinct
+                // answer rather than a silent empty string.
+                Ok(value) => match rquickjs::String::from_value(value) {
+                    Ok(text) => text
+                        .to_string()
+                        .unwrap_or_else(|_| format!("NOT-A-STRING({})", kind_of(&ctx, &owned))),
+                    Err(_) => format!("NOT-A-STRING({})", kind_of(&ctx, &owned)),
+                },
+                Err(error) => format!("THREW: {error}"),
+            }
+        });
+        Box::pin(outcome).await
+    }
+
+    /// The JS type of the value `script` produced, for the `NOT-A-STRING(…)` answer.
+    /// Best effort and never load-bearing: a failure to read the type still leaves the
+    /// `NOT-A-STRING` verdict, which is what the assertion is about.
+    fn kind_of(ctx: &rquickjs::Ctx<'_>, script: &str) -> String {
+        let probe = format!("typeof ({script})");
+        match ctx.eval::<rquickjs::String<'_>, _>(probe.as_str()) {
+            Ok(kind) => kind.to_string().unwrap_or_else(|_| "unknown".to_string()),
+            Err(_) => "unknown".to_string(),
+        }
+    }
+
+    /// The `PRELUDE`'s `__codemodeStringify` is TOTAL, and its `=== undefined` guard
+    /// already was — measured in the real realm rather than argued in a comment.
+    ///
+    /// WHY THIS IS A TEST AND NOT A COMMENT. `run_script` funnels every script's
+    /// completion value through this one global (`stringify.call::<_, String>`), so
+    /// whatever it returns is the text the model reads. An earlier round of this
+    /// feature replaced its
+    ///
+    /// ```js
+    /// var encoded = JSON.stringify(value);
+    /// return encoded === undefined ? String(value) : encoded;
+    /// ```
+    ///
+    /// with `JSON.stringify(value) ?? String(value)` and justified the rewrite by
+    /// claiming the old guard let a `Map`, a `Set`, a boxed `Number` and a throwing
+    /// `toJSON` through as the literal string `"undefined"`. **Every one of those four
+    /// claims was false**, as measured below: the two forms are extensionally identical
+    /// on every reachable input, because `JSON.stringify` never returns `null` (so `??`
+    /// fires on `undefined` alone — the exact value `=== undefined` caught) and because
+    /// a `Map` and a `Set` stringify to `"{}"`, a boxed `Number` to `"1"`, and a
+    /// throwing `toJSON` is caught by the `catch` and answered with `String(value)`.
+    /// The rewrite was reverted; this is the artifact that keeps the reverted form
+    /// honest, so a future "simplification" of either form has to break a measured
+    /// expectation instead of a comment.
+    ///
+    /// THE CASES THAT PROVE IT are `map`, `set`, `boxed number` and the throwing
+    /// `toJSON` — the four the false comment named. `function` and `symbol` are the two
+    /// that genuinely reach the `String(value)` half, and they are why the guard is
+    /// there. `bigint` and the cycle are the two inputs that take the `catch` half.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_prelude_stringify_is_total_and_never_yields_the_literal_undefined() {
+        let engine = engine_for_prelude_tests().await;
+        let probe = eval_prelude_script(&engine, "String(globalThis.__codemodeStringify)").await;
+        assert!(
+            probe.starts_with("function"),
+            "the PRELUDE installed the global at all, got: {probe}"
+        );
+        let prelude_ok =
+            eval_prelude_script(&engine, "typeof globalThis.__codemodeStringify").await;
+        assert_eq!(
+            prelude_ok, "function",
+            "the PRELUDE evaluated, got: {prelude_ok}"
+        );
+        let direct = eval_prelude_script(&engine, "__codemodeStringify(1)").await;
+        assert_eq!(direct, "1", "a direct call works, got: {direct}");
+
+        let cases: &[(&str, &str, &str, &str)] = &[
+            (
+                "function",
+                "() => {}",
+                "() => {}",
+                "`JSON.stringify` answers the `undefined` VALUE, so the `String(value)` \
+                 half of the guard is what turns it into `() => {}`",
+            ),
+            (
+                "symbol",
+                "Symbol('s')",
+                "Symbol(s)",
+                "a symbol has no JSON spelling either and lands the same way",
+            ),
+            (
+                "map",
+                "new Map([['k', 1]])",
+                "{}",
+                "the reverted commit's comment claimed a `Map` reached `String()` and \
+                 became the literal \"undefined\". It stringifies to a VALID JSON \
+                 object, so the `=== undefined` guard never fired on it.",
+            ),
+            (
+                "set",
+                "new Set([1, 2])",
+                "{}",
+                "same as `map`: a `Set` stringifies to an empty object, never `undefined`",
+            ),
+            (
+                "boxed number",
+                "Object(1)",
+                "1",
+                "a boxed primitive unwraps to its primitive under `JSON.stringify`",
+            ),
+            (
+                "boxed string",
+                "Object('s')",
+                "\"s\"",
+                "a boxed primitive unwraps to its PRIMITIVE, so this one quotes as a \
+                 JSON string rather than as an object — the exact spelling is pinned so \
+                 the case cannot silently stop being a string",
+            ),
+            (
+                "string",
+                "'plain'",
+                "plain",
+                "the first line returns it verbatim — the guard is never reached",
+            ),
+            (
+                "undefined",
+                "undefined",
+                "",
+                "the second line, not the guard",
+            ),
+            ("null", "null", "", "the second line, not the guard"),
+            (
+                "array",
+                "[1, 'a', true, null]",
+                r#"[1,"a",true,null]"#,
+                "an ordinary value still round-trips",
+            ),
+            (
+                "true",
+                "true",
+                "true",
+                "a boolean is not `undefined` and is caught by neither half",
+            ),
+            (
+                "zero",
+                "0",
+                "0",
+                "`0` is falsy but NOT nullish, so the guard's `=== undefined` is what \
+                 keeps it out of `String(value)`",
+            ),
+        ];
+        for (label, expression, expected, why) in cases {
+            let answer = eval_prelude_script(
+                &engine,
+                &format!("globalThis.__codemodeStringify({expression})"),
+            )
+            .await;
+            assert_eq!(
+                answer, *expected,
+                "`__codemodeStringify` of a {label} (`{expression}`). {why}"
+            );
+        }
+
+        // THE THREE EXCEPTIONAL EXITS. Each is asserted for the reason it is the
+        // reason, and together they are what makes the guard total: no reachable input
+        // can produce the literal string `"undefined"` out of a value that was not
+        // that string.
+        //
+        // A throwing `toJSON` lands in the `catch` half and answers `String(value)`,
+        // i.e. `[object Object]`. It does NOT return `undefined`, it does NOT become
+        // the literal `"undefined"`, and it does NOT escape — the `catch` is around the
+        // `JSON.stringify` call, so the throw is caught there. That is the case the
+        // reverted commit's comment described backwards.
+        let throwing = eval_prelude_script(
+            &engine,
+            "globalThis.__codemodeStringify({ toJSON() { throw new Error('nope'); } })",
+        )
+        .await;
+        assert_eq!(
+            throwing, "[object Object]",
+            "a throwing `toJSON` lands in the `catch` half and answers `String(value)`, \
+             not the literal \"undefined\" the reverted comment claimed"
+        );
+
+        // A BigInt has NO JSON spelling and `JSON.stringify` THROWS on it, so it takes
+        // the same `catch` half. It is the one input in this list that neither form of
+        // the guard was ever described as handling.
+        let bigint = eval_prelude_script(&engine, "globalThis.__codemodeStringify(1n)").await;
+        assert_eq!(
+            bigint, "1",
+            "a BigInt throws inside `JSON.stringify` and the `catch` half answers \
+             `String(value)`, so the digits survive"
+        );
+
+        // A cycle throws INSIDE `JSON.stringify`, so it is the `catch` half that
+        // answers — with `String(value)`. Again not the literal `"undefined"`.
+        let cyclic = eval_prelude_script(
+            &engine,
+            "var cycle = {}; cycle.self = cycle; globalThis.__codemodeStringify(cycle)",
+        )
+        .await;
+        assert_eq!(
+            cyclic, "[object Object]",
+            "a cycle lands in the `catch` half and answers `String(value)`, so the \
+             script sees `[object Object]` and not a string a real \"undefined\" return \
+             would be indistinguishable from"
+        );
     }
 }

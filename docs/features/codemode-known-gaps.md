@@ -296,11 +296,54 @@ What is therefore pinned, and what is not:
   `Search` / `Describe` named as row-less fallbacks, so deleting any arm is `E0004` (verified by
   hand: removing the `Fetch` arm yields `error[E0004]: non-exhaustive patterns`). The shape is
   pinned by `drain_after_script_names_every_variant_with_no_catch_all`, which also refuses a
-  catch-all `_ =>` arm and refuses to let the drain answer `Search` / `Describe` inline.
-- **NOT pinned behaviourally:** that a drained row lands. No test can pin it deterministically,
-  because the race is the subject. A behavioural test here would be a coin flip, and a flaky test
-  that is later deleted takes the only pin on the arm with it — which is why the source pin exists
-  instead.
+  catch-all in any spelling (by counting the `HostRequest::` arm heads and requiring the count to
+  equal the number of variants the enum declares, rather than substring-matching `_ =>`, which a
+  reformat writes as `(_) =>`) and refuses to let the drain answer `Search` / `Describe` inline.
+- **NOT pinned as a GREEN test:** that a drained row lands. No test can pin it deterministically,
+  because the race is the subject, and a test that reddens on every run is not a pin — it is a
+  alarm that gets muted. What exists instead is `an_unawaited_call_does_not_always_land_a_row`,
+  `#[ignore]`d, whose doc comment carries the 20/20 measurement for BOTH variants, names the three
+  changes that would make it pass, and says to UN-IGNORE it when one lands. The source pin above is
+  what stays green.
 
-The drain's `Fetch` arm stays regardless: it costs nothing, it is the `E0004` defence, and it is
-what makes the *other* ordering work.
+The drain's `Fetch` arm stays regardless, for two reasons and no more: it is the `E0004` defence —
+a fifth `HostRequest` variant becomes a compile error instead of a silent drop — and it costs
+nothing. The ordering it would serve has never been observed to occur in any measured configuration,
+so no claim is made that it does.
+
+**A cancelled `fetch` settles with the three-key refusal shape, not the four keys.**
+`spawn_fetch`'s pre-await cancellation short-circuit settles the row with `cancelled_tool_result()`,
+whose `details` is `None` and so serialises to `{}`. A script therefore sees
+`{text: "cancelled", isError: true, details: {}}` from `await fetch(u)` on a torn-down turn, and
+`r.body.length` on that object is a `TypeError`. This is left as it is ON PURPOSE: every `tools.*`
+refusal carries the same three-key shape, the turn is already being torn down, and a four-key
+cancellation object would make `fetch` the one door whose refusal lies about its shape. The rule it
+implies for script authors — **check `isError` before reading `body`** — is written at the early
+return in `PRELUDE`'s `fetch` wrapper, which is where a script's author would look.
+
+### Two things the plan got wrong, recorded because the plan's own rule asks for it
+
+The card's rule is that a measurement which contradicts the plan is flagged rather than absorbed.
+Two of them were absorbed silently into the implementation commit, and both are load-bearing for
+anyone reading §11 or the bridge:
+
+1. **The plan's premise that the `Call` variant's un-awaited path was deterministic is WRONG.**
+   The plan's step 4 assumed `__codemodeBind` sends on ENTRY, so `tools.bash(…)` would already be on
+   the channel when the script's promise resolved and only `fetch` would race. It does not:
+   `__codemodeBind` returns an `async function`, so the send happens when the returned promise is
+   first AWAITED, not when the function is called — and a call whose value is discarded is never
+   awaited. Measured **20 of 20 lost** on the `Call` variant as well as on `fetch`. The conversion
+   of case 7 to a "deterministic pin" was therefore made on a false premise, and the honest
+   conversion is the source pin plus the `#[ignore]`d behavioural leg above, not a green runtime
+   test.
+2. **`__codemodeStringify`'s guard was already total.** An earlier round of this feature replaced
+   `return encoded === undefined ? String(value) : encoded;` with `JSON.stringify(value) ?? String(value)`
+   and justified it by claiming the old guard let a `Map`, a `Set`, a boxed `Number` and a throwing
+   `toJSON` through as the literal string `"undefined"`. Every one of those four claims is false:
+   `JSON.stringify` never returns `null`, so `??` fires on `undefined` alone — exactly the value
+   `=== undefined` caught — and the two forms are extensionally identical on every reachable input.
+   A `Map` and a `Set` stringify to `"{}"`, a boxed `Number` to `"1"`, a boxed `String` to its quoted
+   primitive, and a throwing `toJSON` is caught by the `catch` and answered with `String(value)`.
+   The rewrite was REVERTED and the claim is now pinned by
+   `the_prelude_stringify_is_total_and_never_yields_the_literal_undefined`, which measures the
+   outputs in the real QuickJS realm rather than asserting them in a comment.

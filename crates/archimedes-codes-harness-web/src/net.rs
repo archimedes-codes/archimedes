@@ -733,6 +733,23 @@ mod tests {
         let connect =
             FetchOpts::for_codemode_fetch(Some("CONNECT"), &[]).expect_err("CONNECT refuses");
         assert!(connect.contains("CONNECT"), "{connect}");
+
+        // THE REFUSAL DIRECTION, in LOWER CASE. The accepting direction is already
+        // pinned — `for_codemode_fetch_accepts_every_allow_listed_method` proves
+        // `'post'` constructs as `POST` — but the refusing direction was pinned only in
+        // UPPER case, which left the case-normalisation asymmetry unpinned: a builder
+        // that upper-cased before the allow-list check and one that checked first and
+        // upper-cased after would differ ONLY here, and only in the direction that
+        // matters for safety. `'trace'` must refuse for the same reason `'TRACE'` does.
+        for requested in ["trace", "Trace", "tRaCe", "connect", "Connect"] {
+            let refusal = FetchOpts::for_codemode_fetch(Some(requested), &[])
+                .expect_err(&format!("`{requested}` must refuse, in that spelling"));
+            assert!(
+                refusal.contains(requested),
+                "the refusal for `{requested}` NAMES the spelling the caller used, so a \
+                 script can correct itself: {refusal}"
+            );
+        }
     }
 
     /// The four refused headers are exactly the four `strip_cross_origin_headers`

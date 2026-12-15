@@ -1976,7 +1976,12 @@ async fn fetch_produces_a_corridor_row() {
     );
     let url = format!("{}/hello", server.uri());
 
-    let script = format!("const r = await fetch({url:?});\n r.status + '|' + r.body;");
+    let script = format!(
+        "// A `tools.bash` call FIRST, then the fetch, both awaited in that order.\n\
+         await tools.bash({{ command: 'printf interleaved' }});\n\
+         const r = await fetch({url:?});\n\
+         r.status + '|' + r.body;"
+    );
     let result = run_fetch_script(&mut loop_, "f5", &script).await;
     assert!(!result.is_error, "the script completed: {}", text(&result));
     assert_eq!(
@@ -1993,14 +1998,27 @@ async fn fetch_produces_a_corridor_row() {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    assert_eq!(rows.len(), 1, "one fetch, one row: {rows:?}");
-    let row = &rows[0];
-    assert_eq!(row["toolName"].as_str(), Some("fetch"), "{row}");
+    assert_eq!(rows.len(), 2, "one bash row and one fetch row: {rows:?}");
+
+    // THE SHARED `seq`, pinned: the `Call` arm and the `Fetch` arm both bump the SAME
+    // counter in `run_script`, so two mixed calls must get DISTINCT `<parent>/<n>` ids.
+    // A `seq` reset, or an arm that forgot to bump it, would hand both rows the same id
+    // and make one of them unaddressable in the transcript.
+    let ids: Vec<Option<&str>> = rows.iter().map(|row| row["toolCallId"].as_str()).collect();
+    assert_ne!(
+        ids[0], ids[1],
+        "the bash row and the fetch row must carry DISTINCT ids: {rows:?}"
+    );
+    let row = rows
+        .iter()
+        .find(|row| row["toolName"].as_str() == Some("fetch"))
+        .expect("the fetch row is present");
     assert_eq!(row["status"].as_str(), Some("ok"), "{row}");
-    assert_eq!(
-        row["toolCallId"].as_str(),
-        Some("f5/0"),
-        "the element's id is still `<parent>/<n>`: {row}"
+    assert!(
+        row["toolCallId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("f5/")),
+        "the fetch row's id is still `<parent>/<n>` on the PARENT's prefix: {row}"
     );
     assert_eq!(
         row["text"].as_str(),
@@ -2061,16 +2079,28 @@ async fn fetch_is_not_discoverable_through_the_discovery_globals() {
          const found = await searchTools('fetch');\n\
          const callable = found.tools.filter((t) => t.name === 'fetch');\n\
          const inAll = ALL_TOOLS.some((spec) => spec.name === 'fetch');\n\
-         [described === null, callable.length, inAll, typeof globalThis.fetch].join('|');";
+         // THE CONTROL LEG. Without it this test would still pass if discovery were\n\
+         // broken for EVERYTHING, which is not what its name claims.\n\
+         const control = await searchTools('fetch_content');\n\
+         const controlHit = control.tools.some((t) => t.name === 'fetch_content');\n\
+         // AND THE NAME COLLISION LEG. `tools` is built from `ALL_TOOLS`, so a future\n\
+         // host verb spelled `fetch` would silently coexist with the global and mean\n\
+         // something else.\n\
+         const inTools = 'fetch' in tools;\n\
+         [described === null, callable.length, inAll, typeof globalThis.fetch,\n\
+          controlHit, inTools].join('|');";
     let result = run_fetch_script(&mut loop_, "f6", script).await;
     assert!(!result.is_error, "the script completed: {}", text(&result));
     assert_eq!(
         text(&result),
-        "true|0|false|function",
+        "true|0|false|function|true|false",
         "`describeTool('fetch')` finds nothing, no CALLABLE named `fetch` is \
          discoverable (the builtin tools' own prose may mention fetching — what must \
-         not exist is a `fetch` TOOL), `ALL_TOOLS` carries no `fetch`, and the global \
-         itself is installed"
+         not exist is a `fetch` TOOL), `ALL_TOOLS` carries no `fetch`, the global itself \
+         is installed, `searchTools('fetch_content')` DOES find `fetch_content` (the \
+         control: discovery works, so the empty `fetch` result above is a fact about \
+         `fetch` and not about a broken catalog), and no `tools.fetch` binding exists \
+         for the global to be confused with"
     );
 }
 
@@ -2104,70 +2134,353 @@ async fn fetch_is_not_discoverable_through_the_discovery_globals() {
 /// the row-bearing variants.
 ///
 /// The lost-window fact itself is recorded in `codemode-known-gaps.md` §11 rather than
-/// explained away, and BOTH drain arms stay.
+/// explained away, and BOTH drain arms stay. The behavioural leg the plan asked for —
+/// the `const p = tools.bash({…});` shape with the value discarded — exists beside this
+/// pin as `an_unawaited_call_does_not_always_land_a_row` and is `#[ignore]`d, with the
+/// 20/20 measurement in its own doc comment.
+///
+/// HOW THE REGION IS EXTRACTED. The `drain_after_script` FUNCTION BODY, taken from the
+/// bridge's source by matching the function's OWN braces.
+///
+/// WHY NOT A SPLIT ON THE NEXT `fn`. The first version of this pin took everything
+/// between `"async fn drain_after_script"` and `"fn start_row"`, which is a COINCIDENCE
+/// of file layout rather than a boundary: moving or renaming `start_row` panics the
+/// `.expect()` with a message that names the wrong thing, and moving the drain BELOW
+/// `start_row` silently yields an empty region that then fails every assertion below
+/// for a reason nothing connects to the cause.
+///
+/// A failed extraction therefore returns `None`, and the caller says so by NAME.
+fn drain_function_body(source: &str) -> Option<&str> {
+    const SIGNATURE: &str = "async fn drain_after_script";
+    let start = source.find(SIGNATURE)? + SIGNATURE.len();
+    let bytes = source.as_bytes();
+    // Skip the parameter list to the `{` that opens the body. This signature's types
+    // name no brace, so the first one after the signature IS the body's opener.
+    let open = source[start..].find('{')? + start;
+    let mut depth = 0usize;
+    let mut index = open;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&source[open..=index]);
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Strip `//` line comments and `/* */` block comments, so a count taken over the
+/// result counts CODE and not prose. The drain's comments mention `=>` and `let … else`
+/// in order to explain what the `match` replaced, and a count that included them would
+/// be measuring the comment.
+///
+/// Deliberately simple: it scans for the two comment openers and skips to end of line /
+/// to the closer. It does NOT track string or char literals, because the drain's own
+/// string literals contain no `//` or `/*` — and if one ever does, the arm-count
+/// assertion below fails loudly rather than passing silently, which is the direction a
+/// counting pin should err in.
+fn strip_comments(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = String::with_capacity(source.len());
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if index + 1 < bytes.len() && bytes[index] == b'/' && bytes[index + 1] == b'/' {
+            while index < bytes.len() && bytes[index] != b'\n' {
+                index += 1;
+            }
+            continue;
+        }
+        if index + 1 < bytes.len() && bytes[index] == b'/' && bytes[index + 1] == b'*' {
+            index += 2;
+            while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/') {
+                index += 1;
+            }
+            index = (index + 2).min(bytes.len());
+            continue;
+        }
+        out.push(
+            source[index..]
+                .chars()
+                .next()
+                .expect("a byte is a char boundary"),
+        );
+        index += 1;
+    }
+    out
+}
+
+/// How many `HostRequest::` ARM HEADS the drain's `match` carries — i.e. how many
+/// arms the exhaustive `match` has.
+///
+/// Counted from the arms' own PATTERN heads rather than from every `=>` in the body:
+/// the drain's tail loop is a `select!` whose arms also end in `=>`, so a whole-body
+/// count would be measuring the cancellation tail as well as the `match`. The pattern
+/// is the enum path at the start of an arm, which is exactly what an arm is.
+fn match_arm_heads(code: &str, variants: &[String]) -> usize {
+    variants
+        .iter()
+        .filter(|variant| code.contains(&format!("HostRequest::{variant}")))
+        .count()
+}
+
+/// The `HostRequest` variant heads in `enum HostRequest { … }`.
+///
+/// Returned as a LIST rather than a count, so the failure message can name the variants
+/// the drain does not mention instead of only reporting a number. Counted from the
+/// source rather than hard-coded, so the expectation cannot drift out of step with the
+/// enum the way a literal `4` would — and so adding a fifth variant makes this test fail
+/// on the LIST before it fails on the naming.
+fn host_request_variants(source: &str) -> Option<Vec<String>> {
+    const ENUM: &str = "enum HostRequest ";
+    let start = source.find(ENUM)? + ENUM.len();
+    let bytes = source.as_bytes();
+    let open = source[start..].find('{')? + start;
+    let mut depth = 0usize;
+    let mut index = open;
+    let mut variants: Vec<String> = Vec::new();
+    while index < bytes.len() {
+        match bytes[index] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(variants);
+                }
+            }
+            // A variant head sits ONE indent level in from the enum's `{`; its fields
+            // sit two. A `///` doc line is not counted, because its first character is
+            // `/` and not an uppercase letter.
+            b'\n' if depth == 1 => {
+                let after = &source[index + 1..];
+                let indent = after.len() - after.trim_start_matches(' ').len();
+                if indent == 4 {
+                    let head = after.trim_start();
+                    if head.starts_with(|c: char| c.is_ascii_uppercase()) {
+                        let name: String = head
+                            .chars()
+                            .take_while(|c| c.is_alphanumeric() || *c == '_')
+                            .collect();
+                        if !name.is_empty() {
+                            variants.push(name);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
 #[test]
 fn drain_after_script_names_every_variant_with_no_catch_all() {
     let source = include_str!("../../../../../archimedes-codes-harness-codemode/src/bridge.rs");
-    let drain = source
-        .split("async fn drain_after_script")
-        .nth(1)
-        .expect("`drain_after_script` exists")
-        .split("fn start_row")
-        .next()
-        .expect("`start_row` follows the drain");
+    let drain = drain_function_body(source).unwrap_or_else(|| {
+        panic!(
+            "COULD NOT EXTRACT the `drain_after_script` body from bridge.rs. Check, in \
+             this order: (a) the function was RENAMED, so the `async fn \
+             drain_after_script` marker is gone; (b) it moved to another file or module, \
+             so this `include_str!` no longer sees it; (c) its body grew a brace inside a \
+             string literal or a comment, which the brace scanner cannot follow. Fix the \
+             extractor or the marker — do not relax this panic."
+        )
+    });
+    // Comments are stripped once, for every leg below: the drain's comments mention
+    // `_ =>` and `let … else` in order to explain what the `match` replaced, and a leg
+    // that counted them would be measuring prose.
+    let code = strip_comments(drain);
 
-    // (a) Every variant is NAMED. A fifth variant would be `E0004` at compile time;
-    //     this leg is the one the compiler cannot see — that the named arms are the
-    //     real ones and not decoration beside a catch-all.
-    for variant in [
-        "HostRequest::Call",
-        "HostRequest::Search",
-        "HostRequest::Fetch",
-    ] {
+    // (a) Every variant the enum DECLARES is one the drain NAMES. Read from the enum
+    //     rather than written out here, so the expectation cannot drift out of step
+    //     with it the way a hard-coded list would, and so a variant added to the enum
+    //     fails this leg by name instead of only failing `E0004`.
+    let variants = host_request_variants(source).unwrap_or_else(|| {
+        panic!(
+            "COULD NOT READ the `HostRequest` variants out of bridge.rs — the \
+             `enum HostRequest` marker is gone, or the enum was re-indented so its \
+             variant heads no longer sit one level in. Fix the reader; a hard-coded \
+             list here would drift out of step with the enum it mirrors."
+        )
+    });
+    assert!(
+        !variants.is_empty(),
+        "the enum reader found no variants at all, which means it is broken rather \
+         than that the enum is empty — an empty expectation would pass every leg below"
+    );
+    for variant in &variants {
         assert!(
-            drain.contains(variant),
-            "the drain must NAME `{variant}`; a variant it does not name is dropped \
-             SILENTLY, which is the defect the exhaustive `match` exists to prevent"
+            code.contains(variant.as_str()),
+            "`HostRequest` declares `{variant}` and the drain never mentions it — a \
+             variant the drain does not name is dropped SILENTLY, which is the defect \
+             the exhaustive `match` exists to prevent"
         );
     }
-    // `Describe` shares an arm with `Search` (`Search { .. } | Describe { .. }`), so it
-    // is checked by its own spelling rather than by the `HostRequest::` prefix.
+
+    // (b) The `match` has exactly ONE arm per variant, counted from the arms' own
+    //     `HostRequest::` pattern heads. This is the leg that replaces a `_ =>`
+    //     SUBSTRING check: a substring check is defeated by a reformat that writes
+    //     `(_) =>`, and it cannot see a catch-all tucked into a nested closure. Counting
+    //     the pattern heads cannot be defeated by either, and it fails in BOTH
+    //     directions — fewer arms than variants means one disappeared, more means
+    //     something besides a variant is matched.
+    let arms = match_arm_heads(&code, &variants);
+    assert_eq!(
+        arms,
+        variants.len(),
+        "the drain's `match` carries {} `HostRequest::` arm heads and `HostRequest` \
+         declares {} variants ({}); they must be EQUAL, one arm per variant. FEWER means \
+         an arm disappeared — the silent drop the exhaustive `match` exists to prevent. \
+         MORE means a variant is matched twice or a catch-all is standing in for one.",
+        arms,
+        variants.len(),
+        variants.join(", ")
+    );
+    // `Describe` shares its arm with `Search`, so the arm count is one BELOW the variant
+    // count by construction — pinned explicitly, because that sharing is the one place
+    // the "one arm per variant" rule has an exception and an exception that is not
+    // written down is an exception someone will "fix".
     assert!(
-        drain.contains("HostRequest::Describe"),
-        "`Describe` must be named too — it is row-less like `Search`, and the point of \
-         naming it is that a FUTURE variant cannot hide behind it"
+        code.contains("HostRequest::Search { respond, .. } | HostRequest::Describe"),
+        "`Search` and `Describe` must still SHARE one arm (`Search {{ .. }} | \
+         Describe {{ .. }}`), which is why the arm count is one below the variant count. \
+         Splitting them is allowed; losing one of them is not."
     );
 
-    // (b) NO catch-all. `_ =>` would swallow every of the above and restore the silent
-    //     drop with extra steps; `..` in a pattern position would do the same for the
-    //     fields.
+    // (c) The row-bearing arms still do the row work. Asserted on TOKENS that survive
+    //     reformatting, NOT on whole statements: an earlier version pinned
+    //     `inflight.push(self.spawn_nested(id, name, arguments, respond));` verbatim,
+    //     and a `rustfmt` run that split that `push` across lines would have reddened
+    //     this test with zero behaviour change.
+    for token in [
+        "HostRequest::Fetch",
+        "spawn_fetch",
+        "spawn_nested",
+        "start_row",
+        "let _ = respond",
+    ] {
+        assert!(
+            code.contains(token),
+            "the drain must still contain the token `{token}` — that is the row work \
+             the exhaustive `match` exists to keep: start a row, push the future, and \
+             leave the row-less arms unanswered"
+        );
+    }
+    // And both dispatchers are still CALLED, not merely named in a comment.
     assert!(
-        !drain.contains("_ =>"),
-        "the drain must not carry a catch-all `_ =>` arm — that is the `let … else` \
-         branch it replaced, wearing a `match`'s clothes"
-    );
-
-    // (c) The row-bearing arms still do the row work: start a row, then push the
-    //     future. This is the half that makes a landed request a TRANSCRIPT row.
-    assert!(
-        drain.contains("self.start_row(&id, &name, &arguments);"),
-        "the `Call` arm must still start a row"
-    );
-    assert!(
-        drain.contains("inflight.push(self.spawn_nested(id, name, arguments, respond));"),
-        "the `Call` arm must still push `spawn_nested`"
-    );
-    assert!(
-        drain.contains("inflight.push(self.spawn_fetch(id, request, respond));"),
-        "the `Fetch` arm must push `spawn_fetch` — the row path Decision 2 bought"
+        code.contains("spawn_nested(") && code.contains("spawn_fetch("),
+        "the drain must still CALL both `spawn_nested` and `spawn_fetch` — the tool path \
+         and the global path are separate futures and neither may be dropped"
     );
 
     // (d) The row-less arms do NOT answer inline. `search_tools` awaits
     //     `mcp_list_tools` per server under a 60 s bound, so answering them here would
     //     let one slow MCP server block the whole orphan-drain tail.
     assert!(
-        !drain.contains("self.search_tools(") && !drain.contains("self.describe_tool("),
+        !code.contains("self.search_tools(") && !code.contains("self.describe_tool("),
         "the drain must NOT answer `Search` / `Describe` inline — their bodies await \
          MCP, and a slow server would block the drain tail"
+    );
+}
+
+/// CASE 7's BEHAVIOURAL LEG — `#[ignore]`d on purpose, and the measurement is the
+/// reason.
+///
+/// WHAT THE PLAN ASKED FOR. The plan's step 4 was to convert case 7 from a runtime test
+/// into "a deterministic pin on the `Call` variant's un-awaited path", on the premise
+/// that the `Call` variant's path was deterministic while the `fetch` one raced.
+///
+/// THAT PREMISE IS WRONG, and this is where it is recorded rather than absorbed into a
+/// commit message. The premise was that `__codemodeBind` sends on ENTRY, so a
+/// `tools.bash(…)` call is already on the channel before the script's promise resolves.
+/// It does not: `__codemodeBind` returns an `async function`, so the send happens when
+/// the returned promise is first AWAITED, not when the function is called. A call whose
+/// value is discarded is never awaited, so nothing sends.
+///
+/// MEASURED, TWICE, 20 RUNS EACH.
+/// - `const p = fetch(url);` with no `await` — **20 of 20 lost**: `details.calls` was
+///   `[]` every time, exit 101 every time.
+/// - `const p = tools.bash({ command: 'sleep 0.35; echo drained-row' });` with the
+///   value discarded — **20 of 20 lost** as well, with the drain entered on an empty
+///   channel every time.
+///
+/// So BOTH variants lose. This is not a `fetch`-specific defect and it is not a flake:
+/// nothing orders "the engine polled the `function::Async` closure and sent on
+/// `request_tx`" against "the top-level promise resolved", and `drain_after_script`'s
+/// loop is `request_rx.try_recv()` with **no polling**, so once it returns nothing
+/// drains the channel, the `oneshot` sender is dropped, and no row is written. The
+/// `Search` / `Describe` variants already lived in the same window.
+///
+/// WHAT WOULD MAKE THIS PASS. Any of:
+/// (a) `drain_after_script` POLLING `request_rx` instead of `try_recv`-ing it once, so a
+///     send that lands after the script's promise resolves is still collected;
+/// (b) the `function::Async` closure sending on `request_tx` SYNCHRONOUSLY at call time
+///     rather than when its promise is awaited — i.e. `__codemodeBind` becoming a
+///     non-`async` function that sends immediately and returns a promise for the answer;
+/// (c) the engine ordering "the closure ran" before "the top-level promise resolved",
+///     which is a QuickJS job-queue change and not this crate's to make.
+/// None of the three is in scope here, so the gap is RECORDED rather than papered over
+/// by deleting the test or by writing an assertion that passes for the wrong reason.
+///
+/// RUN IT WITH `cargo test -- --ignored`. It fails today, by design, and that failure IS
+/// the finding: `drain_after_script_names_every_variant_with_no_catch_all` is the pin
+/// that stays green while this one is red, because the property that IS guaranteed —
+/// that a request sitting on the channel is never silently dropped — is a property of
+/// the `match`'s shape, not of the race.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "measured 20/20 LOST on BOTH variants; see the doc comment for the three changes that would make it pass and for codemode-known-gaps.md §11"]
+async fn an_unawaited_call_does_not_always_land_a_row() {
+    let server = mount_fetch_endpoint("drained").await;
+    let (provider, _calls) = ScriptedProvider::new(terminal_scripts());
+    let (_space, mut loop_) = build_fetch_loop(Box::new(provider));
+    let url = format!("{}/hello", server.uri());
+
+    // THE SHAPE THE PLAN ASKED FOR: `Call` variant, value discarded, script ends.
+    // `sleep` gives the nested future time to be polled if anything were going to poll
+    // it — the point is that nothing does, so the sleep is not the variable.
+    let script = "const p = tools.bash({ command: 'sleep 0.35; echo drained-row' });\n\
+                  'the script ended without awaiting p';";
+    let result = run_fetch_script(&mut loop_, "f7", script).await;
+    assert!(
+        !result.is_error,
+        "the script itself completes — the un-awaited call is not an error: {}",
+        text(&result)
+    );
+    let rows = result
+        .details
+        .as_ref()
+        .and_then(|d| d.get("calls"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        rows.len(),
+        1,
+        "the un-awaited `tools.bash` must still land a row. MEASURED 20/20 WITHOUT IT: \
+         `details.calls` was `[]` on every run. If this now passes, one of the three \
+         changes in the doc comment landed — record which, and UN-IGNORE this test."
+    );
+
+    // THE SAME SHAPE ON THE `fetch` GLOBAL, for the record: it loses the same way, so
+    // the gap is not `fetch`-specific and must not be "fixed" on one side only.
+    let fetch_script = format!("const p = fetch({url:?});\n'script ended';");
+    let fetch_result = run_fetch_script(&mut loop_, "f8", &fetch_script).await;
+    let fetch_rows = fetch_result
+        .details
+        .as_ref()
+        .and_then(|d| d.get("calls"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(
+        fetch_rows.len(),
+        1,
+        "and the same for the `fetch` global: MEASURED 20/20 LOST as well. {fetch_rows:?}"
     );
 }
