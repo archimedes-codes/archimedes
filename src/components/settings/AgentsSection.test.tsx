@@ -212,16 +212,26 @@ describe("AgentsSection", () => {
   it("announces every describeNote reason, in the file's order, as its own sentence", () => {
     // `describeNote` in `src/components/settings/AgentCard.tsx` is the only
     // user-visible announcement of WHY a definition's frontmatter was not
-    // honoured, and this is the file that renders it (`AgentCard` has exactly one
-    // importer, `AgentsSection.tsx`). The case above reaches ONE arm through ONE
-    // fixture note; ADR 0144's *Honest limits* names the rest as unpinned. Seven
+    // honoured IN SETTINGS, and this is the file that renders it (`AgentCard` has
+    // exactly one importer, `AgentsSection.tsx`). The other renderer is
+    // `src/components/agents/PermissionReport.tsx`, reached from the Agents
+    // dialog, and its sentences are pinned separately: `AgentsDialog.test.tsx`
+    // asserts six of its seven arms through `note("unrecognizedToolKey", …)` and
+    // friends, but `grep -c 'describeNote'` in that file is 0 — no test names the
+    // symbol, so its fall-through sentence stays unpinned here too. ADR 0136's
+    // *Honest limits* recorded the `PathPatternRules` mislabel that ADR 0144 then
+    // ruled on, and it is ADR 0144's opening line that says card #75 DISCHARGES
+    // that deferral, not a *Honest limits* bullet naming the rest as open. Seven
     // inline literals, one per arm, in the order `describeNote` tests them.
     //
-    // NO `note(kind, value)` HELPER. A helper takes the reason as a bare `string`
-    // behind an `as` cast, so a Rust-side rename or a new variant passes straight
-    // through it — the exact weakness this pin exists to close. The literals are
-    // spelled out, each one the serialised wire element, so the renderer's tagged
-    // key is what the compiler and this test both read.
+    // NO `note(kind, value: string)` HELPER. That signature is real, but its home
+    // is `note` at `src/components/AgentsDialog.test.tsx:110`, and it is cited by
+    // `docs/decisions/0144-*.md` for a weakness rather than located there as a
+    // pin: it builds `{[kind]: value}` behind an `as` cast, so a Rust-side rename
+    // or a new variant passes straight through it — the exact weakness this pin
+    // exists to close. The literals are spelled out, each one the serialised wire
+    // element, so the renderer's tagged key is what the compiler and this test
+    // both read.
     mockUseAgentCatalog.mockReturnValue([
       agentRow({
         name: "explore",
@@ -247,10 +257,20 @@ describe("AgentsSection", () => {
           // is why the arm exists. It does not type-check UNLESS cast, because
           // `AgentUnsupportedReason` is the CLOSED union the Rust enum is mirrored
           // by, and the mirror in `src/lib/tauri/types.ts` is a hand-copy with no
-          // parity test — a new variant lands here as a `tsc` error before it can
-          // be announced. ONE cast on ONE literal in a test fixture is not the
+          // parity test. ONE cast on ONE literal in a test fixture is not the
           // drift this pin exists to catch (a silent wrong sentence is), and it is
           // why the sentence below is pinned rather than guessed.
+          //
+          // WHAT THE CAST COSTS, OWNED. `tsc` protects the THREE literals above it
+          // and protects nothing here. A fourth `AgentUnsupportedReason` member
+          // makes each of those three a `TS2322` at its own site (their types are
+          // written plainly, so inference checks the property against the widened
+          // union), but the `as unknown as` below erases the check at BOTH ends, so
+          // that same fourth member lands silently: the fixture keeps compiling and
+          // the arm quietly serves its fall-through sentence. A new Rust variant is
+          // therefore announced here by a failing expectation and nowhere else in
+          // this file — this cast buys the pin its only unphraseable arm, and it is
+          // the one place the mirror's drift is not compile-visible.
           {
             unsupportedUnvalidatedMatcher: "futureReasonClass",
           } as unknown as AgentFrontmatterNote,
@@ -278,10 +298,20 @@ describe("AgentsSection", () => {
     // order — the renderer maps `frontmatterNotes` straight into sibling `<p>`
     // captions inside the block the toggle heads, so document order IS fixture
     // order — and compare the whole array. A SET of `getByText` calls passes with
-    // the arms wired to the wrong variants: arm 3's sentence is a near-substring
-    // of arm 4's under a loose regex and arm 5's is arm 4's plus a suffix, so
-    // nothing but the array can tell them apart (or notice a duplicated or a
-    // dropped row).
+    // the arms wired to the wrong variants, and the confusion is not hypothetical:
+    // arms 3 and 4 share a 43-character tail — `"…h pattern rules are parsed but
+    // not enforced"` — differing only in the leading `"Bash"` against `"Path"`,
+    // and arm 5 begins `"Pattern rules…"`, the same three characters arm 4 starts
+    // with before it diverges. One loose `/pattern rules are parsed but not
+    // enforced/i` therefore matches all three, so a membership set cannot tell
+    // them apart. `toEqual` on the array is exact string equality — no regex — and
+    // none of the seven is a substring of another, so the overlap buys nothing it
+    // does not also catch: an array compare is sensitive to ORDER and to
+    // MULTIPLICITY, so a permuted pair, a duplicated row and a dropped row are all
+    // mismatches. `querySelectorAll("p")` cannot silently under-collect either:
+    // `shadowed: []` above empties the one other `.map` in this subtree, and
+    // `<MutedCaption as="p">` renders a bare `<p>` with no wrapper, so `<p>` exists
+    // nowhere else under the toggle's parent.
     const notesBlock = screen
       .getByRole("button", { name: /7 file notes/ })
       .parentElement as HTMLElement;
