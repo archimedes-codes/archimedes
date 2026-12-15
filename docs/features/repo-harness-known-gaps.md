@@ -6,8 +6,9 @@ verified-by: >-
   `git rev-parse --short HEAD` → `69d922ea` — by direct instruments: `grep -rn "mktemp" src-tauri/`
   (zero matches); `find src-tauri -name 'sandbox*.rs'` (nothing); the content grep
   `grep -n 'mktemp\|sandbox' scripts/check-temp-dir-census.sh`, which is what anchors the stale
-  citation (the comment block sits at `:521-526`, and the same justification repeats at `:1260`
-  and `:1266`, so this record cites the file plus the quoted comment text rather than line numbers
+  citation (the comment block is the one opening "`-type d` IS LOAD-BEARING", and the same
+  justification repeats in the self-test's `# Case 8: A PLANTED REGULAR FILE MUST NOT FAIL` comment,
+  so this record cites the file plus the quoted comment text rather than line numbers
   alone); 18c's own awk predicate re-run against both size ledgers — it prints the literal
   `entry 16: 1151 > 1109` against `scripts/file-size-baseline-test.txt` and nothing against
   `scripts/file-size-baseline.txt`; the comparison inside that predicate then measured with its
@@ -54,10 +55,12 @@ because nothing in (#1)–(#4) was re-verified on that date and bumping it would
 
 ## `scripts/check-temp-dir-census.sh` cites a file that left the tree (#1)
 
-**The defect.** The census's comment block — the `-type d` justification at `:521-526`, with the
-same claim repeated in the self-test's case-8 comment at `:1260` and `:1266` (line numbers as of
-`69d922ea`; the durable anchor is the quoted text, located with
-`grep -n 'mktemp\|sandbox' scripts/check-temp-dir-census.sh`) — says the `-type d` filter is
+**The defect.** The census's comment block — the `-type d` justification, the comment opening
+"`-type d` IS LOAD-BEARING, and it is not a rounding decision", with the
+same claim repeated in the self-test's case-8 comment (`# Case 8: A PLANTED REGULAR FILE MUST NOT FAIL`,
+located with
+`grep -n 'mktemp\|sandbox' scripts/check-temp-dir-census.sh`, which is why this paragraph names no line
+numbers) — says the `-type d` filter is
 load-bearing because of files minted by "`sandbox.rs`'s confined-shell Landlock positive control":
 
 > `-type d` IS LOAD-BEARING, and it is not a rounding decision. Two `tmp.*`
@@ -78,7 +81,8 @@ At HEAD there are no such sites and no such file:
 - Neither test name appears in the `--lib` binary's 1445-entry `--list`
   (`… --list | grep -c ': test$'` → `1445`; grepping that list for the two names → nothing).
 
-The same stale justification repeats at `:1260` and `:1266`, inside the self-test's case-8 comment
+The same stale justification repeats in the self-test's case-8 comment — the one opening
+`# Case 8: A PLANTED REGULAR FILE MUST NOT FAIL`, which reads:
 ("A regression here means someone made the guard permanently red over `sandbox.rs`'s two confined
 `TMPDIR=/tmp mktemp` files").
 
@@ -102,14 +106,15 @@ census is right again.
 src-tauri/src/storage/batching/tests/mod.rs`, sitting *below* entry 15, `1109
 src-tauri/tests/provider_oauth_flow.rs`. The ledger's own header says "largest first", and
 `scripts/check-file-size.sh` writes it numerically descending
-(`LC_ALL=C sort -t"$TABS" -k1,1rn -k2,2`, `check-file-size.sh:664`). Measured directly at
+(`LC_ALL=C sort -t"$TABS" -k1,1rn -k2,2`, inside `update_class_ledger` — the sort that writes
+`new_baseline` and then `cat`s it into the committed ledger). Measured directly at
 `69d922ea` (2026-12-11): rows 14-17 read `1152`, `1109`, `1151`, `1072` — the two middle figures
 are swapped.
 
 **Why nothing catches it.** 18c's ordering predicate
-(`scripts/check-file-size.test.sh`, "the ledger's recorded figures run largest-first") runs only
-against the **production** ledger — `real_baseline` is bound at `check-file-size.test.sh:1171` to
-`scripts/file-size-baseline.txt`; the test ledger is held as a path string but gets no sortedness
+(`scripts/check-file-size.test.sh`, where `real_baseline` is bound to
+`scripts/file-size-baseline.txt`) runs only against the **production** ledger; the test ledger is held
+as a path string but gets no sortedness
 assertion. Every `sort` in `check-file-size.sh` ranks freshly-measured data, and `read_baseline`
 treats the ledger as a set — so a hand-edited or half-updated out-of-order ledger produces a
 perfectly green guard. Re-measured at `69d922ea`: running 18c's own awk predicate against the TEST
@@ -337,10 +342,12 @@ ancestor-probe behaviour has changed and this section needs re-deriving, not re-
 ## The sub-1,000 inline-test remainder is guarded by prose alone, and the coverage that is missing is its coverage, not its threshold (#5)
 
 **Measured 2026-12-15 at `a51160c6`.** Instrument for every figure below: `scripts/check-file-size.sh`'s
-own `code_lines` (`check-file-size.sh:381-391`, the literal
-`grep -vcE '^[[:space:]]*(//|\*|/\*|$)'`) over the guard's own `walk_tracked_files` (`:513-527`) and
-`classify_file` (`:546-555`), both sourced from the script rather than reimplemented, so these are the
-same numbers CI computes.
+own `code_lines` (`check-file-size.sh`, the `code_lines()` definition, whose body is the literal
+`grep -vcE '^[[:space:]]*(//|\*|/\*|$)'`) over the guard's own `walk_tracked_files` and
+`classify_file`, both sourced from the script rather than reimplemented, so these are the same
+numbers CI computes. Anchors in this document name a SYMBOL, never a line: three repair passes on
+this branch found every `file:LINE` citation in it displaced by the widening it documents, and a
+displaced line anchor is worse than no anchor because it still looks checkable.
 
 **The gap.** ADR 0112 ("The size ratchet governs TEST sources as their own class, gated at the same
 1,000 code lines as production") closes the relocation dodge only where the moved region is over the
@@ -354,16 +361,19 @@ sub-1,000 remainder rests on a reader choosing to obey a sentence.
 
 **The engine holds that shape at scale.** Of the **31** production files under `crates/` over the
 800 hard gate, **19** carry an inline region over 700 code lines, measured with the guard's own
-`inline_test_split` (`check-file-size.sh:744-766`) — the first cut of an instrument that is itself
-defective, recorded as (#6). The denominator is worth stating because two files do not carry the
-shape at all: 30 of the 31 have an inline region (the 31st is
+`inline_test_split` (`check-file-size.sh`, the `inline_test_split()` definition) — the first cut of an
+instrument that is itself defective, recorded as (#6). The denominator is worth stating because two
+files do not carry the shape at all: 30 of the 31 have an inline region (the 31st is
 `crates/archimedes-codes-harness-worker/src/fixtures/worker.rs`, 812 code lines, no `#[cfg(test)]`
 anywhere), and 11 of those 30 carry a region of 700 or under — `harness/prompt.rs` at 689 is the
 largest of them. Reproduce the numerator with the guard's instruments:
 
 ```bash
-# Source the guard's OWN two functions — do not retype the predicate.
-source <(sed -n '381,391p;744,766p' scripts/check-file-size.sh)
+# Source the guard's OWN two functions — do not retype the predicate, and do not paste a
+# line range: the ranges drift every time the script gains a comment. Extract each
+# definition BY NAME with awk, reading from the closing brace at column zero, which is
+# the only top-level brace this script's functions have.
+source <(awk '/^(code_lines|inline_test_split)\(\) \{/{p=1} p{print} p&&/^\}/{p=0}' scripts/check-file-size.sh)
 for f in $(git ls-files -- 'crates/*.rs'); do
   n="$(code_lines "$f")"
   if (( n > 800 )); then
@@ -432,10 +442,12 @@ bullet about a file over the 700-line seed threshold with no entry — the guard
 itself — it refuses an un-ledged file only above the **800 HARD_GATE**, so a 700-to-800 file can be
 dropped from the ledger and then grow freely", and the harness measured an **800**-code-line file
 whose ledger entry was deleted exiting 0, and "exits 0 again after growing to **999** lines". Two
-anchors, no line numbers: the case header and the phrase `800 HARD_GATE` (this file's own gap #3
-records why a `file:LINE` anchor is the weaker of the two). The seed the entry is *lost* against is
+anchors, no line numbers: the case header and the phrase `800 HARD_GATE` — gap #3's predicate
+re-verification is the same rule applied, naming the awk predicate and the ledger it reads rather
+than a line in either). The seed the entry is *lost* against is
 `SEED_THRESHOLD=700` and the gate it is *refused* against is `HARD_GATE=800`
-(`check-file-size.sh:253`, `:263`), so the band between them is where deleting one row is free.
+(the `HARD_GATE` and `SEED_THRESHOLD` assignments in `check-file-size.sh`'s `THE NUMBERS` block), so
+the band between them is where deleting one row is free.
 
 **Four engine files now sit in that band**, measured with `code_lines` over the engine `.rs` files
 under `crates/`, all four ledgered in `scripts/file-size-baseline.txt` as of `a51160c6`:
@@ -481,8 +493,9 @@ rather than the gate, this section is the stale one and the band is closed. Cros
 ## `inline_test_split` cuts at the first `#[cfg(test)]`, and four engine files decorate a `use` with one (#7)
 
 **Measured 2026-12-15 at `a51160c6`.** Both figures below come from the guard's own functions,
-sourced from `scripts/check-file-size.sh` rather than retyped: `code_lines` (`:381-391`) and
-`inline_test_split` (`:744-766`).
+sourced from `scripts/check-file-size.sh` rather than retyped: `code_lines` and `inline_test_split`,
+by the definitions of those two names — anchored by symbol because the line numbers this document
+used to carry for both were displaced twice by the widening it documents.
 
 **The defect.** `inline_test_split` cuts a file at the **first** line matching
 `/#\[cfg\(test)\]/` (`awk '/#\[cfg\(test)\]/{exit} {print}'`) and prints everything above the cut as
@@ -533,7 +546,7 @@ done      # 5 sites across 4 files, at a51160c6
 own pair, run on that one file:
 
 ```bash
-source <(sed -n '381,391p;744,766p' scripts/check-file-size.sh)
+source <(awk '/^(code_lines|inline_test_split)\(\) \{/{p=1} p{print} p&&/^\}/{p=0}' scripts/check-file-size.sh)
 f=crates/archimedes-codes-harness-coding/src/harness/tool_specs.rs
 w="$(code_lines "$f")"; echo "$w$(inline_test_split "$f" "$w")"
 ```
@@ -559,7 +572,8 @@ A message is not checked, so a wrong message is green. And on today's tree the f
 at all on any of the four files: the split is only printed for a production file the guard is already
 refusing, and all four are baselined and none has grown, so a run of the guard at `a51160c6` prints
 their figures nowhere — `bash scripts/check-file-size.sh` exits 0 and names none of them. The harness
-mirrors the same cut in `instrument_cut_lines` (`check-file-size.test.sh:129-135`), whose comment
+mirrors the same cut in `instrument_cut_lines` (`check-file-size.test.sh`, that function's own
+definition), whose comment
 says the mirror exists "so the two cannot drift silently"; that guard is against the two *instruments*
 drifting, not against either one being wrong, and both carry the identical first-match cut, so they
 drift together and stay agreeable.
@@ -605,8 +619,9 @@ decided in a window in which the engine was not in the tree at all:
 | `d3e552ea` | 2026-11-23 | **`HARD_GATE` 1000 → 800**; `AGENTS.md`'s 600–800 band | 0 |
 | `265c2a6c` | 2026-12-14 | engine moves IN as seven `archimedes-codes-harness-*` members | 202 |
 
-`HARD_GATE=800` and `SEED_THRESHOLD=700` today are at `check-file-size.sh:253` and `:263`; the test
-class's `TEST_HARD_GATE` and `TEST_SEED_THRESHOLD` are both 1,000 at `:269-270`. The engine's rows
+`HARD_GATE=800` and `SEED_THRESHOLD=700` today are the assignments of those names in
+`check-file-size.sh`'s `THE NUMBERS` block; the test
+class's `TEST_HARD_GATE` and `TEST_SEED_THRESHOLD` are both 1,000 two assignments below them. The engine's rows
 are **35** in `scripts/file-size-baseline.txt` and **12** in
 `scripts/file-size-baseline-test.txt`, counted as `grep -c $'\tcrates/'` over each — **47** ledger
 rows the engine did not have before `265c2a6c`, which is the figure ADR 0112's 2026-12-15 amendment
@@ -634,10 +649,11 @@ threshold should be for engine code. Read the ledger as "this file is recorded a
 grow," never as "N is where this file was judged acceptable."
 
 **Why it is not red.** Because no verdict ever reads `gate` for a file that has a ledger row.
-`verdict_class` (`check-file-size.sh:773`) walks its three arms in order: the exempt arm at `:857`
-compares `measured_count > gate`, the un-ledgered arm at `:877-885` also compares `measured_count >
+`verdict_class` (`check-file-size.sh`, that function's own definition) walks its three arms in order:
+the exempt arm — the one under `if ((exempt_hit))` — compares `measured_count > gate`, the
+un-ledgered arm — the one under `if [[ -z "$baseline_count" ]]` — also compares `measured_count >
 gate`, and the arm a baselined file reaches — the one whose condition is `((measured_count >
-baseline_count))`, at `:887-892` — is this and only this:
+baseline_count))` — is this and only this:
 
 ```bash
     if ((measured_count > baseline_count)); then
@@ -648,15 +664,16 @@ baseline_count))`, at `:887-892` — is this and only this:
     fi
 ```
 
-The arm's own lines (`:887-892`) contain no read of `gate` at all, and that is the fact this section
-rests on — not an absence across the whole function. `verdict_class` (`:773-910`, closing at the `}`
-on `:910`) does contain the word elsewhere, and naming those places is stronger than the absence,
-because it says where the gate binds: it is assigned at `:784`, compared in the exempt
-arm's only test at `:857` and in the un-ledgered arm's only test at `:878`, and printed in both of
-those arms' violation messages (`:861`, `:882`) and in the red-run's class header at `:906`, plus a
-declaration at `:777` and prose at `:852` and `:896` and `:900`. The load-bearing subset is the two
+The arm's own lines contain no read of `gate` at all, and that is the fact this section
+rests on — not an absence across the whole function. `verdict_class` does contain the word
+elsewhere, and naming those places is stronger than the absence, because it says where the gate
+binds: it is declared in the function's `local` list and assigned from `class_gate "$cls"`, compared
+in the exempt arm's only test (`if ((measured_count > gate))` under `if ((exempt_hit))`) and in the
+un-ledgered arm's only test (the same comparison under `if [[ -z "$baseline_count" ]]`), and printed
+in both of those arms' violation messages and in the red-run's class header
+(`printf '  %s class — gate %s, ledger %s:\n'`). The load-bearing subset is the two
 comparisons, and neither is reachable by a file that HAS a ledger row: the exempt arm has already
-`continue`d by `:863`, and the un-ledgered arm by `:885`. A file with a row reaches only the arm
+`continue`d, and so has the un-ledgered arm. A file with a row reaches only the arm
 quoted above, whose single test is `measured_count > baseline_count`. The engine's largest such
 file measures 789 code lines (`crates/archimedes-codes-harness-core/src/provider_auth/budget.rs`, whose ledger row reads
 `789`), and it is green at 789 whether the gate is 800, 1,200 or unset; only a file the ledger does
@@ -674,8 +691,9 @@ demands of "a future card that wants to move a threshold," and owes the 43 rows 
 against whatever the settled numbers turn out to be.
 
 **Re-check:** `grep -c $'\tcrates/' scripts/file-size-baseline.txt scripts/file-size-baseline-test.txt`
-(expected: 35 and 12), then `verdict_class`'s three arms read at `:845-892` (expected: `gate` is
-compared in the exempt arm at `:857` and in the un-ledgered arm at `:878` — the only two comparisons
+(expected: 35 and 12), then `verdict_class`'s three arms read in order (expected: `gate` is
+compared in the exempt arm — the one under `if ((exempt_hit))` — and in the un-ledgered arm, the one
+under `if [[ -z "$baseline_count" ]]` — the only two comparisons
 in the function — and in the baselined arm, the one whose condition is `((measured_count >
 baseline_count))`, it is compared nowhere), then `git grep -ln 'grandfather' -- docs/decisions/`
 (expected: nothing). If an ADR ever settles the threshold for engine code, this section is the stale
