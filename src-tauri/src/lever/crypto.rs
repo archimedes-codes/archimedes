@@ -72,10 +72,7 @@ use aes_gcm::{
     Aes256Gcm,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use rand::{
-    distributions::{Distribution, Standard},
-    Rng,
-};
+use rand::Rng;
 use sha2::Sha256;
 
 /// The derived key's length: AES-256. Lever's `VaultKeySize` (`vault.go:173`).
@@ -172,12 +169,18 @@ pub enum VaultError {
     /// [`NONCE_SIZE`] bytes was supplied. Refused before the library sees either,
     /// for reasons given at each site.
     ///
-    /// THE NAME IS NARROWER THAN THE USE, and that is the signature block's doing
-    /// rather than an oversight: the plan fixes these four variants and adds none,
-    /// so the zero-iteration refusal rides here as the same class of caller-contract
+    /// THE NAME IS NARROWER THAN THE USE, and that is the plan's doing rather than
+    /// an oversight: the plan fixes these four variants and adds none, so the
+    /// zero-iteration refusal rides here as the same class of caller-contract
     /// violation. [`seal`] and [`open`] take `&[u8; NONCE_SIZE]`, so on those two
     /// paths a wrong-length nonce is unrepresentable and this variant is reachable
     /// ONLY through `iterations == 0`.
+    ///
+    /// Lever names this error `errBadNonceLength` too (`vault.go:266`) but never
+    /// routes a zero iteration count through it — Go's `pbkdf2.Key` refuses the
+    /// count and `DeriveVaultKey` wraps that library error. The Rust enum has no
+    /// fifth variant to wrap into, so this is the one place the two taxonomies
+    /// deliberately diverge; `derive_vault_key` records the trade at length.
     #[error("bad argument length")]
     BadNonceLength,
 }
@@ -212,10 +215,29 @@ pub fn derive_vault_key(
     // so a row carrying 0 is unreadable everywhere rather than openable exactly
     // once.
     //
-    // IT IS A LENGTH-RULE VARIANT RATHER THAN A NEW ONE because the signature block
-    // fixes the four variants and adds none: this is the same class of refusal as a
-    // wrong-length nonce (a caller-contract violation carrying no oracle value), and
-    // inventing `ZeroIterations` would have been a fifth.
+    // IT IS A LENGTH-RULE VARIANT RATHER THAN A NEW ONE, and that is a deliberate
+    // deviation from the shape lever itself uses, recorded here so a reader does not
+    // take it for an oversight.
+    //
+    // Lever does NOT ride this refusal on its nonce variant: `pbkdf2.Key` returns an
+    // error for a count below 1 and `DeriveVaultKey` WRAPS THAT ERROR at
+    // `vault.go:320-327`, so Go's zero-iteration failure surfaces as a library
+    // error and never as `errBadNonceLength` — which `vault.go:264-266` declares for
+    // exactly one meaning, "a nonce of the wrong length was supplied", used only at
+    // the two length guards in `Seal` (`:403`) and `Open` (`:451`). The Rust four-
+    // variant enum has no fifth variant to wrap into, so `pbkdf2_hmac`'s zero-round
+    // key has to be refused against something that already exists.
+    //
+    // WHAT IS LOST BY CHOOSING THIS, stated rather than hidden: the sentence is
+    // "bad argument length", which does not describe an iteration count, and on the
+    // `seal`/`open` paths this variant is unreachable (both take
+    // `&[u8; NONCE_SIZE]`), so the message can only ever be reached from a caller
+    // that passed `iterations: 0`. A dedicated `ZeroIterations` variant would be the
+    // honest name. It was not added because the plan fixes this enum's four
+    // variants, and renaming a wire-adjacent error taxonomy is a protocol decision
+    // that belongs in the plan rather than in a fix round. The behaviour is what
+    // matters and it is unaffected: 0 is REFUSED, never silently accepted, and 1 is
+    // accepted.
     if iterations == 0 {
         return Err(VaultError::BadNonceLength);
     }
@@ -250,9 +272,17 @@ pub fn derive_with_default(password: &str, salt: &[u8]) -> Result<Vec<u8>, Vault
 /// `rand::rng()` panics when the platform entropy source is unavailable, which is
 /// Go's own `crypto/rand` behaviour and the right one: a caller that proceeded with
 /// a partially-filled salt would derive a key two users collide on.
+///
+/// `Rng::fill` is the 0.9 spelling for "fill this byte buffer from the CSPRNG",
+/// and it is what the repo already uses — `provider_auth/oidc.rs` fills a 32-byte
+/// PKCE verifier and a 16-byte state the same way. The pre-0.9 spelling
+/// (`fill(Standard.sequence(&mut buf))`) went away with `rand::distributions` in
+/// 0.9: a byte buffer no longer needs a `Distribution` wrapper, because `fill` takes
+/// the buffer itself. The salt's BYTES are unchanged by any of this — `fill` writes
+/// `SALT_SIZE` random bytes — so the wire's salt encoding is untouched.
 pub fn new_salt() -> Result<[u8; SALT_SIZE], VaultError> {
     let mut salt = [0u8; SALT_SIZE];
-    rand::rng().fill(Standard.sequence(&mut salt));
+    rand::rng().fill(&mut salt);
     Ok(salt)
 }
 
@@ -390,9 +420,7 @@ pub fn build_record_aad(user_id: &str, record_id: &str) -> Vec<u8> {
 /// engine — `STANDARD` rejects unpadded input and URL-safe characters, both of which
 /// would otherwise be a silent difference between two readers of the same row.
 pub fn b64_decode(input: &str) -> Result<Vec<u8>, VaultError> {
-    STANDARD
-        .decode(input)
-        .map_err(|_| VaultError::Unopenable)
+    STANDARD.decode(input).map_err(|_| VaultError::Unopenable)
 }
 
 #[cfg(test)]
@@ -453,8 +481,7 @@ mod tests {
     ];
 
     /// The vector's derived key, in hex — 32 bytes, `VaultKeySize`.
-    const VECTOR_KEY_HEX: &str =
-        "82264ef4fa4bc6fdb698100663d7cde2c6fa6061ca1428909ad063ac05abd110";
+    const VECTOR_KEY_HEX: &str = "82264ef4fa4bc6fdb698100663d7cde2c6fa6061ca1428909ad063ac05abd110";
 
     /// The vector's sealed blob, in base64 — the encoding the wire carries, since
     /// JSON cannot carry bytes. 86 bytes decoded: nonce(12) ‖ ciphertext(58) ‖
@@ -471,9 +498,11 @@ mod tests {
     /// The vector's key, derived. Every test below starts here so that a failure
     /// in the KDF is reported once rather than in six places.
     fn vector_key() -> [u8; VAULT_KEY_SIZE] {
-        let key = derive_vault_key(VECTOR_PASSWORD, VECTOR_SALT, VECTOR_ITERATIONS)
-            .expect("the vector's inputs are valid: a 28-rune password, a 22-byte salt, 1 000 rounds");
-        key.try_into().expect("a derived key is VAULT_KEY_SIZE bytes")
+        let key = derive_vault_key(VECTOR_PASSWORD, VECTOR_SALT, VECTOR_ITERATIONS).expect(
+            "the vector's inputs are valid: a 28-rune password, a 22-byte salt, 1 000 rounds",
+        );
+        key.try_into()
+            .expect("a derived key is VAULT_KEY_SIZE bytes")
     }
 
     /// THE HEADLINE ASSERTION. `seal` against the vector's inputs reproduces
@@ -531,7 +560,8 @@ mod tests {
             .expect("sealing the vector's inputs must succeed");
         let decoded = b64_decode(VECTOR_BLOB_B64).expect("the pinned blob is base64");
         assert_eq!(
-            blob, decoded,
+            blob,
+            decoded,
             "the sealed blob's framing is nonce(12) ‖ ciphertext ‖ tag(16) and the \
              browser re-assembles it by hand, so this literal IS the framing:\n\
              \x20  got  {}\n\
@@ -558,7 +588,11 @@ mod tests {
             "nonce(12) + plaintext(58) + tag(16)"
         );
         assert_eq!(blob.len(), 86, "the vector's blob is 86 bytes");
-        assert_eq!(VECTOR_PLAINTEXT.len(), 58, "the fixture plaintext is 58 bytes");
+        assert_eq!(
+            VECTOR_PLAINTEXT.len(),
+            58,
+            "the fixture plaintext is 58 bytes"
+        );
         assert_eq!(MIN_BLOB_LENGTH + VECTOR_PLAINTEXT.len(), 86);
 
         // And the pieces are where the framing says, read back out of the BLOB and
@@ -616,7 +650,10 @@ mod tests {
         let aad = build_record_aad(VECTOR_USER_ID, VECTOR_RECORD_ID);
         let first = vector_key();
         let second = vector_key();
-        assert_eq!(first, second, "the KDF is not a pure function of its inputs");
+        assert_eq!(
+            first, second,
+            "the KDF is not a pure function of its inputs"
+        );
 
         let first_blob = seal(&first, &VECTOR_NONCE, &aad, VECTOR_PLAINTEXT).expect("seal");
         let second_blob = seal(&second, &VECTOR_NONCE, &aad, VECTOR_PLAINTEXT).expect("seal");
@@ -725,9 +762,16 @@ mod tests {
             "a one-bit-changed key must be Unopenable"
         );
 
-        // A one-bit-changed ciphertext byte, mid-blob.
+        // A one-bit-changed ciphertext byte, mid-blob. The index is hoisted into a
+        // local because `blob[i] ^= 0x01` borrows `blob` immutably to read it while
+        // it is mutably borrowed to write it — one expression cannot do both, so
+        // the length is read first and the flip second. Mid-blob, not mid-header:
+        // the nonce prefix is already known-good, so the flipped byte lands in the
+        // ciphertext the tag covers.
         let mut flipped = blob.clone();
-        flipped[flipped.len() / 2] ^= 0x01;
+        let mid = flipped.len() / 2;
+        flipped[mid] ^= 0x01;
+        assert_ne!(flipped, blob, "the flipped blob must differ");
         assert_eq!(
             open(&key, &VECTOR_NONCE, &aad, &flipped),
             Err(VaultError::Unopenable),
@@ -867,7 +911,10 @@ mod tests {
         // ASCII password for the wrong reason too.
         let wide = "é".repeat(MIN_PASSWORD_RUNES);
         assert_eq!(wide.chars().count(), MIN_PASSWORD_RUNES);
-        assert!(wide.len() > MIN_PASSWORD_RUNES, "the fixture must be multi-byte");
+        assert!(
+            wide.len() > MIN_PASSWORD_RUNES,
+            "the fixture must be multi-byte"
+        );
         assert!(derive_vault_key(&wide, VECTOR_SALT, VECTOR_ITERATIONS).is_ok());
 
         // A byte-counting floor would also let this through, which is the wrong
@@ -920,7 +967,10 @@ mod tests {
             .expect("a 19-byte salt is not empty");
         let b = derive_vault_key(VECTOR_PASSWORD, b"salt-two-salt-two", VECTOR_ITERATIONS)
             .expect("a 19-byte salt is not empty");
-        assert_ne!(a, b, "two salts gave the same key: the salt is not an input");
+        assert_ne!(
+            a, b,
+            "two salts gave the same key: the salt is not an input"
+        );
 
         let again = derive_vault_key(VECTOR_PASSWORD, b"salt-one-salt-one", VECTOR_ITERATIONS)
             .expect("a 19-byte salt is not empty");
@@ -993,7 +1043,10 @@ mod tests {
 
         // And the total length is the byte arithmetic, not the character arithmetic:
         // 1 + 4 + 22 + 4 + 13 = 44, where a rune count would give 43.
-        assert_eq!(aad.len(), 1 + 4 + user_id.len() + 4 + VECTOR_RECORD_ID.len());
+        assert_eq!(
+            aad.len(),
+            1 + 4 + user_id.len() + 4 + VECTOR_RECORD_ID.len()
+        );
         assert_eq!(aad.len(), 44);
         assert_ne!(
             aad.len(),
@@ -1046,8 +1099,7 @@ mod tests {
         // A different record id is a different AAD, so a blob sealed for one record
         // does not open for another.
         let key = vector_key();
-        let blob =
-            seal(&key, &VECTOR_NONCE, &aad, VECTOR_PLAINTEXT).expect("seal");
+        let blob = seal(&key, &VECTOR_NONCE, &aad, VECTOR_PLAINTEXT).expect("seal");
         let other = build_record_aad(VECTOR_USER_ID, "note-00000000");
         assert_eq!(
             open(&key, &VECTOR_NONCE, &other, &blob),
@@ -1071,7 +1123,10 @@ mod tests {
         let mut other_nonce = VECTOR_NONCE;
         other_nonce[0] ^= 0x01;
         let elsewhere = seal(&key, &other_nonce, &aad, VECTOR_PLAINTEXT).expect("seal");
-        assert_ne!(here, elsewhere, "a different nonce must give a different blob");
+        assert_ne!(
+            here, elsewhere,
+            "a different nonce must give a different blob"
+        );
         assert_eq!(
             elsewhere.len(),
             here.len(),
@@ -1096,7 +1151,10 @@ mod tests {
         let blob = seal(&key, &VECTOR_NONCE, &aad, b"").expect("seal");
         assert_eq!(blob.len(), MIN_BLOB_LENGTH);
         assert_eq!(MIN_BLOB_LENGTH, 28);
-        assert_eq!(open(&key, &VECTOR_NONCE, &aad, &blob).expect("open"), Vec::<u8>::new());
+        assert_eq!(
+            open(&key, &VECTOR_NONCE, &aad, &blob).expect("open"),
+            Vec::<u8>::new()
+        );
     }
 
     /// The error type is `PartialEq` — which is what lets the taxonomy be asserted
@@ -1111,7 +1169,10 @@ mod tests {
     #[test]
     fn every_variant_is_comparable_and_its_sentence_is_fixed() {
         let cases = [
-            (VaultError::Unopenable, "the record cannot be opened with this key"),
+            (
+                VaultError::Unopenable,
+                "the record cannot be opened with this key",
+            ),
             (
                 VaultError::ShortPassword,
                 "the encryption password is too short to derive a vault key",
