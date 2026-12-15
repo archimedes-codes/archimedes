@@ -175,10 +175,13 @@ use crate::agent::debuglog;
 /// WHITE 36x36 square, which the corner assertion catches but which reads as an
 /// opaque tile in a menu bar.
 ///
-/// WHY 26 AND NOT LARGER. A lone "a" is mostly counter, so its mean alpha is far
-/// below the old blob's: measured at `-resize {22,26,30,32}x` it runs 0.0364 /
-/// 0.0508 / 0.0675 / 0.0764. The pinned band moved to 0.04..0.08 for that reason —
-/// see the assertion's own note, which records the whole sweep.
+/// WHY 20. A lone "a" is mostly counter, so its mean alpha sits far below the old
+/// blob's. The sweep moved with the glyph's size: at the "ar" font size (0.098806)
+/// `-resize {22,26,30,32}x` ran 0.0364 / 0.0508 / 0.0675 / 0.0764; at the size
+/// shipped now (0.145315, matched to Fulcrum's "f" — see `ArchimedesLogo.tsx`) the
+/// same command runs 0.0648 / 0.0780 / 0.0930 at 20 / 22 / 24. 20 keeps BOTH
+/// pinned bands (0.04..0.08 mean, 0.08..0.13 fraction) without either moving, so
+/// the size change cost this assertion nothing.
 ///
 /// Measured output of the CURRENT asset: `36x36`, `alpha_mean=0.050763`,
 /// `corner=srgba(0,0,0,0)`; inked bbox `12x15+12+13`, so the glyph is 0.417 of the
@@ -2161,10 +2164,15 @@ mod tests {
             .iter()
             .position(|a| *a == 255)
             .expect("the glyph has at least one fully-opaque pixel");
-        // 22, measured on THIS asset. The figure this replaced, 11, described the
-        // mark that shipped before it — see the mean-alpha band below for what
-        // that mark actually was.
-        assert_eq!(stroke % 36, 22, "the topmost opaque pixel is on the mark");
+        // 14, measured on THIS asset. It has moved twice, and each earlier figure
+        // was a fact about a DIFFERENT image: 11 was the pixel-art placeholder's
+        // blob, 22 was the `a` at the "ar"'s own font size (scale 0.098806), and
+        // 14 is the `a` scaled up to the mark's height (0.134512) — see
+        // `ArchimedesLogo.tsx` for why the HEIGHT won over the point size. A
+        // taller glyph starts further left, so the topmost opaque pixel moves
+        // with it, which is what makes this column a useful pin rather than a
+        // constant to paste.
+        assert_eq!(stroke % 36, 14, "the topmost opaque pixel is on the mark");
         let stroke_px = &rgba[stroke * 4..stroke * 4 + 4];
         assert_eq!(stroke_px[3], 255, "the glyph's stroke must be opaque");
         assert!(

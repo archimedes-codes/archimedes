@@ -4,15 +4,27 @@ import { cn } from "./lib/utils";
  *
  *  THE PATH IS EXTRACTED, NOT DRAWN. It is the actual `a` outline from
  *  `TenorSans-Regular.ttf` — the same face the previous "ar" mark was taken
- *  from — under the SAME scale (0.098806) and baseline (svg y=86) that mark
- *  used, so the two sit at one font size rather than merely one box.
+ *  from — mapped onto svg y 12.00..88.00, which is the band Fulcrum's "f"
+ *  occupies, so the two products' icons measure the same.
  *
- *  ⚠ WHICH MEANS IT IS SHORTER THAN THE "ar" IT REPLACED, AND THAT IS THE
- *  POINT. The "ar" filled y 15.65..86 because its `r` has an ascender; an `a`
- *  is an x-height letter and lands at y 35.51..87.19 at this size. Scaling it
- *  UP to fill the old box would make it a different font size from every other
- *  use of this face — the mark would no longer match the wordmark it stands for.
- *  The glyph is centred on x=50 and left at its true proportions.
+ *  ⚠ THE HEIGHT IS THE CONTRACT, NOT THE POINT SIZE. Three scales have been
+ *  tried for this glyph and only the third is shipped:
+ *
+ *    0.098806  the "ar"'s own scale, matched to the FONT SIZE. Wrong: the `r`
+ *              has an ascender and an `a` does not, so side by side with an
+ *              ascender letter the `a` reads as a smaller size rather than a
+ *              different letter — measured 360px against the "f"'s 388px.
+ *    0.134512  matched to the "ar"'s own BOX (y 15.65..86, height 70.35). Wrong
+ *              for the same reason one step on: it corrected the letter without
+ *              correcting the reference, and still measured 360px.
+ *    0.145315  matched to Fulcrum's "f" as SHIPPED (y 12.00..88.00, height
+ *              76.00) — 0.758 of the disc. This is the one, because the thing
+ *              being matched is the icon a person sees next to the other one.
+ *
+ *  Consequence, stated rather than hidden: at 1.47x the "ar"'s scale this `a` is
+ *  not the point size any other use of this face sits at. That is the trade. The
+ *  mark is an icon, and two icons of one product family should not differ in
+ *  height because their letters happen to have different ascenders.
  *
  *  Uses `currentColor` with a transparent background so it renders crisply at
  *  any DPI in both light and dark themes without a baked-in square backdrop. */
@@ -26,7 +38,7 @@ export function ArchimedesLogo({ className }: { className?: string }) {
       aria-label="Archimedes"
       className={cn("select-none pointer-events-none", className)}
     >
-      <path d="M51.38 35.51Q58.6 35.51 62.55 37.54Q66.5 39.56 68.33 42.82Q70.16 46.08 70.45 50.33Q70.75 54.58 70.75 59.03V86H62.75V81.16Q59.88 83.93 55.43 85.56Q50.99 87.19 46.54 87.19Q42.29 87.19 39.03 85.7Q35.77 84.22 33.6 81.85Q31.42 79.48 30.34 76.51Q29.25 73.55 29.25 70.49Q29.25 67.33 30.44 64.16Q31.62 61 33.99 58.48Q36.36 55.96 39.82 54.38Q43.28 52.8 47.73 52.8Q52.17 52.8 56.18 54.53Q60.18 56.26 62.75 59.42V55.17Q62.75 47.07 60.33 43.12Q57.9 39.17 51.48 39.17Q48.72 39.17 46.64 39.86Q44.57 40.55 42.94 41.78Q41.31 43.02 39.92 44.85Q38.54 46.68 37.16 48.95L32.02 43.81Q33.4 42.33 34.93 40.85Q36.46 39.36 38.69 38.18Q40.91 36.99 43.97 36.25Q47.04 35.51 51.38 35.51ZM62.75 66.44Q62.25 65.25 61.31 63.67Q60.37 62.09 58.89 60.61Q57.41 59.12 55.34 58.09Q53.26 57.05 50.4 57.05Q47.53 57.05 45.16 58.19Q42.79 59.32 41.16 61.15Q39.53 62.98 38.64 65.45Q37.75 67.92 37.75 70.59Q37.75 73.75 38.88 76.07Q40.02 78.39 41.8 80.02Q43.58 81.65 45.75 82.44Q47.93 83.23 49.9 83.23Q51.78 83.23 53.71 82.54Q55.63 81.85 57.36 80.62Q59.09 79.38 60.47 77.7Q61.86 76.02 62.75 74.04Z" />
+      <path d="M52.03 12Q62.64 12 68.46 14.98Q74.27 17.96 76.96 22.75Q79.64 27.55 80.08 33.8Q80.52 40.05 80.52 46.59V86.26H68.75V79.14Q64.53 83.2 57.99 85.6Q51.45 88 44.91 88Q38.67 88 33.87 85.82Q29.07 83.64 25.88 80.15Q22.68 76.67 21.08 72.31Q19.48 67.95 19.48 63.44Q19.48 58.79 21.23 54.14Q22.97 49.49 26.46 45.79Q29.95 42.08 35.03 39.76Q40.12 37.43 46.66 37.43Q53.2 37.43 59.08 39.97Q64.97 42.52 68.75 47.17V40.92Q68.75 29 65.19 23.19Q61.63 17.38 52.18 17.38Q48.11 17.38 45.06 18.39Q42.01 19.41 39.61 21.23Q37.21 23.04 35.18 25.73Q33.14 28.42 31.11 31.76L23.55 24.21Q25.59 22.03 27.84 19.85Q30.09 17.67 33.36 15.92Q36.63 14.18 41.14 13.09Q45.64 12 52.03 12ZM68.75 57.48Q68.02 55.74 66.64 53.41Q65.26 51.09 63.08 48.91Q60.9 46.73 57.85 45.2Q54.8 43.68 50.58 43.68Q46.37 43.68 42.88 45.35Q39.39 47.02 36.99 49.71Q34.6 52.4 33.29 56.03Q31.98 59.66 31.98 63.59Q31.98 68.24 33.65 71.65Q35.32 75.07 37.94 77.46Q40.55 79.86 43.75 81.02Q46.95 82.19 49.85 82.19Q52.62 82.19 55.45 81.17Q58.28 80.15 60.83 78.34Q63.37 76.52 65.4 74.05Q67.44 71.58 68.75 68.67Z" />
 </svg>
   );
 }
