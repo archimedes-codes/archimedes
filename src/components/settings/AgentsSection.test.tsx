@@ -261,16 +261,18 @@ describe("AgentsSection", () => {
           // drift this pin exists to catch (a silent wrong sentence is), and it is
           // why the sentence below is pinned rather than guessed.
           //
-          // WHAT THE CAST COSTS, OWNED. `tsc` protects the THREE literals above it
-          // and protects nothing here. A fourth `AgentUnsupportedReason` member
-          // makes each of those three a `TS2322` at its own site (their types are
-          // written plainly, so inference checks the property against the widened
-          // union), but the `as unknown as` below erases the check at BOTH ends, so
-          // that same fourth member lands silently: the fixture keeps compiling and
-          // the arm quietly serves its fall-through sentence. A new Rust variant is
+          // WHAT THE CAST COSTS, OWNED. The THREE literals above it are written
+          // plainly, so `tsc` holds each one's tag and value to
+          // `AgentUnsupportedReason` AS IT STANDS TODAY: a member they spell
+          // being RENAMED or REMOVED reddens at that literal (measured,
+          // `TS2820`) — what it does NOT do is redden on an ADDED member, since
+          // widening the union cannot contradict a member already in it. And the
+          // `as unknown as` below erases the check at BOTH ends, so that same
+          // added member lands silently: the fixture keeps compiling and the arm
+          // quietly serves its fall-through sentence. A new Rust variant is
           // therefore announced here by a failing expectation and nowhere else in
-          // this file — this cast buys the pin its only unphraseable arm, and it is
-          // the one place the mirror's drift is not compile-visible.
+          // this file — this cast buys the pin its only unphraseable arm, and it
+          // is the one place the mirror's drift is not compile-visible.
           {
             unsupportedUnvalidatedMatcher: "futureReasonClass",
           } as unknown as AgentFrontmatterNote,
