@@ -91,44 +91,73 @@ finding a home outside `spaces` (its own Deferred section designed the `settings
 
 Had the ruling gone the other way, the work was small and well-localised, and recording that is what
 makes this reversible rather than merely closed. The single fork is `SessionManager::start_session`
-(`src-tauri/src/agent/session/mod.rs:2022`) — the ONLY function both harness branches pass through
-(`try_start_external_session` at `src-tauri/src/agent/session/external/mod.rs:163` covers external,
+(`src-tauri/src/agent/session/mod.rs`) — the ONLY function both harness branches pass through
+(`try_start_external_session` in `src-tauri/src/agent/session/external/mod.rs` covers external,
 `SessionStartOverrides::default_model` covers native, and since the model *is* the harness selector a
 half-injected default silently starts the wrong backend). It also happens to be where `cwd` is already
 canonicalised, so the Space lookup needs no second canonicalisation, and it is the function the board
-launch reaches too (`commands/tasks.rs:2019`) — so a default injected there covers board launches for
-free, while one injected at the `start_session` *command* would not.
+launch reaches too — `start_task_session_inner` in `src-tauri/src/commands/tasks.rs` calls
+`manager.start_session(cwd, sink)` as its first statement, and the `#[tauri::command] pub async fn
+start_task_session` below it only adds the link write — so a default injected there covers board
+launches for free, while one injected at the `start_session` *command* would not.
 
-The cost that made it a decision rather than a task: three files in that path are BASELINED and
-therefore frozen at their recorded code-line count — a baselined file may not grow by even one — and
-they are exactly the files a per-Space default would touch: `src-tauri/src/agent/session/mod.rs` at
-**1525**, `src/store/sessions.ts` at **1372**, and `src-tauri/src/lib.rs` at **796**
-(`scripts/file-size-baseline.txt`). The last is the binding one, and it is worth stating precisely
-because the obvious reading is wrong: `lib.rs` HAS a baseline row, so `check-lib-size.sh`'s hard-coded
-`800` is a FALLBACK that fires only when the ledger has no entry for the file — the RATCHET is what
-binds, and a new `#[tauri::command]` registration is one line more than a line that file may add. A
-per-Space default needs a new command. The four restricted tenants split the other way — **Chat, Mail,
-Task Assistant and Scratchpad** — and by two different mechanisms, not one:
-`assert_unrestricted_for_external_harness` (`src-tauri/src/agent/session/external/mod.rs`) refuses
+The cost that made it a decision rather than a task: THREE files in that path are frozen at a recorded
+figure and a per-Space default would touch all three — `src-tauri/src/agent/session/mod.rs`,
+`src/store/sessions.ts` and `src-tauri/src/lib.rs` — but the freezing reaches only the FIRST TWO: those
+two are BASELINED, so they are frozen at their recorded code-line count in
+`scripts/file-size-baseline.txt` (read the ledger rather than restating its numbers here — they move
+whenever a guard run re-stamps it), and a baselined file may not grow by even one. The third is the odd
+one out, and it is worth stating precisely
+because the obvious reading is wrong: `lib.rs` has **no** row in that ledger — it measures 671 code
+lines, under the ratchet's production seed, so nothing there binds it — which makes `check-lib-size.sh`
+the live guard for it, not a formality: that script reads the ledger's recorded figure when it has one
+("SO THE DEFAULT IS THE LEDGER'S RECORDED FIGURE, READ AT RUN TIME") and stamps its own `limit=800 #
+FALLBACK` when it has none, and a file with no row is exactly the "no ledger row" case — which is also
+the case `scripts/check-lib-size.sh`'s own header states BACKWARDS ("`lib.rs` HAS an entry, so that
+gate does not apply to it"), a stale claim of that script's and not this file's to correct. A new
+`#[tauri::command]` registration is one line more than a line that file may add. The three restricted
+tenants split the other way — **Chat, Task Assistant and Scratchpad** — and by two different mechanisms,
+not one: `SessionManager::assert_unrestricted_for_external_harness`
+(`src-tauri/src/agent/session/external/mod.rs`) refuses
 the operation with a per-tenant error ("external ACP harnesses are not supported in Scratchpad
-sessions" and the matching Chat / Mail / Task Assistant strings). It has TWO call sites, and the
-shape of them decides which tenants it can catch — that same file's
-`prepare_native_after_handoff`, for a handoff back to native Fulcrum, and `external/config.rs:80`'s
-cross-harness branch, for a switch toward an ACP target — and **not** `try_start_external_session`,
+sessions" and the matching Chat and Task Assistant strings). It has TWO call sites, and the
+shape of them decides which tenants it can catch — `SessionManager::prepare_native_after_handoff` in that
+same file, for a handoff back to native Fulcrum, and `SessionManager::try_set_config_option_external`'s
+cross-harness branch in `src-tauri/src/agent/session/external/config.rs`, for a switch toward an ACP
+target — and **not** `try_start_external_session`,
 so the refusal is exact at those two doors rather than at session start; a per-Space default
 injected at the fork would have to route through the guard itself. Its doc comment states the reason
 the tenants are restricted: their "tool allowlists / file policies cannot be enforced by an external
-ACP process". **Chat, Mail and Task Assistant reach the seam** — their stores call
-`setSessionConfigOption` (`src/store/chat.ts:701`) against a Session of its own,
-`SessionManager::set_config_option` (`src-tauri/src/agent/session/mod.rs:2435`) tries the external
-branch first, and the guard refuses there; the refusal at `external/config.rs:80` is only reachable
-that way. **Scratchpad is the other case** — it reaches `establish_worker_session` directly
-(`src-tauri/src/agent/session/scratchpad.rs:229`, `:590`) and so never reaches the fork at all, and
+ACP process". **Chat reaches the seam by config write alone, and Scratchpad by two doors** — the
+config write goes out as `setSessionConfigOption` (`src/lib/tauri/commands/sessions.ts`), and exactly
+THREE store actions call it: `useChat`'s `setConfigOption` (Chat) and `useChat`'s
+`setScratchpadConfigOption` — both in `src/store/chat.ts`, the former for a Session of Chat's own, the
+latter for its scratchpad Session — plus `useScratchpad`'s own `setConfigOption` in
+`src/store/scratchpad.ts`. Their UI reaches the write through `SessionConfigBlock`, mounted once
+outside its own test file by `SidePane`, which `ChatWorkspace` feeds from `useChat` and
+`ScratchpadWorkspace` from `useScratchpad`. **Task Assistant has neither door** —
+`useTaskAssistant` (`src/store/taskAssistant.ts`) carries no config-write action at all, its sidecar
+(`TaskAssistantSidecar`) mounts no `SessionConfigBlock`, and `start_task_assistant_session` in
+`src-tauri/src/agent/session/task_assistant.rs` reaches `SessionManager::establish_worker_session`
+directly, the shape below's Scratchpad case; it is
+restricted by the guard's refusal strings, not by any path into the seam. For the two that do write,
+`SessionManager::set_config_option` (`src-tauri/src/agent/session/mod.rs`) tries the external
+branch first — `SessionManager::try_set_config_option_external` in `src-tauri/src/agent/session/external/config.rs` —
+and the guard refuses there; the refusal on that branch is only reachable
+that way. No Rust crate names the command — a `--include='*.rs'` grep for it across `src-tauri/src` and
+`crates` hits only the three places Rust must name its OWN half: the
+`#[tauri::command] set_session_config_option` in `src-tauri/src/commands/sessions.rs`, its wire-name
+literal in the `logged(..)` call beside it, and its registration in `src-tauri/src/lib.rs` — because
+the command is reached from the frontend by wire name only.
+**Scratchpad's session-start is the other case** — it reaches
+`SessionManager::establish_worker_session` directly, from
+`SessionManager::start_scratchpad_session` and from `SessionManager::start_chat_scratchpad_session`
+(`src-tauri/src/agent/session/scratchpad.rs`) and so never reaches the fork at all, and
 the guard's Scratchpad arm can fire only at those same two doors, not at session start. A per-Space default would
-therefore have to decide what those four tenants get — stay native, or have the guard's
+therefore have to decide what those three tenants get — stay native, or have the guard's
 reason re-examined — before the fork change meant anything for them. One item IS an unbuilt cost:
 **subagents never inherit a parent's harness at all**, because child dispatch is
-engine-side and `fulcrum-harness` has no notion of an ACP child.
+engine-side and `archimedes-codes-harness` has no notion of an ACP child.
 
 ## 2. Which harnesses speak ACP (verified 2026-12-14 — WEB claims, dated)
 
@@ -219,5 +248,5 @@ the ruling and the reason it was made.
   baselined cost, and the shipped guard a reverser would reuse rather than rebuild. Reversing the
   ruling needs an argument against ADR 0066's placement rule; the picker work is the small half
   *for a Session with no tenant in the way*. What §1.3 does NOT price is the other half — what the
-  four restricted tenants get when a Space default reaches them, which is an open question, not a
+  three restricted tenants get when a Space default reaches them, which is an open question, not a
   measured cost.

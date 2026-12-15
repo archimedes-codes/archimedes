@@ -105,11 +105,16 @@ pub fn upgrade_sweep_is_due(marker: i64) -> bool {
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-// `AtomicUsize` ONLY. `Ordering` is NOT imported here: at this commit nothing in production names
-// it — `retention_tick`'s `fetch_add(1, Ordering::SeqCst)` is Step 7's — and an import with no user
-// in THIS commit is an `unused_imports` warning, which is in rustc's DEFAULT set and therefore red
-// under CI's `cargo clippy --all-targets -- -D warnings` (`.github/workflows/ci.yml:125`). Step 7
-// edits this line to `{ AtomicUsize, Ordering }`. Same rule as Step 2's `use std::time::Duration;`.
+// WHY BOTH NAMES, AFTER A RETROSPECTIVE THAT SAID OTHERWISE. This block used to declare `Ordering`
+// absent — an import waiting on a later step of the plan to add it — and that step has since landed,
+// so the claim was already false when it was written down: the import on the next line carries both
+// names, and `retention_tick`'s `fetch_add(1, Ordering::SeqCst)` is its production user. Neither
+// name stands by for a commit that is not ahead; both are imported, and both are used. They stay
+// imported for the reason this file always gave and then got backwards: `unused_imports` is in
+// rustc's DEFAULT lint set, so an import with no user in a build — test-only, or none — is red under
+// CI's `cargo clippy --all-targets -- -D warnings` (the `cargo clippy` step of the
+// `lint-test-build` job). Unqualified here, as at `spawn_retention_loop_on_current`, whose note
+// records the same correction to a sibling comment.
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 

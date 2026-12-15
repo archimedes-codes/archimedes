@@ -588,11 +588,20 @@ Two rules apply to every entry here:
   provider_gcloud_adc\``, so the 13 targets after it (`worker_e2e`, `storage`, `skills`,
   `provider_oidc`, …) never ran. A 26-target `cargo test` log is a TRUNCATED run, not a smaller
   suite, and its 856/857/859 totals are not comparable to 981/1003.
-  **CI is safe and cannot hit this, so a red on CI is never "unexplained" here.**
-  `.github/workflows/ci.yml` holds two jobs; `cargo test` and `pnpm test` are sequential STEPS of
-  the one `lint-test-build` job (the three `cargo test` steps are mutually exclusive —
+  **A red on CI here is NOT self-explaining — this entry is the recorded counter-example. What
+  `.github/workflows/ci.yml` does measure is a job topology, and it rules out the REPRODUCTION, not the
+  race: the file holds two jobs (`lint-test-build`, matrixed over `ubuntu-latest`, `windows-latest`,
+  `macos-latest`, with `fail-fast: false`); `cargo test` and `pnpm test` are sequential STEPS of the one
+  `lint-test-build` job (the three `cargo test` steps are mutually exclusive —
   `if: runner.os == 'linux'`, `'macos'`, `'windows'` — and `pnpm test` is a later step of that same
-  job), and the `scripts` job runs neither. Running the two suites at once is the only reproduction
+  job), and the `scripts` job runs neither. So the two suites never run on ONE runner: CI is not the
+  reproduction anyone has. **That is a statement about scheduling and nothing more.**
+  **Two steps run in sequence do not make a red self-explaining, and this bullet is the counter-example
+  this file already carries:** its only prior documentation, the sibling close-out's §7, names this flake
+  and attributes it to `LITELLM_GCLOUD_TOKEN_AUTH` bleed — a mechanism the evidence below refutes — so a
+  leg that reddened here would arrive with a paragraph that does not explain it. That is the standing
+  case for the instruction at the top of this file — re-run before investigating — and it
+  holds on CI exactly as it holds locally. Running the two suites at once is the only reproduction
   anyone has, but read the paragraph above first: it raises the odds and does not reliably
   reproduce.
   **The mechanism this file's sibling doc carries does not fit the evidence — start there.**
@@ -683,10 +692,10 @@ Two rules apply to every entry here:
   tool; check your own terminal first. It is a LOCAL entry in the sense that rule #1 above cannot serve
   it: there is no run to view. The `check-temp-dir-census` case-13 bullet and the `provider_gcloud_adc`
   bullet above are local on their own text too — case-13 churns a `/tmp` CI does not have, and
-  `provider_gcloud_adc` is local-only by construction because CI *cannot* hit it (see its "CI is safe"
-  paragraph) — but unlike both, this one needs no load at all. It is also the **only entry here whose
-  mechanism is a test writing into this repo's own working tree**: every other local or load entry
-  churns `/tmp`, a scratch `HOME`, a process-global env, or a local port, whereas this plant is a
+  `provider_gcloud_adc` is local-only by construction — see its paragraph, which records why no CI leg
+  has ever reproduced it — but unlike both, this one needs no load at all. It is also the **only entry
+  here whose mechanism is a test writing into this repo's own working tree**: every other local or load
+  entry churns `/tmp`, a scratch `HOME`, a process-global env, or a local port, whereas this plant is a
   TRANSIENT UNTRACKED file inside tracked directories — visible to a filesystem walk (`grep -rln`) and
   invisible to `git ls-files`, which cannot see an untracked path even while it exists.
   The four tests, named in file order because you must match on the NAME:
