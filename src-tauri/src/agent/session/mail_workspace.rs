@@ -159,13 +159,27 @@ pub(crate) fn mail_workspace_cwd_keys(app_data_dir: &Path) -> Option<Vec<String>
 /// a CI runner, and an unscoped join would report it as the canonical spelling of a
 /// workspace that lived somewhere else entirely.
 ///
-/// So the recovery does not try to guess. It canonicalizes the app data dir's PARENT —
-/// the workspace's own parent, by construction, for an absolute app data dir — and joins
-/// the workspace's name onto that. The join therefore cannot land anywhere else: a
-/// same-named directory in some unrelated place is never consulted. An unresolvable or
-/// non-UTF-8 parent yields `None`, and the raw key still carries the exclusion; a wrong
-/// canonical key would not merely be useless, it would push a real Mail Session's row
-/// out of the filter's reach while looking like it had been handled.
+/// ⚠️ **THE RECOVERY CANONICALIZES `app_data_dir` ITSELF, NOT ITS PARENT, AND THE FIRST
+/// VERSION OF THIS FUNCTION GOT THAT WRONG IN A WAY THAT HID UNRELATED WORK.** Joining
+/// the workspace's name onto the PARENT's canonical form produces the workspace's
+/// GRANDPARENT plus a `mail-workspace` segment: with `app_data_dir` at
+/// `/data/archimedes` it yielded `/data/mail-workspace` — a SIBLING of the app data dir,
+/// not a canonical spelling of the workspace inside it. Any ordinary coding Session with
+/// a `cwd` there would then be hidden by BOTH session reads, which is a worse bug than
+/// the one being fixed: the exclusion was supposed to protect old Mail rows and instead
+/// deleted the visibility of someone's real work.
+///
+/// Canonicalizing `app_data_dir` and joining the workspace's own name cannot land
+/// anywhere else, because the app data dir IS the workspace's parent — that join is the
+/// definition of the workspace, and `mail_workspace_dir` performs the same join on the
+/// raw side. An unresolvable or non-UTF-8 app data dir yields `None`, and the raw key
+/// still carries the exclusion.
+///
+/// The cost of the correction, stated rather than hidden: a `mail-workspace/` that
+/// survives under a DIFFERENTLY-SPELLED app data dir (a symlinked or differently-cased
+/// data dir) is no longer recovered as a canonical key. That is the right trade — a
+/// canonical key that names the wrong directory hides unrelated work, while the raw key
+/// still matches the rows a well-behaved start path wrote.
 ///
 /// `std::fs::canonicalize` requiring existence is what makes the read safe.
 fn canonical_recovery(app_data_dir: &Path) -> Option<std::path::PathBuf> {
@@ -173,14 +187,15 @@ fn canonical_recovery(app_data_dir: &Path) -> Option<std::path::PathBuf> {
     if let Ok(canonical) = std::fs::canonicalize(&configured) {
         return Some(canonical);
     }
-    // The directory is gone. Its parent is the one ancestor that exists on both an
-    // upgrader's machine and one that never used Mail Mode, so reading it says nothing
-    // about whether the workspace was ever there — which is the point. `canonicalize`
-    // resolves a relative parent against the current directory, which is also the only
-    // way a relative app data dir is reachable (a hand-built `SessionManager`;
-    // `lib.rs`'s `setup()` hands the manager `dirs::data_dir().join(..)`, absolute).
-    let canonical_parent = std::fs::canonicalize(app_data_dir.parent()?).ok()?;
-    Some(canonical_parent.join(MAIL_WORKSPACE_DIR_NAME))
+    // The workspace directory is gone, so canonicalize the directory it would have been
+    // IN — the app data dir, which exists on both an upgrader's machine and one that
+    // never used Mail Mode — and join the workspace's own name. Reading it says nothing
+    // about whether the workspace was ever there, which is the point. `canonicalize`
+    // resolves a relative path against the current directory, which is also the only way
+    // a relative app data dir is reachable (a hand-built `SessionManager`; `lib.rs`'s
+    // `setup()` hands the manager `dirs::data_dir().join(..)`, absolute).
+    let canonical_app_data = std::fs::canonicalize(app_data_dir).ok()?;
+    Some(canonical_app_data.join(MAIL_WORKSPACE_DIR_NAME))
 }
 
 /// [`mail_workspace_cwd_keys`] applied to the app data dir a manager was handed, or
@@ -270,9 +285,9 @@ mod tests {
             .expect("the exclusion must survive a deleted directory");
         assert!(
             keys.iter().any(|k| Path::new(k) == stored.as_path()),
-            "the CANONICAL spelling of the deleted workspace must still be a key, \
-             recovered from the parent — without it those rows are indistinguishable \
-             from coding Sessions and \"Clear all\" wipes their transcripts: {keys:?}"
+            "the CANONICAL spelling of the deleted workspace must still be a key - \
+             without it those rows are indistinguishable from coding Sessions and \
+             \"Clear all\" wipes their transcripts: {keys:?}"
         );
         assert!(
             keys.iter().any(|k| Path::new(k) == configured.as_path()),
@@ -282,22 +297,72 @@ mod tests {
         assert!(
             !configured.exists(),
             "recovering the spelling must not resurrect the directory - the fix is a \
-             read of the PARENT, and a filter that recreated `mail-workspace/` would \
-             contradict the module header's own constraint"
+             read of the app data dir, and a filter that recreated `mail-workspace/` \
+             would contradict the module header's own constraint"
         );
     }
 
     #[test]
-    fn an_unresolvable_parent_leaves_the_raw_spelling_and_nothing_invented() {
-        // The other half of the parent recovery: `canonicalize` requires EXISTENCE, so a
-        // parent that is not there yields the raw key rather than a canonicalized guess.
-        // The raw key is still the right answer — it is the spelling a `cwd` column
-        // would carry for a workspace under this app data dir.
+    fn the_recovered_spelling_is_inside_the_app_data_dir_and_never_a_sibling() {
+        // THE HAZARD THAT THE FIRST VERSION OF THE RECOVERY HAD, AND IT IS THE WORSE
+        // BUG: canonicalizing the app data dir's PARENT and joining the workspace's name
+        // yields the app data dir's SIBLING. With `app_data_dir` at `/data/archimedes`
+        // that produced `/data/mail-workspace`, and every ordinary coding Session with a
+        // `cwd` there would have been hidden by both session reads — the exclusion
+        // meant to protect old Mail rows deleting the visibility of real work.
         //
-        // ⚠ The app data dir must be a path whose PARENT is also absent, which rules out
-        // naming one directly under the temp root: `/tmp` resolves, so recovery would
-        // canonicalize it and contribute both spellings — a correct answer to a
-        // different question. Nesting one level down makes the parent genuinely absent.
+        // The fixture makes the sibling real and populated, so a wrong recovery is not
+        // merely a missing key but a key that claims someone else's directory.
+        let app_data = ScratchDir::in_env_temp("mail-workspace-", "appdata");
+        let configured = mail_workspace_dir(app_data.path());
+        std::fs::create_dir_all(&configured).unwrap();
+        let stored = std::fs::canonicalize(&configured).unwrap();
+        std::fs::remove_dir(&configured).unwrap();
+
+        // A coding session's workspace, as a SIBLING of the app data dir — the directory
+        // a wrong recovery would have named.
+        let sibling = app_data
+            .path()
+            .parent()
+            .expect("a temp fixture has a parent")
+            .join("mail-workspace");
+
+        let keys = mail_workspace_cwd_keys(app_data.path())
+            .expect("the exclusion survives a deleted directory");
+        let sibling_str = sibling.display().to_string();
+        assert!(
+            !keys.contains(&sibling_str),
+            "the app data dir's SIBLING must never be a key - it is not this tenant's \
+             workspace and a real coding session may live there: {keys:?}"
+        );
+        // And the recovered canonical spelling is the workspace INSIDE the app data dir,
+        // spelled canonically — which is the join `mail_workspace_dir` performs on the
+        // raw side, so the two spellings describe the same directory.
+        assert!(
+            keys.iter().any(|k| Path::new(k) == stored.as_path()),
+            "the canonical key must be the deleted workspace itself: {keys:?}"
+        );
+        for key in &keys {
+            let path = Path::new(key);
+            assert!(
+                path.starts_with(std::fs::canonicalize(app_data.path()).unwrap()),
+                "every key must sit under the app data dir, never beside it: {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unresolvable_app_data_dir_leaves_the_raw_spelling_and_nothing_invented() {
+        // The other half of the recovery: `canonicalize` requires EXISTENCE, so an app
+        // data dir that is not there yields the raw key rather than a canonicalized
+        // guess. The raw key is still the right answer — it is the spelling a `cwd`
+        // column would carry for a workspace under this app data dir.
+        //
+        // ⚠ The app data dir must be a path that does not exist at all. Naming one
+        // directly under the temp root would NOT test this: `/tmp` resolves, so an
+        // earlier version of the function canonicalized it and contributed both
+        // spellings — a correct answer to a different question, and one that named
+        // `/tmp/mail-workspace`, a directory outside the fixture.
         let root =
             std::env::temp_dir().join(format!("mail-workspace-no-parent-{}", uuid::Uuid::new_v4()));
         let missing_parent = root.join("appdata");
