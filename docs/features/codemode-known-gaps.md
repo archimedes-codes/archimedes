@@ -295,10 +295,19 @@ What is therefore pinned, and what is not:
 - **Pinned:** the drain's exhaustiveness. `drain_after_script` is an exhaustive `match` with
   `Search` / `Describe` named as row-less fallbacks, so deleting any arm is `E0004` (verified by
   hand: removing the `Fetch` arm yields `error[E0004]: non-exhaustive patterns`). The shape is
-  pinned by `drain_after_script_names_every_variant_with_no_catch_all`, which also refuses a
-  catch-all in any spelling (by counting the `HostRequest::` arm heads and requiring the count to
-  equal the number of variants the enum declares, rather than substring-matching `_ =>`, which a
-  reformat writes as `(_) =>`) and refuses to let the drain answer `Search` / `Describe` inline.
+  pinned by `drain_after_script_names_every_variant_with_no_catch_all`, which refuses a
+  catch-all in any spelling and refuses to let the drain answer `Search` / `Describe` inline.
+  **Amended after this PR's review, because the first cut's claim here was too strong:** the
+  arm-HEAD COUNT (leg b) does **not** refuse a catch-all. Appending `_ => {}` changes no
+  `HostRequest::<Variant>` occurrence, so the count and every per-variant leg stayed green
+  while the wildcard made `E0004` vacuous — the exact regression the pin claimed to prevent.
+  Leg (e) is the one that actually refuses it, and it scans for a balanced-brace pattern line
+  rather than substring-matching `_ =>`, so `(_) =>` survives a reformat. Three scanners were
+  measured wrong before this one and are recorded in `catch_all_alternatives`' docblock: a
+  split on `=>` (an arm body's `arguments_json(&request)) =>` reads as an arrow, and the
+  region's closing `}` becomes a token), "a brace at depth 0 is the next head" (a brace inside
+  a pattern makes the arm's BODY brace the next one), and "a brace group before an arrow"
+  (a bare `_ => {}` has no brace at all).
 - **NOT pinned as a GREEN test:** that a drained row lands. No test can pin it deterministically,
   because the race is the subject, and a test that reddens on every run is not a pin — it is a
   alarm that gets muted. What exists instead is `an_unawaited_call_does_not_always_land_a_row`,

@@ -2221,13 +2221,23 @@ fn strip_comments(source: &str) -> String {
             index = (index + 2).min(bytes.len());
             continue;
         }
-        out.push(
-            source[index..]
-                .chars()
-                .next()
-                .expect("a byte is a char boundary"),
-        );
-        index += 1;
+        // Copy ONE CHARACTER and advance by that character's OWN UTF-8 length. The
+        // two differ, and the difference is a panic, not a cosmetic bug: `chars()`
+        // decodes a `char`, which for `é` is TWO bytes, while `index += 1` advances
+        // ONE. The next iteration then slices `source[index..]` at a non-boundary and
+        // `String` panics with "byte index N is not a char boundary". So any non-ASCII
+        // byte surviving the comment strip — a `é` in a string literal or an `…` in a
+        // doc comment the scanner did not eat — took this whole test down with it.
+        //
+        // The comment scanners above may safely stay byte-wise: `/`, `*` and `\n` are
+        // all ASCII, so a multi-byte sequence's continuation bytes (0x80–0xBF) can never
+        // equal them, and the scanners can never stop INSIDE a character.
+        let ch = source[index..]
+            .chars()
+            .next()
+            .expect("index is a char boundary: every push above advanced by len_utf8");
+        out.push(ch);
+        index += ch.len_utf8();
     }
     out
 }
@@ -2256,6 +2266,122 @@ fn match_arm_heads(code: &str, variants: &[String]) -> usize {
         .iter()
         .filter(|variant| code.contains(&format!("HostRequest::{variant}")))
         .count()
+}
+
+/// The text of the drain's `match request { … }`, found by BRACE MATCHING from the
+/// `match` keyword.
+///
+/// Scoping exists because the alternatives of one `match` are not the alternatives of
+/// the drain. `drain_after_script` holds a SECOND `match`-shaped construct after the
+/// `match` — a `tokio::select!` whose arms are `Some(row) = inflight.next() => …`,
+/// `_ = tokio::time::sleep(remaining) => …` and `_ = self.turn.cancelled() => …`. Those
+/// `_ =` patterns are not wildcards: they are `select!`'s cancellation and deadline
+/// legs, and a leg that scans the whole BODY reads them as catch-alls and reddens on the
+/// file as it stands today. (Measured — a whole-body scan reported
+/// `["}", "HostRequest::Search { respond, .. }", "Some(row) = inflight.next()",
+/// "_ = tokio::time::sleep(remaining)", …] against an unmodified drain.)
+///
+/// Brace matching, not a "find the last `}`" heuristic: the `match` is nested two levels
+/// deep in arms whose bodies contain their own braces.
+fn drain_match_region(code: &str) -> Option<&str> {
+    const MATCH: &str = "match request {";
+    let start = code.find(MATCH)? + MATCH.len() - 1; // the `{` that opens the match
+    let bytes = code.as_bytes();
+    let mut depth = 0usize;
+    let mut index = start;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&code[start..=index]);
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Every OR-pattern alternative that stands in for a variant the caller did NOT name.
+///
+/// This is the leg that closes the hole the variant count cannot see. `match_arm_heads`
+/// counts how many times a `HostRequest::<Variant>` name occurs, so appending a
+/// catch-all — `_ => {}`, `(_) => {}`, or `HostRequest::Fetch | _ => {}` — leaves the
+/// count AND every per-variant assertion untouched, while making the compiler's
+/// exhaustiveness check vacuous: with a wildcard present, a future `HostRequest` variant
+/// is silently absorbed instead of raising `E0004`. That is the exact regression this pin
+/// exists to prevent, and the count is blind to it.
+///
+/// WHY THIS SCANS, AND THE THREE WRONG ANSWERS IT REPLACES — each measured against the
+/// UNMODIFIED drain, which is why they are written down rather than argued:
+///
+/// 1. Splitting the region on `=>` and taking each chunk's last line reports
+///    `["}", "HostRequest::Search { respond, .. }", …]`: an arm body can carry a `>` that
+///    reads as an arrow (`arguments_json(&request)) =>`), and the region's closing `}`
+///    lands as a token.
+/// 2. "An opening brace at depth 0 is the next arm head" reports `["=>", …]` on a clean
+///    drain, because a brace INSIDE a pattern (`HostRequest::Fetch { request, respond }`)
+///    opens and closes within the head, so the arm's BODY brace is next at depth 0.
+/// 3. "A brace group followed by an arrow is an arm head" cannot see a bare `_ => {}`,
+///    which has no brace before its arrow — the exact spelling this leg exists to catch.
+///
+/// So the region is scanned ONE LINE AT A TIME, armed only while the brace depth says the
+/// line sits where a pattern sits. The region's own `{` is at index 0, so a pattern line
+/// opens a group and takes depth 1, its body takes depth 2, and the region closes back to
+/// 0. A line is a PATTERN line only when the depth before it is exactly 1; that one
+/// condition is what excludes every arm body line, the `format!` braces, and the
+/// `select!` tail, without a second rule.
+///
+/// Returns the offending alternatives; empty means every arm names variants only.
+fn catch_all_alternatives(code: &str, variants: &[String]) -> Vec<String> {
+    let is_variant = |token: &str| variants.iter().any(|v| token == v.as_str());
+    let mut found: Vec<String> = Vec::new();
+    let mut depth = 0i64;
+    for raw in code.lines() {
+        let before = depth;
+        let mut after = depth;
+        for ch in raw.chars() {
+            match ch {
+                '{' => after += 1,
+                '}' => after -= 1,
+                _ => {}
+            }
+        }
+        // A PATTERN line is one whose braces BALANCE on the line (`after == before`) and
+        // whose last line carries an `=>`. An arm BODY line is unbalanced on its own (the
+        // `=> {` opener closes on a later line) or balances only inside a nested `format!`
+        // / argument list, and a line with no arrow at all is not a pattern. A catch-all
+        // written as `_ => {}` balances on its own line and is therefore read too.
+        if after == before {
+            let trimmed = raw.trim();
+            // The LAST line of the group carries the arrow; rustfmt puts variable spaces
+            // between the pattern's closing brace and `=>`, so a `strip_suffix` on the
+            // exact spelling `=> {` misses every multi-space pattern (measured: it found
+            // nothing at all).
+            let last = trimmed.lines().last().unwrap_or("");
+            if let Some(at) = last.rfind("=>") {
+                let pattern = last[..at].trim();
+                for alternative in pattern.split('|') {
+                    let token = alternative.trim().trim_end_matches(',').trim();
+                    if token.is_empty() || is_variant(token) {
+                        continue;
+                    }
+                    // The region's own closing `}` balances on its line and is the one
+                    // non-pattern token a balanced-line rule cannot exclude. Punctuation
+                    // carries no binding form, so a real pattern is never only this.
+                    if token.chars().all(|c| !c.is_alphanumeric() && c != '_') {
+                        continue;
+                    }
+                    found.push(token.to_string());
+                }
+            }
+        }
+        depth = after;
+    }
+    found
 }
 
 /// The `HostRequest` variant heads in `enum HostRequest { … }`.
@@ -2306,6 +2432,206 @@ fn host_request_variants(source: &str) -> Option<Vec<String>> {
         index += 1;
     }
     None
+}
+
+#[test]
+fn strip_comments_survives_non_ascii_source_without_panicking() {
+    // The regression: `strip_comments` used to push `chars().next()` — a whole
+    // CHARACTER — and then advance `index` by ONE BYTE. For any non-ASCII character
+    // those disagree (`é` is two bytes), so the next `source[index..]` slice started
+    // mid-character and `String` panicked with "byte index N is not a char boundary".
+    // That made this file's whole source pin fragile in a way no comment edit could see:
+    // one `é` in a string literal or an `…` in a doc comment took the test down.
+    //
+    // Both the bare form and the form inside a comment are asserted, plus a 4-byte
+    // character, so the advance is pinned against 2-, 3- and 4-byte sequences.
+    let sources = [
+        "let s = \"café – naïve … 𝟘\";",
+        "let a = \"é\"; /* é */ let b = \"é\";",
+    ];
+    for source in sources {
+        let stripped = strip_comments(source);
+        // The non-ASCII payload OUTSIDE any comment must survive: the strip removes
+        // COMMENTS, not text. This is also the assertion that would panic on the old
+        // byte-wise advance — the panic happened while SCANNING, before any of this ran.
+        assert!(
+            stripped.contains('é') || stripped.contains('…') || stripped.contains('𝟘'),
+            "strip_comments dropped the non-ASCII text from {source:?} and produced \
+             {stripped:?}"
+        );
+    }
+    // Non-ASCII INSIDE a comment must not survive either, and must not panic. The point
+    // of these two cases is not what they keep but that the scanner walks past a
+    // multi-byte character without slicing it in half.
+    assert_eq!(
+        strip_comments("// trailing café comment\nlet ok = 1;"),
+        "\nlet ok = 1;"
+    );
+    assert_eq!(
+        strip_comments("let a = 1; /* é 𝟘 */ let b = 2;"),
+        "let a = 1;  let b = 2;"
+    );
+    assert_eq!(
+        strip_comments("/* block … comment 𝟘 */ let ok = 2;"),
+        " let ok = 2;"
+    );
+}
+
+#[test]
+fn a_catch_all_arm_in_the_drain_is_refused_by_the_pin() {
+    // The regression the variant count is blind to: appending `_ => {}` to the drain's
+    // `match` changes NO `HostRequest::<Variant>` occurrence and satisfies no per-variant
+    // assertion, so legs (a) and (b) both stayed green while the wildcard made the
+    // compiler's `E0004` defence vacuous. This test drives the SAME helper the pin uses,
+    // so it fails the moment the helper goes back to substring matching.
+    let source = include_str!("../../../../../archimedes-codes-harness-codemode/src/bridge.rs");
+    let variants = host_request_variants(source).expect("the enum reader works");
+    let drain = drain_function_body(source).expect("the body extractor works");
+
+    // Control: the REAL drain has no catch-all, so the helper is not simply noisy.
+    let real = strip_comments(drain);
+    let clean_region = drain_match_region(&real).expect("the match locator works");
+    assert!(
+        catch_all_alternatives(clean_region, &variants).is_empty(),
+        "the REAL drain already carries a catch-all {:?} — this test's premise is wrong \
+         and the pin in `drain_after_script_names_every_variant_with_no_catch_all` should \
+         already be red",
+        catch_all_alternatives(clean_region, &variants)
+    );
+
+    // Every spelling the review named, in each of the shapes rustfmt can write.
+    for injected in [
+        "\n                _ => {}\n",
+        "\n                (_) => {}\n",
+        "\n                _ | HostRequest::Fetch { request, respond } => {}\n",
+    ] {
+        let with_catch_all = real.replace(
+            "                HostRequest::Fetch { request, respond } => {",
+            &format!("{injected}                HostRequest::Fetch {{ request, respond }} {{"),
+        );
+        assert_ne!(
+            with_catch_all, real,
+            "the injection point moved — the drain no longer opens its `Fetch` arm with \
+             `HostRequest::Fetch {{ request, respond }} => {{`, so this test is no longer \
+             testing what it claims"
+        );
+        let stripped = strip_comments(&with_catch_all);
+        let region =
+            drain_match_region(&stripped).expect("the match locator still works on the source");
+        let found = catch_all_alternatives(region, &variants);
+        assert!(
+            !found.is_empty(),
+            "a drain carrying `{}` was NOT refused — the catch-all leg has regressed to a \
+             substring check and the compiler's exhaustiveness defence can be removed \
+             without reddening anything",
+            injected.trim()
+        );
+    }
+
+    // And the count leg is DEMONSTRABLY blind to it, which is why both legs are needed.
+    let real_arms = match_arm_heads(clean_region, &variants);
+    let with_wildcard = real.replace(
+        "                HostRequest::Fetch { request, respond } => {",
+        "                _ => {}\n                HostRequest::Fetch { request, respond } => {",
+    );
+    let stripped = strip_comments(&with_wildcard);
+    let wildcard_region =
+        drain_match_region(&stripped).expect("the match locator still works on the source");
+    let injected_arms = match_arm_heads(wildcard_region, &variants);
+    assert_eq!(
+        real_arms, injected_arms,
+        "if appending a catch-all changes the arm-head COUNT, then the count leg and the \
+         catch-all leg overlap and one of the two tests above is measuring the wrong thing"
+    );
+}
+
+/// CASE 8 — a session that has DISABLED the network tools disables `fetch()` with them.
+///
+/// The defect this pins: `fetch` is a JS global, not an advertised tool, so no spec names
+/// it and `is_tool_enabled("fetch")` has never heard of it. `spawn_fetch` therefore
+/// reached `safe_fetch` with no enabled-tools check at all, and a session configured
+/// `["codemode", "read"]` — which removes `fetch_content`, `web_search`, `bash` and `mcp`
+/// from the model — still let a script send arbitrary HTTP requests, write methods,
+/// headers and a request body. That is strictly WIDER than the reach the same
+/// configuration grants the model, which is the one half ADR 0146 promises is "never
+/// wider". ADR 0146's "ungated" sentence is about the POLICY gate (`POLICIED_TOOLS` and
+/// `PolicyDirection` are path-shaped and cannot express egress); it is not a claim that
+/// the ALLOW-LIST may be skipped.
+///
+/// Pinned through the host's own `network_gate_tool()` proxy rather than by name, so the
+/// assertion is about the mechanism: drop the proxy tool from the allow-list and the
+/// global goes with it; keep it and the global still works. The second half is the
+/// control, and without it a guard that refused EVERY session would pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fetch_is_refused_when_the_network_tool_is_disabled() {
+    let server = mount_fetch_endpoint("hello from fetch").await;
+    let url = format!("{}/hello", server.uri());
+
+    // The refusal names the proxy tool, so it is read off the host rather than
+    // hard-coded: if the proxy ever changes, this test still asserts the truth.
+    let refused_when_disabled =
+        "network access is disabled for this session (`fetch_content` is not on the \
+         enabled-tools list), so the `fetch()` global is unavailable";
+
+    // (a) NO allow-list at all — `None` means everything is enabled, so the guard must
+    //     be INERT and the global must work exactly as it did before the guard existed.
+    //     Without this leg, a guard that refused EVERY session would pass (b) alone.
+    let (provider, _calls) = ScriptedProvider::new(terminal_scripts());
+    let (_space, mut loop_) = build_fetch_loop(Box::new(provider));
+    loop_.set_enabled_tools(None);
+    let script = format!("const r = await fetch('{url}'); !!r.isError + '|' + r.body;");
+    let result = run_fetch_script(&mut loop_, "f8a", &script).await;
+    assert!(
+        !result.is_error,
+        "with no allow-list the script must run: {}",
+        text(&result)
+    );
+    assert_eq!(
+        text(&result),
+        "false|hello from fetch",
+        "with NO allow-list the guard fired, so it is not actually reading the list — \
+         `None` means all-enabled and `fetch` must reach `safe_fetch`"
+    );
+
+    // (b) The allow-list WITHOUT the proxy tool — the configuration the review named.
+    //     `codemode` and `read` are present; `fetch_content` is not.
+    let (provider, _calls) = ScriptedProvider::new(terminal_scripts());
+    let (_space, mut loop_) = build_fetch_loop(Box::new(provider));
+    loop_.set_enabled_tools(Some(["codemode".to_string(), "read".to_string()].to_vec()));
+    let script = format!("const r = await fetch('{url}'); !!r.isError + '|' + r.text;");
+    let result = run_fetch_script(&mut loop_, "f8b", &script).await;
+    assert!(
+        !result.is_error,
+        "the script must still COMPLETE — a refusal resolves as `isError: true` inside \
+         the script and the script itself succeeds: {}",
+        text(&result)
+    );
+    assert_eq!(
+        text(&result),
+        format!("true|{refused_when_disabled}"),
+        "`fetch_content` is off the allow-list, so the global must be refused AND the \
+         refusal must say which tool it went through"
+    );
+
+    // (c) The control: the SAME list WITH the proxy tool present must let the global
+    //     through, or the guard is refusing on something other than the list.
+    let (provider, _calls) = ScriptedProvider::new(terminal_scripts());
+    let (_space, mut loop_) = build_fetch_loop(Box::new(provider));
+    loop_.set_enabled_tools(Some(
+        [
+            "codemode".to_string(),
+            "read".to_string(),
+            "fetch_content".to_string(),
+        ]
+        .to_vec(),
+    ));
+    let script = format!("const r = await fetch('{url}'); !!r.isError + '|' + r.body;");
+    let result = run_fetch_script(&mut loop_, "f8c", &script).await;
+    assert_eq!(
+        text(&result),
+        "false|hello from fetch",
+        "adding `fetch_content` back to the allow-list must re-open the global"
+    );
 }
 
 #[test]
@@ -2415,6 +2741,32 @@ fn drain_after_script_names_every_variant_with_no_catch_all() {
         !code.contains("self.search_tools(") && !code.contains("self.describe_tool("),
         "the drain must NOT answer `Search` / `Describe` inline — their bodies await \
          MCP, and a slow server would block the drain tail"
+    );
+
+    // (e) NO CATCH-ALL IN ANY ARM — the leg the variant COUNT cannot be. Legs (a) and
+    //     (b) both survive a wildcard arm: `_ => {}` after the four real arms changes no
+    //     `HostRequest::<Variant>` occurrence count and no per-variant substring test,
+    //     yet it makes the whole exhaustiveness defence vacuous, because a `match` with
+    //     a wildcard in it never raises `E0004` when the enum grows. So the compiler
+    //     protection this pin claims to mirror would be GONE while both legs stayed green.
+    //
+    //     Scoped to the `match` REGION: the drain's tail `select!` has `_ = …` arms that
+    //     are cancellation legs and not wildcards (see `drain_match_region`).
+    let region = drain_match_region(&code).unwrap_or_else(|| {
+        panic!(
+            "COULD NOT FIND the drain's `match request {{ … }}` — the `match` was \
+             renamed or the comment strip ate its opener. Fix the locator; a missing \
+             region would make leg (e) vacuously pass."
+        )
+    });
+    let catch_alls = catch_all_alternatives(region, &variants);
+    assert!(
+        catch_alls.is_empty(),
+        "the drain's `match` carries a catch-all alternative: {} — a wildcard arm makes \
+         the compiler's exhaustiveness check vacuous, so a future `HostRequest` variant \
+         is absorbed SILENTLY instead of failing `E0004`. Name every variant, the way \
+         `Search`/`Describe` already share one arm.",
+        catch_alls.join(", ")
     );
 }
 

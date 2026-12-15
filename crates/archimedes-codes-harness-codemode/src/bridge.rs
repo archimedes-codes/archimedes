@@ -101,6 +101,28 @@ pub trait CodemodeHost: Send + Sync {
     /// Whether `name` is callable from inside a codemode script (`ScriptAccess::Allowed`).
     fn is_script_callable(&self, name: &str) -> bool;
 
+    /// Which tool name the host uses to mean "a script may reach the network",
+    /// or `None` when this host has no such notion.
+    ///
+    /// `fetch()` is a JS GLOBAL and not an advertised tool, so `is_tool_enabled("fetch")`
+    /// has never heard of it and the enabled-tools filter cannot gate it by name. The
+    /// name this returns is therefore the PROXY the filter uses: the global is honoured
+    /// only while that tool is still on the session's allow-list.
+    ///
+    /// It answers `fetch_content` because that is the engine built-in whose `Mode::Raw`
+    /// path already calls `safe_fetch` (`archimedes-codes-harness-web/src/extract/mod.rs`),
+    /// and ADR 0146's whole argument for the global is that "a script can already reach
+    /// the network today" THROUGH IT. When a user removes `fetch_content` from
+    /// `enabled_tools` they have removed the network, and the global must go with it —
+    /// otherwise a session configured `["codemode", "read"]` keeps a second, wider door
+    /// (write methods, headers, a request body) open behind a tool the user disabled.
+    /// ADR 0146 says `fetch` is ungated because the policy vocabulary (`POLICIED_TOOLS`,
+    /// `PolicyDirection`) is path-shaped and cannot express egress; that is a claim about
+    /// the POLICY gate, not about the ALLOW-LIST, and this is the allow-list half.
+    fn network_gate_tool(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Run the host's policy / permission gate for a nested call.
     fn gate_nested<'a>(
         &'a self,
@@ -1041,6 +1063,33 @@ impl Bridge<'_> {
         // moves it to `settled`. Adding `start_row` here would double-register it.
         let mut row = NestedRow::starting(id, "fetch".to_string(), arguments_json(&request));
         Box::pin(async move {
+            // THE ALLOW-LIST LEG. `fetch` is a global, so the enabled-tools filter
+            // cannot reach it by name; it is reached THROUGH the host's network proxy
+            // tool instead (see `CodemodeHost::network_gate_tool`). Checked HERE, before
+            // the dispatch, so that BOTH callers are covered by ONE check: `run_script`'s
+            // `Fetch` arm and `drain_after_script`'s `Fetch` arm do not share a helper,
+            // and a guard bolted onto either one alone would leave the other half-open.
+            //
+            // Deliberately settled as an ERROR and not as a DENIAL: `settle` takes
+            // `denied` as a separate bool, and `NestedStatus::Denied` would make this row
+            // read as a POLICY refusal, while the policy gate is precisely what ADR 0146
+            // says has no vocabulary for egress. A refusal is a sentence, and
+            // `isError: true` with `details: {}` is the shape every other `tools.*`
+            // refusal carries — the same three keys a cancelled turn settles with.
+            if let Some(proxy) = self.host.network_gate_tool() {
+                if !self.host.is_tool_enabled(proxy) {
+                    let refusal = ToolResult::fail(
+                        format!(
+                            "network access is disabled for this session (`{proxy}` is not \
+                             on the enabled-tools list), so the `fetch()` global is unavailable"
+                        ),
+                        None,
+                    );
+                    row.settle(&refusal, false);
+                    let _ = respond.send(uniform_json(&row).to_string());
+                    return row;
+                }
+            }
             if self.turn.is_cancelled() {
                 row.settle(&cancelled_tool_result(), false);
                 let _ = respond.send(uniform_json(&row).to_string());

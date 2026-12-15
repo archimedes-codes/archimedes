@@ -57,11 +57,27 @@ headers, no body. The threat model widens by one door, not by one capability.
 
 ## The egress guarantee is `safe_fetch`, and the corridor is bookkeeping
 
-`fetch` is **ungated**, exactly as `fetch_content` and `web_search` are ungated today, because
-there is no policy vocabulary in which to express an egress restriction at all:
+`fetch` is **ungated by the POLICY gate**, exactly as `fetch_content` and `web_search` are
+ungated today, because there is no policy vocabulary in which to express an egress
+restriction at all:
 `POLICIED_TOOLS` is seven filesystem/shell names and `PolicyDirection` has exactly three variants —
 `Read`, `Write`, `Shell` — all path-shaped (`archimedes-codes-harness-worker/src/harness/loop/gate.rs`).
 Adding `fetch` to that table is not possible without inventing a direction.
+
+**Ungated by the policy gate is NOT the same as ungated by the allow-list**, and the
+distinction is load-bearing. `spawn_fetch` checks the session's `enabled_tools` through a
+new `CodemodeHost::network_gate_tool()` — the host names the tool that stands for "a
+script may reach the network", `fetch_content` on this host — and refuses the global while
+that tool is off the list. Without it, a session configured `["codemode", "read"]`, which
+removes `fetch_content`, `web_search`, `bash` and `mcp` from the model, would still let a
+script send HTTP requests with a body: strictly **wider** than the reach the same
+configuration grants the model, which breaks the one half of ADR 0089 this ADR keeps. The
+check sits in `spawn_fetch`, not in either caller, so `run_script`'s `Fetch` arm and
+`drain_after_script`'s `Fetch` arm are both covered by one check; it settles as an
+`isError` refusal and not as a `Denied` row, because `Denied` would read as a policy
+verdict and the policy gate is precisely what has no egress vocabulary. Pinned by
+`fetch_is_refused_when_the_network_tool_is_disabled`, whose third leg is the control:
+adding `fetch_content` back to the list re-opens the global.
 
 So the request leaves through `safe_fetch` and inherits its SSRF guard and nothing else — http/https
 only, re-checked per hop; the pre-resolve + blocklist on every resolved address; DNS pinning against
@@ -80,6 +96,13 @@ contributes observability, not safety.
 - A script's network reach is unchanged in KIND and widened in SHAPE. The honest sentence is
   "a script can already make an HTTP GET through `fetch_content`; `fetch` adds a global, write
   methods, headers and a body."
+- **A script's network reach now FOLLOWS the allow-list.** `network_gate_tool()` names the tool
+  that stands for egress (`fetch_content`), and the global is refused while it is off
+  `enabled_tools`. This is the correction Greptile's review of this PR found: the first cut
+  reached `safe_fetch` with no allow-list check at all, on the reading that "ungated" covered
+  both gates. It covers only the policy gate. ADR 0089's "never wider" half is about reach
+  relative to the model, and a script holding a network door the model's own configuration
+  had closed is wider by definition.
 - `fetch` is deliberately NOT discoverable through `searchTools` / `describeTool`: both read
   `ALL_TOOLS`, which `install_world` builds from the advertised spec set, and a global is not a
   spec. The model learns `fetch` from `CODEMODE_DESCRIPTION` alone. That is a real

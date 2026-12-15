@@ -45,6 +45,23 @@ impl CodemodeHost for LoopCodemodeHost<'_> {
         script_access(&self.loop_.tool_registry, name).is_callable()
     }
 
+    /// The allow-list proxy for the `fetch()` global: the engine built-in whose
+    /// `Mode::Raw` path already leaves through `safe_fetch`.
+    ///
+    /// ADR 0146 justifies the global on the ground that "a script can already reach the
+    /// network today, as `await tools.fetch_content({ url, mode: \"raw\" })`". That
+    /// sentence is only true while `fetch_content` is ENABLED — so when a session's
+    /// `enabled_tools` drops it, the global must go with it. Without this, a session
+    /// configured `["codemode", "read"]` removes `fetch_content`, `web_search`, `bash`
+    /// and `mcp` from the model and still lets a script send arbitrary HTTP requests,
+    /// which is strictly wider than the reach the same configuration grants the model.
+    ///
+    /// `None` from `is_tool_enabled` means "no allow-list, everything enabled", so the
+    /// guard is inert unless a session has actually restricted tools.
+    fn network_gate_tool(&self) -> Option<&'static str> {
+        Some("fetch_content")
+    }
+
     fn gate_nested<'a>(
         &'a self,
         call: &'a ToolCall,
