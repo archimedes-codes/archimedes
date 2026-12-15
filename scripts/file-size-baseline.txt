@@ -7,7 +7,7 @@
 2007	src-tauri/src/agent/session/naming.rs
 1506	src-tauri/src/agent/session/mod.rs
 1370	src/store/sessions.ts
-1285	src-tauri/src/config.rs
+1291	src-tauri/src/config.rs
 1201	src-tauri/src/commands/settings.rs
 1168	src-tauri/src/commands/agents.rs
 1141	src-tauri/src/agent/session/router.rs
@@ -15,5 +15,6 @@
 905	src-tauri/src/commands/tray.rs
 797	src-tauri/src/commands/skill_remotes.rs
 756	src/components/chat/MessageList.tsx
+750	src-tauri/src/config/settings_types.rs
 748	src-tauri/src/agent/session/chat_session.rs
 735	src-tauri/src/commands/tasks.rs

@@ -28,5 +28,7 @@ pub mod client;
 pub mod crypto;
 pub mod ids;
 pub mod schema;
+pub mod settings;
 pub mod store;
 pub mod sync;
+pub mod sync_loop;

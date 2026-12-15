@@ -24,6 +24,16 @@
 //! `tests/fulcrum_seams.rs` pins the values that cross the IPC boundary. Change these
 //! WITH the wire, never ahead of it.
 //!
+//! ⚠ THOSE FIGURES ARE RE-MEASURED AT THE `lever` FIELD'S COMMIT, and the `lever` field
+//! moved two of them: 33 fields, 32 serialized camelCase keys, and STILL 29 required —
+//! because `lever?` is OPTIONAL in `AppSettings`, the posture `linux?` takes and for
+//! `linux?`'s stated reason (nine hand-written literals across six test files, plus the
+//! fixture's `DEFAULT_SETTINGS`, plus `APP_SETTINGS_FIELDS` and its deliberate
+//! `toHaveLength(28)`; a REQUIRED key reddens all of them). That is why `lever` is optional
+//! there and not required here. `LeverSettings` is a NEW type declared beside the ones
+//! above and re-exported from `config.rs`, so `crate::config::LeverSettings` resolves the
+//! way `crate::config::Settings` does.
+//!
 //! ⚠ THESE THREE FIGURES WERE RE-MEASURED, NOT INCREMENTED — 28/27/26 is what this block
 //! claimed before the 31/30/28 rewrite, and the struct had already grown past it without the
 //! header moving
@@ -732,6 +742,76 @@ pub struct Settings {
     /// catalog under `<harness.id>/<modelId>`.
     #[serde(default)]
     pub external_harnesses: Vec<ExternalHarnessConfig>,
+    /// The lever client's OWN sub-document (Settings → Sync), and the ONLY part of
+    /// `Settings` that syncs.
+    ///
+    /// WHY A SUB-DOCUMENT AND NOT THE WHOLE STRUCT. lever stores this value as an
+    /// opaque `json.RawMessage` it never opens — "lever is a dumb store here and
+    /// stays one… it is the CLIENT's boundary" — so the client chooses what to
+    /// travel, and choosing everything would push the app's entire configuration
+    /// (API keys in `providers`, every MCP server's command line, the file policy)
+    /// to a second machine on FIRST use, which is not what anyone asked for and is
+    /// not recoverable from the far side. [`LeverSettings`] is the whole of it.
+    ///
+    /// LAST in the struct so the field order matches `src/lib/tauri/types.ts`'s
+    /// `AppSettings`, whose last key is `externalHarnesses`: that file's header
+    /// makes the order contractual between the two, and it is OPTIONAL THERE
+    /// (`lever?: LeverSettings`) for the same reason `linux?` is — nine
+    /// hand-written `AppSettings` literals across six test files, plus
+    /// `DEFAULT_SETTINGS` in the fixture, and a required key reddens all of them
+    /// plus two ratchets whose failure message is a key-set mismatch rather than a
+    /// count mismatch.
+    #[serde(default)]
+    pub lever: LeverSettings,
+}
+
+/// The lever client's sync preferences — the sub-document that travels.
+///
+/// THREE FLAGS AND NOTHING ELSE, on purpose: the payload a second device receives
+/// is decided here, and "which model did I pick" is not part of syncing a client.
+/// See [`Settings::lever`] for why the whole `Settings` struct is not the payload.
+///
+/// ⚠ **`enabled: false` IS THE SHIPPING DEFAULT AND IT IS THE PROPERTY THIS WHOLE
+/// FEATURE RESTS ON.** The integration sends the user's state to a server THEY
+/// configured, so it is opt-in: a fresh install has never heard of lever, holds no
+/// device credential, and must send NOTHING until a person pairs and then turns it
+/// on. `lever::sync_loop`'s first act on every tick is to read this flag, so `false`
+/// means no request leaves the process at all — not "a request that does nothing".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeverSettings {
+    /// Whether the client syncs at all. **`false` on a fresh install** — see the
+    /// struct's doc.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Notify on this device when another device asks a question (lever's
+    /// notification route). Opt-in per flag, so a person who wants the corpus but
+    /// not the pings can say so.
+    #[serde(default)]
+    pub notify_questions: bool,
+    /// Notify on this device when another device finishes a session. Same argument.
+    #[serde(default)]
+    pub notify_finished: bool,
+}
+
+/// HAND-WRITTEN (do NOT `#[derive(Default)]`).
+///
+/// A derived `Default` on this struct would happen to give `enabled: false` today,
+/// because `bool`'s own default is `false` — and that is EXACTLY why it must not be
+/// used: the value would be an artefact of field order rather than a decision, it
+/// would look correct, and reordering the three fields (or inserting a non-`bool`
+/// first) would change what a fresh install ships with NO compile error and NO
+/// reddened test. `enabled: false` is the property that keeps the whole integration
+/// opt-in on a fresh install, so it is stated as a literal here where it can be
+/// read and changed by someone who means to.
+impl Default for LeverSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            notify_questions: false,
+            notify_finished: false,
+        }
+    }
 }
 
 impl Settings {
@@ -808,6 +888,13 @@ impl Default for Settings {
             // an OS login entry that survives this app. See the field's doc comment.
             start_at_login: false,
             external_harnesses: Vec::new(),
+            // THE THIRD EDIT SITE, and omitting it is a COMPILE ERROR rather than
+            // a silently wrong default: `Settings` deliberately does NOT
+            // `#[derive(Default)]`, so this literal is exhaustive and a new field
+            // cannot be added to the struct without a line here. See the field's
+            // doc for why it is a sub-document and why `enabled: false` is the
+            // shipping default.
+            lever: LeverSettings::default(),
         }
     }
 }
@@ -1384,5 +1471,63 @@ mod tests {
                 rules: Vec::new(),
             }
         );
+    }
+
+    /// THE OPT-IN DEFAULT, pinned where it is decided rather than at the call site.
+    ///
+    /// `lever::sync_loop` reads `Settings::lever.enabled` before it builds a client, so
+    /// this `false` is the whole of "a fresh install sends nothing to a server the user
+    /// has not configured". A derived `Default` would have passed this test by accident
+    /// and would keep passing it while meaning something else, which is why
+    /// `LeverSettings`'s default is hand-written — and why the pin belongs here.
+    #[test]
+    fn lever_sync_ships_off_so_a_fresh_install_sends_nothing() {
+        let lever = LeverSettings::default();
+        assert!(!lever.enabled, "the lever integration is opt-in");
+        assert!(!lever.notify_questions);
+        assert!(!lever.notify_finished);
+        // The field on the document reads the same `false`: the hand-written
+        // `impl Default for Settings` must reach `LeverSettings::default()` and not
+        // a hand-rolled `LeverSettings { enabled: true, … }`.
+        assert!(!Settings::default().lever.enabled);
+    }
+
+    /// A pre-feature file — no `lever` key at all — parses to OFF, and the key is
+    /// camelCase and emitted unconditionally once a person turns it on.
+    #[test]
+    fn a_pre_feature_file_with_no_lever_key_parses_to_off_and_the_key_round_trips() {
+        let legacy: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
+        assert_eq!(legacy.lever, LeverSettings::default());
+        assert!(!legacy.lever.enabled);
+
+        let on = Settings {
+            lever: LeverSettings {
+                enabled: true,
+                notify_questions: false,
+                notify_finished: true,
+            },
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&on).unwrap();
+        assert!(json.contains("\"lever\""), "missing key in {json}");
+        assert!(
+            json.contains("\"enabled\":true") && json.contains("\"notifyFinished\":true"),
+            "the sub-document must serialize camelCase: {json}"
+        );
+        // ⚠ Only the sub-document is here — this is the "only the `lever` sub-document
+        // syncs" claim read from the SERIALIZED shape, and it is what makes the
+        // projection in `lever/settings.rs` a projection rather than a passthrough.
+        let document: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            document["lever"],
+            serde_json::json!({
+                "enabled": true,
+                "notifyQuestions": false,
+                "notifyFinished": true,
+            }),
+            "the synced sub-document is exactly these three keys"
+        );
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, on);
     }
 }

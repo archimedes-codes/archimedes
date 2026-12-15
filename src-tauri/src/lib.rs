@@ -801,6 +801,10 @@ pub fn run() {
                     "could not resolve the platform data dir".into()
                 },
             )?;
+            // Cloned BEFORE `config_dir` moves into `setup_dirs_with_factory_refresher`
+            // below: the settings sync loop reads the SAME directory, and the resolver
+            // runs once so the two cannot disagree about which one it is.
+            let lever_config_dir = config_dir.clone();
             // The production entry: the shared core WITH the credential
             // refresher (`setup_dirs_with_factory` is the test-facing entry
             // and starts NO loop — see the seam's docs).
@@ -821,6 +825,25 @@ pub fn run() {
             if let Err(reason) = commands::tray::install(app) {
                 crate::agent::debuglog::log(&format!(
                     "tray: not installed ({reason}) — the app is unaffected"
+                ));
+            }
+
+            // The lever settings sync loop (Task 7), and its ONLY construction site.
+            // The SAME DISCIPLINE as the tray block above: an `Err` is "no loop",
+            // never fatal — the reason is logged and the app runs on. A settings sync
+            // that cannot start is a degraded feature, and every other setting still
+            // applies, so startup must not fail over it.
+            //
+            // ⚠ `install` is SYNC and DECLINES rather than spawning blind, following
+            // `provider_auth::production_refresher_factory`'s documented decision:
+            // `tokio::spawn` PANICS with no reactor current, so the runtime is checked
+            // BEFORE the spawn and the check's failure is the `Err` this arm logs. The
+            // handle is dropped on purpose — the loop is a daemon with nothing to
+            // cancel it, and a stored `JoinHandle` would only invite a `join().await`
+            // that never returns.
+            if let Err(reason) = lever::sync_loop::install(lever_config_dir) {
+                crate::agent::debuglog::log(&format!(
+                    "lever sync: not started ({reason}) — the app is unaffected"
                 ));
             }
 

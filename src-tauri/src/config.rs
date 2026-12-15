@@ -79,7 +79,8 @@ pub use archimedes_codes_harness::web::config::WebSettings;
 pub use archimedes_codes_harness::config_types::{AgentOverrideFields, OidcConfig, ProviderConfig};
 mod settings_types;
 pub use settings_types::{
-    ChatFilePolicy, ChatSettings, ExternalHarnessConfig, FontSettings, LinuxSettings, Settings,
+    ChatFilePolicy, ChatSettings, ExternalHarnessConfig, FontSettings, LeverSettings,
+    LinuxSettings, Settings,
 };
 
 fn settings_path(config_dir: &Path) -> PathBuf {
@@ -1452,6 +1453,23 @@ mod tests {
             // every serialized key and has never named `closeToTray` either.
             start_at_login: true,
             external_harnesses: Vec::new(),
+            // ⚠ THIS IS THE ONE LINE THE `lever` FIELD COSTS THIS FILE, and the file
+            // is ledgered at 1285 code lines in `scripts/file-size-baseline.txt`, so
+            // the rise is recorded with `check-file-size.sh --update` and belongs in
+            // the PR body. It is the ratchet working as designed: this literal is
+            // EXHAUSTIVE (no `..Settings::default()` base — every sibling in the crate
+            // carries one, which is why only this file rose), so a new `Settings` field
+            // cannot be added anywhere in the crate without a line here.
+            //
+            // `true`, NOT the `false` default, on the same rule `chat_enabled` and
+            // `close_to_tray` above: a field seeded with its own default proves nothing
+            // about being serialized, and `lever_sync_ships_off_so_a_fresh_install_sends_nothing`
+            // in `config/settings_types.rs` is the defaulting pin.
+            lever: LeverSettings {
+                enabled: true,
+                notify_questions: false,
+                notify_finished: true,
+            },
         };
         let json = serde_json::to_string(&settings).unwrap();
         for key in [
