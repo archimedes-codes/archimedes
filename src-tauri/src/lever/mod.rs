@@ -24,6 +24,7 @@
 // LATER waves, and each of them arrives with the file it names. `sync_loop` is
 // spelled that way and not `loop` because `loop` is a Rust keyword — `rustc`
 // rejects `pub mod loop;` with "expected identifier, found keyword".
+pub mod client;
 pub mod crypto;
 pub mod ids;
 pub mod schema;
