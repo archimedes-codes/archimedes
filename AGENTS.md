@@ -55,22 +55,22 @@ delete the block first, then re-grep each symbol it used before dropping the
 import line** — the reverse order breaks the build mid-edit with no hint which
 block still needed it.
 
-`cd src-tauri && cargo test` is not a substitute for the root run, though the
-old reason is now false: there used to be a second workspace member
-(`crates/fulcrum-core`) that a member-scoped run would quietly skip, and the
-crate is a **crates.io-pinned dependency** now, so this checkout has exactly ONE
-member and the two commands run the same suite. **The crate's own tests are no
-longer runnable from this repo at all** — they run in
-`archimedes-codes/fulcrum`'s CI. What remains true is the discipline
-underneath: a command that checks less than you think still exits 0, so read
-what a run actually selected.
+Run `cargo …` from the repo root, not from `src-tauri/`: `src-tauri` is one of
+EIGHT workspace members, not the only one, and a `cd`-scoped run checks one
+eighth of them. The reason is newer than the old one and different in kind — the
+engine used to be a **crates.io-pinned** dependency in this checkout, so a
+member-scoped run was the same suite either way; it has since moved IN as seven
+members under `crates/` (the engine's own CI, `archimedes-codes/fulcrum`, is
+retired and no longer runs them). So the discipline underneath is unchanged: a
+command that checks less than you think still exits 0, so read what a run
+actually selected.
 
-`cargo test -p fulcrum-harness` **fails here** with `package fulcrum-harness
-cannot be tested because it requires dev-dependencies and is not a member of the
-workspace`. That is correct, not a breakage: clone
-`https://github.com/archimedes-codes/fulcrum` (or point `.cargo/config.toml` at
-a sibling checkout — see `.cargo/config.toml.example`) and run `cargo test`
-there.
+`cargo test -p fulcrum-harness` **fails here** — but not the way this used to
+warn: the package `did not match any packages`, because the rename came with the
+move and nothing in this repo carries the old name. The engine IS a member now,
+so `cargo test -p archimedes-codes-harness` (the umbrella) and its six
+sub-crates build and run their own tests from here, in this workspace, with no
+clone and no `.cargo/config.toml`.
 
 When a change moves code between the two packages, what matters is test
 **names**, not totals, and **any test count is compiler-derived or it is

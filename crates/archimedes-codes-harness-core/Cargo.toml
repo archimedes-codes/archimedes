@@ -2,9 +2,9 @@
 name = "archimedes-codes-harness-core"
 version = "0.12.12"
 edition = "2021"
-description = "Core platform-neutral Fulcrum agent harness: in-process AgentLoop, providers, provider_auth, compaction, events, persistence, and tool traits (desktop + mobile)"
+description = "Core platform-neutral Archimedes Codes agent harness: in-process AgentLoop, providers, provider_auth, compaction, events, persistence, and tool traits (desktop + mobile)"
 license = "MIT"
-repository = "https://github.com/archimedes-codes/fulcrum"
+repository = "https://github.com/archimedes-codes/archimedes"
 keywords = ["ai", "agent", "harness", "llm"]
 categories = ["artificial-intelligence", "asynchronous", "network-programming", "api-bindings"]
 

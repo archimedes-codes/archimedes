@@ -2,9 +2,9 @@
 name = "archimedes-codes-harness-worker"
 version = "0.12.12"
 edition = "2021"
-description = "Out-of-process stdio JSONL Worker runtime, Supervisor manager, subagent orchestration, and full desktop AgentLoop for the Fulcrum agent harness (desktop only)"
+description = "Out-of-process stdio JSONL Worker runtime, Supervisor manager, subagent orchestration, and full desktop AgentLoop for the Archimedes Codes agent harness (desktop only)"
 license = "MIT"
-repository = "https://github.com/archimedes-codes/fulcrum"
+repository = "https://github.com/archimedes-codes/archimedes"
 keywords = ["ai", "agent", "harness", "worker", "subagent"]
 categories = ["artificial-intelligence", "asynchronous"]
 

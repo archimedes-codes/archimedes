@@ -2,9 +2,9 @@
 name = "archimedes-codes-harness-coding"
 version = "0.12.12"
 edition = "2021"
-description = "Coding tools, filesystem/shell sandbox, boundary/policy/permission engine, childproc hygiene, and skills/agents discovery for the Fulcrum agent harness (desktop only)"
+description = "Coding tools, filesystem/shell sandbox, boundary/policy/permission engine, childproc hygiene, and skills/agents discovery for the Archimedes Codes agent harness (desktop only)"
 license = "MIT"
-repository = "https://github.com/archimedes-codes/fulcrum"
+repository = "https://github.com/archimedes-codes/archimedes"
 keywords = ["ai", "agent", "harness", "sandbox", "tools"]
 categories = ["artificial-intelligence", "asynchronous", "command-line-utilities"]
 

@@ -2,9 +2,9 @@
 name = "archimedes-codes-harness-mcp"
 version = "0.12.12"
 edition = "2021"
-description = "MCP client (stdio + streamable HTTP transports, OAuth 2.1, server manager, mcp proxy tool) for the Fulcrum agent harness (desktop only)"
+description = "MCP client (stdio + streamable HTTP transports, OAuth 2.1, server manager, mcp proxy tool) for the Archimedes Codes agent harness (desktop only)"
 license = "MIT"
-repository = "https://github.com/archimedes-codes/fulcrum"
+repository = "https://github.com/archimedes-codes/archimedes"
 keywords = ["ai", "agent", "harness", "mcp", "oauth"]
 categories = ["artificial-intelligence", "asynchronous", "network-programming"]
 
