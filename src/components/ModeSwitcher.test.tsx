@@ -13,20 +13,18 @@ vi.mock("@/lib/update", () => ({
 
 const mockedCheck = vi.mocked(checkUpdate);
 
-/** The two new props are REQUIRED rather than defaulted on purpose: a default
- *  here would be a second copy of the backend's `default_true` /
- *  `default_primary_mode`, and the settings object is the only source that
- *  should decide. `App` supplies the backend defaults while settings are still
- *  loading, so a test spelling them out is describing a real document.
+/** `chatEnabled` / `onSelectChat` are REQUIRED rather than defaulted on purpose:
+ *  a default here would be a second copy of the backend's `default_true` /
+ *  `default_primary_mode`, and the settings object is the only source that should
+ *  decide. `App` supplies the backend defaults while settings are still loading,
+ *  so a test spelling them out is describing a real document.
  *
- *  `chatEnabled` / `onSelectChat` join for the same reason — the third Client
- *  Mode is a first-class segment, not a special case the component guesses at. */
+ *  The third Client Mode is a first-class segment, not a special case the
+ *  component guesses at. */
 const PROPS = {
   primaryMode: "spaces",
-  mailEnabled: true,
   chatEnabled: true,
   onSelectSpaces: () => {},
-  onSelectMail: () => {},
   onSelectChat: () => {},
   onToggleSettings: () => {},
 } as const;
@@ -49,14 +47,13 @@ afterEach(() => {
 });
 
 describe("ModeSwitcher", () => {
-  it("renders Spaces, Mail, Chat, and Settings segments with correct aria-pressed in spaces mode", () => {
+  it("renders Spaces, Chat, and Settings segments with correct aria-pressed in spaces mode", () => {
     render(
       <ModeSwitcher
         mode="spaces"
         currentView="workspace"
         {...PROPS}
         onSelectSpaces={vi.fn()}
-        onSelectMail={vi.fn()}
         onSelectChat={vi.fn()}
         onToggleSettings={vi.fn()}
       />,
@@ -66,56 +63,52 @@ describe("ModeSwitcher", () => {
     expect(switcher).toBeTruthy();
 
     const spaces = screen.getByRole("button", { name: "Spaces" });
-    const mail = screen.getByRole("button", { name: "Mail" });
     const chat = screen.getByRole("button", { name: "Chat" });
     const settings = screen.getByRole("button", { name: "Settings" });
 
     expect(spaces.getAttribute("aria-pressed")).toBe("true");
-    expect(mail.getAttribute("aria-pressed")).toBe("false");
     expect(chat.getAttribute("aria-pressed")).toBe("false");
     expect(settings.getAttribute("aria-pressed")).toBe("false");
     expect(spaces.className).toContain("bg-selected");
-    expect(mail.className).not.toContain("bg-selected");
     expect(chat.className).not.toContain("bg-selected");
     expect(settings.className).not.toContain("bg-selected");
   });
 
-  it("marks Mail pressed in mail mode and Settings pressed when currentView is settings", () => {
+  it("marks Chat pressed in chat mode and Settings pressed when currentView is settings", () => {
     const { rerender } = render(
       <ModeSwitcher
-        mode="mail"
+        mode="chat"
         currentView="workspace"
         {...PROPS}
         onSelectSpaces={vi.fn()}
-        onSelectMail={vi.fn()}
+        onSelectChat={vi.fn()}
         onToggleSettings={vi.fn()}
       />,
     );
 
     expect(screen.getByRole("button", { name: "Spaces" }).getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByRole("button", { name: "Mail" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Chat" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: "Settings" }).getAttribute("aria-pressed")).toBe("false");
 
     rerender(
       <ModeSwitcher
-        mode="mail"
+        mode="chat"
         currentView="settings"
         {...PROPS}
         onSelectSpaces={vi.fn()}
-        onSelectMail={vi.fn()}
+        onSelectChat={vi.fn()}
         onToggleSettings={vi.fn()}
       />,
     );
 
     expect(screen.getByRole("button", { name: "Spaces" }).getAttribute("aria-pressed")).toBe("false");
-    expect(screen.getByRole("button", { name: "Mail" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("button", { name: "Chat" }).getAttribute("aria-pressed")).toBe("false");
     expect(screen.getByRole("button", { name: "Settings" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: "Settings" }).className).toContain("bg-selected");
   });
 
-  it("invokes onSelectSpaces, onSelectMail, onSelectChat, and onToggleSettings on click", () => {
+  it("invokes onSelectSpaces, onSelectChat, and onToggleSettings on click", () => {
     const onSelectSpaces = vi.fn();
-    const onSelectMail = vi.fn();
     const onSelectChat = vi.fn();
     const onToggleSettings = vi.fn();
     render(
@@ -124,54 +117,18 @@ describe("ModeSwitcher", () => {
         currentView="workspace"
         {...PROPS}
         onSelectSpaces={onSelectSpaces}
-        onSelectMail={onSelectMail}
         onSelectChat={onSelectChat}
         onToggleSettings={onToggleSettings}
       />,
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Spaces" }));
-    fireEvent.click(screen.getByRole("button", { name: "Mail" }));
     fireEvent.click(screen.getByRole("button", { name: "Chat" }));
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
 
     expect(onSelectSpaces).toHaveBeenCalledTimes(1);
-    expect(onSelectMail).toHaveBeenCalledTimes(1);
     expect(onSelectChat).toHaveBeenCalledTimes(1);
     expect(onToggleSettings).toHaveBeenCalledTimes(1);
-  });
-
-  it("shows a blue notification dot on Mail only when unreadMailCount > 0", () => {
-    const { rerender } = render(
-      <ModeSwitcher
-        mode="spaces"
-        currentView="workspace"
-        unreadMailCount={0}
-        {...PROPS}
-        onSelectSpaces={vi.fn()}
-        onSelectMail={vi.fn()}
-        onToggleSettings={vi.fn()}
-      />,
-    );
-
-    expect(screen.queryByTestId("mail-mode-dot")).toBeNull();
-
-    rerender(
-      <ModeSwitcher
-        mode="spaces"
-        currentView="workspace"
-        unreadMailCount={3}
-        {...PROPS}
-        onSelectSpaces={vi.fn()}
-        onSelectMail={vi.fn()}
-        onToggleSettings={vi.fn()}
-      />,
-    );
-
-    const dot = screen.getByTestId("mail-mode-dot");
-    expect(dot.getAttribute("data-indicator")).toBe("attention");
-    expect(dot.className).toContain("bg-attention");
-    expect(dot.closest("button")).toBe(screen.getByRole("button", { name: "Mail" }));
   });
 
   it("renders the attention dot on Settings when an update is pending", async () => {
@@ -187,7 +144,7 @@ describe("ModeSwitcher", () => {
         currentView="workspace"
         {...PROPS}
         onSelectSpaces={vi.fn()}
-        onSelectMail={vi.fn()}
+        onSelectChat={vi.fn()}
         onToggleSettings={vi.fn()}
       />,
     );
@@ -203,101 +160,61 @@ describe("ModeSwitcher", () => {
     expect(dot.closest("button")).toBe(screen.getByRole("button", { name: "Settings" }));
   });
 
-  describe("primary mode ordering, the two feature toggles, and the grid", () => {
-    it("renders Spaces, Chat, Mail, Settings when Spaces is primary", () => {
+  describe("primary mode ordering, the feature toggle, and the grid", () => {
+    it("renders Spaces, Chat, Settings when Spaces is primary", () => {
       render(
         <ModeSwitcher
           mode="spaces"
           currentView="workspace"
           {...PROPS}
           primaryMode="spaces"
-          mailEnabled
           chatEnabled
         />,
       );
-      expect(order()).toEqual(["Spaces", "Chat", "Mail", "Settings"]);
+      expect(order()).toEqual(["Spaces", "Chat", "Settings"]);
     });
 
-    it("renders Mail, Spaces, Chat when Mail is primary — Settings stays LAST", () => {
-      render(
-        <ModeSwitcher
-          mode="spaces"
-          currentView="workspace"
-          {...PROPS}
-          primaryMode="mail"
-          mailEnabled
-          chatEnabled
-        />,
-      );
-      // The order is a DOM-order fact, not a CSS one: keyboard focus and a
-      // screen reader follow this, so a `order:` utility would pass a
-      // visual-only test and fail this one.
-      expect(order()).toEqual(["Mail", "Spaces", "Chat", "Settings"]);
-    });
-
-    it("renders Chat, Spaces, Mail when Chat is primary — the fixed tail order is Spaces, Mail", () => {
+    it("renders Chat, Spaces when Chat is primary — Settings stays LAST", () => {
       render(
         <ModeSwitcher
           mode="spaces"
           currentView="workspace"
           {...PROPS}
           primaryMode="chat"
-          mailEnabled
           chatEnabled
         />,
       );
-      // The ordering RULE: primary first, then the remaining workspace modes in
-      // the default order spaces, chat, mail with the primary removed.
-      expect(order()).toEqual(["Chat", "Spaces", "Mail", "Settings"]);
+      // The order is a DOM-order fact, not a CSS one: keyboard focus and a
+      // screen reader follow this, so a `order:` utility would pass a
+      // visual-only test and fail this one.
+      expect(order()).toEqual(["Chat", "Spaces", "Settings"]);
     });
 
-    it("drops the Mail segment entirely when Mail is disabled, leaving three columns", () => {
+    it("drops the Chat segment entirely when Chat is disabled, leaving two columns", () => {
       render(
         <ModeSwitcher
           mode="spaces"
           currentView="workspace"
           {...PROPS}
           primaryMode="spaces"
-          mailEnabled={false}
-          chatEnabled
-        />,
-      );
-      expect(screen.queryByRole("button", { name: "Mail" })).toBeNull();
-      expect(order()).toEqual(["Spaces", "Chat", "Settings"]);
-      // The grid follows the segments RENDERED, so no empty cell is left where
-      // the button used to be.
-      const grid = screen
-        .getByTestId("mode-switcher")
-        .querySelector(".grid-cols-3");
-      expect(grid).not.toBeNull();
-      expect(
-        screen.getByTestId("mode-switcher").querySelector(".grid-cols-4"),
-      ).toBeNull();
-    });
-
-    it("drops the Chat segment when Chat is disabled, leaving three columns", () => {
-      render(
-        <ModeSwitcher
-          mode="spaces"
-          currentView="workspace"
-          {...PROPS}
-          primaryMode="spaces"
-          mailEnabled
           chatEnabled={false}
         />,
       );
       expect(screen.queryByRole("button", { name: "Chat" })).toBeNull();
-      expect(order()).toEqual(["Spaces", "Mail", "Settings"]);
+      expect(order()).toEqual(["Spaces", "Settings"]);
+      // The grid follows the segments RENDERED, so no empty cell is left where
+      // the button used to be.
+      const grid = screen
+        .getByTestId("mode-switcher")
+        .querySelector(".grid-cols-2");
+      expect(grid).not.toBeNull();
       expect(
         screen.getByTestId("mode-switcher").querySelector(".grid-cols-3"),
-      ).not.toBeNull();
-      expect(
-        screen.getByTestId("mode-switcher").querySelector(".grid-cols-4"),
       ).toBeNull();
     });
 
-    it("drops Mail even when Mail is the PRIMARY mode — the toggle wins over the order", () => {
-      // The reachable combination: pick Mail as primary, then turn Mail off.
+    it("drops Chat even when Chat is the PRIMARY mode — the toggle wins over the order", () => {
+      // The reachable combination: pick Chat as primary, then turn Chat off.
       // `primaryMode` says nothing about a mode that is not rendered, and the
       // rail must never offer a mode the person has disabled.
       render(
@@ -305,72 +222,40 @@ describe("ModeSwitcher", () => {
           mode="spaces"
           currentView="workspace"
           {...PROPS}
-          primaryMode="mail"
-          mailEnabled={false}
-          chatEnabled
-        />,
-      );
-      expect(screen.queryByRole("button", { name: "Mail" })).toBeNull();
-      expect(order()).toEqual(["Spaces", "Chat", "Settings"]);
-    });
-
-    it("drops Chat even when Chat is the PRIMARY mode — the same rule, second mode", () => {
-      render(
-        <ModeSwitcher
-          mode="spaces"
-          currentView="workspace"
-          {...PROPS}
           primaryMode="chat"
-          mailEnabled
           chatEnabled={false}
         />,
       );
       expect(screen.queryByRole("button", { name: "Chat" })).toBeNull();
-      expect(order()).toEqual(["Spaces", "Mail", "Settings"]);
+      expect(order()).toEqual(["Spaces", "Settings"]);
     });
 
-    it("renders four segments in a FOUR-column grid and no grid-cols-3 anywhere", () => {
-      // THE ANTI-4-IN-3 PIN. The column count used to be the binary
-      // `segments.length === 2 ? "grid-cols-2" : "grid-cols-3"`, so a third
-      // workspace mode silently produced four buttons in three columns: a
-      // wrapped row with an empty cell, a correct DOM and a green build. This is
-      // the assertion that expression exists to make impossible.
+    it("renders three segments in a THREE-column grid and no grid-cols-4 anywhere", () => {
+      // THE ANTI-4-IN-3 PIN, kept after the mail segment left. The column count
+      // used to be the binary
+      // `segments.length === 2 ? "grid-cols-2" : "grid-cols-3"`, so a fourth
+      // segment silently produced four buttons in three columns: a wrapped row
+      // with an empty cell, a correct DOM and a green build. The rail is now
+      // `[spaces, chat, settings]`, so three-in-three is the shape to pin and
+      // four-in-three is the shape the expression exists to make impossible.
       render(
         <ModeSwitcher
           mode="spaces"
           currentView="workspace"
           {...PROPS}
           primaryMode="spaces"
-          mailEnabled
           chatEnabled
         />,
       );
       expect(
         screen.getByTestId("mode-switcher").querySelectorAll("button"),
-      ).toHaveLength(4);
-      expect(
-        screen.getByTestId("mode-switcher").querySelector(".grid-cols-4"),
-      ).not.toBeNull();
+      ).toHaveLength(3);
       expect(
         screen.getByTestId("mode-switcher").querySelector(".grid-cols-3"),
-      ).toBeNull();
-    });
-
-    it("drops both optional modes for a two-column rail with Settings still last", () => {
-      render(
-        <ModeSwitcher
-          mode="spaces"
-          currentView="workspace"
-          {...PROPS}
-          primaryMode="mail"
-          mailEnabled={false}
-          chatEnabled={false}
-        />,
-      );
-      expect(order()).toEqual(["Spaces", "Settings"]);
-      expect(
-        screen.getByTestId("mode-switcher").querySelector(".grid-cols-2"),
       ).not.toBeNull();
+      expect(
+        screen.getByTestId("mode-switcher").querySelector(".grid-cols-4"),
+      ).toBeNull();
     });
 
     it("routes the click on each segment to its own callback regardless of order", () => {
@@ -378,7 +263,6 @@ describe("ModeSwitcher", () => {
       // handler (index-based rather than per-segment) would fire the WRONG
       // callback for a Chat-primary user.
       const onSelectSpaces = vi.fn();
-      const onSelectMail = vi.fn();
       const onSelectChat = vi.fn();
       render(
         <ModeSwitcher
@@ -386,24 +270,20 @@ describe("ModeSwitcher", () => {
           currentView="workspace"
           {...PROPS}
           primaryMode="chat"
-          mailEnabled
           chatEnabled
           onSelectSpaces={onSelectSpaces}
-          onSelectMail={onSelectMail}
           onSelectChat={onSelectChat}
           onToggleSettings={vi.fn()}
         />,
       );
       fireEvent.click(screen.getByRole("button", { name: "Chat" }));
-      fireEvent.click(screen.getByRole("button", { name: "Mail" }));
       fireEvent.click(screen.getByRole("button", { name: "Spaces" }));
       expect(onSelectChat).toHaveBeenCalledTimes(1);
-      expect(onSelectMail).toHaveBeenCalledTimes(1);
       expect(onSelectSpaces).toHaveBeenCalledTimes(1);
     });
   });
 
-  describe("aria-pressed across all three workspace modes", () => {
+  describe("aria-pressed across the workspace modes", () => {
     const pressed = () =>
       Array.from(
         screen.getByTestId("mode-switcher").querySelectorAll("button"),
@@ -423,7 +303,6 @@ describe("ModeSwitcher", () => {
       expect(pressed()).toEqual([
         "Spaces=false",
         "Chat=true",
-        "Mail=false",
         "Settings=false",
       ]);
       expect(
@@ -443,27 +322,26 @@ describe("ModeSwitcher", () => {
       expect(pressed()).toEqual([
         "Spaces=false",
         "Chat=false",
-        "Mail=false",
         "Settings=true",
       ]);
     });
 
-    it("honours an explicit modeOrder (e.g. Spaces, Mail, Chat) with Settings still last", () => {
+    it("honours an explicit modeOrder (e.g. Chat, Spaces) with Settings still last", () => {
       render(
         <ModeSwitcher
           mode="spaces"
           currentView="workspace"
           {...PROPS}
-          modeOrder={["spaces", "mail", "chat"]}
+          modeOrder={["chat", "spaces"]}
           onSelectChat={vi.fn()}
         />,
       );
       expect(
         screen.getAllByRole("button").map((b) => b.getAttribute("aria-label")),
-      ).toEqual(["Spaces", "Mail", "Chat", "Settings"]);
+      ).toEqual(["Chat", "Spaces", "Settings"]);
     });
 
-    it("renders traffic-light dots (green working, blue notification, orange action) on the modes you are NOT in, with no spinners", () => {
+    it("renders traffic-light dots (green working, blue notification) on the modes you are NOT in, with no spinners", () => {
       const { rerender } = render(
         <ModeSwitcher
           mode="spaces"
@@ -471,13 +349,11 @@ describe("ModeSwitcher", () => {
           {...PROPS}
           spacesIndicator={null}
           chatIndicator={null}
-          mailIndicator={null}
         />,
       );
 
       expect(screen.queryByTestId("spaces-mode-dot")).toBeNull();
       expect(screen.queryByTestId("chat-mode-dot")).toBeNull();
-      expect(screen.queryByTestId("mail-mode-dot")).toBeNull();
 
       // Settings view: no workspace mode is the one you are in, so all show.
       rerender(
@@ -487,13 +363,11 @@ describe("ModeSwitcher", () => {
           {...PROPS}
           spacesIndicator="working"
           chatIndicator="attention"
-          mailIndicator="attention"
         />,
       );
 
       const spacesDot = screen.getByTestId("spaces-mode-dot");
       const chatDot = screen.getByTestId("chat-mode-dot");
-      const mailDot = screen.getByTestId("mail-mode-dot");
 
       expect(spacesDot.getAttribute("data-indicator")).toBe("working");
       expect(spacesDot.className).toContain("bg-success");
@@ -507,12 +381,6 @@ describe("ModeSwitcher", () => {
       expect(chatDot.className).toContain("bg-attention");
       expect(chatDot.closest("button")).toBe(
         screen.getByRole("button", { name: "Chat" }),
-      );
-
-      expect(mailDot.getAttribute("data-indicator")).toBe("attention");
-      expect(mailDot.className).toContain("bg-attention");
-      expect(mailDot.closest("button")).toBe(
-        screen.getByRole("button", { name: "Mail" }),
       );
 
       // No spinners remain anywhere inside the switcher.
@@ -529,12 +397,10 @@ describe("ModeSwitcher", () => {
           {...PROPS}
           spacesIndicator="working"
           chatIndicator="attention"
-          mailIndicator="attention"
         />,
       );
       expect(screen.queryByTestId("chat-mode-dot")).toBeNull();
       expect(screen.getByTestId("spaces-mode-dot")).toBeTruthy();
-      expect(screen.getByTestId("mail-mode-dot")).toBeTruthy();
     });
   });
 });

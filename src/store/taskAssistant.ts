@@ -10,10 +10,10 @@ import {
   type TaskAssistantSessionRecord,
 } from "../lib/tauri";
 import { rowToMessages } from "../lib/transcript/reducer";
-import { mergeMailTranscript } from "./mailAi";
+import { mergeTranscript } from "./transcriptMerge";
 import { useSessions } from "./sessions";
 
-export const mergeTaskAssistantTranscript = mergeMailTranscript;
+export const mergeTaskAssistantTranscript = mergeTranscript;
 
 export interface TaskAssistantState {
   sidecarOpen: boolean;

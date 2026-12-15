@@ -121,7 +121,7 @@ describe("ChatWorkspace", () => {
       "bg-composer",
     );
     // `ChatSidebar` mounts inside `LeftSidebarShell` in `App`, matching
-    // `MailSidebar` and `SpacesList`, so `ChatWorkspace` owns only the chat
+    // `SpacesList`, so `ChatWorkspace` owns only the chat
     // island and composer.
     expect(screen.queryByTestId("chat-sidebar")).toBeNull();
     expect(screen.getByTestId("chat-composer")).toBeTruthy();

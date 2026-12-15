@@ -1,6 +1,31 @@
 import { cn } from "./lib/utils";
 
-/** Vector "ar" wordmark extracted from Tenor Sans Regular (SIL OFL 1.1).
+/** Vector "a" wordmark extracted from Tenor Sans Regular (SIL OFL 1.1).
+ *
+ *  THE PATH IS EXTRACTED, NOT DRAWN. It is the actual `a` outline from
+ *  `TenorSans-Regular.ttf` — the same face the previous "ar" mark was taken
+ *  from — mapped onto svg y 12.00..88.00, which is the band Fulcrum's "f"
+ *  occupies, so the two products' icons measure the same.
+ *
+ *  ⚠ THE HEIGHT IS THE CONTRACT, NOT THE POINT SIZE. Three scales have been
+ *  tried for this glyph and only the third is shipped:
+ *
+ *    0.098806  the "ar"'s own scale, matched to the FONT SIZE. Wrong: the `r`
+ *              has an ascender and an `a` does not, so side by side with an
+ *              ascender letter the `a` reads as a smaller size rather than a
+ *              different letter — measured 360px against the "f"'s 388px.
+ *    0.134512  matched to the "ar"'s own BOX (y 15.65..86, height 70.35). Wrong
+ *              for the same reason one step on: it corrected the letter without
+ *              correcting the reference, and still measured 360px.
+ *    0.145315  matched to Fulcrum's "f" as SHIPPED (y 12.00..88.00, height
+ *              76.00) — 0.758 of the disc. This is the one, because the thing
+ *              being matched is the icon a person sees next to the other one.
+ *
+ *  Consequence, stated rather than hidden: at 1.47x the "ar"'s scale this `a` is
+ *  not the point size any other use of this face sits at. That is the trade. The
+ *  mark is an icon, and two icons of one product family should not differ in
+ *  height because their letters happen to have different ascenders.
+ *
  *  Uses `currentColor` with a transparent background so it renders crisply at
  *  any DPI in both light and dark themes without a baked-in square backdrop. */
 export function ArchimedesLogo({ className }: { className?: string }) {
@@ -13,8 +38,7 @@ export function ArchimedesLogo({ className }: { className?: string }) {
       aria-label="Archimedes"
       className={cn("select-none pointer-events-none", className)}
     >
-      <path d="M32.71 15.65Q42.76 15.65 48.26 18.47Q53.77 21.3 56.32 25.84Q58.86 30.38 59.28 36.3Q59.69 42.22 59.69 48.42L59.69 86L48.54 86L48.54 79.25Q44.55 83.11 38.35 85.38Q32.16 87.65 25.96 87.65Q20.04 87.65 15.5 85.59Q10.95 83.52 7.93 80.22Q4.9 76.91 3.38 72.78Q1.87 68.65 1.87 64.39Q1.87 59.98 3.52 55.58Q5.17 51.17 8.48 47.66Q11.78 44.15 16.6 41.95Q21.42 39.74 27.61 39.74Q33.81 39.74 39.38 42.15Q44.96 44.56 48.54 48.97L48.54 43.05Q48.54 31.76 45.16 26.25Q41.79 20.75 32.84 20.75Q28.99 20.75 26.1 21.71Q23.21 22.67 20.94 24.39Q18.66 26.11 16.74 28.66Q14.81 31.21 12.88 34.37L5.72 27.22Q7.65 25.15 9.78 23.09Q11.92 21.02 15.02 19.37Q18.11 17.72 22.38 16.68Q26.65 15.65 32.71 15.65ZM48.54 58.74Q47.85 57.09 46.54 54.89Q45.23 52.68 43.17 50.62Q41.1 48.55 38.21 47.11Q35.32 45.66 31.33 45.66Q27.34 45.66 24.03 47.25Q20.73 48.83 18.46 51.38Q16.19 53.92 14.95 57.37Q13.71 60.81 13.71 64.52Q13.71 68.93 15.29 72.16Q16.87 75.4 19.35 77.67Q21.83 79.94 24.86 81.04Q27.89 82.15 30.64 82.15Q33.26 82.15 35.94 81.18Q38.63 80.22 41.03 78.5Q43.44 76.78 45.37 74.44Q47.3 72.1 48.54 69.34L48.54 58.74Z" />
-      <path d="M69.19 36.44L69.19 86L77.61 86L77.61 56.07Q77.61 52 78.56 49.18Q79.5 46.35 80.98 44.57Q82.47 42.78 84.25 41.99Q86.04 41.2 87.72 41.2Q90 41.2 91.94 42.68Q93.87 44.17 94.76 45.46L98.13 39.31Q97.24 38.12 96 37.33Q94.76 36.54 93.52 36.09Q92.28 35.65 91.24 35.5Q90.2 35.35 89.71 35.35Q85.54 35.35 82.77 37.63Q79.99 39.91 78.21 44.37L77.61 44.37L77.61 36.44L69.19 36.44Z" />
-    </svg>
+      <path d="M52.03 12Q62.64 12 68.46 14.98Q74.27 17.96 76.96 22.75Q79.64 27.55 80.08 33.8Q80.52 40.05 80.52 46.59V86.26H68.75V79.14Q64.53 83.2 57.99 85.6Q51.45 88 44.91 88Q38.67 88 33.87 85.82Q29.07 83.64 25.88 80.15Q22.68 76.67 21.08 72.31Q19.48 67.95 19.48 63.44Q19.48 58.79 21.23 54.14Q22.97 49.49 26.46 45.79Q29.95 42.08 35.03 39.76Q40.12 37.43 46.66 37.43Q53.2 37.43 59.08 39.97Q64.97 42.52 68.75 47.17V40.92Q68.75 29 65.19 23.19Q61.63 17.38 52.18 17.38Q48.11 17.38 45.06 18.39Q42.01 19.41 39.61 21.23Q37.21 23.04 35.18 25.73Q33.14 28.42 31.11 31.76L23.55 24.21Q25.59 22.03 27.84 19.85Q30.09 17.67 33.36 15.92Q36.63 14.18 41.14 13.09Q45.64 12 52.03 12ZM68.75 57.48Q68.02 55.74 66.64 53.41Q65.26 51.09 63.08 48.91Q60.9 46.73 57.85 45.2Q54.8 43.68 50.58 43.68Q46.37 43.68 42.88 45.35Q39.39 47.02 36.99 49.71Q34.6 52.4 33.29 56.03Q31.98 59.66 31.98 63.59Q31.98 68.24 33.65 71.65Q35.32 75.07 37.94 77.46Q40.55 79.86 43.75 81.02Q46.95 82.19 49.85 82.19Q52.62 82.19 55.45 81.17Q58.28 80.15 60.83 78.34Q63.37 76.52 65.4 74.05Q67.44 71.58 68.75 68.67Z" />
+</svg>
   );
 }

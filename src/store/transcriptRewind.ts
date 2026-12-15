@@ -10,7 +10,6 @@ import {
 } from "../lib/transcriptRewind";
 import { useSessions } from "./sessions";
 import { useChat } from "./chat";
-import { useMailAi } from "./mailAi";
 import { useTaskAssistant } from "./taskAssistant";
 
 export interface RewindResult {
@@ -42,7 +41,7 @@ export async function rewindTranscriptToUserMessage(
 
   await rewindSession(sessionId, trailingUserCount);
 
-  // Trim any resumed-history cache for narrowed tenants (Chat / Mail / Task Assistant)
+  // Trim any resumed-history cache for narrowed tenants (Chat / Task Assistant)
   // first, recording whether the target lived inside that resumed slice.
   let targetWasInResumedHistory = false;
 
@@ -60,10 +59,6 @@ export async function rewindTranscriptToUserMessage(
   const nextChatResumed = trimResumedMap(useChat.getState().resumedHistory);
   if (nextChatResumed) {
     useChat.setState({ resumedHistory: nextChatResumed });
-  }
-  const nextMailResumed = trimResumedMap(useMailAi.getState().resumedHistory);
-  if (nextMailResumed) {
-    useMailAi.setState({ resumedHistory: nextMailResumed });
   }
   const nextTaskResumed = trimResumedMap(useTaskAssistant.getState().resumedHistory);
   if (nextTaskResumed) {

@@ -19,7 +19,7 @@ import { resetStores } from "../../test/resetStores";
 
 /**
  * The transcript's VERTICAL RHYTHM: every transcript surface in the app
- * (main chat, Chat mode, Subagent view, Mail Assistant, Task Assistant) shares
+ * (main chat, Chat mode, Subagent view, Task Assistant) shares
  * the same compact, uniform `12px` (`gap-3` / `pt-3`) rhythm between rows via
  * `TranscriptUnitRow` / `TranscriptUnitList`.
  *

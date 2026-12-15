@@ -101,8 +101,9 @@ async fn a_tenant_file_policy_replaces_the_settings_one_on_the_start_envelope() 
     let _ = manager.close_session(&info.session_id).await;
 }
 
-/// The regression pin for EVERY existing tenant (main, Mail, Task Assistant):
-/// `file_policy: None` passes `settings.file_policy` through UNCHANGED.
+/// The regression pin for EVERY existing tenant (main, Task Assistant, Chat,
+/// Scratchpad): `file_policy: None` passes `settings.file_policy` through
+/// UNCHANGED.
 ///
 /// The seeded policy is deliberately NON-default (`reads: Ask`, `writes:
 /// Sandboxed`) — with the all-`Allow` default this test would pass against an

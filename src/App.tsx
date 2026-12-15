@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { PenSquare, RefreshCw, Search } from "lucide-react";
 import {
   listenInteractiveEvent,
   listenInteractiveRequest,
@@ -28,7 +27,6 @@ import {
   useAppMode,
 } from "./store/appMode";
 import { useAppBoot } from "./store/appBoot";
-import { useMail } from "./store/mail";
 import { useModelCatalog } from "./store/modelCatalog";
 import { usePermissions } from "./store/permissions";
 import { useInteractive } from "./store/interactive";
@@ -38,13 +36,9 @@ import { flushSubagentQueuedPrompts } from "./store/subagentFollowUp";
 import SpacesList, { LEFT_PANE_WIDTH } from "./components/SpacesList";
 import LeftSidebarShell from "./components/LeftSidebarShell";
 import { ArchimedesLogo } from "./components/ArchimedesLogo";
-import MailSidebar from "./components/mail/MailSidebar";
-import MailEventBridge from "./components/mail/MailEventBridge";
-import MailWorkspace from "./components/mail/MailWorkspace";
 import ChatSidebar from "./components/chat/ChatSidebar";
 import ChatWorkspace from "./components/chat/ChatWorkspace";
 import ScratchpadWorkspace from "./components/chat/ScratchpadWorkspace";
-import { Button } from "./components/ui/button";
 import SpaceTabs from "./components/SpaceTabs";
 import ChatStream from "./components/ChatStream";
 import SidePane from "./components/SidePane";
@@ -537,48 +531,22 @@ function App() {
   const applyLaunchMode = useAppMode((s) => s.applyLaunchMode);
   const pendingSettingsSection = useAppMode((s) => s.pendingSettingsSection);
   const returnToWorkspaceNonce = useAppMode((s) => s.returnToWorkspaceNonce);
-  const mailAccountCount = useMail((s) => s.accounts.length);
-  const activeMailAccountId = useMail((s) => s.activeAccountId);
   const modeIndicators = useModeIndicators(mode, view);
   const settings = useSettings((s) => s.settings);
   const settingsLoaded = useSettings((s) => s.loaded);
   /** The mode the switcher renders first and this launch opens in. Reads
    *  `"spaces"` while settings are still loading (`settings === null`). */
   const primaryMode = settings?.primaryMode ?? "spaces";
-  /** Whether the Mail segment exists at all. `false` while settings are still
-   *  loading, so the fallback AGREES with the backend's shipped default (a plain
-   *  `#[serde(default)]` = `false`) instead of contradicting it. A loading
-   *  fallback is a stand-in for the default, and when the two disagree the first
-   *  frame after launch shows a control the person's own settings then remove.
-   *
-   *  This read `?? true` while the backend default was `default_true`, which was
-   *  consistent at the time; the default is now `false` and the fallback had to
-   *  move with it. Left alone it rendered a Mail segment for the whole boot window
-   *  on an install with Mail switched off — clickable, so `mode` really became
-   *  `"mail"` and the Mail pane really mounted and fetched — and the segment then
-   *  vanished under the person when the document landed. NOT a dead end (measured:
-   *  Spaces is still rendered and enabled, and the disable-resets-mode effect below
-   *  moves them out as soon as settings land), which is exactly why this is worth
-   *  a comment rather than a fix-the-emergency: the defect is a mode offered and
-   *  then withdrawn, not a person stranded. Pinned by the boot-window cases in
-   *  `App.mail.test.tsx`.
-   *
-   *  The cost of `false` is the mirror image and is accepted: an install with Mail
-   *  ENABLED sees the segment appear when settings land rather than at frame zero.
-   *  If the two ever move apart again, `fixtures.test.ts` reddens. */
-  const mailEnabled = settings?.mailModeEnabled ?? false;
   /** Whether the Chat segment exists at all. `true` while settings are still
-   *  loading, because the rule the line above states is "the fallback AGREES
-   *  with the backend's shipped default" — not "the fallback is `false`". Chat's
-   *  default is the opposite of Mail's (`default = "default_true"`, since Chat
-   *  needs no credentials), so mirroring the DISCIPLINE means `?? true` here, and
-   *  the asymmetry is pinned on both sides: `chat_enabled` in `settings_types.rs`
-   *  and the `expect(settings.chatEnabled).toBe(true)` in `fixtures.test.ts`.
-   *  The accepted cost is that same mirror image: an install that has explicitly
-   *  switched Chat OFF sees the segment for the boot window and then loses it,
-   *  exactly the window the Mail cases measure — Spaces stays rendered and
-   *  enabled throughout, and the disable-resets-mode effect below moves anyone who
-   *  walked in out as soon as settings land. */
+   *  loading, because the rule this line states is "the fallback AGREES with the
+   *  backend's shipped default" (`default = "default_true"`, since Chat needs no
+   *  credentials) — and the asymmetry is pinned on both sides: `chat_enabled` in
+   *  `settings_types.rs` and the `expect(settings.chatEnabled).toBe(true)` in
+   *  `fixtures.test.ts`.
+   *  The accepted cost is the mirror image: an install that has explicitly
+   *  switched Chat OFF sees the segment for the boot window and then loses it —
+   *  Spaces stays rendered and enabled throughout, and the disable-resets-mode
+   *  effect below moves anyone who walked in out as soon as settings land. */
   const chatEnabled = settings?.chatEnabled ?? true;
   const spacesCount = useSessions((s) => s.spaces.length);
   const selectedSubagentId = useSubagentSelection((s) => s.selectedSessionId);
@@ -699,17 +667,17 @@ function App() {
   // THE PRIMARY MODE APPLIES ONCE, at launch — not on every settings save.
   //
   // `appMode` does not persist `mode`, so every launch has always landed on
-  // Spaces; this is what makes a Mail-first person actually see Mail. The
+  // Spaces; this is what makes a Chat-first person actually see Chat. The
   // `useRef` is load-bearing: without it the effect re-runs on each `settings`
-  // change, and a person browsing in Mail with Spaces as their primary would be
-  // yanked out of Mail by any unrelated setting they touched — the same class of
+  // change, and a person browsing in Chat with Spaces as their primary would be
+  // yanked out of Chat by any unrelated setting they touched — the same class of
   // surprise the immediate-save pattern must never produce.
   const launchModeApplied = useRef(false);
   useEffect(() => {
     if (launchModeApplied.current) return;
     // Wait for the real document: `settings === null` is the loading state, and
     // applying `"spaces"` from the fallback here would beat the fetch and make a
-    // Mail-first launch impossible.
+    // Chat-first launch impossible.
     if (!settingsLoaded || settings === null) return;
     launchModeApplied.current = true;
     // Only ever move someone who has NOT chosen yet — and the check is
@@ -723,26 +691,24 @@ function App() {
     if (useAppMode.getState().modeChosen) return;
     const target = modeForLaunch(
       settings.primaryMode,
-      settings.mailModeEnabled,
       settings.chatEnabled,
       settings.modeOrder,
     );
     if (useAppMode.getState().mode !== target) applyLaunchMode(target);
   }, [settingsLoaded, settings, applyLaunchMode]);
 
-  // Turning Mail OFF while sitting in Mail moves you out of it.
+  // Turning Chat OFF while sitting in Chat moves you out of it.
   //
   // The user never SEES this happen — toggling the switch means `view ===
-  // "settings"`, and the Mail segment simply disappears — but the store's `mode`
-  // would otherwise still read `"mail"`, so closing Settings would render the
-  // Mail pane with no button to leave it. `modeAfterSettingsChange` is a no-op
+  // "settings"`, and the Chat segment simply disappears — but the store's `mode`
+  // would otherwise still read `"chat"`, so closing Settings would render the
+  // Chat pane with no button to leave it. `modeAfterSettingsChange` is a no-op
   // unless both conditions hold, so this cannot interfere with anything else.
   useEffect(() => {
     if (settings === null) return;
     const next = modeAfterSettingsChange(
       useAppMode.getState().mode,
       settings.primaryMode,
-      settings.mailModeEnabled,
       settings.chatEnabled,
       settings.modeOrder,
     );
@@ -781,7 +747,7 @@ function App() {
   }, [returnToWorkspaceNonce]);
 
   const spaceCwd = useActiveSpaceCwd();
-  const selectMode = (next: "spaces" | "mail" | "chat") => {
+  const selectMode = (next: "spaces" | "chat") => {
     setMode(next);
     if (view === "settings") setView("workspace");
   };
@@ -831,66 +797,11 @@ function App() {
           <div className="flex h-full flex-1 items-center pl-5">
             <ArchimedesLogo className="h-4 w-4 text-foreground" />
           </div>
-        ) : mode === "mail" ? (
-          <>
-            <div
-              style={{ width: LEFT_PANE_WIDTH }}
-              className="flex h-full shrink-0 items-center pl-5"
-            >
-              <ArchimedesLogo className="h-4 w-4 text-foreground" />
-            </div>
-            <div
-              data-testid="mail-chrome-header"
-              className="flex h-full min-w-0 flex-1 items-center justify-between gap-2 px-2"
-            >
-              <span className="text-ui-sm font-medium text-foreground">
-                Mail
-              </span>
-              <div className="flex items-center gap-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-label="Focus mail search"
-                  onClick={() => {
-                    const input = document.querySelector<HTMLInputElement>(
-                      '[data-testid="mail-search-input"]',
-                    );
-                    input?.focus();
-                  }}
-                >
-                  <Search className="size-3.5" />
-                  Search
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={mailAccountCount === 0}
-                  onClick={() => useMail.getState().openComposer()}
-                >
-                  <PenSquare className="size-3.5" />
-                  Compose
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={!activeMailAccountId}
-                  onClick={() => void useMail.getState().syncNow()}
-                >
-                  <RefreshCw className="size-3.5" />
-                  Sync
-                </Button>
-              </div>
-            </div>
-          </>
         ) : mode === "chat" ? (
           // The Chat mode's chrome: the logo cell (the sidebar is permanent, so the
           // segment is that width in EVERY mode) and a label. NO action buttons, and
-          // that is the design and not a gap — the Mail arm's three buttons drive a
-          // search field, a composer and a sync, and Chat has none of those surfaces.
-          // A `SpaceTabs` copy would be the third wrong option: a Chat session belongs
+          // that is the design and not a gap — Chat has no surfaces to drive.
+          // A `SpaceTabs` copy would be the wrong option: a Chat session belongs
           // to no **Space**, so there is nothing to tab between here.
           <>
             <div
@@ -947,17 +858,6 @@ function App() {
           explanation cannot live in the thing it explains. It renders `null` while
           boot is healthy, so a launch that resolves gains no permanent element. */}
       <BootErrorBanner onRetry={requestBootRetry} />
-      {/* The four `mail:*` event listeners, mounted OUTSIDE the mode/view ternary
-          for the same reason `NewSessionErrorBanner` above, the ⌘N chord and
-          `SubagentModals` are: the surface that used to own them
-          (`MailWorkspace`) sits in the ternary's `mode === "mail"` arm, so a trip
-          to Spaces or Settings unlistened all four and returning to Mail never
-          re-subscribed — `loadedOnce` was already true, so nothing re-read either.
-          A missed `mail:draft-ready` is never replayed, so an agent's prepared
-          draft simply never opened. Renders `null`; needs no provider (it reads the
-          mail store through `getState()` inside the callbacks). See the component's
-          own header for why background delivery into those handlers is safe. */}
-      <MailEventBridge />
       <div className="flex min-h-0 flex-1" data-testid="content-row">
         {/* The active **Space**'s folder for every **External open** of a
             relative path (ADR 0051), provided HERE rather than inside
@@ -1020,13 +920,10 @@ function App() {
             currentView={view}
             primaryMode={primaryMode}
             modeOrder={settings?.modeOrder}
-            mailEnabled={mailEnabled}
             chatEnabled={chatEnabled}
             spacesIndicator={modeIndicators.spaces}
             chatIndicator={modeIndicators.chat}
-            mailIndicator={modeIndicators.mail}
             onSelectSpaces={() => selectMode("spaces")}
-            onSelectMail={() => selectMode("mail")}
             // Leaving Settings is the callback's job (SettingsPage shadows mode arms).
             onSelectChat={() => selectMode("chat")}
             onToggleSettings={() =>
@@ -1040,11 +937,9 @@ function App() {
                 section={settingsSection}
                 onSelectSection={setSettingsSection}
               />
-            ) : mode === "mail" ? (
-              <MailSidebar />
             ) : mode === "chat" ? (
               // Chat's history rail lives in the shared left sidebar shell under the
-              // mode switcher, matching `MailSidebar` and `SpacesList` so Chat does
+              // mode switcher, matching `SpacesList` so Chat does
               // not render an empty left pane beside a second sidebar.
               <ChatSidebar onReturnToWorkspace={() => setView("workspace")} />
             ) : (
@@ -1065,8 +960,6 @@ function App() {
               onSelectSection={setSettingsSection}
               onReturnToWorkspace={() => setView("workspace")}
             />
-          ) : mode === "mail" ? (
-            <MailWorkspace />
           ) : mode === "chat" ? (
             // THE THIRD CLIENT MODE's content arm (ADR 0135). It takes NO props and
             // NO `chatEnabled` — this arm IS the gate, and the segment that can reach
@@ -1078,7 +971,7 @@ function App() {
             // Settings**, and both halves are deliberate.
             //
             // outranks the doors — sitting in Chat with Tasks or Workflows pressed
-            // renders Chat, exactly as it already renders Mail; a door that names a
+            // renders Chat; a door that names a
             // coding-surface view has no business repainting the Chat column. The
             // `view` is NOT reset by the mode switch (it is `App` state, and the door
             // is still pressed when you come back to Spaces), so what hides the board

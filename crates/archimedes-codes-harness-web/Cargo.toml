@@ -2,9 +2,9 @@
 name = "archimedes-codes-harness-web"
 version = "0.12.12"
 edition = "2021"
-description = "Web search, content extraction, SSRF-safe fetch, and web tools for the Fulcrum agent harness (desktop + mobile)"
+description = "Web search, content extraction, SSRF-safe fetch, and web tools for the Archimedes Codes agent harness (desktop + mobile)"
 license = "MIT"
-repository = "https://github.com/archimedes-codes/fulcrum"
+repository = "https://github.com/archimedes-codes/archimedes"
 keywords = ["ai", "agent", "harness", "web", "search"]
 categories = ["artificial-intelligence", "asynchronous", "web-programming"]
 

@@ -14,12 +14,13 @@ import type {
  * Shared traffic-light indicator used on `ModeSwitcher` and `SpaceTabs`:
  * - `"working"` (green): a session is actively running a turn (`inTurn`)
  * - `"attention"` (blue): a person is needed (question, permission, sudo, child
- *   gate, update) OR something happened (unread mail, a session finished away)
+ *   gate, update) OR something happened (a session finished away)
  *
  * THERE ARE TWO STATES, and the third is gone. The indicator used to carry an
  * orange `"action"` that outranked everything, which was redundant twice over:
  * `bg/text/border-warning` already sits at 54 sites across 26 files (context
- * pressure, error banners, the todo `◉`, stalled sessions, mail phishing
+ * pressure, error banners, the todo `◉`, stalled sessions, permission
+ * warnings
  * warnings), and the blue it sat beside already meant "a person, now".
  *
  * COLLAPSING TO TWO COLOURS DID NOT MAKE THE THREE INPUTS SYMMETRIC.

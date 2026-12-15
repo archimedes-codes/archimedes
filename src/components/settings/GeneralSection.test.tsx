@@ -13,12 +13,14 @@ import { makeSettings } from "@/test/fixtures/settings";
  * and asserts (a) each control RENDERS from the stored value and (b) each
  * interaction emits exactly the patch it should.
  *
- * The Mail Mode rows are the reason this file exists — they had no coverage at all
- * (`GeneralSection` had no test file, and `SettingsPage.test.tsx` is the tree's
- * largest `.tsx`, so ADR 0113's ratchet prefers a per-subject sibling over growing
- * it). The rows the page already pins elsewhere (the `#` mention, session naming,
- * attention alerts) are NOT re-tested here; only the row ORDER is, because that is
- * this component's own layout claim.
+ * `GeneralSection` had no test file at all when this one was created, and
+ * `SettingsPage.test.tsx` is the tree's largest `.tsx`, so ADR 0113's ratchet
+ * prefers a per-subject sibling over growing it. The rows the page already pins
+ * elsewhere (the `#` mention, session naming, attention alerts) are NOT re-tested
+ * here; only the row ORDER is, because that is this component's own layout claim.
+ * The one case that used to be about a mode row (the mode-visibility toggles that
+ * MOVED here from General) is now a "does not duplicate" negative pin, which is
+ * all that is left of it once Settings → Modes owns the only such rows.
  */
 
 // The cue module is imported by `GeneralSection` BY PATH (`@/lib/alertSound` — it
@@ -57,10 +59,7 @@ afterEach(() => {
 
 describe("GeneralSection — mode controls moved to Settings → Modes", () => {
   it("does not duplicate mode visibility toggles or Primary mode in General", () => {
-    renderSection({ mailModeEnabled: true, chatEnabled: true });
-    expect(
-      screen.queryByRole("switch", { name: "Show Mail in the mode switcher" }),
-    ).toBeNull();
+    renderSection({ chatEnabled: true });
     expect(
       screen.queryByRole("switch", { name: "Show Chat in the mode switcher" }),
     ).toBeNull();

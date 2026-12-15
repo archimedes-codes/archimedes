@@ -213,16 +213,18 @@ const domainModules = (): string[] =>
  * expectation from the file under test makes the guard green on any change. A
  * name may only enter or leave this list on purpose, in a commit that says so.
  *
- * It measures 178 names, re-measured at the mark-done node signal (the advance
- * advice: `AdvanceAdvice`, TYPE-ONLY, plus its `workflowAdvanceAdvice` wrapper, so
- * `TAURI_RUNTIME_API` — which measures 87 on the same tree — gains the wrapper and
- * not the type). An earlier version of this
- * sentence said "133 names as of issue #126/#127/#132" and an earlier one before
- * that said "107 names: 58 types + 49 functions"; both were prose no assertion
- * reads and both went stale. THE ARRAY IS THE EXPECTATION. The two figures above
- * are stamped once, at this commit, for the reader who wants to know how big the
- * surface is without running the file — they are not maintained, and the next
- * commit that moves either list should re-measure rather than increment.
+ * It measures 215 names, re-measured by RUNNING the sweep at the email strip — the
+ * mail half left: 36 wire types and 42 `mail*`/`listenMail*` wrappers leave
+ * `TAURI_PUBLIC_API`, and the 42 wrappers leave `TAURI_RUNTIME_API` too (which
+ * measures 110 on the same tree), because a TYPE is not a runtime value and none of
+ * the 36 enters it. An earlier version of this
+ * sentence said "178 names", one before that "133 names as of issue
+ * #126/#127/#132", and one before that "107 names: 58 types + 49 functions"; all
+ * were prose no assertion reads and all went stale. THE ARRAY IS THE EXPECTATION.
+ * The two figures above are stamped once, at this commit, for the reader who wants
+ * to know how big the surface is without running the file — they are not
+ * maintained, and the next commit that moves either list should re-measure rather
+ * than increment.
  * -------------------------------------------------------------------------- */
 const TAURI_PUBLIC_API = [
   "AccessPolicy",
@@ -651,63 +653,9 @@ const TAURI_PUBLIC_API = [
   // Rust `Serialize` type it mirrors rather than as `WorkflowRunRowDto`, on the
   // `SpaceRow` rule the board block states.
   "WorkflowRunRow",
-  // Mail Mode Phase 1 wire types (TYPE-ONLY, `src/lib/tauri/mailTypes.ts`).
-  "ProviderKind",
-  "AuthKind",
-  "AccountSyncStatus",
-  "MailAccount",
-  "EmailAddress",
-  "MailIdentity",
-  "Mailbox",
-  "SmartCategory",
-  "AuthHeaderResult",
-  "MailAttachment",
-  "MailMessage",
-  "MailSpaceLinkState",
-  "MailSpaceLinkSource",
-  "MailSpaceLink",
-  "SpaceMailRule",
-  "MailThreadSummary",
-  "MailThreadDetail",
-  "DraftAttachment",
-  "DraftInput",
-  "SavedDraft",
-  "OutboxStatus",
-  "OutboxEntry",
-  "MailMutation",
-  "MailPreviewAction",
-  "MailSettings",
-  "DownloadedAttachment",
-  "MailSyncUpdatedPayload",
-  "MailAccountStatusPayload",
-  "MailOutboxUpdatedPayload",
-  "MailDraftReadyPayload",
-  // Mail Mode Phase 2 & 3 AI/Handoff wire types (TYPE-ONLY, `src/lib/tauri/mailTypes.ts`).
-  "MailSessionRecord",
-  "ThreadSummaryResult",
-  "TranslationResult",
-  "PhishingCheckResult",
-  "QuickDraftResult",
-  "OpenSpaceSessionResult",
-  // Mail Mode Phase 1, 2 & 3 command wrappers and event listeners (RUNTIME).
-  "mailListAccounts",
-  "mailListIdentities",
-  "mailConnectFastmailOauth",
-  "mailConnectApiToken",
-  "mailDisconnectAccount",
-  "mailSyncNow",
-  "mailGetSettings",
-  "mailSaveSettings",
-  "mailListMailboxes",
-  "mailListThreads",
-  "mailGetThread",
-  "mailSearch",
-  "mailMutateMessages",
-  "mailSaveDraft",
   // The Discard path's DELETE wrapper (wave 4). RUNTIME value returning `void`, so
   // like every other `invoke` wrapper it enters BOTH pinned lists — the TYPE-only
   // exemption (`AccessRule`/`AccessDirection`) does not apply to a function.
-  "mailDeleteDraft",
   // (round 2, FIX-1) The draft READ-BACK wrapper: repairing a draft has to load the
   // saved body before the composer is editable, because seeding from the outbox row
   // alone opened an empty composer whose first autosave destroyed the real draft.
@@ -715,33 +663,6 @@ const TAURI_PUBLIC_API = [
   // wrapper. It adds no new TYPE name — `DraftInput` is already pinned above — but
   // `SavedDraft` gains a `cleanupWarning` MEMBER (FIX-5), which likewise does not
   // move a pinned name.
-  "mailGetDraft",
-  "mailQueueSend",
-  "mailCancelSend",
-  "mailListOutbox",
-  "mailDownloadAttachment",
-  "mailUploadAttachment",
-  "mailStartSession",
-  "mailResumeSession",
-  "mailListSessions",
-  "mailSummarizeThread",
-  "mailTranslateMessage",
-  "mailCheckPhishing",
-  "mailQuickDraftReply",
-  "mailListSpaceLinks",
-  "mailLinkThreadToSpace",
-  "mailSetSpaceLinkState",
-  "mailListSpaceRules",
-  "mailSaveSpaceRule",
-  "mailDeleteSpaceRule",
-  "mailLinksForSpace",
-  "mailLinksForTask",
-  "mailOpenSpaceSession",
-  "mailCreateTaskInSpace",
-  "listenMailSyncUpdated",
-  "listenMailAccountStatus",
-  "listenMailOutboxUpdated",
-  "listenMailDraftReady",
 ];
 
 /** The RUNTIME values of the surface above (the rest are type-only and vanish
@@ -962,25 +883,9 @@ const TAURI_RUNTIME_API = [
   // wrapper is a model-facing tool — D1 is the human surface (see
   // `commands::tasks::tests::artifacts::d1_ships_no_model_facing_artifact_verb`).
   "writeArtifact",
-  // Mail Mode Phase 1, 2 & 3 command wrappers and event listeners (RUNTIME).
-  "mailListAccounts",
-  "mailListIdentities",
-  "mailConnectFastmailOauth",
-  "mailConnectApiToken",
-  "mailDisconnectAccount",
-  "mailSyncNow",
-  "mailGetSettings",
-  "mailSaveSettings",
-  "mailListMailboxes",
-  "mailListThreads",
-  "mailGetThread",
-  "mailSearch",
-  "mailMutateMessages",
-  "mailSaveDraft",
   // The Discard path's DELETE wrapper (wave 4). RUNTIME value returning `void`, so
   // like every other `invoke` wrapper it enters BOTH pinned lists — the TYPE-only
   // exemption (`AccessRule`/`AccessDirection`) does not apply to a function.
-  "mailDeleteDraft",
   // (round 2, FIX-1) The draft READ-BACK wrapper: repairing a draft has to load the
   // saved body before the composer is editable, because seeding from the outbox row
   // alone opened an empty composer whose first autosave destroyed the real draft.
@@ -988,33 +893,6 @@ const TAURI_RUNTIME_API = [
   // wrapper. It adds no new TYPE name — `DraftInput` is already pinned above — but
   // `SavedDraft` gains a `cleanupWarning` MEMBER (FIX-5), which likewise does not
   // move a pinned name.
-  "mailGetDraft",
-  "mailQueueSend",
-  "mailCancelSend",
-  "mailListOutbox",
-  "mailDownloadAttachment",
-  "mailUploadAttachment",
-  "mailStartSession",
-  "mailResumeSession",
-  "mailListSessions",
-  "mailSummarizeThread",
-  "mailTranslateMessage",
-  "mailCheckPhishing",
-  "mailQuickDraftReply",
-  "mailListSpaceLinks",
-  "mailLinkThreadToSpace",
-  "mailSetSpaceLinkState",
-  "mailListSpaceRules",
-  "mailSaveSpaceRule",
-  "mailDeleteSpaceRule",
-  "mailLinksForSpace",
-  "mailLinksForTask",
-  "mailOpenSpaceSession",
-  "mailCreateTaskInSpace",
-  "listenMailSyncUpdated",
-  "listenMailAccountStatus",
-  "listenMailOutboxUpdated",
-  "listenMailDraftReady",
 ];
 
 describe("the scanner actually reads the tree", () => {
@@ -1476,9 +1354,9 @@ describe("the scanner actually reads the tree", () => {
     // 89 -> 90 for `src/components/mail/MailReadingPane.test.tsx` (+1/+1, spreads
     // `vi.importActual`): it mounts the reading pane to hold the Reply seed, which
     // is an IPC-shaped payload assertion and cannot be made against the store
-    // alone. Unlike the two above, THIS commit does add a barrel IPC wrapper
-    // (`mailDeleteDraft`) and three wire types on `MailMessage`, so both pinned API
-    // lists below DO move — the wrapper is a RUNTIME value and enters both, and the
+    // alone. Unlike the two above, THIS commit does add a barrel IPC wrapper and
+    // three fields on an already-pinned draft wire type, so both pinned API lists
+    // below DO move — the wrapper is a RUNTIME value and enters both, and the
     // three fields are members of an already-pinned interface rather than new names,
     // so no TYPE name moves. NO mocker is REMOVED.
     // 90 -> 91 for `src/components/mail/UndoSendToast.test.tsx` (+1/+1, spreads
@@ -1617,10 +1495,9 @@ describe("the scanner actually reads the tree", () => {
     // merge and these are what it reported. That is this pin's own rule — a census
     // computed from a clause rather than from the sweep is a green build asserting a
     // count nobody counted.
-    // `src/store/mailOptimistic.test.ts` now mocks `@/lib/tauri` (spreading
-    // `vi.importActual`) to exercise `executeOptimisticMutation` rollback and
-    // overlapping-mutation behavior directly through `useMail`: 101 → 102
-    // mockers, 100 → 101 spreading `vi.importActual`.
+    // 100 → 101 for the optimistic-mutation store's own suite (deleted with the
+    // email surface; the clause is kept because the merge note below reconciles
+    // this run of counts and dropping a step would make the arithmetic lie).
     // And 102 → 103 for the Greptile #255 rewind fix: ONE new test file,
     // `src/components/ChatStream.rewind.test.tsx`, which mocks the barrel the
     // documented way because the Resend / Edit paths reach `rewindSession` and
@@ -1642,12 +1519,29 @@ describe("the scanner actually reads the tree", () => {
     // button through the real action. NO mocker is REMOVED, and neither file adds a
     // name to the barrel's pinned API list — it consumes three wrappers that have
     // existed since the split.
-    expect(mockers).toHaveLength(107);
+    //
+    // And 107 -> 93 (spread 105 -> 91) for the EMAIL STRIP, which is the removal
+    // this pin exists to record: FOURTEEN test files deleted, ALL FOURTEEN of them
+    // mockers and ALL FOURTEEN of them spreading `vi.importActual`, so both halves
+    // move by the SAME fourteen and the delta is one shape — every mail surface
+    // mocked the barrel because its whole subject was which `mail_*` wrapper reached
+    // the wire. `App.mail.test.tsx`,
+    // `components/mail/{MailComposer,MailReadingPane,MailThreadList,MailWorkspace,UndoSendToast}.test.tsx`
+    // and `store/{mail,mailAccountSwitch,mailAi,mailComposerIdentity,mailDraftRepair,mailLinks,mailListPaging,mailOptimistic}.test.ts`.
+    // THE FOURTEEN IS THE REASON; 93/91 IS THE MEASUREMENT — the walk above was run
+    // after the deletion and these are what it reported, which is this pin's own
+    // rule: a census computed from a deleted-file list instead of from the sweep is a
+    // green build asserting a count nobody counted. NO mocker is ADDED. The barrel's
+    // OWN surface loses the mail half of it, so BOTH pinned API lists DO move here —
+    // 36 wire types and 42 wrappers leave `TAURI_PUBLIC_API`, and the 42 wrappers
+    // leave `TAURI_RUNTIME_API` too (a type is not a runtime value, so none of the
+    // 36 does).
+    expect(mockers).toHaveLength(93);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(105);
+    ).toBe(91);
   });
 });
 

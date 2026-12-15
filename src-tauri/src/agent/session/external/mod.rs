@@ -77,7 +77,7 @@ impl SessionManager {
             })
     }
 
-    /// Reject external ACP harnesses for restricted session tenants (Chat, Mail,
+    /// Reject external ACP harnesses for restricted session tenants (Chat,
     /// Task Assistant, Scratchpad) whose tool allowlists / file policies cannot
     /// be enforced by an external ACP process.
     async fn assert_unrestricted_for_external_harness(
@@ -88,11 +88,6 @@ impl SessionManager {
             .await
             .map_err(|_| SessionError::Command {
                 error: "external ACP harnesses are not supported in Chat sessions".to_string(),
-            })?;
-        self.assert_not_mail_session(session_id)
-            .await
-            .map_err(|_| SessionError::Command {
-                error: "external ACP harnesses are not supported in Mail sessions".to_string(),
             })?;
         self.assert_not_task_assistant_session(session_id)
             .await

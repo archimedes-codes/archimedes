@@ -9,8 +9,8 @@ export interface UnseenFinishedState {
 
 /**
  * Tracks unseen "session finished" notifications for Spaces so a Space that
- * finishes while `SpaceTabs` is unmounted (e.g. while the user is in Chat,
- * Mail, or Settings) keeps its blue dot until the user switches to that Space.
+ * finishes while `SpaceTabs` is unmounted (e.g. while the user is in Chat or
+ * Settings) keeps its blue dot until the user switches to that Space.
  */
 export const useUnseenFinished = create<UnseenFinishedState>((set) => ({
   spacesByPath: {},

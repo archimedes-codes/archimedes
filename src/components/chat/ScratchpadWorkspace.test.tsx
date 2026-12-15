@@ -746,7 +746,7 @@ describe("ScratchpadWorkspace", () => {
   });
 
   // THE IDENTITY PASS IN `loadResumedHistory`, pinned at the component — the layer
-  // where a duplicate is visible. `mergeMailTranscript` cannot be blamed for this
+  // where a duplicate is visible. `mergeTranscript` cannot be blamed for this
   // and was not touched: it is shared by three tenants whose live windows ARE
   // reconciled upstream, and it does the one thing it is documented to do.
   //

@@ -7,19 +7,17 @@ const PROPS = {
   mode: "spaces" as const,
   currentView: "workspace" as const,
   primaryMode: "spaces" as const,
-  mailEnabled: true,
   chatEnabled: true,
   onSelectSpaces: vi.fn(),
-  onSelectMail: vi.fn(),
   onSelectChat: vi.fn(),
   onToggleSettings: vi.fn(),
 };
 
 /**
  * The shell's ONLY layout claim is the order of its two children, so that is all
- * this file asserts. Which segment is pressed, in what order, and whether Mail is
- * rendered at all are all `ModeSwitcher`'s claims and are pinned in
- * `ModeSwitcher.test.tsx`; nothing here re-tests them.
+ * this file asserts. Which segment is pressed, in what order, and whether an
+ * optional mode is rendered at all are all `ModeSwitcher`'s claims and are pinned
+ * in `ModeSwitcher.test.tsx`; nothing here re-tests them.
  */
 describe("LeftSidebarShell — the mode switcher's position", () => {
   it("renders the mode switcher ABOVE the sidebar body, not below it", () => {

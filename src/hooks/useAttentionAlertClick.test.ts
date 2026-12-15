@@ -342,8 +342,8 @@ describe("useAttentionAlertClick (the app-scoped attention-alert click listener)
     }
   });
 
-  it("a valid token while in mail mode switches appMode back to spaces before opening the session", async () => {
-    useAppMode.getState().setMode("mail");
+  it("a valid token while in chat mode switches appMode back to spaces before opening the session", async () => {
+    useAppMode.getState().setMode("chat");
     renderHost("workspace");
 
     act(() => {
@@ -358,10 +358,10 @@ describe("useAttentionAlertClick (the app-scoped attention-alert click listener)
     expect(useSessions.getState().activeSessionId).toBe("s-stored");
   });
 
-  it("a dead token while in mail mode leaves appMode in mail", async () => {
+  it("a dead token while in chat mode leaves appMode in chat", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      useAppMode.getState().setMode("mail");
+      useAppMode.getState().setMode("chat");
       renderHost("workspace");
 
       act(() => {
@@ -371,7 +371,7 @@ describe("useAttentionAlertClick (the app-scoped attention-alert click listener)
         await Promise.resolve();
       });
 
-      expect(useAppMode.getState().mode).toBe("mail");
+      expect(useAppMode.getState().mode).toBe("chat");
     } finally {
       warn.mockRestore();
     }

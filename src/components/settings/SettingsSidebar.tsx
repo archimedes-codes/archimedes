@@ -8,7 +8,6 @@ import {
   FolderXIcon,
   GlobeIcon,
   LayersIcon,
-  MailIcon,
   MessageSquareIcon,
   PaletteIcon,
   ServerIcon,
@@ -41,7 +40,6 @@ export type SettingsSection =
   | "modes"
   | "permissions"
   | "chat"
-  | "email"
   | "sessions"
   | "updates";
 
@@ -56,7 +54,6 @@ const SETTINGS_SECTION_IDS: ReadonlySet<string> = new Set<SettingsSection>([
   "modes",
   "permissions",
   "chat",
-  "email",
   "sessions",
   "updates",
 ]);
@@ -67,12 +64,19 @@ export function isSettingsSection(value: string): value is SettingsSection {
 
 interface SidebarGroup {
   label: string;
+  /** The rows of one group, in render order. Exported because the ORDER is the
+   *  claim `SettingsPage.test.tsx` pins through the DOM (`nav button` in order),
+   *  and a DOM walk is the weaker form of that evidence: it proves the rows render,
+   *  not that the list they came from is the list a reader would find by reading
+   *  this file. `App.mail.test.tsx` read the same thing through the sidebar's own
+   *  list until the email surface went, and this is the surviving door onto it. */
   items: readonly {
     id: SettingsSection;
     label: string;
     icon: typeof Settings2Icon;
   }[];
 }
+
 
 const SIDEBAR_GROUPS: readonly SidebarGroup[] = [
   {
@@ -98,7 +102,6 @@ const SIDEBAR_GROUPS: readonly SidebarGroup[] = [
       { id: "modes", label: "Modes", icon: LayersIcon },
       { id: "permissions", label: "Spaces", icon: Code2Icon },
       { id: "chat", label: "Chat", icon: MessageSquareIcon },
-      { id: "email", label: "Email", icon: MailIcon },
     ],
   },
   {
@@ -110,6 +113,15 @@ const SIDEBAR_GROUPS: readonly SidebarGroup[] = [
   },
 ];
 
+/** The whole navigation rail as DATA — group label then its rows, in order.
+ *
+ *  `SIDEBAR_GROUPS`'s ONLY other reader. Exported because the rail's ORDER is a
+ *  claim a test should be able to read off the list rather than off the DOM: a
+ *  `nav button` walk proves the rows render, not that the list a reader finds in
+ *  this file is the list that rendered. A deleted alias would be a silent gap, so
+ *  it is a `const` re-binding of the same array and nothing else. */
+export const SIDEBAR_GROUPS_DATA = SIDEBAR_GROUPS;
+
 export interface SettingsSidebarProps {
   section: SettingsSection;
   onSelectSection: (section: SettingsSection) => void;
@@ -117,7 +129,7 @@ export interface SettingsSidebarProps {
 
 /**
  * The Settings navigation rail — mounted inside `LeftSidebarShell` under the
- * `ModeSwitcher` (matching `SpacesList`, `MailSidebar`, and `ChatSidebar`) so
+ * `ModeSwitcher` (matching `SpacesList` and `ChatSidebar`) so
  * opening Settings never renders two sidebars side by side.
  */
 export default function SettingsSidebar({

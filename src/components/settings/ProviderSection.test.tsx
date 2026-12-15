@@ -77,7 +77,6 @@ function settingsWith(overrides: Partial<AppSettings> = {}): AppSettings {
     attentionAlertsEnabled: true,
     attentionAlertDelaySecs: 15,
     attentionAlertSound: "pop",
-    mailModeEnabled: true,
     primaryMode: "spaces",
     ...overrides,
   } as AppSettings;

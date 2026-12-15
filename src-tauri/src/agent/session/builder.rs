@@ -11,7 +11,6 @@ use crate::agent::worker::client::WorkerInboundEvent;
 use crate::agent::worker::manager::{
     WorkerFactory, WorkerHooks, WorkerManager, DEFAULT_SUBAGENT_DEAD_BOUND,
 };
-use crate::mail::MailService;
 use crate::storage::Db;
 
 use super::SessionManager;
@@ -74,8 +73,6 @@ pub struct SessionManagerBuilder {
     /// sites in `tests/mod.rs` and `tests/worker_e2e.rs` do exactly that) — and
     /// then there is no buffer, so every flush point is a no-op.
     batched: Option<Arc<crate::storage::BatchingPersistence>>,
-    /// The desktop's `MailService` facade for Supervisor-side mail host tools.
-    mail_service: Option<Arc<MailService>>,
     /// The app data dir the Chat tenant joins `chat-workspace/` onto (ADR 0135).
     /// `lib.rs` passes the SAME `app_data_dir` it passes to `with_crash_log_dir`
     /// and `with_diagnostics_dir` — one `dirs::data_dir()` resolution per process,
@@ -103,7 +100,6 @@ impl SessionManagerBuilder {
             dead_bound: DEFAULT_SUBAGENT_DEAD_BOUND,
             persister,
             batched: None,
-            mail_service: None,
             chat_app_data_dir: None,
         }
     }
@@ -174,13 +170,6 @@ impl SessionManagerBuilder {
         self
     }
 
-    /// Wire the desktop's [`MailService`] so Supervisor-side mail host tools can
-    /// read `mail.db` and invoke active mail providers.
-    pub fn with_mail_service(mut self, mail: Arc<MailService>) -> Self {
-        self.mail_service = Some(mail);
-        self
-    }
-
     pub fn build(self) -> (Arc<SessionManager>, Arc<WorkerManager>) {
         let factory = self
             .worker_factory
@@ -217,9 +206,6 @@ impl SessionManagerBuilder {
             }
             if let Some(dir) = self.diagnostics_dir {
                 sm.set_diagnostics_dir(dir);
-            }
-            if let Some(mail) = self.mail_service {
-                let _ = sm.mail_service.set(mail);
             }
             // The Chat tenant's workspace parent (ADR 0135). THIS line is what makes
             // `with_chat_workspace` mean anything: `start_chat_session` resolves

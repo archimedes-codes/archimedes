@@ -42,7 +42,7 @@ import type { AppSettings } from "../../lib/tauri";
  * Defaults are the values a FRESH INSTALL gets from the backend (the fields
  * whose serde defaults differ from the zero value are the ones that matter:
  * `sessionNamingEnabled` is `true`, `attentionAlertsEnabled` is `true`,
- * `mailModeEnabled` is `false`, `primaryMode` is `"spaces"`, `chatEnabled` is `true`,
+ * `primaryMode` is `"spaces"`, `chatEnabled` is `true`,
  * `filePolicy` is all-`allow`, `palette` is `null` meaning `"default"`), so a test
  * seeded with the default is describing a document a user can actually have.
  *
@@ -110,19 +110,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   attentionAlertsEnabled: true,
   attentionAlertDelaySecs: 15,
   attentionAlertSound: "alert",
-  // OFF, matching the backend's plain `#[serde(default)]`: Mail Mode is in no
-  // released build, so a fresh install has no Mail segment and a pre-key
-  // `settings.json` reads as disabled. A test that needs the segment VISIBLE
-  // must say `mailModeEnabled: true` explicitly — do not read this line as
-  // "Mail is off, so nothing Mail-related can render", because the switch is
-  // exactly what those tests flip.
-  mailModeEnabled: false,
   primaryMode: "spaces",
   // ON, matching the backend's `default = "default_true"`: Chat needs no
   // credentials and its workspace directory is created on first use, so it ships
-  // switched on and a pre-key `settings.json` reads as enabled. The mirror image
-  // of the `mailModeEnabled: false` above, and the asymmetry is deliberate — see
-  // that field's comment and the Rust `chat_enabled` doc comment.
+  // switched on and a pre-key `settings.json` reads as enabled.
   chatEnabled: true,
   chat: {
     defaultModel: null,

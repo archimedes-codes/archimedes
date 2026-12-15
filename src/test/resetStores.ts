@@ -10,16 +10,12 @@ import { useWorkflows } from "../store/workflows";
 import { useOnboarding } from "../store/onboarding";
 import { useAppMode } from "../store/appMode";
 import { useAppBoot } from "../store/appBoot";
-import { useMail } from "../store/mail";
-import { useMailAi } from "../store/mailAi";
-import { useMailLinks } from "../store/mailLinks";
 import { useTaskAssistant } from "../store/taskAssistant";
 import { useChat } from "../store/chat";
 import { useScratchpad } from "../store/scratchpad";
 import { useDrafts } from "../store/drafts";
 import { useSidePane } from "../store/sidePane";
 import { useUnseenFinished } from "../store/unseenFinished";
-import { resetMailOptimisticState } from "../store/mailOptimistic";
 import { setNewSpaceDialogOpen } from "../lib/newSpaceDialogState";
 import type { StoreApi } from "zustand";
 
@@ -95,9 +91,6 @@ const ALL_STORES: readonly StoreApi<unknown>[] = [
   useOnboarding,
   useAppMode,
   useAppBoot,
-  useMail,
-  useMailAi,
-  useMailLinks,
   useTaskAssistant,
   useChat,
   useScratchpad,
@@ -116,7 +109,6 @@ const ALL_STORES: readonly StoreApi<unknown>[] = [
  * actions ride along in that same object, so they stay callable afterwards.
  */
 export function resetStores(): void {
-  resetMailOptimisticState();
   for (const store of ALL_STORES) {
     store.setState(store.getInitialState(), true);
   }

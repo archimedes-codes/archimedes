@@ -37,7 +37,7 @@ const NO_MESSAGES: Message[] = [];
 /**
  * The Chat Client Mode's surface (ADR 0135) — transcript and composer.
  * (The session rail `ChatSidebar` mounts inside `LeftSidebarShell` in `App`,
- * matching `MailSidebar` and `SpacesList`.)
+ * matching `SpacesList`.)
  *
  * WHY THIS IS NOT `ChatStream`. `ChatStream.tsx:60` reads
  * `useSessions((s) => s.activeSessionId)` and `lib/chatSessionDerivations.sessionKindDerivations`
@@ -48,8 +48,8 @@ const NO_MESSAGES: Message[] = [];
  * `false` and the composer permanently disabled on a perfectly live session. The
  * fix is NOT to put the session into `useSessions.sessions`: that puts Chat rows
  * back in the Spaces sidebar and undoes the isolation. So Chat gets its own
- * surface, in the shape the two shipped sidecars (`MailSessionSidecar`,
- * `TaskAssistantSidecar`) already use.
+ * surface, in the shape the shipped sidecar (`TaskAssistantSidecar`) already
+ * uses.
  *
  * WHAT *IS* REUSED, and how far. The transcript plumbing is id-agnostic —
  * `applySessionUpdate`, `loadHistory`, `addUserMessage`, `beginTurn`,
@@ -114,7 +114,7 @@ export default function ChatWorkspace() {
 
   // MOUNT-TIME READ. The rail lists `chat_list_sessions`, and nothing pushes when
   // a Chat session is created elsewhere, so the surface re-reads on mount (the
-  // `MailWorkspace` mount-refresh is the precedent).
+  // the mount-refresh precedent).
   useEffect(() => {
     void loadSessions();
   }, [loadSessions]);
@@ -156,8 +156,8 @@ export default function ChatWorkspace() {
     ) ?? [];
 
   // The merged transcript: the resumed page plus whatever has streamed since,
-  // deduped by the same key the Mail sidecar merges with (a resumed session's
-  // first live chunk replays rows the page already carried).
+  // deduped by the tenant-wide merge's own key (a resumed session's first live
+  // chunk replays rows the page already carried).
   const messages = useMemo(
     () =>
       mergeChatTranscript(resumedHistory ?? NO_MESSAGES, liveMessages ?? NO_MESSAGES),

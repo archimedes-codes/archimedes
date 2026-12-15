@@ -1,5 +1,6 @@
-//! The Scratchpad tenant's cross-resume isolation guard — the FOURTH one on
-//! `SessionManager::resume_session`, beside Mail, Task Assistant and Chat.
+//! The Scratchpad tenant's cross-resume isolation guard — the THIRD one on
+//! `SessionManager::resume_session`, beside Task Assistant and Chat (the Mail
+//! guard left with the email surface, ADR 0145).
 //!
 //! WHY A CHILD FILE: `agent/session/mod.rs` is BASELINED with two code lines of
 //! headroom and the guard call inside `resume_session` is one of them, so nothing

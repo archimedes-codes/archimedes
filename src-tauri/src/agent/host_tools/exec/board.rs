@@ -4,8 +4,9 @@
 //! `write_artifact` bodies, carried over from the single `exec.rs` file VERBATIM so a
 //! reviewer sees a pure move. The dispatch, the shared shaping, the parameter
 //! readers and the blocking-pool wrapper live in [`super`], because the host verbs
-//! (nine core, eight Mail Mode) and the two halves of the `details` envelope share
-//! them and only seven of them are board verbs.
+//! (nine core, plus the eight Mail Mode verbs that left with the email surface) and the
+//! two halves of the `details` envelope share them and only seven of them are board
+//! verbs.
 //!
 //! # The lossy-twin rule applies to EVERY arm here
 //!

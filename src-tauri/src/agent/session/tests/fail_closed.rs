@@ -1,11 +1,11 @@
 //! THE TENANT FILTER'S READ PATH IS FALLIBLE, AND A HIDDEN ID IS ABSENT FROM A
 //! LIST READ — the pins that say so.
 //!
-//! `SessionManager::list_sessions` (`mod.rs`) excludes the three narrowed
-//! tenants by reading their marker rows inside ONE `spawn_blocking` closure:
-//! `db.hidden_space_session_ids()` (the Task Assistant + Scratchpad set),
-//! `mail.mail_sidecar_session_ids()` and `db.chat_session_ids()`. Each of those
-//! three is `Result<_, _>`, and the closure's error type is ALREADY fixed by
+//! `SessionManager::list_sessions` (`mod.rs`) excludes the narrowed tenants inside
+//! ONE `spawn_blocking` closure, and a tenant with a marker row contributes ONE
+//! fallible read of it: `db.hidden_space_session_ids()` (the Task Assistant +
+//! Scratchpad set) and `db.chat_session_ids()`. Each of those two is `Result<_, _>`,
+//! and the closure's error type is ALREADY fixed by
 //! `Ok::<_, crate::storage::DbError>(rows)` at the end of it — so a `?` at each
 //! site costs no signature change anywhere, and a marker read that FAILS now
 //! fails the whole list read instead of silently contributing an EMPTY set.

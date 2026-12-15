@@ -18,7 +18,10 @@
 //! Read from the coding side, that row is a Chat Session that must stay hidden and
 //! unresumable, and its `cwd` is the only evidence left; read from the Chat side it
 //! is a Chat Session that must STILL resume as Chat. Both directions therefore take
-//! the `cwd` as a second marker, exactly as `mail_session.rs` does for its two.
+//! the `cwd` as a second marker, exactly as the Mail guard ADR 0132 specified for its
+//! two (that guard left with the email surface; the rule it carried is restated in
+//! `isolation.rs`'s header, and the surviving `cwd`-only half of it is pinned at the
+//! bottom of this file).
 //!
 //! WHY A CHILD FILE: `tests/mod.rs` is ledgered at 3326 code lines with one line of
 //! slack (ADR 0112's ratchet), so these pins land as ADR 0113's mirror child - the
@@ -80,19 +83,24 @@ fn chat_env() -> ChatEnv {
 /// A stored row with a chosen `cwd` and NO tenant marker - the shape a crash
 /// between the Worker start and the marker write leaves behind.
 fn seed_row(env: &ChatEnv, id: &str, cwd: PathBuf) {
-    env.db
-        .record_session(&SessionInfo {
-            session_id: id.to_string(),
-            cwd,
-            capabilities: serde_json::json!({}),
-            config_options: None,
-            archived: false,
-            title: None,
-            context_usage: None,
-            cost_usd: None,
-            is_subagent: false,
-        })
-        .expect("the seeded row writes");
+    seed_row_in(env.db.as_ref(), id, cwd);
+}
+
+/// [`seed_row`] against any `Db` - the mail-leg test below has a `Db` and no Chat
+/// workspace, so it cannot use the `ChatEnv` fixture.
+fn seed_row_in(db: &Db, id: &str, cwd: PathBuf) {
+    db.record_session(&SessionInfo {
+        session_id: id.to_string(),
+        cwd,
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("the seeded row writes");
 }
 
 /// The coding resume refuses a Chat Session, and refuses it BEFORE anything is
@@ -270,9 +278,12 @@ async fn chat_resume_refuses_a_coding_session() {
 
 /// Guard B's other half: a Chat Session with NO `chat_sessions` row but a stored
 /// `cwd` that IS the chat workspace still resumes as Chat. This is the
-/// `mail_workspace_cwd_hides_a_session_whose_sidecar_marker_was_never_written`
-/// property read from the resume side, and it is the reason
-/// `assert_is_chat_session` accepts either marker rather than only the table.
+/// `cwd`-marker property ADR 0132 specified for Mail read from the resume side - the
+/// Mail test that pinned it left with the email surface, and the `cwd`-only half of
+/// that property is pinned for the surviving rows by
+/// `a_mail_workspace_row_is_hidden_from_the_list_read_by_the_mail_leg` at the bottom of
+/// this file - and it is the reason `assert_is_chat_session` accepts either marker
+/// rather than only the table.
 #[tokio::test]
 async fn chat_resume_accepts_a_chat_session_with_no_marker_row_but_a_chat_cwd() {
     let env = chat_env();
@@ -313,4 +324,154 @@ async fn chat_resume_accepts_a_chat_session_with_no_marker_row_but_a_chat_cwd() 
     );
 
     let _ = env.manager.close_session("unmarked_chat_row").await;
+}
+
+/// THE MAIL-LEG WIRING (ADR 0132), read from the side that reaches a user's disk: a
+/// stored `sessions` row whose `cwd` is the mail workspace and which carries NO
+/// marker of any kind is ABSENT from `SessionManager::list_sessions` - the sidebar's
+/// snapshot - while an ordinary coding Session in the same database is still there.
+///
+/// WHY THIS IS A WIRING TEST AND NOT A FILTER TEST. The fold itself is pinned
+/// independently in `storage/db/tests/tenant_filter.rs`, which drives
+/// `apply_tenant_exclusions_by_cwd` with hand-built filters - including one keyed on
+/// `/tmp/mail-workspace` - so the `cwd_matches` behaviour on this path is covered
+/// without any mail code. What NO unit test can cover is `mod.rs`'s filter block
+/// actually PUSHING the mail leg: delete that `filters.push` and every filter-level
+/// test above still passes, because each of them hands the fold one tenant's evidence.
+/// This test is the only thing that reddens when the leg stops being pushed, which is
+/// the failure mode that shipped - the email strip removed the reader and nothing went
+/// red.
+///
+/// THE PREMISE IS THE ROWS, NOT THE FILTER: they are seeded straight into `archimedes.db`
+/// with no marker because that is the state a machine that used Mail Mode is in now -
+/// the `mail_sessions` table and the start path that wrote both are gone, so the
+/// `cwd` is the ONLY evidence left, exactly the crash window the Chat `cwd` backstop
+/// covers except that here it is the permanent state.
+///
+/// WHAT THE DISCRIMINATING HALF IS. The second conjunct: the coding row SURVIVES. A
+/// filter that answered "hide everything" when the workspace does not resolve, or one
+/// that matched by PREFIX (`mail-workspace` is a prefix of nothing here, but a
+/// `mail-workspace-room` Space would be caught by one), would pass the absence
+/// assertion by emptying the list. Both halves together are what makes "absent"
+/// evidence of exclusion rather than of a read that returned nothing.
+#[tokio::test]
+async fn a_mail_workspace_row_is_hidden_from_the_list_read_by_the_mail_leg() {
+    let dir = temp_config_dir();
+    let app_data = ScratchDir::in_env_temp("mail-workspace-", "appdata");
+    let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
+    let (manager, _wm, db) = build_worker_manager(&dir, native_test_catalog(), &sink);
+
+    // THE STATE ON DISK, and it is NOT this test's to invent beyond creating the
+    // directory: the deleted Mail start path created `mail-workspace/` under the app
+    // data dir and canonicalized it before `record_session`, so a row that ever
+    // existed implies the directory does. The helper is non-creating on purpose, so
+    // the create has to happen here.
+    let mail_workspace = app_data.path().join("mail-workspace");
+    std::fs::create_dir_all(&mail_workspace).unwrap();
+    let canonical_workspace = std::fs::canonicalize(&mail_workspace).unwrap();
+
+    let coding_space = ScratchDir::in_env_temp("mail-workspace-", "space");
+    seed_row_in(
+        db.as_ref(),
+        "legacy_mail_session",
+        canonical_workspace.clone(),
+    );
+    seed_row_in(
+        db.as_ref(),
+        "legacy_mail_session_raw_cwd",
+        mail_workspace.clone(),
+    );
+    seed_row_in(
+        db.as_ref(),
+        "ordinary_coding_session",
+        std::fs::canonicalize(coding_space.path()).unwrap(),
+    );
+
+    // THE PREMISE, asserted before the read under test: every row is in the TABLE, so
+    // a snapshot that omits the mail rows is a snapshot that excluded them. Without
+    // this, an empty list would satisfy the absence assertion below.
+    let stored: Vec<String> = db
+        .list_sessions(true)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(
+        stored,
+        vec![
+            "legacy_mail_session",
+            "legacy_mail_session_raw_cwd",
+            "ordinary_coding_session"
+        ],
+        "the table holds all three rows - absence from the snapshot below is therefore \
+         the filter's doing and not the fixture's"
+    );
+
+    // The app data dir, wired the way `lib.rs` wires it: the SAME value the app
+    // resolved from `dirs::data_dir()` for the crash log, the diagnostics dir and
+    // `chat-workspace/`. The mail workspace was joined onto that same value while Mail
+    // Mode existed, which is what makes one field able to reach both tenants' rows.
+    manager.attach_chat_workspace(app_data.path().to_path_buf());
+
+    let listed: Vec<String> = manager
+        .list_sessions(true)
+        .await
+        .expect("the list read succeeds")
+        .into_iter()
+        .map(|info| info.session_id)
+        .collect();
+
+    // BOTH SPELLINGS, one row each. On this machine the two are the SAME path, so the
+    // absence assertion below passes for either key alone — what it cannot pass for is
+    // a leg that matched only ONE spelling on a machine where they differ (a redirected
+    // data dir, a symlinked home, a path whose canonical form is not the configured
+    // one), and there the canonical-only variant hides the well-behaved row and lets
+    // the raw one through with nothing reddening. `storage/db/tests/tenant_filter.rs`
+    // pins the fold on two spellings with hand-built keys; this is the same property
+    // read off the wired leg, with two rows instead of a unit fixture.
+    assert!(
+        !listed
+            .iter()
+            .any(|id| id == "legacy_mail_session" || id == "legacy_mail_session_raw_cwd"),
+        "a mail-workspace row with no marker must not reach the sidebar snapshot - \
+         Settings -> Detached sessions would file it there, where Reopen Space opens \
+         `mail-workspace` as a tab and Clear all wipes its transcripts (ADR 0132): \
+         {listed:?}"
+    );
+    assert_eq!(
+        listed,
+        vec!["ordinary_coding_session".to_string()],
+        "the exclusion is the mail rows and nothing else - an ordinary coding Session in \
+         the same database is still the user's own"
+    );
+    assert!(
+        listed.len() < stored.len(),
+        "the snapshot is SMALLER than the table it was read from, so the absence above \
+         is exclusion and not a read that returned nothing"
+    );
+
+    // AND THE CONTRAST THAT PROVES THE LEG IS NOT WHAT HIDES IT: with the same three
+    // rows and NO app data dir wired, the mail leg contributes nothing (an unwired
+    // manager answers `None` - "no evidence" - and the filter excludes nobody), so the
+    // mail rows come back. A leg that hid them regardless of the wiring would be
+    // hiding on a guess.
+    let mut unwired = SessionManager::new(dir.to_path_buf());
+    unwired.attach_db(db.clone());
+    let unwired_listed: Vec<String> = unwired
+        .list_sessions(true)
+        .await
+        .expect("the unwired list read succeeds")
+        .into_iter()
+        .map(|info| info.session_id)
+        .collect();
+    assert_eq!(
+        unwired_listed,
+        vec![
+            "legacy_mail_session",
+            "legacy_mail_session_raw_cwd",
+            "ordinary_coding_session"
+        ],
+        "an unwired manager excludes nobody - the mail leg fails OPEN on its own filter \
+         rather than turning 'no data dir' into 'hide everything'"
+    );
 }

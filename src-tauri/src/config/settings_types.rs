@@ -16,7 +16,7 @@
 //! existing users' disks are written against: 32 fields, 31 serialized camelCase keys
 //! (`subagent_models` is `skip_serializing` — the only one), 29 of them REQUIRED by
 //! `AppSettings` (`subagentDeadBoundSecs` is serialized but read in Rust only — the
-//! `with_dead_bound_secs(...)` call in `lib.rs`'s `init_dir_deps_with_mail` is what gives
+//! `with_dead_bound_secs(...)` call in `lib.rs`'s `init_dir_deps` is what gives
 //! the field its meaning, the one place that loads the document and hands the value to the
 //! SessionManager builder — and it has no TS counterpart; `linux` is the interface's ONE
 //! optional key, and `startAtLogin` is its last REQUIRED key). `config.rs`'s
@@ -511,7 +511,9 @@ pub struct Settings {
     /// exists to fix: one consistent cue beats a cue that may be nothing.
     ///
     /// This DEPARTS from `mail_mode_enabled`'s "a default must not change anyone's
-    /// behaviour" rule, and the two are not the same case: `mailModeEnabled` gates
+    /// behaviour" rule — the argument is recorded there and the field is a DEAD
+    /// GATE now (ADR 0145 deleted Mail Mode; the Rust field and its serde shape
+    /// stayed), but the two were never the same case: `mailModeEnabled` gated
     /// a SURFACE reachable only through that switch, so anyone using Mail already
     /// wrote the field and no default can surprise them. The sound is applied to an
     /// event every user already receives, so there is no population that merely
@@ -532,35 +534,80 @@ pub struct Settings {
     /// `session_naming_reasoning` precedent).
     #[serde(default = "default_subagent_dead_bound_secs")]
     pub subagent_dead_bound_secs: u64,
-    /// Whether the **Mail** segment is offered in the mode switcher at the top of
-    /// the sidebar. A plain `#[serde(default)]` — so `false`: Mail is something a
-    /// person turns on in Settings rather than something that appears under them.
+    /// **DEAD AS A GATE, ALIVE AS A SERDE FIELD — do not read this as a live claim
+    /// about Mail Mode.** ADR 0145 (the email strip) deleted the surface this field
+    /// gated: there is no Mail segment in the switcher, no `mailModeEnabled` key in
+    /// `src/lib/tauri/types.ts`, and nothing in `src/` that reads the value. The Rust
+    /// field was DELIBERATELY KEPT — see below — so what follows is the record of a
+    /// rule this field used to make, not a gate that still runs.
     ///
-    /// OFF IS STABLE PERMANENTLY, and the obvious-seeming reason to flip it to
-    /// `default_true` once Mail ships is WRONG, so do not "correct" it then. The
-    /// argument for flipping is that a released build shows the button, so a
-    /// `false` default would hide a feature an upgrading person is using — and
-    /// that is the same reasoning `session_naming_enabled` and
-    /// `attention_alerts_enabled` use, which is what makes it look authoritative.
-    /// It fails here because those two were ON for people who never wrote the
-    /// field, whereas Mail is reachable ONLY through this switch: anyone using it
-    /// has `"mailModeEnabled": true` written explicitly in their `settings.json`,
-    /// because this field is serialized unconditionally (no `skip_serializing`;
-    /// pinned by the round-trip below, which asserts the key is emitted even when
-    /// the value is `false`). A serde default is consulted only for a MISSING
-    /// field, so it can never override a stored `true`, and no upgrade can hide
-    /// Mail from someone who enabled it. `default_true` would change the behaviour
-    /// of exactly one population — people who never opted in.
+    /// WHY IT SURVIVED, and why the deletion is SAFER for having kept it. This is a
+    /// persisted-settings contract and the file's header calls it fixed, so removing
+    /// the field would change the serde shape for every existing `settings.json`
+    /// (and `config.rs`'s `settings_round_trip_with_the_new_fields` holds an
+    /// EXHAUSTIVE `Settings { … }` literal with no `..Settings::default()` base, so
+    /// the field cannot be removed without a coordinated edit there too) — for a
+    /// field no user can reach. Keeping it means an upgrader's `"mailModeEnabled"`
+    /// key is still READ and still EMITTED: the key round-trips unchanged, no
+    /// migration is needed, and the byte-level shape of the document a previous
+    /// build wrote is preserved exactly. That is the argument for the deletion's
+    /// safety, and it is STRONGER than removal would be — removal is the one option
+    /// under which the key is silently dropped from every file it appears in.
     ///
-    /// This is the ONE gate on entering Mail Mode: with it off the segment is
-    /// not rendered, `App`'s launch-mode effect can never select it, and
-    /// `openThreadFromDeepLink` refuses a **Space**-to-**Mail** thread handoff.
-    /// Mail data and the account itself are untouched — re-enabling restores
-    /// everything, which is why this is a visibility switch and not a disable.
+    /// SCOPE OF THAT LAST SENTENCE, because it is the one that can be over-read.
+    /// "Removal drops the key" is true of the FIELD, not of a save: this field
+    /// carries no `skip_serializing`, `Settings` derives `Serialize` beside
+    /// `Deserialize`, and `write_settings` / `write_settings_atomic` rewrite the
+    /// WHOLE document from the struct — so KEPT, the key is re-emitted on every
+    /// settings save, and it is REMOVED, the field simply stops existing in the
+    /// struct the writer serializes. Both readings were checked against the tree
+    /// rather than assumed: a file seeded `"mailModeEnabled": true` still carries
+    /// the key after a full `load_settings` → `write_settings` → read-back cycle,
+    /// on the plain and the atomic path alike. The asymmetry is therefore about
+    /// the SHIP, not about the next write: removal would change what the writer
+    /// emits for every existing `settings.json` on the first save after the
+    /// upgrade, and keeping it changes nothing at all. (The one way a KEPT key is
+    /// lost is a writer that rebuilds the document field-by-field instead of
+    /// round-tripping it — the frontend's `patch` spreads `{ ...settings, …changes }`
+    /// and so preserves keys the TS type never declared, which is why this key
+    /// reaches the writer at all despite being absent from `AppSettings`.)
+    ///
+    /// The rule the field used to enforce, recorded because it is the repo's fullest
+    /// written argument for default-OFF and other docs cite it as such (see
+    /// `docs/research/tray-presence-feasibility.md`, which names this as the
+    /// precedent to copy):
+    ///
+    /// OFF WAS STABLE PERMANENTLY. A plain `#[serde(default)]` — so `false`: Mail
+    /// was something a person turns on in Settings rather than something that
+    /// appears under them. And the obvious-seeming reason to flip it to
+    /// `default_true` once Mail ships is WRONG, so do not "correct" it now or in
+    /// any branch that brings a mail surface back. The argument for flipping is
+    /// that a released build shows the button, so a `false` default would hide a
+    /// feature an upgrading person is using — and that is the same reasoning
+    /// `session_naming_enabled` and `attention_alerts_enabled` use, which is what
+    /// makes it look authoritative. It fails here because those two were ON for
+    /// people who never wrote the field, whereas Mail is reachable ONLY through
+    /// this switch: anyone using it has `"mailModeEnabled": true` written
+    /// explicitly in their `settings.json`, because this field is serialized
+    /// unconditionally (no `skip_serializing`; pinned by the round-trip below,
+    /// which asserts the key is emitted even when the value is `false`). A serde
+    /// default is consulted only for a MISSING field, so it can never override a
+    /// stored `true`, and no upgrade can hide Mail from someone who enabled it.
+    /// `default_true` would change the behaviour of exactly one population —
+    /// people who never opted in.
+    ///
+    /// The gate itself — the switcher segment, `App`'s launch-mode effect, and the
+    /// Space-to-Mail thread handoff — went with the surface and does NOT come back
+    /// with the field. A stored `true` therefore means nothing today, which is the
+    /// whole reason this docblock has to say so.
     #[serde(default)]
     pub mail_mode_enabled: bool,
     /// Which of the workspace modes the switcher renders FIRST and the app opens
-    /// in: `"spaces" | "mail" | "chat"`.
+    /// in: `"spaces" | "mail" | "chat"` — **`"mail"` is no longer a mode** (ADR
+    /// 0145 deleted the email surface; `AppMode` is now `"spaces" | "chat"`), and
+    /// the spelling is left as the history of the rule rather than a live union.
+    /// A stored `"mail"` is still a permissive read that lands on Spaces — see the
+    /// USE-site rule below and `modeForLaunch`'s kept fallback.
     /// `#[serde(default = "default_primary_mode")]` = `"spaces"`, the mode the
     /// app has opened in since before Mail Mode existed, so the default
     /// preserves today's behaviour exactly.
@@ -581,7 +628,9 @@ pub struct Settings {
     /// button into an unconfigured feature is a trap. Chat needs nothing: its
     /// workspace directory is `create_dir_all`'d on first use and its tool
     /// allowlist is fixed. A feature that ships switched off is a feature that
-    /// did not ship.
+    /// did not ship. (`mail_mode_enabled` is a DEAD GATE since ADR 0145 deleted
+    /// Mail Mode; it is kept for its serde shape only, and this field's argument
+    /// is the contrast it was written against.)
     ///
     /// The `true` default is safe for the reason `mail_mode_enabled`'s `false`
     /// is: a serde default is consulted ONLY for a missing key, so anyone who

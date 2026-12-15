@@ -14,21 +14,22 @@ import { describeIpcError } from "../lib/ipcError";
 import { mergeDedupeKey } from "../lib/transcript/identity";
 import { rowToMessages } from "../lib/transcript/reducer";
 import type { Message } from "../lib/sessionTypes";
-import { mergeMailTranscript } from "./mailAi";
+import { mergeTranscript } from "./transcriptMerge";
 import { useSessions } from "./sessions";
 
 /** The Scratchpad's own name for the tenant-wide transcript merge (ADR 0138).
  *
- *  EVERY tenant re-exports `mergeMailTranscript` under its own name and its
- *  COMPONENT imports the alias — `chat.ts:44` → `mergeChatTranscript`,
- *  `taskAssistant.ts:16` → `mergeTaskAssistantTranscript` — and neither
- *  `ChatWorkspace.tsx:141` nor `TaskAssistantSidecar.tsx:99` calls the Mail
+ *  EVERY tenant re-exports `mergeTranscript` from `store/transcriptMerge.ts`
+ *  under its own name and its COMPONENT imports the alias —
+ *  `chat.ts` → `mergeChatTranscript`,
+ *  `taskAssistant.ts` → `mergeTaskAssistantTranscript` — and neither
+ *  `ChatWorkspace.tsx` nor `TaskAssistantSidecar.tsx` calls the underlying
  *  spelling itself. Mirrored here exactly: the helper is kind-agnostic over
  *  `Message` (keyed on `tool-call` by `id`, on `agent-text`/`agent-thought` by
  *  `messageId`, with a dedupe-key fallback and an `at` monotonicity guard), so a
- *  Scratchpad transcript fits it unchanged. The edge is acyclic — `mailAi.ts`
- *  imports nothing from this file. */
-export const mergeScratchpadTranscript = mergeMailTranscript;
+ *  Scratchpad transcript fits it unchanged. The edge is acyclic —
+ *  `transcriptMerge.ts` imports nothing from this file. */
+export const mergeScratchpadTranscript = mergeTranscript;
 
 export interface ScratchpadStore {
   /** Live in-memory Scratchpad session per Space path (never persisted to session list). */
@@ -175,7 +176,7 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
         // WHY A RE-ATTACH CAN SEE A MESSAGE THE LIVE WINDOW ALREADY HAS:
         // `sendPrompt` awaits `ensureSession`, so a re-attach landing mid-send reads
         // history while `messages[sessionId]` already holds this turn's local
-        // `user` echo. `mergeMailTranscript` cannot absorb that — a `user` message
+        // `user` echo. `mergeTranscript` cannot absorb that — a `user` message
         // falls into its dedupe-key bucket behind an `at` guard of the form
         // `msg.at <= maxHistoryAtByKey`, which KEEPS a live row newer than every
         // stored row. That is correct on the coding surface, where a live row newer

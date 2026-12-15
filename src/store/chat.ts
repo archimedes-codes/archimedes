@@ -22,7 +22,7 @@ import {
 } from "../lib/tauri";
 import { rowToMessages } from "../lib/transcript/reducer";
 import { useInteractive, type ChecklistItem } from "./interactive";
-import { mergeMailTranscript } from "./mailAi";
+import { mergeTranscript } from "./transcriptMerge";
 import { useSessions } from "./sessions";
 
 /**
@@ -47,7 +47,7 @@ import { useSessions } from "./sessions";
  * `sessionKindDerivations` input walks those three lists and would report a Chat
  * session as neither live nor known).
  */
-export const mergeChatTranscript = mergeMailTranscript;
+export const mergeChatTranscript = mergeTranscript;
 
 export interface ChatState {
   activeSessionId: string | null;

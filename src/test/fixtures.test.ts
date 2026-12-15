@@ -101,7 +101,6 @@ const APP_SETTINGS_FIELDS = [
   "attentionAlertsEnabled",
   "attentionAlertDelaySecs",
   "attentionAlertSound",
-  "mailModeEnabled",
   "primaryMode",
   "chatEnabled",
   "chat",
@@ -111,21 +110,19 @@ const APP_SETTINGS_FIELDS = [
 ].sort();
 
 describe("makeSettings — the one place AppSettings is spelled", () => {
-  it("supplies all 29 required fields (runtime check — expectTypeOf never runs here)", () => {
+  it("supplies all 28 required fields (runtime check — expectTypeOf never runs here)", () => {
     const settings: AppSettings = makeSettings();
     // The compile-time claim (`makeSettings(): AppSettings`) is ALSO a runtime
     // one here: an object literal typed as `AppSettings` cannot be checked by
     // `expectTypeOf` in this repo, so the key set is compared to the real
     // field list read off `src/lib/tauri.ts`.
     expect(Object.keys(settings).sort()).toEqual(APP_SETTINGS_FIELDS);
-    // 29, up from 28: `startAtLogin` joined the document (Settings → General's
-    // start-at-login switch). It is REQUIRED rather than the `linux?` shape —
-    // optional — because a `Switch` cannot render `undefined`, the same argument
-    // that made `closeToTray` required when it arrived.
-    // The number is deliberately a LITERAL and not `APP_SETTINGS_FIELDS.length`
-    // — a literal is what makes adding a field a two-place edit someone notices,
-    // and this assertion's whole job is to be annoying when that happens.
-    expect(Object.keys(settings)).toHaveLength(29);
+    // 28, down from 29: the Mail-visibility flag left the document with the email
+    // surface.
+    // The count is still a LITERAL and still deliberate — the number moves in the
+    // same commit as the field it counts, which is the whole point of not deriving
+    // it from `APP_SETTINGS_FIELDS.length`.
+    expect(Object.keys(settings)).toHaveLength(28);
   });
 
   it("DEFAULT_SETTINGS carries the same field set (a stale literal is a compile error here)", () => {
@@ -163,27 +160,13 @@ describe("makeSettings — the one place AppSettings is spelled", () => {
     expect(settings.attentionAlertsEnabled).toBe(true);
     expect(settings.attentionAlertDelaySecs).toBe(15);
     expect(settings.attentionAlertSound).toBe("alert");
-    // Mail Mode ships with the button HIDDEN and Spaces first — the two values a
-    // real pre-key `settings.json` reads as (a plain `#[serde(default)]` = `false`,
-    // and `default_primary_mode`). A fixture drifting from either would make a
-    // switcher test describe a document no user has. NOTE the asymmetry with the
-    // two `true` fields above: `session_naming_enabled` and
-    // `attention_alerts_enabled` use `default = "default_true"` because people had
-    // them ON without ever writing the field. Mail is deliberately NOT in that
-    // group, and stays out of it now that it has shipped — it is reachable only
-    // through its own switch, so anyone using it has `mailModeEnabled: true`
-    // written explicitly and a `false` default can never hide it from them. See
-    // the field's doc comment in `settings_types.rs` and
-    // `mail_mode_opt_in_is_persisted_so_no_upgrade_can_undo_it`, which pins the
-    // persistence that makes that true. DO NOT flip this to `true` on the basis
-    // that Mail has shipped; that reasoning was tried and is wrong.
-    expect(settings.mailModeEnabled).toBe(false);
+    // Spaces is the shipped `primaryMode` (`default_primary_mode`). A fixture
+    // drifting from it would make a switcher test describe a document no user has.
     expect(settings.primaryMode).toBe("spaces");
-    // Chat is the MIRROR IMAGE of the line above and the asymmetry is the point:
     // `chat_enabled` uses `default = "default_true"` because Chat needs no
     // credentials, so a pre-key `settings.json` reads as ENABLED and the segment
     // ships. A fixture drifting here would make a switcher test describe a
-    // document no user has — the same reason the Mail line is pinned.
+    // document no user has.
     expect(settings.chatEnabled).toBe(true);
     expect(settings.chat).toEqual({
       defaultModel: null,

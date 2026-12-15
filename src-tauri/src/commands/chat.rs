@@ -1,7 +1,8 @@
 //! Chat Client Mode session lifecycle IPC commands.
 //!
 //! The third narrowed session tenant (ADR 0135) beside the Task Assistant sidecar
-//! above and the Mail sidecar in `mail/ai.rs`, and it reaches its tenant through the
+//! above and the Mail sidecar it was modelled on (both in `mail/ai.rs`, deleted with the
+//! email surface), and it reaches its tenant through the
 //! SAME managed `SessionManager` those two do. What differs is only what the wire
 //! carries: a Chat Session owns its cwd (`<app_data_dir>/chat-workspace/`), so
 //! neither session command takes a path — the tenant decides where it runs, and the
@@ -253,8 +254,8 @@ mod tests {
             .collect();
         let recency_ids: HashSet<String> = session_recency_rows_filtered(
             &env.db,
-            None,
             env.sm.chat_workspace_cwd_keys().as_deref(),
+            env.sm.mail_workspace_cwd_keys().as_deref(),
         )
         .unwrap()
         .into_iter()
@@ -298,9 +299,13 @@ mod tests {
     /// `archived` and live ids) files it into `historySessions` anyway, where Settings
     /// → Detached sessions offers Reopen and **Clear all** bulk-deletes it.
     ///
-    /// This is what `mail_workspace_cwd_hides_a_session_whose_sidecar_marker_was_never_written`
-    /// pins for Mail, and the reason `list_sessions` and the recency read each run
-    /// BOTH markers rather than reading one id set.
+    /// This is the property ADR 0132's Mail `cwd` backstop pinned on the Mail side
+    /// (`mail_workspace_cwd_hides_a_session_whose_sidecar_marker_was_never_written`,
+    /// deleted with the email surface); the same property on the surviving mail rows is
+    /// pinned by
+    /// `agent/session/tests/chat_isolation.rs::a_mail_workspace_row_is_hidden_from_the_list_read_by_the_mail_leg`,
+    /// and it is the reason `list_sessions` and the recency read each run BOTH markers
+    /// rather than reading one id set.
     #[tokio::test]
     async fn chat_workspace_cwd_hides_a_session_whose_marker_was_never_written() {
         let env = chat_env();
@@ -349,8 +354,8 @@ mod tests {
         // the frontend keys the list off one and the ordering off the other.
         let recency: Vec<String> = session_recency_rows_filtered(
             &env.db,
-            None,
             env.sm.chat_workspace_cwd_keys().as_deref(),
+            env.sm.mail_workspace_cwd_keys().as_deref(),
         )
         .unwrap()
         .into_iter()
@@ -392,12 +397,15 @@ mod tests {
             None,
             "no app data dir wired means no chat workspace to exclude"
         );
-        let ids: Vec<String> =
-            session_recency_rows_filtered(&db, None, sm.chat_workspace_cwd_keys().as_deref())
-                .expect("the read succeeds")
-                .into_iter()
-                .map(|r| r.session_id)
-                .collect();
+        let ids: Vec<String> = session_recency_rows_filtered(
+            &db,
+            sm.chat_workspace_cwd_keys().as_deref(),
+            sm.mail_workspace_cwd_keys().as_deref(),
+        )
+        .expect("the read succeeds")
+        .into_iter()
+        .map(|r| r.session_id)
+        .collect();
         assert_eq!(
             ids,
             vec!["ordinary_coding_row".to_string()],

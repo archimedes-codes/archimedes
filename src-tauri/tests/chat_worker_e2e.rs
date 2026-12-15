@@ -58,7 +58,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 /// leaving that list, which is the failure this assertion exists to catch. The
 /// engine's own surface census does the same thing for the same reason
 /// (`tool_specs.rs`'s `ADVERTISED_SET`: "FROZEN … so it is spelled out and not
-/// derived"). 25 names, in the const's order.
+/// derived"). 19 names, in the const's order.
 const CHAT_ADVERTISED_SET: &[&str] = &[
     "read",
     "grep",
@@ -77,12 +77,6 @@ const CHAT_ADVERTISED_SET: &[&str] = &[
     "get_artifact",
     "write_artifact",
     "mark_done",
-    "list_spaces_context",
-    "link_mail_to_space",
-    "list_mailboxes",
-    "search_mail",
-    "get_conversation",
-    "get_message_attachment",
     "manage_todo_list",
     "ask",
 ];
@@ -591,7 +585,7 @@ fn assert_advertised_names(advertised: &[String], expected: &[&str]) {
 // ── (1) The advertised set ───────────────────────────────────────────
 
 /// A Chat session over a REAL Worker is offered NEITHER `bash`, `write`, `codemode`
-/// NOR any other forbidden verb — and is offered exactly its 23 allowlist names.
+/// NOR any other forbidden verb — and is offered exactly its allowlist names.
 ///
 /// The canned provider ASKS FOR `bash` anyway, which is why it is driven this way:
 /// a model that ignores the tenant's prompt still cannot be handed the verb,
@@ -1127,13 +1121,18 @@ async fn the_builder_installs_the_chat_workspace_directory_it_is_given() {
     }
 }
 
-/// The composed surface the tenant narrows FROM: 19 engine specs ++ 18 host specs.
+/// The composed surface the tenant narrows FROM: 19 engine specs ++ 10 host specs.
 ///
 /// Not a duplicate of the crate's 26-name census (which cannot see the desktop's
 /// specs) nor of `host_tools/tests/surface.rs`: this one pins the number the Chat
-/// allowlist's 25 names are a SUBSET of, so a host verb leaving `host_tool_specs()`
+/// allowlist's 19 names are a SUBSET of, so a host verb leaving `host_tool_specs()`
 /// reddens with the Chat story attached to it rather than only as crate-side
 /// arithmetic.
+///
+/// THE FUNCTION NAME IS HISTORICAL, like the three in
+/// `agent/host_tools/tests/surface.rs`: `thirty_six_name_surface` names the count the
+/// surface had when this was written, and durable docs cite these tests by name. The
+/// counts in the prose and in every assertion MESSAGE below are current.
 #[test]
 fn the_chat_allowlist_narrows_a_thirty_six_name_surface() {
     let mut surface: std::collections::BTreeSet<String> =
@@ -1141,14 +1140,14 @@ fn the_chat_allowlist_narrows_a_thirty_six_name_surface() {
     surface.extend(host_tool_specs().into_iter().map(|spec| spec.name));
     assert_eq!(
         surface.len(),
-        37,
-        "the composed advertised set moved — the default Chat allowlist's 25 names are a \
+        29,
+        "the composed advertised set moved — the default Chat allowlist's 19 names are a \
          subset of exactly this surface"
     );
     assert_eq!(
         CHAT_ADVERTISED_SET.len(),
-        25,
-        "the default Chat allowlist is 25 names — a change here is a change to the tenant's \
+        19,
+        "the default Chat allowlist is 19 names — a change here is a change to the tenant's \
          capability, not a refactor"
     );
     for name in CHAT_ADVERTISED_SET {

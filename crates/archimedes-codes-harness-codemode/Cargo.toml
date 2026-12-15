@@ -2,9 +2,9 @@
 name = "archimedes-codes-harness-codemode"
 version = "0.12.12"
 edition = "2021"
-description = "Embedded QuickJS codemode sandbox and decoupled bridge for the Fulcrum agent harness (desktop only)"
+description = "Embedded QuickJS codemode sandbox and decoupled bridge for the Archimedes Codes agent harness (desktop only)"
 license = "MIT"
-repository = "https://github.com/archimedes-codes/fulcrum"
+repository = "https://github.com/archimedes-codes/archimedes"
 keywords = ["ai", "agent", "harness", "quickjs", "sandbox"]
 categories = ["artificial-intelligence", "asynchronous"]
 

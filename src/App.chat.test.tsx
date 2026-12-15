@@ -20,7 +20,7 @@ import { setAttentionFocusRequest } from "./lib/attentionFocusSignal";
  * `scripts/file-size-baseline-test.txt` and the size ratchet refuses a baselined file
  * growing by even one code line. The cases below cannot be expressed inside that
  * budget, so they live beside the file they extend — the route
- * `App.workflows.test.tsx` and `App.mail.test.tsx` took, for the same stated reason.
+ * `App.workflows.test.tsx` took, for the same stated reason.
  * The claim these pin is `App`'s ROUTING and not the Chat surface's rendering (which
  * `components/chat/ChatWorkspace.test.tsx` owns), so they belong at the `App` tree.
  *
@@ -38,7 +38,7 @@ import { setAttentionFocusRequest } from "./lib/attentionFocusSignal";
  *
  * ## THE BOOT MOCK IS THE TRAP IN THIS FILE'S SHAPE
  *
- * Copied wholesale from `App.mail.test.tsx`, and that is load-bearing rather than
+ * Copied wholesale from a sibling `App*.test.tsx`, and that is load-bearing rather than
  * lazy: the factory spreads `importActual`, so a boot fetch NOT listed below
  * resolves to the real wrapper, which calls `invoke`, which rejects in jsdom; the
  * boot `Promise.all` then rejects, its `.catch` swallows the reason, and EVERY case
@@ -83,37 +83,13 @@ vi.mock("./lib/tauri", async () => {
     listenSubagentSessionStarted: ok(() => {}),
     listenSubagentClosed: ok(() => {}),
     listenAttentionAlertClicked: ok(() => {}),
-    // ADR 0133's cue listener, mounted at the `App` root: it needs a mock in the SAME commit that mounts it (AGENTS.md's rule — an un-mocked `listen*` runs a real `listen()` in jsdom, and `vitest run` exits non-zero on the unhandled rejection while every test still reports as passed). This file arrived on `feature/chat` copied from `App.mail.test.tsx` before PR #250 landed, so the cue listener is the one boot mock it could not have carried.
+    // ADR 0133's cue listener, mounted at the `App` root: it needs a mock in the SAME commit that mounts it (AGENTS.md's rule — an un-mocked `listen*` runs a real `listen()` in jsdom, and `vitest run` exits non-zero on the unhandled rejection while every test still reports as passed). This file arrived on `feature/chat` copied from a sibling `App*.test.tsx` before PR #250 landed, so the cue listener is the one boot mock it could not have carried.
     listenAttentionAlertSound: ok(() => {}),
     raiseAttentionWindow: ok(undefined),
     listenWindowState: ok(() => {}),
     attentionArm: ok(undefined),
     attentionDisarm: ok(undefined),
     externalOpen: ok(undefined),
-    mailListAccounts: ok([]),
-    mailListIdentities: ok([]),
-    mailGetSettings: ok({
-      undoSendSecs: 8,
-      translationModel: null,
-      syncDays: 90,
-      maxBootstrapThreads: 500,
-      blobCacheMb: 256,
-    }),
-    mailListMailboxes: ok([]),
-    mailListThreads: ok([]),
-    mailGetThread: ok(null),
-    mailSearch: ok([]),
-    mailMutateMessages: ok(undefined),
-    mailSaveDraft: ok({ draftEmailId: "d1", threadId: "t1" }),
-    mailQueueSend: ok(null),
-    mailCancelSend: ok(true),
-    mailListOutbox: ok([]),
-    mailSyncNow: ok(undefined),
-    mailDownloadAttachment: ok({ filePath: "/tmp/a", bytes: [] }),
-    listenMailSyncUpdated: ok(() => {}),
-    listenMailAccountStatus: ok(() => {}),
-    listenMailOutboxUpdated: ok(() => {}),
-    listenMailDraftReady: ok(() => {}),
     // THE THREE CHAT WRAPPERS (ADR 0135). `chatListSessions` is the one the mount
     // effect calls; the other two are here so a case that starts or resumes a chat
     // does not reach a real `invoke`. A Chat session record is the marker row plus
@@ -165,7 +141,7 @@ vi.mock("@tauri-apps/api/window", () => ({
   currentMonitor: vi.fn().mockResolvedValue(null),
 }));
 
-import { chatListSessions, mailGetThread, mailListAccounts, mailListMailboxes, mailListThreads } from "./lib/tauri";
+import { chatListSessions } from "./lib/tauri";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -175,11 +151,8 @@ beforeEach(() => {
   // `vi.clearAllMocks()` clears CALLS, not implementations, so a
   // `mockResolvedValue` a case sets would otherwise leak into the next case in
   // this file. Each is put back to exactly what the mock factory gave it — the
-  // idiom `App.mail.test.tsx` carries, extended with the Chat rail's read.
-  vi.mocked(mailListAccounts).mockResolvedValue([]);
-  vi.mocked(mailListMailboxes).mockResolvedValue([]);
-  vi.mocked(mailListThreads).mockResolvedValue([]);
-  vi.mocked(mailGetThread).mockResolvedValue(null);
+  // idiom the sibling `App*.test.tsx` files carry, and the Chat rail's read is the
+  // one this file needs.
   vi.mocked(chatListSessions).mockResolvedValue([]);
 });
 
@@ -233,7 +206,7 @@ function seedSpacesState(): void {
 
 /** Click a mode segment and let the mode's lazy surface mount (and its mount
  *  fetch land) before the assertions read the DOM. */
-async function clickMode(name: "Chat" | "Spaces" | "Mail"): Promise<void> {
+async function clickMode(name: "Chat" | "Spaces"): Promise<void> {
   fireEvent.click(
     within(screen.getByTestId("mode-switcher")).getByRole("button", { name }),
   );
@@ -282,8 +255,7 @@ describe("App — the Chat Client Mode (the third mode arm)", () => {
     expect(chatSidebar).toBeTruthy();
     expect(screen.getByTestId("chat-composer")).toBeTruthy();
     // `ChatSidebar` belongs in `LeftSidebarShell` (under `ModeSwitcher`), just
-    // like `MailSidebar` and `SpacesList` — NOT as a second sidebar inside
-    // `chat-workspace`.
+    // like `SpacesList` — NOT as a second sidebar inside `chat-workspace`.
     const leftAside = screen.getByTestId("mode-switcher").closest("aside");
     expect(leftAside?.contains(chatSidebar)).toBe(true);
     expect(screen.getByTestId("chat-workspace").contains(chatSidebar)).toBe(false);
@@ -308,8 +280,7 @@ describe("App — the Chat Client Mode (the third mode arm)", () => {
   });
 
   it("renders a Chat chrome header with no action buttons, and keeps exactly one chrome bar", async () => {
-    // Chat has no search, no compose and no sync — the Mail arm's three buttons
-    // belong to surfaces that do not exist here, so the arm renders a label and
+    // Chat has no search, no compose and no sync, so the arm renders a label and
     // nothing else. The single-`chrome-bar` half pins that the new arm is a branch
     // of the existing bar and not a second bar.
     await bootWithChat();
@@ -324,8 +295,8 @@ describe("App — the Chat Client Mode (the third mode arm)", () => {
   });
 
   it("preserves the active Session and Space across Spaces → Chat → Spaces", async () => {
-    // The same round trip `App.mail.test.tsx` pins for Mail: switching Client
-    // Modes must not touch the coding surface's store state. `ChatWorkspace`
+    // Switching Client Modes must not touch the coding surface's store state.
+    // `ChatWorkspace`
     // unmounts (its `useChat` slice survives) and the Spaces surfaces re-mount
     // over the SAME stores they read before.
     await bootWithChat();
@@ -368,8 +339,7 @@ describe("App — the Chat Client Mode (the third mode arm)", () => {
 
   it("keeps Chat on screen with the Tasks door pressed (mode outranks view)", async () => {
     // THE ORDER, and it is a decision. The content ternary tests `mode` BEFORE it
-    // tests `view`, so sitting in Chat with the board door pressed renders Chat,
-    // exactly as it already renders Mail.
+    // tests `view`, so sitting in Chat with the board door pressed renders Chat.
     //
     // HOW THE PRESSED DOOR IS OBSERVED, since it cannot be read while Chat is up: the
     // `Tasks` door belongs to `SpacesList`, and the sidebar arm renders `ChatSidebar`
@@ -401,8 +371,8 @@ describe("App — the Chat Client Mode (the third mode arm)", () => {
 
   it("leaves Settings and shows Chat when Chat is clicked with Settings open", async () => {
     // THE DEFECT. The content ternary tests `view === "settings"` BEFORE it tests
-    // `mode`, so the SettingsPage arm SHADOWS the `mode === "chat"` arm (and the
-    // `mode === "mail"` arm) while Settings is open. `onSelectChat` used to be the only
+    // `mode`, so the SettingsPage arm SHADOWS the `mode === "chat"` arm while
+    // Settings is open. `onSelectChat` used to be the only
     // mode callback that did not reset the view, so clicking Chat moved `mode` to
     // `"chat"` and the ternary still painted SettingsPage — the click read as nothing.
     // Both halves, per this file's rule: Chat IS on screen and the Settings surface is
@@ -429,8 +399,8 @@ describe("App — the Chat Client Mode (the third mode arm)", () => {
   it("leaves Settings and shows Spaces when Spaces is clicked with Settings open (the sibling Chat must match)", async () => {
     // THE ASYMMETRY, PINNED FROM THE OTHER SIDE. This direction already worked, and it
     // is the shape `onSelectChat` was brought in line with. Without this case, a future
-    // edit that moved the reset out of `onSelectSpaces`/`onSelectMail` would re-create
-    // the same dead click on the other two segments while every Chat case stayed green.
+    // edit that moved the reset out of `onSelectSpaces` would re-create
+    // the same dead click on the other segment while every Chat case stayed green.
     await bootWithChat();
 
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));

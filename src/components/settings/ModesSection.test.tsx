@@ -15,13 +15,13 @@ describe("ModesSection (Settings → Modes)", () => {
     cleanup();
   });
 
-  it("renders all three modes in default order with Spaces enabled/primary, Mail off, and Chat on", () => {
+  it("renders both modes in default order with Spaces enabled/primary and Chat on", () => {
     renderSection();
 
     const rows = Array.from(
       document.querySelectorAll('[data-testid^="mode-row-"]'),
     ).map((el) => el.getAttribute("data-testid"));
-    expect(rows).toEqual(["mode-row-spaces", "mode-row-chat", "mode-row-mail"]);
+    expect(rows).toEqual(["mode-row-spaces", "mode-row-chat"]);
 
     const spacesSwitch = screen.getByRole("switch", {
       name: "Spaces mode always enabled",
@@ -31,11 +31,6 @@ describe("ModesSection (Settings → Modes)", () => {
 
     expect(
       screen
-        .getByRole("switch", { name: "Show Mail in the mode switcher" })
-        .getAttribute("aria-checked"),
-    ).toBe("false");
-    expect(
-      screen
         .getByRole("switch", { name: "Show Chat in the mode switcher" })
         .getAttribute("aria-checked"),
     ).toBe("true");
@@ -43,70 +38,59 @@ describe("ModesSection (Settings → Modes)", () => {
     expect(
       within(screen.getByTestId("mode-row-spaces")).getByText("Primary"),
     ).toBeTruthy();
-    expect(
-      within(screen.getByTestId("mode-row-mail")).getByText("Hidden"),
-    ).toBeTruthy();
   });
 
-  it("toggles Mail and Chat visibility without rewriting primaryMode or modeOrder", () => {
+  it("toggles Chat visibility without rewriting primaryMode or modeOrder", () => {
     const onSave = renderSection({
-      mailModeEnabled: true,
       chatEnabled: true,
       primaryMode: "chat",
-      modeOrder: ["chat", "mail", "spaces"],
+      modeOrder: ["chat", "spaces"],
     });
-
-    fireEvent.click(
-      screen.getByRole("switch", { name: "Show Mail in the mode switcher" }),
-    );
-    expect(onSave).toHaveBeenNthCalledWith(1, { mailModeEnabled: false });
 
     fireEvent.click(
       screen.getByRole("switch", { name: "Show Chat in the mode switcher" }),
     );
-    expect(onSave).toHaveBeenNthCalledWith(2, { chatEnabled: false });
+    expect(onSave).toHaveBeenNthCalledWith(1, { chatEnabled: false });
   });
 
   it("reorders modes with Move up / Move down and saves both modeOrder and primaryMode", () => {
-    const onSave = renderSection({ mailModeEnabled: true, chatEnabled: true });
+    const onSave = renderSection({ chatEnabled: true });
 
     // Top row cannot move up; bottom row cannot move down.
     expect(
       screen.getByRole("button", { name: "Move Spaces up" }).hasAttribute("disabled"),
     ).toBe(true);
     expect(
-      screen.getByRole("button", { name: "Move Mail down" }).hasAttribute("disabled"),
+      screen.getByRole("button", { name: "Move Chat down" }).hasAttribute("disabled"),
     ).toBe(true);
 
-    // Move Chat up (index 1 → 0): ["chat", "spaces", "mail"], primary becomes "chat".
+    // Move Chat up (index 1 → 0): ["chat", "spaces"], primary becomes "chat".
     fireEvent.click(screen.getByRole("button", { name: "Move Chat up" }));
     expect(onSave).toHaveBeenNthCalledWith(1, {
-      modeOrder: ["chat", "spaces", "mail"],
+      modeOrder: ["chat", "spaces"],
       primaryMode: "chat",
-    });
-
-    // Move Mail up (index 2 → 1): ["spaces", "mail", "chat"], primary stays "spaces".
-    fireEvent.click(screen.getByRole("button", { name: "Move Mail up" }));
-    expect(onSave).toHaveBeenNthCalledWith(2, {
-      modeOrder: ["spaces", "mail", "chat"],
-      primaryMode: "spaces",
     });
   });
 
   it("marks the first ENABLED mode as Primary when the top mode is hidden", () => {
     renderSection({
-      mailModeEnabled: false,
-      chatEnabled: true,
-      modeOrder: ["mail", "chat", "spaces"],
-      primaryMode: "mail",
+      chatEnabled: false,
+      modeOrder: ["chat", "spaces"],
+      primaryMode: "chat",
     });
 
+    // The order is the person's, so `mode-row-chat` still renders — hidden, not
+    // absent — and `Spaces` is the one carrying the Primary badge because it is
+    // the only enabled mode left.
     expect(
-      within(screen.getByTestId("mode-row-chat")).getByText("Primary"),
+      within(screen.getByTestId("mode-row-chat")).queryByText("Primary"),
+    ).toBeNull();
+    expect(
+      within(screen.getByTestId("mode-row-chat")).getByText("Hidden"),
     ).toBeTruthy();
     expect(
-      within(screen.getByTestId("mode-row-mail")).queryByText("Primary"),
-    ).toBeNull();
+      within(screen.getByTestId("mode-row-spaces")).getByText("Primary"),
+    ).toBeTruthy();
   });
 
   it("renders nothing while settings are still loading", () => {

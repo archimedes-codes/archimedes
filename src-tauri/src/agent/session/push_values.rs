@@ -38,7 +38,6 @@ use crate::agent::host_tools::host_tool_specs;
 use crate::config::Settings;
 
 use super::chat_session::{build_chat_system_prompt_for, effective_chat_session_tools_for};
-use super::mail_session::{build_mail_system_prompt, effective_mail_tools};
 use super::scratchpad::build_chat_scratchpad_system_prompt;
 use super::task_assistant::{build_task_assistant_system_prompt, effective_task_assistant_tools};
 
@@ -59,10 +58,9 @@ pub(super) struct PushValues {
 /// Every live session's push values, reading the cwds from the manager's rows.
 ///
 /// THE TENANT MAP IS THE POINT (Greptile #281, the two P1s): `chat_ids` alone
-/// decides Chat vs coding, and the OTHER three narrowed tenants — Mail, Task
-/// Assistant, Space Scratchpad — are NOT in `chat_ids`, so a derivation that
-/// treated "not Chat" as "main" handed a Mail or Task Assistant session the
-/// coding toolset and prompt. `tenant_of` classifies from the markers the
+/// decides Chat vs coding, and the OTHER narrowed tenants — Task Assistant and
+/// Space Scratchpad — are NOT in `chat_ids`, so a derivation that treated "not
+/// Chat" as "main" handed a Task Assistant session the coding toolset and prompt. `tenant_of` classifies from the markers the
 /// session's own start path wrote; `read_tenant_ids` collects them in one
 /// blocking pass. `async` like `live_chat_session_ids` because the marker reads
 /// are blocking SQLite and the caller is already on a tokio worker — a
@@ -82,22 +80,8 @@ pub(super) async fn push_values_for(
             .filter_map(|(id, row)| row.live.as_ref().map(|l| (id.clone(), l.cwd.clone())))
             .collect()
     };
-    let (task, scratch, mail_rows) = read_tenant_ids(manager).await;
+    let (task, scratch) = read_tenant_ids(manager).await;
     let live: HashSet<String> = ids.iter().cloned().collect();
-    // THE SPLIT (Greptile round 2 P1): a Space Scratchpad is a SCRATCHPAD
-    // marker that is NOT in `chat_ids` — intersecting the scratch marker with
-    // the LIVE set alone would classify every Space Scratchpad as a Chat
-    // Scratchpad and replace its coding toolset with the Chat allowlist.
-    let mail_context = mail_rows
-        .iter()
-        .filter(|(_, _, _, kind)| kind == "mail_sidecar")
-        .map(|(id, account, thread, _)| (id.clone(), account.clone(), thread.clone()))
-        // THE LIVE FILTER (Greptile round 3 P2): a CLOSED Mail session's
-        // recorded account and thread are never read — the push only rebuilds
-        // the prompt of a session that is actually running, so the work does
-        // not grow with the Mail history.
-        .filter(|(id, _, _)| live.contains(id))
-        .collect::<Vec<_>>();
     let tenant_ids = TenantIds {
         chat_scratchpad: scratch
             .intersection(chat_ids)
@@ -111,97 +95,19 @@ pub(super) async fn push_values_for(
             .cloned()
             .collect(),
         task_assistant: task.intersection(&live).cloned().collect(),
-        mail: mail_rows
-            .iter()
-            .filter(|(_, _, _, kind)| kind == "mail_sidecar")
-            .map(|(id, _, _, _)| id.clone())
-            .filter(|id| live.contains(id))
-            .collect(),
-        mail_context,
     };
-    // THE RECORDED MAIL CONTEXT, RESOLVED (Greptile round 2 P1) INSIDE THE
-    // BLOCKING TASK (round 3 P2): the account email and the thread summary for
-    // every LIVE Mail session. `get_thread` loads complete message bodies, so
-    // these reads must not run on the async worker; they are folded into the
-    // same `spawn_blocking` pass as the marker reads. A missing account or
-    // thread degrades to `None` for that half — the prompt keeps the security
-    // rules and loses only the context line, which is strictly better than the
-    // start-time freeze this push exists to unfreeze.
-    let mail_contexts = resolve_mail_contexts(manager, &tenant_ids.mail_context).await;
-    values_via(settings, chat_ids, &tenant_ids, &mail_contexts, &cwds, ids)
+    values_via(settings, chat_ids, &tenant_ids, &cwds, ids)
 }
 
-/// Resolve each live Mail session's recorded `(account_id, thread_id)` into
-/// `(account_email, thread_summary)` — blocking reads, so this runs on the
-/// blocking pool, never on the async worker (Greptile round 3 P2). The thread
-/// summary is formatted the SAME way `start_mail_session` formats the one it
-/// reads at start.
-async fn resolve_mail_contexts(
-    manager: &super::SessionManager,
-    context: &[(String, String, String)],
-) -> HashMap<String, (Option<String>, Option<String>)> {
-    if context.is_empty() {
-        return HashMap::new();
-    }
-    let mail = manager.mail_service();
-    let context = context.to_vec();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut out = HashMap::with_capacity(context.len());
-        let Some(mail) = mail else {
-            return out;
-        };
-        for (id, account_id, thread_id) in context {
-            let email = mail
-                .db()
-                .get_account(&account_id)
-                .ok()
-                .flatten()
-                .map(|account| account.email);
-            let summary = if thread_id.is_empty() {
-                None
-            } else {
-                mail.db()
-                    .get_thread(&account_id, &thread_id)
-                    .ok()
-                    .flatten()
-                    .map(|detail| {
-                        format!(
-                            "Thread ID: {}\nSubject: {}\nMessages: {}\nSnippet: {}",
-                            detail.summary.id,
-                            detail.summary.subject,
-                            detail.summary.message_count,
-                            detail.summary.snippet
-                        )
-                    })
-            };
-            out.insert(id, (email, summary));
-        }
-        out
-    })
-    .await
-    .unwrap_or_default()
-}
-
-/// The marker reads, in ONE blocking pass. A failed read degrades to EMPTY
-/// sets rather than aborting the whole push: the consequence is that the
-/// affected sessions are pushed the coding values (the `chat_ids`-only
-/// behaviour this module shipped with), and the push is best-effort by
-/// `save_settings`' own contract. The marker reads are the same cheap indexed
-/// selects `live_chat_session_ids` already does per save.
+/// Collect the narrowed tenants' marker ids in ONE blocking pass.
 ///
-/// The mail read returns `(session_id, account_id, thread_id, kind)` rows, not
-/// just ids: the Mail branch of the push rebuilds the session's prompt from
-/// its RECORDED account and thread (Greptile round 2 P1) — the start path
-/// supplies both, and a push that forgot them would make a thread-focused
-/// session forget which message "summarize this" refers to.
-async fn read_tenant_ids(
-    manager: &super::SessionManager,
-) -> (
-    HashSet<String>,
-    HashSet<String>,
-    Vec<(String, String, String, String)>,
-) {
-    let (db, mail) = (manager.driver.db.clone(), manager.mail_service().clone());
+/// A refused read degrades to an EMPTY set rather than aborting the whole push:
+/// the consequence is that the affected sessions are pushed the coding values
+/// (the `chat_ids`-only behaviour this module shipped with), and the push is
+/// best-effort by `save_settings`' own contract. The marker reads are the same
+/// cheap indexed selects `live_chat_session_ids` already does per save.
+async fn read_tenant_ids(manager: &super::SessionManager) -> (HashSet<String>, HashSet<String>) {
+    let db = manager.driver.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let task = db
             .as_ref()
@@ -211,26 +117,16 @@ async fn read_tenant_ids(
             .as_ref()
             .and_then(|db| db.scratchpad_session_ids().ok())
             .unwrap_or_default();
-        let mail_rows = mail.as_ref().map(|mail| {
-            mail.db()
-                .list_mail_sessions(None, None)
-                .map(|rows| {
-                    rows.into_iter()
-                        .map(|r| (r.session_id, r.account_id, r.thread_id, r.kind))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        });
-        (task, scratch, mail_rows.unwrap_or_default())
+        (task, scratch)
     })
     .await
     .unwrap_or_else(|e| {
         eprintln!(
             "push_values: the tenant marker snapshot task died ({e}); \
-             Mail / Task Assistant / Space Scratchpad sessions degrade to the \
+             Task Assistant / Space Scratchpad sessions degrade to the \
              coding push values for this push"
         );
-        (HashSet::new(), HashSet::new(), Vec::new())
+        (HashSet::new(), HashSet::new())
     })
 }
 
@@ -243,7 +139,6 @@ enum Tenant {
     ChatScratchpad,
     SpaceScratchpad,
     TaskAssistant,
-    Mail,
     Main,
 }
 
@@ -252,11 +147,6 @@ struct TenantIds {
     chat_scratchpad: HashSet<String>,
     space_scratchpad: HashSet<String>,
     task_assistant: HashSet<String>,
-    mail: HashSet<String>,
-    /// `(session_id, account_id, thread_id)` for every `mail_sidecar` row —
-    /// the push rebuilds each Mail session's prompt from its RECORDED account
-    /// and thread, the same pair its start path recorded.
-    mail_context: Vec<(String, String, String)>,
 }
 
 fn tenant_of(id: &str, chat_ids: &HashSet<String>, tenant_ids: &TenantIds) -> Tenant {
@@ -272,9 +162,6 @@ fn tenant_of(id: &str, chat_ids: &HashSet<String>, tenant_ids: &TenantIds) -> Te
     if tenant_ids.task_assistant.contains(id) {
         return Tenant::TaskAssistant;
     }
-    if tenant_ids.mail.contains(id) {
-        return Tenant::Mail;
-    }
     Tenant::Main
 }
 
@@ -287,7 +174,6 @@ fn values_via(
     settings: &Settings,
     chat_ids: &HashSet<String>,
     tenant_ids: &TenantIds,
-    mail_contexts: &HashMap<String, (Option<String>, Option<String>)>,
     cwds: &HashMap<String, PathBuf>,
     ids: &[String],
 ) -> HashMap<String, PushValues> {
@@ -320,11 +206,10 @@ fn values_via(
             // THE SAME NARROWING THE START PATH APPLIES (Greptile #281 P1): the
             // allowlist is the tenant's const list intersected with the global
             // gate (ADR 0127), never the global list verbatim — otherwise one
-            // Settings save hands a Mail or Task Assistant session `bash` /
-            // `write` / `edit`. Their prompts are start-time constants (the Mail
-            // one carries the account and focused thread, the Task Assistant one
-            // the Space path and board snapshot), so the push REPLACES it with
-            // that constant rather than the coding prompt.
+            // Settings save hands a Task Assistant session `bash` / `write` /
+            // `edit`. Its prompt is a start-time constant carrying the Space path
+            // and the board snapshot, so the push REPLACES it with that constant
+            // rather than the coding prompt.
             Tenant::TaskAssistant => {
                 out.insert(
                     id.clone(),
@@ -338,27 +223,6 @@ fn values_via(
                                 .as_deref()
                                 .unwrap_or(""),
                             None,
-                        ),
-                    },
-                );
-            }
-            Tenant::Mail => {
-                // THE RECORDED CONTEXT, NOT A BLANK SLATE (Greptile round 2
-                // P1): the start path supplies the active account and the
-                // focused thread, and both are recorded in `mail_sessions` —
-                // the push rebuilds them from the row (resolved in
-                // `push_values_for`, where the mail db is reachable) so an
-                // unrelated Settings save cannot make a thread-focused
-                // session forget which message "summarize this" refers to.
-                let (account_email, thread_summary) =
-                    mail_contexts.get(id).cloned().unwrap_or((None, None));
-                out.insert(
-                    id.clone(),
-                    PushValues {
-                        enabled_tools: Some(effective_mail_tools(&settings.enabled_tools)),
-                        system_prompt: build_mail_system_prompt(
-                            account_email.as_deref(),
-                            thread_summary.as_deref(),
                         ),
                     },
                 );
@@ -517,10 +381,6 @@ mod tests {
         TenantIds::default()
     }
 
-    fn no_mail_contexts() -> HashMap<String, (Option<String>, Option<String>)> {
-        HashMap::new()
-    }
-
     /// The tenant allowlist comes from the Chat capabilities, not from a stored
     /// per-row snapshot — which is the whole point of pushing.
     #[test]
@@ -534,7 +394,6 @@ mod tests {
             &settings,
             &chat_ids,
             &no_tenants(),
-            &no_mail_contexts(),
             &cwds_for(&["chat-1"]),
             &ids(&["chat-1"]),
         );
@@ -560,7 +419,6 @@ mod tests {
             &settings,
             &HashSet::new(),
             &no_tenants(),
-            &no_mail_contexts(),
             &cwds_for(&["main-1"]),
             &ids(&["main-1"]),
         );
@@ -582,7 +440,6 @@ mod tests {
             &settings,
             &HashSet::new(),
             &no_tenants(),
-            &no_mail_contexts(),
             &cwds_for(&["main-1"]),
             &ids(&["main-1"]),
         );
@@ -604,7 +461,6 @@ mod tests {
             &settings,
             &HashSet::new(),
             &no_tenants(),
-            &no_mail_contexts(),
             &HashMap::new(),
             &ids(&["ghost"]),
         );
@@ -640,68 +496,6 @@ mod tests {
         assert_eq!(cache.len(), 2, "and lands beside the first, not over it");
     }
 
-    /// THE GREPTILE #281 P1 (isolated sessions gain coding tools): a Mail or
-    /// Task Assistant session is NOT a main session just because it is not in
-    /// `chat_ids`. Its allowlist is the tenant const list intersected with the
-    /// global gate (ADR 0127), and a global list carrying `bash` / `write` /
-    /// `edit` must NOT reach it; its prompt is the tenant's own, not the coding
-    /// one.
-    #[test]
-    fn a_mail_session_keeps_its_narrowed_allowlist_and_recorded_context_on_push() {
-        let settings = Settings {
-            enabled_tools: vec![
-                "search_mail".to_string(),
-                "bash".to_string(),
-                "write".to_string(),
-                "read".to_string(),
-            ],
-            ..Default::default()
-        };
-        let mut tenant_ids = TenantIds::default();
-        tenant_ids.mail.insert("mail-1".to_string());
-        // THE RECORDED CONTEXT (Greptile round 2 P1): the push rebuilds the
-        // prompt from the session's RECORDED account and thread, not from a
-        // blank slate — a thread-focused session must not forget which message
-        // "summarize this" refers to on an unrelated Settings save.
-        let mut contexts = HashMap::new();
-        contexts.insert(
-            "mail-1".to_string(),
-            (
-                Some("alice@fastmail.com".to_string()),
-                Some("Thread ID: t1\nSubject: Q4\nMessages: 2\nSnippet: hi".to_string()),
-            ),
-        );
-
-        let values = values_via(
-            &settings,
-            &HashSet::new(),
-            &tenant_ids,
-            &contexts,
-            &cwds_for(&["mail-1"]),
-            &ids(&["mail-1"]),
-        );
-        let pushed = values.get("mail-1").expect("a value for the mail session");
-        let tools = pushed.enabled_tools.as_deref().expect("a mail allowlist");
-        assert_eq!(
-            tools,
-            &["search_mail".to_string()],
-            "the tenant intersection, `bash` / `write` / `read` gone"
-        );
-        assert!(
-            pushed.system_prompt.contains("Mail Assistant"),
-            "the push keeps the Mail prompt, not the coding one: {}",
-            &pushed.system_prompt[..200.min(pushed.system_prompt.len())]
-        );
-        assert!(
-            pushed.system_prompt.contains("alice@fastmail.com"),
-            "the recorded account survives the push"
-        );
-        assert!(
-            pushed.system_prompt.contains("Thread ID: t1"),
-            "and the recorded thread context survives the push"
-        );
-    }
-
     /// The same P1 for the Task Assistant tenant.
     #[test]
     fn a_task_assistant_session_keeps_its_narrowed_allowlist_and_prompt_on_push() {
@@ -720,7 +514,6 @@ mod tests {
             &settings,
             &HashSet::new(),
             &tenant_ids,
-            &no_mail_contexts(),
             &cwds_for(&["ta-1"]),
             &ids(&["ta-1"]),
         );
@@ -751,7 +544,6 @@ mod tests {
             &settings,
             &HashSet::new(),
             &tenant_ids,
-            &no_mail_contexts(),
             &cwds_for(&["sp-1"]),
             &ids(&["sp-1"]),
         );
@@ -867,7 +659,6 @@ mod tests {
             &settings,
             &chat_ids,
             &tenant_ids,
-            &no_mail_contexts(),
             &cwds_for(&["cs-1"]),
             &ids(&["cs-1"]),
         );

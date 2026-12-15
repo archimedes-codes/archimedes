@@ -876,7 +876,7 @@ export interface SessionsState {
    *  `resumeSession` below clears it as part of its own multi-field `set`, so
    *  this exists for the callers that resume through a DIFFERENT command and
    *  still need the flag to stop claiming a dead Worker. The narrowed tenants are
-   *  those callers: a Mail or Chat resume re-spawns the Worker through its own
+   *  those callers: a narrowed-tenant resume re-spawns the Worker through its own
    *  tenant command, so nothing else ever clears the flag, and a stale `stalled`
    *  entry then mis-drives any liveness test built on it. `store/chat.ts` uses it
    *  exactly that way — its attached-chat registry treats `stalled` as "this

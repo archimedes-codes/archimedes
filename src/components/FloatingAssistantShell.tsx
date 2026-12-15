@@ -3,7 +3,7 @@ import { cn } from "./lib/utils";
 import { Button } from "./ui/button";
 
 /** Shared container classes for the expanded floating assistant window
- *  (Task Assistant and Mail Assistant): ~50% viewport width and ~78% viewport
+ *  (Task Assistant): ~50% viewport width and ~78% viewport
  *  height, anchored to the bottom-right corner. */
 export const FLOATING_ASSISTANT_WINDOW_CLASS =
   "fixed bottom-4 right-4 z-30 flex h-[clamp(560px,78vh,calc(100vh-5rem))] w-[clamp(520px,50vw,calc(100vw-2rem))] flex-col overflow-hidden rounded-2xl border border-border bg-chat shadow-2xl";

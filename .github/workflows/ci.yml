@@ -829,3 +829,21 @@ jobs:
 
       - name: Check Cargo.lock pins no yanked version
         run: bash scripts/check-lock-yanked.sh
+
+      # There is deliberately NO crates.io publish guard here.
+      #
+      # The seven engine crates are published from a developer's MACHINE as a
+      # manual ceremony, never from GitHub Actions: `CARGO_REGISTRY_TOKEN` lives
+      # in that interactive shell and there is no `~/.cargo/credentials.toml` on
+      # purpose. A workflow cannot read a local shell environment, so there is
+      # nothing for a CI publish job to be.
+      #
+      # The preflight still exists — `scripts/check-publish-ready.sh`, with
+      # `--self-test` — but it runs LOCALLY, beside the ceremony, and its
+      # procedure is written down in `docs/agents/publishing-crates.md`. Do not
+      # re-add a CI step for it: the dry-run sweep answers at most one of the
+      # seven crates until the first publish lands (cargo resolves a sibling
+      # path dependency against the registry, because that is what a consumer
+      # does), so on a pull request it is one green line and six documented
+      # skips — and a check that is red, skipped-by-design, or silent by default
+      # earns its mute faster than it earns its keep.

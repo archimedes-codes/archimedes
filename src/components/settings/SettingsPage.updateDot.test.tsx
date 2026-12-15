@@ -1,10 +1,10 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import SettingsPage from "./SettingsPage";
+import { SIDEBAR_GROUPS_DATA } from "./SettingsSidebar";
 import { resetUpdateStore, runCheck } from "@/lib/updateStore";
 import { checkUpdate } from "@/lib/update";
 import { useAppMode } from "@/store/appMode";
-import { useMail } from "@/store/mail";
 
 // The Updates entry's dot is read from the SHARED updater store
 // (`useSyncExternalStore(subscribe, getUpdatePending)`), so this file drives the
@@ -52,7 +52,6 @@ const dotIn = (button: HTMLElement): Element | null =>
 beforeEach(() => {
   resetUpdateStore();
   useAppMode.setState(useAppMode.getInitialState(), true);
-  useMail.setState(useMail.getInitialState(), true);
   localStorage.clear();
   mockedCheck.mockReset();
 });
@@ -144,17 +143,39 @@ describe("SettingsPage — the Updates entry carries the update dot (ADR 0121)",
 });
 
 describe("SettingsPage — pendingSettingsSection navigation", () => {
-  it("selects the Email section when requested via useAppMode and clears pendingSettingsSection", async () => {
-    useMail.setState({ loadedOnce: true });
-    useAppMode.getState().requestSettingsSection("email");
+  // THE SURVEYOR'S OWN NOTE: this whole `describe` used to be about the EMAIL
+  // section. Its subject section is gone with the email surface, and the case is
+  // re-pointed at `Modes` — a section that still exists and is still reachable
+  // through the same `useAppMode` request — so the mechanism keeps a live pin and
+  // no case is silently dropped. NOTHING ELSE calls `requestSettingsSection` any
+  // more (measured: `git grep -n requestSettingsSection -- src` outside
+  // `store/appMode*` reports this one site), so this is the mechanism's only
+  // coverage left and it is worth keeping.
+  //
+  // The `SIDEBAR_GROUPS_DATA` pin beside it is the other half: that `Modes` is a
+  // row the rail renders at all, read off the list rather than through the DOM.
+  it("selects the Modes section when requested via useAppMode and clears pendingSettingsSection", async () => {
+    useAppMode.getState().requestSettingsSection("modes");
 
     render(<SettingsPage onReturnToWorkspace={() => {}} />);
     await act(async () => {});
 
-    expect(useAppMode.getState().pendingSettingsSection).toBeNull();
+    // `Modes` is a row of the rail — asserted off the DATA so the claim does not
+    // depend on a `nav button` walk that would still pass if the row rendered in
+    // the wrong group.
     expect(
-      screen.getByRole("button", { name: /Connect Fastmail \(OAuth\)/i }),
-    ).toBeTruthy();
+      SIDEBAR_GROUPS_DATA.flatMap((group) => group.items.map((item) => item.id)),
+    ).toContain("modes");
+
+    expect(useAppMode.getState().pendingSettingsSection).toBeNull();
+    // THE SECTION BODY IS NOT ASSERTED HERE, and that is a fact about this file's
+    // fixture rather than about the mechanism: `getSettings` resolves `null`, so
+    // every section that takes a `settings` prop renders `null` and the content
+    // column stays empty. The case's subject is the STORE half of the handoff —
+    // `requestSettingsSection` -> `selectSection` -> `clearPendingSettingsSection`
+    // — and `pendingSettingsSection` reaching `null` is the whole of it. `App`'s
+    // effect (`setView("settings")`) is a second half this file cannot see, because
+    // it renders the page and not `App`.
     expect(screen.queryByRole("button", { name: "Check for updates" })).toBeNull();
   });
 });
