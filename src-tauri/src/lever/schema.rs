@@ -59,12 +59,38 @@ pub enum RecordKind {
 pub struct PayloadEnvelope {
     pub v: u8,
     pub kind: RecordKind,
+    /// The ROW'S OWN session id, and the EMPTY STRING where its table has none.
+    /// NEVER the user id.
+    ///
+    /// The rule, in full, is ADR 0147 §3's amendment: `session`, `message` and
+    /// `native_message` carry their row's real session id (a `session` row's `id` IS
+    /// one, the other two have a `session_id` column); `task`, `task_artifact` and
+    /// `stage` carry `""`, because those three tables hold no session id in any
+    /// column and a value invented for them would be a lie a reader could not detect.
+    ///
+    /// ⚠ IT IS NEVER THE USER ID. That value is already bound into the AAD every blob
+    /// is authenticated under, so a second copy in here would be one value under two
+    /// names — and the pre-amendment build wrote exactly that, which put a lever USER
+    /// id in a field named `session_id` in the same corpus a
+    /// [`tombstone`] fills with a real Archimedes session id. One field, two meanings,
+    /// no way for a reader to tell them apart. The corpus is not AAD-bound in its
+    /// payload, so nothing downstream could have caught it, and `v` does not
+    /// discriminate it: this is the guess ADR 0147 §3 forbids a reader from having to
+    /// make. `every_sealed_envelope_carries_its_own_session_id_and_never_the_user` in
+    /// `sync/seal.rs` pins all six kinds, empty included.
     pub session_id: String,
     pub row: serde_json::Value,
 }
 
 /// A tombstone: lever has no delete verb, so a delete travels as a record whose
 /// payload says it is deleted (ADR 0007 Decision 7). `row` is empty.
+///
+/// ⚠ IT BUILDS THE SAME ENVELOPE A CORPUS ROW DOES, with a REAL session id in
+/// `session_id` — which is the reason the field is the row's session id and never the
+/// user id: the two writers share one struct, so a field whose meaning depends on
+/// which writer filled it is a field no reader can use. This function already took a
+/// session id and needed no change when [`PayloadEnvelope::session_id`]'s rule was
+/// corrected; the writer that did change was the corpus row's.
 ///
 /// ⚠ THE SPELLING IS NOT AUTHORITY. `{"deleted": true}` comes from
 /// `lever:docs/research/total-sync-design.md` (~line 186), a research document
@@ -133,6 +159,14 @@ mod tests {
     /// Every one of the six kinds round-trips, and each spells itself the way the
     /// ADR's table does. A rename of any variant reddens HERE and at the ADR, which
     /// is the point: the six strings are a wire contract on both sides of it.
+    ///
+    /// ⚠ THIS LOOPS THE KINDS, NOT THEIR `session_id`, and the split is deliberate:
+    /// what a kind puts in that field is a fact about its ROW, which a kind alone
+    /// cannot answer — so the per-kind rule is pinned in `sync/seal.rs`'s
+    /// `every_sealed_envelope_carries_its_own_session_id_and_never_the_user` over real
+    /// rows, and this test stays about the wire spelling. A tombstone carries a real
+    /// session id for all six spellings (`session_id` is a parameter here), which is
+    /// the same rule seen from the other writer.
     #[test]
     fn all_six_kinds_round_trip_through_their_snake_case_spelling() {
         let expected = [

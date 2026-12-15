@@ -54,6 +54,7 @@ use crate::agent::{
 use crate::commands::key_focus::{
     focus_probe_trace, grab_webview_key_focus, key_focus_grab_needed, KeyFocusTrigger,
 };
+use crate::lever::notify;
 use crate::storage::Db;
 use archimedes_codes_harness::seams::FulcrumPersistence;
 
@@ -802,9 +803,13 @@ pub fn run() {
                 },
             )?;
             // Cloned BEFORE `config_dir` moves into `setup_dirs_with_factory_refresher`
-            // below: the settings sync loop reads the SAME directory, and the resolver
-            // runs once so the two cannot disagree about which one it is.
+            // below: the settings sync loop and the lever notifier read the SAME
+            // directory, and the resolver runs once so the three cannot disagree about
+            // which one it is.
             let lever_config_dir = config_dir.clone();
+            // Cloned again for the notifier below, which reads the same document AFTER
+            // `sync_loop::install` has taken the first clone by value.
+            let lever_notify_config_dir = lever_config_dir.clone();
             // The production entry: the shared core WITH the credential
             // refresher (`setup_dirs_with_factory` is the test-facing entry
             // and starts NO loop — see the seam's docs).
@@ -846,6 +851,22 @@ pub fn run() {
                     "lever sync: not started ({reason}) — the app is unaffected"
                 ));
             }
+
+            // THE LEVER NOTIFIER (card #115's wiring half), and its ONLY construction
+            // site. The SAME DISCIPLINE as the two blocks above: an `Err` is "no
+            // notifier", never fatal — and `install` does not even return one, because
+            // every state it can decline in (integration off, device unpaired, stored
+            // base URL not a URL) is a normal or degraded state rather than a failed
+            // startup. `install`'s own answer carries the sentence, so the log line is
+            // the ONE place the three states stay distinguishable: an empty slot that
+            // said nothing would read as "the feature is off" whether the cause was
+            // pairing or code, which is what the review found.
+            //
+            // ⚠ `install` reads ONE small file and parses ONE URL — no runtime, no
+            // request, no lock across an await — so startup is not blocked on it, and
+            // the credential may legitimately be absent at this instant (a first run
+            // is unpaired).
+            debuglog::log(&notify::install(&lever_notify_config_dir).log_line());
 
             // The login launch (card #106). Reads the marker `LAUNCH_MARKER` was
             // baked into the OS entry with at build time, and hides ONLY on the

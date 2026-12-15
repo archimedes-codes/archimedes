@@ -16,6 +16,15 @@ not have; it is now *(empty)*, with both composite-PK columns in `components`. T
 still free for the same reason the file was written when it was — nothing has been pushed — and
 §2's amendment note records what it would cost after a first push.
 
+**Amended a second time, in §3:** `PayloadEnvelope.session_id` was being filled with the install's
+lever USER id (`owner_hint`, the AAD's user half) instead of the row's own session id, so the field
+carried a user id under a session's name — and `schema::tombstone` fills the same field with a real
+session id through the same struct. It is now the row's session id where the row's table has one and
+the EMPTY STRING where it does not, never the user id. The payload is not AAD-bound, so unlike §2's
+amendment this one strands no blob; it is free now and expensive later for the same reason —
+nothing has been pushed, and a reader that learns the field means one thing cannot be told which of
+the two it was written as.
+
 ## Scope
 
 This ADR covers the lever client's record **identity** (what string goes in lever's `record_id`
@@ -147,6 +156,21 @@ than left to be inferred from a caller:
 The tables are read from `src-tauri/src/storage/db/mod.rs`'s `SCHEMA` batch (`sessions` :933,
 `messages` :976, `native_messages` :986, `stages` :1010, `tasks` :1032, `task_artifacts` :1080),
 not from a plan.
+
+⚠ **THIS TABLE IS AUTHORITY, AND THE TRANSCRIPTION IN THE TEST IS DERIVATIVE OF IT.** The
+`task_artifact` amendment below exists because a row here was wrong about the schema, not because a
+test was wrong about this table, and the two are not peers: when a hand-transcribed fixture and this
+table disagree about a row, the fixture is the defect. `every_column_the_adrs_table_names_is_a_real_column`
+in `src-tauri/src/lever/sync/seal.rs` says so at its own `ADR_TABLE` — including on the `session`
+row, whose transcription once read `id` as the SUBJECT with no components while this table has
+subject *(empty)* and `id` as a `component`. Both spellings assemble the SAME wire id
+(`session ␁ ␁ <id>` — the code builds this table's), so no record id ever changed and the
+disagreement was documentation only; it is still corrected rather than argued, because a fixture
+that is wrong about the table it claims to transcribe is a fixture whose other five rows can no
+longer be trusted either.
+
+The `session` row's `id` is also what §3's payload reads for the `session_id` field: a `session`
+row's own id IS its session id, whether or not §2's table happens to put it in the subject slot.
 
 #### The rule the six rows reduce to, and the one row that had to be fixed to make it one rule
 
@@ -292,6 +316,10 @@ rather than guessing.** Guessing is what turns a format change into silent data 
 meaning moved would be read as the old meaning and written back to the local database. Refusing is
 loud, bounded, and costs one row until a reader catches up.
 
+The same argument is why the field below is named for what it holds: a refusal can only be issued
+against a version, and against a field whose meaning is unstated there is nothing to refuse — the
+reader is left to guess, which is the thing this section forbids.
+
 `v` is the **client's own insurance and nothing server-side provides or requires it.** lever stores
 `payload` as opaque bytes (`docs/api-v1.md:493-498`: *"lever does not open it — it has no key, no
 password and nothing to derive one with"*), and its `sync_record_versions` table has a `version`
@@ -305,6 +333,59 @@ map's iteration order proves nothing about the wire. First is not decoration. It
 position a reader can check before it commits to parsing the rest, and it is the position a
 future tool that has to classify unknown blobs by hand will look at.
 
+### `session_id` is the ROW's session id, and EMPTY where the table has none
+
+The example above carries `"session_id":"…"`, and a field named `session_id` has to say what it
+holds. It holds **the row's own session id**:
+
+| kind | `session_id` in the envelope | from |
+|---|---|---|
+| `session` | the row's real id | `sessions.id` — the id IS the session id, and it is a `component` in §2's table rather than the subject |
+| `message` | the row's real id | `messages.session_id` |
+| `native_message` | the row's real id | `native_messages.session_id` |
+| `task` | `""` | `tasks` holds no session id in ANY column |
+| `task_artifact` | `""` | `task_artifacts` holds no session id in ANY column |
+| `stage` | `""` | `stages` holds no session id in ANY column |
+
+**It is never the user id.** The user id is already bound into the AAD every blob is authenticated
+under (§1), and repeating it in the payload would put one value in two places under two names — the
+same ambiguity lever solves for its own two AAD strings with length prefixes ("two different records
+authenticate under one AAD"), arriving here between a payload field and an AAD half instead of
+between two record ids.
+
+⚠ **Amendment — the field was filled with the user id, and the correction is free for the same
+reason §2's was.** `CorpusRow::envelope` built the envelope with `session_id: user_id.to_string()`,
+where `user_id` is the device's `owner_hint` and "the `user_id` every record of this install seals
+under" (`sync/engine.rs:40`). Three facts made it wrong rather than merely untidy:
+
+1. `PayloadEnvelope` declared the field with no claim that it meant the user, so the name was the
+   only thing a reader had;
+2. the worked example above puts a *session* under a field named for one;
+3. **`schema::tombstone(kind, session_id)` takes a real Archimedes session id and serialises through
+   THIS SAME STRUCT**, so a tombstone carried `session_id: "arch_cafe"` while every other record
+   carried `session_id: "user-…"` — one field, two meanings, in one sealed corpus.
+
+Nothing reads the field back today and no test asserted its value, so this is a **write-only**
+correction: it is cheap now and expensive later for exactly the reason §2's amendment is. The
+payload is NOT AAD-bound — unlike the record id, a changed payload does not strand a blob — but
+`v`'s whole justification (§3 above) is that a reader MUST NOT have to guess a field's meaning, and
+a field named `session_id` holding a user id is the guess this file forbids. `v` would not have
+discriminated it either: the fix does not move the schema version, because a reader that opened an
+old blob still reads `row` the same way and simply stops finding a user id under a session's name.
+
+**The empty string for the three Board kinds is a rule, not a hole.** No value is invented for
+them and the user id is NOT the fallback: `tasks`, `task_artifacts` and `stages` have no session id
+in any column (the Board's link to a Session lives in `task_sessions`, a JOIN TABLE that is not one
+of the six corpus tables and is not walked), so `""` is the honest "no such thing for this row". A
+synthetic id, the row's primary key, or the user id would all be values a reader could not detect
+as invented — and the reader is the one being told not to guess.
+
+The rule is implemented in `src-tauri/src/lever/sync/seal.rs` as `CorpusRow::session_id` — a
+property OF THE KIND, read off the row's cells, like §2's subject, so no call site can pass a user
+id into it — and pinned for all six kinds by
+`every_sealed_envelope_carries_its_own_session_id_and_never_the_user`. `envelope()` takes NO
+`user_id` parameter any more: a caller cannot put a value in a field it cannot reach.
+
 ## 4. Deletion is a tombstone, and the JSON spelling below is NOT authority
 
 lever has no delete verb — ADR 0007 Decision 7 (`docs/decisions/0007-total-sync-e2ee.md:119-124`)
@@ -312,6 +393,12 @@ says so and gives the reason: *"lever has no delete verb, because a delete lever
 a delete lever could run."* A delete therefore travels as a RECORD whose payload says it is deleted,
 and `schema::tombstone(kind, session_id)` builds it: `row` is the single-key object
 `{"deleted": true}`.
+
+**A tombstone's `session_id` is the deleted row's real session id, which is the third of the three
+reasons §3's amendment was needed.** It takes `(kind, session_id)` and so reaches only the three
+kinds whose subject IS a session id, and it serialises through the SAME `PayloadEnvelope` a corpus
+row does — so before the amendment one struct was being filled with a session id by this writer and
+a user id by the other. The tombstone needed no change to be consistent; the corpus row did.
 
 ⚠ **That spelling is a client-side convention and NOT authority.** It comes from
 `lever:docs/research/total-sync-design.md` (~line 186): *"`_createTombstone(id)` sets
@@ -335,6 +422,10 @@ says so.
   `session_id` and `row`, and the record id is NOT among them — lever already has it as the row's
   primary-key column, so a second copy inside the ciphertext would be a second source of truth for
   the one value that is irreversible. A reader reconstructs the id from the row through §2's table.
+- **The `user_id` never travels in the payload envelope either, and for the same reason in reverse.**
+  It is bound into the AAD of every blob and appears in no field: §3's amendment is the record of
+  what happened when it did, in a field named `session_id`. One value, one place, one name — the
+  payload's `session_id` is the ROW's session id or `""`, and nothing else is allowed in it.
 - **The kind strings are spelled twice, deliberately, and a test pins the two together.**
   `schema::RecordKind`'s serde form and `ids::kind_as_str`'s match are the same six strings, and
   `the_kind_spellings_cannot_drift_from_serdes` asserts they agree for all six. The duplication buys

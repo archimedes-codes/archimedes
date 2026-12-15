@@ -27,6 +27,11 @@
 pub mod client;
 pub mod crypto;
 pub mod ids;
+// THE NOTIFIER (card #115's wiring half): the `impl Notifier` over
+// `LeverClient::post_notification` and the `install` that `lib.rs`'s `.setup()`
+// calls. It is declared HERE because this file created it, which is the rule stated
+// above — and no sibling in this wave is editing this line.
+pub mod notify;
 pub mod schema;
 pub mod settings;
 pub mod store;

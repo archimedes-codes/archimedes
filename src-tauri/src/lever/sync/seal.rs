@@ -8,6 +8,12 @@
 //! does not open for another, and the AAD's second half IS the string lever stores in its
 //! `record_id` column.
 //!
+//! ⚠ THE USER ID REACHES THE WIRE **THROUGH THE AAD AND NOWHERE ELSE**. It is the AAD's
+//! first half, and it is NOT a field of the payload: the envelope's `session_id` is the
+//! ROW's own session id and is EMPTY for the three Board kinds that have none
+//! ([`CorpusRow::session_id`], ADR 0147 §3). Two copies of one value under two names is
+//! the ambiguity a reader is not allowed to resolve by guessing.
+//!
 //! ⚠ THE NONCE IS GENERATED PER RECORD, HERE. [`crypto::seal`] takes it as an argument and
 //! generates nothing, because WebCrypto's AES-GCM takes an explicit IV (lever,
 //! `vault.go:90-93`). Reusing one nonce under one key is a catastrophic GCM failure — it
@@ -135,8 +141,11 @@ impl CorpusRow {
     /// records the correction, and it is free only because nothing has been pushed:
     /// this id is AAD-bound, and AFTER a first push the same fix would orphan every
     /// sealed artifact permanently (lever has no delete verb and no GC).
-    /// `every_column_the_adrs_table_names_is_a_real_column` below is the test that
-    /// keeps a subject from naming a column its table lacks.
+    /// `every_column_the_adrs_table_names_is_a_real_column` in THIS FILE'S TEST MODULE
+    /// is the test that keeps a subject from naming a column its table lacks — and it is
+    /// ~1000 lines BELOW this comment, not next to it, which is worth saying because this
+    /// file uses cross-references as its documentation strategy and a wrong direction
+    /// here sends a reader the long way.
     fn subject(&self) -> Result<&str, SealError> {
         match self.kind {
             RecordKind::Session | RecordKind::TaskArtifact | RecordKind::Stage => Ok(""),
@@ -144,6 +153,55 @@ impl CorpusRow {
                 text_cell(&self.cells, "session_id", self.kind)
             }
             RecordKind::Task => text_cell(&self.cells, "space_path", self.kind),
+        }
+    }
+
+    /// The ROW'S OWN session id — the value [`PayloadEnvelope::session_id`] carries
+    /// (ADR 0147 §3).
+    ///
+    /// Three of the six kinds have one and it is read off their own cells: `session`'s
+    /// `id` IS the session id, and `message` / `native_message` carry a `session_id`
+    /// column. The other three have NO session id to carry — `tasks` and `stages` are
+    /// Board tables keyed on `space_path` / `(space_path, slug)` and `task_artifacts` is
+    /// keyed on `(task_id, key)`, none of which is a session — and for those the answer
+    /// is the EMPTY STRING, which is the honest "no such thing for this row" rather
+    /// than an invention.
+    ///
+    /// ⚠ NEVER THE USER ID, and the two refusals in the arms below are what keep it that
+    /// way. The user id is already bound into the AAD by [`crypto::build_record_aad`]; a
+    /// second copy in the payload would be the same value under two names, which is the
+    /// ambiguity this field's own name forbids — and it is what the field held before
+    /// ADR 0147 §3 was amended to state the rule.
+    /// ⚠ AND A MISSING OR NON-TEXT `session_id` COLUMN IS A REFUSAL, NOT AN EMPTY
+    /// STRING, for exactly the reason [`CorpusRow::subject`] gives: the three
+    /// session-carrying kinds are session rows, so a row of one without a session id is
+    /// not the row its kind claims. The empty answer above belongs to the three kinds
+    /// whose TABLE has no such column, and conflating the two would seal a `message`
+    /// row as one whose session cannot be named.
+    ///
+    /// Like the subject this is a property OF THE KIND and not a value a caller
+    /// supplies, so no call site can pass a user id here and have it ride out under a
+    /// name that means something else.
+    fn session_id(&self) -> Result<String, SealError> {
+        match self.kind {
+            // A `session` row's own `id` IS the session id — a component of its record
+            // id rather than its subject (ADR 0147 §2), so the column is read off the
+            // cells the same way the subject is.
+            RecordKind::Session => text_cell(&self.cells, "id", self.kind).map(|id| id.to_string()),
+            RecordKind::Message | RecordKind::NativeMessage => {
+                text_cell(&self.cells, "session_id", self.kind).map(String::from)
+            }
+            // ⚠ EMPTY, AND EMPTY IS THE ANSWER AND NOT A PLACEHOLDER. `tasks`,
+            // `task_artifacts` and `stages` hold no session id in ANY column
+            // (`storage/db/mod.rs`: `tasks` :1032, `task_artifacts` :1080, `stages`
+            // :1010 — none has one; the Board's link to a Session lives in the
+            // `task_sessions` JOIN TABLE, which is not one of the six corpus tables and
+            // is not walked), so there is nothing here to read. Inventing one — a
+            // synthetic id, the row's own primary key, or the user id this used to
+            // carry — would put a value in a field named for something the row does not
+            // have, and the envelope is NOT AAD-bound, so a reader cannot be told to
+            // guess. ADR 0147 §3's amendment records the rule.
+            RecordKind::Task | RecordKind::TaskArtifact | RecordKind::Stage => Ok(String::new()),
         }
     }
 
@@ -158,19 +216,33 @@ impl CorpusRow {
         Ok(ids::record_id(self.kind, &parts)?)
     }
 
-    /// The envelope: `v` first, then the kind, the user id and the row's EVERY
-    /// column in DDL order.
+    /// The envelope: `v` first, then the kind, the row's OWN session id, and the
+    /// row's EVERY column in DDL order.
+    ///
+    /// ⚠ **THE THIRD FIELD IS THE ROW'S SESSION ID AND NEVER THE USER ID.** It used to
+    /// be `user_id.to_string()` — the AAD's user half passed in here — which put a
+    /// lever USER id in a field NAMED `session_id`, in the same envelope
+    /// [`schema::tombstone`] fills with a real Archimedes session id, so one field
+    /// carried two meanings across one sealed corpus. ADR 0147 §3 now states the
+    /// rule and `every_sealed_envelope_carries_its_own_session_id_and_never_the_user`
+    /// pins it for all six kinds.
+    ///
+    /// **The signature therefore no longer takes a `user_id`.** Removing the parameter
+    /// is the part that makes the rule stick: a caller cannot put a value in a field it
+    /// cannot reach, and the one value that used to be reachable here is already bound
+    /// into the AAD by [`crypto::build_record_aad`]. Repeating it in the payload would
+    /// put the same value in two places under two names.
     ///
     /// `row` is built from the cells and not from a typed struct, which is the whole
     /// reason 6a's read path exists: `SessionRow` carries ten of the `sessions`
     /// table's seventeen columns, and a record serialised from it would ship seven
     /// fewer — including `ready`'s three states and the `ready`+`advance_outcome`
     /// pair, one fact written by one statement.
-    pub fn envelope(&self, user_id: &str) -> Result<PayloadEnvelope, SealError> {
+    pub fn envelope(&self) -> Result<PayloadEnvelope, SealError> {
         Ok(PayloadEnvelope {
             v: PAYLOAD_SCHEMA_VERSION,
             kind: self.kind,
-            session_id: user_id.to_string(),
+            session_id: self.session_id()?,
             row: serde_json::Value::Object(
                 self.cells
                     .iter()
@@ -194,13 +266,17 @@ impl CorpusRow {
 
     /// [`Self::seal`] with the record id supplied, for a caller that has already
     /// built one and wants the two to be provably the same string.
+    ///
+    /// `user_id` goes into the AAD and into NOTHING ELSE — the payload's `session_id`
+    /// is the row's own, built by [`CorpusRow::envelope`], which takes no user id at
+    /// all. The argument is here because the AAD needs it and the envelope does not.
     pub fn seal_under(
         &self,
         user_id: &str,
         vault_key: &[u8; VAULT_KEY_SIZE],
         record_id: &str,
     ) -> Result<Vec<u8>, SealError> {
-        let plaintext = serde_json::to_vec(&self.envelope(user_id)?)?;
+        let plaintext = serde_json::to_vec(&self.envelope()?)?;
         // THE NONCE IS BORN HERE, per record, and it becomes the blob's own first
         // twelve bytes: `crypto::seal` returns `ciphertext ‖ tag` and expects the
         // caller to carry the nonce, which is why the framing asymmetry is this
@@ -395,696 +471,14 @@ pub fn open_payload(
     })
 }
 
+// ── the seal ──────────────────────────────────────────────────────────────────
+//
+// THE SEAL'S TESTS LIVE IN `tests/seal.rs`, attached by the `#[path]` below — this
+// file crossed the 800-code-line gate the moment the `session_id` pin landed, and the
+// gate counts an inline `#[cfg(test)] mod tests` as part of the file on purpose
+// (`scripts/check-file-size.sh`). A test file under a `tests/` directory classifies as
+// the TEST class in its own right, which is the split by subject that file asks for.
+
 #[cfg(test)]
-mod tests {
-    //! The SEAL's tests: the four-part record id, the completeness of a `sessions`
-    //! row, the round trip, the nonce, the KDF count, the vault write's required keys,
-    //! the schema-version refusal, and the two that check ADR 0147 §2's per-kind table
-    //! against the LIVE schema.
-    use super::*;
-    use crate::lever::crypto::VAULT_KEY_SIZE;
-    use crate::storage::Db;
-    use std::collections::HashSet;
-
-    const USER: &str = "user-0123456789abcdef";
-
-    /// A key that is not the all-zero key, so a seal that ignored it would still fail
-    /// every open.
-    fn test_key() -> [u8; VAULT_KEY_SIZE] {
-        let mut key = [0u8; VAULT_KEY_SIZE];
-        rand::rng().fill(&mut key);
-        key
-    }
-
-    /// A message row as 6a's reader hands it over: the rowid as the key and every
-    /// column of `messages` in DDL order.
-    fn message_row() -> CorpusRow {
-        let cells = vec![
-            ("id".to_string(), serde_json::json!(42)),
-            ("session_id".to_string(), serde_json::json!("arch_0d9f")),
-            ("kind".to_string(), serde_json::json!("user")),
-            ("message_key".to_string(), serde_json::json!("k:1")),
-            (
-                "payload_json".to_string(),
-                serde_json::json!("{\"body\":\"hi\"}"),
-            ),
-            (
-                "created_at".to_string(),
-                serde_json::json!(1_700_000_000_000i64),
-            ),
-        ];
-        CorpusRow::of(
-            RecordKind::Message,
-            vec!["user".into(), "k:1".into()],
-            cells,
-        )
-    }
-
-    // ── the seal ──────────────────────────────────────────────────────────────
-
-    /// THE FOUR-PART FORM, which is the proof the variadic signature is wired
-    /// correctly: `message` carries `session_id` as its subject AND `kind` and
-    /// `message_key` as two components, so the id is four parts and not three.
-    ///
-    /// A three-argument `record_id(kind, session_id, component)` cannot express this
-    #[test]
-    fn a_message_rows_record_id_is_the_four_part_form() {
-        let row = message_row();
-        let built = row.record_id().expect("a message row yields an id");
-        let expected =
-            ids::record_id(RecordKind::Message, &["arch_0d9f", "user", "k:1"]).expect("legal");
-        assert_eq!(
-            built, expected,
-            "the subject comes off the row's cells, not off the caller"
-        );
-        assert_eq!(
-            built.matches(ids::RECORD_ID_DELIMITER).count(),
-            3,
-            "four parts, three delimiters: {built:?}"
-        );
-
-        // … and the same variadic call carries the THREE other shapes, because a
-        // four-part-only fix would break them: `native_message` (one component),
-        // `task` (a `space_path` subject) and `stage` (an EMPTY subject plus two
-        // components — the shape `task_artifact` now shares, see below).
-        let native = CorpusRow::of(
-            RecordKind::NativeMessage,
-            vec!["7".into()],
-            vec![("session_id".to_string(), serde_json::json!("arch_0d9f"))],
-        );
-        assert_eq!(
-            native.record_id().expect("a native row yields an id"),
-            ids::record_id(RecordKind::NativeMessage, &["arch_0d9f", "7"]).expect("legal")
-        );
-        let stage = CorpusRow::of(
-            RecordKind::Stage,
-            vec!["/space".into(), "doing".into()],
-            vec![],
-        );
-        assert_eq!(
-            stage.record_id().expect("a stage row yields an id"),
-            ids::record_id(RecordKind::Stage, &["", "/space", "doing"]).expect("legal")
-        );
-        let task = CorpusRow::of(
-            RecordKind::Task,
-            vec!["tsk_1".into()],
-            vec![("space_path".to_string(), serde_json::json!("/space"))],
-        );
-        assert_eq!(
-            task.record_id().expect("a task row yields an id"),
-            ids::record_id(RecordKind::Task, &["/space", "tsk_1"]).expect("legal")
-        );
-
-        // ⚠ `task_artifact`'s SUBJECT IS EMPTY and its composite PK `(task_id, key)`
-        // travels whole in `components`, which is the ONE rule ADR 0147 §2 states for
-        // a composite-PK table with no separate scoping column — the same reading
-        // `stage` above takes. This is the row that was wrong: the table has NO
-        // `space_path` column (`storage/db/mod.rs:1080`), so the id is NOT
-        // `task_artifact ␁ space_path ␁ task_id ␁ key` and NOT the duplicated-column
-        // `task_artifact ␁ task_id ␁ task_id ␁ key` either. Both would be AAD-bound
-        // wire values, and the correction is free only because nothing has been pushed
-        // yet. The exact string is asserted below, not just re-derived from
-        // `record_id` — a fixture that calls the function it tests pins the call and
-        // not the convention.
-        let artifact = CorpusRow::of(
-            RecordKind::TaskArtifact,
-            vec!["tsk_1".into(), "plan".into()],
-            vec![
-                ("task_id".to_string(), serde_json::json!("tsk_1")),
-                ("key".to_string(), serde_json::json!("plan")),
-            ],
-        );
-        let artifact_id = artifact.record_id().expect("an artifact row yields an id");
-        assert_eq!(
-            artifact_id,
-            format!(
-                "task_artifact{D}{D}tsk_1{D}plan",
-                D = ids::RECORD_ID_DELIMITER
-            ),
-            "the artifact id is `<kind> ␁ (empty subject) ␁ task_id ␁ key`"
-        );
-        assert_eq!(
-            artifact_id.matches(ids::RECORD_ID_DELIMITER).count(),
-            3,
-            "four parts: {artifact_id:?}"
-        );
-        let decoded = ids::split_record_id(&artifact_id).expect("and it reads back");
-        assert_eq!(
-            decoded.subject, "",
-            "the subject is EMPTY — `task_artifacts` has no scoping column to fill it with"
-        );
-        assert_eq!(
-            decoded.components,
-            vec!["tsk_1".to_string(), "plan".to_string()],
-            "both PK columns are components, and NEITHER is repeated as the subject"
-        );
-    }
-
-    /// A row whose subject column is ABSENT is refused, not sealed under an invented
-    /// empty subject — an empty subject is legal for `session`, `task_artifact` and
-    /// `stage` and a lost value for the other three kinds.
-    #[test]
-    fn a_row_with_no_subject_column_is_refused() {
-        let orphan = CorpusRow::of(
-            RecordKind::Message,
-            vec!["user".into(), "k1".into()],
-            vec![],
-        );
-        assert!(
-            matches!(
-                orphan.record_id(),
-                Err(SealError::UnknownSchemaVersion(255))
-            ),
-            "a `message` row with no `session_id` is not a message row"
-        );
-        // … and the empty-subject kinds are NOT refused by the same rule, because
-        // their subject is empty by design and needs no column — `task_artifact`
-        // included, which is the kind that used to be looked up here under a column
-        // `task_artifacts` does not have.
-        let stage = CorpusRow::of(
-            RecordKind::Stage,
-            vec!["/space".into(), "doing".into()],
-            vec![],
-        );
-        assert!(
-            stage.record_id().is_ok(),
-            "… while a `stage` row needs no column"
-        );
-        let artifact = CorpusRow::of(
-            RecordKind::TaskArtifact,
-            vec!["tsk_1".into(), "plan".into()],
-            vec![],
-        );
-        assert!(
-            artifact.record_id().is_ok(),
-            "… and neither does a `task_artifact` row: its subject is EMPTY, so a row \
-             with no cells still yields the right id"
-        );
-    }
-
-    /// A sealed record round-trips through [`crypto::open`] under the SAME AAD — the
-    /// claim that matters: what went out is what a reader holding the key and the
-    #[test]
-    fn a_sealed_record_round_trips_under_its_own_aad() {
-        let key = test_key();
-        let row = message_row();
-        let record_id = row.record_id().expect("the id builds");
-        let blob = row.seal(USER, &key).expect("the seal works");
-
-        // The nonce is the blob's own head: `crypto::seal` returns
-        // `ciphertext ‖ tag` and the caller carries the nonce, so a reader
-        // reassembles it exactly this way.
-        let (head, rest) = blob.split_at(crypto::NONCE_SIZE);
-        let _nonce: &[u8; crypto::NONCE_SIZE] = head.try_into().expect("twelve bytes");
-        assert_eq!(
-            blob.len(),
-            crypto::MIN_BLOB_LENGTH + rest.len() - crypto::TAG_SIZE,
-            "nonce(12) ‖ ciphertext ‖ tag(16), and the figure is DERIVED rather than \
-             restated"
-        );
-
-        let opened = open_payload(USER, &record_id, &key, &blob).expect("it opens");
-        assert_eq!(opened.kind, RecordKind::Message);
-        assert_eq!(opened.version, PAYLOAD_SCHEMA_VERSION);
-        assert_eq!(
-            opened.row,
-            serde_json::json!({
-                "id": 42,
-                "session_id": "arch_0d9f",
-                "kind": "user",
-                "message_key": "k:1",
-                "payload_json": "{\"body\":\"hi\"}",
-                "created_at": 1700000000000i64,
-            }),
-            "EVERY column is inside the envelope, in DDL order"
-        );
-
-        // … and a one-byte-changed record id does not open it, because the id is IN the
-        // AAD — the same property lever's `wire_vector_test.go` pins.
-        let wrong = format!("{record_id}x");
-        assert!(matches!(
-            open_payload(USER, &wrong, &key, &blob),
-            Err(SealError::Crypto(VaultError::Unopenable))
-        ));
-        // … and neither does a different user, for the same reason.
-        assert!(matches!(
-            open_payload("somebody-else", &record_id, &key, &blob),
-            Err(SealError::Crypto(VaultError::Unopenable))
-        ));
-    }
-
-    /// ⚠ THE ONE-HUNDRED-RECORD NONCE PIN. A reused nonce under one key is a
-    /// catastrophic GCM failure — it leaks the authentication key — and NOTHING else
-    /// in this build would notice: every seal succeeds either way, and the corpus is
-    #[test]
-    fn one_hundred_records_never_share_a_nonce() {
-        let key = test_key();
-        let mut nonces: HashSet<[u8; crypto::NONCE_SIZE]> = HashSet::new();
-        for index in 0..100 {
-            let mut cells = vec![
-                ("id".to_string(), serde_json::json!(index)),
-                ("session_id".to_string(), serde_json::json!("arch_0d9f")),
-                ("kind".to_string(), serde_json::json!("user")),
-                (
-                    "message_key".to_string(),
-                    serde_json::json!(format!("k{index}")),
-                ),
-                ("payload_json".to_string(), serde_json::json!("{}")),
-                ("created_at".to_string(), serde_json::json!(0i64)),
-            ];
-            let row = CorpusRow::of(
-                RecordKind::Message,
-                vec!["user".into(), format!("k{index}")],
-                std::mem::take(&mut cells),
-            );
-            let blob = row.seal(USER, &key).expect("the seal works");
-            let head: &[u8; crypto::NONCE_SIZE] =
-                blob[..crypto::NONCE_SIZE].try_into().expect("twelve bytes");
-            assert!(
-                nonces.insert(*head),
-                "record {index} reused a nonce — two GCM messages under one key and one IV \
-                 leak the authentication key"
-            );
-        }
-        assert_eq!(nonces.len(), 100, "100 records, 100 distinct nonces");
-    }
-
-    // ── the batcher ───────────────────────────────────────────────────────────
-
-    /// THE BYTE BOUND FLUSHES BEFORE THE COUNT BOUND, which is the whole of the
-    /// batcher, and the fixture is built so the two bounds are distinguishable: three
-    /// records that together cross the budget flush as TWO pushes of one record each,
-    #[test]
-    fn iterations_are_read_from_kdf_params_and_never_hardcoded() {
-        assert_ne!(
-            crypto::DEFAULT_ITERATIONS,
-            4242,
-            "the fixture's count differs from the shipped one, or the test proves nothing"
-        );
-        assert_eq!(
-            iterations_of(r#"{"iterations":600000}"#).expect("a v1 row reads"),
-            600_000
-        );
-        assert_eq!(
-            iterations_of(r#"{"iterations":4242}"#).expect("a re-measured row reads"),
-            4242,
-            "the count is the ROW'S, not 600 000"
-        );
-        assert_eq!(
-            iterations_of(r#"{"iterations":1,"salt":"ignored"}"#).expect("extra keys are ignored"),
-            1
-        );
-        for bad in [
-            "{}",
-            r#"{"iterations":"600000"}"#,
-            "not json",
-            r#"{"iterations":0}"#,
-        ] {
-            assert!(
-                iterations_of(bad).is_err(),
-                "{bad} carries no usable count and must be refused, because \
-                 `derive_vault_key` would otherwise answer a key from nothing"
-            );
-        }
-    }
-
-    /// THE VAULT WRITE'S REQUIRED KEYS, from the request side: `kdf_salt` travels
-    /// beside the wrapped key, and `kdf_version` OMITS ITS KEY rather than sending a
-    #[test]
-    fn the_vault_write_carries_its_salt_and_omits_the_version_key() {
-        let inputs = VaultInputs {
-            iterations: 4242,
-            kdf_version: SUPPORTED_KDF_VERSION,
-            salt: vec![7u8; 16],
-            has_wrapped_key: false,
-        };
-        let raw = serde_json::to_value(vault_put_request(&inputs, b"wrapped-material"))
-            .expect("the body serialises");
-        assert_eq!(
-            raw.get("kdf_salt").and_then(serde_json::Value::as_str),
-            Some(
-                base64::engine::general_purpose::STANDARD
-                    .encode([7u8; 16])
-                    .as_str()
-            ),
-            "the salt is REQUIRED beside the wrapped key: a wrap stored without it \
-             succeeds at write time and fails later on every device as 'wrong password'"
-        );
-        assert!(
-            raw.get("kdf_version").is_none(),
-            "`kdf_version` must be ABSENT, not null — serde's default would send `null`, \
-             lever decodes that into a `*int16` ZERO and answers 400"
-        );
-        assert_eq!(
-            raw.get("kdf_params").and_then(serde_json::Value::as_str),
-            Some(r#"{"iterations":4242}"#),
-            "the count travels as the row's own"
-        );
-        assert_eq!(
-            raw.get("wrapped_key").and_then(serde_json::Value::as_str),
-            Some(
-                base64::engine::general_purpose::STANDARD
-                    .encode("wrapped-material")
-                    .as_str()
-            ),
-            "and the blob is base64 STANDARD, the alphabet lever decodes with"
-        );
-    }
-
-    // ── the reader ────────────────────────────────────────────────────────────
-
-    /// A record whose schema version the reader does not know is REFUSED, not guessed.
-    ///
-    /// The fixture is sealed under a version byte this build does not write, and the
-    /// refusal is [`SealError::UnknownSchemaVersion`] carrying the version it saw —
-    /// never a fallback to [`PAYLOAD_SCHEMA_VERSION`], because guessing is what turns a
-    /// format change into silent data loss (ADR 0147 §3).
-    #[test]
-    fn a_record_at_an_unknown_schema_version_is_refused_and_not_guessed() {
-        assert_ne!(
-            99u8, PAYLOAD_SCHEMA_VERSION,
-            "the fixture's version is not this build's, or the test proves nothing"
-        );
-        let key = test_key();
-        let envelope = serde_json::json!({
-            "v": 99, "kind": "message", "session_id": USER,
-            "row": {"id": 1, "session_id": "arch_0d9f", "kind": "user", "message_key": "k"},
-        });
-        let record_id = "session\u{1}\u{1}arch_0d9f".to_string();
-        let aad = crypto::build_record_aad(USER, &record_id);
-        let nonce = fresh_nonce();
-        let blob = crypto::seal(
-            &key,
-            &nonce,
-            &aad,
-            &serde_json::to_vec(&envelope).expect("the fixture serialises"),
-        )
-        .expect("the fixture seals");
-
-        match open_payload(USER, &record_id, &key, &blob) {
-            Err(SealError::UnknownSchemaVersion(seen)) => {
-                assert_eq!(seen, 99, "the refusal names the version it saw")
-            }
-            other => panic!("expected UnknownSchemaVersion(99), got {other:?}"),
-        }
-
-        // … and the SAME blob at this build's version opens, so the refusal above is
-        // the version check and not the fixture being unreadable.
-        let known = serde_json::json!({
-            "v": PAYLOAD_SCHEMA_VERSION, "kind": "message", "session_id": USER,
-            "row": {"id": 1},
-        });
-        let blob = crypto::seal(
-            &key,
-            &nonce,
-            &aad,
-            &serde_json::to_vec(&known).expect("it serialises"),
-        )
-        .expect("it seals");
-        assert_eq!(
-            open_payload(USER, &record_id, &key, &blob)
-                .expect("a known version opens")
-                .version,
-            PAYLOAD_SCHEMA_VERSION
-        );
-    }
-
-    // ── the ADR's table, checked against the live schema ──────────────────────
-
-    /// THE MISSING TEST, and the one whose absence let a nonexistent column into an
-    /// irreversible convention.
-    ///
-    /// ADR 0147 §2's per-kind table said `task_artifact`'s subject was `space_path`.
-    /// `task_artifacts` has no `space_path` column. Every other test in the lever
-    /// layer passed: the encoding round-tripped, the arity held, the seal opened under
-    /// its own AAD — because a record id is built from NAMES the row hands it and
-    /// nothing asks whether the row's table holds them. A name that is not there is
-    /// silent on the write path and refuses every row of the kind on the read path,
-    /// and by then the convention is AAD-bound and lever has no delete verb.
-    ///
-    /// So the claim is checked HERE, against a REAL database: the subject and component
-    /// NAMES are transcribed from ADR §2's table below, and the columns are read out of
-    /// `pragma_table_info` on a database `Db::open` built from `SCHEMA`. No cell value
-    /// is involved, so nothing here restates an id or a constant — this is the only
-    /// test that asks the schema a question.
-    ///
-    /// WHAT IT COVERS AND WHAT IT DOES NOT. It covers the NAMES: a subject or component
-    /// that names a column its table lacks reddens here, which is the exact defect. It
-    /// does NOT cover a subject that is a column the table HAS but that is not the row's
-    /// scoping key — `task_id` is a real column of `task_artifacts`, so a row reading
-    /// `subject = task_id` passes every name check and is still wrong. That half is
-    /// carried by the transcription below (the `task_artifact` row's subject is EMPTY)
-    /// and by `a_message_rows_record_id_is_the_four_part_form`, which pins the assembled
-    /// string. Stated rather than implied, because a test that looks total is worse than
-    /// one that names its gap.
-    ///
-    /// WHY IT IS NOT IN `ids.rs`: `ids.rs` is the encoding and holds no name of any
-    /// table — its fixtures are values (`"tsk_1"`, `"notes"`), and a value cannot be
-    /// wrong about a column. The names live here, next to the match in
-    /// [`CorpusRow::subject`] that turns a kind into a cell lookup, which is where a
-    /// row's columns actually arrive. ADR 0147 §2's amendment note names this test.
-    ///
-    /// It also does not re-derive the row from the corpus reader: `Db` is only re-exported
-    /// as `crate::storage::Db` and its per-table column lists are private to `storage::db`,
-    /// so this test reads the SCHEMA through the database rather than through those
-    /// constants. That is the stronger reading anyway — a constant and the table it names
-    /// can both be wrong in the same direction, and `pragma_table_info` cannot.
-    #[test]
-    fn every_column_the_adrs_table_names_is_a_real_column() {
-        /// ADR 0147 §2's table, transcribed: kind → (its table, subject column,
-        /// component columns). An EMPTY subject is an EMPTY slice, and an empty slice
-        /// is not a column — it is the statement that the kind has no scoping column
-        /// to read, which is exactly what the `task_artifact` row got wrong the first
-        /// time.
-        ///
-        /// Transcribed from the ADR by hand and deliberately so: the alternative — a
-        /// fixture that quotes the ADR — would pass whatever the ADR said, which is
-        /// the failure being guarded against. The transcription is the claim.
-        const ADR_TABLE: &[(RecordKind, &str, &[&str], &[&str])] = &[
-            (RecordKind::Session, "sessions", &["id"], &[]),
-            (
-                RecordKind::Message,
-                "messages",
-                &["session_id"],
-                &["kind", "message_key"],
-            ),
-            (
-                RecordKind::NativeMessage,
-                "native_messages",
-                &["session_id"],
-                &["seq"],
-            ),
-            (RecordKind::Task, "tasks", &["space_path"], &["id"]),
-            // ⚠ THE ROW THAT WAS WRONG. Empty subject, both composite-PK columns in
-            // `components` — and `space_path` is in NO position of this row, because
-            // `task_artifacts` does not have it.
-            (
-                RecordKind::TaskArtifact,
-                "task_artifacts",
-                &[],
-                &["task_id", "key"],
-            ),
-            (RecordKind::Stage, "stages", &[], &["space_path", "slug"]),
-        ];
-
-        let dir = tempfile::TempDir::new().expect("a temp dir");
-        let db_path = dir.path().join("t.db");
-        let _db = Db::open(&db_path).expect("a fresh db opens");
-        // A SECOND connection to the SAME file, and not `Db`'s own: `Db`'s `conn` is
-        // private to `storage::db` (whose module is private too — `storage` re-exports
-        // only `Db` itself), so there is no accessor to borrow, and adding one for a
-        // test would mean editing a file this change does not own. Opening the file
-        // `Db::open` just built reads the schema the code ships, which is the premise.
-        let probe =
-            rusqlite::Connection::open(&db_path).expect("the database `Db::open` built opens");
-
-        // THE PREMISE, first: that database has to expose SOME tables, or the loop
-        // below is vacuously green. Same discipline
-        // `scripts/check-file-size.sh` holds itself to (its vacuity floor: "a metric
-        // that read no file must not read as green"), and it costs one query.
-        assert!(
-            table_names(&probe).len() > 6,
-            "the fixture db exposes its schema — a check that read no table proves nothing"
-        );
-
-        for (kind, table, subject, components) in ADR_TABLE {
-            let real = columns_of(&probe, table);
-            // The ADR names a table that is not in `SCHEMA` at all. A pragma for an
-            // unknown table is EMPTY rather than an error, so the loop below would
-            // otherwise "pass" by finding no columns and no names — say that case
-            // first instead of letting it look like a clean run.
-            assert!(
-                !real.is_empty(),
-                "ADR §2 names `{table}` for {kind:?}, and no such table exists — an empty \
-                 pragma is not a passing check"
-            );
-
-            for name in subject.iter().chain(components.iter()) {
-                assert!(
-                    real.iter().any(|column| column == name),
-                    "ADR §2's `{kind:?}` row names `{table}.{name}`, and `{table}` HAS NO SUCH \
-                     COLUMN — it holds {real:?}. A subject or component that is not a column is \
-                     silent on the write path and refuses every row of the kind on the read \
-                     path, and the id it would have produced is AAD-bound (ADR 0147 §1)"
-                );
-            }
-        }
-
-        // THE ARITY, and the half of the defect that is not a name: `task_artifact` is
-        // four parts on the wire with an EMPTY subject, so its row yields three columns
-        // and not two.
-        let artifact_parts = ["", "tsk_1", "plan"];
-        let artifact_id = ids::record_id(RecordKind::TaskArtifact, &artifact_parts)
-            .expect("the corrected row encodes");
-        let decoded = ids::split_record_id(&artifact_id).expect("and reads back");
-        assert_eq!(decoded.subject, "");
-        assert_eq!(
-            decoded.components.len(),
-            artifact_parts.len() - 1,
-            "three parts after the kind: subject, `task_id`, `key`"
-        );
-        assert_eq!(
-            decoded.components,
-            vec!["tsk_1".to_string(), "plan".to_string()],
-            "both PK columns are components and NEITHER is repeated as the subject — the shape \
-             the pre-fix arm produced was `task_artifact ␁ task_id ␁ task_id ␁ key`, one column \
-             read twice"
-        );
-
-        // And the kind the amendment is about, named individually, because a generic
-        // loop over six rows can be satisfied by a transcription error that drops a row
-        // entirely — a missing row is a green this test cannot see.
-        let artifact_columns = columns_of(&probe, "task_artifacts");
-        assert_eq!(
-            artifact_columns,
-            vec![
-                "task_id".to_string(),
-                "key".to_string(),
-                "markdown".to_string(),
-                "created_at".to_string(),
-                "updated_at".to_string()
-            ],
-            "`task_artifacts` holds EXACTLY these five columns — the measurement ADR 0147 §2's \
-             amendment was taken against"
-        );
-        assert!(
-            !artifact_columns.iter().any(|c| c == "space_path"),
-            "and `space_path` is not among them, which is the whole defect"
-        );
-        // … while the two board-shaped kinds the same paragraph cleared DO have it, so
-        // the defect was one row of six and not a family of them.
-        for table in ["tasks", "stages"] {
-            assert!(
-                columns_of(&probe, table).iter().any(|c| c == "space_path"),
-                "`{table}` DOES have `space_path`"
-            );
-        }
-    }
-
-    /// THE READ PATH OF THE SAME DEFECT, on the same database.
-    ///
-    /// The name check above proves the ADR's row is about columns that exist. This
-    /// proves the ROW ITSELF survives the arm that builds it: a real `task_artifacts`
-    /// row — real columns, real values, read back out of a real database — seals, and
-    /// its id is `<kind> ␁ ␁ task_id ␁ key` with an EMPTY subject.
-    ///
-    /// It is a separate test because it fails differently. With the pre-fix arm, the
-    /// `space_path` spelling reddens the NAME test above but not this one — a row
-    /// carrying a `task_id` cell seals fine and produces a duplicated-column id — so
-    /// this test pins the shape and the other pins the names, and neither is a
-    /// substitute.
-    #[test]
-    fn a_real_artifact_row_seals_under_an_empty_subject_id() {
-        let dir = tempfile::TempDir::new().expect("a temp dir");
-        let path = dir.path().join("t.db");
-        let db = Db::open(&path).expect("a fresh db opens");
-        let space = "/board-space/lever-seal-fixture";
-        db.upsert_space(space, true).expect("upsert_space");
-        let card = db
-            .create_task(space, "One card", None, None)
-            .expect("create_task");
-        db.write_artifact(&card.id, "plan", "# Plan")
-            .expect("write_artifact");
-
-        // The reader's OWN page, so the cells and the key pair are what the walk hands
-        // the sealer rather than a fixture this test invented.
-        let page = db
-            .task_artifacts_page_for_sync("", "", 10)
-            .expect("task_artifacts_page_for_sync");
-        assert_eq!(page.len(), 1, "the fixture wrote exactly one artifact");
-        let ((task_id, key), cells) = &page[0];
-        assert_eq!((task_id, key), (&card.id, &"plan".to_string()));
-
-        let row = CorpusRow::of(
-            RecordKind::TaskArtifact,
-            vec![task_id.clone(), key.clone()],
-            cells.clone(),
-        );
-        let record_id = row.record_id().expect("an artifact row yields an id");
-        let parts = ids::split_record_id(&record_id).expect("and it reads back");
-        assert_eq!(
-            parts.subject, "",
-            "the subject is EMPTY on a real row, not a `task_id` read twice and not a \
-             `space_path` the table does not have"
-        );
-        assert_eq!(
-            record_id,
-            format!(
-                "task_artifact{D}{D}{task_id}{D}plan",
-                D = ids::RECORD_ID_DELIMITER
-            ),
-            "the id is `<kind> ␁ (empty) ␁ task_id ␁ key`, built from the row's own columns"
-        );
-        assert_eq!(
-            record_id.matches(ids::RECORD_ID_DELIMITER).count(),
-            3,
-            "four parts: {record_id:?}"
-        );
-        // The Space path is in the database — the card it belongs to carries it — and
-        // it is in NO part of this id. That is the property the ADR's row now states,
-        // checked on a real row rather than on a fixture.
-        assert!(
-            !record_id.contains(space),
-            "the id carries no Space path at all: {record_id:?} vs {space:?}"
-        );
-
-        // … and it seals and opens under its own AAD, so the corrected id is a working
-        // wire value and not merely a string this test likes.
-        let mut key_bytes = [0u8; VAULT_KEY_SIZE];
-        rand::rng().fill(&mut key_bytes);
-        let blob = row.seal(USER, &key_bytes).expect("the seal works");
-        let opened = open_payload(USER, &record_id, &key_bytes, &blob)
-            .expect("a record opens under the id it was sealed under");
-        assert_eq!(opened.version, PAYLOAD_SCHEMA_VERSION);
-    }
-
-    /// One table's column names, in `pragma_table_info`'s order, from a REAL database.
-    ///
-    /// A pragma for a table that does not exist yields NO rows rather than an error, so
-    /// a caller that wants to tell "no such table" from "these are its columns" reads
-    /// the emptiness itself — the assertion in the test above does.
-    fn columns_of(conn: &rusqlite::Connection, table: &str) -> Vec<String> {
-        query_strings(
-            conn,
-            &format!("SELECT name FROM pragma_table_info('{table}')"),
-        )
-    }
-
-    /// Every table name the schema created, so the premise "this database has a
-    /// schema" is checked rather than assumed.
-    fn table_names(conn: &rusqlite::Connection) -> Vec<String> {
-        query_strings(conn, "SELECT name FROM sqlite_master WHERE type = 'table'")
-    }
-
-    /// One column of text out of a prepared statement, every row unwrapped.
-    fn query_strings(conn: &rusqlite::Connection, sql: &str) -> Vec<String> {
-        conn.prepare(sql)
-            .expect("the query is valid SQL")
-            .query_map([], |row| row.get::<_, String>(0))
-            .expect("it reads")
-            .map(|row| row.expect("a column name is not NULL"))
-            .collect()
-    }
-
-    // ── the corpus walk ───────────────────────────────────────────────────────
-}
+#[path = "tests/seal.rs"]
+mod seal_tests;

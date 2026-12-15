@@ -309,7 +309,10 @@ mod tests {
     use crate::storage::Db;
     use crate::types::SessionInfo;
 
-    const USER: &str = "user-0123456789abcdef";
+    /// A REAL Archimedes session id, and the one the fixture's `sessions` row carries —
+    /// so the row's cells and its record id's component are the same string, which is
+    /// what ADR 0147 §2's `session` row says they are.
+    const SESSION_ID: &str = "arch_0d9f5a4e-0000-4000-8000-000000000000";
 
     /// A `sessions` row with the two columns `SessionRow` drops that matter most, so
     /// the completeness claim is exercised on real data rather than asserted.
@@ -362,7 +365,7 @@ mod tests {
         let dir = tempfile::TempDir::new().expect("a temp dir");
         let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
         db.record_session(&SessionInfo {
-            session_id: "arch_0d9f".to_string(),
+            session_id: SESSION_ID.to_string(),
             cwd: "/home/daniel/Coding/Archimedes".into(),
             capabilities: serde_json::json!({}),
             config_options: None,
@@ -373,7 +376,7 @@ mod tests {
             is_subagent: false,
         })
         .expect("the seeded session writes");
-        db.set_session_ready("arch_0d9f", Some(true), None)
+        db.set_session_ready(SESSION_ID, Some(true), None)
             .expect("the ready claim writes");
 
         let rows = db
@@ -381,7 +384,7 @@ mod tests {
             .expect("the read-all runs");
         assert_eq!(rows.len(), 1, "one row was seeded");
         let (id, cells) = &rows[0];
-        assert_eq!(id, "arch_0d9f");
+        assert_eq!(id, SESSION_ID);
 
         // The DDL's own column list, read from the file rather than restated.
         let expected: Vec<String> = {
@@ -416,7 +419,17 @@ mod tests {
             "`ready` is 1 — 'claims readiness' — and not `false`/`0`/NULL, which are the \
              other two states"
         );
-        let envelope = session_row(id).envelope(USER).expect("the envelope builds");
+        // `envelope` takes no user id: the payload's `session_id` is the ROW's own and
+        // the user id reaches the wire only through the AAD (ADR 0147 §3's amendment).
+        let envelope = session_row(id).envelope().expect("the envelope builds");
+        // … and the envelope's `session_id` is this ROW's own id, not a user id and not
+        // empty: a `session` row's `id` IS its session id (ADR 0147 §3). Asserted here
+        // because this test already holds a real read-path row, and the per-kind rule
+        // for all six kinds is pinned in `seal.rs`.
+        assert_eq!(
+            envelope.session_id, SESSION_ID,
+            "a `session` row's envelope carries its own id: {envelope:?}"
+        );
         assert_eq!(
             envelope.row.get("ready"),
             Some(&serde_json::json!(1)),

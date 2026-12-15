@@ -17,29 +17,37 @@
 //! reached through [`Notifier`] — a trait — and [`set_notifier`] installs the
 //! implementation.
 //!
-//! ⚠ WHAT THE INTEGRATION POINT IS, STATED HERE SO THE WIRING TASK CANNOT MISS
-//! IT. Three lines in `lib.rs`'s `.setup()` closure (the place every other
-//! long-lived process in this app is constructed), beside the
-//! `AttentionTimer` registration:
+//! ⚠ WHAT THE INTEGRATION POINT IS — AND WHERE IT ACTUALLY LANDED. The plan asked
+//! for three lines in `lib.rs`'s `.setup()` closure, beside the `AttentionTimer`
+//! registration:
 //!
 //! ```ignore
-//! use std::sync::Arc;
 //! let client = Arc::new(lever::client::LeverClient::new(device_token_path));
 //! commands::lever::set_notifier(client);
 //! ```
 //!
-//! …where `lever::client::LeverClient` implements [`Notifier`] with the POST to
-//! lever's `POST /v1/notifications` and its status mapping. Task 3's client is
-//! NOT written against this trait yet — it answers with its own error/result
-//! types — so the `impl Notifier for Arc<LeverClient>` goes in the wiring task
-//! (or in `commands/lever.rs` as a small adapter over whatever the client
-//! exposes), NOT in `lever/client.rs`, which the other child owns.
+//! ⚠ **THE SKETCH WAS IMPOSSIBLE IN THREE PLACES, AND WHAT SHIPPED IS
+//! `lever::notify::install(&config_dir)` instead** — one call in `lib.rs`'s
+//! `.setup()`, beside the tray block, with the whole body in `lever/notify.rs`:
 //!
-//! Until then the slot holds nothing and every notify is
-//! [`LeverNotifyError::NotWired`] — a clear refusal naming the missing
-//! registration, never a silent success. That is the honest answer for a device
-//! that is not paired: a signal nobody asked for, arriving as "queued", would be
-//! the one lie this command may not tell.
+//! * `LeverClient::new` takes a parsed [`url::Url`] and a TOKEN, not a path: the
+//!   credential is a 0600 document (`lever/store.rs`) whose path has to be resolved
+//!   and READ, so the installer does that and the client never sees a path.
+//! * [`Notifier::notify`] is SYNC while `post_notification` is async, so the adapter
+//!   owns a runtime rather than the caller awaiting one — `lever/notify.rs`'s module
+//!   doc states the trade and what it costs.
+//! * the device may be **unpaired**, in which case there is no server to build a
+//!   client for at all. So the installer can decline, and its refusal had to stop
+//!   being [`LeverNotifyError::NotWired`] — hence `lever_not_paired` below, and
+//!   hence this file's `reason` module being `pub(crate)`: the words are the
+//!   renderer's contract, so they stay declared here and the adapter imports them
+//!   rather than spelling a second copy.
+//!
+//! An unpaired device therefore holds nothing in the slot and every notify is
+//! [`LeverNotifyError::NotPaired`] — a clear refusal naming the pairing, never a
+//! silent success. That is the honest answer for a device that is not paired: a
+//! signal nobody asked for, arriving as "queued", would be the one lie this command
+//! may not tell.
 //!
 //! ## WHAT THE WIRE CARRIES, AND WHAT IT DOES NOT
 //!
@@ -120,26 +128,53 @@ pub struct LeverNotifyOutcome {
 /// The `reason` vocabulary, spelled as constants so a log reader, this file and
 /// the renderer's tests all read the same words.
 ///
-/// ⚠ THE PRODUCTION READER OF ALL THREE IS THE CLIENT, and it is not in this tree
-/// yet: the send arrives through [`Notifier`] (see the module header), so the code
-/// that writes `queued: true` and picks one of these words is the
-/// `impl Notifier for LeverClient` the wiring task adds. They live here rather
-/// than in `lever/client.rs` because the WORDS are this command's output contract
-/// — the renderer reads them and `commands/lever.rs`'s tests pin them — and
-/// because `lever/` belongs to a sibling task in this same wave.
-mod reason {
-    /// lever wrote a queue row (`202`).
-    #[allow(dead_code)] // the client writes it; see the module doc above.
+/// ⚠ **TWO OF THE THREE ARE NOW READ IN PRODUCTION, BY `lever/notify.rs`, AND IT
+/// READS THEM FROM HERE RATHER THAN SPELLING THEM AGAIN.** The module is
+/// `pub(crate)` for that reason and for no other: the WORDS are this command's
+/// output contract — the renderer reads them and the tests below pin them — so a
+/// second copy in the adapter would be a contract with two answers. The third word
+/// has no production writer and its own doc says why.
+///
+/// The words stay here rather than in `lever/client.rs` because `lever/` belongs to
+/// a sibling task in this wave, and because a wire module has no business owning a
+/// renderer-facing string.
+pub(crate) mod reason {
+    /// lever wrote a queue row (`202`). Read by `lever/notify.rs` on the 202 arm.
     pub const QUEUED: &str = "queued";
     /// lever accepted the request and queued nothing (`204`) — the recipient
-    /// miss, which is not an error on either side.
-    #[allow(dead_code)] // the client writes it; see the module doc above.
+    /// miss, which is not an error on either side. Read by `lever/notify.rs` on the
+    /// 204 arm.
     pub const NOT_QUEUED: &str = "not_queued";
-    /// The send failed; the `reason` is prefixed with this and carries the
-    /// failure's own sentence.
-    #[allow(dead_code)] // the client writes it; see the module doc above.
+
+    /// ⚠ **NOTHING IN PRODUCTION READS THIS ONE, AND THAT IS A DECISION ABOUT THE
+    /// TYPE RATHER THAN AN OVERSIGHT.** [`LeverNotifyError::Send`]'s `Display` is
+    /// `lever_notify: send failed: …`, so a failure's `reason` IS the word plus the
+    /// client's own sentence — the word is already in the sentence, and the adapter
+    /// (which has no `LeverNotifyOutcome` to put it in on that arm) does not repeat it.
+    /// The constant stays because it is this file's published vocabulary and the
+    /// renderer's `LeverNotifyOutcome` doc names all three words.
+    ///
+    /// ⚠ THE `allow` IS THE RECORD, not a silencer: this word has no production writer
+    /// and the crate's gate is `-D warnings`, so without it the file cannot compile.
+    /// `#[cfg(test)]` was tried instead and reddens `cargo clippy --all-targets`,
+    /// because clippy builds this module for the LIB target (no `cfg(test)`) and the
+    /// test module above reaches it by path — a configured-out item is
+    /// "found an item that was configured out". So the allowance stays and the reason
+    /// is written here rather than left for the next reader to rediscover.
+    #[allow(dead_code)]
     pub const FAILED: &str = "failed";
 }
+
+// THE TWO WORDS THE ADAPTER WRITES, and it reads them by PATH
+// (`crate::commands::lever::reason::{QUEUED, NOT_QUEUED}`) rather than through a
+// re-export here.
+//
+// ⚠ A `pub(crate) use reason::{…}` line WAS tried and removed, and this is the
+// record of why: a plain re-export of a constant that no in-crate module READS
+// through it is `unused_imports` (the path form does not need a `use` to exist), and
+// this crate's gate is `-D warnings`. Silencing it with `#[allow(unused_imports)]`
+// would have kept a line whose only content is a warning it suppresses, so the
+// vocabulary's surface is the module itself and nothing else.
 
 /// The send itself — the seam, and deliberately the WHOLE seam: one method, a
 /// kind in, an outcome out.
@@ -214,11 +249,31 @@ pub enum LeverNotifyError {
         id: String,
     },
 
-    /// No notifier is installed, so there is no way to send — the not-paired
-    /// answer, and the shape every notify takes until a wiring task calls
-    /// [`set_notifier`].
+    /// No notifier is installed AND no wiring was ever attempted, so there is no way
+    /// to send.
+    ///
+    /// ⚠ **THIS IS NO LONGER THE UNPAIRED ANSWER, and that change is the whole point
+    /// of the variant beside it.** The slot starts empty, so this is what an empty slot
+    /// answers — but an empty slot on a device that IS paired and enabled cannot happen
+    /// (`lever::notify::install` either installs or logs why it did not), which leaves
+    /// this arm with one honest reading: the registration never ran. It is kept rather
+    /// than replaced because it is the shape every test that clears the slot sees, and
+    /// because deleting it would redden `lever_notify_error_kind_spellings_are_frozen`
+    /// below and the renderer's union for no gain.
     #[error("lever_notify: no lever client is registered (this device is not paired)")]
     NotWired,
+
+    /// This device holds no lever credential, so there is no server to notify.
+    ///
+    /// ⚠ **IT HAS ITS OWN KIND BECAUSE THE ALTERNATIVE IS INDISTINGUISHABLE FROM A
+    /// MISSING WIRING — which is the review's complaint about this feature.** "An empty
+    /// slot plus a swallowed error" reads as "the feature is off" whether the cause is
+    /// pairing or code, and a supporter cannot tell those apart from a log line that
+    /// says `lever_not_wired` in both cases. The pairing state is knowable at
+    /// install time (`store::load` answers `None`), so the installer says so out loud
+    /// and the refusal it leaves behind names the pairing instead.
+    #[error("lever_notify: this device is not paired with a lever deployment, so there is no notification route")]
+    NotPaired,
 
     /// The send reached the client and failed.
     #[error("lever_notify: send failed: {0}")]
@@ -232,14 +287,18 @@ impl LeverNotifyError {
     /// family-prefixed candidate `AttentionError` chose for
     /// `SettingsError::mcp_test_failed`'s reason: a bare `unknown_session` says
     /// nothing about which wire it came from once several families share one
-    /// frontend union. `lever_send_failed` and `lever_not_wired` name the two
-    /// field-less variants the same way. Pinned by
+    /// frontend union. `lever_send_failed`, `lever_not_wired` and
+    /// `lever_not_paired` name the three field-less variants the same way — and the
+    /// last two are DIFFERENT STRINGS ON PURPOSE, because the pairing state and the
+    /// missing wiring are two facts a supporter has to tell apart (see
+    /// [`LeverNotifyError::NotPaired`]). Pinned by
     /// `lever_notify_error_kind_spellings_are_frozen` below.
     pub fn kind(&self) -> &'static str {
         match self {
             LeverNotifyError::UnknownKind { .. } => "lever_unknown_kind",
             LeverNotifyError::UnknownSession { .. } => "lever_unknown_session",
             LeverNotifyError::NotWired => "lever_not_wired",
+            LeverNotifyError::NotPaired => "lever_not_paired",
             LeverNotifyError::Send(_) => "lever_send_failed",
         }
     }
@@ -268,6 +327,7 @@ impl From<LeverNotifyError> for tauri::ipc::InvokeError {
             LeverNotifyError::UnknownKind { .. }
             | LeverNotifyError::UnknownSession { .. }
             | LeverNotifyError::NotWired
+            | LeverNotifyError::NotPaired
             | LeverNotifyError::Send(_) => None,
         };
 
@@ -331,10 +391,19 @@ pub async fn lever_notify(
     ));
 
     let Some(notifier) = notifier() else {
-        // The honest refusal: an unpaired device has no client to send to, and
-        // answering "queued" for a send that never happened is the lie this
-        // command may not tell.
-        return Err(LeverNotifyError::NotWired);
+        // The honest refusal: an empty slot means there is no client to send to, and
+        // answering "queued" for a send that never happened is the lie this command
+        // may not tell. ⚠ The sentence it answers with is the ONE this command can
+        // choose without policy: it knows only that the slot is empty, so it names the
+        // most likely cause — an unpaired device, which is what
+        // `lever::notify::install` declines to install for — and the log at install
+        // time carries the other two (disabled, degraded). Both refusals are
+        // distinguishable kinds; see `lever_not_paired`.
+        debuglog::log(
+            "lever: notify refused — no notifier is installed (this device is most likely \
+             not paired; see the `lever notify: not installed` line in this log for why)",
+        );
+        return Err(LeverNotifyError::NotPaired);
     };
     notifier
         .notify(kind)
@@ -383,6 +452,36 @@ fn debug_send_failure(err: LeverNotifyError, kind: LeverNotifyKind) -> LeverNoti
 /// diagnosable. Closing it is a two-line change in a file this task may not edit.
 fn session_id_is_wellformed(session_id: &str) -> bool {
     !session_id.is_empty() && session_id.starts_with("arch_") && session_id.len() >= 40
+}
+
+// THE SLOT'S DOOR, for the tests in OTHER modules — `lever/notify.rs`'s install tests,
+// which install a real notifier and then have to drive it. A MODULE of its own and not
+// two functions inside `mod tests`, because a `mod tests` item is not reachable by path
+// from a sibling module (measured: `crate::commands::lever::slot` resolves to
+// "module `tests::slot` exists but is inaccessible"), and widening `mod tests` to
+// `pub(crate)` would publish every test in this file.
+//
+// ⚠ It reaches the PRIVATE [`NOTIFIER`] rather than a second slot beside it, and that
+// is the smaller of two costs: a test-facing slot would let a test pass while
+// production's slot stayed empty, which is the exact failure this whole wiring exists
+// to remove. `#[cfg(test)]` on the module is what makes the door unreachable from
+// every non-test build.
+#[cfg(test)]
+pub(crate) mod slot {
+    use super::{notifier, SharedNotifier, NOTIFIER};
+
+    /// The installed notifier, if any.
+    pub(crate) fn installed() -> Option<SharedNotifier> {
+        notifier()
+    }
+
+    /// Empty the slot. A test that left a notifier installed would make the
+    /// empty-slot refusals unreachable for every test that runs after it.
+    pub(crate) fn clear() {
+        if let Ok(mut slot) = NOTIFIER.lock() {
+            *slot = None;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -483,6 +582,7 @@ mod tests {
                 },
             ),
             ("lever_not_wired", LeverNotifyError::NotWired),
+            ("lever_not_paired", LeverNotifyError::NotPaired),
             (
                 "lever_send_failed",
                 LeverNotifyError::Send("lever answered 502".to_string()),
@@ -534,7 +634,14 @@ mod tests {
             LeverNotifyError::NotWired
                 .to_string()
                 .contains("no lever client is registered"),
-            "the unpaired refusal says why"
+            "the unregistered refusal says why"
+        );
+        assert!(
+            LeverNotifyError::NotPaired
+                .to_string()
+                .contains("not paired"),
+            "the pairing refusal names the pairing: {}",
+            LeverNotifyError::NotPaired
         );
     }
 
@@ -600,12 +707,25 @@ mod tests {
         assert_eq!(mapped.kind(), "lever_send_failed");
     }
 
+    /// The empty-slot refusal. ⚠ **THE SLOT IS ONE FACT AND THE FEATURE HAS THREE
+    /// ANSWERS**, so this test now pins the pair: an empty slot names the PAIRING (the
+    /// cause `lever::notify::install` declines for) and the never-wired kind stays a
+    /// distinct string. A supporter reading a log has to be able to tell "we never
+    /// wired this up" from "pair this device", and two identical kinds cannot.
     #[test]
-    fn an_unpaired_device_is_refused_rather_than_reported_as_queued() {
+    fn an_empty_slot_is_refused_rather_than_reported_as_queued() {
         clear_notifier();
         assert!(notifier().is_none(), "no registration means no notifier");
-        let err = LeverNotifyError::NotWired;
-        assert_eq!(err.kind(), "lever_not_wired");
+        let paired = LeverNotifyError::NotPaired;
+        assert_eq!(paired.kind(), "lever_not_paired");
+        assert_ne!(
+            paired.kind(),
+            LeverNotifyError::NotWired.kind(),
+            "the two refusals keep their own spellings"
+        );
+        // Neither arm ever answers `queued: true` for a send that never happened —
+        // both are `Err`, and an `Err` is not an outcome at all.
+        assert!(paired.to_string().contains("not paired"));
         clear_notifier();
     }
 }
