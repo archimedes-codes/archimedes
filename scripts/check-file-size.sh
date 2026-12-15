@@ -33,12 +33,15 @@
 # from the one this comment used to make: the JSX over-count is NOT small — one
 # 66-line `{/* … */}` block in `SubagentModals.tsx` is counted whole, and
 # `SpacesList.tsx` carries 102 lines of JSX comment in nine blocks, its largest 28 —
-# so stripping every JSX comment takes at most 82 off `SubagentModals.tsx` and 102 off
-# `SpacesList.tsx`, still far short of either file's 700 seed — but it changes no verdict,
-# because the ONE production `.tsx` over the seed does not sit within its own over-count
-# of a THRESHOLD: 756 is 56 above the 700 that would seed it and 44 BELOW the 800 the
-# gate would refuse at, so no count of the JSX in it — 82, 102, or every line in the file
-# — moves either figure. The class's next-largest production `.tsx` is `App.tsx` at
+# RAW lines, not this script's own metric: `code_lines` counts 98 of those 102, largest
+# block 26, because a blank line inside a comment block is a code line to the classifier
+# — so stripping every JSX comment takes at most 82 off `SubagentModals.tsx` (exact under
+# both metrics) and 98 off `SpacesList.tsx`, still far short of either file's 700 seed —
+# but it changes no verdict, because the ONE production `.tsx` over the seed does not sit
+# within its own over-count of a THRESHOLD: 756 is 56 above the 700 that would seed it
+# and 44 BELOW the 800 the gate would refuse at, so no count of the JSX in it — 82, 98,
+# or every line in the file — moves either figure. The class's next-largest production
+# `.tsx` is `App.tsx` at
 # 596, under both. And all EIGHT ledgered test `.tsx` entries measure 0 JSX lines, so
 # their recorded figures are exact. Stated because an unlisted inaccuracy in a metric
 # becomes an argument later.
@@ -94,9 +97,8 @@
 #   `1355cd2a` PROVENANCE, RAW AND WHOLE-FILE AND CENSUS ALIKE, AND ITS NUMBERS ARE NOT
 #   RE-MEASURED ROW BY ROW — THE LEDGER'S RATCHET COLUMN IS THE AUTHORITATIVE FIGURE
 #   FOR EVERY LIVE PATH HERE, AND WHERE A LEDGER ROW AND THIS TABLE DISAGREE THE LEDGER
-#   WINS (`naming.rs` 2,259 here against 2,007 recorded, `MessageList.tsx` 622 here
-#   against 756 recorded, and the rest). Re-derive the table only by running
-#   `--update`, which is the one authoritative source for current numbers.
+#   WINS. Re-derive the table only by running `--update`, which is the one authoritative
+#   source for current numbers.
 #
 # THE COUNTS THAT FOLLOW, re-measured on this tree by the COMMAND, not by a hash:
 # `git ls-files -z -- src-tauri/src src-tauri/tests src`, filtered to `.rs`/`.ts`/`.tsx`
@@ -109,8 +111,9 @@
 # was stamped with a COMMIT HASH — 7a1a0f37's, the tip that merged the `db` split in and
 # the first table stamped on a tree that actually contains it, and before that beef4b27's,
 # the pre-merge branch tip: the new guard without the split, under prose that claimed the
-# current tree. Those hashes are NOT REACHABLE FROM THIS HISTORY, which is the failure
-# this edit exists to remove: a hash stamp cannot be re-derived once its commit is gone,
+# current tree. THOSE TWO HASHES are NOT REACHABLE FROM THIS HISTORY — neither is an
+# ancestor of HEAD and neither carries a tag — which is the failure this edit exists to
+# remove: a hash stamp cannot be re-derived once its commit is gone,
 # so it reads as provenance and behaves as an unverifiable claim. The COMMAND is the
 # stamp. What the hash stamps used to carry forward is now carried by the command plus
 # the row-count identity below — the walked count is the sum of the two class counts and
@@ -132,8 +135,8 @@
 #
 #   class        walked   >200   >500   >700   >1000   >1500   >2000
 #   production     502    142     39     15       8       2       1
-#   test           410    227     97     57      18       7       4
-#   COMBINED       912    369    136     72      26       9       5
+#   test           410    228     97     57      18       7       4
+#   COMBINED       912    370    136     72      26       9       5
 #
 #   The instrument is the command quoted above, run on this branch's HEAD, and the
 #   row-count identity is the check on it: 502 + 410 = 912 = the number of tracked
@@ -358,14 +361,19 @@ TABS="$(printf '\t')"
 # because the gate is the ONLY ceiling an exempt file has, tightening it shrinks
 # what an exemption buys, from 1,000 unchecked to 800.
 #
-# Measured with this instrument, FOUR production files sit in the 700-1,000 band:
+# Measured with this instrument, FOUR production files sat in the 700-1,000 band:
 # `provider_auth/refresh.rs` 866, `commands/update.rs` 734, `scene.ts` 729,
 # `palettes/everforest.ts` 707. Under the 1,000 gate NONE of them crossed it, so an
 # exemption bought nothing for the first two and they are NOT exempt — they are
 # ordinary logic, and ordinary logic is what a ratchet is for. NOTE the asymmetry
-# the 800 gate creates: `refresh.rs` at 866 now DOES cross, and it is carried by its
+# the 800 gate creates: `refresh.rs` at 866 now DID cross, and it is carried by its
 # LEDGER ENTRY (grandfathered, may not grow), not by an exemption. The other three
-# stay under 800. (The census's inherited exemption
+# stay under 800. ALL FOUR OF THESE FIGURES ARE SUPERSEDED BY THE NEXT PARAGRAPH,
+# which re-measures the band with the instrument above — two of the four paths no
+# longer measure over the seed at all, and one of them (`refresh.rs`) is no longer
+# carried by a ledger entry because it has none. The parenthetical is not superseded:
+# the palette figures below are about what the census exempted, not about the band.
+# (The census's inherited exemption
 # named "scene.ts and the four palettes"; six of the seven `palettes/*.ts` files are
 # 227-557, nowhere near the bar, so a blanket palette exemption guards nothing and
 # hides the one palette file that is here. `paletteTestKit.ts`, which the census
