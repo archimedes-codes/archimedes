@@ -630,6 +630,14 @@ mod tests {
     fn the_parent_dir_is_0700_only_when_this_call_created_it() {
         let dir = tempfile::tempdir().expect("a temp dir");
 
+        // `Permissions::from_mode` comes from the `PermissionsExt` TRAIT, so the
+        // trait has to be in scope for the two `set_permissions` calls below. A
+        // `use` in a SIBLING block does not cover this one — the trait's methods
+        // resolve by scope, not by "imported somewhere in the function" — so the
+        // import lives here, at the only site in this test that needs it, and
+        // inside the `#[cfg(unix)]` function that is already gated.
+        use std::os::unix::fs::PermissionsExt;
+
         // (a) A pre-existing parent keeps its mode: `0755` in, `0755` out.
         let loose = dir.path().join("loose");
         std::fs::create_dir(&loose).expect("the dir exists");
