@@ -9,13 +9,15 @@
 //!
 //! This child module owns the directory's two spellings and nothing else, so the
 //! question "where is the Chat workspace, and is it created?" has one home — the
-//! [`crate::mail::workspace`] module is Mail's equivalent of it.
+//! Mail surface it was modelled on had the same one (`mail/workspace.rs`, deleted with
+//! the email surface), and its surviving half lives in [`super::mail_workspace`],
+//! which reads the mail workspace's spellings for ADR 0132's exclusion.
 //!
 //! # The two spellings, and why a filter needs both
 //!
 //! [`chat_workspace_cwd_keys`] answers "is this stored Session row's `cwd` the Chat
-//! workspace?" WITHOUT creating anything, and it returns BOTH spellings, mirroring
-//! [`crate::mail::workspace::WorkspaceCwdKeys`]'s rule:
+//! workspace?" WITHOUT creating anything, and it returns BOTH spellings, on the rule
+//! [`super::mail_workspace`] states for the mail workspace and both modules share:
 //!
 //! * **canonical** — what `Db::record_session` actually stores, because
 //!   [`ensure_chat_workspace`] canonicalizes before the row is written. This is
@@ -46,7 +48,8 @@ use crate::agent::errors::SessionError;
 /// The Chat workspace's directory name under the app data dir.
 ///
 /// The ONE owner of the spelling, and it is the sibling of Mail's
-/// `mail-workspace` (a `MailService` field built the same way).
+/// `mail-workspace` — the directory [`super::mail_workspace`] derives its two
+/// spellings from, joined onto the same app data dir by the same `lib.rs` value.
 const CHAT_WORKSPACE_DIR_NAME: &str = "chat-workspace";
 
 /// The configured path of the Chat workspace — a pure join, NO side effects.
@@ -88,8 +91,9 @@ pub(crate) fn ensure_chat_workspace(app_data_dir: &Path) -> Result<PathBuf, Sess
 }
 
 /// Both spellings a Chat row's `cwd` can carry, or `None` when the workspace does
-/// not resolve on disk — the tenant filter's `cwd_keys`, and the Chat mirror of
-/// [`crate::mail::workspace::MailService::mail_workspace_cwd_keys`].
+/// not resolve on disk — the tenant filter's `cwd_keys`, and the twin of
+/// [`super::mail_workspace::mail_workspace_cwd_keys`], which derives the same pair for
+/// the mail workspace out of rows the app can no longer create.
 ///
 /// NON-CREATING, deliberately: this is called from `list_sessions` and from the
 /// recency read, both of which run on the boot path, and a read path that

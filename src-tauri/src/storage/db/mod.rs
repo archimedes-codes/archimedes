@@ -1422,11 +1422,10 @@ pub use task_assistant::TaskAssistantSessionRecord;
 pub use chat_sessions::ChatSessionRecord;
 
 // The narrowed-tenant exclusion mechanism's three verbs, widened for the same
-// mechanical reason as the record above. `Db::chat_session_ids`,
-// `Db::task_assistant_session_ids` and `Db::mail_sidecar_session_ids` are inherent
-// methods on the already-re-exported `Db` and need no line; these three are free
-// functions in a private sibling, so without BOTH hops the two call sites
-// (`agent/session/mod.rs::list_sessions` and
+// mechanical reason as the record above. `Db::chat_session_ids` and
+// `Db::task_assistant_session_ids` are inherent methods on the already-re-exported
+// `Db` and need no line; these three are free functions in a private sibling, so
+// without BOTH hops the two call sites (`agent/session/mod.rs::list_sessions` and
 // `commands/history.rs::session_recency_rows_filtered`) cannot spell them — and
 // until Task 7 wires them they have no non-test caller, which is exactly the case
 // a missing second hop would turn into a `dead_code` error under CI's `-D

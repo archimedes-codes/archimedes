@@ -67,6 +67,11 @@ mod external;
 mod host_dispatch;
 mod isolation;
 mod naming;
+// The mail-workspace `cwd` keys (ADR 0132) — NOT a mail surface: the email code is
+// gone and this module exists only so `archimedes.db` rows whose `cwd` is
+// `<app_data_dir>/mail-workspace/` stay invisible to the coding sidebar. See its
+// header, and the `list_sessions` filter leg that consumes it.
+mod mail_workspace;
 mod overrides;
 // The subagent parent link: the ONE place the DESKTOP writes
 // `sessions.parent_session_id`. A child's row is created inside the crate, so
@@ -783,12 +788,18 @@ pub struct SessionManager {
     /// The Tauri AppHandle (the Supervisor-side headless renderer uses it to
     /// build hidden WebviewWindows on the platform main loop, Task 7).
     app_handle: Arc<OnceLock<tauri::AppHandle>>,
-    /// The app data dir the Chat tenant's `chat-workspace/` is joined onto —
+    /// The app data dir the Chat tenant's `chat-workspace/` is joined onto — and,
+    /// since the email surface was stripped, the `mail-workspace/` that ADR 0132's
+    /// exclusion still reads (ADR 0135).
+    ///
     /// THE SAME `app_data_dir` the two fields above are handed, because the Chat
     /// workspace lives beside the crash logs and the one diagnostics log, and the
     /// design's point is that the app resolves `dirs::data_dir()` exactly ONCE
     /// (`lib.rs`'s `setup()`); a second resolution in a tenant is a defect, not a
-    /// convenience.
+    /// convenience. The mail workspace was joined onto this same value while Mail Mode
+    /// existed, which is why the surviving `cwd` rows in a user's `archimedes.db` are
+    /// reachable from here — see `mail_workspace.rs` for the leg and the reason it
+    /// exists.
     ///
     /// Late-wired by `SessionManagerBuilder::with_chat_workspace` for the same
     /// two reasons the other two directories are late-wired: a tenant that
@@ -796,7 +807,9 @@ pub struct SessionManager {
     /// kept out of the data-dir-resolving business. `None` (never set — every
     /// fixture that does not set it) means the Chat surface is unavailable, and
     /// `start_chat_session` refuses with `FolderMissing` rather than guessing a
-    /// path. The reader is [`SessionManager::chat_app_data_dir`], declared in
+    /// path. For the mail leg the same `None` means "no data dir, so no mail-workspace
+    /// evidence", which the filter treats as "exclude nobody" rather than as a failure.
+    /// The reader is [`SessionManager::chat_app_data_dir`], declared in
     /// `chat_session.rs` (the tenant that owns it), so this file carries the
     /// field and nothing else.
     chat_app_data_dir: Arc<OnceLock<PathBuf>>,
@@ -1879,6 +1892,42 @@ impl SessionManager {
                     // that would put every Chat Session in the sidebar.
                     session_ids: db.chat_session_ids()?,
                     cwd_keys: chat_workspace::chat_workspace_cwd_keys(app_data),
+                });
+            }
+            if let Some(app_data) = chat_app_data.as_deref() {
+                // THE MAIL LEG (ADR 0132), AND IT HAS NO MARKER TABLE ANY MORE: the
+                // `mail_sessions` table and the `MailService` that owned the directory
+                // left with the email surface, so this tenant's ENTIRE evidence is the
+                // `cwd`. What it protects is not a live tenant but the ROWS IT LEFT
+                // BEHIND: every machine that ever used Mail Mode holds `sessions` rows
+                // whose `cwd` is `<app_data_dir>/mail-workspace/`, and with no filter
+                // reading them they are ordinary coding Sessions — `list_sessions`
+                // returns them, Settings → Detached sessions files them there (their
+                // `cwd` matches no `spaces.path`), "Reopen Space" opens
+                // `mail-workspace/` as a tab and "Clear all" wipes their transcripts,
+                // and the resume path would hand them the full coding toolset. ADR
+                // 0132's exclusion is that property, kept for rows the app can no
+                // longer create; the module header states the rule and its two
+                // constraints, so the reader meets the reason there and not here.
+                //
+                // GUARDED THE SAME WAY as the Chat leg, and for a sharper reason: the
+                // app data dir is the one the Chat tenant was handed, because the app
+                // resolves `dirs::data_dir()` exactly ONCE (`lib.rs`'s `setup()`, where
+                // the `archimedes` component is already joined on) and hands that same
+                // value to the crash log, the diagnostics dir and the workspace. A
+                // manager that was never wired is therefore also a manager with no mail
+                // workspace to exclude, and `if let Some` makes that a no-op rather
+                // than a guess. The directory being ABSENT is likewise a no-op rather
+                // than a failure — `mail_workspace_cwd_keys` answers `None` for "no
+                // Mail Session ever ran here", which is what a machine that never used
+                // Mail Mode looks like, and it is NOT the same as excluding everybody.
+                filters.push(TenantFilter {
+                    // NO MARKER TABLE. The tenant's marker (`mail_sessions`) left with
+                    // the email surface, so an empty id set is not a placeholder for a
+                    // read that was forgotten — it is the tenant's whole shape: the
+                    // `cwd` below is the only evidence any of these rows ever had.
+                    session_ids: Default::default(),
+                    cwd_keys: mail_workspace::mail_workspace_cwd_keys(app_data),
                 });
             }
             apply_tenant_exclusions_by_cwd(

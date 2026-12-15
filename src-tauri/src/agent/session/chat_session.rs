@@ -245,13 +245,18 @@ pub(crate) fn build_chat_system_prompt() -> String {
 }
 
 impl SessionManager {
-    /// The app data dir the Chat workspace is joined onto, or `None` when the
-    /// builder was never handed one (every test fixture that does not call
-    /// `with_chat_workspace`, and nothing in production — `lib.rs` hands the same
-    /// `app_data_dir` it hands `with_crash_log_dir`).
+    /// The app data dir the Chat workspace is joined onto — and, since the email
+    /// surface was stripped, the dir the ADR 0132 mail-workspace exclusion reads
+    /// (`super::mail_workspace`), or `None` when the builder was never handed one
+    /// (every test fixture that does not call `with_chat_workspace`, and nothing in
+    /// production — `lib.rs` hands the same `app_data_dir` it hands
+    /// `with_crash_log_dir`).
     ///
     /// Lives HERE rather than beside the field in `mod.rs`, because this tenant is
-    /// its only reader and `mod.rs` carries no Chat-specific code at all.
+    /// its only reader and `mod.rs` carries no Chat-specific code at all. The mail
+    /// leg is the field's second reader, not a second owner: the app resolves the data
+    /// directory once and hands it here, and both workspaces are joined onto that one
+    /// value.
     pub(crate) fn chat_app_data_dir(&self) -> Option<PathBuf> {
         self.chat_app_data_dir.get().cloned()
     }

@@ -7,8 +7,9 @@
 //! this file exercises all three plus the `cwd_matches` spelling rule they share.
 //!
 //! The filters are hand-built here — that is the point of the split: the mechanism
-//! knows nothing about engines, mailboxes or chat workspaces, so it needs no engine
-//! to test. Task 7 builds the same values at both call sites.
+//! knows nothing about engines, mailboxes or chat workspaces (it is deliberately
+//! tenant-blind), so it needs no engine to test. Task 7 builds the same values at both
+//! call sites.
 
 use std::collections::HashSet;
 use std::path::PathBuf;

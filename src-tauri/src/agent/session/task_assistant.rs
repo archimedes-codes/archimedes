@@ -353,6 +353,10 @@ mod tests {
                 "TASK_ASSISTANT_TOOLS entry `{tool}` does not exist in tool_specs() ++ host_tool_specs()"
             );
         }
+        // `search_mail` and `save_mail_draft` are NOT on this list any more: the verbs
+        // no longer exist, so `!TASK_ASSISTANT_TOOLS.contains(&…)` is true for a reason
+        // that has nothing to do with the tenant and the assertion would prove nothing.
+        // Every entry below is a verb that still exists and could be re-added.
         for forbidden in [
             "bash",
             "write",
@@ -364,8 +368,6 @@ mod tests {
             "ask",
             "mark_done",
             "manage_todo_list",
-            "search_mail",
-            "save_mail_draft",
         ] {
             assert!(
                 !TASK_ASSISTANT_TOOLS.contains(&forbidden),

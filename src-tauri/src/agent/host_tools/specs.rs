@@ -16,6 +16,12 @@
 //! Tier-2 Space context/link verbs (ADR 0132). None has a 0.7.0 ancestor either, so
 //! the byte-identity rule reaches none of them and all eight APPEND after the ninth.
 //!
+//! THE EIGHT ARE GONE (`specs()` now ends at `tag_task`): the email surface was
+//! stripped, the Mail verbs with it. The eight still carry their ordinals here
+//! because the order is the record of WHEN each was appended, and rewriting the
+//! numbering would hide that; read the sentence above as history, not as a count of
+//! what this file advertises.
+//!
 //! The eighteenth is `tag_task`, the first board verb added since `mark_done`. It has
 //! no 0.7.0 ancestor, so it APPENDS after those sixteen — at the END, which is the
 //! only position that keeps the rule above about the seven intact.
@@ -63,7 +69,8 @@ use serde_json::json;
 use crate::agent::harness::ToolSpec;
 
 /// The seven board / artifact verbs IN 0.7.0's `tool_specs()` order, then the eighth,
-/// the ninth, and the eight Mail Mode verbs of ADR 0131 / ADR 0132.
+/// the ninth, and the eight Mail Mode verbs of ADR 0131 / ADR 0132 — the last of
+/// which left with the email surface, so this vector now ends at `tag_task`.
 ///
 /// The ORDER is load-bearing for one thing only — it is the order the composed
 /// advertised set puts them in, after the 19 engine specs. Keep the first seven stable

@@ -79,11 +79,12 @@ pub struct TenantFilter {
 /// Path EQUALITY, never a prefix test: a private directory `/app/chat` must not
 /// hide a Space at `/app/chat-room`, and a row whose cwd merely starts with a key is
 /// a different directory. It deliberately does not canonicalise `cwd` either — the
-/// same choice `mail::workspace::WorkspaceCwdKeys::matches` makes, because a row
-/// whose cwd needs canonicalizing to match is a row whose cwd no longer resolves,
-/// and the resume path already refuses that. A tenant that has both spellings of its
-/// directory (the raw configured path and the canonicalised one) lists both in
-/// `cwd_keys` and this function matches either.
+/// choice both private-workspace tenants state for themselves
+/// (`agent/session/chat_workspace.rs` and `agent/session/mail_workspace.rs`), because
+/// a row whose cwd needs canonicalizing to match is a row whose cwd no longer
+/// resolves, and the resume path already refuses that. A tenant that has both
+/// spellings of its directory (the raw configured path and the canonicalised one)
+/// lists both in `cwd_keys` and this function matches either.
 pub(crate) fn cwd_matches(keys: &[String], cwd: &str) -> bool {
     if keys.is_empty() {
         return false;
