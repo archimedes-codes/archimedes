@@ -16,10 +16,15 @@
 #
 # A separate script rather than a per-file override in the ratchet,
 # because the ratchet is 1,500+ lines of census, ledgers and vacuity floors with a
-# fixture harness whose case at `check-file-size.test.sh:1700-1716` asserts both
-# ledgers are left byte-for-byte unchanged by a run. A per-file override is a new
-# CONCEPT in that script and would drag that harness along with it; this one has
-# no ledger to preserve and no walk to defend.
+# fixture harness whose LAST case — after every other one — asserts both
+# ledgers are left byte-for-byte unchanged by a run: it re-`cksum`s each baseline
+# and compares the digest against the one captured at the top of the file, then
+# asks `git status --porcelain` / `git diff --quiet` that both tracked paths are
+# clean. Cite that witness by what it asserts, not by a line number: this branch
+# grew the harness by 14 lines above it (1,726 -> 1,740), which already slid the
+# citation past the asserts and into the comment block above them. A per-file
+# override is a new CONCEPT in that script and would drag that harness along with
+# it; this one has no ledger to preserve and no walk to defend.
 #
 # THIS SCRIPT'S OWN SIZE, MEASURED 2026-12-12 on review round 4's tree, the commit
 # the figures below are read AT being the one this stamp lands in. It used to describe
@@ -59,11 +64,14 @@
 #
 # THE TWO GATES, AND WHICH ONE BINDS `lib.rs` — do not confuse them:
 #
-#   - `HARD_GATE=800` (`check-file-size.sh:252`) fires ONLY for a file with no
-#     baseline entry (`check-file-size.sh:876-883`). `lib.rs` HAS an entry, so
-#     that gate does not apply to it. The script's DEFAULT is that gate, kept for
-#     the case where the ledger has no row — see FALLBACK below.
-#   - The BASELINE rule (`check-file-size.sh:886-890`) refuses
+#   - `HARD_GATE=800` — the `HARD_GATE` constant in `check-file-size.sh`'s THE
+#     NUMBERS block, read by `class_gate`'s production arm — fires ONLY for a file
+#     with no baseline entry (`verdict_class`'s no-ledger-row arm, the
+#     `[[ -z "$baseline_count" ]]` test). `lib.rs` HAS an entry, so that gate does
+#     not apply to it. The script's DEFAULT is that gate, kept for the case where
+#     the ledger has no row — see FALLBACK below.
+#   - The BASELINE rule (`verdict_class`'s baseline arm, the
+#     `((measured_count > baseline_count))` comparison) refuses
 #     `measured_count > baseline_count`, and AGENTS.md states it as "a baselined
 #     file may not grow by even ONE code line". THIS is the binding constraint,
 #     and it is what `--code-lines N` asserts.
@@ -75,13 +83,25 @@
 #
 # THE NUMBERS:
 #
-#   795   code lines in `src-tauri/src/lib.rs`, and 795 recorded at
-#         `scripts/file-size-baseline.txt:18`, both measured 2026-12-12 on
-#         `feature/macos-cfg-blindspot` at `0ec2f485`:
+#   795   code lines in `src-tauri/src/lib.rs`, and 795 in that path's row of
+#         `scripts/file-size-baseline.txt` — the row this script's `$2 == subject`
+#         lookup below resolves by path, by reading its `$1` column, never by row
+#         number — both measured 2026-12-12 on `feature/macos-cfg-blindspot` at
+#         `0ec2f485`:
 #             grep -vcE '^[[:space:]]*(//|\*|/\*|$)' src-tauri/src/lib.rs
 #             awk -F'\t' '$2 == "src-tauri/src/lib.rs"' scripts/file-size-baseline.txt
 #         Same instrument as the ratchet's `code_lines` (below), so the two cannot
 #         drift into meaning different things.
+#
+#         THERE IS NO SUCH ROW TODAY, on either `main` or this branch: the lookup
+#         above resolves to nothing, which is exactly why the 800 FALLBACK below is
+#         what binds `lib.rs`. 795 is stamped history for 2026-12-12, not a current
+#         ledger value, and it is NOT rewritten to match that absence. The citation
+#         used to give the row number as well, anchoring it to line 18 of the
+#         ledger, and the 2026-12-15 reseed that put the engine crates under the
+#         ratchet repointed line 18 at a `crates/` file; the row-number form is gone
+#         for that reason, since a row number is the one part of this citation the
+#         ledger can move without the guard changing.
 #
 #   FALLBACK 800. Deliberately the HARD GATE and NOT 795: it is the last-resort
 #     figure for a root with no ledger to read, and stamping the ledger's current
@@ -99,7 +119,7 @@
 set -euo pipefail
 
 # THE INSTRUMENT — copied VERBATIM from `check-file-size.sh`'s `code_lines`
-# (`check-file-size.sh:382`) so the two can never disagree about what a code line
+# function so the two can never disagree about what a code line
 # is. Drops blank lines, whole-line `//`, block-comment continuation lines starting
 # `*`, and lines starting `/*`.
 #
@@ -354,8 +374,8 @@ ledger="$root/scripts/file-size-baseline.txt"
 # `grep -vc` on an absent file exits 2 and prints no count, so `${n:-0}` would
 # yield 0 — and 0 is within every budget, so a guard pointed at a typo'd root, a
 # deleted file or a renamed subject would report "0 code lines, green" forever.
-# That is exactly the blind walk `check-file-size.sh:1080` refuses for the whole
-# census, and this script must not repeat it in miniature.
+# That is exactly the blind walk `run_guard`'s `FLOOR_FILES` refusal refuses for
+# the whole census, and this script must not repeat it in miniature.
 if [[ ! -f "$path" ]]; then
   echo "RED: $subject is MISSING under $root — refusing rather than reporting green." >&2
   echo "     A guard that walks nothing measures nothing, and a missing count would" >&2

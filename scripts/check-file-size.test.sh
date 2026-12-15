@@ -831,8 +831,13 @@ assert_not_contains "and a reasonless exemption is never reported as green" "fil
 #     green is therefore UNSATISFIABLE for this one case: a case that pins the
 #     discarded contract and a case that pins the new one are contradictory, and the
 #     new one wins. What survives the rewrite unchanged is the case's real job —
-#     naming which files the walk takes as its own — and 15b, which pins that the
-#     scope is no WIDER than the two roots, still holds and is untouched.
+#     naming which files the walk takes as its own. 15b, which pins that the scope
+#     is no WIDER than the walk's roots, was NOT left untouched: its fixture moved
+#     off the engine path it had been pinning out of scope — a pin written before
+#     the engine entered the repo, naming a plausible future path rather than
+#     recording a decision about it — to `docs/notes/elsewhere.rs`, which is outside
+#     the roots the walk now selects. The case keeps its job; only the fixture it
+#     aims at changed.
 #
 #     Inline `mod tests` IS production (case 13); a directory named `tests` is a TEST.
 fixture scope_includes_test_sources
@@ -850,14 +855,23 @@ assert_contains "and so is the *.test.tsx file" "src/lib/Big.test.tsx" "$output"
 # stopping at the first, so a single red tells the whole story.
 assert_contains "and the refusal counts all three" "3 file(s) broke the size ratchet" "$output"
 
-# 15b. And the scope is not accidentally WIDER than the two production roots.
+# 15b. And the scope is not accidentally WIDER than the walk's roots.
+#       AMENDED: the out-of-scope fixture used to sit under the engine's own member
+#       directory, which pinned the ENGINE out of scope. That pin was written in
+#       `22f61dd1` (2026-11-17), 27 days before the engine moved into this repo as
+#       seven `archimedes-codes-harness-*` members (`265c2a6c`, 2026-12-14), so it
+#       named a plausible future path rather than recording a decision about the
+#       engine. The walk now reaches the engine, so this case keeps its real job —
+#       naming what the walk takes as its own — against `docs/`, which is outside the
+#       roots. The extension is unchanged on purpose: a `.rs` excluded by ROOT (not by
+#       extension) is the sharper fixture.
 fixture scope_outside
-mkdir -p "$root/crates/other/src"
-emit_code 1100 'const p' >"$root/crates/other/src/elsewhere.rs"
+mkdir -p "$root/docs/notes"
+emit_code 1100 'const p' >"$root/docs/notes/elsewhere.rs"
 git -C "$root" add -A
 run_check "$root"
-assert_eq "a file outside the two production roots is out of scope" "0" "$status"
-assert_not_contains "and it is not named" "crates/other/src/elsewhere.rs" "$output"
+assert_eq "a file outside the walk's roots is out of scope" "0" "$status"
+assert_not_contains "and it is not named" "docs/notes/elsewhere.rs" "$output"
 
 # 15c. THE WALK READS THE WHOLE DIRECTORY, not a `**` glob that silently misses
 #      the depth-1 files. This is a real trap, measured on this repo: the plan's
@@ -1107,7 +1121,7 @@ classify_walked_path() {
 
 ledger_walk_paths() {
   local r="$1" want="${2:-production}" rel cls
-  git -C "$r" ls-files -z -- src-tauri/src src-tauri/tests src |
+  git -C "$r" ls-files -z -- src-tauri/src src-tauri/tests src crates |
     while IFS= read -r -d '' rel; do
       case "$rel" in *.rs) ;; *.ts | *.tsx) ;; *) continue ;; esac
       cls="$(classify_walked_path "$rel")"

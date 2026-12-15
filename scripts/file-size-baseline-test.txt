@@ -5,20 +5,32 @@
 # The test class is gated AND seeded at the same 1000 (ADR 0112), so at this threshold
 # an exemption would be indistinguishable from a grandfathered entry and none applies.
 5537	src/store/sessions.test.ts
+3462	crates/archimedes-codes-harness-worker/src/worker/manager/tests/mod.rs
 3328	src-tauri/src/agent/session/tests/mod.rs
+3290	crates/archimedes-codes-harness-worker/src/harness/loop/tests/turn_lifecycle.rs
+2500	crates/archimedes-codes-harness-worker/src/harness/loop/tests/policy_gate.rs
 2496	src-tauri/tests/worker_e2e.rs
+2229	crates/archimedes-codes-harness-worker/src/harness/launch/tests/mod.rs
+2060	crates/archimedes-codes-harness-worker/src/harness/loop/tests/codemode.rs
 2029	src/components/settings/SettingsPage.test.tsx
 1906	src/App.test.tsx
 1730	src/components/ChatStream.test.tsx
 1559	src/lib/paletteCompleteness.test.ts
 1487	src-tauri/tests/ipc.rs
+1469	crates/archimedes-codes-harness-worker/src/harness/loop/tests/tools_enabled.rs
 1448	src/components/SpacesList.test.tsx
 1342	src/components/chat/MessageList.scroll.test.tsx
 1328	src/components/ChatStreamMentionPicker.test.tsx
 1262	src/lib/skills.test.ts
 1225	src/components/ChatStreamDirectoryCompletion.test.tsx
+1194	crates/archimedes-codes-harness-coding/src/tools/sandbox/tests/mod.rs
 1152	src-tauri/src/storage/db/tests/sessions.rs
 1151	src-tauri/src/storage/batching/tests/mod.rs
+1123	crates/archimedes-codes-harness-worker/src/harness/loop/tests/cost.rs
 1109	src-tauri/tests/provider_oauth_flow.rs
+1085	crates/archimedes-codes-harness-coding/src/tools/exec/tests/bash.rs
+1083	crates/archimedes-codes-harness-worker/src/harness/loop/tests/compaction_overflow.rs
+1078	crates/archimedes-codes-harness-worker/src/harness/loop/tests/tool_row_settle.rs
 1072	src/store/tasks.test.ts
+1058	crates/archimedes-codes-harness-worker/src/harness/loop/tests/subagents.rs
 1051	src/components/SidePane.test.tsx

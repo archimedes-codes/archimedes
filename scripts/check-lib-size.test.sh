@@ -8,9 +8,11 @@
 # The two gates that police `src-tauri/src/lib.rs` are NOT the same gate, and
 # confusing them is the failure this file exists to make impossible:
 #
-#   - `HARD_GATE=800` (`check-file-size.sh:252`) fires only for a file with NO
-#     baseline entry. `lib.rs` HAS an entry, so that gate does not apply to it.
-#   - The BASELINE rule (`check-file-size.sh:886-890`) refuses
+#   - `HARD_GATE=800` — the `HARD_GATE` constant in `check-file-size.sh`'s THE
+#     NUMBERS block, read by `class_gate`'s production arm — fires only for a file
+#     with NO baseline entry (`verdict_class`'s no-ledger-row arm). `lib.rs` HAS an
+#     entry, so that gate does not apply to it.
+#   - The BASELINE rule (`verdict_class`'s baseline arm) refuses
 #     `measured_count > baseline_count`, and AGENTS.md states it as "a baselined
 #     file may not grow by even ONE code line". THIS is the binding constraint.
 #
@@ -40,8 +42,8 @@
 #      rather than by writing less of it.
 #   5. the file is MISSING                          -> RED. A guard that walks
 #      nothing and reports green is the blind-walk failure
-#      `check-file-size.sh:1080` exists to prevent, and this script must not
-#      repeat it. `grep -vc` on an absent file exits 2 with no count, so an
+#      `run_guard`'s `FLOOR_FILES` refusal exists to prevent, and this script must
+#      not repeat it. `grep -vc` on an absent file exits 2 with no count, so an
 #      unguarded `${n:-0}` would print "0 code lines" and go green forever.
 #   6. the REAL tree at the default N               -> green. Every case above
 #      runs a fixture; if the guard's hard-coded subject path were wrong, or its

@@ -20,7 +20,9 @@ verified-by: >-
   desktop tree at `9997f13f`; the wire/DB-untouched claim is `git diff --name-only v0.4.1..v0.4.2`.
   Gates re-run for THIS doc: `scripts/check-versions.sh` → `versions match: 0.14.3`,
   `pnpm build` clean, `bash scripts/check-file-size.sh` clean (the ratchet walks only
-  `*.rs`/`*.ts`/`*.tsx` under `src` and `src-tauri`, so a markdown file cannot move it).
+  `*.rs`/`*.ts`/`*.tsx` under `src`, `src-tauri/src`, `src-tauri/tests` and, since the
+  walk was widened, `crates` — none of which is `docs/`, so a markdown file cannot move
+  it; the markdown conclusion above outlives the widening and holds for all four roots).
   The full `pnpm test` / `cargo test` suites were deliberately NOT re-run for a markdown-only
   change; where a suite total appears below it is quoted from the shipped PR bodies and marked
   as reported, not re-measured. Section 10 lists what this doc could not verify.

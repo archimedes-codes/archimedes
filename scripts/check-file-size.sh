@@ -24,20 +24,26 @@
 # `*`, and lines starting `/*`. KNOWN LIMIT, pinned by a test: a JSX comment's
 # braces are NOT stripped, so `{/* … */}` counts as code. The production bar is
 # 800 code lines (TEST_HARD_GATE is 1,000, see THE NUMBERS) and the largest
-# PRODUCTION `.tsx` file here is `MessageList.tsx` in
-# `src/components/chat/` at 583, re-measured at 2fb9a2a7 — a per-file figure, not one
-# of the walk counts, so it is stamped once here rather than tracked everywhere it is
-# quoted. Since ADR 0112 the walk also reads `.tsx`
-# TEST files, and the largest `.tsx` of ANY class is 2,128
+# PRODUCTION `.tsx` file here is `MessageList.tsx` in `src/components/chat/` at 756
+# — a per-file figure, not one of the walk counts, so it is stamped once here rather
+# than tracked everywhere it is quoted. Since ADR 0112 the walk also reads `.tsx`
+# TEST files, and the largest `.tsx` of ANY class is 2,029
 # (`src/components/settings/SettingsPage.test.tsx`), which sits in the TEST book
 # under the test gate. The limit still costs nothing today, on an argument different
 # from the one this comment used to make: the JSX over-count is NOT small — one
-# 66-line `{/* … */}` block in `SubagentModals.tsx` is counted whole, and stripping
-# every JSX comment would take 139 lines off `SpacesList.tsx` — but it changes no
-# verdict, because no `.tsx` file of either class sits within its own over-count of a
-# threshold: the production class's largest is that same 583 against a 700 seed and an 800
-# gate, and all EIGHT ledgered test `.tsx` entries measure 0 JSX lines, so their
-# recorded figures are exact. Stated because an unlisted inaccuracy in a metric
+# 66-line `{/* … */}` block in `SubagentModals.tsx` is counted whole, and
+# `SpacesList.tsx` carries 102 lines of JSX comment in nine blocks, its largest 28 —
+# RAW lines, not this script's own metric: `code_lines` counts 98 of those 102, largest
+# block 26, because a blank line inside a comment block is a code line to the classifier
+# — so stripping every JSX comment takes at most 82 off `SubagentModals.tsx` (exact under
+# both metrics) and 98 off `SpacesList.tsx`, still far short of either file's 700 seed —
+# but it changes no verdict, because the ONE production `.tsx` over the seed does not sit
+# within its own over-count of a THRESHOLD: 756 is 56 above the 700 that would seed it
+# and 44 BELOW the 800 the gate would refuse at, so no count of the JSX in it — 82, 98,
+# or every line in the file — moves either figure. The class's next-largest production
+# `.tsx` is `App.tsx` at
+# 596, under both. And all EIGHT ledgered test `.tsx` entries measure 0 JSX lines, so
+# their recorded figures are exact. Stated because an unlisted inaccuracy in a metric
 # becomes an argument later.
 #
 # IT COUNTS AN INLINE `#[cfg(test)] mod tests` AS PART OF THE FILE. That diverges
@@ -84,53 +90,85 @@
 #   `storage/db/{mod,rows,seams,artifacts,board,messages,migrations,sessions,spaces,
 #   stages,tasks}.rs` — so this row is provenance for the 1355cd2a measurement and is
 #   NOT reproducible on the current tree. Neither is the 6,128-line figure quoted
-#   below for its test module, which is now a 13-code-line shell beside its own split.)
+#   below for its test module, which is now a 30-code-line shell beside its own split.)
 #
-# THE COUNTS THAT FOLLOW, re-measured on this tree at 2fb9a2a7 — the commit this table
-# is stamped against (same instrument, now classified — `--update` remains the only
-# authoritative source). THE STAMP IS NOT CEREMONY, IT IS THE POINT: this table moved
-# within a single PR. The row it replaces carried 7a1a0f37's figures — the commit that
-# merged the `db` split in, and the first table stamped on a tree that actually contains
-# it — and that table in turn replaced beef4b27's, the pre-merge branch tip: the new
-# guard without the split, under prose that claimed the current tree. Between 7a1a0f37
-# and 2fb9a2a7 the TEST class gained one file (`storage/db/tests/seams.rs`, 125 code
-# lines, under the 1,000 test seed so it correctly does not enter the ledger) and one of
-# its files crossed the 500 bar (`storage/db/tests/migrations.rs`, 490 -> 504). That is
-# one walked file and one over-500 file of drift inside one change, which is exactly why
-# THE WALK FIGURES BELOW ARE STAMPED WITH THEIR COMMIT. The qualification is part of the
-# claim, not a loophole: the stamping covers the counts of the walk — the table, the floor
-# clearances, the ledger head-counts — and NOT the per-file illustrations scattered through
-# this file (`scene.ts` 729, `everforest.ts` 707, `sessions.test.ts` 5,543, the largest
-# `.tsx` at 2,128 and the like), which are single-file examples quoted to make a point about
+#   THE DISCLOSURE ABOVE NAMES ONE DELETED ROW, AND THAT IS THE ONLY DEAD PATH IN THE
+#   TABLE: every other row's path is live on this tree. THE TABLE ITSELF IS ALL
+#   `1355cd2a` PROVENANCE, RAW AND WHOLE-FILE AND CENSUS ALIKE, AND ITS NUMBERS ARE NOT
+#   RE-MEASURED ROW BY ROW — THE LEDGER'S RATCHET COLUMN IS THE AUTHORITATIVE FIGURE
+#   FOR EVERY LIVE PATH HERE, AND WHERE A LEDGER ROW AND THIS TABLE DISAGREE THE LEDGER
+#   WINS. Re-derive the table only by running `--update`, which is the one authoritative
+#   source for current numbers.
+#
+# THE COUNTS THAT FOLLOW, re-measured on this tree by the COMMAND, not by a hash:
+# `git ls-files -z -- src-tauri/src src-tauri/tests src crates`, filtered to
+# `.rs`/`.ts`/`.tsx` by `walk_tracked_files`, classified by `classify_file` and counted
+# by `code_lines` — which is the whole instrument, so the figures below are reproducible
+# on whatever tree this file lands on and need no commit named beside them. (Same
+# instrument, now classified — `--update` remains the only authoritative source for
+# current numbers.)
+# THE STAMP IS NOT CEREMONY, IT IS THE POINT, AND IT IS WHY THE ANCHOR IS THE COMMAND:
+# this table has moved repeatedly, once inside a single PR, and every earlier row of it
+# was stamped with a COMMIT HASH — 7a1a0f37's, the tip that merged the `db` split in and
+# the first table stamped on a tree that actually contains it, and before that beef4b27's,
+# the pre-merge branch tip: the new guard without the split, under prose that claimed the
+# current tree. THOSE TWO HASHES are NOT REACHABLE FROM THIS HISTORY — neither is an
+# ancestor of HEAD and neither carries a tag — which is the failure this edit exists to
+# remove: a hash stamp cannot be re-derived once its commit is gone,
+# so it reads as provenance and behaves as an unverifiable claim. The COMMAND is the
+# stamp. What the hash stamps used to carry forward is now carried by the command plus
+# the row-count identity below — the walked count is the sum of the two class counts and
+# both are re-derivable, so a reader can tell drift from a stale table WITHOUT a commit
+# to compare against. The qualification is part of the claim, not a loophole: the
+# stamping covers the counts of the walk — the table, the floor clearances, the ledger
+# head-counts — and NOT the per-file illustrations scattered through
+# this file (`scene.ts` 729, `everforest.ts` 707, `sessions.test.ts` 5,537, the largest
+# `.tsx` at 2,029 and the like), which are single-file examples quoted to make a point about
 # the instrument and are re-measured only when someone notices them. Treat an unstamped
 # per-file figure as the weakest kind of citation here: directionally useful, individually
-# unproven. READ A MISMATCH BETWEEN A STAMPED FIGURE AND YOUR OWN RE-MEASUREMENT AS
-# "THIS WAS TRUE THEN", NOT AS "THIS IS BROKEN NOW": re-run the walk this guard runs
-# (`git ls-files -z -- src-tauri/src
-# src-tauri/tests src`, classified by `classify_file`, counted by `code_lines`) and the
+# unproven. READ A MISMATCH BETWEEN A FIGURE HERE AND YOUR OWN RE-MEASUREMENT AS
+# "THE TREE MOVED", NOT AS "THIS IS BROKEN NOW": re-run the walk this guard runs
+# (`git ls-files -z -- src-tauri/src src-tauri/tests src crates`, classified by
+# `classify_file`, counted by `code_lines`) and the
 # difference is drift in the tree, not a defect in the argument. Nothing that runs at
 # check time reads these numbers — the refusals below compare `$n_walked` and
 # `$n_over_big`, measured fresh on every run.
 #
-#   class        walked   >200   >500   >700   >1000   >1500   >2000      at 2fb9a2a7
-#   production     329     80     22     12       8       2       1
-#   test           255    134     65     36      19       8       4
-#   COMBINED       584    214     87     48      27      10       5
+#   class        walked   >200   >500   >700   >1000   >1500   >2000
+#   production     648    232     82     50      29      15       5
+#   test           445    254    114     72      30      12       9
+#   COMBINED      1,093   486    196    122      59      27      14
+#
+#   The instrument is the command quoted above, run on this branch's HEAD, and the
+#   row-count identity is the check on it: 648 + 445 = 1,093 = the number of tracked
+#   `.rs`/`.ts`/`.tsx` files under those four roots, and every one of the 1,093 rows
+#   classifies, so no file is in both classes or in neither. Re-run it on your own tree
+#   and expect different figures; the identity is what survives that.
 #
 # The production row is the walk this script has always done. (ADR 0112 quotes 312
 # production files and this script's own earlier comment 298; both were measured at
 # earlier commits, and the `**` pathspecs the plan illustrates are not what this walk
-# runs — see THE WALK below. `--update` is the only authoritative source here.) The 12
-# production files over 700 are the 10 the instrument RECORDS
+# runs — see THE WALK below. `--update` is the only authoritative source here.) The 50
+# production files over 700 are the 48 the instrument RECORDS
 # (`scripts/file-size-baseline.txt`) plus the 2 it EXEMPTS —
-# `scene.ts` 729 and `everforest.ts` 707 — which is why the baseline has 10 lines
-# and the census says 12: an exemption means "not ratcheted", and an exempt file
-# that is not in the ledger is the only way to say that. The test class is SEEDED at
-# its own 1,000 rather than at 700, so 19 test files are ledgered and gated at once
-# (12 frontend `*.test.ts(x)`, 4 integration `src-tauri/tests/`, 3 Rust `foo/tests/`),
-# the largest being `src/store/sessions.test.ts` at 5,543. (The 6,128 this comment
-# used to name as the class's largest was `src-tauri/src/storage/db/tests/mod.rs`
-# BEFORE the ADR 0113 split; that path is now a 13-code-line shell and the figure is
+# `src/lib/archimedes-film/scene.ts` 729 and `src/lib/palettes/everforest.ts` 707 — which
+# is why the baseline has 48 lines and the census says 50: an exemption means
+# "not ratcheted", and an exempt file
+# that is not in the ledger is the only way to say that. (Verified in both directions:
+# neither exempt path appears in the ledger, and every one of the 48 rows measures over
+# the seed. The one row that was NOT exact — `src-tauri/src/agent/session/mod.rs`,
+# recorded at 1,506 while it measured 1,505, a ratchet row one ABOVE its measurement,
+# which lets the file grow one code line without reddening — IS now corrected: the
+# ledger carries 1,505 as of this change, the `crates` widening's `--update` run
+# rewriting it. What remains true of the correction is that it was a LEDGER one and not
+# a prose one, so it was reported here rather than argued about.) The test class is SEEDED
+# at its own 1,000 rather than at 700, so 30 test files are ledgered and gated at once
+# (12 frontend `*.test.ts(x)`, 3 integration `src-tauri/tests/`, 15 Rust `foo/tests/`),
+# the largest being `src/store/sessions.test.ts` at 5,537. Those 30 rows are SET-EQUAL
+# with the 30 test files the walk puts over 1,000 — the same paths, no near-miss either
+# side — which is the property the shared 1,000 exists to guarantee. (The 6,128 this
+# comment used to name as the class's largest was `src-tauri/src/storage/db/tests/mod.rs`
+# BEFORE the ADR 0113 split; that path is now a 30-code-line shell and the figure is
 # pre-split provenance, not today's head of the test ledger.)
 #
 # A VACUITY FLOOR closes the loop (check-commands.sh calls it a blind-walk
@@ -145,10 +183,10 @@
 # untouched by ADR 0112: `FLOOR_FILES=250` and `FLOOR_OVER_BIG=1`, neither one re-tuned
 # when the walk grew from one class to two. What that choice buys, stated plainly because
 # the earlier sentence here argued the opposite and was wrong: the combined walk sits well
-# above a floor of 250, and EACH CLASS CLEARS THAT FLOOR ON ITS OWN — the test class by a
-# handful of files, the production class by a few dozen. So the combined floor DETECTS A
-# TOTAL BLACKOUT (a walk that read nothing, or a pathspec that matches nothing) AND NOT A
-# SINGLE-CLASS ONE: drop either class from the walk entirely and the other still clears 250
+# above a floor of 250, and EACH CLASS CLEARS THAT FLOOR ON ITS OWN — the test class by
+# a few hundred files, the production class by a few hundred more. So the combined floor
+# DETECTS A TOTAL BLACKOUT (a walk that read nothing, or a pathspec that matches nothing)
+# AND NOT A SINGLE-CLASS ONE: drop either class from the walk and the other still clears 250
 # by itself, so a half-blind walk is green here. THE SINGLE-CLASS BLACKOUT IS A KNOWN LIMIT
 # OF THESE FLOORS, and it is not covered anywhere else in this script either: the earlier
 # sentence here claimed a class that reads nothing "is caught downstream by
@@ -158,7 +196,7 @@
 # legitimately that shape). The refusal below that early return is reachable only for a class
 # that DID walk files and produced no row, which the unreadable-file refusal already
 # precludes. Measured: mutating a COPY of this script so the walk drops the test class
-# entirely prints `329 production file(s) walked` and EXITS 0.
+# entirely prints `648 production file(s) walked` and EXITS 0.
 #
 # WHAT ACTUALLY CATCHES IT IS THE TEST SUITE, NOT THIS GUARD: `check-file-size.test.sh`
 # recomputes the walk per class independently of this script (`ledger_walk_paths`, with its
@@ -179,15 +217,15 @@
 # THE MARGIN IS STATED QUALITATIVELY ON PURPOSE, and that is a fix, not a softening: this
 # paragraph is the second time it has had to be re-worded because a number in it rotted.
 # The sentence it replaced carried the test class's exact head-count over the floor; that
-# figure moved by one file WITHIN ONE PR (a new 125-line mirror child landed), and it moves
+# figure moved by one file WITHIN ONE PR (a new mirror child landed), and it moves
 # again on the next test file anyone adds. A floor argument whose validity is pinned to
 # yesterday's head-count reads as a broken guard the moment the tree moves, which is worse
-# than no argument. What survives the drift is the SHAPE: each class sits only a few files
-# (test) to a few dozen (production) above the 250 floor, and both clear it, so neither can
-# substitute for the other and neither is what this floor is watching. The exact figures
-# are still given, stamped with the commit they were measured at — at 2fb9a2a7 the walk was
-# 584 files (329 production + 255 test) with 87 over 500 (22 production + 65 test) — but
-# they are PROVENANCE for that shape, not its premises. Re-measure them at your own commit
+# than no argument. What survives the drift is the SHAPE: each class sits well above the 250
+# floor and both clear it, so neither can substitute for the other and neither is what this
+# floor is watching. The exact figures
+# are still given, stamped with the COMMAND they were measured by — the walk was
+# 1,093 files (648 production + 445 test) with 196 over 500 (82 production + 114 test) — but
+# they are PROVENANCE for that shape, not its premises. Re-measure them on your own tree
 # and expect a different number: that is the tree moving, not the argument failing.
 #
 # The VALUES stay combined and un-re-tuned, and that is the deliberate part: ADR
@@ -197,8 +235,9 @@
 # this change; tightening what the combined floor claims to detect is not.
 #
 # Usage: check-file-size.sh [repo-root] [--self-test] [--update]   (root default: .)
-#   repo-root    the checkout to read (its `src-tauri/src`, `src`, and this file's
-#                own `scripts/file-size-baseline.txt` and
+#   repo-root    the checkout to read (its `src-tauri/src`, `src-tauri/tests`, `src`,
+#                `crates`, and this file's own
+#                `scripts/file-size-baseline.txt` and
 #                `scripts/file-size-baseline-test.txt`)
 #   --self-test  plant fixtures under a throwaway root and prove THIS guard —
 #                re-invoked, never a second implementation — can still fail
@@ -230,7 +269,7 @@ fail() {
 # TEST_SEED_THRESHOLD are the same policy for the test class (ADR 0112). The FLOORs
 # are the blind-walk tripwire: they are what the walk measures TODAY rounded DOWN to
 # where only a walk that read nothing can trip them, and they are deliberately NOT
-# the current counts — a file legitimately splitting in two, or a 563rd file
+# the current counts — a file legitimately splitting in two, or a 1,094th file
 # landing, passes untouched. A floor that has to be raised for ordinary work is a
 # floor that gets deleted.
 #
@@ -243,12 +282,12 @@ fail() {
 # the region stays gated wherever it lives, so the only way down is to split it by
 # subject. The test seed threshold is 1,000 and NOT the production class's 700
 # because ADR 0112 gates the class at 1,000: a ledger that recorded files the gate
-# does not govern would freeze 36 test files (measured at 2fb9a2a7; the 34 this
-# sentence carried was true at beef4b27, and the split moved the figure by three
-# `db/tests/` children crossing 700 on their own — `board.rs`, `open.rs`,
-# `sessions.rs` — against `db/tests/mod.rs` falling out of the set as its contents
-# moved into them) nobody is stopped from growing, and every one of them would then
-# need a `--update` diff for an edit the gate permits.
+# does not govern would freeze 72 test files (the walk's own test-class count over the
+# 700 production seed, re-derived from the same command the table above is stamped with —
+# the figure this sentence carried moved twice inside one PR and again as the tree moved,
+# which is why it is a re-derivable measurement and not a remembered number), and every
+# one of them is a file nobody is stopped from growing, while every one of the 30 the gate
+# actually governs would then need a `--update` diff for an edit the gate permits.
 HARD_GATE=800      # refuse a production file crossing this unless it is baselined.
                    # Moved from 1,000 when AGENTS.md made 600-800 the band: the gate
                    # is where CI refuses and the band is where you should already
@@ -280,10 +319,11 @@ TEST_SEED_THRESHOLD=1000 # `--update` records TEST files above this — the same
 # and is FALSE of the tree this file describes, where the test class sits ABOVE the floor.
 # Which is the reason the margin is now stated as a shape rather than as a number: the
 # exact head-count over the floor moved by one file inside one PR, so an argument carried
-# on that number rots on the next test file anyone adds. Measured at 2fb9a2a7 the walk was
-# 584 files, 329 production + 255 test, against FLOOR_FILES=250 — so BOTH classes clear
-# the floor, the test class by a handful of files and the production class by a few dozen,
-# and neither can stand in for the other. Per-class floors set well below each class's size
+# on that number rots on the next test file anyone adds. Measured by the command above,
+# the walk was
+# 1,093 files, 648 production + 445 test, against FLOOR_FILES=250 — so BOTH classes clear
+# the floor, the test class by a few hundred files and the production class by a few hundred
+# more, and neither can stand in for the other. Per-class floors set below each class's size
 # is the only shape that would catch the single-class regression, and it was deliberately
 # NOT done here (ADR 0112's Consequences forbid re-tuning these values to the new
 # denominator), so treat a half-blind walk as a KNOWN LIMIT of this floor. Nothing in
@@ -296,9 +336,9 @@ OVER_500_BAR=500
 FLOOR_FILES=250     # COMBINED classes, and read the paragraph above for what that
                     # does and does not detect: BOTH classes clear it on their own, so it
                     # catches a walk that read NOTHING and not one that read only half the
-                    # tree. Value deliberately unchanged. (Clearance measured at 2fb9a2a7:
-                    # 329 production + 255 test against 250 — both above it, the test class
-                    # only slightly. Re-measure at your own commit; a different number there
+                    # tree. Value deliberately unchanged. (Clearance by the header's command:
+                    # 648 production + 445 test against 250 — both above it, by a wide margin
+                    # each. Re-measure on your own tree; a different number there
                     # is the tree moving, not this floor failing.)
 FLOOR_OVER_BIG=1
 
@@ -325,19 +365,37 @@ TABS="$(printf '\t')"
 # because the gate is the ONLY ceiling an exempt file has, tightening it shrinks
 # what an exemption buys, from 1,000 unchecked to 800.
 #
-# Measured with this instrument, FOUR production files sit in the 700-1,000 band:
+# Measured with this instrument, FOUR production files sat in the 700-1,000 band:
 # `provider_auth/refresh.rs` 866, `commands/update.rs` 734, `scene.ts` 729,
 # `palettes/everforest.ts` 707. Under the 1,000 gate NONE of them crossed it, so an
 # exemption bought nothing for the first two and they are NOT exempt — they are
 # ordinary logic, and ordinary logic is what a ratchet is for. NOTE the asymmetry
-# the 800 gate creates: `refresh.rs` at 866 now DOES cross, and it is carried by its
+# the 800 gate creates: `refresh.rs` at 866 now DID cross, and it is carried by its
 # LEDGER ENTRY (grandfathered, may not grow), not by an exemption. The other three
-# stay under 800. (The census's inherited exemption
+# stay under 800. ALL FOUR OF THESE FIGURES ARE SUPERSEDED BY THE NEXT PARAGRAPH,
+# which re-measures the band with the instrument above — two of the four paths no
+# longer measure over the seed at all, and one of them (`refresh.rs`) is no longer
+# carried by a ledger entry because it has none. The parenthetical is not superseded:
+# the palette figures below are about what the census exempted, not about the band.
+# (The census's inherited exemption
 # named "scene.ts and the four palettes"; six of the seven `palettes/*.ts` files are
 # 227-557, nowhere near the bar, so a blanket palette exemption guards nothing and
 # hides the one palette file that is here. `paletteTestKit.ts`, which the census
 # exempted "by role", is 636 code lines — under the 700 seed threshold, so it never
 # enters the baseline and needs no exemption line. Do not add one.)
+#
+# THE BAND THIS PARAGRAPH DESCRIBES IS NO LONGER THE BAND IT NAMES. MEASURED BY THE
+# COMMAND ABOVE, the production files over the 700 seed are SEVEN, not four: `tray.rs`
+# 905, `skill_remotes.rs` 797, `chat/MessageList.tsx` 756, `chat_session.rs` 748,
+# `tasks.rs` 735, `scene.ts` 729, `everforest.ts` 707. `refresh.rs` measures 337 and
+# `commands/update.rs` 697 — both under the seed, so neither is ledgered, and the
+# asymmetry the four-file prose describes has since moved. The argument is unchanged and
+# is worth restating on the live figures: the 800 gate bites only the ONE file above it,
+# `tray.rs`, and that file is carried by its LEDGER ENTRY (grandfathered, may not grow),
+# not by an exemption — the other six sit between the seed and the gate, where an
+# exemption would buy freedom to grow past a recorded baseline that does not exist for
+# them yet. An exemption is still the only way to say "not ratcheted", and the two here
+# say it for two files whose content cannot be edited down to satisfy a line count.
 #
 # READ THE REASONS AS WHAT IS UNCOVERED, NOT AS COVERAGE. An exemption that reads
 # "there is a reference image" invites someone to delete it as stale.
@@ -497,7 +555,7 @@ batch_measure() {
 }
 
 # ---------------------------------------------------------------------------
-# THE WALK. Tracked files under the production roots, BOTH CLASSES — production and
+# THE WALK. Tracked files under the walk's roots, BOTH CLASSES — production and
 # test. It used to RETIRE the test sources; ADR 0112 made them a governed class, so
 # the two `continue`s that retired them are now the classifier below.
 #
@@ -513,7 +571,7 @@ walk_tracked_files() {
   local root="$1" rel
   # `-z` end to end: a path containing a space must not become two files, or a file
   # that cannot be opened and that a `while read` loop would skip in silence.
-  git -C "$root" ls-files -z -- src-tauri/src src-tauri/tests src |
+  git -C "$root" ls-files -z -- src-tauri/src src-tauri/tests src crates |
     while IFS= read -r -d '' rel; do
       case "$rel" in
         *.rs) ;;
@@ -716,7 +774,7 @@ update_class_ledger() {
   fi
   # The verdict below must be taken against the ledger that was JUST written, not
   # the one that was there before. Without this, `--update` on a fresh tree would
-  # seed `naming.rs` at 2,007 (and `sessions.test.ts` at 5,543) and then refuse its
+  # seed `naming.rs` at 2,007 (and `sessions.test.ts` at 5,537) and then refuse its
   # own seed as an unbaselined file over the gate — the documented generation route
   # would exit 1 on the tree it just made green.
   read_baseline "$baseline" "$baseline_rows"
@@ -1077,7 +1135,7 @@ run_guard() {
   # a fixture of two production files and no test files, so the corrected line still
   # reads exactly that there).
   if ((n_walked < FLOOR_FILES)); then
-    fail "the walk is BLIND: $n_prod_walked production file(s) walked under $root, floor is $FLOOR_FILES ($n_walked walked in both classes)" "the floor measures the WHOLE walk, both classes: production $n_prod_walked + test $n_test_walked = $n_walked. It asks whether this metric read any file at all, so it is NOT applied per class — and note that this means it detects a TOTAL blackout only: BOTH classes clear this floor on their own (measured at 2fb9a2a7: 329 production + 255 test against a floor of 250), so a walk that lost ONE class entirely is a KNOWN LIMIT of this floor and is not caught here, nor by the per-class positive line (which early-returns on an empty class). \`check-file-size.test.sh\`'s real-tree walk-mirror pins are what catch it — run that harness, not just this guard" "a metric that read no file must not read as green (the tree at 2fb9a2a7 held 584 tracked .rs/.ts/.tsx files: 329 production + 255 test — re-measure it, your tree may differ, and that is drift and not this refusal failing)" "check the walk's pathspecs against the tree: \`git ls-files -z -- src-tauri/src src-tauri/tests src\`"
+    fail "the walk is BLIND: $n_prod_walked production file(s) walked under $root, floor is $FLOOR_FILES ($n_walked walked in both classes)" "the floor measures the WHOLE walk, both classes: production $n_prod_walked + test $n_test_walked = $n_walked. It asks whether this metric read any file at all, so it is NOT applied per class — and note that this means it detects a TOTAL blackout only: BOTH classes clear this floor on their own (measured by \`git ls-files -z -- src-tauri/src src-tauri/tests src crates\` + \`classify_file\` + \`code_lines\` on this branch's HEAD: 648 production + 445 test against a floor of 250), so a walk that lost ONE class entirely is a KNOWN LIMIT of this floor and is not caught here, nor by the per-class positive line (which early-returns on an empty class). \`check-file-size.test.sh\`'s real-tree walk-mirror pins are what catch it — run that harness, not just this guard" "a metric that read no file must not read as green (the tree this guard's header was measured on held 1,093 tracked .rs/.ts/.tsx files: 648 production + 445 test — re-run the walk command, your tree may differ, and that is drift and not this refusal failing)" "check the walk's pathspecs against the tree: \`git ls-files -z -- src-tauri/src src-tauri/tests src crates\`"
   fi
 
   # Measure every walked file: `<count><TAB><path>`, into its class's file.
@@ -1145,7 +1203,7 @@ run_guard() {
   n_over_big="$(awk -F'\t' -v bar="$OVER_500_BAR" '$1 > bar { c++ } END { print c + 0 }' \
     "$tmp_dir/measured.production" "$tmp_dir/measured.test")"
   if ((n_over_big < FLOOR_OVER_BIG)); then
-    fail "the walk is BLIND: $n_over_big file(s) over $OVER_500_BAR code lines among $n_walked walked files, floor is $FLOOR_OVER_BIG" "the tree at 2fb9a2a7 held 87 such files across both classes (22 production, 65 test), so ZERO means the classifier stopped classifying (or the walk opened nothing) — either way this is not a green"
+    fail "the walk is BLIND: $n_over_big file(s) over $OVER_500_BAR code lines among $n_walked walked files, floor is $FLOOR_OVER_BIG" "the tree this guard's header was measured on held 196 such files across both classes (82 production, 114 test), so ZERO means the classifier stopped classifying (or the walk opened nothing) — either way this is not a green"
   fi
 
   # --- exemptions: validated, then applied ------------------------------------
