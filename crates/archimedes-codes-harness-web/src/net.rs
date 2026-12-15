@@ -1,6 +1,6 @@
 use futures_util::StreamExt;
 use ipnet::{Ipv4Net, Ipv6Net};
-use reqwest::header::{HeaderMap, CONTENT_LENGTH, CONTENT_TYPE, LOCATION};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_LENGTH, CONTENT_TYPE, LOCATION};
 use reqwest::Method;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::LazyLock;
@@ -87,6 +87,96 @@ impl Default for FetchOpts {
             body: None,
             proxy: None,
         }
+    }
+}
+
+/// Methods a codemode `fetch()` may ask for.
+const CODEMODE_FETCH_METHODS: [&str; 7] =
+    ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
+
+/// Headers the codemode `fetch()` refuses: exactly the four
+/// [`strip_cross_origin_headers`] removes on a cross-origin redirect.
+///
+/// They are refused at BUILD time rather than merely stripped, because stripping
+/// them silently would let a script believe its credential reached the origin it
+/// asked for. Compared case-insensitively — HTTP header names are
+/// case-insensitive and a JS caller can spell `Authorization`.
+const CODEMODE_FETCH_REFUSED_HEADERS: [&str; 4] = [
+    "authorization",
+    "cookie",
+    "x-api-key",
+    "x-subscription-token",
+];
+
+impl FetchOpts {
+    /// Build `FetchOpts` from a codemode `fetch()` request. `method` defaults to GET.
+    ///
+    /// Refuses `method` outside the allow-list and refuses the four headers
+    /// [`strip_cross_origin_headers`] removes on a cross-origin redirect. Errors are
+    /// `String` because this crosses a crate boundary where `NetError` is not
+    /// nameable — `archimedes-codes-harness-codemode` depends on neither this crate
+    /// nor `reqwest`, and `-worker` may name no `reqwest` type at all, so `String` is
+    /// the only error type both sides can spell.
+    ///
+    /// Every `reqwest` conversion happens HERE, in the crate that owns those types,
+    /// and never with `?`: `NetError` has exactly two `#[from]` impls
+    /// (`reqwest::Error`, `std::io::Error`), so `http::InvalidMethod` and
+    /// `http::header::InvalidHeaderValue` are neither and a `?` would not compile.
+    ///
+    /// `proxy` is deliberately NOT set — the caller does, from its own
+    /// `WebConfig::proxy`.
+    pub fn for_codemode_fetch(
+        method: Option<&str>,
+        headers: &[(String, String)],
+    ) -> Result<Self, String> {
+        let method = match method {
+            None => Method::GET,
+            Some(requested) => {
+                let upper = requested.to_uppercase();
+                if !CODEMODE_FETCH_METHODS.contains(&upper.as_str()) {
+                    return Err(format!(
+                        "fetch method `{requested}` is not allowed (allowed: {})",
+                        CODEMODE_FETCH_METHODS.join(" ")
+                    ));
+                }
+                // An allow-listed ASCII literal by the check above, so the parse
+                // cannot fail; `map_err` keeps that a claim in the code rather than
+                // an assumption, and `?` stays off a `http::` error type.
+                upper
+                    .parse::<Method>()
+                    .map_err(|e| format!("fetch method `{requested}` is not a valid method: {e}"))?
+            }
+        };
+
+        let mut header_map = HeaderMap::new();
+        for (name, value) in headers {
+            let lowered = name.trim().to_lowercase();
+            if CODEMODE_FETCH_REFUSED_HEADERS.contains(&lowered.as_str()) {
+                return Err(format!(
+                    "fetch header `{name}` is refused: it is stripped on a cross-origin \
+                     redirect, so it would not reach the origin you asked for"
+                ));
+            }
+            if lowered.is_empty() {
+                return Err("fetch has a header with an empty name".to_string());
+            }
+            // A runtime `String` key cannot go through `HeaderMap::insert`'s sealed
+            // `IntoHeaderName` bound, so the name is parsed first and the resulting
+            // `HeaderName` is what `insert` takes.
+            let header_name = name.parse::<HeaderName>().map_err(|e| {
+                format!("fetch header name `{name}` is not a valid header name: {e}")
+            })?;
+            let header_value = HeaderValue::from_str(value)
+                .map_err(|e| format!("fetch header `{name}` has an invalid value: {e}"))?;
+            header_map.insert(header_name, header_value);
+        }
+
+        Ok(Self {
+            method,
+            headers: header_map,
+            body: None,
+            proxy: None,
+        })
     }
 }
 
@@ -362,7 +452,6 @@ async fn safe_fetch_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use reqwest::header::HeaderValue;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -600,6 +689,116 @@ mod tests {
         match res {
             Err(NetError::TooLarge) => {}
             other => panic!("expected TooLarge, got {other:?}"),
+        }
+    }
+
+    // ---- `FetchOpts::for_codemode_fetch` (the codemode `fetch()` global's builder) ----
+    //
+    // Pure construction tests: no `MockServer`, because nothing here reaches the
+    // network. What they pin is the allow-list and the refused-header set — the two
+    // rules the builder owns — plus the two invariants the caller in
+    // `-worker/harness/loop/codemode.rs` depends on (`proxy` left unset, `body` left
+    // empty for the caller to fill).
+
+    /// Every allow-listed method constructs, and a lowercase spelling is accepted
+    /// because HTTP methods are matched case-insensitively by every server.
+    #[test]
+    fn for_codemode_fetch_accepts_every_allow_listed_method() {
+        for name in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
+            let opts = FetchOpts::for_codemode_fetch(Some(name), &[]).expect("allow-listed");
+            assert_eq!(opts.method.as_str(), name, "`{name}` constructs");
+        }
+        let lowercase = FetchOpts::for_codemode_fetch(Some("post"), &[]).expect("case-insensitive");
+        assert_eq!(lowercase.method.as_str(), "POST");
+    }
+
+    /// A missing method is a GET — the JS wrapper's `{}` default.
+    #[test]
+    fn for_codemode_fetch_defaults_to_get() {
+        let opts = FetchOpts::for_codemode_fetch(None, &[]).expect("None is a GET");
+        assert_eq!(opts.method, Method::GET);
+    }
+
+    /// A method outside the allow-list is refused, and the refusal NAMES it (plus the
+    /// set that would have been accepted, so a script can correct itself).
+    #[test]
+    fn for_codemode_fetch_refuses_a_method_outside_the_allow_list() {
+        let err = FetchOpts::for_codemode_fetch(Some("TRACE"), &[]).expect_err("TRACE refuses");
+        assert!(err.contains("TRACE"), "the refusal names the method: {err}");
+        assert!(
+            err.contains("GET") && err.contains("OPTIONS"),
+            "and lists the set: {err}"
+        );
+
+        let connect =
+            FetchOpts::for_codemode_fetch(Some("CONNECT"), &[]).expect_err("CONNECT refuses");
+        assert!(connect.contains("CONNECT"), "{connect}");
+    }
+
+    /// The four refused headers are exactly the four `strip_cross_origin_headers`
+    /// removes on a cross-origin redirect — in BOTH spellings, because HTTP header
+    /// names are case-insensitive and a JS caller can spell `Authorization`.
+    #[test]
+    fn for_codemode_fetch_refuses_the_headers_the_funnel_strips_on_redirect() {
+        for name in [
+            "authorization",
+            "cookie",
+            "x-api-key",
+            "x-subscription-token",
+        ] {
+            let upper = name.to_uppercase();
+            for spelling in [name.to_string(), upper.clone(), capitalize(name)] {
+                let headers: Vec<(String, String)> = vec![(spelling.clone(), "value".to_string())];
+                let err = FetchOpts::for_codemode_fetch(None, &headers)
+                    .expect_err(&format!("`{spelling}` must refuse"));
+                assert!(err.contains(&spelling), "the refusal names it: {err}");
+            }
+        }
+    }
+
+    /// A valid pair constructs, with the name and value the caller supplied.
+    #[test]
+    fn for_codemode_fetch_constructs_a_valid_header_pair() {
+        let headers = vec![
+            ("content-type".to_string(), "text/html".to_string()),
+            ("X-Custom".to_string(), "1".to_string()),
+        ];
+        let opts = FetchOpts::for_codemode_fetch(Some("POST"), &headers).expect("valid");
+        assert_eq!(
+            opts.headers
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("text/html")
+        );
+        assert_eq!(
+            opts.headers.get("x-custom").and_then(|v| v.to_str().ok()),
+            Some("1")
+        );
+    }
+
+    /// The two fields the CALLER owns are left empty, and an unusable header name or
+    /// value is a refusal rather than a panic or a silent drop.
+    #[test]
+    fn for_codemode_fetch_leaves_proxy_and_body_to_the_caller() {
+        let opts = FetchOpts::for_codemode_fetch(None, &[]).expect("constructs");
+        assert_eq!(opts.proxy, None, "the caller sets the proxy from WebConfig");
+        assert_eq!(opts.body, None, "the caller sets the body from the request");
+
+        let bad_name = [("\u{7f}bad".to_string(), "value".to_string())];
+        assert!(FetchOpts::for_codemode_fetch(None, &bad_name).is_err());
+        let bad_value = [("x-good".to_string(), "has\nnewline".to_string())];
+        assert!(FetchOpts::for_codemode_fetch(None, &bad_value).is_err());
+        let empty_name = [(String::new(), "value".to_string())];
+        assert!(FetchOpts::for_codemode_fetch(None, &empty_name).is_err());
+    }
+
+    /// `Authorization` from a lowercase `a` — the third spelling the case-insensitive
+    /// comparison has to catch.
+    fn capitalize(name: &str) -> String {
+        let mut chars = name.chars();
+        match chars.next() {
+            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+            None => String::new(),
         }
     }
 }

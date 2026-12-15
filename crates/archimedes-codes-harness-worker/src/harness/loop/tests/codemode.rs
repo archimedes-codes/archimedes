@@ -47,6 +47,8 @@ use crate::harness::retry::RetryPolicy;
 use archimedes_codes_harness_coding::tools::exec::script_access;
 use archimedes_codes_harness_coding::tools::ContentBlock;
 use archimedes_codes_harness_core::events::RpcEvent;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// The text of a [`ToolResult`]'s first block (the `result_text` helper is
 /// test-only and lives beside the production dispatcher; this is the same read).
@@ -1700,5 +1702,472 @@ async fn a_stop_cancels_a_running_script() {
         result.details,
         Some(json!({ "calls": [] })),
         "a cancelled script still carries the frozen key"
+    );
+}
+
+// =====================================================================================
+// The `fetch()` global — cases 1-7 of the card's list.
+//
+// WHAT THESE SEVEN TESTS ARE, AND WHAT THEY ARE NOT.
+//
+// Everything above this line drives a nested call through `CodemodeHost`'s TOOL path.
+// These drive it through the `fetch` GLOBAL's path, and the two paths are different
+// code: a global is not a spec, so `tools.fetch` does not exist, `is_tool_enabled`
+// has never heard of `fetch`, and the row is built by `spawn_fetch` rather than
+// `spawn_nested`. So the pins below are not re-runs of the pins above.
+//
+// THE EGRESS LEG IS NOT A DOUBLE. Each test that reaches the network mounts a
+// `wiremock` server and the real `safe_fetch` calls it over loopback. That is
+// unproven ground for this crate in two specific ways, both recorded rather than
+// assumed away:
+//
+// 1. Every existing `wiremock` use in `-worker` mocks the LLM PROVIDER endpoint. Not
+//    one of the eight `MockServer::start()` sites mocks an outbound call made BY a
+//    tool handler — the closest precedent in the tree is `-web/src/tools.rs`. So
+//    "QuickJS global → Rust-side `server.uri()`" had never been exercised here.
+// 2. The loopback allowance arrives by ABSENCE from `IPV4_BLOCKED`
+//    (`-web/src/net.rs`), pinned only by `test_is_blocked_ip_allows_loopback_and_public`.
+//    There is no explicit allow-list entry to point at, so if that ever changes these
+//    tests fail with a `BlockedAddress` refusal rather than passing silently.
+//
+// WHAT THEY DO NOT PROVE: the refused-method and refused-header cases are refused by
+// `FetchOpts::for_codemode_fetch` in `-web` BEFORE any socket opens, so no mock
+// server is mounted for them and "wiremock saw nothing" is not asserted — a refusal
+// carries no request to inspect. The refusal SENTENCE is asserted here, end to end
+// through the JS global, and the builder's own rules are pinned in `-web`'s `net.rs`.
+// =====================================================================================
+
+/// Mount one GET endpoint returning `body` with a 200, and hand back its server.
+async fn mount_fetch_endpoint(body: &'static str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/hello"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(body))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// Run `script` as a `codemode` call and hand back the parent result.
+async fn run_fetch_script(loop_: &mut AgentLoop, id: &str, script: &str) -> ToolResult {
+    loop_
+        .dispatch_tool(
+            &ToolCall {
+                id: id.to_string(),
+                name: "codemode".to_string(),
+                arguments: json!({ "code": script }),
+                defect: None,
+            },
+            &CancellationToken::new(),
+        )
+        .await
+        .0
+}
+
+/// A loop with no settings layer, so the all-`Allow` posture is in force and no gate
+/// prompt can interleave with a script.
+fn build_fetch_loop(
+    provider: Box<dyn Provider>,
+) -> (
+    archimedes_codes_harness_core::test_support::ScratchDir,
+    AgentLoop,
+) {
+    let (events_tx, _events_rx) = mpsc::unbounded_channel();
+    build_loop(
+        provider,
+        events_tx,
+        Arc::new(StdMutex::new(CancellationToken::new())),
+        watch::channel(0u64).0,
+        RetryPolicy::new_with(5, Duration::from_millis(1)),
+    )
+}
+
+/// CASE 1 — `await fetch(url)` returns the status and the body.
+///
+/// The four-key contract, asserted as an EXACT sorted key list rather than four
+/// `get`s: `status`, `url`, `contentType`, `body` and NOTHING else. The three keys
+/// this design deliberately does NOT ship (`truncated`, `byteLength`, `encoded`) are
+/// named in the failure message, because the natural "improvement" to this object is
+/// to add one of them and the reason each was refused is not recoverable from the
+/// object itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fetch_returns_the_status_and_body_of_a_200() {
+    let server = mount_fetch_endpoint("hello from fetch").await;
+    let (provider, _calls) = ScriptedProvider::new(terminal_scripts());
+    let (_space, mut loop_) = build_fetch_loop(Box::new(provider));
+    let url = format!("{}/hello", server.uri());
+
+    let script = format!(
+        "const r = await fetch({url:?});\n\
+         JSON.stringify([r.status, r.url, r.contentType, r.body, Object.keys(r).sort()])"
+    );
+    let result = run_fetch_script(&mut loop_, "f1", &script).await;
+    assert!(!result.is_error, "the script completed: {}", text(&result));
+
+    let payload: Value = serde_json::from_str(&text(&result)).unwrap_or_else(|e| {
+        panic!(
+            "the script's completion value is JSON: {} — {e}",
+            text(&result)
+        )
+    });
+    assert_eq!(
+        payload,
+        json!([
+            200,
+            format!("{}/hello", server.uri()),
+            "text/plain",
+            "hello from fetch",
+            ["body", "contentType", "status", "url"],
+        ]),
+        "the four keys and their values. NO `truncated` (safe_fetch never truncates — \
+         it returns `TooLarge`), no `byteLength` (bytes versus JS's UTF-16 code units \
+         diverge on any non-ASCII body), no `encoded` (the response header map does not \
+         exist, so `Content-Encoding` is discarded and the gap is undetectable)"
+    );
+}
+
+/// CASE 2 — the options object reaches the wire: method, body bytes and headers.
+///
+/// Asserted on what the SERVER received, which is the only place the whole chain is
+/// observable: JS object → `JSON.stringify` in the wrapper → `fetch_headers` →
+/// `FetchRequest` → `FetchOpts::for_codemode_fetch` → `safe_fetch` → the socket.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fetch_sends_a_post_with_a_body_and_headers() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/echo"))
+        .respond_with(ResponseTemplate::new(201).set_body_string("accepted"))
+        .mount(&server)
+        .await;
+    let (provider, _calls) = ScriptedProvider::new(terminal_scripts());
+    let (_space, mut loop_) = build_fetch_loop(Box::new(provider));
+    let url = format!("{}/echo", server.uri());
+
+    let script = format!(
+        "const r = await fetch({url:?}, {{\n\
+         \x20 method: 'POST',\n\
+         \x20 headers: {{ 'content-type': 'text/plain', 'x-test': 'yes' }},\n\
+         \x20 body: 'payload-body',\n\
+         \x20}});\n\
+         r.status + '|' + r.body;"
+    );
+    let result = run_fetch_script(&mut loop_, "f2", &script).await;
+    assert!(!result.is_error, "the script completed: {}", text(&result));
+    assert_eq!(
+        text(&result),
+        "201|accepted",
+        "the POST's own status and body came back"
+    );
+
+    let requests = server.received_requests().await.expect("the server saw it");
+    assert_eq!(requests.len(), 1, "exactly one request: {requests:?}");
+    let request = &requests[0];
+    assert_eq!(request.method, "POST", "the method came through");
+    assert_eq!(
+        request.body.as_slice(),
+        b"payload-body".as_slice(),
+        "the body arrived as the bytes the script wrote"
+    );
+    assert_eq!(
+        request
+            .headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok()),
+        Some("text/plain")
+    );
+    assert_eq!(
+        request.headers.get("x-test").and_then(|v| v.to_str().ok()),
+        Some("yes")
+    );
+}
+
+/// CASE 3 — a method outside the allow-list RESOLVES as an error; it never throws.
+///
+/// The refusal half of Decision 5. A thrown `Error` would reject the script's
+/// top-level promise, which is exactly the interaction the `Promise.all` batching pin
+/// in this file cannot survive — so the SHAPE matters as much as the wording. The
+/// trailing `1 + 1` is the control: the script runs to completion either way, so a
+/// throw would surface as a failed PARENT result rather than as `isError: true`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fetch_refuses_a_method_outside_the_allow_list() {
+    let (provider, _calls) = ScriptedProvider::new(terminal_scripts());
+    let (_space, mut loop_) = build_fetch_loop(Box::new(provider));
+
+    let script = "const r = await fetch('http://127.0.0.1:1/nope', { method: 'TRACE' });\n[r.isError, r.text.includes('TRACE'), typeof r.details, 1 + 1].join('|');";
+    let result = run_fetch_script(&mut loop_, "f3", script).await;
+    assert!(!result.is_error, "the SCRIPT succeeded: {}", text(&result));
+    let report = text(&result);
+    assert!(
+        report.starts_with("true|true|object|2"),
+        "isError true (a refusal RESOLVES, it does not throw; the trailing 1 + 1 is the \
+         control that proves the script ran to completion rather than rejecting), the \
+         refusal NAMES TRACE, and the refusal's `details` is ABSENT rather than an \
+         empty payload (a refusal is a sentence, not a result): {report:?}"
+    );
+}
+
+/// CASE 4 — all four stripped headers are refused, in BOTH spellings.
+///
+/// The set is exactly the four `strip_cross_origin_headers` removes on a cross-origin
+/// redirect, so a script cannot believe a credential it supplied reached the origin it
+/// asked for. `Authorization` (capital A) is the spelling the case-insensitive
+/// comparison exists for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fetch_refuses_a_header_the_funnel_strips_on_redirect() {
+    let (provider, _calls) = ScriptedProvider::new(terminal_scripts());
+    let (_space, mut loop_) = build_fetch_loop(Box::new(provider));
+
+    for name in [
+        "authorization",
+        "Authorization",
+        "cookie",
+        "Cookie",
+        "x-api-key",
+        "X-Api-Key",
+        "x-subscription-token",
+        "X-Subscription-Token",
+    ] {
+        let script = format!(
+            "const r = await fetch('http://127.0.0.1:1/nope', {{ headers: {{ '{name}': 'v' }} }});\nr.isError + '|' + (r.text.includes('refused') ? 'refused' : r.text);",
+        );
+        let result = run_fetch_script(&mut loop_, "f4", &script).await;
+        assert!(
+            !result.is_error,
+            "the script for `{name}` completed: {}",
+            text(&result)
+        );
+        assert_eq!(
+            text(&result),
+            "true|refused",
+            "`{name}` must be refused, and the refusal must say so"
+        );
+    }
+}
+
+/// CASE 5 — a `fetch` produces a CORRIDOR ROW. This is the pin Decision 2's explicit
+/// row path bought, and the reason `spawn_fetch` exists beside `spawn_nested`.
+///
+/// SCOPE OF THE CLAIM, stated precisely so it is not over-read: `RowBook::snapshot()`
+/// chains `settled` THEN `running`, so a row that was never `start`ed but does reach
+/// `settle_row` still appears. This case therefore does NOT catch a forgotten
+/// `start_row` on its own — it catches a call that never reaches `settle_row` at all,
+/// which is the bug that matters (a lost call, invisible in the transcript).
+///
+/// The `start_row` half IS pinned, through the live frames: `emit_live` is called by
+/// the DISPATCH arm (not by `spawn_fetch`, which is why `spawn_fetch` must not call it
+/// either), so a frame whose `calls` array already carries a `running` fetch row
+/// proves the row was registered BEFORE the future was polled. `build_loop_with_sink`
+/// is what makes those frames observable — `build_loop` returns no sink.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fetch_produces_a_corridor_row() {
+    let server = mount_fetch_endpoint("rowed").await;
+    let (events_tx, _events_rx) = mpsc::unbounded_channel();
+    let sink = recording_sink();
+    let (provider, _calls) = ScriptedProvider::new(terminal_scripts());
+    let (_space, mut loop_, _db) = build_loop_with_sink(
+        Box::new(provider),
+        events_tx,
+        Arc::new(StdMutex::new(CancellationToken::new())),
+        watch::channel(0u64).0,
+        RetryPolicy::new_with(5, Duration::from_millis(1)),
+        vec![fake_model("m1")],
+        None,
+        sink.clone(),
+    );
+    let url = format!("{}/hello", server.uri());
+
+    let script = format!("const r = await fetch({url:?});\n r.status + '|' + r.body;");
+    let result = run_fetch_script(&mut loop_, "f5", &script).await;
+    assert!(!result.is_error, "the script completed: {}", text(&result));
+    assert_eq!(
+        text(&result),
+        "200|rowed",
+        "the fetch's own status and body are what the script saw: {}",
+        text(&result)
+    );
+
+    let rows = result
+        .details
+        .as_ref()
+        .and_then(|d| d.get("calls"))
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(rows.len(), 1, "one fetch, one row: {rows:?}");
+    let row = &rows[0];
+    assert_eq!(row["toolName"].as_str(), Some("fetch"), "{row}");
+    assert_eq!(row["status"].as_str(), Some("ok"), "{row}");
+    assert_eq!(
+        row["toolCallId"].as_str(),
+        Some("f5/0"),
+        "the element's id is still `<parent>/<n>`: {row}"
+    );
+    assert_eq!(
+        row["text"].as_str(),
+        Some("HTTP 200 text/plain\n\nrowed"),
+        "`render_fetch`'s terse status line, content type, then body: {row}"
+    );
+    // The row's `args` are the FLATTENED request, not a list of header pairs.
+    assert_eq!(row["args"]["url"].as_str(), Some(url.as_str()), "{row}");
+    assert!(row["args"]["headers"].is_object(), "{row}");
+    assert_eq!(
+        row["details"]["status"].as_u64(),
+        Some(200),
+        "the row's `details` are the fetch's four-key object: {row}"
+    );
+
+    // The `start_row` half, through the live frames: some frame carried a fetch row
+    // that was still `running`, which only a registered row can do.
+    let seen = frames(&sink);
+    let saw_running_fetch = seen.iter().any(|frame| {
+        frame["rawOutput"]
+            .get("details")
+            .and_then(|d| d.get("calls"))
+            .and_then(Value::as_array)
+            .is_some_and(|calls| {
+                calls.iter().any(|call| {
+                    call["toolName"].as_str() == Some("fetch")
+                        && call["status"].as_str() == Some("running")
+                })
+            })
+    });
+    assert!(
+        saw_running_fetch,
+        "a live frame carried a `running` fetch row, which proves `start_row` ran in \
+         the dispatch arm rather than inside `spawn_fetch` ({} frames seen)",
+        seen.len()
+    );
+    for frame in seen {
+        assert_ne!(
+            frame["toolCallId"].as_str(),
+            Some("f5/0"),
+            "a frame was keyed on the NESTED id: {frame}"
+        );
+    }
+}
+
+/// CASE 6 — `fetch` is NOT discoverable through the discovery globals.
+///
+/// `searchTools` and `describeTool` both answer from the ADVERTISED SPEC set, and a
+/// global is not a spec, so neither can see it. This is a real discoverability cost,
+/// named rather than hidden: the model learns `fetch` from `CODEMODE_DESCRIPTION`
+/// alone. Recorded in ADR 0146 and in `codemode-known-gaps.md`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fetch_is_not_discoverable_through_the_discovery_globals() {
+    let (provider, _calls) = ScriptedProvider::new(terminal_scripts());
+    let (_space, mut loop_) = build_fetch_loop(Box::new(provider));
+
+    let script = "const described = await describeTool('fetch');\n\
+         const found = await searchTools('fetch');\n\
+         const callable = found.tools.filter((t) => t.name === 'fetch');\n\
+         const inAll = ALL_TOOLS.some((spec) => spec.name === 'fetch');\n\
+         [described === null, callable.length, inAll, typeof globalThis.fetch].join('|');";
+    let result = run_fetch_script(&mut loop_, "f6", script).await;
+    assert!(!result.is_error, "the script completed: {}", text(&result));
+    assert_eq!(
+        text(&result),
+        "true|0|false|function",
+        "`describeTool('fetch')` finds nothing, no CALLABLE named `fetch` is \
+         discoverable (the builtin tools' own prose may mention fetching — what must \
+         not exist is a `fetch` TOOL), `ALL_TOOLS` carries no `fetch`, and the global \
+         itself is installed"
+    );
+}
+
+/// CASE 7 — the DRAIN's exhaustiveness, pinned from the source rather than from a race.
+///
+/// WHAT THE PLAN ASKED FOR AND WHAT WAS MEASURED. The plan's case 7 was
+/// `const p = fetch(url);` with no `await`, ending the script and asserting the row
+/// still settles in `details.calls`. That shape was written and run **20 of 20 times**:
+/// it lost every time, `details.calls` was `[]` on all 20, exit 101 each time. The
+/// plan's step 4 says what to do with that result and says to read it the right way
+/// round — a loss does NOT show the drain arm is unreachable, it shows the OPPOSITE:
+/// nothing orders "the engine polled the `function::Async` closure and sent on
+/// `request_tx`" against "the top-level promise resolved", and the drain loop is
+/// `request_rx.try_recv()` with **no polling**, so once `drain_after_script` returns
+/// nothing drains the channel, the `oneshot` sender is dropped, and no row is written.
+///
+/// The same measurement was then repeated on the `Call` variant — `const p =
+/// tools.bash(…);` with the value discarded — and it lost there too, with the drain
+/// entered on an empty channel every time. So this is not a `fetch`-specific defect:
+/// the un-awaited shape has a real window, and it is measured for BOTH variants.
+///
+/// WHAT IS PINNED INSTEAD, AND WHY IT IS DETERMINISTIC. The property the drain arm
+/// exists to guarantee is that a request sitting on the channel when the script ends is
+/// never silently dropped. That is a property of the `match`'s SHAPE, so it is pinned
+/// from the source: every `HostRequest` variant must have an arm, and the row-less
+/// variants must be NAMED rather than swept by a catch-all (a catch-all is what made
+/// the original `let … else { continue }` drop silently). The compiler enforces the
+/// first half — deleting any arm is `E0004`, verified by hand — and this test enforces
+/// the half the compiler cannot see: that no `_ =>` or `..` catch-all replaces the
+/// named row-less arms, and that the drain still starts a row and pushes the future for
+/// the row-bearing variants.
+///
+/// The lost-window fact itself is recorded in `codemode-known-gaps.md` §11 rather than
+/// explained away, and BOTH drain arms stay.
+#[test]
+fn drain_after_script_names_every_variant_with_no_catch_all() {
+    let source = include_str!("../../../../../archimedes-codes-harness-codemode/src/bridge.rs");
+    let drain = source
+        .split("async fn drain_after_script")
+        .nth(1)
+        .expect("`drain_after_script` exists")
+        .split("fn start_row")
+        .next()
+        .expect("`start_row` follows the drain");
+
+    // (a) Every variant is NAMED. A fifth variant would be `E0004` at compile time;
+    //     this leg is the one the compiler cannot see — that the named arms are the
+    //     real ones and not decoration beside a catch-all.
+    for variant in [
+        "HostRequest::Call",
+        "HostRequest::Search",
+        "HostRequest::Fetch",
+    ] {
+        assert!(
+            drain.contains(variant),
+            "the drain must NAME `{variant}`; a variant it does not name is dropped \
+             SILENTLY, which is the defect the exhaustive `match` exists to prevent"
+        );
+    }
+    // `Describe` shares an arm with `Search` (`Search { .. } | Describe { .. }`), so it
+    // is checked by its own spelling rather than by the `HostRequest::` prefix.
+    assert!(
+        drain.contains("HostRequest::Describe"),
+        "`Describe` must be named too — it is row-less like `Search`, and the point of \
+         naming it is that a FUTURE variant cannot hide behind it"
+    );
+
+    // (b) NO catch-all. `_ =>` would swallow every of the above and restore the silent
+    //     drop with extra steps; `..` in a pattern position would do the same for the
+    //     fields.
+    assert!(
+        !drain.contains("_ =>"),
+        "the drain must not carry a catch-all `_ =>` arm — that is the `let … else` \
+         branch it replaced, wearing a `match`'s clothes"
+    );
+
+    // (c) The row-bearing arms still do the row work: start a row, then push the
+    //     future. This is the half that makes a landed request a TRANSCRIPT row.
+    assert!(
+        drain.contains("self.start_row(&id, &name, &arguments);"),
+        "the `Call` arm must still start a row"
+    );
+    assert!(
+        drain.contains("inflight.push(self.spawn_nested(id, name, arguments, respond));"),
+        "the `Call` arm must still push `spawn_nested`"
+    );
+    assert!(
+        drain.contains("inflight.push(self.spawn_fetch(id, request, respond));"),
+        "the `Fetch` arm must push `spawn_fetch` — the row path Decision 2 bought"
+    );
+
+    // (d) The row-less arms do NOT answer inline. `search_tools` awaits
+    //     `mcp_list_tools` per server under a 60 s bound, so answering them here would
+    //     let one slow MCP server block the whole orphan-drain tail.
+    assert!(
+        !drain.contains("self.search_tools(") && !drain.contains("self.describe_tool("),
+        "the drain must NOT answer `Search` / `Describe` inline — their bodies await \
+         MCP, and a slow server would block the drain tail"
     );
 }

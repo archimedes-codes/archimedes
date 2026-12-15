@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::BoxFuture;
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::super::dispatch::is_tool_enabled;
@@ -17,6 +17,7 @@ use super::AgentLoop;
 use crate::harness::provider::{ToolCall, ToolSpec};
 use archimedes_codes_harness_codemode::bridge::{
     exec_codemode as run_codemode_bridge, CodemodeGateOutcome, CodemodeHost, CodemodeMcpTool,
+    FetchRequest,
 };
 use archimedes_codes_harness_coding::policy::Decision;
 use archimedes_codes_harness_coding::tools::exec::{lookup, script_access};
@@ -24,6 +25,7 @@ use archimedes_codes_harness_coding::tools::ToolCtx;
 use archimedes_codes_harness_core::core_tool::cancelled_tool_result;
 use archimedes_codes_harness_core::core_types::ToolResult;
 use archimedes_codes_harness_mcp::mcp_tool;
+use archimedes_codes_harness_web::net::{safe_fetch, FetchOpts};
 
 struct LoopCodemodeHost<'a> {
     loop_: &'a AgentLoop,
@@ -122,6 +124,66 @@ impl CodemodeHost for LoopCodemodeHost<'_> {
                         })
                         .collect()
                 })
+        })
+    }
+
+    /// The `fetch()` global's egress leg: build the options through the `-web`
+    /// builder, then leave through `safe_fetch`.
+    ///
+    /// THREE rules this body is load-bearing for, each of them the reason the
+    /// `fetch()` global is shaped the way it is:
+    ///
+    /// 1. **No second egress implementation.** The request leaves through
+    ///    `safe_fetch` and inherits its http/https-only scheme check (re-checked per
+    ///    hop), the pre-resolve + blocklist on every resolved address, DNS pinning
+    ///    against rebinding, five redirects re-checked per hop, the cross-origin
+    ///    credential strip, the 5 MiB body cap and the 15 s / 10 s timeouts. None of
+    ///    that is re-implemented here, and no `reqwest` type is named — which this
+    ///    crate may not do at all. That is why the `reqwest`-typed fields are built
+    ///    by `FetchOpts::for_codemode_fetch` in `-web` instead of inline.
+    /// 2. **`turn` is threaded, never a fresh token.** It originates as
+    ///    `self.ctx.cancel`, so the request is abort-aware through `safe_fetch`'s own
+    ///    `tokio::select!` on `cancel.cancelled()`, its per-hop re-check and its
+    ///    per-chunk re-check. The parked `fetch_url` host-tool design could not do
+    ///    this and had to pass a never-cancelled token.
+    /// 3. **No `WebCtx` is constructed.** `safe_fetch` takes
+    ///    `(url, &FetchOpts, &CancellationToken)` and names no `WebCtx`; the only
+    ///    field a direct call needs is the cancel token, passed bare. Building one
+    ///    would be dead weight (or would mean routing through `exec_fetch_content`,
+    ///    which would inherit that tool's `max_chars` truncation and response-id
+    ///    cache instead of a raw fetch).
+    ///
+    /// THE COMPRESSION GAP IS REAL AND DELIBERATELY UNFIXED HERE. `reqwest` is
+    /// `default-features = false` in every manifest that names it, so no
+    /// decompression feature is enabled anywhere, nothing sets `accept-encoding`, and
+    /// `FetchOutcome` carries no header map — so a server that compresses anyway
+    /// produces mojibake in `body` and the condition is UNDETECTABLE, not merely
+    /// unhandled. Supporting it is a `-web` manifest change plus a public-type change
+    /// (two crates). Do not "fix" it by guessing a header key.
+    fn dispatch_fetch<'a>(
+        &'a self,
+        request: FetchRequest,
+        turn: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Value, String>> {
+        Box::pin(async move {
+            let mut opts =
+                FetchOpts::for_codemode_fetch(request.method.as_deref(), &request.headers)?;
+            opts.body = request.body.map(|b| b.into_bytes());
+            opts.proxy = self.ctx.web.proxy.clone();
+            let outcome = safe_fetch(&request.url, &opts, turn)
+                .await
+                .map_err(|e| e.to_string())?;
+            // THE FOUR-KEY CONTRACT. Exactly `status`, `url`, `contentType`, `body` —
+            // mirroring `FetchOutcome`'s four fields one-for-one, and deliberately no
+            // `truncated` (safe_fetch never truncates; it returns `TooLarge`), no
+            // `byteLength` (bytes versus JS's UTF-16 code units diverge on any
+            // non-ASCII body) and no `encoded` (the header is discarded, above).
+            Ok(json!({
+                "status": outcome.status,
+                "url": outcome.final_url.to_string(),
+                "contentType": outcome.content_type,
+                "body": String::from_utf8_lossy(&outcome.body),
+            }))
         })
     }
 }

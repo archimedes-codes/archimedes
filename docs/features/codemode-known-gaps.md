@@ -198,7 +198,11 @@ Read off the tree, not from a plan. Each is a branch that exists and no test rea
   both only on the live path (§3).
 - `drain_after_script` in its entirety: a script that fires `tools.x()` **without awaiting**
   is the explicit contract ("rows still belong in `details.calls`") and the trickiest drain on
-  the branch, and nothing exercises it.
+  the branch, and nothing exercises it. **Amended 2026-12-15** — see §11: the un-awaited shape was
+  measured for both the `Call` and the `Fetch` variant and lost 20/20 each time, so the drain is
+  still not exercised by a behavioural test. What IS pinned now is the `match`'s exhaustiveness
+  (`drain_after_script_names_every_variant_with_no_catch_all`), which is the property the arm
+  exists to guarantee.
 - Gate postures: only a `read` `Deny` is pinned. No test drives a nested `write`/`edit` `Deny`
   or a `Confine` (the sandboxed-shell route), and `promise_all_batches` proves concurrency from
   wall-clock sleeps rather than an event pairing.
@@ -252,3 +256,51 @@ Read off the tree, not from a plan. Each is a branch that exists and no test rea
   `assert_send_sync::<CodemodeEngine>()` fails with 4 × `E0277`, and the loop runs inside
   `tokio::spawn`. The compile-time assertion in `codemode/engine.rs` is the permanent guard —
   never "trim an unused feature".
+
+## 11. The `fetch()` global's two known gaps (added 2026-12-15, ADR 0146)
+
+`fetch(url, opts)` is a real JS global in the codemode bridge, routed to the host through
+`CodemodeHost::dispatch_fetch` and out through `safe_fetch`. Two things about it are open, and both
+are recorded rather than fixed.
+
+**Discoverability.** `fetch` is NOT reachable through `searchTools` or `describeTool`, because both
+read `ALL_TOOLS`, which `install_world` builds from the advertised spec set — and a global is not a
+spec. The model learns `fetch` from `CODEMODE_DESCRIPTION` alone. Pinned negatively by
+`fetch_is_not_discoverable_through_the_discovery_globals`; the cost is accepted, not fixed. Making a
+global discoverable would mean advertising it as a tool, which would then have to survive
+`is_tool_enabled`, `unknown_param_error` and `dispatch_nested` — i.e. become a tool, which is the
+shape the owner's ask ruled out.
+
+**No compression support, and the gap is UNDETECTABLE.** `reqwest` is `default-features = false`
+with `rustls-tls` / `stream` / `json` in every manifest that names it, so no decompression feature
+is enabled anywhere; nothing sets `accept-encoding`; and `FetchOutcome` carries no header map, so
+`Content-Encoding` is discarded. A server that compresses anyway returns mojibake in `body` and
+there is no way to tell. Supporting it is a `-web` manifest change plus a public-type change — two
+crates — so it is out of scope. Do not "fix" it by guessing a header key.
+
+**The un-awaited window, measured for both variants.** A host call fired WITHOUT `await` can be
+lost. `drain_after_script` is entered once, after the script promise resolves, and its loop is
+`request_rx.try_recv()` with **no polling** — so nothing orders "the engine polled the async
+closure and sent on `request_tx`" against "the top-level promise resolved". When the send loses
+that race the sender is dropped after the drain returned and no row is written.
+
+Measured, not reasoned: `const p = fetch(url);` with no `await` was run **20 times** and lost
+**20 of 20** (`details.calls` was `[]` every time, exit 101 each time). The same shape on the
+`Call` variant — `const p = tools.bash({ command: 'sleep 0.35; echo drained-row' });` — also lost,
+with the drain entered on an empty channel every time. So this is not a `fetch`-specific defect and
+it is not a flake: it is a real window, and `Search` / `Describe` already lived in the same one.
+
+What is therefore pinned, and what is not:
+
+- **Pinned:** the drain's exhaustiveness. `drain_after_script` is an exhaustive `match` with
+  `Search` / `Describe` named as row-less fallbacks, so deleting any arm is `E0004` (verified by
+  hand: removing the `Fetch` arm yields `error[E0004]: non-exhaustive patterns`). The shape is
+  pinned by `drain_after_script_names_every_variant_with_no_catch_all`, which also refuses a
+  catch-all `_ =>` arm and refuses to let the drain answer `Search` / `Describe` inline.
+- **NOT pinned behaviourally:** that a drained row lands. No test can pin it deterministically,
+  because the race is the subject. A behavioural test here would be a coin flip, and a flaky test
+  that is later deleted takes the only pin on the arm with it — which is why the source pin exists
+  instead.
+
+The drain's `Fetch` arm stays regardless: it costs nothing, it is the `E0004` defence, and it is
+what makes the *other* ordering work.
