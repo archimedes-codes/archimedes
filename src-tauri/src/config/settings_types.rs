@@ -554,6 +554,24 @@ pub struct Settings {
     /// safety, and it is STRONGER than removal would be — removal is the one option
     /// under which the key is silently dropped from every file it appears in.
     ///
+    /// SCOPE OF THAT LAST SENTENCE, because it is the one that can be over-read.
+    /// "Removal drops the key" is true of the FIELD, not of a save: this field
+    /// carries no `skip_serializing`, `Settings` derives `Serialize` beside
+    /// `Deserialize`, and `write_settings` / `write_settings_atomic` rewrite the
+    /// WHOLE document from the struct — so KEPT, the key is re-emitted on every
+    /// settings save, and it is REMOVED, the field simply stops existing in the
+    /// struct the writer serializes. Both readings were checked against the tree
+    /// rather than assumed: a file seeded `"mailModeEnabled": true` still carries
+    /// the key after a full `load_settings` → `write_settings` → read-back cycle,
+    /// on the plain and the atomic path alike. The asymmetry is therefore about
+    /// the SHIP, not about the next write: removal would change what the writer
+    /// emits for every existing `settings.json` on the first save after the
+    /// upgrade, and keeping it changes nothing at all. (The one way a KEPT key is
+    /// lost is a writer that rebuilds the document field-by-field instead of
+    /// round-tripping it — the frontend's `patch` spreads `{ ...settings, …changes }`
+    /// and so preserves keys the TS type never declared, which is why this key
+    /// reaches the writer at all despite being absent from `AppSettings`.)
+    ///
     /// The rule the field used to enforce, recorded because it is the repo's fullest
     /// written argument for default-OFF and other docs cite it as such (see
     /// `docs/research/tray-presence-feasibility.md`, which names this as the
@@ -585,7 +603,11 @@ pub struct Settings {
     #[serde(default)]
     pub mail_mode_enabled: bool,
     /// Which of the workspace modes the switcher renders FIRST and the app opens
-    /// in: `"spaces" | "mail" | "chat"`.
+    /// in: `"spaces" | "mail" | "chat"` — **`"mail"` is no longer a mode** (ADR
+    /// 0145 deleted the email surface; `AppMode` is now `"spaces" | "chat"`), and
+    /// the spelling is left as the history of the rule rather than a live union.
+    /// A stored `"mail"` is still a permissive read that lands on Spaces — see the
+    /// USE-site rule below and `modeForLaunch`'s kept fallback.
     /// `#[serde(default = "default_primary_mode")]` = `"spaces"`, the mode the
     /// app has opened in since before Mail Mode existed, so the default
     /// preserves today's behaviour exactly.
