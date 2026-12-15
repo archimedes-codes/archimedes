@@ -830,74 +830,20 @@ jobs:
       - name: Check Cargo.lock pins no yanked version
         run: bash scripts/check-lock-yanked.sh
 
-      # ── The crates.io publish guard ───────────────────────────────────────
+      # There is deliberately NO crates.io publish guard here.
       #
-      # The seventh engine family member set is PUBLISHED, and crates.io has no
-      # delete: a version can be yanked (hidden from new resolves) but it stays
-      # downloadable forever and the number is burned. `fulcrum-harness` 0.12.12
-      # is on the registry under the old name and always will be — nothing in this
-      # repo consumes it, and nothing can remove it.
+      # The seven engine crates are published from a developer's MACHINE as a
+      # manual ceremony, never from GitHub Actions: `CARGO_REGISTRY_TOKEN` lives
+      # in that interactive shell and there is no `~/.cargo/credentials.toml` on
+      # purpose. A workflow cannot read a local shell environment, so there is
+      # nothing for a CI publish job to be.
       #
-      # So CI is the only thing between a bad commit and an irreversible artifact,
-      # and this step is the half of that that runs on EVERY PULL REQUEST, with no
-      # token: `cargo publish --dry-run` needs no credentials, which is what makes
-      # it affordable here. `.github/workflows/publish-crates.yml` is the upload,
-      # and it is manual plus environment-gated for exactly this reason.
-      #
-      # ⚠ THE MEASUREMENT THAT SHAPES THIS STEP, AND WHY IT IS NOT "dry-run all
-      # seven". `cargo publish -p <crate>` resolves a sibling path dependency
-      # against the REGISTRY, because that is what a consumer resolving the
-      # published crate does. Measured at 0.12.12 with cargo 1.99.0:
-      #
-      #     cargo publish -p archimedes-codes-harness-core --dry-run  -> exit 0
-      #         52 files, compiles, "warning: aborting upload due to dry run"
-      #     cargo publish -p archimedes-codes-harness-web --dry-run   -> exit 101
-      #         error: failed to prepare local package for uploading
-      #         Caused by: no matching package named
-      #           `archimedes-codes-harness-core` found
-      #           location searched: crates.io index
-      #
-      # …and the same for codemode, coding, mcp, worker and the umbrella. NOT a
-      # function of order: `cargo package -p <web>` after core is already packaged
-      # still cannot dry-run web, because the lookup is against the index either
-      # way. So before the first publish, ONE of the seven is dry-runnable and the
-      # other six are UNANSWERABLE.
-      #
-      # A guard that reported the six as RED would be a guard nobody can make
-      # green — the always-red failure `check-file-size.sh`'s header warns about,
-      # and the one that trains people to mute a check. A guard that reported them
-      # as SKIPPED-and-silent would be the permanently-green shape. So
-      # `check-publish-ready.sh` prints each skip WITH ITS REASON, and substitutes
-      # the one check that needs neither a registry nor a compile:
-      # `cargo package --list` for all seven, which proves the FILE SET cargo would
-      # ship — the `readme`-pointing-at-a-missing-file class of hard error, and the
-      # `include`/`exclude` class. The COMPILE check for the other six is this
-      # workflow's own `cargo test` and `cargo clippy --all-targets`, which build
-      # them from source in the workspace on every run.
-      #
-      # WHAT THIS STEP DOES NOT DO: it does not touch the registry check (a cold
-      # index cache is a refusal today for all seven names, and a PR must not go
-      # red over a cache state), and it does not need a token. Both are
-      # `publish-crates.yml`'s job.
-      #
-      # Its own `--self-test` runs first, per the discipline every guard above
-      # follows: a guard whose dry-run sweep silently checked nothing would report
-      # green, and the harness is what proves the sweep can go red — including the
-      # two cases that decide whether it means anything (an unanswerable registry
-      # question is a REFUSAL, and a tree with no harnesses is a REFUSAL).
-      - name: Prove the publish-ready guard can fail
-        run: bash scripts/check-publish-ready.sh --self-test
-
-      #
-      # `--expect-unresolvable` is this call site's one deviation from the publish
-      # workflow's, and it is the honest reading of (b) above: on a PR nothing has
-      # been published, so the only crate cargo can resolve is the graph's root and
-      # the other six fail for a reason that is not a defect. The flag downgrades
-      # THAT ONE ERROR TEXT to "unanswerable, skipped, with the reason printed";
-      # every other failure stays fatal, and the exit code still decides pass/fail.
-      #
-      # The publish workflow does NOT pass it — there, a crate cargo cannot resolve
-      # IS a defect, and `set -e` stops the run at the first one before the next
-      # crate is uploaded. Do not "simplify" the two call sites into one.
-      - name: Check the seven engine crates are publishable
-        run: bash scripts/check-publish-ready.sh . --skip-harness-tests --skip-registry-check --expect-unresolvable
+      # The preflight still exists — `scripts/check-publish-ready.sh`, with
+      # `--self-test` — but it runs LOCALLY, beside the ceremony, and its
+      # procedure is written down in `docs/agents/publishing-crates.md`. Do not
+      # re-add a CI step for it: the dry-run sweep answers at most one of the
+      # seven crates until the first publish lands (cargo resolves a sibling
+      # path dependency against the registry, because that is what a consumer
+      # does), so on a pull request it is one green line and six documented
+      # skips — and a check that is red, skipped-by-design, or silent by default
+      # earns its mute faster than it earns its keep.

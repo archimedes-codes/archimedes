@@ -21,6 +21,7 @@ keeps this file small enough to actually be read on every turn.
 | `docs/agents/file-size.md` | you are splitting a file, or about to change a size threshold |
 | `docs/agents/repo-gotchas.md` | you are trusting `gh api`, `git check-ignore`, a cross-package move, or a `docs/roadmap/` deletion |
 | `docs/agents/releasing.md` | you are cutting a release |
+| `docs/agents/publishing-crates.md` | you are publishing the engine crates to crates.io |
 
 ## Build & Testing
 
@@ -132,6 +133,25 @@ The three rules worth knowing before you open that file:
 The human-facing half — keypair creation, the two signing secrets, verifying the
 keypair before tagging (a mismatch is **warn-only** in CI), unsigned local
 builds, and the Linux DMABUF variables — is `README.md`'s `## Releasing`.
+
+## Publishing the engine crates
+
+A **completely separate ceremony** from the one above, and it is easy to confuse
+them: `releasing.md` ships the app, this ships the seven `crates/` members to
+crates.io.
+
+See **`docs/agents/publishing-crates.md`**. Three rules before you open it:
+
+- **It is manual, on one machine, and that is the security posture.**
+  `CARGO_REGISTRY_TOKEN` lives in the owner's interactive shell and there is
+  deliberately no `~/.cargo/credentials.toml`. A CI publish workflow cannot read a
+  local shell env, so there is no workflow — do not add one.
+- **crates.io has no delete.** A version can be yanked but stays downloadable and
+  the number is burned. `fulcrum-harness` 0.12.12 is an orphaned name on the
+  registry forever. A **partial** publish failure is therefore the worst state
+  available, and the doc has the procedure for it.
+- **The engine's version (`0.12.x`) and the app's (`0.21.x`) are independent
+  lines.** `check-versions.sh` refuses to compare them, on purpose.
 
 ## Conventions
 

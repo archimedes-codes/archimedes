@@ -1,6 +1,36 @@
 #!/usr/bin/env bash
 #
-# Preflight for the crates.io publish of the seven engine crates.
+# Preflight for the crates.io publish of the seven engine crates — THE LOCAL
+# PUBLISH CEREMONY'S OWN PREFLIGHT. It is NOT a CI gate.
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# WHERE THIS RUNS, AND WHY NOT IN CI
+# ─────────────────────────────────────────────────────────────────────────────
+# The crates are published FROM A DEVELOPER'S MACHINE, as a manual ceremony, on
+# purpose — never from GitHub Actions. `CARGO_REGISTRY_TOKEN` is set in that
+# interactive shell environment and there is deliberately NO
+# `~/.cargo/credentials.toml`: the token lives in the session and never in
+# GitHub's secret store. A workflow cannot read a local shell environment, so an
+# Actions publish job was never possible here, and the one that was tried on that
+# assumption was deleted.
+#
+# That is also why this file is not wired into `ci.yml`. The dry-run sweep it
+# runs answers at most ONE of the seven crates until the first publish lands (see
+# the measurement below), so on a pull request it printed one green line and six
+# skips-with-a-reason: noise on every PR, guarding nothing a human was about to
+# do. The checks that matter run here instead, immediately before the irreversible
+# act, which is the only moment where catching a defect is worth anything.
+#
+# The procedure this script belongs to is written down in
+# `docs/agents/publishing-crates.md` — read that first. It covers the two version
+# lines, the publish order, and what to do after a PARTIAL failure, which is the
+# state this file exists to prevent and the one that must never be improvised.
+#
+# ⚠ DO NOT CONFUSE THIS WITH `release.yml`. Its `publish` job means the GitHub
+# release plus the `latest.json` updater manifest — a completely different thing
+# with a completely different irreversibility profile (a draft release can be
+# deleted, an uploaded crate version cannot). This script and that workflow never
+# touch each other, and `release.yml` is untouched by anything here.
 #
 # ─────────────────────────────────────────────────────────────────────────────
 # WHY A GUARD EXISTS AT ALL: CRATES.IO HAS NO DELETE
@@ -12,16 +42,9 @@
 # unreachable from here (nothing in the repo carries it), and it will be there in
 # a hundred years.
 #
-# So CI is the ONLY thing between a bad commit and an irreversible artifact. That
-# is why the dry-run sweep lives in `ci.yml` on every PR (no token, every crate,
-# every push) and why the real upload is a separate, manually-dispatched,
-# environment-gated workflow (`.github/workflows/publish-crates.yml`) rather than
-# a job inside `release.yml`.
-#
-# ⚠ DO NOT CONFUSE THIS WITH `release.yml`. Its `publish` job means the GitHub
-# release plus the `latest.json` updater manifest — a completely different thing
-# with a completely different irreversibility profile (a draft release can be
-# deleted). This script and that workflow never touch each other.
+# So THIS script is the only thing between a bad decision and an irreversible
+# artifact. Nothing else in the toolchain will ever look at these seven again
+# before they go up.
 #
 # ─────────────────────────────────────────────────────────────────────────────
 # WHAT IT CHECKS, AND WHY EACH ONE IS HERE
@@ -40,11 +63,18 @@
 #   5. `CARGO_REGISTRY_TOKEN` is SET (never read, never printed, never passed on
 #      a command line — it goes to cargo through the environment only),
 #   6. every `version` this would publish does NOT already exist on the registry,
-#   7. `cargo publish --dry-run` succeeds for all seven, in publish order.
+#   7. `cargo publish --dry-run` for every crate that CAN be answered, in publish
+#      order — plus `cargo package --list` for all seven.
 #
 # Checks 1 and 7 are the expensive ones, and that is the point: the sweep is
-# cheap next to the compile it prevents, and it is the reason a packaging problem
-# reddens before anyone can publish.
+# cheap next to the upload it prevents, and it is the reason a packaging problem
+# stops the ceremony before a number is burned.
+#
+# ⚠ CHECK 7'S CEILING, STATED HERE SO NOBODY RE-DERIVES IT. A dry-run can answer
+# only a crate whose siblings are ALREADY on crates.io. Before the first publish
+# that is the graph root and nothing else, so the honest output of a first
+# ceremony is "1 dry-run, 6 UNANSWERABLE" — and the script prints exactly that,
+# never a pass and never a red. See the measurement in `check_dry_runs`.
 #
 # ─────────────────────────────────────────────────────────────────────────────
 # THE REGISTRY CHECK, AND ITS HONEST BOUNDARY
@@ -76,17 +106,39 @@
 # Usage: check-publish-ready.sh [repo-root] [flags]
 #   repo-root   the checkout to certify (default: .) — a fixture tree only works
 #               with the flags below, because a real publish needs a real toolchain
-#   --skip-harness-tests   skip check 1 (the eight harnesses). The publish workflow
-#               already runs them as its own steps and a 12,000-line suite is not
-#               worth a second run; nothing else skips.
-#   --skip-dry-run         skip check 7 (needs cargo and a network)
+#   --skip-harness-tests   skip check 1 (the eight harnesses). For a rehearsal
+#               that already ran them; a real ceremony should NOT skip it, since
+#               `make check` runs ZERO of `scripts/*.test.sh` and this is the
+#               only moment the operator sees them.
+#   --skip-dry-run         skip check 7's dry-run half (needs cargo and a network)
 #   --skip-registry-check  skip check 6 (offline rehearsal; prints what it skipped)
 #   --self-test            plant fixtures and prove THIS guard can still fail
+#   --print-order          print ONLY the seven crate names, one per line, in
+#               publish order, and exit 0. For a publish loop to read so the
+#               order lives in exactly one place — never duplicate it in a
+#               script or a doc.
 #   --verbose              list every crate in publish order, not just failures
 #
-# Exit codes: 0 every check ran and passed; 1 at least one check FAILED (a
-# refusal to publish); 2 the check could not be run honestly (no cargo, no
-# checkout, an unanswerable question) — refused, never passed.
+# ⚠ THE EXIT CODE IS WHAT DECIDES, AND IT MUST BE READ UNPIPED. Success is 0.
+# Any refusal is non-zero (1 = do not publish, 2 = the question could not be
+# answered). A `| tail`, `| head` or `| grep` in front of this script reports THE
+# PIPELINE'S status, not its own — a refusal has been read as a pass that way, so
+# run it bare, or keep its status with `set -o pipefail`.
+#
+# ⚠⚠ AND A GREEN EXIT DOES NOT BY ITSELF AUTHORISE THE UPLOAD. On a first
+# ceremony six of the seven crates are UNANSWERABLE to check 7 (their siblings
+# are not on the registry yet), so `check_all` prints NOT READY YET with the
+# counts and still exits 0 — there is no defect, only a question nothing can
+# answer. Read the VERDICT LINE as well as the status:
+#
+#     READY: <version> …        every crate was actually dry-run
+#     NOT READY YET: <version>  the answerable crates were; the rest are blocked
+#                               on the first publish landing, by design
+#
+# An operator who runs this before the first upload and sees exit 0 has learned
+# that checks 1–6 passed. The six skips are the expected shape, not a green
+# light on all seven — `docs/agents/publishing-crates.md` says so in the same
+# words, because it is the one place a human acts on this output.
 
 set -euo pipefail
 
@@ -94,7 +146,15 @@ usage() {
   cat >&2 <<'USAGE'
 usage: check-publish-ready.sh [repo-root]
        [--skip-harness-tests] [--skip-dry-run] [--skip-registry-check]
-       [--self-test] [--verbose]
+       [--self-test] [--print-order] [--verbose]
+
+exit: 0 every check ran and passed   1 a check FAILED (do not publish)
+      2 a question could not be answered (refused, never passed)
+
+Read the VERDICT LINE too, not just the status: a first ceremony prints
+"NOT READY YET" and still exits 0, because six of the seven dry-runs are
+unanswerable until the first publish lands. Run it UNPIPED — a pipe reports
+the pipeline's status, not this script's.
 USAGE
 }
 
@@ -113,9 +173,12 @@ die() {
 # would put a crate on the registry whose dependencies resolve to nothing — a
 # broken version nobody can take back.
 #
-# This list is the ONLY copy. The dry-run sweep and the workflow's publish loop
-# both read it from here (`--print-order`) so a reordering is one diff in one
-# place; a second copy in YAML is free to drift from this one.
+# This list is the ONLY copy. The dry-run sweep reads it, and `--print-order`
+# emits it so a publish loop (or an operator's own shell) can consume the order
+# without a second transcription: a hand-typed `for c in …` in a runbook is free
+# to drift from this array, and drifting means publishing the umbrella first.
+# `docs/agents/publishing-crates.md` names the order for reading but tells the
+# operator to get the machine-readable copy from `--print-order`.
 #
 # ⚠ NOT TOPLOGICAL. `mcp` depends on `coding` and `worker` depends on `mcp`, so a
 # topological sort is also legal — but a stable, hand-written order that a human
@@ -157,8 +220,8 @@ print_order=false
 #
 # `PUBLISH_FIXTURE_INDEX` AND NOT `PUBLISH_REGISTRY_INDEX`: the name says what it
 # is. An env var called `CARGO_REGISTRIES_*_INDEX` would be a cargo config knob
-# that changes where a REAL publish looks, and this guard runs in the same job as
-# the publish — so a stray value there would be a publish against the wrong
+# that changes where a REAL publish looks, and this guard runs beside the publish
+# in the same shell — so a stray value there would be a publish against the wrong
 # registry, which is the one irreversible mistake available here.
 fixture_index="${PUBLISH_FIXTURE_INDEX:-}"
 
@@ -169,9 +232,9 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     --print-order)
-      # One crate name per line, publish order. Read by the workflow's publish
-      # loop so there is ONE copy of the order. Prints NOTHING else — a stray
-      # line here would become a bogus `cargo publish -p` argument.
+      # One crate name per line, publish order. Read by a publish loop so there
+      # is ONE copy of the order. Prints NOTHING else — a stray line here would
+      # become a bogus `cargo publish -p` argument.
       printf '%s\n' "${PUBLISH_ORDER[@]}"
       exit 0
       ;;
@@ -184,27 +247,44 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --expect-unresolvable)
-      # "A crate cargo cannot resolve yet is EXPECTED, not a defect." This exists
-      # for the CI call site alone, and the reason it is a flag and not a default
-      # is that the default must be the strict one: on a publish run, a crate
-      # cargo cannot resolve IS a defect worth stopping for.
+      # "A crate cargo cannot resolve yet is EXPECTED, not a defect."
       #
-      # With it, a crate whose dry-run fails with cargo's registry-resolution error
-      # is reported as UNANSWERABLE (skipped, with the reason) instead of failed;
-      # any OTHER failure is still fatal. The discrimination is on cargo's own
-      # error text, which is the one place this script reads another program's
-      # output — and it is bounded to that: the exit code still decides pass/fail,
-      # and the text only decides which of two FAILURES to report.
+      # ⚠ NO CALL SITE PASSES THIS ANYMORE, AND IT IS NOT DEAD CODE FOR THAT
+      # REASON. It was written for a CI step that has been removed, and the
+      # step went because on a pull request it printed one green line and six
+      # documented skips. The flag stays because the LOCAL ceremony needs the
+      # same honesty at a different moment: an operator re-running the preflight
+      # to check ONE crate's fix, or certifying a tree mid-sequence, would
+      # otherwise be stopped by six crates that are unanswerable rather than
+      # broken.
+      #
+      # The reason it is a FLAG and not the default is that the default must be
+      # the strict one: on the real upload, a crate cargo cannot resolve IS a
+      # defect worth stopping for, before the next crate goes up.
+      #
+      # With it, a crate whose dry-run fails with cargo's registry-resolution
+      # error is reported as UNANSWERABLE (skipped, with the reason) instead of
+      # failed; any OTHER failure is still fatal. The discrimination is on
+      # cargo's own error text, which is the one place this script reads another
+      # program's output — and it is bounded to that: the exit code still decides
+      # pass/fail, and the text only decides which of two FAILURES to report.
       expect_unresolvable=true
       shift
       ;;
     --published-only)
       # Only dry-run the crates that ARE on crates.io, i.e. skip the ones cargo
-      # cannot resolve yet. The CI call site passes this: on a PR, nothing has been
-      # published, so the only crate cargo can resolve is the graph's root, and the
-      # other six would fail for a reason that is not a defect. The publish
-      # workflow does NOT pass it — there, a crate that cannot be resolved IS a
-      # defect worth stopping for, and `set -e` makes the first one fatal.
+      # cannot resolve yet.
+      #
+      # ⚠ NARROWER THAN IT SOUNDS, AND THE NARROWING IS THE WHOLE STORY. It
+      # skips a crate only when check 6 ANSWERED and said that name is free. If
+      # the registry check is skipped or cannot answer, no crate is known to be
+      # taken, so this skips nothing at all — measured, an earlier reading of it
+      # skipped all seven and printed a green run that checked nothing.
+      #
+      # So on a first ceremony it is the wrong tool: the registry check cannot
+      # answer (all seven names are cache misses), which makes it a no-op. Use
+      # `--expect-unresolvable` there instead — that one keys on cargo's error,
+      # so it works whether or not check 6 could speak.
       published_only=true
       shift
       ;;
@@ -338,21 +418,47 @@ version_present_in_index() {
 #
 # Deliberately NOT one flat script: the self-test below re-invokes individual
 # checks against fixture trees, so a case is one function call and the shipped
-# logic is never duplicated in the harness. `check_all` is what both CI and the
-# workflow call.
+# logic is never duplicated in the harness. `check_all` is what the ceremony
+# calls.
 
 # Check 1 — the eight guards' own harnesses.
 #
-# Why they are in a publish preflight and not left to CI alone: `make check`
-# runs ZERO of `scripts/*.test.sh`, so a harness that only CI runs is a harness
-# the human deciding "is this ready to publish?" never saw run. This is the one
-# moment where re-running them is worth the seconds.
+# Why they are in a publish preflight at all: `make check` runs ZERO of
+# `scripts/*.test.sh`, so a harness nobody runs on demand is a harness the human
+# deciding "is this ready to publish?" never saw run. This is the one moment
+# where re-running them is worth the seconds — and since nothing else runs them
+# in a publish path any more, it is the ONLY moment.
 check_harness_tests() {
   local root="$1" skipped="$2"
   if [[ "$skipped" == true ]]; then
     printf 'skip the eight script harnesses (skipped by request)\n'
     return 0
   fi
+  # ⚠ THE CWD IS PINNED FOR THE WHOLE SWEEP. Check 7's cargo calls do
+  # `cd "$root" && cargo …` in the SAME shell, so the shell is left sitting in
+  # `$root` for everything after it. Nothing in the current flow reads that
+  # (check 1 runs before check 7), so this is not fixing a live bug — it is
+  # removing a trap: the harness paths below are built from `$root` by `find`, so
+  # they are only correct relative to wherever the shell happens to be. Anyone
+  # who reorders the checks, or calls `_run_harness_sweep` after a cargo sweep,
+  # would otherwise get eight harness "failures" that are really eight bad paths.
+  # Enter `$root` for the sweep, then leave it, so the sweep is correct on its own
+  # terms and not by the accident of running first.
+  local sweep_cwd="$PWD"
+  cd "$root" || {
+    printf 'error: cannot enter %s — is this a checkout?\n' "$root" >&2
+    return 2
+  }
+  local rc=0
+  _run_harness_sweep "$root" && rc=0 || rc=$?
+  cd "$sweep_cwd" || true
+  return "$rc"
+}
+
+# The sweep itself, split out so `check_harness_tests` can own the directory
+# change and guarantee it is undone on every path, including a refusal.
+_run_harness_sweep() {
+  local root="$1"
   # A MISSING `scripts/` is a refusal (2) and not an empty set: the glob below is
   # how this check finds the harnesses, and a directory that is not there makes
   # the glob find nothing — which read as "nothing failed" is the permanently-green
@@ -378,11 +484,31 @@ check_harness_tests() {
     if [[ "$verbose" == true ]]; then
       printf 'harness: %s\n' "$path"
     fi
-    # `bash` explicitly: the runner's default shell for a `run:` step is
-    # `bash -e`, and `make check` never reaches these, so the executable bit is
-    # not a contract worth relying on.
+    # `bash` explicitly: `make check` never reaches these and the executable bit
+    # is not a contract worth relying on, so the interpreter is named.
+    #
+    # ⚠ ONE FAILURE DOES NOT END THE CEREMONY, AND ONE FAILURE IS NOT PROOF OF
+    # ANYTHING. These eight are run as one gate, and at least one of them
+    # (`check-temp-dir-census.sh`) is DOCUMENTED in its own header as a
+    # whole-temp-dir delta whose intended failure mode is "a VISIBLE FALSE
+    # POSITIVE (a foreign process writing into the temp dir mid-bracket)". On a
+    # busy machine that fires here as often as it fires nowhere: measured on this
+    # box, the sweep reported `check-temp-dir-census.test.sh failed` on one
+    # consecutive run and passed on the very next, with the same tree and no
+    # edits between. A ceremony that aborts on that is a ceremony the operator
+    # learns to re-run until it goes green, which is worse than one that names
+    # the flake.
+    #
+    # So: run ALL of them, report EVERY failure with its path, and still refuse
+    # (1). Nothing is softened — the run does not pass — but the operator gets
+    # the complete list and can tell a real regression from the documented
+    # false positive in one read instead of re-running eight suites to find out.
     if ! bash "$path" >/dev/null 2>&1; then
-      printf 'error: the harness %s failed — run it directly to see why\n' "$path" >&2
+      printf 'error: the harness %s failed\n' "$path" >&2
+      printf '       re-run it directly to see why:  bash %s\n' "$path" >&2
+      printf '       (a temp-dir-census failure may be the documented false positive —\n' >&2
+      printf '        that guard watches the WHOLE temp dir and a foreign writer mid-run\n' >&2
+      printf '        is a false positive it is designed to report, not a leak)\n' >&2
       failed=$((failed + 1))
     fi
   done
@@ -447,10 +573,10 @@ check_no_dirty_package_inputs() {
 #
 # Two halves, because they fail differently. A detached HEAD has no branch to
 # push, so the SHA on crates.io corresponds to nothing on GitHub. An attached HEAD
-# that is AHEAD of its upstream has a branch but no server-side commit: the run
-# publishes a commit nobody can open a review against, and `publish-crates.yml`
-# checks out the ref it was dispatched on, which on GitHub is the PUSHED ref — so
-# the bytes would not even be the ones this machine has.
+# that is AHEAD of its upstream has a branch but no server-side commit: the
+# ceremony publishes bytes that exist in no pushed ref, so the version now on
+# crates.io cannot be traced to anything a reviewer can open — and crates.io has
+# no delete, so that gap is permanent.
 #
 # `git rev-parse` is read via a sentinel because it prints the literal string
 # `HEAD` for a detached HEAD and FAILS (exit 128) with no upstream configured;
@@ -513,7 +639,8 @@ check_head_is_reviewable() {
   if [[ "$track" == *ahead* ]]; then
     {
       printf 'error: branch %s is not fully pushed (%s)\n' "$branch" "$track"
-      printf 'the commit that would be published exists only here; publish-crates.yml checks out the ref GitHub has\n'
+      printf 'the commit that would be published exists only on this machine, so the version\n'
+      printf 'would not be traceable to anything a reviewer can open once it is up\n'
       printf 'push the branch and re-run\n'
     } >&2
     return 1
@@ -531,11 +658,13 @@ check_head_is_reviewable() {
 check_registry_token_present() {
   if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
     {
-      printf 'error: CARGO_REGISTRY_TOKEN is not set\n'
-      printf 'it is an ENVIRONMENT-SCOPED secret on the crates-io-publish environment in\n'
-      printf '.github/workflows/publish-crates.yml — create the environment with required reviewers,\n'
-      printf 'then add the secret to that environment (a workflow cannot create either one)\n'
-      printf 'locally, export it for this one run:  CARGO_REGISTRY_TOKEN=… bash scripts/check-publish-ready.sh\n'
+      printf 'error: CARGO_REGISTRY_TOKEN is not set in this shell\n'
+      printf 'this is expected: the token lives in the owner'\''s interactive session on purpose, and\n'
+      printf 'there is no ~/.cargo/credentials.toml by design. Export it for this one ceremony:\n'
+      printf '  export CARGO_REGISTRY_TOKEN=…   # your own crates.io API token\n'
+      printf 'then re-run. Do NOT write it to a file, a git-tracked script, or CI secrets —\n'
+      printf 'the whole point of the local ceremony is that it never leaves this session.\n'
+      printf '(This check only tests presence. It never reads, prints or logs the value.)\n'
     } >&2
     return 1
   fi
@@ -619,9 +748,10 @@ check_registry_versions_absent() {
 #
 # The whole reason this file is a file. A dry-run packages, resolves, and COMPILES
 # the crate exactly as a publish would, then aborts before uploading — so a
-# missing file, a `readme` field pointing at a file that is not in the repo, a
-# path dep that does not carry a version, or a compile error under the packaged
-# file set all surface here, on a PR, at no cost and with no token.
+# missing file, a path dep that does not carry a version, or a compile error under
+# the packaged file set surfaces here, at no cost and with no token, BEFORE a
+# version number is burned. It is the only check in this script that sees what a
+# CONSUMER would resolve, which is also the source of its ceiling below.
 #
 # `--allow-dirty` is NOT passed. It would make this pass on a tree that cannot be
 # published, and check 3 already refuses that tree — so a dry-run that needed the
@@ -652,24 +782,50 @@ check_registry_versions_absent() {
 # make green, which is the always-red failure `check-file-size.sh`'s header warns
 # about.
 #
+# Re-measured after the CI step was removed, same repo, same version, same cargo,
+# and the sibling that each one could not find is NOT always core:
+#
+#     core     -> exit 0     (the only answerable one; 52 files, compiles)
+#     web      -> exit 101   no matching package named `…-core` found
+#     codemode -> exit 101   no matching package named `…-core` found
+#     coding   -> exit 101   no matching package named `…-core` found
+#     mcp      -> exit 101   no matching package named `…-coding` found
+#     worker   -> exit 101   no matching package named `…-codemode` found
+#     umbrella -> exit 101   no matching package named `…-codemode` found
+#
+# Which is also why the ORDER matters and is not merely conventional: each crate
+# fails on its own first unpublished dependency, so the sweep's output tells the
+# operator which sibling is still missing — the registry's state read straight
+# back out of cargo.
+#
 # The two modes, and which one is honest:
 #
-#   `sequential`  (default, and what CI uses) — dry-run every crate that is NOT
-#                 yet on the registry. Before the first publish that is exactly
-#                 one crate: core. The other six are printed as SKIPPED WITH A
-#                 REASON, never as a silent pass and never as a failure.
-#   `packed`      (what the publish workflow uses AFTER a partial failure) —
-#                 dry-run every crate. Now legal, because the siblings ARE on the
+#   `sequential`  (default) — dry-run every crate the registry check ANSWERED as
+#                 free, and attempt the rest. Before the first publish that is
+#                 one crate dry-run (core) and six attempted, which is why a real
+#                 first ceremony wants `--expect-unresolvable` so the six are
+#                 reported UNANSWERABLE rather than failed. After a partial
+#                 failure, some siblings are up and more crates become answerable.
+#   `packed`      — dry-run every crate. Legal only once the siblings ARE on the
 #                 registry and cargo resolves them locally. This is the mode that
-#                 lets a half-published family be finished safely.
+#                 lets a half-published family be finished safely, and it is
+#                 re-derived automatically from the registry check's answer rather
+#                 than asked for.
 #
 # ⚠ WHAT NEITHER MODE COVERS, SAID PLAINLY: the six siblings' packaging is never
 # proved before the first publish. The substitute is `cargo package --list` per
-# crate, which proves the FILE SET (the `readme`-pointing-at-a-missing-file class
-# of hard error, the `include`/`exclude` class) without a registry lookup — a
-# real check, and not the compile check. The compile check for a sibling happens
-# in the workspace's own `cargo test` / `cargo clippy --all-targets`, which build
-# it from source.
+# crate, which proves the FILE SET without a registry lookup. It runs 7/7, exits 0
+# for all seven today, and needs no token — but MEASURE ITS LIMIT TOO, because the
+# comment that used to claim it catches the `include`/`exclude` class is WRONG:
+# adding `exclude = ["src/**/*.rs"]` to the umbrella's `[package]` drops every
+# source file from the listing and `cargo package --list` STILL EXITS 0 (it lists
+# 6 files instead of 8, and cargo only refuses to UPLOAD when a package has no
+# `src/lib.rs` — at publish time, not at list time). So the file-set check proves
+# the file set is what it is, and catches nothing about whether that set is
+# sufficient. Keep it as a description of the tree, not as a gate; the compile
+# proof for the other six is the workspace's own `cargo test` and
+# `cargo clippy --all-targets`.
+#
 # Set by `check_dry_runs` and read by `check_all`: how many crates the sweep
 # actually dry-ran. A global rather than a return value because the function
 # already returns a status, and a second channel is what keeps "how many ran" from
@@ -700,19 +856,18 @@ check_dry_runs() {
     # ⚠ THE CONDITION IS `state == free` AND NOT `mode == sequential`, AND THE
     # DISTINCTION IS THE WHOLE POINT. "free" means the registry check ANSWERED and
     # said this name is not there — the one case where skipping is honest. Anything
-    # else (an unknown answer, or the registry check skipped entirely, which is
-    # what CI does) means the question was never asked, so the dry-run is ATTEMPTED
-    # and its failure is FATAL: on a publish run a crate cargo cannot resolve is a
-    # real defect, and `set -e` in the workflow makes the first one stop the run
-    # before the next crate is uploaded.
+    # else (an unknown answer, or the registry check skipped entirely) means the
+    # question was never asked, so the dry-run is ATTEMPTED and, without
+    # `--expect-unresolvable`, its failure is FATAL: on the real upload a crate
+    # cargo cannot resolve is a defect worth stopping for before the next crate
+    # goes up.
     # ⚠ THE CONDITION, AND THE THREE MEASUREMENTS THAT PICKED IT.
     #
     # `--published-only` means "attempt only the crates that ARE on the registry".
-    # Written as a bare override (`published_only || …`) it skipped ALL SEVEN on a
-    # CI run, because the registry check is skipped there and no crate is known to
-    # be taken — measured: "0 dry-run(s) run, 7 skipped", a green run that checked
-    # nothing, which is the permanently-green shape this whole file exists to
-    # prevent.
+    # Written as a bare override (`published_only || …`) it skipped ALL SEVEN
+    # whenever the registry check was skipped and no crate is known to be taken —
+    # measured: "0 dry-run(s) run, 7 skipped", a green run that checked nothing,
+    # which is the permanently-green shape this whole file exists to prevent.
     #
     # Written as `mode == sequential && state == free` it skipped the six and
     # CHECKED NOTHING EITHER, for the same reason: with the registry check skipped,
@@ -720,10 +875,10 @@ check_dry_runs() {
     #
     # So the rule is "the registry check ANSWERED and said free", and a crate whose
     # state is UNKNOWN is attempted. That is the conservative reading in both
-    # directions: on a PR it checks the one crate cargo can resolve (core) and
-    # fails loudly on the six, which is why the CI call site pairs it with
-    # `--expect-unresolvable` below; on a publish run it checks every crate and
-    # `set -e` stops at the first real failure.
+    # directions: it checks the one crate cargo can resolve (core) and does not
+    # silently excuse the six — which is why a first ceremony pairs it with
+    # `--expect-unresolvable` below, so the six are REPORTED unanswerable rather
+    # than either passed or failed.
     if [[ "$state" == "free" ]]; then
       printf 'dry-run %d/%d: SKIPPED — %s\n' "$i" "${#PUBLISH_ORDER[@]}" "$name"
       printf '             its siblings are not on crates.io yet, so cargo would resolve\n'
@@ -734,8 +889,8 @@ check_dry_runs() {
       printf '             the meantime its FILE SET is checked by `cargo package --list`\n'
       printf '             below, and its CODE by the workspace own cargo test and clippy.\n'
       if [[ "$published_only" == true ]]; then
-        printf '             (--published-only: this call site asked for the crates that ARE\n'
-        printf '              on the registry, which is the honest reading on a pull request.)\n'
+        printf '             (--published-only: this call site asked for only the crates the\n'
+        printf '              registry check ANSWERED as free, which is the one honest skip.)\n'
       fi
       skipped_n=$((skipped_n + 1))
       continue
@@ -759,11 +914,12 @@ check_dry_runs() {
     elif [[ "$expect_unresolvable" == true ]] &&
       printf '%s\n' "$dry_output" | grep -q 'no matching package named'; then
       # The registry-resolution failure, and nothing else. A crate whose siblings
-      # are not on crates.io cannot be dry-run, and on a PR that is the state of
-      # the world rather than a defect. Printed as UNANSWERABLE with the reason,
-      # never as a silent skip.
+      # are not on crates.io cannot be dry-run, and before the first upload that is
+      # the state of the world rather than a defect. Printed as UNANSWERABLE with
+      # the reason, never as a silent skip and never as a failure.
       printf 'UNANSWERABLE: %s — cargo resolves its sibling dependencies against the\n' "$name"
-      printf '              registry, and they are not published yet (expected on a PR)\n'
+      printf '              registry, and they are not on crates.io yet. Expected until the\n'
+      printf '              first publish lands; not a pass and not a defect either.\n'
       skipped_n=$((skipped_n + 1))
     else
       printf 'error: the dry-run for %s failed — a real publish of it would fail too\n' "$name" >&2
@@ -804,14 +960,14 @@ check_dry_runs() {
   fi
   dry_run_checked="$checked"
   # ⚠ THE FLOOR. A sweep that answered NOTHING is a refusal (2), not a pass: the
-  # `--expect-unresolvable` downgrade exists to keep a PR green over six crates
-  # whose siblings are unpublished, and the failure mode it could cause is a sweep
-  # that skipped everything and printed green. Measured, in two wrong forms, before
-  # this line existed.
+  # `--expect-unresolvable` downgrade exists so six unanswerable crates do not
+  # stop a ceremony, and the failure mode it could cause is a sweep that skipped
+  # EVERYTHING and printed green. Measured, in two wrong forms, before this line
+  # existed.
   if (( checked == 0 )); then
     printf 'error: the dry-run sweep answered NOTHING for any of the %d crates\n' "${#PUBLISH_ORDER[@]}" >&2
-    printf '       refusing to certify a set that was not checked. If this is a pull request,\n' >&2
-    printf '       the expected answer is ONE dry-run (the graph root) and six unanswerable —\n' >&2
+    printf '       refusing to certify a set that was not checked. Before the first publish the\n' >&2
+    printf '       expected answer is ONE dry-run (the graph root, core) and six UNANSWERABLE —\n' >&2
     printf '       zero means something is wrong with the checkout, not with the registry.\n' >&2
     return 2
   fi
@@ -822,13 +978,14 @@ check_dry_runs() {
     # "7 of 7 crates were dry-run" off the SKIP counter, which is the one number in
     # this function that must not be confused with the one that matters. A green
     # run here does NOT mean all seven compile as published crates; it means the
-    # ones that CAN be answered were, and the rest are answered by the publish
-    # workflow's own sweep once the siblings exist on the registry.
-    printf 'note: %d of %d crates were DRY-RUN; %d were skipped because cargo cannot\n' \
+    # ones that CAN be answered were, and the rest become answerable only once
+    # their siblings are on the registry — which is the state this very ceremony
+    # creates, one crate at a time.
+    printf 'note: %d of %d crates were DRY-RUN; %d were UNANSWERABLE because cargo cannot\n' \
       "$checked" "${#PUBLISH_ORDER[@]}" "$skipped_n"
-    printf 'note: resolve them until their siblings are on crates.io. The skipped ones are\n'
-    printf 'note: checked by the publish workflow after the first upload, and by\n'
-    printf 'note: `cargo package --list` above for their file set.\n'
+    printf 'note: resolve them until their siblings are on crates.io. Each one becomes\n'
+    printf 'note: dry-runnable once the sibling it names is published, so re-run this after\n'
+    printf 'note: the first upload: the answerable count should rise.\n'
   fi
   return 0
 }
@@ -865,7 +1022,8 @@ engine_version_from_manifests() {
   printf '%s\n' "$first"
 }
 
-# `check_all` — everything, in order. Called by CI and by the publish workflow.
+# `check_all` — everything, in order. Called by the operator, from the repo root,
+# immediately before the first upload — and by the self-test's driver.
 #
 # ⚠ NO `die` INSIDE THIS FUNCTION, AND THAT IS NOT A STYLE CHOICE. `die` EXITS
 # the process, and `check_all` is re-invoked from the self-test's driver, so a
@@ -976,11 +1134,37 @@ check_all() {
   # run that skipped six of them is not "ready", it is "the answerable part is
   # green" — and a READY line that overstates is the same class of lie as a guard
   # that cannot fail.
+  #
+  # ⚠ AND IT STILL EXITS 0, WHICH IS DELIBERATE AND IS THE ONE THING AN OPERATOR
+  # MUST UNDERSTAND ABOUT THIS SCRIPT. Six unanswerable crates are not a defect
+  # and not a refusal: nothing failed, and exit 1 or 2 here would tell the operator
+  # to go fix something that cannot be fixed until the first upload happens. So the
+  # STATUS says "nothing stopped you" and the VERDICT LINE says "and not everything
+  # was actually checked". Both halves are load-bearing; reading only the status is
+  # how a first ceremony would be mistaken for a fully-verified one.
+  #
+  # ⚠ A SKIPPED SWEEP IS NOT THE SAME VERDICT AS AN UNANSWERABLE ONE, AND THE TWO
+  # MUST NOT SHARE A WORD. `--skip-dry-run` (and the self-test's fixture cases,
+  # which have no compiler) means check 7 never ran, so saying "the rest are
+  # unanswerable" and "the file set of all 7 was checked" would be two false
+  # statements about work that was not done. It is reported as NOT CHECKED and
+  # still exits 0, because a named skip is not a failure — but it never borrows
+  # the unanswerable wording, which describes a real ceiling the operator cannot
+  # lift.
+  if [[ "$skip_dry_run" == true ]]; then
+    printf 'NOT CHECKED: %s — the dry-run sweep was SKIPPED BY REQUEST (--skip-dry-run)\n' "$version"
+    printf 'checks 1-6 ran and passed; check 7 did not run at all, so NOTHING here is a\n'
+    printf 'statement about whether these seven would package or compile as published crates.\n'
+    printf 'this exit code 0 is "no check failed", NOT "the set is verified".\n'
+    return 0
+  fi
   if (( dry_run_checked < ${#PUBLISH_ORDER[@]} )); then
     printf 'NOT READY YET: %s — %d of %d crates were dry-run, the rest are unanswerable until their siblings are published\n' \
       "$version" "$dry_run_checked" "${#PUBLISH_ORDER[@]}"
     printf 'the file set of all %d was checked; the COMPILE of the rest is the workspace own cargo test and clippy\n' \
       "${#PUBLISH_ORDER[@]}"
+    printf 'this exit code 0 means checks 1-6 passed and nothing failed — it does NOT mean all seven were verified.\n'
+    printf 'before the FIRST upload this is the expected shape: core dry-runs, the other six cannot.\n'
     return 0
   fi
   printf 'READY: %s %s is publishable, all %d, in order\n' "$version" "${PUBLISH_ORDER[*]}" "${#PUBLISH_ORDER[@]}"
@@ -1221,8 +1405,9 @@ FIXTURE
 # ── the cases ────────────────────────────────────────────────────────────────
 #
 # `--skip-harness-tests --skip-dry-run` are the ONLY two flags a case passes: the
-# eight harnesses are proved by CI's own steps (and by case (i), which proves the
-# enumeration cannot silently be empty), and a dry-run needs a compiler and a
+# eight harnesses are proved by case (i), which proves the enumeration cannot
+# silently be empty (and re-running eight suites inside nine cases would multiply
+# the runtime for no new information), and a dry-run needs a compiler and a
 # network that a fixture tree does not have. Every OTHER check runs for real
 # against the fixture, so a case is a state change and not a stub.
 run_self_test() {
@@ -1250,8 +1435,8 @@ run_self_test() {
   cat >"$driver" <<'DRIVER'
 #!/usr/bin/env bash
 # The harness's driver. It sources the SHIPPED script and calls the SAME
-# `check_all` that CI and the publish workflow call, so a case exercises the
-# shipped logic and never a copy of it.
+# `check_all` the operator calls, so a case exercises the shipped logic and never
+# a copy of it.
 set +u
 set -e
 # shellcheck disable=SC1090
@@ -1354,8 +1539,8 @@ DRIVER
       "$driver" "$dirty" --skip-harness-tests --skip-dry-run
 
   # (e) An ATTACHED branch that is AHEAD of its upstream -> 1. The commit to be
-  # published exists only here, and `publish-crates.yml` checks out the ref
-  # GitHub has — so the artifact would not even be the bytes certified.
+  # published exists only here, so the version that goes up would not be traceable
+  # to any ref GitHub has — and crates.io cannot take it back.
   local ahead="$self_test_root/ahead"
   plant_git_fixture "$ahead" 0.12.12
   printf 'y\n' >>"$ahead/file.txt"
@@ -1427,10 +1612,10 @@ DRIVER
   #     (measured at 0.12.12, cargo 1.99.0). A run that reports "0 dry-run(s) run"
   #     on that tree is the vacuous shape, and the script refuses it.
   #
-  # (j) The publish order, printed, is the seven names in the stated order. The
-  # workflow's publish loop READS this, so a reordered or truncated list would
-  # publish the umbrella before its siblings — an unrecoverable state, and the
-  # one thing the order exists to prevent.
+  # (j) The publish order, printed, is the seven names in the stated order. A
+  # publish loop READS this, so a reordered or truncated list would publish the
+  # umbrella before its siblings — an unrecoverable state, and the one thing the
+  # order exists to prevent.
   local order want_order
   order="$(bash "$script" --print-order)"
   want_order="$(printf '%s\n' \
