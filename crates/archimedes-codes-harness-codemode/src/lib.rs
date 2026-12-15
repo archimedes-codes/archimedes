@@ -5,6 +5,6 @@ pub mod engine;
 
 pub use bridge::{
     callable_specs_with, exec_codemode, interactive_args, matches_query, CodemodeGateOutcome,
-    CodemodeHost, CodemodeMcpTool,
+    CodemodeHost, CodemodeMcpTool, FetchRequest,
 };
 pub use engine::{race_turn, CodemodeEngine, EngineError, EngineLimits, ScriptEnd};

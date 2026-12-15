@@ -148,11 +148,24 @@ const BASH_DESCRIPTION: &str = "Run a shell command (cmd.exe /d /s /c; the strin
 /// on what an earlier call returned. It also states the one thing a script
 /// cannot do — `mcp` action `auth` — so a model does not discover the refusal by
 /// trying it mid-script.
+///
+/// The `fetch(url, opts)` sentence names a JS GLOBAL and says what it is for in
+/// terms of FETCHING. `src-tauri/src/agent/host_tools/specs.rs:54-55` already
+/// prescribes exactly this for the web surface — say "fetch" / "load" / "show", never
+/// "read" — and a sentence about *fetching* rather than *reading* is the only
+/// phrasing that survives the ban while still being the useful one. The sentence also
+/// states the two facts a model cannot infer: a global is not a tool (so it is absent
+/// from `ALL_TOOLS` and from `searchTools`), and a refusal resolves as
+/// `{isError: true}` instead of throwing.
 const CODEMODE_DESCRIPTION: &str = "Evaluate a JavaScript program and return its final \
     value. The program runs in an embedded JavaScript VM with memory, stack and wall-clock \
     limits; those limits bound the run, they are not a permission boundary. The program may \
     call any built-in or MCP tool through `tools.<name>(args)`, await them like any Promise, \
     and discover the full callable set through `ALL_TOOLS` / `searchTools` / `describeTool`. \
+    It also has a `fetch(url, opts)` global that fetches over HTTP with \
+    `{ method, headers, body }` and resolves `{ status, url, contentType, body }`; a global \
+    is not a tool, so it is absent from `ALL_TOOLS` and from `searchTools`, and a refused \
+    method or header RESOLVES as `{ isError: true, text }` rather than throwing. \
     Every nested call passes the same policy gate as a direct call, so a script cannot \
     reach past a denial — and a script that calls a gated tool in a loop can prompt you \
     once per call. PREFER this tool for MCP servers: each nested call costs no turn of its \

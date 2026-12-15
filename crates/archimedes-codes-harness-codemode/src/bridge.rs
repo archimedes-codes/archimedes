@@ -31,6 +31,36 @@ const MCP_TIMEOUT: Duration = Duration::from_secs(60);
 /// Post-script drain cap for unawaited nested calls.
 const ORPHAN_DRAIN: Duration = Duration::from_secs(30);
 
+/// The row's `args`. `request.headers` is a `Vec<(String, String)>`, which serde
+/// serialises as an ARRAY OF PAIRS. Flatten it to a JSON object here so a
+/// transcript reader sees `{"content-type": "text/html"}` rather than a list of
+/// two-element arrays.
+fn arguments_json(request: &FetchRequest) -> Value {
+    let mut headers = serde_json::Map::new();
+    for (k, v) in &request.headers {
+        headers.insert(k.clone(), Value::String(v.clone()));
+    }
+    json!({
+        "url": request.url,
+        "method": request.method,
+        "headers": Value::Object(headers),
+    })
+}
+
+/// The row's `text`: status line, content type, then the body. Keep it terse.
+///
+/// Reached ONLY on the `Ok` half of [`CodemodeHost::dispatch_fetch`]; a refusal
+/// arrives as `Err(String)` and becomes a `ToolResult::fail` before this runs.
+fn render_fetch(value: &Value) -> String {
+    let status = value.get("status").and_then(Value::as_u64).unwrap_or(0);
+    let ctype = value
+        .get("contentType")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let body = value.get("body").and_then(Value::as_str).unwrap_or("");
+    format!("HTTP {status} {ctype}\n\n{body}")
+}
+
 /// Pure MCP tool metadata surfaced to `searchTools` and `describeTool` without
 /// coupling `archimedes-codes-harness-codemode` to `archimedes-codes-harness-mcp`.
 #[derive(Debug, Clone)]
@@ -38,6 +68,18 @@ pub struct CodemodeMcpTool {
     pub name: String,
     pub description: Option<String>,
     pub input_schema: Value,
+}
+
+/// One `fetch()` request from a script, spelled entirely in codemode-owned types so
+/// `archimedes-codes-harness-codemode` keeps depending ONLY on `archimedes-codes-harness-core`
+/// (bridge.rs:5-7). `headers` is a Vec, NOT a HashMap: a HashMap's iteration order
+/// would make the header set non-deterministic across runs.
+#[derive(Debug, Clone)]
+pub struct FetchRequest {
+    pub url: String,
+    pub method: Option<String>,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
 }
 
 /// Gate verdict returned by [`CodemodeHost::gate_nested`].
@@ -58,6 +100,28 @@ pub trait CodemodeHost: Send + Sync {
 
     /// Whether `name` is callable from inside a codemode script (`ScriptAccess::Allowed`).
     fn is_script_callable(&self, name: &str) -> bool;
+
+    /// Which tool name the host uses to mean "a script may reach the network",
+    /// or `None` when this host has no such notion.
+    ///
+    /// `fetch()` is a JS GLOBAL and not an advertised tool, so `is_tool_enabled("fetch")`
+    /// has never heard of it and the enabled-tools filter cannot gate it by name. The
+    /// name this returns is therefore the PROXY the filter uses: the global is honoured
+    /// only while that tool is still on the session's allow-list.
+    ///
+    /// It answers `fetch_content` because that is the engine built-in whose `Mode::Raw`
+    /// path already calls `safe_fetch` (`archimedes-codes-harness-web/src/extract/mod.rs`),
+    /// and ADR 0146's whole argument for the global is that "a script can already reach
+    /// the network today" THROUGH IT. When a user removes `fetch_content` from
+    /// `enabled_tools` they have removed the network, and the global must go with it —
+    /// otherwise a session configured `["codemode", "read"]` keeps a second, wider door
+    /// (write methods, headers, a request body) open behind a tool the user disabled.
+    /// ADR 0146 says `fetch` is ungated because the policy vocabulary (`POLICIED_TOOLS`,
+    /// `PolicyDirection`) is path-shaped and cannot express egress; that is a claim about
+    /// the POLICY gate, not about the ALLOW-LIST, and this is the allow-list half.
+    fn network_gate_tool(&self) -> Option<&'static str> {
+        None
+    }
 
     /// Run the host's policy / permission gate for a nested call.
     fn gate_nested<'a>(
@@ -87,6 +151,24 @@ pub trait CodemodeHost: Send + Sync {
         turn: &'a CancellationToken,
         timeout: Duration,
     ) -> BoxFuture<'a, Result<Vec<CodemodeMcpTool>, String>>;
+
+    /// Run one `fetch()` global request against the host's egress funnel.
+    ///
+    /// Returns the four-key contract `{status, url, contentType, body}` or the
+    /// refusal sentence. The `Ok` half is a `serde_json::Value`, NOT a host type:
+    /// this crate depends on neither `-web` nor `reqwest`, so the value crosses the
+    /// seam as JSON and the caller's `-web` types stay theirs. `Err` is a REFUSAL
+    /// that RESOLVES as `isError: true` in JS — it never throws (a throw would
+    /// reject the script's top-level promise).
+    ///
+    /// Both lifetimes are named explicitly, as every other method on this trait
+    /// does: with elision `'_` resolves to ONE lifetime and an impl body that holds
+    /// `&self` past the `&Token` borrow fails to compile.
+    fn dispatch_fetch<'a>(
+        &'a self,
+        request: FetchRequest,
+        turn: &'a CancellationToken,
+    ) -> BoxFuture<'a, Result<Value, String>>;
 }
 
 /// Argument-level script exclusion: `mcp` `action: "auth"` opens the user's
@@ -223,6 +305,13 @@ enum HostRequest {
         name: String,
         respond: oneshot::Sender<String>,
     },
+    /// A `fetch()` global request. Carries the SAME `oneshot::Sender<String>` as the
+    /// three variants above — a JSON string, not a `Result` — so the JS side
+    /// `JSON.parse`s it the way `searchTools` does.
+    Fetch {
+        request: FetchRequest,
+        respond: oneshot::Sender<String>,
+    },
 }
 
 struct WallClock {
@@ -308,6 +397,62 @@ globalThis.searchTools = async function (query, opts) {
 };
 globalThis.describeTool = async function (name) {
   return JSON.parse(await __codemodeDescribeTool(String(name)));
+};
+// A real JS global, not a tool binding: `ALL_TOOLS` is the advertised spec set, and
+// a global is not a spec, so `searchTools` / `describeTool` will never show this one
+// (the discoverability cost is named in ADR 0146 and in codemode-known-gaps).
+//
+// It returns a PLAIN OBJECT with exactly four keys — `status`, `url`, `contentType`,
+// `body` — and NOT the uniform `{text, isError, details}` triple, because that triple
+// is the shape of a TOOL call's answer and this is not a tool: `Response` does not
+// exist in the realm either, so faking one would drag `Headers` with it. No
+// `truncated` (safe_fetch never truncates), no `byteLength` (bytes versus JS's
+// UTF-16 code units diverge on any non-ASCII body), no `encoded` (the response header
+// map does not exist, so `Content-Encoding` is discarded and the gap is undetectable).
+//
+// A refusal RESOLVES as an object carrying `isError: true` and the refusal sentence in
+// `text` — it never throws. A throw would reject the script's top-level promise, which
+// interacts badly with the `Promise.all` batching this crate's tests pin; and the
+// host's answer is already the uniform triple as a JSON string, so a refusal arrives
+// ready-formed and a success is the four keys re-wrapped into it.
+globalThis.fetch = async function (url, opts) {
+  var options;
+  try {
+    options = (opts === undefined || opts === null) ? "{}" : JSON.stringify(opts);
+  } catch (e) {
+    return { text: "fetch options are not JSON-serializable: " + String(e),
+             isError: true, details: {} };
+  }
+  if (typeof options !== "string") { options = "{}"; }
+  // `String(url)` so a non-string cannot silently become the literal "undefined"
+  // and be requested as a relative path.
+  var answer = JSON.parse(await __codemodeFetch(String(url), options));
+  // A REFUSAL CARRIES `{text, isError, details}` AND NOT THE FOUR KEYS — so check
+  // `isError` BEFORE reading `body`. `details` is `{}` on a refusal, which includes a
+  // CANCELLED turn: `spawn_fetch`'s pre-await short-circuit settles with
+  // `cancelled_tool_result()`, whose `details` is `None` and therefore serialises to
+  // `json!({})`, so `await fetch(u)` on a torn-down turn resolves
+  // `{text: "cancelled", isError: true, details: {}}`. A script doing `r.body.length`
+  // without checking `isError` first gets a `TypeError`.
+  //
+  // That is DELIBERATE and is not a bug to fix here: every `tools.*` refusal has the
+  // same three-key shape (the card's Decision 5 — a refusal is a sentence, not a
+  // result), the turn is already being torn down, and inventing a four-key cancellation
+  // object would make `fetch` the one door whose refusal lies about its shape. Recorded
+  // in `codemode-known-gaps.md` §11.
+  if (answer.isError === true) { return answer; }
+  // THE FOUR KEYS COME OUT OF `answer.details`, NOT OFF `answer` ITSELF. The host
+  // answers the uniform `{text, isError, details}` triple — the same envelope every
+  // `tools.*` binding uses — and the four-key object the script sees is the row's
+  // `details`, which is the fetch's own `{status, url, contentType, body}`.
+  //
+  // Reading `answer.status` instead of `answer.details.status` is NOT a type error and
+  // NOT a silent `undefined` on the object's keys: it produces an object whose four
+  // keys are all present and all `undefined`, which `JSON.stringify` then drops
+  // entirely, so the script sees `{}`. Measured, and the reason this sentence exists.
+  var result = answer.details;
+  return { status: result.status, url: result.url, contentType: result.contentType,
+           body: result.body };
 };
 globalThis.__codemodeStringify = function (value) {
   if (typeof value === "string") { return value; }
@@ -414,7 +559,7 @@ fn install_world(
             }),
         ),
     )?;
-    let tx = request_tx;
+    let tx = request_tx.clone();
     globals.set(
         "__codemodeDescribeTool",
         rquickjs::Function::new(
@@ -432,13 +577,160 @@ fn install_world(
         ),
     )?;
 
+    // The `fetch` global's Rust half. It is a SECOND insertion site from the JS
+    // wrapper in `PRELUDE`: this binding runs before `ctx.eval(PRELUDE)` below, and
+    // the wrapper is what a script actually calls.
+    //
+    // It MUST be `function::Async` and must never become a blocking binding:
+    // `run_script` drives the script through `engine.context().async_with(...)`, and
+    // that future holds the runtime's inner lock across `Poll::Pending` — which is
+    // why every host interaction here hands work to the tokio side over `mpsc` and
+    // awaits a `oneshot` instead. Rust I/O inside the parked context deadlocks
+    // against the runtime lock.
+    //
+    // The host's answer is the uniform `{text, isError, details}` triple as a JSON
+    // STRING, so the wrapper can `JSON.parse` it exactly as `searchTools` does —
+    // there is no second envelope for `fetch` to decode.
+    let tx = request_tx;
+    globals.set(
+        "__codemodeFetch",
+        rquickjs::Function::new(
+            ctx.clone(),
+            rquickjs::function::Async(move |url: String, opts_json: String| {
+                let tx = tx.clone();
+                async move {
+                    // `opts` is a JSON OBJECT here: the wrapper already stringified
+                    // it, so anything unparseable means the JS side was bypassed and
+                    // the host must not invent an options set. Refuse loudly rather
+                    // than fetching with silently-defaulted options.
+                    let options = match serde_json::from_str::<Value>(&opts_json) {
+                        Ok(value) if value.is_object() => value,
+                        _ => {
+                            return rquickjs::Result::Ok(
+                                json!({
+                                    "text": "fetch options must be a plain object of \
+                                             JSON values",
+                                    "isError": true,
+                                    "details": {},
+                                })
+                                .to_string(),
+                            )
+                        }
+                    };
+                    let headers = match fetch_headers(&options) {
+                        Ok(headers) => headers,
+                        Err(refusal) => {
+                            return rquickjs::Result::Ok(
+                                json!({"text": refusal, "isError": true, "details": {}})
+                                    .to_string(),
+                            )
+                        }
+                    };
+                    let request = FetchRequest {
+                        url,
+                        method: options
+                            .get("method")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        headers,
+                        body: match options.get("body") {
+                            None | Some(Value::Null) => None,
+                            // A body is text as JS spells it; the host turns it into
+                            // bytes. A non-string is refused rather than stringified,
+                            // so `{body: {}}` cannot become `"[object Object]"`.
+                            Some(Value::String(text)) => Some(text.clone()),
+                            Some(_) => {
+                                return rquickjs::Result::Ok(
+                                    json!({
+                                        "text": "fetch `body` must be a string",
+                                        "isError": true,
+                                        "details": {},
+                                    })
+                                    .to_string(),
+                                )
+                            }
+                        },
+                    };
+                    // THE ENVELOPE, spelled out rather than left to inference. The
+                    // binding answers a JSON STRING, and every one of the four exits
+                    // below produces one: a refusal, a dead host, a dropped sender, and
+                    // the host's own reply. A missing `.to_string()` here would hand
+                    // the `Row` to `IntoJs` instead — which serialises it as `{}` — and
+                    // the script would see a four-key-shaped object whose every value is
+                    // `undefined`, with no error anywhere. That failure is silent, so
+                    // `fetch_returns_the_status_and_body_of_a_200` asserts the four
+                    // VALUES and not merely the four key names.
+                    let (respond, answer) = oneshot::channel();
+                    if tx.send(HostRequest::Fetch { request, respond }).is_err() {
+                        return rquickjs::Result::Ok(
+                            json!({
+                                "text": "codemode: the script host is no longer running",
+                                "isError": true,
+                                "details": {},
+                            })
+                            .to_string(),
+                        );
+                    }
+                    match answer.await {
+                        Ok(text) => rquickjs::Result::Ok(text),
+                        Err(_) => rquickjs::Result::Ok(
+                            json!({"text": "cancelled", "isError": true, "details": {}})
+                                .to_string(),
+                        ),
+                    }
+                }
+            }),
+        ),
+    )?;
+
     ctx.eval::<(), _>(PRELUDE)?;
     Ok(())
 }
 
+/// Pull `opts.headers` down to a deterministic `Vec<(name, value)>`.
+///
+/// A `serde_json::Map` preserves the object's own key order when the `preserve_order`
+/// feature is off (it is off here), so the pair vector the host receives is stable
+/// for a given script. `Vec`, never a `HashMap`: a hash iteration order would make
+/// the header SET non-deterministic across runs.
+///
+/// Values are coerced with `to_string()` on JSON scalars (`"text/html"` for a string,
+/// `1` for a number, `true` for a boolean); an object or array value is a refusal,
+/// because there is no header spelling for it that a caller would recognise.
+fn fetch_headers(options: &Value) -> Result<Vec<(String, String)>, String> {
+    let Some(raw) = options.get("headers") else {
+        return Ok(Vec::new());
+    };
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(object) = raw.as_object() else {
+        return Err(
+            "fetch `headers` must be a plain object of string values (or null for none)"
+                .to_string(),
+        );
+    };
+    let mut headers = Vec::with_capacity(object.len());
+    for (name, value) in object {
+        let text = match value {
+            Value::String(text) => text.clone(),
+            Value::Number(number) => number.to_string(),
+            Value::Bool(flag) => flag.to_string(),
+            _ => {
+                return Err(format!(
+                    "fetch header `{name}` has a value that is not a string, number or \
+                     boolean"
+                ))
+            }
+        };
+        headers.push((name.clone(), text));
+    }
+    Ok(headers)
+}
+
 /// Run `args.code` as a JavaScript program in a fresh QuickJS engine, routing
-/// every nested `tools.<name>(args)`, `searchTools`, and `describeTool` call
-/// through [`CodemodeHost`].
+/// every nested `tools.<name>(args)`, `searchTools`, `describeTool` and `fetch`
+/// call through [`CodemodeHost`].
 pub async fn exec_codemode(
     host: &dyn CodemodeHost,
     parent_call_id: &str,
@@ -626,6 +918,16 @@ impl Bridge<'_> {
                     self.emit_live();
                     inflight.push(self.spawn_nested(id, name, arguments, respond));
                 }
+                // The `Call` arm's twin. Register the row HERE and emit the live
+                // frame HERE, not inside `spawn_fetch` — that is the contract
+                // `spawn_nested` already works under.
+                Step::Request(Some(HostRequest::Fetch { request, respond })) => {
+                    let id = format!("{parent}/{seq}");
+                    seq += 1;
+                    self.start_row(&id, "fetch", &arguments_json(&request));
+                    self.emit_live();
+                    inflight.push(self.spawn_fetch(id, request, respond));
+                }
                 Step::Request(Some(HostRequest::Search {
                     query,
                     limit,
@@ -653,18 +955,44 @@ impl Bridge<'_> {
     ) {
         let parent = self.parent_call_id.clone();
         while let Ok(request) = request_rx.try_recv() {
-            let HostRequest::Call {
-                name,
-                arguments,
-                respond,
-            } = request
-            else {
-                continue;
-            };
-            let id = format!("{parent}/{seq}");
-            *seq += 1;
-            self.start_row(&id, &name, &arguments);
-            inflight.push(self.spawn_nested(id, name, arguments, respond));
+            // EXHAUSTIVE, and the exhaustiveness is the point: the shape this replaces
+            // was a `let … else { continue }`, which measured as a SILENT runtime drop
+            // — a variant the drain did not name simply never reached the row book and
+            // nothing (not even a warning on the dropped line) said so. Naming every
+            // variant turns a fifth variant into `error[E0004]` instead.
+            match request {
+                HostRequest::Call {
+                    name,
+                    arguments,
+                    respond,
+                } => {
+                    // UNCHANGED from the `let … else` it replaces: start a row, then
+                    // push `spawn_nested`.
+                    let id = format!("{parent}/{seq}");
+                    *seq += 1;
+                    self.start_row(&id, &name, &arguments);
+                    inflight.push(self.spawn_nested(id, name, arguments, respond));
+                }
+                // Row-less host interactions. `run_script` answers these inline as
+                // they arrive; after the script has ended nobody is awaiting the reply,
+                // so the sender is already gone and there is nothing to do. Naming them
+                // here (rather than a catch-all `else { continue }`) is what makes a
+                // FUTURE variant a compile error instead of a silent drop.
+                //
+                // ⚠ Do NOT "fix" these by answering them the way `run_script` does:
+                // `search_tools` awaits `mcp_list_tools` per server under a 60 s bound,
+                // so inline bodies here would let ONE slow MCP server block this whole
+                // orphan-drain tail, where today they are skipped.
+                HostRequest::Search { respond, .. } | HostRequest::Describe { respond, .. } => {
+                    let _ = respond;
+                }
+                HostRequest::Fetch { request, respond } => {
+                    let id = format!("{parent}/{seq}");
+                    *seq += 1;
+                    self.start_row(&id, "fetch", &arguments_json(&request));
+                    inflight.push(self.spawn_fetch(id, request, respond));
+                }
+            }
         }
         let deadline = tokio::time::Instant::now() + ORPHAN_DRAIN;
         while !inflight.is_empty() {
@@ -702,6 +1030,76 @@ impl Bridge<'_> {
         Box::pin(async move {
             let (result, denied) = self.run_nested(&row).await;
             row.settle(&result, denied);
+            let _ = respond.send(uniform_json(&row).to_string());
+            row
+        })
+    }
+
+    /// The `fetch()` sibling of [`Self::spawn_nested`] — a SIBLING, not a route
+    /// through it.
+    ///
+    /// [`Self::run_nested`] is hard-wired to the tool path (enabled-tools filter →
+    /// unknown-param check → interactive exclusion → policy gate → registry
+    /// dispatch), and a `fetch` row would land on `tool not enabled: fetch` there:
+    /// `fetch` is a JS global, not an advertised tool, so no spec names it and
+    /// `is_tool_enabled` has never heard of it. The corridor is still wanted — the
+    /// row, the live frames, the 30 s orphan-drain tail, cancellation and the
+    /// uniform triple — so the future is built here instead and the CALLER registers
+    /// the row, exactly as both other sites do.
+    fn spawn_fetch(
+        &self,
+        id: String,
+        request: FetchRequest,
+        respond: oneshot::Sender<String>,
+    ) -> NestedFuture<'_> {
+        // Row name is the literal "fetch": `NestedRow::starting` takes a free-form
+        // String tool name, and the row is NOT a tool — it never enters the gate.
+        //
+        // NOTE WHAT THIS FUNCTION DOES *NOT* DO: it does not call `start_row` or
+        // `emit_live`. Neither does `spawn_nested` — in BOTH patterns the CALLER
+        // registers the row before pushing the future (`run_script`'s `Call` arm for
+        // `Call`, and `drain_after_script`'s `Fetch` arm for `Fetch`). So the row is
+        // in the book as `running` before this future is polled, and `settle_row`
+        // moves it to `settled`. Adding `start_row` here would double-register it.
+        let mut row = NestedRow::starting(id, "fetch".to_string(), arguments_json(&request));
+        Box::pin(async move {
+            // THE ALLOW-LIST LEG. `fetch` is a global, so the enabled-tools filter
+            // cannot reach it by name; it is reached THROUGH the host's network proxy
+            // tool instead (see `CodemodeHost::network_gate_tool`). Checked HERE, before
+            // the dispatch, so that BOTH callers are covered by ONE check: `run_script`'s
+            // `Fetch` arm and `drain_after_script`'s `Fetch` arm do not share a helper,
+            // and a guard bolted onto either one alone would leave the other half-open.
+            //
+            // Deliberately settled as an ERROR and not as a DENIAL: `settle` takes
+            // `denied` as a separate bool, and `NestedStatus::Denied` would make this row
+            // read as a POLICY refusal, while the policy gate is precisely what ADR 0146
+            // says has no vocabulary for egress. A refusal is a sentence, and
+            // `isError: true` with `details: {}` is the shape every other `tools.*`
+            // refusal carries — the same three keys a cancelled turn settles with.
+            if let Some(proxy) = self.host.network_gate_tool() {
+                if !self.host.is_tool_enabled(proxy) {
+                    let refusal = ToolResult::fail(
+                        format!(
+                            "network access is disabled for this session (`{proxy}` is not \
+                             on the enabled-tools list), so the `fetch()` global is unavailable"
+                        ),
+                        None,
+                    );
+                    row.settle(&refusal, false);
+                    let _ = respond.send(uniform_json(&row).to_string());
+                    return row;
+                }
+            }
+            if self.turn.is_cancelled() {
+                row.settle(&cancelled_tool_result(), false);
+                let _ = respond.send(uniform_json(&row).to_string());
+                return row;
+            }
+            let result = match self.host.dispatch_fetch(request, self.turn).await {
+                Ok(value) => ToolResult::ok_text(render_fetch(&value), Some(value)),
+                Err(refusal) => ToolResult::fail(refusal, None),
+            };
+            row.settle(&result, false);
             let _ = respond.send(uniform_json(&row).to_string());
             row
         })
@@ -1087,5 +1485,278 @@ mod tests {
             is_error: false,
         };
         assert_eq!(joined_text(&result), "");
+    }
+
+    /// One engine for the `PRELUDE` pins below, with a test-sized memory cap and a
+    /// generous wall clock: `CodemodeEngine::new` is the crate's own constructor, so
+    /// these tests run the REAL realm rather than a stand-in for it.
+    async fn engine_for_prelude_tests() -> CodemodeEngine {
+        let limits = EngineLimits {
+            memory_bytes: 32 * 1024 * 1024,
+            stack_bytes: STACK_BYTES,
+            wall_clock: Duration::from_secs(10),
+        };
+        CodemodeEngine::new(CancellationToken::new(), limits)
+            .await
+            .expect("the engine constructs")
+    }
+
+    /// Evaluate `script` in a context that already holds the `PRELUDE`'s globals, and
+    /// hand back what the script produced:
+    ///
+    /// - the value as a string when it IS a string;
+    /// - `NOT-A-STRING(<js type>)` when it is not, so a guard that leaked `undefined`
+    ///   or `null` is a distinct answer rather than a silent `""`;
+    /// - `THREW: <message>` when the script raises.
+    ///
+    /// The realm is driven through `engine.context().async_with(...)`, NOT through
+    /// `engine.with_context(...)`: the latter forwards to `rquickjs::AsyncContext::with`,
+    /// whose closure is an `FnOnce` and whose own docs say it "can't return a future".
+    /// The `async` block plus the `Box::pin` are copied from `run_script`, which drives
+    /// the script the same way.
+    ///
+    /// The `PRELUDE` is evaluated in its OWN `eval`, after an empty `ALL_TOOLS` catalog
+    /// is installed, because the `PRELUDE` dereferences `ALL_TOOLS` in its
+    /// `for (var __i = 0; …)` loop. An empty catalog is all this pin needs: it exercises
+    /// a `PRELUDE` GLOBAL, and standing up a [`CodemodeHost`] to reach a tool binding
+    /// would test the bridge instead of the guard.
+    ///
+    /// Deliberately NOT `exec_codemode`, for the same reason.
+    async fn eval_prelude_script(engine: &CodemodeEngine, script: &str) -> String {
+        let owned = script.to_string();
+        let outcome = engine.context().async_with(async move |ctx| {
+            // `ALL_TOOLS` FIRST, then the `PRELUDE` in its OWN `eval`, then the
+            // expression under test in a THIRD — so a failure in any of the three names
+            // its own cause instead of surfacing as one bare QuickJS exception.
+            let catalog: rquickjs::Value<'_> = match ctx.json_parse("[]") {
+                Ok(value) => value,
+                Err(error) => return format!("THREW: catalog {error}"),
+            };
+            if let Err(error) = ctx.globals().set("ALL_TOOLS", catalog) {
+                return format!("THREW: ALL_TOOLS {error}");
+            }
+            // The `PRELUDE` is evaluated in a SEPARATE `eval` from the expression under
+            // test, and a failure there is reported as such rather than surfacing as a
+            // bare QuickJS exception.
+            if let Err(error) = ctx.eval::<(), _>(PRELUDE) {
+                let message =
+                    rquickjs::String::from_str(ctx.clone(), &format!("PRELUDE-FAILED: {error}"))
+                        .expect("a message string builds");
+                ctx.throw(message.into_value());
+                return format!("THREW: {error}");
+            }
+            // PLAIN `eval`, NOT `eval_promise`: every expression here is a synchronous
+            // call, and `eval_promise` wraps its source in `(async () => { … })()`, so
+            // the `() => {}` case would be a syntax error inside an arrow body rather
+            // than the value under test. The PRODUCTION path does go through
+            // `eval_promise` (`run_script`), but it reads the completion value of a
+            // whole SCRIPT, and `__codemodeStringify` is a synchronous function whose
+            // answer is the same either way.
+            let evaluated = ctx.eval::<rquickjs::Value<'_>, _>(owned.as_str());
+            match evaluated {
+                // `Value`, NOT `String`: a JS `Error` OBJECT is not a string, and
+                // converting it would hide a throw inside a conversion error. The JS
+                // type is read off the value so a leaked `undefined` is a distinct
+                // answer rather than a silent empty string.
+                Ok(value) => match rquickjs::String::from_value(value) {
+                    Ok(text) => text
+                        .to_string()
+                        .unwrap_or_else(|_| format!("NOT-A-STRING({})", kind_of(&ctx, &owned))),
+                    Err(_) => format!("NOT-A-STRING({})", kind_of(&ctx, &owned)),
+                },
+                Err(error) => format!("THREW: {error}"),
+            }
+        });
+        Box::pin(outcome).await
+    }
+
+    /// The JS type of the value `script` produced, for the `NOT-A-STRING(…)` answer.
+    /// Best effort and never load-bearing: a failure to read the type still leaves the
+    /// `NOT-A-STRING` verdict, which is what the assertion is about.
+    fn kind_of(ctx: &rquickjs::Ctx<'_>, script: &str) -> String {
+        let probe = format!("typeof ({script})");
+        match ctx.eval::<rquickjs::String<'_>, _>(probe.as_str()) {
+            Ok(kind) => kind.to_string().unwrap_or_else(|_| "unknown".to_string()),
+            Err(_) => "unknown".to_string(),
+        }
+    }
+
+    /// The `PRELUDE`'s `__codemodeStringify` is TOTAL, and its `=== undefined` guard
+    /// already was — measured in the real realm rather than argued in a comment.
+    ///
+    /// WHY THIS IS A TEST AND NOT A COMMENT. `run_script` funnels every script's
+    /// completion value through this one global (`stringify.call::<_, String>`), so
+    /// whatever it returns is the text the model reads. An earlier round of this
+    /// feature replaced its
+    ///
+    /// ```js
+    /// var encoded = JSON.stringify(value);
+    /// return encoded === undefined ? String(value) : encoded;
+    /// ```
+    ///
+    /// with `JSON.stringify(value) ?? String(value)` and justified the rewrite by
+    /// claiming the old guard let a `Map`, a `Set`, a boxed `Number` and a throwing
+    /// `toJSON` through as the literal string `"undefined"`. **Every one of those four
+    /// claims was false**, as measured below: the two forms are extensionally identical
+    /// on every reachable input, because `JSON.stringify` never returns `null` (so `??`
+    /// fires on `undefined` alone — the exact value `=== undefined` caught) and because
+    /// a `Map` and a `Set` stringify to `"{}"`, a boxed `Number` to `"1"`, and a
+    /// throwing `toJSON` is caught by the `catch` and answered with `String(value)`.
+    /// The rewrite was reverted; this is the artifact that keeps the reverted form
+    /// honest, so a future "simplification" of either form has to break a measured
+    /// expectation instead of a comment.
+    ///
+    /// THE CASES THAT PROVE IT are `map`, `set`, `boxed number` and the throwing
+    /// `toJSON` — the four the false comment named. `function` and `symbol` are the two
+    /// that genuinely reach the `String(value)` half, and they are why the guard is
+    /// there. `bigint` and the cycle are the two inputs that take the `catch` half.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_prelude_stringify_is_total_and_never_yields_the_literal_undefined() {
+        let engine = engine_for_prelude_tests().await;
+        let probe = eval_prelude_script(&engine, "String(globalThis.__codemodeStringify)").await;
+        assert!(
+            probe.starts_with("function"),
+            "the PRELUDE installed the global at all, got: {probe}"
+        );
+        let prelude_ok =
+            eval_prelude_script(&engine, "typeof globalThis.__codemodeStringify").await;
+        assert_eq!(
+            prelude_ok, "function",
+            "the PRELUDE evaluated, got: {prelude_ok}"
+        );
+        let direct = eval_prelude_script(&engine, "__codemodeStringify(1)").await;
+        assert_eq!(direct, "1", "a direct call works, got: {direct}");
+
+        let cases: &[(&str, &str, &str, &str)] = &[
+            (
+                "function",
+                "() => {}",
+                "() => {}",
+                "`JSON.stringify` answers the `undefined` VALUE, so the `String(value)` \
+                 half of the guard is what turns it into `() => {}`",
+            ),
+            (
+                "symbol",
+                "Symbol('s')",
+                "Symbol(s)",
+                "a symbol has no JSON spelling either and lands the same way",
+            ),
+            (
+                "map",
+                "new Map([['k', 1]])",
+                "{}",
+                "the reverted commit's comment claimed a `Map` reached `String()` and \
+                 became the literal \"undefined\". It stringifies to a VALID JSON \
+                 object, so the `=== undefined` guard never fired on it.",
+            ),
+            (
+                "set",
+                "new Set([1, 2])",
+                "{}",
+                "same as `map`: a `Set` stringifies to an empty object, never `undefined`",
+            ),
+            (
+                "boxed number",
+                "Object(1)",
+                "1",
+                "a boxed primitive unwraps to its primitive under `JSON.stringify`",
+            ),
+            (
+                "boxed string",
+                "Object('s')",
+                "\"s\"",
+                "a boxed primitive unwraps to its PRIMITIVE, so this one quotes as a \
+                 JSON string rather than as an object — the exact spelling is pinned so \
+                 the case cannot silently stop being a string",
+            ),
+            (
+                "string",
+                "'plain'",
+                "plain",
+                "the first line returns it verbatim — the guard is never reached",
+            ),
+            (
+                "undefined",
+                "undefined",
+                "",
+                "the second line, not the guard",
+            ),
+            ("null", "null", "", "the second line, not the guard"),
+            (
+                "array",
+                "[1, 'a', true, null]",
+                r#"[1,"a",true,null]"#,
+                "an ordinary value still round-trips",
+            ),
+            (
+                "true",
+                "true",
+                "true",
+                "a boolean is not `undefined` and is caught by neither half",
+            ),
+            (
+                "zero",
+                "0",
+                "0",
+                "`0` is falsy but NOT nullish, so the guard's `=== undefined` is what \
+                 keeps it out of `String(value)`",
+            ),
+        ];
+        for (label, expression, expected, why) in cases {
+            let answer = eval_prelude_script(
+                &engine,
+                &format!("globalThis.__codemodeStringify({expression})"),
+            )
+            .await;
+            assert_eq!(
+                answer, *expected,
+                "`__codemodeStringify` of a {label} (`{expression}`). {why}"
+            );
+        }
+
+        // THE THREE EXCEPTIONAL EXITS. Each is asserted for the reason it is the
+        // reason, and together they are what makes the guard total: no reachable input
+        // can produce the literal string `"undefined"` out of a value that was not
+        // that string.
+        //
+        // A throwing `toJSON` lands in the `catch` half and answers `String(value)`,
+        // i.e. `[object Object]`. It does NOT return `undefined`, it does NOT become
+        // the literal `"undefined"`, and it does NOT escape — the `catch` is around the
+        // `JSON.stringify` call, so the throw is caught there. That is the case the
+        // reverted commit's comment described backwards.
+        let throwing = eval_prelude_script(
+            &engine,
+            "globalThis.__codemodeStringify({ toJSON() { throw new Error('nope'); } })",
+        )
+        .await;
+        assert_eq!(
+            throwing, "[object Object]",
+            "a throwing `toJSON` lands in the `catch` half and answers `String(value)`, \
+             not the literal \"undefined\" the reverted comment claimed"
+        );
+
+        // A BigInt has NO JSON spelling and `JSON.stringify` THROWS on it, so it takes
+        // the same `catch` half. It is the one input in this list that neither form of
+        // the guard was ever described as handling.
+        let bigint = eval_prelude_script(&engine, "globalThis.__codemodeStringify(1n)").await;
+        assert_eq!(
+            bigint, "1",
+            "a BigInt throws inside `JSON.stringify` and the `catch` half answers \
+             `String(value)`, so the digits survive"
+        );
+
+        // A cycle throws INSIDE `JSON.stringify`, so it is the `catch` half that
+        // answers — with `String(value)`. Again not the literal `"undefined"`.
+        let cyclic = eval_prelude_script(
+            &engine,
+            "var cycle = {}; cycle.self = cycle; globalThis.__codemodeStringify(cycle)",
+        )
+        .await;
+        assert_eq!(
+            cyclic, "[object Object]",
+            "a cycle lands in the `catch` half and answers `String(value)`, so the \
+             script sees `[object Object]` and not a string a real \"undefined\" return \
+             would be indistinguishable from"
+        );
     }
 }

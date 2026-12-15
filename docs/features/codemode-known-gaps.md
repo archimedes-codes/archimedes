@@ -198,7 +198,11 @@ Read off the tree, not from a plan. Each is a branch that exists and no test rea
   both only on the live path (§3).
 - `drain_after_script` in its entirety: a script that fires `tools.x()` **without awaiting**
   is the explicit contract ("rows still belong in `details.calls`") and the trickiest drain on
-  the branch, and nothing exercises it.
+  the branch, and nothing exercises it. **Amended 2026-12-15** — see §11: the un-awaited shape was
+  measured for both the `Call` and the `Fetch` variant and lost 20/20 each time, so the drain is
+  still not exercised by a behavioural test. What IS pinned now is the `match`'s exhaustiveness
+  (`drain_after_script_names_every_variant_with_no_catch_all`), which is the property the arm
+  exists to guarantee.
 - Gate postures: only a `read` `Deny` is pinned. No test drives a nested `write`/`edit` `Deny`
   or a `Confine` (the sandboxed-shell route), and `promise_all_batches` proves concurrency from
   wall-clock sleeps rather than an event pairing.
@@ -252,3 +256,103 @@ Read off the tree, not from a plan. Each is a branch that exists and no test rea
   `assert_send_sync::<CodemodeEngine>()` fails with 4 × `E0277`, and the loop runs inside
   `tokio::spawn`. The compile-time assertion in `codemode/engine.rs` is the permanent guard —
   never "trim an unused feature".
+
+## 11. The `fetch()` global's two known gaps (added 2026-12-15, ADR 0146)
+
+`fetch(url, opts)` is a real JS global in the codemode bridge, routed to the host through
+`CodemodeHost::dispatch_fetch` and out through `safe_fetch`. Two things about it are open, and both
+are recorded rather than fixed.
+
+**Discoverability.** `fetch` is NOT reachable through `searchTools` or `describeTool`, because both
+read `ALL_TOOLS`, which `install_world` builds from the advertised spec set — and a global is not a
+spec. The model learns `fetch` from `CODEMODE_DESCRIPTION` alone. Pinned negatively by
+`fetch_is_not_discoverable_through_the_discovery_globals`; the cost is accepted, not fixed. Making a
+global discoverable would mean advertising it as a tool, which would then have to survive
+`is_tool_enabled`, `unknown_param_error` and `dispatch_nested` — i.e. become a tool, which is the
+shape the owner's ask ruled out.
+
+**No compression support, and the gap is UNDETECTABLE.** `reqwest` is `default-features = false`
+with `rustls-tls` / `stream` / `json` in every manifest that names it, so no decompression feature
+is enabled anywhere; nothing sets `accept-encoding`; and `FetchOutcome` carries no header map, so
+`Content-Encoding` is discarded. A server that compresses anyway returns mojibake in `body` and
+there is no way to tell. Supporting it is a `-web` manifest change plus a public-type change — two
+crates — so it is out of scope. Do not "fix" it by guessing a header key.
+
+**The un-awaited window, measured for both variants.** A host call fired WITHOUT `await` can be
+lost. `drain_after_script` is entered once, after the script promise resolves, and its loop is
+`request_rx.try_recv()` with **no polling** — so nothing orders "the engine polled the async
+closure and sent on `request_tx`" against "the top-level promise resolved". When the send loses
+that race the sender is dropped after the drain returned and no row is written.
+
+Measured, not reasoned: `const p = fetch(url);` with no `await` was run **20 times** and lost
+**20 of 20** (`details.calls` was `[]` every time, exit 101 each time). The same shape on the
+`Call` variant — `const p = tools.bash({ command: 'sleep 0.35; echo drained-row' });` — also lost,
+with the drain entered on an empty channel every time. So this is not a `fetch`-specific defect and
+it is not a flake: it is a real window, and `Search` / `Describe` already lived in the same one.
+
+What is therefore pinned, and what is not:
+
+- **Pinned:** the drain's exhaustiveness. `drain_after_script` is an exhaustive `match` with
+  `Search` / `Describe` named as row-less fallbacks, so deleting any arm is `E0004` (verified by
+  hand: removing the `Fetch` arm yields `error[E0004]: non-exhaustive patterns`). The shape is
+  pinned by `drain_after_script_names_every_variant_with_no_catch_all`, which refuses a
+  catch-all in any spelling and refuses to let the drain answer `Search` / `Describe` inline.
+  **Amended after this PR's review, because the first cut's claim here was too strong:** the
+  arm-HEAD COUNT (leg b) does **not** refuse a catch-all. Appending `_ => {}` changes no
+  `HostRequest::<Variant>` occurrence, so the count and every per-variant leg stayed green
+  while the wildcard made `E0004` vacuous — the exact regression the pin claimed to prevent.
+  Leg (e) is the one that actually refuses it, and it scans for a balanced-brace pattern line
+  rather than substring-matching `_ =>`, so `(_) =>` survives a reformat. Three scanners were
+  measured wrong before this one and are recorded in `catch_all_alternatives`' docblock: a
+  split on `=>` (an arm body's `arguments_json(&request)) =>` reads as an arrow, and the
+  region's closing `}` becomes a token), "a brace at depth 0 is the next head" (a brace inside
+  a pattern makes the arm's BODY brace the next one), and "a brace group before an arrow"
+  (a bare `_ => {}` has no brace at all).
+- **NOT pinned as a GREEN test:** that a drained row lands. No test can pin it deterministically,
+  because the race is the subject, and a test that reddens on every run is not a pin — it is a
+  alarm that gets muted. What exists instead is `an_unawaited_call_does_not_always_land_a_row`,
+  `#[ignore]`d, whose doc comment carries the 20/20 measurement for BOTH variants, names the three
+  changes that would make it pass, and says to UN-IGNORE it when one lands. The source pin above is
+  what stays green.
+
+The drain's `Fetch` arm stays regardless, for two reasons and no more: it is the `E0004` defence —
+a fifth `HostRequest` variant becomes a compile error instead of a silent drop — and it costs
+nothing. The ordering it would serve has never been observed to occur in any measured configuration,
+so no claim is made that it does.
+
+**A cancelled `fetch` settles with the three-key refusal shape, not the four keys.**
+`spawn_fetch`'s pre-await cancellation short-circuit settles the row with `cancelled_tool_result()`,
+whose `details` is `None` and so serialises to `{}`. A script therefore sees
+`{text: "cancelled", isError: true, details: {}}` from `await fetch(u)` on a torn-down turn, and
+`r.body.length` on that object is a `TypeError`. This is left as it is ON PURPOSE: every `tools.*`
+refusal carries the same three-key shape, the turn is already being torn down, and a four-key
+cancellation object would make `fetch` the one door whose refusal lies about its shape. The rule it
+implies for script authors — **check `isError` before reading `body`** — is written at the early
+return in `PRELUDE`'s `fetch` wrapper, which is where a script's author would look.
+
+### Two things the plan got wrong, recorded because the plan's own rule asks for it
+
+The card's rule is that a measurement which contradicts the plan is flagged rather than absorbed.
+Two of them were absorbed silently into the implementation commit, and both are load-bearing for
+anyone reading §11 or the bridge:
+
+1. **The plan's premise that the `Call` variant's un-awaited path was deterministic is WRONG.**
+   The plan's step 4 assumed `__codemodeBind` sends on ENTRY, so `tools.bash(…)` would already be on
+   the channel when the script's promise resolved and only `fetch` would race. It does not:
+   `__codemodeBind` returns an `async function`, so the send happens when the returned promise is
+   first AWAITED, not when the function is called — and a call whose value is discarded is never
+   awaited. Measured **20 of 20 lost** on the `Call` variant as well as on `fetch`. The conversion
+   of case 7 to a "deterministic pin" was therefore made on a false premise, and the honest
+   conversion is the source pin plus the `#[ignore]`d behavioural leg above, not a green runtime
+   test.
+2. **`__codemodeStringify`'s guard was already total.** An earlier round of this feature replaced
+   `return encoded === undefined ? String(value) : encoded;` with `JSON.stringify(value) ?? String(value)`
+   and justified it by claiming the old guard let a `Map`, a `Set`, a boxed `Number` and a throwing
+   `toJSON` through as the literal string `"undefined"`. Every one of those four claims is false:
+   `JSON.stringify` never returns `null`, so `??` fires on `undefined` alone — exactly the value
+   `=== undefined` caught — and the two forms are extensionally identical on every reachable input.
+   A `Map` and a `Set` stringify to `"{}"`, a boxed `Number` to `"1"`, a boxed `String` to its quoted
+   primitive, and a throwing `toJSON` is caught by the `catch` and answered with `String(value)`.
+   The rewrite was REVERTED and the claim is now pinned by
+   `the_prelude_stringify_is_total_and_never_yields_the_literal_undefined`, which measures the
+   outputs in the real QuickJS realm rather than asserting them in a comment.
