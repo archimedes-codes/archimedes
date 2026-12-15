@@ -345,6 +345,26 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# ⚠️ THE ROOT IS RESOLVED TO AN ABSOLUTE PATH ONCE, HERE, AND EVERY CHECK BELOW
+# READS THE RESOLVED VALUE. A relative `repo-root` that is not `.` is resolved
+# TWICE otherwise, and the second resolution is wrong: `check_harness_tests`
+# enters `$root` and then hands the SAME relative path to `_run_harness_sweep`,
+# which looks for `scripts/` BENEATH it again — so from the parent of a checkout,
+# `check-publish-ready.sh archimedes` refuses a perfectly valid tree with "no
+# scripts/ directory under archimedes", measured on this repo. A `cd` that has
+# already happened is invisible to a path that was written relative to before it.
+#
+# Resolving here rather than at each use is the point: there is one root, in one
+# spelling, and no check can be the one that forgot. `cd -P` in a subshell, so
+# the resolution follows no symlinks and leaves this shell where it was; a path
+# that does not resolve is refused here, before any check runs, rather than
+# failing somewhere inside one with a message about a subdirectory.
+if [[ "$repo_root" != "." ]]; then
+  resolved_root="$(cd -P -- "$repo_root" 2>/dev/null && pwd -P)" ||
+    die "repo-root $repo_root does not resolve to a directory" 2
+  repo_root="$resolved_root"
+fi
+
 # ⚠ NO DISPATCH HERE, ON PURPOSE. `run_self_test` is defined hundreds of lines
 # below (it needs the check functions and the fixture planters), and bash binds a
 # function CALL at run time — so a `--self-test` dispatch at the top of the file
@@ -853,45 +873,41 @@ check_dry_runs() {
     # have rather than being excused from one.
     local state
     state="$(printf '%s\n' "$taken_list" | awk -v n="$name" '$2 == n { print $3 }' | head -n1)"
-    # ⚠ THE CONDITION IS `state == free` AND NOT `mode == sequential`, AND THE
-    # DISTINCTION IS THE WHOLE POINT. "free" means the registry check ANSWERED and
-    # said this name is not there — the one case where skipping is honest. Anything
-    # else (an unknown answer, or the registry check skipped entirely) means the
-    # question was never asked, so the dry-run is ATTEMPTED and, without
-    # `--expect-unresolvable`, its failure is FATAL: on the real upload a crate
-    # cargo cannot resolve is a defect worth stopping for before the next crate
-    # goes up.
-    # ⚠ THE CONDITION, AND THE THREE MEASUREMENTS THAT PICKED IT.
+    # ⚠️ "THIS VERSION IS FREE" DOES NOT IMPLY "THIS CRATE CAN BE DRY-RUN", AND THE
+    # FIRST DRAFT OF THIS SKIP TREATED THEM AS THE SAME QUESTION. Check 6 answers
+    # "is 0.12.12 already on crates.io under this name?" — a question about the
+    # REGISTRY'S OCCUPANCY. Whether `cargo publish --dry-run` succeeds is a
+    # question about DEPENDENCY RESOLUTION, and the two come apart in exactly the
+    # case this script exists for: on a first ceremony every name is free, so
+    # `state == free` held for all SEVEN and the sweep skipped all seven.
     #
-    # `--published-only` means "attempt only the crates that ARE on the registry".
-    # Written as a bare override (`published_only || …`) it skipped ALL SEVEN
-    # whenever the registry check was skipped and no crate is known to be taken —
-    # measured: "0 dry-run(s) run, 7 skipped", a green run that checked nothing,
-    # which is the permanently-green shape this whole file exists to prevent.
+    # ⚠️ THE CORRECTION, RECORDED BECAUSE THE REVIEW THAT PROMPTED THIS GOT IT
+    # WRONG IN A WAY THAT MATTERS. The review's stated consequence — "the
+    # preflight cannot pass, the sweep returns 2" — is NOT what happens, and it was
+    # measured rather than argued: on this tree, with the registry check skipped,
+    # the OLD code ran the sweep and printed "1 dry-run(s) run, 6 skipped with a
+    # reason", exit 0, "NOT READY YET". The vacuity floor never fired. The reason
+    # is check 6's own shape: it prints `registry: <name> free` per crate but
+    # returns non-zero unless ALL of them are free, and `check_all` abandons the
+    # run at rc 1 or 2 before the sweep. So the skip branch is reachable only when
+    # every crate is free — which is precisely the state where `core`, the graph
+    # root, IS dry-runnable. The branch therefore never saved a ceremony; it only
+    # ever withheld a check that would have passed.
     #
-    # Written as `mode == sequential && state == free` it skipped the six and
-    # CHECKED NOTHING EITHER, for the same reason: with the registry check skipped,
-    # `state` is empty for every crate, never `free`.
+    # The dry-run is now ATTEMPTED and cargo answers, which is the only honest
+    # source: a crate whose siblings are not on the registry fails with "no
+    # matching package named <sibling> found", and `--expect-unresolvable` already
+    # reports that as UNANSWERABLE rather than as a defect. Same output as before
+    # on the first-ceremony path — verified, "1 run, 6 unanswerable, exit 0" both
+    # ways — and one fewer inference standing between the operator and cargo.
     #
-    # So the rule is "the registry check ANSWERED and said free", and a crate whose
-    # state is UNKNOWN is attempted. That is the conservative reading in both
-    # directions: it checks the one crate cargo can resolve (core) and does not
-    # silently excuse the six — which is why a first ceremony pairs it with
-    # `--expect-unresolvable` below, so the six are REPORTED unanswerable rather
-    # than either passed or failed.
-    if [[ "$state" == "free" ]]; then
+    # The skip is kept for the ONE case where it is a fact rather than an
+    # inference: an explicit `--published-only`, which is a caller asking for the
+    # crates the registry check answered as TAKEN.
+    if [[ "$published_only" == true && "$state" == "taken" ]]; then
       printf 'dry-run %d/%d: SKIPPED — %s\n' "$i" "${#PUBLISH_ORDER[@]}" "$name"
-      printf '             its siblings are not on crates.io yet, so cargo would resolve\n'
-      printf '             them against the registry and fail with "no matching package\n'
-      printf '             named <sibling> found". Measured, not inferred: every one of the\n'
-      printf '             six fails this way today. This is an UNANSWERABLE question, not a\n'
-      printf '             passing one — the crate is checked once it is published, and in\n'
-      printf '             the meantime its FILE SET is checked by `cargo package --list`\n'
-      printf '             below, and its CODE by the workspace own cargo test and clippy.\n'
-      if [[ "$published_only" == true ]]; then
-        printf '             (--published-only: this call site asked for only the crates the\n'
-        printf '              registry check ANSWERED as free, which is the one honest skip.)\n'
-      fi
+      printf '             (--published-only: this call site asked for only the crates the\n'
+      printf '              registry check ANSWERED as taken, and this one is not among them.)\n'
       skipped_n=$((skipped_n + 1))
       continue
     fi
@@ -1566,7 +1582,17 @@ DRIVER
   # would still pass while the two implementations drifted apart.
   local drift="$self_test_root/drift"
   plant_git_fixture "$drift" 0.12.12
-  sed -i 's/^version = "0.12.12"$/version = "0.12.13"/' "$drift/crates/archimedes-codes-harness-web/Cargo.toml"
+  # Written through a temp file rather than `sed -i`: GNU sed takes `-i EXPR
+  # FILE`, BSD sed takes `-i SUFFIX` and reads the program from the NEXT
+  # argument, so `sed -i 's/…/' FILE` on macOS consumes the expression as the
+  # backup suffix and then rejects the filename as its program. Same reason and
+  # the same form as `check-lock-yanked.sh`, which hit this first — and this is
+  # the `--self-test` path, so the whole harness stops on a Mac rather than one
+  # case failing.
+  sed 's/^version = "0.12.12"$/version = "0.12.13"/' \
+    "$drift/crates/archimedes-codes-harness-web/Cargo.toml" >"$drift/crates/archimedes-codes-harness-web/Cargo.toml.tmp" &&
+    mv "$drift/crates/archimedes-codes-harness-web/Cargo.toml.tmp" \
+      "$drift/crates/archimedes-codes-harness-web/Cargo.toml"
   git -C "$drift" add -A
   git -C "$drift" commit -qm "drift"
   expect_exit "engine version drift is refused by the delegated check" 1 \
@@ -1586,13 +1612,23 @@ DRIVER
   # (i) A tree with NO `scripts/` directory -> 2. The harness enumeration globs
   # `scripts/*.test.sh`, and an empty glob read as "nothing failed" is the
   # permanently-green shape again. Same refusal class as (c).
+  #
+  # ⚠️ THE FIXTURE KEEPS `scripts/check-versions.sh` AND REMOVES ONLY THE TEST
+  # HARNESSES, AND IT DOES NOT PASS `--skip-harness-tests`. Both halves matter,
+  # and the first draft got both wrong: it deleted the whole `scripts/` directory
+  # AND passed `--skip-harness-tests`, so check 1 never ran at all and the
+  # expected exit 2 came from somewhere else entirely — a case that stayed green
+  # with the empty-glob guard deleted, which is coverage that is not coverage.
+  # Keeping `check-versions.sh` is what makes the guard the ONLY thing that can
+  # answer: check 2 delegates to that file and must still succeed, so the refusal
+  # can only come from check 1 finding no `*.test.sh` to run.
   local noharness="$self_test_root/no-harness"
   plant_git_fixture "$noharness" 0.12.12
-  rm -rf "$noharness/scripts"
+  rm -f "$noharness"/scripts/*.test.sh
   expect_exit "a tree with no script harnesses is refused, not passed" 2 \
     env PUBLISH_SELF_TEST_SCRIPT="$script" PUBLISH_FIXTURE_INDEX="$free_index" \
       CARGO_REGISTRY_TOKEN="fixture-not-a-real-token" \
-      "$driver" "$noharness" --skip-harness-tests --skip-dry-run
+      "$driver" "$noharness" --skip-dry-run
 
   # ⚠ THE VACUITY FLOOR OF THE DRY-RUN SWEEP IS PINNED BY THE CASE ABOVE, NOT BY A
   # CASE HERE, AND THE REASON IS THAT NO FIXTURE CAN REACH IT HONESTLY. The floor
