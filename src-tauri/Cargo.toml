@@ -262,6 +262,29 @@ rquickjs = { version = "0.14.0", features = ["futures", "parallel"] }
 # unchanged, so the lockfile does not re-resolve. The dev-dependency entry is
 # GONE (a crate listed in both is redundant; `[dependencies]` covers tests).
 tempfile = "3"
+# The lever vault crypto (`src/lever/crypto.rs`): AES-256-GCM for the record seal,
+# and PBKDF2-HMAC-SHA256 for the vault key. EXACTLY TWO LINES, and the second one
+# carries the reason there is no third: `pbkdf2`'s `hmac` feature is what pulls
+# `hmac` in, so `hmac` is a feature here and not a dependency of its own.
+#
+# `sha2`, `thiserror`, `rand` and `base64` are ALL already direct dependencies of
+# this manifest (`sha2 = "0.10"`, `thiserror = "2"`, `rand = "0.9"`,
+# `base64 = "0.22"`) and none of them is repeated above.
+#
+# THE VERSIONS ARE PINNED DOWNWARD ON PURPOSE, to stay inside the RustCrypto
+# 0.8/0.4 generation the Tauri/WebView graph already resolves. `aes-gcm 0.11` and
+# `pbkdf2 0.13` are the RustCrypto 0.9/0.5 generation and would have put a SECOND
+# `cipher`, `digest`, `crypto-common`, `inout` and `block-buffer` in the lockfile —
+# the same class of problem as two `reqwest` versions, except worse, because this
+# crate's own `sha2 = "0.10"` sits on `digest 0.10` and could not share a
+# `Hmac` across the two. At `aes-gcm 0.10` / `pbkdf2 0.12` the resolve adds ten
+# packages and MOVES NOTHING: `cipher 0.4.4`, `aes 0.8.4`, `digest 0.10.7`,
+# `crypto-common 0.1.7`, `inout 0.1.4`, `block-buffer 0.10.4` and `sha2 0.10.9`
+# all keep their versions, and `aes-gcm` joins the `aes 0.8.4` → `cipher 0.4.4`
+# chain that `lopdf` (via `pdf-extract`) already sits on. Verified with
+# `cargo tree -i cipher` and a `Cargo.lock` diff; see the commit message.
+aes-gcm = "0.10"
+pbkdf2 = { version = "0.12", features = ["hmac"] }
 
 [dev-dependencies]
 serde_json = "1"
