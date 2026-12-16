@@ -81,10 +81,16 @@ pub struct LeverCredential {
 /// because [`create_credential_dir`] refuses an empty path first; that pairing
 /// is the point, not decoration.
 pub fn credential_path() -> PathBuf {
-    credential_path_in(&dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")))
+    // The platform data dir, which is the one place `archimedes` is joined. See
+    // `credential_path_in` for WHY the joining happens here and not there.
+    credential_path_in(
+        &dirs::data_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("archimedes"),
+    )
 }
 
-/// [`credential_path`] against an explicit data dir, for a caller that already
+/// [`credential_path`]'s inner half, for a caller that already resolved the
 /// resolved one — and for the tests, which is the reason this exists.
 ///
 /// ⚠ **It exists because a test must not move the PROCESS environment to steer a
@@ -97,8 +103,26 @@ pub fn credential_path() -> PathBuf {
 /// serialises the tests that TAKE it, and that test takes none). It reddened all
 /// three CI legs that way. Taking a path as an argument removes the race instead
 /// of serialising around it.
-pub fn credential_path_in(data_dir: &std::path::Path) -> PathBuf {
-    data_dir.join("archimedes").join("lever-device.json")
+///
+/// ⚠ **THE ARGUMENT IS THE DIRECTORY THE CREDENTIAL LIVES IN, and this function
+/// appends ONLY the filename.** It used to append `archimedes` too, and `lib.rs`
+/// passes a dir that ALREADY has that component (`dirs::data_dir()/archimedes`),
+/// so the component was joined TWICE and `install` read
+/// `<data>/archimedes/archimedes/lever-device.json` — a path nothing writes, which
+/// made a paired device answer `NotPaired`. The bug survived a naming-only fix
+/// because both spellings look like "the data dir"; the parameter is called
+/// `credential_dir` so the disagreement cannot be hidden behind a name again.
+/// THE PRODUCTION CREDENTIAL DIR — `dirs::data_dir()/archimedes`.
+///
+/// Exported so a caller like `lib.rs` reads the layout from ONE place instead of
+/// rebuilding it: the doubled-component bug this replaced came from a caller that
+/// knew the component and a helper that appended it again.
+pub fn credential_dir() -> Option<PathBuf> {
+    dirs::data_dir().map(|p| p.join("archimedes"))
+}
+
+pub fn credential_path_in(credential_dir: &std::path::Path) -> PathBuf {
+    credential_dir.join("lever-device.json")
 }
 
 /// Load the device credential, or `None` when it is ABSENT or CORRUPT.

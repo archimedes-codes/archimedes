@@ -810,13 +810,15 @@ pub fn run() {
             // Cloned again for the notifier below, which reads the same document AFTER
             // `sync_loop::install` has taken the first clone by value.
             let lever_notify_config_dir = lever_config_dir.clone();
-            // And the DATA dir, cloned for the same reason: `app_data_dir` moves into
-            // `setup_dirs_with_factory_refresher` above. It is a DIFFERENT directory
-            // from the config dir (on Linux `config_dir` is `~/.config/archimedes`)
-            // and `install` takes both — the credential lives in the DATA dir, the
-            // `enabled` gate reads the config dir. Passing one for the other would
-            // compile and look right, so the parameter is named for what it is.
-            let lever_notify_data_dir = app_data_dir.clone();
+            // And the CREDENTIAL dir, cloned for the same reason: `app_data_dir` moves
+            // into `setup_dirs_with_factory_refresher` above. It is a DIFFERENT
+            // directory from the config dir (on Linux `config_dir` is
+            // `~/.config/archimedes`) and `install` takes both. `app_data_dir` is
+            // ALREADY `dirs::data_dir()/archimedes`, which is exactly the credential
+            // dir — no component is added here, because the helper that builds the
+            // path appends only the filename and a second `archimedes` would send
+            // `install` to a path nothing writes.
+            let lever_notify_credential_dir = app_data_dir.clone();
             // The production entry: the shared core WITH the credential
             // refresher (`setup_dirs_with_factory` is the test-facing entry
             // and starts NO loop — see the seam's docs).
@@ -874,7 +876,7 @@ pub fn run() {
             // the credential may legitimately be absent at this instant (a first run
             // is unpaired).
             debuglog::log(
-                &notify::install(&lever_notify_data_dir, &lever_notify_config_dir).log_line(),
+                &notify::install(&lever_notify_credential_dir, &lever_notify_config_dir).log_line(),
             );
 
             // The login launch (card #106). Reads the marker `LAUNCH_MARKER` was

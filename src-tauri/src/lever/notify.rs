@@ -161,15 +161,19 @@ impl Install {
 /// ⚠ NOTHING HERE BLOCKS STARTUP: one file read, one `Url::parse`, no runtime, no
 /// request, and no lock held across an await.
 ///
-/// ⚠ **`data_dir` IS THE DATA DIR AND NOT `config_dir`, AND THE PARAMETER IS NAMED
-/// FOR IT.** `install` takes TWO directories: the config dir, which is where the
-/// `enabled` gate reads `settings.json`, and the DATA dir, which is where the
-/// credential lives. They are different directories on Linux and the difference is
-/// deliberate — `lever/store.rs` says so in as many words. `install` resolves the
-/// credential under `data_dir` rather than through [`store::credential_path`], whose
-/// global resolver reads `dirs::data_dir()`; a test that wants a credential on disk
-/// passes one instead of moving the process environment.
-pub fn install(data_dir: &std::path::Path, config_dir: &std::path::Path) -> Install {
+/// ⚠ **`credential_dir` IS THE DIRECTORY THE CREDENTIAL FILE LIVES IN — not the
+/// platform data dir, and not `config_dir`.** `install` takes TWO directories: the
+/// config dir, where the `enabled` gate reads `settings.json`, and the credential
+/// dir, where the device token sits. They are different directories on Linux and
+/// the difference is deliberate — `lever/store.rs` says so in as many words.
+///
+/// The name is load-bearing. `store::credential_path_in` appends ONLY the filename,
+/// so a caller that passes a dir one component too shallow makes `install` read a
+/// path nothing wrote and a PAIRED device answers `NotPaired`. That shipped once:
+/// `lib.rs` passes `dirs::data_dir()/archimedes` while the old helper appended
+/// `archimedes` again. Callers want [`store::credential_dir`] for the production
+/// value rather than rebuilding it.
+pub fn install(credential_dir: &std::path::Path, config_dir: &std::path::Path) -> Install {
     // (1) THE GATE, first, so a fresh install never touches the credential file —
     // `sync_loop::tick`'s order, for the same reason.
     if !lever_enabled(config_dir) {
@@ -179,7 +183,7 @@ pub fn install(data_dir: &std::path::Path, config_dir: &std::path::Path) -> Inst
     // (2) The credential. `None` is the ORDINARY unpaired state (absent) and also a
     // corrupt file, which `store::load` folds into the same `None` after logging it
     // itself. Either way there is no server to notify, and the slot stays empty.
-    let stored = match store::load(&store::credential_path_in(data_dir)) {
+    let stored = match store::load(&store::credential_path_in(credential_dir)) {
         Some(stored) => stored,
         None => return Install::Skipped(SkippedBecause::NotPaired),
     };
@@ -513,6 +517,63 @@ mod tests {
     /// one over and mutates nothing. No lock, no restore, no leak.
     fn credential_under(data_dir: &std::path::Path) -> std::path::PathBuf {
         store::credential_path_in(data_dir)
+    }
+
+    /// THE PATH THE PRODUCTION CREDENTIAL LIVES AT, pinned without a platform resolver.
+    ///
+    /// ⚠ **THIS TEST EXISTS BECAUSE A DOUBLED PATH COMPONENT SHIPPED AND NO TEST
+    /// NOTICED.** `install` used to be handed `dirs::data_dir()/archimedes` while
+    /// `credential_path_in` appended `archimedes` AGAIN, so a paired device read
+    /// `<data>/archimedes/archimedes/lever-device.json` and answered `NotPaired`.
+    ///
+    /// Every other test here is blind to that shape ON PRINCIPLE: each passes the
+    /// SAME tempdir to `store::save` and to `install`, so a wrong join appears on
+    /// both sides and cancels. A test that only round-trips a path cannot see a
+    /// path that is wrong in the same way twice.
+    ///
+    /// So this one pins the LAYOUT against the two independent facts: the file the
+    /// store writes, and the directory a real caller hands over.
+    #[test]
+    fn the_credential_lives_at_data_dir_plus_one_component_and_not_two() {
+        // Fact one: the store's own path, built from the platform data dir.
+        let produced = store::credential_path();
+        let file_name = produced
+            .file_name()
+            .expect("a credential path has a file name");
+        assert_eq!(
+            file_name, "lever-device.json",
+            "the file name is the contract"
+        );
+
+        // Fact two: `credential_dir()` — the value `lib.rs` hands `install` — must be
+        // ONE component below the data dir, and the store's path must be exactly
+        // `credential_dir()` + the file name. If either function starts appending the
+        // component again, this is where it reddens.
+        let dir = store::credential_dir().expect("this platform has a data dir");
+        assert_eq!(
+            produced,
+            dir.join("lever-device.json"),
+            "the store's path is credential_dir() + the file name — nothing else"
+        );
+        assert_eq!(
+            dir.file_name().map(|n| n.to_string_lossy().to_string()),
+            Some("archimedes".to_string()),
+            "credential_dir() carries the `archimedes` component exactly once"
+        );
+        assert_ne!(
+            dir.file_name().map(|n| n.to_string_lossy().to_string()),
+            Some("archimedes/archimedes".to_string()),
+            "and it is not doubled — that was the shipped bug"
+        );
+
+        // And the helper `install` uses must agree with the store's own path, which is
+        // the equality whose failure was invisible: both spellings of "the data dir".
+        assert_eq!(
+            store::credential_path_in(&dir),
+            produced,
+            "credential_path_in(credential_dir()) IS credential_path() — one layout, \
+             two entry points"
+        );
     }
 
     /// Drive an `async` block on a runtime of its OWN, on a thread of its OWN, and
