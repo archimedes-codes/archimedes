@@ -269,7 +269,7 @@ export const spec: PaletteSpec = {
         },
         {
           label:
-            "the page plane, the composer island, the window's alternate step and the terminal's paper — bg_m2, which is themes.lua's own ui.bg_dim. The page sits one rung below the plateau's steps — three in this reading's order, menu hover/tooltip `bg_p2` #e4d794, the tab strip `bg_p1` #e7dba0, then the plateau — so the content column reads as lifted without a border",
+            "the page plane, the composer island, the window's alternate step and the terminal's paper — bg_m2, which is themes.lua's own ui.bg_dim. The page sits one rung below the plateau's steps — three in this reading's order (by luminance, not by the scheme's rung names), menu hover/tooltip `bg_p2` #e4d794, the tab strip `bg_p1` #e7dba0, then the plateau — so the content column reads as lifted without a border",
           tokens: [
             "color-background",
             "color-composer",
