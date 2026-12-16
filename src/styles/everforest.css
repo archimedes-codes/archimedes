@@ -540,10 +540,16 @@
  * `ComposerRow.tsx:231` and `MessageBubble.tsx:366`); they are excluded from the
  * 3:1 glyph table because `file-node-foreground` is a FOREGROUND token no contrast
  * gate grades (absent from `GRADED_TEXT_TOKENS`, named in `paletteCompleteness`'s
- * `INHERITED` census, which grades completeness and not contrast) and because all
- * three are TRANSLUCENT in every block — `color-mix(… transparent)` in `@theme` and
- * `.dark`, `rgba(…)` in both default readings — and ADR 0105 refuses alpha on a
- * surface, so the resolver cannot compare one as an opaque colour. So:
+ * `INHERITED` census, which grades completeness and not contrast) and because
+ * `file-node` and `file-node-hover` are TRANSLUCENT in every block —
+ * `color-mix(… transparent)` in `@theme` and `.dark`, `rgba(…)` in both default
+ * readings — and ADR 0105 refuses alpha on a surface, so the resolver cannot
+ * compare those fills as opaque colours. The `-foreground` sibling is NOT part of
+ * that reason: every `--color-file-node-foreground` declaration in the tree is
+ * OPAQUE (`theme.css:230` and `:431` resolve to `var(--color-sky-600)` /
+ * `var(--color-sky-300)`, `:613` is `#1a70b8`, `:775` is `#8fc5ef`), so it is
+ * excluded by the first reason alone — the fill argument must not be stretched
+ * over it. `fileIconContrast.test.ts:180-215` states all three reasons in full. So:
  *
  *   bg5 #bdc3af  the context bar's TRACK — a rail, and the census finds no glyph on it
  *   bg4 #e0dcc7  the MARKS: badges, the inline-code chip, menu hover — fills that
