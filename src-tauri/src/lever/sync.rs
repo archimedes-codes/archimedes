@@ -13,9 +13,16 @@
 //!
 //! 1. **The corpus READ is 6a's, not this unit's.** Every row here arrives as a `SyncRow`
 //!    — already raw, already keyset-paged, already filtered by `sessions.is_subagent = 0`.
-//!    Neither v1 exclusion is re-implemented. And there is no mail surface to exclude: no
-//!    `mail.db` and no `mail_sidecar` code path exists in this repo, the email surface
-//!    having been stripped in `fdbfae96`, so a mail filter here would filter nothing.
+//!    Neither v1 exclusion is re-implemented. ⚠ **AND THAT FILTER IS NOT ONE CLAUSE IN ONE
+//!    READ**: `is_subagent` lives on `sessions`, while the two transcript tables key their
+//!    rows by `session_id` and carry no session kind, so the `sessions` read's own filter
+//!    reaches a subagent's SESSION ROW and none of its TRANSCRIPT ROWS. Both transcript
+//!    read-alls therefore filter through
+//!    `session_id IN (SELECT id FROM sessions WHERE is_subagent = 0)` themselves — see
+//!    `storage::db::messages`, whose docs state why filtering `sessions` alone is not
+//!    enough. And there is no mail surface to exclude: no `mail.db` and no `mail_sidecar`
+//!    code path exists in this repo, the email surface having been stripped in `fdbfae96`,
+//!    so a mail filter here would filter nothing.
 //! 2. **The vault route is READ-ONLY for v1.** [`vault_put_request`] builds the body a
 //!    `PUT /v1/sync/vault` would send and NOTHING SENDS IT, because the wrapping procedure
 //!    is specified in neither repository. Follow-up card: **lever: Task 6c — the vault

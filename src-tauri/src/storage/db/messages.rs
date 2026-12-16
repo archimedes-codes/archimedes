@@ -346,17 +346,26 @@ impl Db {
     /// note). The raw form makes that a non-event, and it keeps one shape for all
     /// six kinds so the engine has one serialiser.
     ///
-    /// THE EXCLUSIONS, and why this table has no `is_subagent` filter of its own:
-    /// a message row carries NO session kind — `is_subagent` lives on `sessions`, so
-    /// the transcript exclusion is applied by the ENGINE's join, not here. What this
-    /// read excludes is (1) nothing on its own terms beyond the page bound, and
-    /// (2) `mail.db` — which is not in `archimedes.db` at all. MEASURED: no
-    /// `mail_sidecar` and no `mail.db` code path exists in this repo (the only
-    /// mentions are the comments this feature adds and one SCHEMA COMMENT citing
-    /// lever's ADR 0132 for a table that does not live here), so the exclusion is a
-    /// no-op today and a guard for later: lever's v1 defers `mail.db` (card #37), and
-    /// the reason a future attach must not be swept into these reads is stated here
-    /// rather than left implicit.
+    /// THE EXCLUSIONS, and why the subagent filter lives HERE rather than on
+    /// `sessions`:
+    /// a message row carries NO session kind — `is_subagent` lives on `sessions`, and a
+    /// SUBAGENT'S CHILD ROWS live in `messages` keyed by the SUBAGENT's own session id.
+    /// So filtering `sessions` excludes the child's SESSION RECORD and not one of its
+    /// transcript rows: the parent's session row disappears from the corpus while every
+    /// row of the child's transcript is still walked and uploaded, which is precisely the
+    /// transcript the stated exclusion exists to withhold. Hence
+    /// `session_id IN (SELECT id FROM sessions WHERE is_subagent = 0)` on this read, which
+    /// is the `IN (SELECT …)` shape `db/board.rs` and `db/artifacts.rs` already use for
+    /// the same "scope through the owning row" question — and it is NOT redundant with the
+    /// `sessions` read's own `is_subagent = 0`, which cannot reach this table's rows.
+    ///
+    /// What this read excludes BEYOND that: (2) `mail.db` — which is not in
+    /// `archimedes.db` at all. MEASURED: no `mail_sidecar` and no `mail.db` code path
+    /// exists in this repo (the only mentions are the comments this feature adds and one
+    /// SCHEMA COMMENT citing lever's ADR 0132 for a table that does not live here), so
+    /// that exclusion is a no-op today and a guard for later: lever's v1 defers `mail.db`
+    /// (card #37), and the reason a future attach must not be swept into these reads is
+    /// stated here rather than left implicit.
     ///
     /// Keyset on the `INTEGER PRIMARY KEY` (`id`): `after_id` is the last id seen, so
     /// a page is one contiguous run with no OFFSET's re-scan, and `limit` is clamped
@@ -368,7 +377,10 @@ impl Db {
     ) -> Result<Vec<super::lever_sync::SyncRow<i64>>, DbError> {
         let page = super::lever_sync::clamp_page_rows(limit);
         let sql = format!(
-            "SELECT {} FROM messages WHERE id > ?1 ORDER BY id ASC LIMIT ?2",
+            "SELECT {} FROM messages
+             WHERE id > ?1
+               AND session_id IN (SELECT id FROM sessions WHERE is_subagent = 0)
+             ORDER BY id ASC LIMIT ?2",
             MESSAGE_RAW_COLUMNS.join(", ")
         );
         let guard = self.conn.lock().expect("db mutex poisoned");
@@ -404,10 +416,13 @@ impl Db {
     /// ?1 AND seq > ?2)` — the standard composite keyset — which needs no index of
     /// its own to stay ordered because the PRIMARY KEY already is one.
     ///
-    /// Raw columns, and the same reason the two reads above give. The exclusions are
-    /// the same two: no `is_subagent` column lives here (the engine joins), and
-    /// `mail.db` is a separate database file, unreachable by construction and deferred
-    /// by lever's v1 anyway (card #37).
+    /// Raw columns, and the same reason the two reads above give. THE SUBAGENT EXCLUSION
+    /// IS HERE TOO, for the same reason `messages_page_for_sync` states it: this table's
+    /// rows are keyed by `session_id` and carry no session kind, so the `sessions` read's
+    /// own `is_subagent = 0` cannot reach them — a subagent's native transcript would
+    /// otherwise walk straight into the corpus under a session the corpus does not even
+    /// contain. `mail.db` remains a separate database file, unreachable by construction
+    /// and deferred by lever's v1 anyway (card #37).
     pub fn native_messages_page_for_sync(
         &self,
         after_session_id: &str,
@@ -417,7 +432,8 @@ impl Db {
         let page = super::lever_sync::clamp_page_rows(limit);
         let sql = format!(
             "SELECT {} FROM native_messages
-             WHERE session_id > ?1 OR (session_id = ?1 AND seq > ?2)
+             WHERE (session_id > ?1 OR (session_id = ?1 AND seq > ?2))
+               AND session_id IN (SELECT id FROM sessions WHERE is_subagent = 0)
              ORDER BY session_id ASC, seq ASC LIMIT ?3",
             NATIVE_MESSAGE_RAW_COLUMNS.join(", ")
         );
@@ -602,6 +618,93 @@ mod tests {
         assert!(
             past_the_end.is_empty(),
             "past the end the page is EMPTY, not a repeat"
+        );
+    }
+
+    /// A SUBAGENT'S TRANSCRIPT DOES NOT REACH THE WIRE — the exclusion the `sessions`
+    /// read states, applied to the two tables that actually CARRY the transcript.
+    ///
+    /// ⚠ **FILTERING `sessions` ALONE EXCLUDES THE PARENT AND NOT THE CHILD'S ROWS.** A
+    /// message row carries no session kind: `is_subagent` lives on `sessions`, and the
+    /// child's rows live in `messages` keyed by the SUBAGENT's own session id. So a
+    /// `sessions_page_for_sync` that drops `is_subagent = 1` removes the child's SESSION
+    /// record and leaves every one of its transcript rows in the corpus — the upload
+    /// carried exactly what the stated exclusion exists to withhold.
+    ///
+    /// The fixture is the real shape: one main session and one `is_subagent: true` child,
+    /// each with both kinds of transcript row, so a reader that filtered nothing reddens
+    /// on both tables and a reader that filtered only `messages` reddens on the other.
+    #[test]
+    fn a_subagents_transcript_is_excluded_from_both_transcript_reads() {
+        let (_dir, db) = test_db();
+        let main = SessionInfo {
+            session_id: "sess_main".to_string(),
+            is_subagent: false,
+            ..session("sess_main")
+        };
+        let child = SessionInfo {
+            session_id: "sess_child".to_string(),
+            is_subagent: true,
+            ..session("sess_child")
+        };
+        db.record_session(&main).expect("record the main session");
+        db.record_session(&child)
+            .expect("record the subagent session");
+        // THE PREMISE, and the reason this defect is invisible from the `sessions` read:
+        // the SESSIONS reader already drops the child, so the corpus's session table is
+        // clean — while the child's transcript rows are still there underneath it.
+        let synced_sessions: Vec<String> = db
+            .sessions_page_for_sync(None, i64::MAX)
+            .expect("sessions_page_for_sync")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(
+            synced_sessions,
+            vec!["sess_main".to_string()],
+            "the `sessions` read-all already excludes the subagent — which is exactly why \
+             the leak below is easy to miss"
+        );
+
+        for session_id in ["sess_main", "sess_child"] {
+            db.record_message(session_id, "agent-text", Some("k1"), "a payload")
+                .expect("record_message");
+            db.insert_native_message(session_id, 1, "assistant", "{}")
+                .expect("insert_native_message");
+        }
+
+        let messages = db
+            .messages_page_for_sync(0, i64::MAX)
+            .expect("messages_page_for_sync");
+        let sessions: Vec<&str> = messages
+            .iter()
+            .map(|(_, cells)| {
+                cells
+                    .iter()
+                    .find(|(name, _)| name == "session_id")
+                    .and_then(|(_, value)| value.as_str())
+                    .expect("a session_id cell")
+            })
+            .collect();
+        assert_eq!(
+            sessions,
+            vec!["sess_main"],
+            "the main session's row is the ONLY `messages` row on the read-all: the \
+             subagent's child row is keyed by the SUBAGENT's session id, so excluding \
+             `sessions` does not exclude it"
+        );
+
+        let native = db
+            .native_messages_page_for_sync("", -1, i64::MAX)
+            .expect("native_messages_page_for_sync");
+        let native_sessions: Vec<&str> = native
+            .iter()
+            .map(|((session_id, _), _)| session_id.as_str())
+            .collect();
+        assert_eq!(
+            native_sessions,
+            vec!["sess_main"],
+            "and the same for `native_messages`, whose rows are keyed by session id too"
         );
     }
 

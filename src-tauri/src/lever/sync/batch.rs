@@ -109,13 +109,31 @@ impl PushBatch {
     /// spelling and was not taken, because the pair forces every caller to
     /// destructure a tuple to do what an `if let` already says.
     ///
+    /// ⚠ **AND THE CALLER MUST NOT HAND IT BACK.** The crossing record is RETURNED as
+    /// the pair's second element *and* is still held by the batcher, because the
+    /// batcher has to keep accumulating across the boundary — so a caller that calls
+    /// `push(kept)` again is adding a SECOND copy of a record the batch already has.
+    /// `a_multi_batch_push_sends_every_record_id_exactly_once` measures the wire: eight
+    /// sealed records in, eight record ids out, no repeats. Both call sites used to push
+    /// `kept` back in, and the measurement is that they were wasteful rather than
+    /// lossy — the duplicate went out in the NEXT batch under the SAME record id, and
+    /// lever's `upsertSyncRecordSQL` is an `ON CONFLICT (user_id, record_id) DO UPDATE`
+    /// that overwrites the payload it is sent. Nothing was lost and nothing was
+    /// corrupted; what it cost was real, and it is a per-boundary cost rather than a
+    /// one-off: every boundary crossed pushed one record that was already on the server,
+    /// so a corpus of N records under B boundaries wrote N + B upserts, and each one
+    /// allocated a fresh version from the server's counter (`next_ver + $2` over the
+    /// whole request), so B records' versions were allocated twice and every other
+    /// device's pull saw those B ids move again.
+    ///
     /// ⚠ THE ANSWER IS A PAIR, AND THE PAIR IS THE POINT. The first spelling of this
     /// method did `return self.take()`, which DROPPED the record it was handed — a
     /// corpus with one hole per batch boundary and no error anywhere. The second
     /// spelling flushed and pushed but answered `Option<Vec<…>>`, which cannot say
     /// "these went and this one is still here" without the caller guessing. So the
     /// boundary answers BOTH: the batch that goes on the wire, and the record that
-    /// starts the next one.
+    /// starts the next one — the latter so a caller that is NOT accumulating (a
+    /// caller batching by hand, say) can still see what the boundary cost it.
     pub fn push(&mut self, record: SealedRecord) -> Option<(Vec<SealedRecord>, SealedRecord)> {
         let size = encoded_size(&record);
         if !self.batch.is_empty()
@@ -124,8 +142,10 @@ impl PushBatch {
             let flushed = self.take().expect("the batch is not empty");
             self.bytes += size;
             self.raw_bytes += record.payload.len();
-            // A CLONE and not the record itself, because the caller has to be able to
-            // hand the same record back in: the boundary must not cost a record.
+            // A CLONE and not the record itself, because the record has to survive this
+            // call: it is handed back in the pair AND it stays in the batch, and the
+            // caller's own copy is the one being moved. See the doc above for why a
+            // caller must not push that copy back in.
             self.batch.push(record.clone());
             return Some((flushed, record));
         }

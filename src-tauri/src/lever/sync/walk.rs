@@ -231,6 +231,13 @@ impl<'a> CorpusWalk<'a> {
                     &self.after_stage.1,
                     self.page_rows,
                 )?;
+                // THE SAME SHORT-PAGE TEST AS THE OTHER FIVE ARMS. This branch used to
+                // end with `self.table = TABLE_COUNT` UNCONDITIONALLY, which CLOSED the
+                // table after its FIRST full page: a corpus with more than one page of
+                // `stages` lost every page after the first, silently, because the walk
+                // reported exhaustion rather than failing. It also never computed `short`,
+                // so the arm carried no end-of-table signal at all.
+                let short = rows.len() < full;
                 self.kind = RecordKind::Stage;
                 self.keys = Vec::with_capacity(rows.len());
                 for ((space_path, slug), _) in &rows {
@@ -240,7 +247,7 @@ impl<'a> CorpusWalk<'a> {
                     self.keys.push(vec![space_path.clone(), slug.clone()]);
                 }
                 self.pending = PendingPage::Stage(rows);
-                self.table = TABLE_COUNT;
+                self.table += usize::from(short);
             }
         }
         Ok(())
@@ -577,6 +584,103 @@ mod tests {
             3,
             "a KEYED message keeps the three-part id — the row id is appended only \
              where the key is absent: {keyed:?}"
+        );
+    }
+
+    /// EVERY STAGE OF A MULTI-PAGE WALK CAME BACK — the stage table is walked to
+    /// exhaustion, not closed after its FIRST full page.
+    ///
+    /// `fetch_table` that CLOSES a table instead of advancing it by the short-page test
+    /// (`self.table += usize::from(short)`, the other five arms' shape). It never computed
+    /// `short` either, so the arm carried no end-of-table signal at all: a corpus with MORE
+    /// THAN ONE FULL PAGE of `stages` lost every page after the first, with no error
+    /// anywhere — the walk reported exhaustion and the corpus was simply short on the wire.
+    ///
+    /// The fixture is TWO SPACES × FOUR stages = 8 rows paged at 3, so it takes THREE
+    /// full pages plus a short one and a fifth page is empty. That is the shape the bug
+    /// needed: a single page of stages passes under either spelling, which is why no
+    /// existing test reddened. Both spaces matter — `stages`'s keyset is `(space_path,
+    /// slug)`, so a one-space fixture cannot tell "the walk stopped" from "the space ran
+    /// out" by the cursor's own state.
+    #[test]
+    fn a_multi_page_stage_walk_returns_every_stage_of_every_space() {
+        let dir = tempfile::TempDir::new().expect("a temp dir");
+        let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+        const PAGE_ROWS: i64 = 3;
+        const SLUGS: [&str; 4] = ["alpha", "bravo", "charlie", "delta"];
+
+        let mut expected: Vec<(String, String)> = Vec::new();
+        for space in ["/board-space/walk-one", "/board-space/walk-two"] {
+            for slug in SLUGS {
+                db.create_stage(space, slug, "A label", None)
+                    .expect("a stage writes");
+                expected.push((space.to_string(), slug.to_string()));
+            }
+        }
+        assert_eq!(
+            expected.len(),
+            8,
+            "the fixture's arithmetic: two spaces of four stages is eight rows"
+        );
+
+        // THE PREMISE, read at the walk's OWN bound: a walk that stopped after one page
+        // cannot be blamed on a reader that only ever held one page.
+        assert_eq!(
+            db.stages_page_for_sync("", "", PAGE_ROWS)
+                .expect("the reader pages")
+                .len(),
+            PAGE_ROWS as usize,
+            "one page is EXACTLY the bound, so `rows.len() < full` is false here and the \
+             walk has to page a second time"
+        );
+
+        let mut walk = CorpusWalk::new(&db, PAGE_ROWS);
+        let mut got: Vec<(String, String)> = Vec::new();
+        let mut pages = 0usize;
+        while let Some(page) = walk.next().expect("the walk pages") {
+            pages += 1;
+            for row in &page {
+                assert_eq!(row.kind(), RecordKind::Stage, "the stage table only");
+                // Read back off the record ID rather than off the walk's internals: the
+                // id is `<kind> SOH <subject> SOH <component>…` and `stage`'s subject is
+                // DELIBERATELY EMPTY (ADR 0147 §2), so the two parts after the EMPTY
+                // subject are the composite primary key — and the claim under test is that
+                // the walk handed over every row's id at all.
+                let id = row.record_id().expect("the id builds");
+                let mut parts = id.split(crate::lever::ids::RECORD_ID_DELIMITER);
+                assert_eq!(parts.next(), Some("stage"), "the kind prefix: {id:?}");
+                assert_eq!(
+                    parts.next(),
+                    Some(""),
+                    "`stage`'s SUBJECT is empty, so the components lead: {id:?}"
+                );
+                got.push((
+                    parts.next().unwrap_or_default().to_string(),
+                    parts.next().unwrap_or_default().to_string(),
+                ));
+            }
+        }
+
+        assert!(
+            pages >= 3,
+            "the walk paged the stage table more than once: {pages} pages in total"
+        );
+        assert_eq!(
+            got.len(),
+            expected.len(),
+            "EVERY stage of BOTH spaces came back, not just the first page: \
+             {} of {} walked",
+            got.len(),
+            expected.len()
+        );
+        got.sort();
+        expected.sort();
+        assert_eq!(got, expected, "the same eight (space_path, slug) pairs");
+        assert!(
+            got.iter()
+                .any(|(space, _)| space == "/board-space/walk-two"),
+            "the SECOND space survived too, which is the case a single-page close loses: \
+             {got:?}"
         );
     }
 }
