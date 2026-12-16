@@ -258,10 +258,9 @@ export const spec: PaletteSpec = {
         },
         {
           label:
-            "the recessed plane, the chrome band AND the raised chips — bg_m3, lotus's darkest published light step. secondary/tag/tooltip-tag are the DARKEST rung in a light reading, the exact inverse of the dark block where they are the brightest; that inversion is ADR 0105's measurement (default-light's secondary #e6e6e6 sits BELOW its card #ffffff, while Dracula's secondary IS its card) and is why group membership is per-reading data",
+            "the recessed plane, the chrome band AND the raised chips — bg_m3, lotus's darkest published light step. secondary/tag/tooltip-tag are the DARKEST rung in a light reading, the exact inverse of the dark block where they are the brightest; that inversion is ADR 0105's measurement (default-light's secondary #e6e6e6 sits BELOW its card #ffffff, while Dracula's secondary IS its card) and is why group membership is per-reading data. `--color-panel` WAS here and moved to the plateau: it is the plane the code-block header's descriptor glyph rides, and this step rejects 20 of the 25 file-type hues at 3:1 (worst `file-svelte` 2.2741). What is left carries no glyph — chrome, a popover header, the chips",
           tokens: [
             "color-frame",
-            "color-panel",
             "color-popover-header",
             "color-secondary",
             "color-tag",
@@ -270,7 +269,7 @@ export const spec: PaletteSpec = {
         },
         {
           label:
-            "the page plane, the composer island, the window's alternate step and the terminal's paper — bg_m2, which is themes.lua's own ui.bg_dim. The page sits one rung below the slab so the content column reads as lifted without a border",
+            "the page plane, the composer island, the window's alternate step and the terminal's paper — bg_m2, which is themes.lua's own ui.bg_dim. The page sits one rung below the plateau's steps — three in this reading's order (by luminance, not by the scheme's rung names), menu hover/tooltip `bg_p2` #e4d794, the tab strip `bg_p1` #e7dba0, then the plateau — so the content column reads as lifted without a border",
           tokens: [
             "color-background",
             "color-composer",
@@ -279,21 +278,23 @@ export const spec: PaletteSpec = {
           ],
         },
         {
-          label: "menu hover and the tooltip — bg_p2, a step above the page and below the slab",
+          label: "menu hover and the tooltip — bg_p2, a step above the page and below the plateau",
           tokens: ["color-menu-hover", "color-tooltip"],
         },
         { label: "the tab strip — bg_p1, the scheme's bg_gutter rung", tokens: ["color-tab"] },
         {
           label:
-            "the CONTENT SLAB and the inspector, plus the active tab showing through — bg_m1. One token for transcript column, side pane and active tab, so they cannot drift apart",
-          tokens: ["color-chat", "color-inspector", "color-tab-active"],
+            "THE CONTENT SLAB's TOKENS — the side pane and the active tab, which ALIAS `--color-chat` and therefore follow it onto the plateau. `--color-chat` itself is grouped with the plateau below: it moved off `bg_m1 #e5ddb0` because `FileChip` paints a file-type glyph with NO background of its own, so the transcript column IS the glyph's plane, and that step rejects 19 of the 25 hues at 3:1 (worst `file-svelte` 2.6387). This group is a separate GROUP and label at its own ladder index, but NOT a separate STEP any more: both tokens read `var(--color-chat)`, and `--color-chat` is the plateau hex, so this group paints exactly `#f2ecbc` — the same hex as the plateau group after it. That is not an error to the kit, which grades GROUPS rather than tokens (one hex per group, `paletteTestKit.ts:799-804`) and whose luminance walk (`:806-820`) requires a light reading to ASCEND at every comparison EXCEPT the one whose group IS the top group, where equality is allowed — and this pair is exactly that comparison. Keeping the group named is what keeps the alias relationship visible rather than hidden inside the plateau; the slab/plateau collapse is priced, not hidden — the page keeps `bg_m2`, so the pill rule (page ≠ card and page ≠ panel) still holds",
+          tokens: ["color-inspector", "color-tab-active"],
         },
         {
           label:
-            "THE PLATEAU, and the top group is where a light reading is allowed to plateau (ADR 0105): #f2ecbc is lotusWhite3, themes.lua's ui.bg, and it is the LIGHTEST value the scheme publishes — so card, header, input, menu, popover and toast cannot be separated by fill at all. Separation here is carried by --color-card-border and a float's shadow, which is what ADR 0096's designed collapse means and why slabFloatSeparation.test.ts pins the shadows",
+            "THE PLATEAU, and the top group is where a light reading is allowed to plateau (ADR 0105): #f2ecbc is lotusWhite3, themes.lua's ui.bg, and it is the LIGHTEST value the scheme publishes — so card, header, input, menu, popover and toast cannot be separated by fill at all. Separation here is carried by --color-card-border and a float's shadow, which is what ADR 0096's designed collapse means and why slabFloatSeparation.test.ts pins the shadows. TWO GLYPH PLANES JOINED it, both forced by the descriptor census: `--color-chat` (the transcript column, off `bg_m1 #e5ddb0`, which rejected 19 of 25 at worst `file-svelte` 2.6387 — `FileChip` paints a glyph with no background of its own, so the column IS the plane) and `--color-panel` (the code-block header's band, off `bg_m3 #d5cea3`, which rejected 20 of 25 at 2.2741). They are the only published steps that clear and this is the one that does — the same move Everforest's light reading makes, and the shape `default-light` answers the ceiling with. Lotus's slab therefore COLLAPSES onto its plateau, which is ADR 0096's designed collapse and not a missing rung: the page keeps `bg_m2 #dcd5ac`, so the pill rule still separates, and the two alias tokens above (`--color-inspector`, `--color-tab-active`) keep a named GROUP and label of their own — at the plateau hex, because they alias `--color-chat` — so the relationship stays readable",
           tokens: [
+            "color-chat",
             "color-card",
             "color-header",
+            "color-panel",
             "color-input",
             "color-input-focused",
             "color-menu",

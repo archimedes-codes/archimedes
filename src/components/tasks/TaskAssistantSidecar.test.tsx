@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { Message } from "../../lib/sessionTypes";
 import { rewindTranscriptToUserMessage } from "../../store/transcriptRewind";
 import { useSessions } from "../../store/sessions";
+import { usePermissions } from "../../store/permissions";
 import { useTaskAssistant } from "../../store/taskAssistant";
 import { useTasks } from "../../store/tasks";
 import { resetStores } from "../../test/resetStores";
@@ -60,7 +61,14 @@ describe("TaskAssistantSidecar", () => {
     expect(island.className).toContain("fixed");
     expect(island.className).toContain("bottom-4");
     expect(island.className).toContain("right-4");
-    expect(screen.getByText("Task Assistant")).toBeTruthy();
+    // QUERIED BY ROLE, NOT BY TEXT: the header no longer PRINTS the name (the
+    // leading slot is a status slot now), but the region still carries it — an
+    // `<aside>` is implicitly `complementary` and keeps
+    // `aria-label="Task Assistant"`. Precedent for asking an `<aside>` this way:
+    // `App.workflows.test.tsx:322` on `NodeSettingsPanel`'s `<aside>`.
+    expect(
+      screen.getByRole("complementary", { name: "Task Assistant" }),
+    ).toBeTruthy();
     expect(loadSessions).toHaveBeenCalledWith("/repo");
 
     const switcher = screen.getByRole("combobox", {
@@ -326,5 +334,107 @@ describe("TaskAssistantSidecar — the rewind race (Greptile #255 P1)", () => {
       parked.settle();
       await Promise.resolve();
     });
+  });
+});
+
+/**
+ * The header's leading slot is a STATUS slot. It used to print the name of a
+ * surface the user opened themselves; it now says whether the session is WORKING,
+ * is BLOCKED ON YOU, or is idle — and the arm that makes this more than a two-line
+ * change is the middle one, because `sessionStatusOf`'s FIRST rule is that
+ * `waiting` outranks `running`: a session holding a pending gate is blocked on the
+ * user while its turn is still open, so a spinner bolted onto the raw `isInTurn`
+ * flag would run at full speed while the assistant waits for a button press.
+ */
+describe("TaskAssistantSidecar — the working cue", () => {
+  /**
+   * Seed the one fact these cases are about. NO `useSessions.sessions` row on
+   * purpose: the sidecar never reads one, because `list_sessions` retains its
+   * session out through a `TenantFilter` whose `session_ids` is
+   * `hidden_space_session_ids()` (Task Assistant + Scratchpad) and that
+   * invisibility is exactly why the derivation passes `isLive: true` by hand
+   * rather than calling `useSessionStatus`. A fixture that added a row would be
+   * lying about the production shape.
+   */
+  function seedTurn(overrides: { inTurn?: boolean; prompt?: boolean } = {}) {
+    useTaskAssistant.setState({
+      sidecarOpen: true,
+      // Stubbed on purpose: the REAL `loadSessions` calls the un-mocked
+      // `list_sessions` IPC. Every other case in this file does the same.
+      loadSessions: vi.fn().mockResolvedValue(undefined),
+      activeSessionBySpace: { "/repo": "ta_1" },
+    });
+    useSessions.setState({
+      inTurn: overrides.inTurn === false ? {} : { ta_1: true },
+    });
+    if (overrides.prompt) {
+      // The REAL action, not a `setState` of its shape: `addPrompt` is what the
+      // app's listener calls, so seeding through it pins the same field path the
+      // status derivation reads (`prompts[sessionId]`).
+      // Precedent: `TasksBoard.test.tsx:1353`.
+      usePermissions.getState().addPrompt("ta_1", "req_1", {
+        options: [],
+        toolCall: { title: "Read src/a.ts" },
+      });
+    }
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetStores();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("spins the house braille spinner while the session is in a turn", () => {
+    seedTurn();
+
+    render(<TaskAssistantSidecar spacePath="/repo" />);
+
+    // STRUCTURAL, never a frame glyph: `BrailleSpinner` writes its frame into
+    // `textContent` on an interval, so pinning a character would pin whichever
+    // frame the interval happened to land on. `getByRole("status", { name })`
+    // also pins decision D-3's announced label — the spinner must say "Working",
+    // not ship the `"Loading..."` default.
+    const el = screen.getByRole("status", { name: "Working" });
+    expect(el.hasAttribute("data-braille-spinner")).toBe(true);
+    // And the spinner is THE mark: one per sidecar, so no second live region
+    // sneaks in beside it. Precedent for the structural query:
+    // `SessionStatusMark.test.tsx:48`, `TasksBoard.test.tsx:1380`.
+    expect(
+      document.querySelectorAll("[data-braille-spinner]"),
+    ).toHaveLength(1);
+  });
+
+  it("shows the waiting affordance instead of spinning when a gate is pending", () => {
+    // The case that proves the spinner does not lie: `inTurn` is TRUE *and* the
+    // session holds a permission prompt, so the two candidate answers disagree.
+    // A regression that swaps `status` back to the raw `isInTurn` fails HERE and
+    // only here — which is the whole reason this case exists.
+    seedTurn({ prompt: true });
+
+    render(<TaskAssistantSidecar spacePath="/repo" />);
+
+    expect(screen.queryByRole("status", { name: "Working" })).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    const waiting = screen.getByRole("img", { name: "Waiting for you" });
+    expect(waiting.classList.contains("text-warning")).toBe(true);
+  });
+
+  it("shows the Bot icon when idle", () => {
+    seedTurn({ inTurn: false });
+
+    render(<TaskAssistantSidecar spacePath="/repo" />);
+
+    // No spinner, no `?`: idle is neither working nor blocked.
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("img", { name: "Waiting for you" })).toBeNull();
+    // …and the region it replaced still names itself, so dropping the printed
+    // label cost the surface nothing a screen reader could tell.
+    expect(
+      screen.getByRole("complementary", { name: "Task Assistant" }),
+    ).toBeTruthy();
   });
 });

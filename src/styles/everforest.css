@@ -532,9 +532,24 @@
  * situation, and the answer is the same: the steps that reject hues are used for
  * planes that paint NO file-type glyph, and which planes those are is a measured
  * census, not an assumption. `grep` over `src/` for raw descriptor classes finds
- * exactly TWO renderers — the code-block header (`MessageBubble.tsx`, on
+ * exactly TWO renderers — the code-block header (`AgentMarkdown.tsx`, on
  * `--color-panel`) and `FileChip` (on the transcript column, `--color-chat`) — and
- * the three `file-node*` role chips have zero consumers at all. So:
+ * the three `file-node*` role chips are RENDERED, by
+ * `src/components/chat/InlineMentionText.tsx` on two live paths (`:21` the
+ * `mode="overlay"` composer chip, `:50` the `mode="bubble"` chip, reached from
+ * `ComposerRow.tsx:231` and `MessageBubble.tsx:366`); they are excluded from the
+ * 3:1 glyph table because `file-node-foreground` is a FOREGROUND token no contrast
+ * gate grades (absent from `GRADED_TEXT_TOKENS`, named in `paletteCompleteness`'s
+ * `INHERITED` census, which grades completeness and not contrast) and because
+ * `file-node` and `file-node-hover` are TRANSLUCENT in every block —
+ * `color-mix(… transparent)` in `@theme` and `.dark`, `rgba(…)` in both default
+ * readings — and ADR 0105 refuses alpha on a surface, so the resolver cannot
+ * compare those fills as opaque colours. The `-foreground` sibling is NOT part of
+ * that reason: every `--color-file-node-foreground` declaration in the tree is
+ * OPAQUE (`theme.css:230` and `:431` resolve to `var(--color-sky-600)` /
+ * `var(--color-sky-300)`, `:613` is `#1a70b8`, `:775` is `#8fc5ef`), so it is
+ * excluded by the first reason alone — the fill argument must not be stretched
+ * over it. `fileIconContrast.test.ts:180-215` states all three reasons in full. So:
  *
  *   bg5 #bdc3af  the context bar's TRACK — a rail, and the census finds no glyph on it
  *   bg4 #e0dcc7  the MARKS: badges, the inline-code chip, menu hover — fills that
@@ -545,11 +560,15 @@
  *   bg_dim, bg1, bg0  the page, the slab and the plateau — ALL 0 of 25, and these
  *                     are the planes the census says a glyph really rides
  *
- * `--color-panel` is on the PLATEAU (`#fdf6e3`) rather than recessed the way Kanagawa
- * Lotus recesses its own, and that is forced by the census: the code-block header
- * rides `--color-panel`, so the panel must sit on a 0-of-25 step, and Lotus's
- * recessed `#d5cea3` rejects 20. `default-light` does the same thing for the same
- * reason — its `--color-panel` IS its `--color-card`, both `#ffffff`.
+ * `--color-panel` is on the PLATEAU (`#fdf6e3`), and that is forced by the census:
+ * the code-block header rides `--color-panel`, so the panel must sit on a 0-of-25
+ * step, and the step it used to sit on — `#d5cea3`, still `--color-frame`'s rung in
+ * Kanagawa Lotus — rejects 20. `default-light` does the same thing for the same
+ * reason — its `--color-panel` IS its `--color-card`, both `#ffffff`. Catppuccin
+ * Latte and Kanagawa Lotus have since made the same move for the same reason
+ * (`--color-panel` and, for Lotus, `--color-chat` too), and `fileIconContrast.test.ts`
+ * now grades both planes per light reading off the registry, so the move is gated
+ * rather than merely recorded.
  *
  * THE 4.5 WALLS ARE STRUCTURAL, AND `--color-foreground` IS ONE OF THEM. `fg
  * #5c6a72` is the ONLY foreground `palette2` publishes for light, and it is the

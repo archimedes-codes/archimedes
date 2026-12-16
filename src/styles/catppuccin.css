@@ -110,11 +110,19 @@
  *      chrome: it is lighter than Surface 0, so taking the flavour's "deepest"
  *      neutral for the deepest-looking band would invert the very ladder it is
  *      meant to express.
- *  (c) RECESS MEANS DARKER, so the flavour's `crust` becomes the recessed card.
- *      `--color-panel` is Crust (0.7435) under the Base slab (0.8785) — 1.17 of
- *      separation for a borderless card inside the slab. Surface 2 (0.4354) is
- *      darker still and was rejected for that job: it is the step no copy clears
- *      (see above), and a card is not a safe.
+ *  (c) RECESS MEANS DARKER, so the flavour's `crust` becomes the recessed step —
+ *      but NOT for `--color-panel` any more. Crust (0.7435) under the Base slab
+ *      (0.8785) is 1.17 of separation for a borderless card, and that is still
+ *      what `--color-popover-header`, `--color-background-win-alt` and
+ *      `--color-terminal-bg` wear. `--color-panel` moved OFF Crust onto the
+ *      plateau, because it is the plane the code-block header's descriptor glyph
+ *      rides (`AgentMarkdown`'s header band) and Crust rejects 19 of the 25
+ *      file-type hues at 3:1 (worst `file-svelte` 2.7369) — the identity hues are
+ *      not re-hueable, so the SURFACE moves, which is the same fix the code-block
+ *      header took in the dark readings. The header keeps its band by
+ *      `--color-card-border` and the borderless-card convention rather than by
+ *      fill. Surface 2 (0.4354) was rejected for that job from the start: it is
+ *      the step no copy clears (see above), and a card is not a safe.
  *
  * And the ceiling the plateau comes from: nothing in the flavour is lighter than
  * `base`, so `card`, `input`, `popover`, `menu`, `toast` and the slab all wear
@@ -643,24 +651,29 @@
    * below is ADR 0105's shape (non-decreasing, plateau allowed at the top group)
    * and not the flavour's naming order.
    *   #ccd0da  the chrome band, the tooltip, the inactive tab strip, menu hover
-   *   #dce0e8  RECESSED: the cards inside the slab, the popover header
+   *   #dce0e8  RECESSED: the popover header, the column's backdrop, the terminal
+   *            paper — every step here that carries NO file-type glyph
    *   #e6e9ef  the PAGE, the composer island, and THE SEAM
-   *   #eff1f5  the slab, every float, every form control, every card — the
-   *            plateau, because nothing in the flavour is lighter
+   *   #eff1f5  the slab, the code-block header's plane, every float, every form
+   *            control, every card — the plateau, because nothing in the flavour
+   *            is lighter, and because the descriptor census puts the glyph on it
    */
   --color-frame: #ccd0da; /* Surface 0: darker than the page, which is how a light chrome band reads */
   --color-tab: #ccd0da;
   --color-menu-hover: #ccd0da;
   --color-tooltip: #ccd0da;
   --color-tooltip-foreground: #4c4f69; /* Text on Surface 0: 5.17 */
-  /* RECESSED to Crust, below the Base slab — the cards INSIDE the slab and the
-   * code-block header. Consequence (c) in the header: in a light reading recess
-   * means DARKER, so the flavour's `crust` (0.7435) sits under `base` (0.8785),
-   * which is 1.17 of separation for a borderless card. NOTE that this is also the
-   * surface the file-type DESCRIPTORS render on (`AgentMarkdown`'s code-block
-   * header is a `bg-panel` band), and it is the tightest one in this reading —
-   * see the descriptor note at the foot of this block. */
-  --color-panel: #dce0e8; /* Crust */
+  /* THE CODE-BLOCK HEADER'S PLANE — `AgentMarkdown` paints the header band (glyph
+   * and language label) on `bg-panel`, so this token has to sit on a step that
+   * clears all 25 file-type descriptors at 3:1, and Crust does not: it rejects
+   * 19 of 25 (worst `file-svelte` 2.7369). It is therefore ON THE PLATEAU, which
+   * is the shape Everforest's light reading already takes for the same reason and
+   * `default-light` takes because its `--color-panel` IS its `--color-card`. The
+   * recess is given up rather than faked: the header still reads as a band because
+   * `--color-card-border` and the borderless-card convention carry it, and the
+   * census at the foot of this block records what each step costs. The other three
+   * tokens stay on Crust — none of them carries a glyph. */
+  --color-panel: #eff1f5; /* Base: the code-block header's plane — on a 0-of-25 step, as the census requires */
   --color-popover-header: #dce0e8;
   --color-background-win-alt: #dce0e8;
   --color-terminal-bg: #dce0e8;
@@ -792,34 +805,61 @@
    * `extraBeyondDefault`, which is what keeps `themeTokens.test.ts`'s ramp gate
    * from claiming a reading this Palette does not ship. */
 
-  /* THE DESCRIPTORS ARE INHERITED HERE, AND THAT IS A RECORDED WALL, not an
-   * oversight. This block declares NONE of the 25 `--color-file-*` hues (they are
-   * named in `inheritedFromDefault`), so they resolve to `@theme`'s light-safe
-   * readings — the same ones `.theme-default-light` renders. On THIS flavour's own
-   * planes those hues are worse than they are on default light's near-white,
-   * measured against the 3:1 non-text floor:
+  /* THE DESCRIPTOR CENSUS — which planes a file-type glyph rides, what each step
+   * costs, and what was moved. This block declares NONE of the 25 `--color-file-*`
+   * hues (they are named in `inheritedFromDefault`), so they resolve to `@theme`'s
+   * light-safe readings — the same ones `.theme-default-light` renders. On THIS
+   * flavour's own planes those hues are worse than they are on default light's
+   * near-white, measured against the 3:1 non-text floor:
    *
-   *   surface                        under 3:1   worst
-   *   `--color-chat` Base #eff1f5      0/25      svelte 3.20   ✓ clears
-   *   `--color-background` #e6e9ef     4/25      svelte 2.98
-   *   `--color-panel` Crust #dce0e8   19/25      svelte 2.74   ← the code-block header lands here
-   *   `--color-frame` Surface0 #ccd0da 20/25     svelte 2.35
-   *   the Surface 1 chip #bcc0cc      25/25      svelte 1.99
+   *   token                   step           under 3:1   worst      graded?
+   *   `--color-chat`          Base           0/25        svelte 3.2026  YES — glyph plane
+   *   `--color-panel`         Base           0/25        svelte 3.2026  YES — glyph plane
+   *   `--color-card`          Base           0/25        svelte 3.2026  no (nothing drops a hue on it)
+   *   `--color-background`    Mantle         4/25        svelte 2.9776  no — D-7, see below
+   *   `--color-frame`         Surface0      20/25        svelte 2.3457  no — chrome, no glyph
+   *   `--color-popover-header` Crust        19/25        svelte 2.7369  no — no glyph
+   *   `--color-secondary`     Surface1      25/25        svelte 1.9918  no — a mark, not a plane
    *
-   * `default-light` is clean on all four of its own planes (worst 3.18 on its
-   * `#f0f0f0` frame) because every one of them is lighter than Latte's. So this is
-   * a light-Catppuccin wall, not a transcription error — and nothing in the harness
-   * sees it: `fileIconContrast.test.ts` grades the `@theme` descriptors against ONE
-   * light background, `#f8f8f8`, which is default light's page, and it builds its
-   * per-surface table from the registry's DARK readings only. A light reading's own
-   * planes are therefore ungraded for descriptors, for every palette, and that is
-   * why the numbers above are written down instead of left to a gate.
+   * THE TWO GLYPH PLANES, and why they are the two that count. A descriptor glyph
+   * reaches the screen from exactly TWO renderers: `FileChip`, which paints a glyph
+   * and NO background of its own over the `bg-chat` transcript column, and the
+   * code-block header, which `AgentMarkdown` paints as a `bg-panel` band carrying
+   * the glyph and its language label. Both planes are therefore graded at 3:1 by
+   * `src/lib/fileIconContrast.test.ts`, per light reading, derived from the
+   * registry — and BOTH are on the plateau now.
    *
-   * NOT FIXED here, with the reason: the honest fix is to move the code-block
-   * header off `bg-panel` or to re-hue the descriptors, and the second is exactly
-   * what the Identity-color rule forbids a Palette from doing, while the first is a
-   * COMPONENT change outside the three files this task owns (Dracula's header
-   * already moved to `bg-panel` once for this same floor). The plateau surface
-   * `base` clears all 25, so the wall is confined to the recessed and chrome greys
-   * this reading chose for its own elevation reasons. */
+   * WHAT WAS MOVED, AND WHY THE SURFACE MOVES RATHER THAN THE HUE. `--color-panel`
+   * was Crust `#dce0e8`, which rejected 19 of 25 at worst `file-svelte` 2.7369.
+   * The Identity-color rule forbids a Palette re-hueing a file-type descriptor, so
+   * the SURFACE moves: `--color-panel` is now `base`, the plateau, and the header
+   * keeps its band by `--color-card-border` and the borderless-card convention
+   * rather than by fill. The other three Crust tokens stay where they were — none
+   * of them carries a glyph. That is Everforest's light shape (its `--color-panel`
+   * sits on `bg0`, the plateau) and `default-light`'s for a third reason (its panel
+   * IS its card). The move is a GROUP move in `src/lib/palettes/catppuccin.ts`, not
+   * a hex edit: the kit's ladder grading requires one hex per group, so a token
+   * that changes step has to change group with it.
+   *
+   * WHY `--color-background` IS NOT GRADED, which is a decision and not an
+   * oversight (D-7). The page IS painted — seven `bg-background` sites, so nothing
+   * about it is dead CSS — but NO descriptor glyph ever lands on it: every one of
+   * those sites wears a text token (`text-foreground-subtle`, `text-destructive`),
+   * and `grep -c 'text-file-'` is 0 in all five files that own them
+   * (`settings/AgentCard.tsx`, `tasks/TaskColumn.tsx`,
+   * `workflows/WorkflowNodes.tsx`, `SessionConfigSelect.tsx`, `TaskCard.tsx` — the
+   * last at the repo root, not under `tasks/`). So
+   * the page is graded as TEXT at the 4.5 floors and is not a 3:1 glyph plane, and
+   * its 4/25 above is a measurement of a pairing nothing renders. "No paint site"
+   * would be the wrong sentence for it — the paint sites are the reason this is
+   * written down.
+   *
+   * THE REMAINDER IS A WALL AND IT IS STRUCTURAL. Surface 0 and Surface 1 are the
+   * flavour's darkest published neutrals and no published value between them and
+   * `base` exists, so the chrome band and the chips cannot be lifted onto a
+   * 0-of-25 step without inventing a hex — which the kit's "MUST STAY A PUBLISHED
+   * HEX" rule refuses and which ADR 0105's ceiling makes pointless anyway. What
+   * makes that legal rather than merely convenient is the census above: neither
+   * plane carries a glyph, so neither is graded, and the numbers are here so the
+   * next reader does not have to re-derive them. */
 }

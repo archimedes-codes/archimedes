@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Bot, Minus, Plus } from "lucide-react";
+import { ArrowUp, Bot, CircleQuestionMarkIcon, Minus, Plus } from "lucide-react";
 import { useAutoGrowComposer } from "../../hooks/useAutoGrowComposer";
+import { useChildGates } from "../../hooks/useChildGates";
+import { sessionStatusOf } from "../../hooks/useSessionStatus";
 import { describeIpcError } from "../../lib/ipcError";
 import type { Message } from "../../lib/sessionTypes";
 import type { UserMessage } from "../../lib/transcriptRewind";
@@ -10,6 +12,10 @@ import {
   usePermissions,
   type PermissionPromptData,
 } from "../../store/permissions";
+import {
+  useInteractive,
+  type InteractiveRequestData,
+} from "../../store/interactive";
 import { useSessions } from "../../store/sessions";
 import {
   mergeTaskAssistantTranscript,
@@ -22,6 +28,7 @@ import { TranscriptUnitList } from "../chat/TranscriptUnitList";
 import { MutedCaption } from "../MutedCaption";
 import PermissionPrompt from "../PermissionPrompt";
 import { SpaceCwdProvider } from "../SpaceCwd";
+import { BrailleSpinner } from "../ui/braille-spinner";
 import { Button } from "../ui/button";
 import {
   Select,
@@ -34,6 +41,7 @@ import {
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_SESSIONS: TaskAssistantSessionRecord[] = [];
 const EMPTY_PROMPTS: PermissionPromptData[] = [];
+const EMPTY_REQUESTS: InteractiveRequestData[] = [];
 
 function sessionOptionLabel(sess: TaskAssistantSessionRecord): string {
   const title = sess.title?.trim();
@@ -82,6 +90,27 @@ export default function TaskAssistantSidecar({
       ? (s.prompts[activeSessionId] ?? EMPTY_PROMPTS)
       : EMPTY_PROMPTS,
   );
+  const pendingRequests = useInteractive((s) =>
+    activeSessionId
+      ? (s.requests[activeSessionId] ?? EMPTY_REQUESTS)
+      : EMPTY_REQUESTS,
+  );
+  const childGates = useChildGates(activeSessionId);
+  const status = sessionStatusOf({
+    // A sidecar session is INVISIBLE to `useSessions`' live list by construction —
+    // `list_sessions` retains it out through a `TenantFilter` whose `session_ids` is
+    // `hidden_space_session_ids()` (Task Assistant + Scratchpad,
+    // `storage/db/scratchpad.rs:242`), so `useSessionStatus`'s `isLive` term would read
+    // false mid-turn and the spinner would never appear. `sessionStatusOf` itself is the
+    // ONE precedence rule and is what must not be re-spelled; `isLive: true` is the
+    // honest input here because the sidecar is showing the session NOW (ADR 0134; the
+    // plan's decision D-1/D-2).
+    isLive: true,
+    inTurn: isInTurn,
+    prompts: pendingPrompts,
+    requests: pendingRequests,
+    childGateCount: childGates.length,
+  });
 
   const [draft, setDraft] = useState("");
   const [rewinding, setRewinding] = useState(false);
@@ -186,10 +215,40 @@ export default function TaskAssistantSidecar({
         className={FLOATING_ASSISTANT_WINDOW_CLASS}
       >
         <header className="flex shrink-0 items-center gap-1.5 border-b border-border px-3 py-2">
-          <Bot className="size-4 shrink-0 text-brand" />
-          <span className="text-ui-sm font-semibold text-foreground">
-            Task Assistant
-          </span>
+          {/* THE LEADING SLOT IS A STATUS SLOT, NOT A NAME. The header used to print
+            "Task Assistant" in here — the name of a surface the user opened themselves,
+            and the region already says it out loud through the `<aside>`'s
+            `aria-label="Task Assistant"` (which is what the tests query, not text).
+            What the slot did NOT say was whether anything is happening: the only cue
+            was the word "Working…" down in the composer caption, and text does not read
+            as activity. So the slot now carries the session's `status` instead.
+
+            WHY THE THREE ARMS AND NOT A SPINNER ON `isInTurn`: `waiting` OUTRANKS
+            `running` in `sessionStatusOf`, because a session holding a pending gate is
+            BLOCKED ON THE USER while its turn is still open. A spinner bolted onto the
+            raw flag would therefore run at full speed while the assistant waits for a
+            button press — the exact opposite of the cue this slot exists to give. The
+            `?` is `SessionStatusMark`'s glyph and ink, and `strokeWidth` is its own
+            normalisation for a 16px box (`questionStrokeWidth(16) = 1.25 * 24 / 16`),
+            spelled here because that function is module-private to it; `TaskCard.tsx`
+            spells the same constant for the same reason. The two waiting glyphs
+            therefore look alike. */}
+          {status === "running" ? (
+            <BrailleSpinner
+              size={16}
+              label="Working"
+              className="shrink-0 text-brand"
+            />
+          ) : status === "waiting" ? (
+            <CircleQuestionMarkIcon
+              className="size-4 shrink-0 text-warning"
+              strokeWidth={1.875}
+              role="img"
+              aria-label="Waiting for you"
+            />
+          ) : (
+            <Bot className="size-4 shrink-0 text-brand" />
+          )}
           <Select
             value={activeSessionId ?? ""}
             disabled={!spacePath || sessions.length === 0}
