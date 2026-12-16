@@ -159,9 +159,17 @@ impl Install {
 /// [`Install::log_line`] and the app runs on either way.
 ///
 /// ⚠ NOTHING HERE BLOCKS STARTUP: one file read, one `Url::parse`, no runtime, no
-/// request, and no lock held across an await. The credential path is resolved by
-/// [`store::credential_path`], the same resolver the sync loop reads.
-pub fn install(config_dir: &std::path::Path) -> Install {
+/// request, and no lock held across an await.
+///
+/// ⚠ **`data_dir` IS THE DATA DIR AND NOT `config_dir`, AND THE PARAMETER IS NAMED
+/// FOR IT.** `install` takes TWO directories: the config dir, which is where the
+/// `enabled` gate reads `settings.json`, and the DATA dir, which is where the
+/// credential lives. They are different directories on Linux and the difference is
+/// deliberate — `lever/store.rs` says so in as many words. `install` resolves the
+/// credential under `data_dir` rather than through [`store::credential_path`], whose
+/// global resolver reads `dirs::data_dir()`; a test that wants a credential on disk
+/// passes one instead of moving the process environment.
+pub fn install(data_dir: &std::path::Path, config_dir: &std::path::Path) -> Install {
     // (1) THE GATE, first, so a fresh install never touches the credential file —
     // `sync_loop::tick`'s order, for the same reason.
     if !lever_enabled(config_dir) {
@@ -171,7 +179,7 @@ pub fn install(config_dir: &std::path::Path) -> Install {
     // (2) The credential. `None` is the ORDINARY unpaired state (absent) and also a
     // corrupt file, which `store::load` folds into the same `None` after logging it
     // itself. Either way there is no server to notify, and the slot stays empty.
-    let stored = match store::load(&store::credential_path()) {
+    let stored = match store::load(&store::credential_path_in(data_dir)) {
         Some(stored) => stored,
         None => return Install::Skipped(SkippedBecause::NotPaired),
     };
@@ -363,21 +371,23 @@ fn wire_kind(kind: LeverNotifyKind) -> NotificationKind {
 //  | `enabled: false` sends nothing | `a_disabled_device_installs_nothing_and_sends_nothing` |
 //  | install survives an absent or unusable credential | `install_never_fails_when_the_credential_is_absent_or_unusable` |
 //
-//  ⚠ **THE SLOT IS PROCESS-GLOBAL** (`commands/lever.rs`'s `NOTIFIER`), and so is the
-//  input to `dirs::data_dir()`, which is where the credential is read from. So every
-//  test in here that installs or reads the slot — or redirects the data dir — holds
-//  `test_support::env_lock`, the lock the HOME-mutating tests take, for the whole
-//  set → assert → clear span, and each one clears the slot on the way out: a test that
-//  left a notifier installed would make both refusals unreachable for every test that
-//  runs after it.
+//  ⚠ **THE SLOT IS PROCESS-GLOBAL** (`commands/lever.rs`'s `NOTIFIER`), so every
+//  test in here that installs or reads it holds `test_support::env_lock`, the lock
+//  the HOME-mutating tests take, for the whole set → assert → clear span, and clears
+//  the slot on the way out: a test that left a notifier installed would make both
+//  refusals unreachable for every test that runs after it.
 //
-//  ⚠ **AND THE DATA-DIR REDIRECT IS NOT FREE.** `store::credential_path()` reads
-//  `dirs::data_dir()`, so a test that wants a credential on disk has to move the
-//  directory the resolver consults. `redirect_data_dir` does that under the lock and
-//  points it at a `tempfile` dir; the variable is left pointing there afterwards, at a
-//  path the tempdir has deleted, which every later test in the process reads as "no
-//  credential" — the state this file's own tests want. Removing the variable instead
-//  would restore a value this file never read and might have been set by the harness.
+//  ⚠ **AND THE DATA DIR IS NOT ONE OF THOSE GLOBALS — IT IS AN ARGUMENT, AND THAT IS
+//  A LESSON FROM A RED CI.** This module used to move the PROCESS environment
+//  (`XDG_DATA_HOME` + `HOME` + `APPDATA`) to steer `dirs::data_dir()`, because that
+//  is the only lever a global resolver offers. It reddened all three CI legs:
+//  `test_support`'s `the_ci_data_dir_redirect_took_effect` asserts
+//  `dirs::data_dir()` is under `ARCHIMEDES_TEST_DATA_DIR` and takes NO `env_lock`
+//  (the lock only serialises the tests that TAKE it), so it read this module's temp
+//  dir and failed — and the census step failed on the same path, because the minted
+//  tempdir outlived the test. `install()` now takes the data dir and reads
+//  `store::credential_path_in(data_dir)`, so a test hands one over and mutates
+//  nothing. **A path argument removes a race; a lock only schedules it.**
 //
 //  ⚠ **AND THE TWO WORLDS THIS FEATURE LIVES IN CANNOT BE ONE TEST BODY.** The install
 //  half needs the `!Send` env lock plus an `.await` to start a mock server; the send
@@ -436,6 +446,16 @@ mod tests {
         }
     }
 
+    /// A DATA dir the caller owns, for `install`'s first argument.
+    ///
+    /// ⚠ A SEPARATE tempdir from the config dir, because they ARE separate directories
+    /// in production and the test must not blur that: the credential lives under the
+    /// DATA dir and `settings.json` under the config dir. Handing the same directory to
+    /// both would pass every test here while production read a path it never wrote.
+    fn data_dir() -> tempfile::TempDir {
+        tempfile::tempdir().expect("a data dir")
+    }
+
     fn write_document(config_dir: &std::path::Path, settings: &crate::config::Settings) {
         std::fs::write(
             config_dir.join("settings.json"),
@@ -478,15 +498,21 @@ mod tests {
         crate::commands::lever::slot::clear();
     }
 
-    /// The data dir, redirected at `dir` for as long as the returned guard lives.
-    fn redirect_data_dir(dir: &std::path::Path) {
-        // Linux reads `XDG_DATA_HOME`, macOS reads `HOME`, Windows reads the roaming
-        // AppData (`%APPDATA%` is the closest lever this repo has — see
-        // `lever/store.rs`'s known Windows limitation). All three, because the
-        // resolver differs per platform and the test must not depend on which.
-        std::env::set_var("XDG_DATA_HOME", dir);
-        std::env::set_var("HOME", dir);
-        std::env::set_var("APPDATA", dir);
+    /// The credential path a test should write to, for a data dir it owns.
+    ///
+    /// ⚠ **THIS REPLACED `std::env::set_var` AND THE REPLACEMENT IS THE POINT.** This
+    /// test module used to move the PROCESS environment (`XDG_DATA_HOME` + `HOME` +
+    /// `APPDATA`) to steer `dirs::data_dir()`, because that is the only lever a
+    /// global resolver offers. It is process-global and it RACES every other test
+    /// that reads the data dir: `test_support`'s
+    /// `the_ci_data_dir_redirect_took_effect` asserts `dirs::data_dir()` is under
+    /// `ARCHIMEDES_TEST_DATA_DIR`, takes no `env_lock` (the lock only serialises the
+    /// tests that TAKE it), and reddened on all three CI legs — plus the census
+    /// step, because the minted temp dir outlived the test. `install()` now takes
+    /// the data dir as an argument (`store::credential_path_in`), so a test hands
+    /// one over and mutates nothing. No lock, no restore, no leak.
+    fn credential_under(data_dir: &std::path::Path) -> std::path::PathBuf {
+        store::credential_path_in(data_dir)
     }
 
     /// Drive an `async` block on a runtime of its OWN, on a thread of its OWN, and
@@ -760,9 +786,8 @@ mod tests {
         // first and the credential file is never opened — which is the whole of
         // "the integration is opt-in" expressed as control flow.
         let config = ConfigDir::with(false);
-        let data = tempfile::tempdir().expect("a data dir");
-        redirect_data_dir(data.path());
-        let outcome = install(&config.path);
+        let data = data_dir();
+        let outcome = install(data.path(), &config.path);
         assert_eq!(
             outcome,
             Install::Skipped(SkippedBecause::Disabled),
@@ -777,7 +802,7 @@ mod tests {
         // (b) Enabled and UNPAIRED — the state a person reaches by turning the switch
         // on before pairing. The slot stays empty and the answer names pairing.
         config.set_enabled(true);
-        let outcome = install(&config.path);
+        let outcome = install(data.path(), &config.path);
         assert_eq!(
             outcome,
             Install::Skipped(SkippedBecause::NotPaired),
@@ -799,7 +824,7 @@ mod tests {
         )
         .expect("a credential is stored");
         std::fs::write(store::credential_path(), "{\"base_url\":").expect("the corrupt write");
-        let outcome = install(&config.path);
+        let outcome = install(data.path(), &config.path);
         assert_eq!(
             outcome,
             Install::Skipped(SkippedBecause::NotPaired),
@@ -809,9 +834,9 @@ mod tests {
         // (d) Enabled, paired, and the stored base URL is not a URL — a real fault,
         // reported with its own sentence rather than folded into "not paired": the
         // device LOOKS paired, so the log has to carry why nothing was installed.
-        store::save(&store::credential_path(), &credential_for("not a url"))
+        store::save(&credential_under(data.path()), &credential_for("not a url"))
             .expect("the credential is stored");
-        let outcome = install(&config.path);
+        let outcome = install(data.path(), &config.path);
         match &outcome {
             Install::Skipped(SkippedBecause::Degraded(reason)) => assert!(
                 reason.contains("not a url"),
@@ -860,12 +885,11 @@ mod tests {
             let _lock = env_lock();
             clear_slot();
             let config = ConfigDir::with(false);
-            let data = tempfile::tempdir().expect("a data dir");
-            redirect_data_dir(data.path());
-            store::save(&store::credential_path(), &credential_for(&uri)).expect("paired");
+            let data = data_dir();
+            store::save(&credential_under(data.path()), &credential_for(&uri)).expect("paired");
 
             // The switch OFF: the credential is right there and is still not read.
-            let disabled = install(&config.path);
+            let disabled = install(data.path(), &config.path);
             assert_eq!(
                 disabled,
                 Install::Skipped(SkippedBecause::Disabled),
@@ -875,7 +899,7 @@ mod tests {
 
             // The switch ON: the same device installs.
             config.set_enabled(true);
-            let installed_answer = install(&config.path);
+            let installed_answer = install(data.path(), &config.path);
             assert_eq!(installed_answer, Install::Installed, "{installed_answer:?}");
             // The slot really holds something — read it back, then clear it so the next
             // test in the process starts from the state production starts from.

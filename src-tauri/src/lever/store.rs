@@ -81,10 +81,24 @@ pub struct LeverCredential {
 /// because [`create_credential_dir`] refuses an empty path first; that pairing
 /// is the point, not decoration.
 pub fn credential_path() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("archimedes")
-        .join("lever-device.json")
+    credential_path_in(&dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")))
+}
+
+/// [`credential_path`] against an explicit data dir, for a caller that already
+/// resolved one — and for the tests, which is the reason this exists.
+///
+/// ⚠ **It exists because a test must not move the PROCESS environment to steer a
+/// path.** `credential_path` reads `dirs::data_dir()`, which reads `XDG_DATA_HOME`
+/// on Linux, so a test that wanted the credential somewhere else had only one
+/// lever: `std::env::set_var`. That is process-global and it races every other
+/// test that reads the data dir — `test_support`'s
+/// `the_ci_data_dir_redirect_took_effect` asserts `dirs::data_dir()` is under
+/// `ARCHIMEDES_TEST_DATA_DIR`, and `env_lock` does NOT protect it (the lock only
+/// serialises the tests that TAKE it, and that test takes none). It reddened all
+/// three CI legs that way. Taking a path as an argument removes the race instead
+/// of serialising around it.
+pub fn credential_path_in(data_dir: &std::path::Path) -> PathBuf {
+    data_dir.join("archimedes").join("lever-device.json")
 }
 
 /// Load the device credential, or `None` when it is ABSENT or CORRUPT.

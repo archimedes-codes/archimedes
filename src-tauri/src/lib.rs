@@ -810,6 +810,13 @@ pub fn run() {
             // Cloned again for the notifier below, which reads the same document AFTER
             // `sync_loop::install` has taken the first clone by value.
             let lever_notify_config_dir = lever_config_dir.clone();
+            // And the DATA dir, cloned for the same reason: `app_data_dir` moves into
+            // `setup_dirs_with_factory_refresher` above. It is a DIFFERENT directory
+            // from the config dir (on Linux `config_dir` is `~/.config/archimedes`)
+            // and `install` takes both — the credential lives in the DATA dir, the
+            // `enabled` gate reads the config dir. Passing one for the other would
+            // compile and look right, so the parameter is named for what it is.
+            let lever_notify_data_dir = app_data_dir.clone();
             // The production entry: the shared core WITH the credential
             // refresher (`setup_dirs_with_factory` is the test-facing entry
             // and starts NO loop — see the seam's docs).
@@ -866,7 +873,9 @@ pub fn run() {
             // request, no lock across an await — so startup is not blocked on it, and
             // the credential may legitimately be absent at this instant (a first run
             // is unpaired).
-            debuglog::log(&notify::install(&lever_notify_config_dir).log_line());
+            debuglog::log(
+                &notify::install(&lever_notify_data_dir, &lever_notify_config_dir).log_line(),
+            );
 
             // The login launch (card #106). Reads the marker `LAUNCH_MARKER` was
             // baked into the OS entry with at build time, and hides ONLY on the
