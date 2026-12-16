@@ -879,12 +879,19 @@ mod tests {
         // (c) The SAME unpaired device with a CORRUPT credential file. `store::load`
         // folds absent and corrupt into one `None`, so the answer is the same — and
         // that is the documented remedy (pair again), not a hole.
+        // ⚠ **`credential_under(data.path())`, NOT `store::credential_path()`.** This
+        // case used to write to the PRODUCTION path, which is a real user's device
+        // token: running `cargo test` on a paired machine would have overwritten it
+        // with a fixture and then corrupted it, and the pairing is gone — lever shows
+        // the token once and never recovers it, so the remedy is pairing again. It also
+        // made the case test nothing: `install` reads `data.path()`, so the file it
+        // opened was never the file this wrote.
         store::save(
-            &store::credential_path(),
+            &credential_under(data.path()),
             &credential_for("https://lever.example"),
         )
         .expect("a credential is stored");
-        std::fs::write(store::credential_path(), "{\"base_url\":").expect("the corrupt write");
+        std::fs::write(credential_under(data.path()), "{\"base_url\":").expect("the corrupt write");
         let outcome = install(data.path(), &config.path);
         assert_eq!(
             outcome,
