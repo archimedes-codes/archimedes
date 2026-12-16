@@ -391,6 +391,12 @@ export function useAttentionAlert(): void {
   // features cannot drift into disagreeing about which pause was already announced
   // (the plan's rule: do not add a second `spent` set alongside the ladder's).
   const leverSpentRef = useRef<AttentionTrigger[]>([]);
+  // The notifier's OWN memory beside the ladder's: which `session@transcript` turns
+  // have already been announced as finished. It cannot live inside `spent` — the
+  // ladder's `AttentionTrigger` shape carries no turn position — and the two are
+  // deliberately separate memories answering different questions ("has this PAUSE
+  // been announced" vs "has this TURN been announced").
+  const leverSettledTurnsRef = useRef<string[]>([]);
   // The transcript evidence that belongs to `prevRef.current`, so the guard's pair
   // is the pair `attentionCandidates` was handed. Written beside the snapshot in
   // the pass effect below, which is the only place both exist at once.
@@ -500,11 +506,13 @@ export function useAttentionAlert(): void {
       prevTranscripts: prevEvidenceRef.current,
       transcripts: evidence,
       spent: leverSpentRef.current,
+      settledTurns: leverSettledTurnsRef.current,
     } satisfies LeverNotifierInput);
     // The memory is written BEFORE the send: a signal that is in flight is a signal
     // already announced, and awaiting first would let a second store write in
     // between decide it twice.
     leverSpentRef.current = decisions.spent;
+    leverSettledTurnsRef.current = decisions.settledTurns;
     // The evidence pair for the NEXT pass: `prevRef` and this are written together
     // so the guard always compares the pair the ladder compared.
     prevRef.current = snapshot;

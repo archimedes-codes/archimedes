@@ -137,6 +137,14 @@ export interface LeverNotifierInput {
   prevTranscripts: Record<string, SessionTranscriptEvidence> | undefined;
   /** The ladder's dedupe memory, as it stood BEFORE this pass. */
   spent: readonly AttentionTrigger[];
+  /** The `session@transcript-position` pairs this notifier has already announced
+   *  as finished. Beside `spent`, NOT inside it: `spent` is the LADDER's memory and
+   *  its `AttentionTrigger` shape cannot carry a turn position (a `settled` trigger
+   *  is `{kind, sessionId}` and nothing else — see `sameAttentionTrigger`). Adding
+   *  one would widen the ladder's type to serve a notification, which is the one
+   *  thing this module's rule forbids. The hook owns this ref exactly as it owns
+   *  `leverSpentRef`. */
+  settledTurns: readonly string[];
 }
 
 /** One signal this pass owes lever. */
@@ -151,6 +159,9 @@ export interface LeverNotifyRequest {
 export interface LeverNotifierDecisions {
   requests: LeverNotifyRequest[];
   spent: AttentionTrigger[];
+  /** The memory the next pass is handed as `settledTurns` — the input's entries
+   *  plus every turn this pass announced. A NEW array, never a mutation. */
+  settledTurns: string[];
 }
 
 /** The two row kinds that are the ASSISTANT speaking (`Message["kind"]`). */
@@ -231,6 +242,7 @@ function settledHasEvidence(sessionId: string, input: LeverNotifierInput): boole
  */
 export function leverNotifyDecisions(input: LeverNotifierInput): LeverNotifierDecisions {
   const { snapshot, prev, spent } = input;
+  const settledTurnsSeen = new Set(input.settledTurns ?? []);
   const requests: LeverNotifyRequest[] = [];
   // The announced set GROWS by the triggers this pass announces, and each entry
   // mutes only its own pause. A NEW array, never a mutation of the one handed in.
@@ -270,12 +282,41 @@ export function leverNotifyDecisions(input: LeverNotifierInput): LeverNotifierDe
   //    is left to decide here is EVIDENCE, not identity.
   if (prev !== null) {
     for (const trigger of settledCandidates(prev, snapshot)) {
-      if (alreadyOwed(trigger)) continue;
+      // ⚠ **NO `alreadyOwed` HERE, AND ITS ABSENCE IS THE FIX.** `alreadyOwed`
+      // compares a `settled` trigger by (kind, sessionId) — the ladder's identity —
+      // so it suppressed the SECOND turn of a session before any turn-level check
+      // could run. The dedupe below is by TRANSCRIPT POSITION, which is the thing
+      // that actually distinguishes two turns. `alreadyOwed` stays on the QUESTION
+      // branch, where a gate's `gateId` IS its identity and the rule is right.
       if (!settledHasEvidence(trigger.sessionId, input)) continue;
+      // ⚠ **A NOTIFICATION IS PER FINISHED TURN, AND THE LADDER'S DEDUPE IS NOT
+      // PER TURN.** `sameTrigger` collapses a `settled` trigger to
+      // (kind, sessionId), which is right for the ladder — its `spent` set answers
+      // "has this session's PAUSE been announced", and a pause is a state — and
+      // wrong here, because a person who runs two turns in one session and walks
+      // away is owed two notifications. The turn's identity is the assistant row
+      // the evidence guard just read: `lastAt` is monotonic per session, so a newer
+      // row is a different turn.
+      //
+      // When either side has no position this pass cannot tell two turns apart, and
+      // the rule falls back to the old session identity — fail-safe toward silence
+      // rather than toward a duplicate, which is the direction `attention.ts` chose
+      // for the same reason.
+      const turnAt = input.transcripts[trigger.sessionId]?.lastAt;
+      const turnKey =
+        turnAt === undefined ? null : `${trigger.sessionId}@${turnAt}`;
+      if (turnKey !== null) {
+        if (settledTurnsSeen.has(turnKey)) continue;
+      } else if (
+        announced.some((t) => t.kind === "settled" && t.sessionId === trigger.sessionId)
+      ) {
+        continue;
+      }
       requests.push({ kind: "finished", sessionId: trigger.sessionId });
+      if (turnKey !== null) settledTurnsSeen.add(turnKey);
       announced = [...announced, trigger];
     }
   }
 
-  return { requests, spent: announced };
+  return { requests, spent: announced, settledTurns: [...settledTurnsSeen] };
 }

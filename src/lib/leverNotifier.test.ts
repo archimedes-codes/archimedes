@@ -59,6 +59,7 @@ const input = (over: Partial<LeverNotifierInput> = {}): LeverNotifierInput => ({
   transcripts: {},
   prevTranscripts: undefined,
   spent: [],
+  settledTurns: [],
   ...over,
 });
 
@@ -158,6 +159,38 @@ describe("the finished trigger", () => {
   it("announces a `settled` candidate whose stopReason is `end_turn`", () => {
     const { requests } = leverNotifyDecisions(settledWithReply());
     expect(kinds(requests)).toEqual([["finished", "s1"]]);
+  });
+
+  it("announces a SECOND turn finishing in the SAME session — a notification is per finish", () => {
+    // ⚠ THE LADDER'S DEDUPE IS THE WRONG DEDUPE FOR A NOTIFICATION, AND THIS IS THE
+    // TEST THAT SAYS SO. `sameAttentionTrigger` gives a `settled` trigger the
+    // identity (kind, sessionId) and NOTHING else — correct for the ladder, whose
+    // `spent` set answers "has this session's pause already been announced", and
+    // wrong for a notification, which must fire once per finished turn. A person
+    // who runs two turns in one session and walks away is owed two notifications,
+    // and the second one used to be suppressed as "already owed".
+    //
+    // Two REAL turns: s1 finishes, the memory carries forward, then s1 finishes
+    // AGAIN with a fresh reply on the transcript.
+    const first = leverNotifyDecisions(settledWithReply());
+    expect(kinds(first.requests)).toEqual([["finished", "s1"]]);
+
+    const second = leverNotifyDecisions(
+      settledWithReply({
+        prev: snap({ inTurn: { s1: true }, stopReasons: { s1: undefined } }),
+        snapshot: snap({ inTurn: { s1: false }, stopReasons: { s1: "end_turn" } }),
+        prevTranscripts: { s1: userRow(300) },
+        transcripts: { s1: replied(400) },
+        spent: first.spent,
+        settledTurns: first.settledTurns,
+      }),
+    );
+    // A message belongs in the assertion's THIRD argument; `toEqual`'s second is
+    // data, and passing one here compares it as an expected element.
+    expect(
+      kinds(second.requests),
+      "the second turn of the same session is a second notification",
+    ).toEqual([["finished", "s1"]]);
   });
 
   it("announces NOTHING for a `settled` candidate with any OTHER stopReason", () => {
