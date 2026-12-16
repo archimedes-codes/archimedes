@@ -158,9 +158,12 @@ const tokens = (body: string): Record<string, string> =>
   );
 
 /** The file-ROW role chips (an identity colour, not a file-type descriptor).
- *  They are translucent by design and are NOT contrast-tested; naming them here
- *  is what keeps "not tested" a decision rather than a parse accident — a
- *  renamed descriptor would otherwise slip in via this exclusion or, before
+ *  They are NOT contrast-tested. `file-node` and `file-node-hover` are translucent
+ *  alpha FILLS (reason 2, which covers those two and no third token);
+ *  `file-node-foreground` is an OPAQUE foreground token, excluded on its own grounds
+ *  (reason 1). Naming them here is what keeps "not tested" a decision rather than a
+ *  parse accident — a renamed descriptor would otherwise slip in via this exclusion or,
+ *  before
  *  this change, via the hex-only regex.
  *
  *  HOW MANY DESCRIPTOR CONSUMERS THERE ACTUALLY ARE, since the exclusion list
@@ -193,16 +196,19 @@ const tokens = (body: string): Record<string, string> =>
  *     alpha FILLS rather than hues: `color-mix(in oklab, … transparent)` at
  *     `theme.css:228-229` (`@theme`) and `:429-430` (`.dark`), `rgba(26, 112, 184,
  *     0.1 / 0.16)` at `theme.css:611-612` (`.theme-default-light`) and
- *     `rgba(112, 174, 224, 0.16 / 0.22)` at `theme.css:773-774` (`.theme-default-
- *     dark`). ADR 0105 refuses alpha on a SURFACE, so the resolver cannot compare a
+ *     `rgba(112, 174, 224, 0.16 / 0.22)` at `theme.css:773-774`
+ *     (`.theme-default-dark`). ADR 0105 refuses alpha on a SURFACE, so the resolver
+ *     cannot compare a
  *     translucent fill as an opaque colour — asking it to would make it throw on a
  *     chip the app really renders. The `-foreground` sibling is NOT in this reason
- *     and is excluded by reason 1 instead: all four `--color-file-node-foreground`
- *     declarations in the tree are OPAQUE — `theme.css:230` (`@theme`) =
+ *     and is excluded by reason 1 instead: every `--color-file-node-foreground`
+ *     declaration in the tree is OPAQUE — `theme.css:230` (`@theme`) =
  *     `var(--color-sky-600)`, `:431` (`.dark`) = `var(--color-sky-300)`,
  *     `:613` (`.theme-default-light`) = `#1a70b8`, `:775` (`.theme-default-dark`) =
- *     `#8fc5ef` — so nothing about its value makes it ungradeable, and the fill
- *     argument above must not be stretched over it.
+ *     `#8fc5ef`, and the fifth, `src/test/fixtures/palettes/wave3probe.css:171`
+ *     (`.theme-wave3probe-dark`, a TEST FIXTURE no component imports and no app run
+ *     paints) = `#8fc5ef` — so nothing about its value makes it ungradeable, and the
+ *     fill argument above must not be stretched over it.
  *  3. Every Palette INHERITS all three (they are named in `inheritedFromDefault`
  *     in 12 of the 13 spec rows), so the only light readings in play are `@theme`'s
  *     and `.theme-default-light:611-613`'s — and neither is a graded plane.

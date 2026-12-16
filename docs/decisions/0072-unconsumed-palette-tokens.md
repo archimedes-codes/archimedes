@@ -117,11 +117,14 @@ only to keep this change scoped to deletions that `tsc` can police):
   >    contrast today — it is absent from `GRADED_TEXT_TOKENS` (`paletteTestKit.ts:510-518`) and
   >    named in `paletteCompleteness.test.ts`'s `INHERITED` census (`:525`), which grades
   >    COMPLETENESS, not contrast. Putting it in a 3:1 glyph table would be a category error.
-  > 2. All three are **translucent in every block**, so they are alpha fills and not hues:
+  > 2. `file-node` AND `file-node-hover` are **translucent in every block**, so they are alpha
+  >    fills and not hues:
   >    `color-mix(in oklab, … transparent)` at `theme.css:228-229` (`@theme`) and `:429-430`
   >    (`.dark`), `rgba(26, 112, 184, 0.1 / 0.16)` at `.theme-default-light:611-612` and
   >    `rgba(112, 174, 224, 0.16 / 0.22)` at `.theme-default-dark:773-774`. ADR 0105 refuses alpha
-  >    on a surface, so the resolver cannot compare a translucent fill as an opaque colour.
+  >    on a surface, so the resolver cannot compare a translucent fill as an opaque colour. The
+  >    `-foreground` sibling is NOT in this reason and is excluded by reason 1 instead: it is an
+  >    OPAQUE foreground token, so the fill argument must not be stretched over it.
   > 3. Every Palette **inherits** all three (named in `inheritedFromDefault` in 12 of the 13 spec
   >    rows), so the only light readings in play are `@theme`'s and `.theme-default-light`'s — and
   >    neither is a graded plane.
