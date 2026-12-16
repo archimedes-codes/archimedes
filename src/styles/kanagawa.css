@@ -564,8 +564,8 @@
  *                                 scheme's `bg_visual` #c9cbd1 would score 1.1819 and
  *                                 fail it, which is why the track takes `bg_search`.
  *   #d5cea3 lotusWhite0 L 0.6093  bg_m3. THE RECESSED PLANE and the chrome band:
- *                                 `--color-frame`, `--color-panel`, the popover
- *                                 header, the terminal's paper, and the RAISED CHIPS
+ *                                 `--color-frame`, the popover header, the
+ *                                 terminal's paper, and the RAISED CHIPS
  *                                 (`secondary`/`tag`/`tooltip-tag`) — which in a light
  *                                 reading are the DARKEST step, the exact inverse of
  *                                 wave where they are the brightest. That inversion is
@@ -573,24 +573,44 @@
  *                                 `secondary #e6e6e6` sits BELOW `card #ffffff` while in
  *                                 Dracula `secondary` IS `card`), which is why group
  *                                 membership is per-reading data and not a shared table.
+ *                                 THIS STEP CARRIES NO GLYPH ANY MORE: `--color-panel`
+ *                                 moved off it to the plateau, because the
+ *                                 code-block header rides `bg-panel` and this step
+ *                                 rejects 20 of the 25 file-type hues at 3:1 (worst
+ *                                 `file-svelte` 2.2741).
  *   #dcd5ac lotusWhite1 L 0.6578  bg_m2 == `ui.bg_dim`. THE PAGE PLANE, the composer
- *                                 island and the window's alternate step.
+ *                                 island and the window's alternate step. It is NOT a
+ *                                 glyph plane and never was (see the census at the foot
+ *                                 of the block): it rejects 20 of 25 hues, and every
+ *                                 `bg-background` site in the app wears a TEXT token.
  *   #e4d794 lotusWhite5 L 0.6723  bg_p2. Menu hover and the tooltip — a step above the
  *                                 page, below the slab.
  *   #e7dba0 lotusWhite4 L 0.7019  bg_p1, `ui.bg_gutter`. The tab strip.
- *   #e5ddb0 lotusWhite2 L 0.7151  bg_m1. THE CONTENT SLAB (`--color-chat`,
- *                                 `--color-inspector`) and the active tab.
+ *   #e5ddb0 lotusWhite2 L 0.7151  bg_m1. NOT USED AS A SURFACE ANY MORE. It was the
+ *                                 content slab (`--color-chat`, `--color-inspector`)
+ *                                 and the active tab, and it rejects 19 of the 25
+ *                                 file-type hues at 3:1 (worst `file-svelte` 2.6387) —
+ *                                 and `FileChip` paints a glyph on the slab with no
+ *                                 background of its own, so the column IS the glyph's
+ *                                 plane. Both tokens moved to the plateau, which is the
+ *                                 only published step that clears; the rung is left
+ *                                 here because a reader diffing `themes.lua` will look
+ *                                 for it.
  *   #f2ecbc lotusWhite3 L 0.8250  bg, the scheme's Base. THE PLATEAU: card, header,
- *                                 input, menu, popover, toast. Lotus publishes nothing
- *                                 lighter, so separation on this rung is carried by
- *                                 `--color-card-border` and the float's shadow, not by
- *                                 fill. `--color-card-selected` is `var(--color-input)`,
- *                                 i.e. the plateau itself, and the selection rule is
- *                                 therefore "never dimmer than the card" — the property
- *                                 that actually matters for a selected row — exactly as
- *                                 in `default-light`. A selected row here reads by its
- *                                 ring and its foreground, and that is stated rather
- *                                 than dressed up as an elevation step.
+ *                                 input, menu, popover, toast — and, since the census,
+ *                                 the transcript column (`--color-chat`) and the
+ *                                 code-block header's plane (`--color-panel`), the two
+ *                                 surfaces a file-type glyph actually rides. Lotus
+ *                                 publishes nothing lighter, so separation on this rung
+ *                                 is carried by `--color-card-border` and the float's
+ *                                 shadow, not by fill. `--color-card-selected` is
+ *                                 `var(--color-input)`, i.e. the plateau itself, and the
+ *                                 selection rule is therefore "never dimmer than the
+ *                                 card" — the property that actually matters for a
+ *                                 selected row — exactly as in `default-light`. A
+ *                                 selected row here reads by its ring and its foreground,
+ *                                 and that is stated rather than dressed up as an
+ *                                 elevation step.
  *
  * THE 4.5 CLAUSE HOLDS FOR LOTUS'S BODY TEXT AND FAILS FOR EVERYTHING ELSE, and the
  * number that says why is `lotusInk1 #545464` at 4.66 on the darkest published ladder
@@ -632,9 +652,15 @@
   --color-context-track: #b5cbd2; /* lotusBlue2 == `ui.bg_search` — 1.2302 on the pane */
   /* THE RECESSED PLANE AND THE CHROME BAND — `bg_m3`, the darkest published light
    * step. `--color-frame` takes a DARKER value than the page it frames (ADR 0105),
-   * exactly as `default-light`'s `#f0f0f0` does against its `#f8f8f8`. */
+   * exactly as `default-light`'s `#f0f0f0` does against its `#f8f8f8`.
+   * `--color-panel` is NOT here any more: it is the plane the code-block header's
+   * descriptor glyph rides (`AgentMarkdown`'s band), and this step rejects 20 of
+   * the 25 file-type hues at 3:1 (worst `file-svelte` 2.2741). The hues are
+   * identity colours a Palette must not re-hue, so the SURFACE moves — to the
+   * plateau, which is the shape Everforest's light reading takes and which
+   * `default-light` takes for a third reason. What is left on this step carries no
+   * glyph: the chrome band, the popover header and the three raised chips. */
   --color-frame: #d5cea3; /* lotusWhite0 */
-  --color-panel: #d5cea3;
   --color-popover-header: #d5cea3;
   --color-terminal-bg: var(--color-background); /* see the block comment on term[0] */
   /* The raised chips. In a LIGHT reading these are the DARKEST step — the inverse
@@ -650,9 +676,13 @@
   --color-menu-hover: #e4d794; /* lotusWhite5 == `bg_p2` */
   --color-tooltip: #e4d794;
   --color-tab: #e7dba0; /* lotusWhite4 == `bg_p1`, the scheme's `bg_gutter` rung */
-  /* THE CONTENT SLAB — `bg_m1`. Transcript column, side pane and active tab read one
-   * token, so they cannot drift apart. */
-  --color-chat: #e5ddb0; /* lotusWhite2 */
+  /* THE CONTENT SLAB's ALIASES. `--color-inspector` and `--color-tab-active` read
+   * `--color-chat`, so they follow it wherever it goes — and it has gone to the
+   * plateau, because the slab step `bg_m1 #e5ddb0` is NOT a glyph plane: `FileChip`
+   * paints a file-type glyph with NO background of its own, so it shows the column
+   * behind it, and that step rejects 19 of the 25 hues at 3:1 (worst `file-svelte`
+   * 2.6387). The declaration itself lives with the plateau below, next to the other
+   * two glyph planes, so the three cannot drift apart. */
   --color-inspector: var(--color-chat);
   --color-tab-active: var(--color-chat); /* the active tab IS the sheet under the chrome */
   /* THE PLATEAU — the scheme's Base, and the ceiling of everything a light palette can
@@ -661,6 +691,16 @@
    * answers the same way with its white plateau). */
   --color-card: #f2ecbc; /* lotusWhite3 == `ui.bg` */
   --color-header: #f2ecbc;
+  /* THE TRANSCRIPT COLUMN AND THE CODE-BLOCK HEADER'S PLANE — both glyph planes, on
+   * the one published step that clears all 25 file-type hues. The slab collapse
+   * onto the plateau is PRICED, not hidden: Lotus's page stays `bg_m2` `#dcd5ac`
+   * while card, panel and chat are all `#f2ecbc`, so the pill rule
+   * (`--color-background` ≠ `--color-card` and ≠ `--color-panel`, pinned for every
+   * Palette by `slabFloatSeparation.test.ts`) still holds, and the column reads as
+   * lifted by `--color-card-border` and by the content's own spacing rather than by
+   * fill. `default-light` answers the identical ceiling with ten `#ffffff` tokens. */
+  --color-chat: #f2ecbc; /* the transcript column and the code-block header's plane: on a 0-of-25 step, as the census requires */
+  --color-panel: #f2ecbc; /* the code-block header's plane: on a 0-of-25 step, as the census requires */
   --color-input: #f2ecbc;
   --color-input-focused: var(--color-input);
   --color-menu: #f2ecbc;
@@ -806,10 +846,66 @@
    * `.dark`… to nothing, because it renders with no `.dark` class, so it lands on
    * `@theme`'s light-safe readings — which are light-safe precisely because they were
    * chosen for a light page. Restating the vivid dark hues here would put a
-   * `#ff5252` glyph on a `#e5ddb0` slab (2.33) and shadow the value a classless
-   * document also depends on. `.theme-default-light` DECLARES none of the 25 and names
-   * all 25 as inherited in its own spec row for the same reason, and this block follows
-   * it. */
+   * `#ff5252` glyph on this reading's slab and shadow the value a classless document
+   * also depends on. `.theme-default-light` DECLARES none of the 25 and names all 25
+   * as inherited in its own spec row for the same reason, and this block follows it.
+   *
+   * THE DESCRIPTOR CENSUS — which planes a file-type glyph rides, what each step
+   * costs, and what was moved off. Measured against the 3:1 non-text floor on THIS
+   * reading's own planes, with the inherited `@theme` hues:
+   *
+   *   token                    step            under 3:1   worst       graded?
+   *   `--color-chat`           `ui.bg`          0/25        svelte 3.0179  YES — glyph plane
+   *   `--color-panel`          `ui.bg`          0/25        svelte 3.0179  YES — glyph plane
+   *   `--color-card`           `ui.bg`          0/25        svelte 3.0179  no (nothing drops a hue on it)
+   *   `--color-background`     `ui.bg_dim`     20/25        svelte 2.4413  no — D-7, see below
+   *   `--color-tab`            `ui.bg_gutter`  19/25        svelte 2.5933  no — the tab strip, no glyph
+   *   `--color-menu-hover`     `bg_p2`         20/25        svelte 2.4913  no — a hover state
+   *   `--color-frame`          `bg_m3`         20/25        svelte 2.2741  no — chrome, no glyph
+   *   `--color-secondary`      `bg_m3`         20/25        svelte 2.2741  no — a mark, not a plane
+   *   (the slab step `bg_m1`, no longer a surface: 19/25, svelte 2.6387)
+   *
+   * THE TWO GLYPH PLANES. A descriptor glyph reaches the screen from exactly TWO
+   * renderers: `FileChip`, which paints a glyph and NO background of its own over
+   * the `bg-chat` transcript column, and the code-block header, which
+   * `AgentMarkdown` paints as a `bg-panel` band carrying the glyph and its language
+   * label. `src/lib/fileIconContrast.test.ts` grades both per light reading, derived
+   * from the registry.
+   *
+   * WHAT WAS MOVED OFF, AND WHY THE SURFACE MOVES RATHER THAN THE HUE. LOTUS IS THE
+   * WORST READING IN THE SET ON BOTH PLANES. `--color-panel` was `bg_m3 #d5cea3` —
+   * 20 of 25 under the floor, worst `file-svelte` 2.2741 — and `--color-chat` was
+   * `bg_m1 #e5ddb0`, 19 of 25 at 2.6387. The Identity-color rule forbids a Palette
+   * re-hueing a file-type descriptor, so the SURFACES move, and there is exactly one
+   * published step that clears: `ui.bg #f2ecbc`, the plateau, which is also what
+   * `--color-card` already reads. So Lotus's light ladder COLLAPSES its slab and its
+   * recessed plane onto its plateau — ADR 0096's designed collapse and ADR 0105's
+   * plateau rule, and `default-light` answers the identical ceiling with ten
+   * `#ffffff` tokens. Separation is then carried by `--color-card-border` and the
+   * float's shadow rather than by fill, and the page stays `ui.bg_dim` so the pill
+   * rule (`--color-background` ≠ `--color-card` and ≠ `--color-panel`, pinned for
+   * every reading by `slabFloatSeparation.test.ts`) still holds. Both moves are
+   * GROUP moves in `src/lib/palettes/kanagawa.ts`, not hex edits: the kit's ladder
+   * grading requires one hex per group, so a token that changes step changes group
+   * with it. Everforest's light reading is the same shape.
+   *
+   * WHY `--color-background` IS NOT GRADED, which is a decision and not an
+   * oversight (D-7). The page IS painted — seven `bg-background` sites, so nothing
+   * about it is dead CSS — but NO descriptor glyph ever lands on it: every one of
+   * those sites wears a text token (`text-foreground-subtle`, `text-destructive`),
+   * and `grep -c 'text-file-'` is 0 in all five files that own them
+   * (`settings/AgentCard.tsx`, `tasks/TaskColumn.tsx`,
+   * `workflows/WorkflowNodes.tsx`, `SessionConfigSelect.tsx`, `TaskCard.tsx` — the
+   * last at the repo root, not under `tasks/`). So
+   * the page is graded as TEXT at the 4.5 floors and is not a 3:1 glyph plane; its
+   * 20/25 above is a measurement of a pairing nothing renders. "No paint site" would
+   * be the wrong sentence — the paint sites are the reason this is written down.
+   *
+   * THE REMAINDER IS STRUCTURAL. Lotus publishes nothing between `bg_m3` and its
+   * Base, so the chrome band and the chips cannot be lifted onto a 0-of-25 step
+   * without inventing a hex, which the kit's "MUST STAY A PUBLISHED HEX" rule
+   * refuses. That is legal rather than merely convenient because the census above
+   * says neither plane carries a glyph, so neither is graded. */
 
   /* NO UTILITY-CLASS NAMES APPEAR IN PROSE anywhere in this file, which the plan asks
    * for and which this file keeps by naming SURFACES BY TOKEN instead. Recording the

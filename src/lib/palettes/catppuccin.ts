@@ -296,9 +296,8 @@ export const spec: PaletteSpec = {
         },
         {
           label:
-            "Crust — the theme's own 'secondary panes' step, which in a LIGHT flavour is a mid-tone: the cards INSIDE the slab (they carry no borders, so recessing below the slab is what makes them cards), the popover header, the column's backdrop and the terminal's paper",
+            "Crust — the theme's own 'secondary panes' step, which in a LIGHT flavour is a mid-tone: the popover header, the column's backdrop and the terminal's paper. `--color-panel` WAS here and moved to the plateau, because it is the plane the code-block header's descriptor glyph rides and Crust rejects 19 of the 25 file-type hues at 3:1 (worst `file-svelte` 2.7369) — the hues are identity colours a Palette must not re-hue, so the SURFACE moves. The other three carry no glyph and stay on the recess",
           tokens: [
-            "color-panel",
             "color-popover-header",
             "color-background-win-alt",
             "color-terminal-bg",
@@ -311,12 +310,13 @@ export const spec: PaletteSpec = {
         },
         {
           label:
-            "Base — the flavour's LIGHTEST published value, so the slab, every float, every form control and every card PLATEAU here (ADR 0105's ceiling: no light theme publishes anything lighter than its own Base). Separation inside this group is carried by `--color-card-border` and by a float's shadow, never by an invented lighter grey — which is the one place this reading is knowingly flatter than the theme's own naming would suggest",
+            "Base — the flavour's LIGHTEST published value, so the slab, the code-block header's plane, every float, every form control and every card PLATEAU here (ADR 0105's ceiling: no light theme publishes anything lighter than its own Base). Separation inside this group is carried by `--color-card-border` and by a float's shadow, never by an invented lighter grey — which is the one place this reading is knowingly flatter than the theme's own naming would suggest. `--color-panel` JOINED this group from Crust: the code-block header (`AgentMarkdown`'s band) paints a descriptor glyph and its language label on `bg-panel`, and a glyph plane has to sit on a 0-of-25 step — Crust rejects 19 of 25 at 3:1, worst `file-svelte` 2.7369. The same move Everforest's light reading makes and `default-light` makes for a third reason (its panel IS its card)",
           tokens: [
             "color-chat",
             "color-inspector",
             "color-header",
             "color-card",
+            "color-panel",
             "color-input",
             "color-input-focused",
             "color-menu",

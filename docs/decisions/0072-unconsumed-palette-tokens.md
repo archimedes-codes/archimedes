@@ -87,6 +87,35 @@ only to keep this change scoped to deletions that `tsc` can police):
   command/session graph) that do not exist yet. `fileIconContrast.test.ts` names the
   `file-node*` three as role chips with **zero JSX consumers** and excludes them from the
   contrast gate on that basis — the exclusion is only honest while they stay unconsumed.
+
+  > **CORRECTED 2026-12-05 (dated, amended in place — this ADR is not renumbered, renamed or
+  > deleted).** The premise above is FALSE and the sentence that rests on it is withdrawn.
+  > `src/components/chat/InlineMentionText.tsx` renders both chips on two live paths — `:21`
+  > (`bg-file-node` + `text-file-node-foreground`, the `mode="overlay"` composer chip) and `:50`
+  > (the `mode="bubble"` chip) — reached from `ComposerRow.tsx:231` and `MessageBubble.tsx:366`.
+  > "Only honest while they stay unconsumed" was therefore never a condition that held.
+  >
+  > **The EXCLUSION is still correct**, on a basis that does not depend on consumption at all
+  > (decision D-4b, now written into `fileIconContrast.test.ts`'s own `ROLE_CHIPS` docblock so the
+  > reason travels with the list):
+  > 1. `file-node-foreground` is a **foreground token, not a glyph hue**, and no gate grades its
+  >    contrast today — it is absent from `GRADED_TEXT_TOKENS` (`paletteTestKit.ts:510-518`) and
+  >    named in `paletteCompleteness.test.ts`'s `INHERITED` census (`:525`), which grades
+  >    COMPLETENESS, not contrast. Putting it in a 3:1 glyph table would be a category error.
+  > 2. All three are **translucent in every block**, so they are alpha fills and not hues:
+  >    `color-mix(in oklab, … transparent)` at `theme.css:228-229` (`@theme`) and `:429-430`
+  >    (`.dark`), `rgba(26, 112, 184, 0.1 / 0.16)` at `.theme-default-light:611-612` and
+  >    `rgba(112, 174, 224, 0.16 / 0.22)` at `.theme-default-dark:773-774`. ADR 0105 refuses alpha
+  >    on a surface, so the resolver cannot compare a translucent fill as an opaque colour.
+  > 3. Every Palette **inherits** all three (named in `inheritedFromDefault` in 12 of the 13 spec
+  >    rows), so the only light readings in play are `@theme`'s and `.theme-default-light`'s — and
+  >    neither is a graded plane.
+  >
+  > What this ADR therefore still owns is the ORIGINAL claim it was written for: these tokens are
+  > not dead and must not be deleted. What it no longer owns is the consumer count, and the lesson
+  > is the same one the rest of this file teaches from the other direction — a census stated as a
+  > conclusion ("no consumers") is trusted without being checked, while a census stated as a
+  > measurement with a date survives contact with the tree.
 - **Singletons and small families** — `tab`/`tab-active`/`tab-border` ×3 (`SpaceTabs` paints
   with `bg-surface`/`bg-surface-hover`, not these), `workflow-*` ×3 (the causality-graph
   axis is unbuilt — the `@theme` comment instruments it, “工作流因果图”, no component reads
