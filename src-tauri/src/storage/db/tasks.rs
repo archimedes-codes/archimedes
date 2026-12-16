@@ -24,7 +24,7 @@ use super::seams::space_key;
 use super::stages::{
     available_slugs, lenient_next_slugs, missing_stage, seed_default_stages, stage_slug_exists,
 };
-use super::{BoardError, Db, FieldPatch, MoveOutcome};
+use super::{BoardError, Db, DbError, FieldPatch, MoveOutcome};
 
 /// WHO is asking for a move, named for the **door** and not for a trust level.
 ///
@@ -548,5 +548,200 @@ impl Db {
             on_enter,
             archives: is_archive_slug(to_stage),
         })
+    }
+
+    /// EVERY column of every `tasks` row past `after_id`, paged — the Lever
+    /// total-sync read for the `task` kind.
+    ///
+    /// ⚠ RAW COLUMNS, AND THIS IS THE ONE TABLE WHERE A STRUCT READ WOULD BE MORE
+    /// THAN TIGHT: [`TASK_COLUMNS`] carries TWELVE entries of which the eleventh is
+    /// the DERIVED `(stage_slug = 'archive') AS archived` expression, not a column at
+    /// all. A read built on it would ship a value the receiving client cannot
+    /// recompute the same way — the slug's spelling is ADR 0124's, and a derived
+    /// column is a VIEW's business, not a row's — while a struct read in general says
+    /// nothing at all about whether its fields cover the table. The table has ELEVEN
+    /// columns (measured against the DDL, see [`TASK_RAW_COLUMNS`]); this read
+    /// carries all eleven and names none of them twice.
+    ///
+    /// The exclusions are the two every read-all in this unit states: no `is_subagent`
+    /// column lives on `tasks`, and `mail.db` is not in `archimedes.db` at all —
+    /// MEASURED, there is no `mail_sidecar` and no `mail.db` code path in this repo
+    /// (only the comments this feature adds, and one SCHEMA COMMENT citing lever's
+    /// ADR 0132 for a table that does not live here), so the exclusion is a no-op
+    /// today and a guard for later: lever's v1 defers it (card #37).
+    ///
+    /// Keyset on the TEXT primary key `id`: `after_id` is the last id seen, `ORDER BY
+    /// id` walks the primary key's own order, and `limit` is clamped to
+    /// [`super::lever_sync::clamp_page_rows`]. NO `space_path` filter and NO
+    /// `archived` filter: a card in a Space the server has never seen still has to
+    /// sync (its `space_path` is a machine-local absolute path, which is exactly why
+    /// lever's design gives a Space a stable opaque key and remaps it at restore),
+    /// and an archived card is a card whose stage the user chose.
+    pub fn tasks_page_for_sync(
+        &self,
+        after_id: &str,
+        limit: i64,
+    ) -> Result<Vec<super::lever_sync::SyncRow<String>>, DbError> {
+        let page = super::lever_sync::clamp_page_rows(limit);
+        let sql = format!(
+            "SELECT {} FROM tasks WHERE id > ?1 ORDER BY id ASC LIMIT ?2",
+            TASK_RAW_COLUMNS.join(", ")
+        );
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = guard.prepare(&sql)?;
+        let rows = stmt.query_and_then(params![after_id, page], |row| {
+            let id = row.get::<_, String>(0)?;
+            let mut cells: Vec<(String, serde_json::Value)> =
+                Vec::with_capacity(TASK_RAW_COLUMNS.len());
+            for (index, name) in TASK_RAW_COLUMNS.iter().enumerate() {
+                let value = super::lever_sync::cell(row, index)?;
+                cells.push(((*name).to_string(), value));
+            }
+            Ok((id, cells))
+        })?;
+        rows.collect()
+    }
+}
+
+/// The `tasks` table's ELEVEN columns IN DDL ORDER — every column of the table, and
+/// NOT [`TASK_COLUMNS`], whose twelve entries include a DERIVED expression
+/// (`(stage_slug = 'archive') AS archived`) that is not a column. See
+/// [`Db::tasks_page_for_sync`] for the argument.
+///
+/// The count is a MEASUREMENT of the DDL in `db/mod.rs`, taken with the awk
+/// one-liner that reads it, not a figure carried over from a plan: `tasks` grew
+/// `tags` after the board tables arrived, and a plan figure for this table would be
+/// stale on arrival.
+pub(super) const TASK_RAW_COLUMNS: [&str; 11] = [
+    "id",
+    "space_path",
+    "number",
+    "title",
+    "body",
+    "spec_path",
+    "stage_slug",
+    "sort_order",
+    "created_at",
+    "updated_at",
+    // LAST, and the one column whose encoding is a grammar of its own: ONE TEXT cell,
+    // comma-joined in insertion order, NULL for a card with no tags (an EMPTY LIST is
+    // NULL, never `""`). Synced as the raw cell — the parsed `Vec<String>` is
+    // `TaskRow::tags`' wire form, and a reader that wants the parsed form parses it
+    // (`db/tags.rs` owns the grammar).
+    "tags",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// EVERY column the `tasks` table holds, paged — and the read is NOT built on
+    /// [`TASK_COLUMNS`], whose twelfth entry is a DERIVED expression.
+    ///
+    /// The expected column set comes from `pragma_table_info` and not from the const,
+    /// so the pin catches a const that agrees with the read while both omit a column
+    /// (the shape the `sessions` pin records twice). The derived-`archived` argument is
+    /// asserted directly: the read must NOT carry a name that is not a column.
+    #[test]
+    fn the_task_read_all_returns_every_column_and_no_derived_one() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("test.db");
+        let db = Db::open(&path).expect("db opens");
+        let space = "/board-space/sync";
+        db.upsert_space(space, true).expect("upsert_space");
+        let card = db
+            .create_task(space, "First card", Some("body"), None)
+            .expect("create_task");
+        db.write_artifact(&card.id, "notes", "# notes")
+            .expect("write_artifact");
+        db.set_task_tags(&card.id, "alpha, beta")
+            .expect("set_task_tags");
+
+        let page = db.tasks_page_for_sync("", 10).expect("tasks_page_for_sync");
+        assert_eq!(page.len(), 1, "one card, one row");
+        assert_eq!(page[0].0, card.id, "the key is the stored task id");
+
+        let probe = rusqlite::Connection::open(&path).unwrap();
+        let mut stmt = probe
+            .prepare("SELECT name FROM pragma_table_info('tasks')")
+            .unwrap();
+        let mut table_columns: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|name| name.unwrap())
+            .collect();
+        table_columns.sort();
+        let mut read_columns: Vec<String> =
+            page[0].1.iter().map(|(name, _)| name.clone()).collect();
+        read_columns.sort();
+        assert_eq!(
+            read_columns, table_columns,
+            "the read must carry EVERY column `tasks` holds — and NOTHING ELSE: a \
+             derived expression like `(stage_slug = 'archive') AS archived` is a VIEW's \
+             column, not a row's, and shipping it would send the receiving client a \
+             value it cannot recompute the same way"
+        );
+        assert!(
+            !read_columns.iter().any(|name| name == "archived"),
+            "`archived` is DERIVED (`stage_slug = 'archive'`, ADR 0124) and is not a \
+             column — the read must not carry it"
+        );
+        // The two cells whose shape a struct read would have decided for us.
+        let cell = |name: &str| {
+            page[0]
+                .1
+                .iter()
+                .find(|(cell_name, _)| cell_name == name)
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(
+            cell("tags"),
+            Some(serde_json::json!("alpha,beta")),
+            "`tags` travels as the RAW comma-joined cell — the parsed `Vec<String>` is \
+             the wire type's business, and `db/tags.rs` owns the grammar"
+        );
+        assert_eq!(
+            cell("body"),
+            Some(serde_json::json!("body")),
+            "a nullable column that IS set reads as its value"
+        );
+        assert_eq!(
+            cell("spec_path"),
+            Some(serde_json::Value::Null),
+            "a nullable column that is NOT set reads as NULL"
+        );
+    }
+
+    /// Paged and bounded, on a TEXT keyset.
+    #[test]
+    fn the_task_read_all_is_paged_and_bounded() {
+        let (_dir, db) = {
+            let dir = tempfile::TempDir::new().unwrap();
+            let db = Db::open(&dir.path().join("test.db")).unwrap();
+            let space = "/board-space/sync";
+            db.upsert_space(space, true).unwrap();
+            for index in 0..3 {
+                db.create_task(space, &format!("card {index}"), None, None)
+                    .expect("create_task");
+            }
+            (dir, db)
+        };
+        let page = db.tasks_page_for_sync("", 2).expect("tasks_page_for_sync");
+        assert_eq!(page.len(), 2, "one page, not the board");
+        let tail = db
+            .tasks_page_for_sync(&page[1].0, 10)
+            .expect("tasks_page_for_sync");
+        assert_eq!(tail.len(), 1, "the keyset resumes after the last id seen");
+        assert!(
+            db.tasks_page_for_sync(&tail[0].0, 10)
+                .expect("tasks_page_for_sync")
+                .is_empty(),
+            "past the end the page is EMPTY"
+        );
+        assert_eq!(
+            super::super::lever_sync::clamp_page_rows(-1),
+            1,
+            "`-1` is clamped, because SQLite reads `LIMIT -1` as \"no limit\""
+        );
     }
 }

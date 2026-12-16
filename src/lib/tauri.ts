@@ -239,6 +239,14 @@ export type {
   AdvanceAdvice,
   AdvanceVerdict,
   ChainStop,
+  // (card #115, plan D6) What `leverNotify` answers with — lever's two success
+  // statuses as two booleans plus the word saying why. TYPE-ONLY: it vanishes at
+  // runtime, so `TAURI_RUNTIME_API` does NOT gain it (the
+  // `AccessRule`/`AccessDirection` precedent, and `AutoGuards` immediately
+  // above) while its wrapper `leverNotify` enters BOTH lists. Named for the Rust
+  // `Serialize` type it mirrors rather than as `LeverNotifyOutcomeDto`, on the
+  // `SpaceRow` rule the board block states.
+  LeverNotifyOutcome,
 } from "./tauri/types";
 
 export {
@@ -455,6 +463,19 @@ export {
   attentionDisarm,
   playAlertSound,
 } from "./tauri/commands/attention";
+
+// (card #115, plan D6) The lever notification signals — ONE runtime wrapper and
+// ONE type-only name. `leverNotify` enters `TAURI_RUNTIME_API` AND
+// `TAURI_PUBLIC_API` in this commit (the `writeArtifact`/`Artifact` precedent);
+// `LeverNotifyOutcome` enters `TAURI_PUBLIC_API` ALONE, because a type has no
+// runtime key and adding it to the runtime list would fail that list's
+// `Object.keys(mod)` assertion. It is registered in `src-tauri/src/lib.rs`'s
+// `generate_handler!` in this same commit, and the literal `invoke("lever_notify")`
+// inside this wrapper is what `scripts/check-commands.sh` counts as that command's
+// consumer — a registration with no consumer, or a consumer with no registration,
+// reddens that gate.
+export { leverNotify } from "./tauri/commands/lever";
+export type { LeverNotifyKind } from "./tauri/commands/lever";
 
 export {
   externalOpen,

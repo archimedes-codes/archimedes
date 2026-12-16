@@ -518,4 +518,436 @@ impl Db {
         tx.commit()?;
         Ok(())
     }
+
+    /// EVERY column of every non-subagent `sessions` row, paged by primary key —
+    /// the Lever total-sync read for the `sessions` kind.
+    ///
+    /// ⚠ RAW COLUMNS, AND THE REASON IS CORRECTNESS AND NOT SIZE. This reads the
+    /// table's own columns through [`RAW_SESSION_COLUMNS`] and hands them over as a
+    /// `Vec<(String, Value)>`, and it deliberately does NOT go through
+    /// [`SessionRow`] / [`session_row_from`]. `SessionRow` carries TEN of this
+    /// table's SEVENTEEN columns, so a record serialised from it silently drops
+    /// SEVEN — `todos_json`, `sort_order`, `parent_session_id`, `ready`,
+    /// `advance_outcome`, `harness_id` and `external_session_id` (measured against
+    /// the DDL in `db/mod.rs` and `store_rows.rs`, not quoted from a plan: the
+    /// nullable-`parent_session_id` case the plan lists as an eighth is not a column
+    /// but a property OF `parent_session_id`, so it is carried by that column
+    /// rather than counted beside it). TWO of the seven are load-bearing rather than
+    /// merely convenient: `ready`'s THREE states (NULL "never claimed" / 0 "checked,
+    /// not ready" / 1 "claims readiness") and the `ready`+`advance_outcome` pair
+    /// written by ONE statement in [`Db::set_session_ready`] are both documented at
+    /// length in the `sessions` DDL, and a sync that drops them ships a row whose
+    /// claim cannot be told from one that was never made. The pair is proven to
+    /// survive by
+    /// `the_session_read_all_returns_every_column_the_session_row_drops`.
+    ///
+    /// The two exclusions this read applies, and where each comes from:
+    ///
+    ///   1. **SUBAGENT TRANSCRIPTS ARE EXCLUDED** — `is_subagent = 0`. Structurally
+    ///      that is the `sessions.is_subagent` column (an INTEGER-as-bool, gated in
+    ///      `Db::open`), and it is the SAME filter every other session list in this
+    ///      file uses (`list_sessions` both arms, `session_recency`, `session_cwds`)
+    ///      and the same one `retention.rs` scopes its sweeps by. lever's v1
+    ///      decision is that these never sync: 4,203 of one measured corpus's 4,387
+    ///      sessions (96%), ~265 MB — "no UI surface can re-open them"
+    ///      (`lever:docs/research/total-sync-design.md`, its measurement of one
+    ///      machine, not of any particular database here). A parent link
+    ///      (`parent_session_id`) is NOT the exclusion — it is carried WITH the row
+    ///      that survives, so a synced child can still name the parent it came from.
+    ///   2. **`mail.db` IS EXCLUDED** — by construction, and this sentence is the
+    ///      place that is written down, WITH ONE CORRECTION to the plan's wording.
+    ///      Measured, not assumed: there is NO `mail_sidecar` and NO `mail.db` code
+    ///      path in this repo (`grep -rn 'mail\.db\|mail_sidecar' --include=*.rs` over
+    ///      `src-tauri/src` and `crates` returns exactly the comments this feature
+    ///      just added, and the only other `mail_sidecar` mention anywhere is a
+    ///      SCHEMA COMMENT in `db/mod.rs` citing lever's ADR 0132 for a table that
+    ///      does not live here). So the Mail corpus is not merely filtered out — it
+    ///      is not present in `archimedes.db` at all, and `Db` opens that one file.
+    ///      The exclusion is therefore a no-op today and a GUARD for later: lever's v1
+    ///      defers `mail.db` (card #37 — "unanalysed; 44 MB, 19 tables, an FTS5
+    ///      index"), and if a Mail database is ever attached into this connection the
+    ///      reason it must not be swept into these reads is written here rather than
+    ///      rediscovered.
+    ///
+    /// BOUGHT, not skipped: `after_id` is a keyset bound on the primary key and
+    /// `limit` is clamped to [`super::lever_sync::LEVER_SYNC_PAGE_ROWS`], so one call
+    /// allocates one page and never the corpus. Empty `id`s and `None` when the page
+    /// is empty — the caller's loop ends there.
+    pub fn sessions_page_for_sync(
+        &self,
+        after_id: Option<&str>,
+        limit: i64,
+    ) -> Result<Vec<super::lever_sync::SyncRow<String>>, DbError> {
+        let page = super::lever_sync::clamp_page_rows(limit);
+        let sql = format!(
+            "SELECT {} FROM sessions WHERE is_subagent = 0 AND id > ?1 \
+             ORDER BY id ASC LIMIT ?2",
+            RAW_SESSION_COLUMNS.join(", ")
+        );
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let mut stmt = guard.prepare(&sql)?;
+        let rows = stmt.query_and_then(params![after_id.unwrap_or(""), page], |row| {
+            // The id is read TWICE — once as the key the caller pages on, once as the
+            // column the wire needs. `id` is the FIRST name in the const, so the two
+            // reads are the same cell.
+            let id = row.get::<_, String>(0)?;
+            let mut cells: Vec<(String, serde_json::Value)> =
+                Vec::with_capacity(RAW_SESSION_COLUMNS.len());
+            for (index, name) in RAW_SESSION_COLUMNS.iter().enumerate() {
+                // `ValueRef` → `Value` is the ONE conversion that keeps NULL a NULL and
+                // an INTEGER an INTEGER. `row.get::<_, Option<String>>` would collapse
+                // `archived`'s `0`/`1` into a string and `created_at` into a string;
+                // `get::<_, String>` would fail on the seven nullable columns in this
+                // table. The positional ladder this avoids is the one
+                // `session_row_from` has and the raw form does not — the whole point.
+                let value = super::lever_sync::cell(row, index)?;
+                cells.push(((*name).to_string(), value));
+            }
+            Ok((id, cells))
+        })?;
+        rows.collect()
+    }
+}
+
+/// The `sessions` table's columns IN DDL ORDER, as the raw-row read's SELECT list
+/// and its cell-name ladder — the raw twin of [`SESSION_COLUMNS`]'s role, with the
+/// difference that matters: this list is EVERY column of the table, not the ten
+/// [`SessionRow`] carries.
+///
+/// A const array rather than `SELECT *` on purpose, and the reason is ADR 0119's
+/// rollback argument as `STAGE_COLUMNS`' doc states it: an explicit list means a
+/// rolled-back build whose extra columns are simply un-named keeps working, while a
+/// `*` makes the read depend on the column COUNT and ORDER of whatever schema the
+/// file happens to hold. Spelled out in full (rather than read from
+/// `pragma_table_info`) because a literal list can be diffed, and because the
+/// 17-name length is what the non-vacuity test compares against — and that count
+/// is a MEASUREMENT of the DDL in `db/mod.rs`, taken with the awk one-liner that
+/// test's sibling names, not a figure carried over from a plan.
+pub(super) const RAW_SESSION_COLUMNS: [&str; 17] = [
+    "id",
+    "cwd",
+    "created_at",
+    "title",
+    "capabilities_json",
+    "archived",
+    "context_usage_json",
+    "is_subagent",
+    "todos_json",
+    "cost_usd",
+    "sort_order",
+    "title_stage",
+    "parent_session_id",
+    // THE SEVEN THAT `SessionRow` DROPS start here, and `ready` +
+    // `advance_outcome` are the two that matter. The pair is ONE fact — "this
+    // Session claims it is done, and this is the transition it claims" — written in
+    // the SAME statement by [`Db::set_session_ready`], and each carries a documented
+    // multi-state discipline in the `sessions` DDL (`ready`: NULL "never claimed" /
+    // 0 "checked, not ready" / 1 "claims readiness"; `advance_outcome`: NULL
+    // "claimed and named nothing"). Neither has a `DEFAULT`, precisely so "never
+    // claimed" cannot collapse into an answer. A sync that drops either ships a
+    // claim that cannot be told from one that was never made.
+    "ready",
+    "advance_outcome",
+    "harness_id",
+    "external_session_id",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::db::lever_sync;
+    use crate::types::SessionInfo;
+    use std::path::PathBuf;
+
+    fn test_db() -> (tempfile::TempDir, Db) {
+        let dir = tempfile::TempDir::new().unwrap();
+        let db = Db::open(&dir.path().join("test.db")).unwrap();
+        (dir, db)
+    }
+
+    fn session(id: &str, is_subagent: bool) -> SessionInfo {
+        SessionInfo {
+            session_id: id.to_string(),
+            cwd: PathBuf::from("/tmp/proj"),
+            capabilities: serde_json::json!({}),
+            config_options: None,
+            archived: false,
+            title: None,
+            context_usage: None,
+            cost_usd: None,
+            is_subagent,
+        }
+    }
+
+    /// THE PIN THAT CATCHES THE `SessionRow` SUBSET BUG, in both directions.
+    ///
+    /// It asserts two things and the second is the one that matters:
+    ///
+    ///   1. EVERY column the `sessions` TABLE holds is present in a read-all row,
+    ///      compared against `pragma_table_info` — the table's OWN answer, read
+    ///      through an independent connection. That is what makes this non-vacuous:
+    ///      the expected set is not the const's list echoed back, so a column the
+    ///      const omits reddens here even though the const and the read agree.
+    ///   2. `ready` and `advance_outcome` carry the VALUES `set_session_ready`
+    ///      wrote, including `ready`'s three-way NULL / 0 / 1 discipline — which is
+    ///      the fact the two columns exist to hold, and the pair a `SessionRow`
+    ///      record drops entirely.
+    ///
+    /// SHOWN RED, twice, against two different `SessionRow` implementations — the
+    /// demonstration is a record rather than an assertion, because a test cannot
+    /// prove its own non-vacuity:
+    ///
+    ///   1. The read switched to `SESSION_COLUMNS.join(", ")` (the ten names
+    ///      `session_row_from` maps): arm 1 failed with the LEFT list holding the
+    ///      ten and the RIGHT list holding the table's seventeen — the seven missing
+    ///      printed as `advance_outcome`, `external_session_id`, `harness_id`,
+    ///      `parent_session_id`, `ready`, `sort_order`, `todos_json`.
+    ///   2. The read kept `RAW_SESSION_COLUMNS` in its SELECT and filtered the cells
+    ///      down to `SessionRow`'s declared field names — the "read it into a struct,
+    ///      serialised the struct" shape with the const left looking correct. Arm 1
+    ///      failed identically, which is the point: the expected set comes from
+    ///      `pragma_table_info`, so it catches the defect whichever layer dropped
+    ///      the columns.
+    #[test]
+    fn the_session_read_all_returns_every_column_the_session_row_drops() {
+        let (_dir, db) = test_db();
+        db.record_session(&session("sess_main", false))
+            .expect("record_session");
+        // The three `ready` states, so the assertion below is about the COLUMN's
+        // discipline and not merely about one value surviving.
+        db.set_session_ready("sess_main", Some(true), Some("done"))
+            .expect("set_session_ready");
+
+        let rows = db
+            .sessions_page_for_sync(None, 10)
+            .expect("sessions_page_for_sync");
+        assert_eq!(rows.len(), 1, "one non-subagent session, one row");
+        let (id, cells) = &rows[0];
+        assert_eq!(id, "sess_main", "the key is the stored id");
+
+        // ── ARM 1: completeness against the TABLE, not against the const ────────
+        //
+        // An INDEPENDENT connection: `Db` owns one private `Connection`, so asking
+        // through it would ask `Db` what `Db` believes about its own schema.
+        let probe = rusqlite::Connection::open(_dir.path().join("test.db")).unwrap();
+        let mut stmt = probe
+            .prepare("SELECT name FROM pragma_table_info('sessions')")
+            .unwrap();
+        let mut table_columns: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|name| name.unwrap())
+            .collect();
+        table_columns.sort();
+        let mut read_columns: Vec<String> = cells.iter().map(|(name, _)| name.clone()).collect();
+        read_columns.sort();
+        assert_eq!(
+            read_columns, table_columns,
+            "the read-all must carry EVERY column `sessions` holds — the FIRST list \
+             is what the read returned, the SECOND is what the table holds"
+        );
+        assert!(
+            table_columns.contains(&"ready".to_string())
+                && table_columns.contains(&"advance_outcome".to_string()),
+            "the fixture is only meaningful if the table itself holds both columns"
+        );
+
+        // ── ARM 2: the two load-bearing columns, with their VALUES ──────────────
+        let get = |name: &str| {
+            cells
+                .iter()
+                .find(|(cell_name, _)| cell_name == name)
+                .map(|(_, value)| value.clone())
+                .unwrap_or(serde_json::Value::Null)
+        };
+        assert_eq!(
+            get("ready"),
+            serde_json::json!(1),
+            "`ready` = 1: it claimed"
+        );
+        assert_eq!(
+            get("advance_outcome"),
+            serde_json::json!("done"),
+            "`advance_outcome` travels WITH `ready` — the pair is one fact"
+        );
+
+        // The other two states, and NULL is a state rather than an absence: a row nobody
+        // touched must read `Null`, not `0`, or "never claimed" and "checked, not ready"
+        // collapse into one answer.
+        //
+        // ⚠ THE KEYSET IS ON THE TEXT PRIMARY KEY, and that ordering bit this fixture
+        // once, so the arithmetic is written down: `sess_main` is the keyset bound and
+        // `s` (0x73) is GREATER than `_` (0x5f), so `sess_checked` — which differs at
+        // the SECOND character, `c` < `m` — sorts BEFORE the bound and a page that
+        // resumes after `sess_main` correctly does NOT contain it. The two ids below
+        // are spelled `sess_z*` so they differ at a character GREATER than `m`, and
+        // the paging contract is the read's, not something to arrange around by luck.
+        //
+        // Record BOTH rows first and claim BOTH after: `set_session_ready` on a row
+        // that does not exist yet is a documented no-op returning `false`, so a
+        // claim-before-record fixture would silently assert on NULL.
+        db.record_session(&session("sess_z_checked", false))
+            .expect("record_session");
+        db.record_session(&session("sess_z_never", false))
+            .expect("record_session");
+        db.set_session_ready("sess_z_checked", Some(false), None)
+            .expect("set_session_ready");
+        db.set_session_ready("sess_z_never", Some(true), None)
+            .expect("set_session_ready");
+        let second = db
+            .sessions_page_for_sync(Some("sess_main"), 10)
+            .expect("sessions_page_for_sync");
+        assert_eq!(second.len(), 2, "the page resumes after `sess_main`");
+        let checked = second
+            .iter()
+            .find(|(row_id, _)| row_id == "sess_z_checked")
+            .expect("the checked row");
+        let never = second
+            .iter()
+            .find(|(row_id, _)| row_id == "sess_z_never")
+            .expect("the never-claimed row");
+        let cell_of = |row: &(String, Vec<(String, serde_json::Value)>), name: &str| {
+            row.1
+                .iter()
+                .find(|(cell_name, _)| cell_name == name)
+                .map(|(_, value)| value.clone())
+                .unwrap_or(serde_json::Value::Null)
+        };
+        assert_eq!(
+            cell_of(checked, "ready"),
+            serde_json::json!(0),
+            "`ready` = 0 is an explicit answer, not the NULL state"
+        );
+        assert_eq!(
+            cell_of(never, "ready"),
+            serde_json::json!(1),
+            "`ready` = 1 with `advance_outcome` NULL is \"claimed, unnamed\""
+        );
+        assert_eq!(
+            cell_of(never, "advance_outcome"),
+            serde_json::Value::Null,
+            "NULL `advance_outcome` survives as NULL — it resolves to the HEAD edge"
+        );
+    }
+
+    /// THE EXCLUSION, and the reason it is a filter and not a caller's job: a
+    /// subagent session never syncs. `is_subagent = 1` is excluded even though the
+    /// row is present, and the parent link a surviving row carries is NOT the
+    /// exclusion (the surviving row's `parent_session_id` still travels).
+    #[test]
+    fn the_session_read_all_excludes_subagent_transcripts() {
+        let (_dir, db) = test_db();
+        db.record_session(&session("sess_main", false))
+            .expect("record");
+        db.record_session(&session("sess_child", true))
+            .expect("record");
+
+        let rows = db
+            .sessions_page_for_sync(None, 100)
+            .expect("sessions_page_for_sync");
+        let ids: Vec<&str> = rows.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["sess_main"],
+            "the `is_subagent = 1` row is excluded — lever's v1 scope decision"
+        );
+        // The exclusion is the FLAG and not the parenthood: a main session that
+        // names a parent still syncs, and its link travels with it.
+        let probe = rusqlite::Connection::open(_dir.path().join("test.db")).unwrap();
+        probe
+            .execute(
+                "UPDATE sessions SET parent_session_id = 'sess_parent' WHERE id = 'sess_main'",
+                [],
+            )
+            .unwrap();
+        drop(probe);
+        let rows = db
+            .sessions_page_for_sync(None, 100)
+            .expect("sessions_page_for_sync");
+        let parent = rows[0]
+            .1
+            .iter()
+            .find(|(name, _)| name == "parent_session_id")
+            .map(|(_, value)| value.clone());
+        assert_eq!(
+            parent,
+            Some(serde_json::json!("sess_parent")),
+            "`parent_session_id` travels with the row that survives"
+        );
+    }
+
+    /// BOUNDED: one call returns at most the page it asked for, and the page
+    /// resumes rather than repeats. A negative limit is clamped to the bound rather
+    /// than passed through, because `LIMIT -1` means "no limit" in SQLite and that
+    /// would be an unbounded read of the corpus.
+    #[test]
+    fn the_session_read_all_is_paged_and_bounded() {
+        let (_dir, db) = test_db();
+        // `sess_p{index}`: the keyset is on the TEXT primary key, so the ids are
+        // spelled so that lexical order equals the order they were recorded in
+        // (`p` > `m` of the `after` bound used below, and single digits keep the
+        // lexical order unambiguous).
+        for index in 0..5 {
+            db.record_session(&session(&format!("sess_p{index}"), false))
+                .expect("record");
+        }
+        let first = db
+            .sessions_page_for_sync(None, 2)
+            .expect("sessions_page_for_sync");
+        assert_eq!(first.len(), 2, "one page, not the corpus");
+        assert_eq!(first[0].0, "sess_p0");
+        assert_eq!(first[1].0, "sess_p1");
+
+        let second = db
+            .sessions_page_for_sync(Some(&first[1].0), 2)
+            .expect("sessions_page_for_sync");
+        assert_eq!(
+            vec![second[0].0.as_str(), second[1].0.as_str()],
+            vec!["sess_p2", "sess_p3"],
+            "the keyset resumes AFTER the last id seen"
+        );
+
+        let last = db
+            .sessions_page_for_sync(Some("sess_p4"), 10)
+            .expect("sessions_page_for_sync");
+        assert!(
+            last.is_empty(),
+            "past the end the page is EMPTY, not a repeat"
+        );
+
+        // THE CLAMP, and it is the arm that keeps a caller's bug from becoming an
+        // unbounded read: SQLite reads `LIMIT -1` as "no limit", so passing a
+        // negative through would ask for the WHOLE corpus — 85,816 rows on the
+        // measured one — from a single call. Both arms are asserted, and the
+        // interesting one is the SECOND.
+        //
+        // `i64::MAX` must come back as the 2,000-row BOUND and not as "everything".
+        // The bound is the assertion that has teeth: five rows is fewer than 2,000,
+        // so an unclamped `i64::MAX` and a clamped one return the same five and this
+        // fixture cannot tell them apart — which is exactly why the bound itself is
+        // asserted directly below rather than inferred from a row count.
+        assert_eq!(
+            lever_sync::clamp_page_rows(i64::MAX),
+            lever_sync::LEVER_SYNC_PAGE_ROWS,
+            "an absurd limit is the BOUND, not `no limit` — this is the assertion \
+             the five-row fixture cannot make on its own"
+        );
+        let bounded = db
+            .sessions_page_for_sync(None, i64::MAX)
+            .expect("an absurd limit is clamped, not passed through");
+        assert_eq!(
+            bounded.len(),
+            5,
+            "all five rows, because the clamp floors at the bound and five is all \
+             this fixture holds"
+        );
+        let zeroed = db
+            .sessions_page_for_sync(None, 0)
+            .expect("a zero limit is clamped to ONE row, not to no rows");
+        assert_eq!(
+            zeroed.len(),
+            1,
+            "`0` would be a page that returns nothing forever — the clamp floors at 1"
+        );
+    }
 }

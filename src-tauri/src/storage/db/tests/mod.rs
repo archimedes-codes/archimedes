@@ -100,6 +100,10 @@ mod chat_sessions;
 // The forward-reachability BFS (D8/D15) has its own child because its production
 // sibling is its own file — the mirror rule names the file, not the verb.
 mod edges;
+// The Lever sync cursor's marker table is its own production sibling
+// (`db/lever_sync.rs`), so it gets its own same-named child — ADR 0113's mirror
+// rule names the file, not the verb.
+mod lever_sync;
 mod messages;
 mod migrations;
 mod open;

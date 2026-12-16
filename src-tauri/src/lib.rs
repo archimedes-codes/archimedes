@@ -20,6 +20,11 @@ pub mod commands;
 pub use commands::key_focus::ProductionWorkerFactory;
 pub mod config;
 pub mod linux_env;
+// Alphabetical: `li` < `na`. `rustfmt` re-sorts the `pub mod` block on every run,
+// so the position is not fragile — the comment is what stops a later reader
+// reading the file as if `lever` had been added out of order, or "tidying" it by
+// moving the line. See ADR 0147.
+pub mod lever;
 pub mod navigation_guard;
 pub mod open;
 pub use agent::skills;
@@ -49,6 +54,7 @@ use crate::agent::{
 use crate::commands::key_focus::{
     focus_probe_trace, grab_webview_key_focus, key_focus_grab_needed, KeyFocusTrigger,
 };
+use crate::lever::notify;
 use crate::storage::Db;
 use archimedes_codes_harness::seams::FulcrumPersistence;
 
@@ -743,6 +749,31 @@ pub fn run() {
             commands::attention::attention_arm,
             commands::attention::attention_disarm,
             commands::attention::play_alert_sound,
+            // The lever notification command (card #115, plan D6). ONE entry, and
+            // the whole Rust half of the two notification signals: the renderer
+            // decides WHEN a Session owes a "question" or a "finished" signal and
+            // relays that decision here, and this command holds no policy — it
+            // validates lever's two-value vocabulary, checks the Session id's shape,
+            // logs the Session id the plan says to log, and hands the send to the
+            // seam in `commands::lever`.
+            //
+            // It takes the managed `Arc<SessionManager>` for the Session id's sake:
+            // the read that proves an id names a Session this app HOLDS lives on the
+            // manager (the map is private to it), and that file is baselined at 1506
+            // code lines, so adding the method there would redden the size ratchet —
+            // see `session_id_is_wellformed` in `commands/lever.rs` for what the
+            // check does instead and what it leaves open. The state is already
+            // managed for the session commands above, so no new `app.manage(...)`
+            // line comes with this entry.
+            //
+            // ⚠ THE SEND IS NOT WIRED YET, and the reason is the wave's disjointness
+            // rule rather than an oversight: `crate::lever`'s HTTP client is built by
+            // another task in the SAME wave, so this file may not name it (see
+            // `commands/lever.rs`'s header for the three lines that install it).
+            // Until they land, a notify answers `lever_not_wired` — a refusal that
+            // names the missing registration, never a "queued" for a send that never
+            // happened.
+            commands::lever::lever_notify,
             commands::open::external_open,
             commands::window_state::get_window_state,
             commands::window_state::raise_attention_window,
@@ -771,6 +802,23 @@ pub fn run() {
                     "could not resolve the platform data dir".into()
                 },
             )?;
+            // Cloned BEFORE `config_dir` moves into `setup_dirs_with_factory_refresher`
+            // below: the settings sync loop and the lever notifier read the SAME
+            // directory, and the resolver runs once so the three cannot disagree about
+            // which one it is.
+            let lever_config_dir = config_dir.clone();
+            // Cloned again for the notifier below, which reads the same document AFTER
+            // `sync_loop::install` has taken the first clone by value.
+            let lever_notify_config_dir = lever_config_dir.clone();
+            // And the CREDENTIAL dir, cloned for the same reason: `app_data_dir` moves
+            // into `setup_dirs_with_factory_refresher` above. It is a DIFFERENT
+            // directory from the config dir (on Linux `config_dir` is
+            // `~/.config/archimedes`) and `install` takes both. `app_data_dir` is
+            // ALREADY `dirs::data_dir()/archimedes`, which is exactly the credential
+            // dir — no component is added here, because the helper that builds the
+            // path appends only the filename and a second `archimedes` would send
+            // `install` to a path nothing writes.
+            let lever_notify_credential_dir = app_data_dir.clone();
             // The production entry: the shared core WITH the credential
             // refresher (`setup_dirs_with_factory` is the test-facing entry
             // and starts NO loop — see the seam's docs).
@@ -793,6 +841,43 @@ pub fn run() {
                     "tray: not installed ({reason}) — the app is unaffected"
                 ));
             }
+
+            // The lever settings sync loop (Task 7), and its ONLY construction site.
+            // The SAME DISCIPLINE as the tray block above: an `Err` is "no loop",
+            // never fatal — the reason is logged and the app runs on. A settings sync
+            // that cannot start is a degraded feature, and every other setting still
+            // applies, so startup must not fail over it.
+            //
+            // ⚠ `install` is SYNC and DECLINES rather than spawning blind, following
+            // `provider_auth::production_refresher_factory`'s documented decision:
+            // `tokio::spawn` PANICS with no reactor current, so the runtime is checked
+            // BEFORE the spawn and the check's failure is the `Err` this arm logs. The
+            // handle is dropped on purpose — the loop is a daemon with nothing to
+            // cancel it, and a stored `JoinHandle` would only invite a `join().await`
+            // that never returns.
+            if let Err(reason) = lever::sync_loop::install(lever_config_dir) {
+                crate::agent::debuglog::log(&format!(
+                    "lever sync: not started ({reason}) — the app is unaffected"
+                ));
+            }
+
+            // THE LEVER NOTIFIER (card #115's wiring half), and its ONLY construction
+            // site. The SAME DISCIPLINE as the two blocks above: an `Err` is "no
+            // notifier", never fatal — and `install` does not even return one, because
+            // every state it can decline in (integration off, device unpaired, stored
+            // base URL not a URL) is a normal or degraded state rather than a failed
+            // startup. `install`'s own answer carries the sentence, so the log line is
+            // the ONE place the three states stay distinguishable: an empty slot that
+            // said nothing would read as "the feature is off" whether the cause was
+            // pairing or code, which is what the review found.
+            //
+            // ⚠ `install` reads ONE small file and parses ONE URL — no runtime, no
+            // request, no lock across an await — so startup is not blocked on it, and
+            // the credential may legitimately be absent at this instant (a first run
+            // is unpaired).
+            debuglog::log(
+                &notify::install(&lever_notify_credential_dir, &lever_notify_config_dir).log_line(),
+            );
 
             // The login launch (card #106). Reads the marker `LAUNCH_MARKER` was
             // baked into the OS entry with at build time, and hides ONLY on the

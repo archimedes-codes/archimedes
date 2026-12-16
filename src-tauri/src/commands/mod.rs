@@ -15,6 +15,14 @@ pub mod files;
 pub mod git;
 pub mod history;
 pub mod key_focus;
+// The lever notification command (card #115, plan D6). Alphabetical, between
+// `key_focus` and `open`: `ke` < `op` on the first differing character (`e`
+// 0x65 < `o` 0x6F), so `key_focus` sorts before `lever` and `lever` before
+// `open`. It carries NO `lever/` module of its own — the client it hands a
+// validated kind to is `crate::lever`, declared by a different task, and the seam
+// this command sends through is declared HERE (see the file's header for the
+// wiring).
+pub mod lever;
 pub mod open;
 pub mod scratchpad;
 // The desktop-owned Search-provider key (ADR 0121): the read/write pair the Settings

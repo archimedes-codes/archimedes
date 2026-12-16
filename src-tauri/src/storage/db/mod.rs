@@ -1211,6 +1211,45 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
 -- precedent for carrying it. Like that one, an INDEX gets NO `gate` entry.
 CREATE INDEX IF NOT EXISTS idx_chat_sessions_created
     ON chat_sessions(created_at DESC, session_id DESC);
+-- The Lever sync CURSOR, and the ONE table in this schema that is about a
+-- server rather than about the desktop's own data — which is exactly why it is a
+-- table and not a column on `sessions`: the cursor is PER-USER, not per-Session.
+-- A session row cannot carry it (there are many sessions and one cursor), and
+-- putting it on `spaces` would make it per-Space, which is the same category
+-- error one level down. `user_key` is the only row's identity in this database's
+-- vocabulary; the reader is `Db::lever_sync_state` / `Db::set_lever_sync_state`
+-- in `db/lever_sync.rs`, and the only writer is the sync engine.
+--
+-- NO `gate` ENTRY, for the reason this file's own note gives at the board tables
+-- below: `gate` is a TRANSACTION FACTORY for adding a COLUMN to an EXISTING table
+-- (it probes `pragma_table_info`), so a new TABLE needs no gate because the
+-- `CREATE TABLE IF NOT EXISTS` batch is already idempotent on re-open. That is
+-- the same shape `idx_task_sessions_session`, `idx_workflow_runs_open`,
+-- `idx_chat_sessions_created` and `idx_scratchpad_sessions_space` all take, and
+-- it is the shape `the_three_task_tables_are_in_schema_and_have_no_gate_entry`
+-- exists to protect: no `gate(` call in this file may name `lever_sync_state`,
+-- and the table appears in `SCHEMA` exactly once.
+--
+-- `version` is lever's OWN per-user sequence — the `version` column of the
+-- `sync_record_versions` table on the server — and NOT this file's schema
+-- version, which lives inside the ciphertext under the name `v` (the distinction
+-- ADR 0147 §3 draws and `lever/schema.rs`'s `PayloadEnvelope.version` doc
+-- repeats). It is stored RAW and never interpreted here: "the last version this
+-- install saw" is the engine's fact, and a second copy of its meaning in this
+-- schema would be a second place the `next_cursor`-is-not-`cursor + 1` rule could
+-- be got wrong. `updated_at` is the local stamp for the same reason
+-- `last_opened_at` is on `spaces` — the row is evidence of when the cursor moved.
+--
+-- `user_key` is the primary key rather than a UNIQUE column so that "one row" is
+-- a schema fact and not a discipline: a second device pairing against the same
+-- install must UPSERT onto the one row, and a plain column would let a second row
+-- accumulate, which would read back as whichever cursor the planner reached
+-- first.
+CREATE TABLE IF NOT EXISTS lever_sync_state (
+    user_key TEXT PRIMARY KEY,
+    version INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS scratchpad_sessions (
     session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
     space_path TEXT NOT NULL,
@@ -1374,6 +1413,11 @@ mod chat_sessions;
 mod edges;
 mod errors;
 mod external_harness;
+// The Lever sync CURSOR is its own subject: the `lever_sync_state` table's two
+// verbs, and the ONE page bound the six corpus read-alls share. Its own file rather
+// than lines inside `sessions.rs` because neither fact belongs to that table — the
+// cursor is PER-USER, not per-Session, and the bound is per corpus kind.
+mod lever_sync;
 mod messages;
 mod migrations;
 mod parent_link;

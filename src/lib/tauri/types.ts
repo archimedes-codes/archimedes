@@ -1808,6 +1808,57 @@ export interface AppSettings {
   startAtLogin: boolean;
   /** Configured external ACP harnesses (e.g. Antigravity via `agy acp`). */
   externalHarnesses?: ExternalHarnessConfig[];
+  /**
+   * The lever client's sync preferences — the ONLY part of `Settings` that syncs.
+   * Mirror of Rust `Settings::lever` (`config/settings_types.rs`).
+   *
+   * OPTIONAL AND LAST, and both halves of that are decisions.
+   *
+   * **Optional** in the posture `linux?` takes above, for `linux?`'s stated reason:
+   * there are 9 hand-written `AppSettings` literals across 6 test files plus
+   * `DEFAULT_SETTINGS` in `src/test/fixtures/settings.ts`, and a REQUIRED key
+   * reddens all of them — plus `APP_SETTINGS_FIELDS` in `src/test/fixtures.test.ts`,
+   * plus the deliberate `toHaveLength(28)` beside it. A new REQUIRED field fails that
+   * first pair as a key-set MISMATCH rather than a count mismatch, which is a less
+   * obvious failure message to read at 2am. The backend always emits the key
+   * (`#[serde(default)]`, no `skip_serializing_if`), so a consumer reading
+   * `undefined` here means "this document predates the field", and the fix is the
+   * same one `linux?` documents: `settings?.lever?.enabled ?? false`.
+   *
+   * **Last**, matching the Rust struct's LAST field — the order is contractual
+   * between the two files, as `startAtLogin`'s doc records.
+   *
+   * ⚠ The integration is OPT-IN and `enabled: false` is the shipped default on both
+   * sides. It sends the user's state to a server they configured, and nothing leaves
+   * the process while it is off. Only this sub-document travels: pushing all of
+   * `Settings` would leak the whole app configuration — API keys, MCP command lines,
+   * the file policy — to a second machine on first use.
+   */
+  lever?: LeverSettings;
+}
+
+/**
+ * The lever client's sync preferences (`AppSettings.lever`) — the sub-document that
+ * travels to `PUT /v1/settings`.
+ *
+ * Three flags and nothing else: the payload a second device receives is decided
+ * here, and "which model did I pick" is not part of syncing a client.
+ *
+ * The Rust mirror's every field is `#[serde(default)]` and its `impl Default` is
+ * HAND-WRITTEN rather than derived, so `enabled: false` survives a field reorder;
+ * the TS side needs no such protection because there is no derived default to get
+ * wrong — a consumer constructs this literal or it reads `undefined`.
+ */
+export interface LeverSettings {
+  /**
+   * Whether the client syncs at all. `false` by default: the integration is opt-in,
+   * because it sends the user's state to a server they configured.
+   */
+  enabled: boolean;
+  /** Notify this device when another device asks a question. */
+  notifyQuestions: boolean;
+  /** Notify this device when another device finishes a session. */
+  notifyFinished: boolean;
 }
 
 /** Configuration for an external Agent Client Protocol (ACP) harness. */
@@ -2427,4 +2478,33 @@ export interface SearchProviderKeyDto {
   configured: boolean;
   /** `SPECSTREAM_API_KEY` is set and non-blank, so the stored value is not in force. */
   hasEnvOverride: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// The lever notification signals (card #115, plan D6)
+// ---------------------------------------------------------------------------
+
+/**
+ * What `leverNotify` answers with (the landed `LeverNotifyOutcome`,
+ * `commands/lever.rs` — `rename_all = "camelCase"`, `Serialize`).
+ *
+ * BOTH FIELDS ARE ANSWERS, not a success and a failure: lever's two success
+ * statuses are `202 Accepted` (a queue row was written → `queued: true`) and
+ * `204 No Content` (accepted, nothing queued → `queued: false`). A `false` here
+ * is the recipient MISS on lever's side — no email value, an unverified address,
+ * or no such user — and lever answers a miss with 204 on purpose, because
+ * distinguishing its three causes would tell a caller which humans hold
+ * unverified addresses. A real failure is NOT this type: it is an IPC rejection
+ * carrying `{kind, message}` (ADR 0063), so a rejection is caught, not read.
+ *
+ * `reason` is the four-word vocabulary `commands/lever.rs`'s `reason` module
+ * names (`"queued"`, `"not_queued"`, `"failed"`) — never empty, and never
+ * load-bearing for control flow: it exists so a log line can tell the two
+ * statuses apart without re-reading the status.
+ */
+export interface LeverNotifyOutcome {
+  /** lever wrote a queue row (`202`). `false` is the recipient miss (`204`). */
+  queued: boolean;
+  /** The word saying why — `commands/lever.rs`'s `reason` vocabulary. */
+  reason: string;
 }
