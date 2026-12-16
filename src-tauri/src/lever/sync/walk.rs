@@ -133,8 +133,44 @@ impl<'a> CorpusWalk<'a> {
                     // `message`'s components are its table's own unique key —
                     // `UNIQUE(session_id, kind, message_key)` — less the subject the
                     // envelope already carries.
-                    self.keys
-                        .push(vec![text_of(cells, "kind"), text_of(cells, "message_key")]);
+                    //
+                    // ⚠ **A NULL `message_key` MUST NOT BEAN EMPTY STRING, OR EVERY
+                    // USER PROMPT IN A SESSION BECOMES ONE RECORD.** The column is
+                    // nullable and the two production writers that use it pass
+                    // `None`: `record_message(session_id, "user", None, …)` at
+                    // `agent/acp/manager.rs:442` and
+                    // `agent/session/external/mod.rs:415`. `text_of` maps a missing or
+                    // non-text cell to `""`, so both prompts would seal under
+                    // `message ␁ <session> ␁ user ␁ ` — the SAME record id, colliding on
+                    // lever's `(user_id, record_id)` primary key, and the second prompt
+                    // would overwrite the first. The table's own `UNIQUE` does not save
+                    // it either: in SQL `NULL` never equals `NULL`, so two NULL-keyed
+                    // rows coexist here and only collide on the wire.
+                    //
+                    // The row's own `id` is the tiebreak, and it is the RIGHT one
+                    // because it is already this table's primary key: a message is
+                    // identified by (session, kind, key) WHEN a key exists, and by its
+                    // row id when it does not. Appending it unconditionally would change
+                    // every keyed message's id too, and keyed ids are the majority — so
+                    // it is appended ONLY where the key is absent, which is the case
+                    // that was broken.
+                    //
+                    // ⚠ THIS IS AN IRREVERSIBLE-CONVENTION CHANGE (ADR 0147 §2), and it
+                    // is free only because nothing has been pushed: total sync has no
+                    // production caller yet, so no record carrying either spelling exists
+                    // on a server. After a first push this would orphan the corpus.
+                    let kind = text_of(cells, "kind");
+                    let key = text_of(cells, "message_key");
+                    let has_key = cells
+                        .iter()
+                        .find(|(column, _)| column == "message_key")
+                        .and_then(|(_, value)| value.as_str())
+                        .is_some();
+                    self.keys.push(if has_key {
+                        vec![kind, key]
+                    } else {
+                        vec![kind, key, id.to_string()]
+                    });
                 }
                 self.pending = PendingPage::Message(rows);
                 self.table += usize::from(short);
@@ -434,6 +470,113 @@ mod tests {
             envelope.row.get("ready"),
             Some(&serde_json::json!(1)),
             "and it is inside the payload the wire carries"
+        );
+    }
+
+    /// TWO USER PROMPTS IN ONE SESSION MUST NOT BECOME ONE RECORD.
+    ///
+    /// ⚠ **This is a test for an IRREVERSIBLE convention, and it was written after
+    /// the defect rather than before it — which is the honest reason it exists.**
+    /// `messages.message_key` is NULLABLE, and both production writers that store a
+    /// user prompt pass `None` (`agent/acp/manager.rs:442`,
+    /// `agent/session/external/mod.rs:415`). `text_of` maps a missing cell to `""`,
+    /// so both prompts sealed under the same `record_id` and would have collided on
+    /// lever's `(user_id, record_id)` primary key — the second overwriting the first,
+    /// with lever having no delete verb and no GC.
+    ///
+    /// The table's own `UNIQUE(session_id, kind, message_key)` does not prevent it:
+    /// in SQL `NULL` never equals `NULL`, so two NULL-keyed rows coexist locally and
+    /// only collide on the wire. That gap between the two uniqueness rules is the
+    /// whole bug, and it is why this test reads real rows out of a real DB instead of
+    /// asserting on a hand-built one.
+    #[test]
+    fn two_null_keyed_prompts_in_one_session_get_two_distinct_record_ids() {
+        let dir = tempfile::TempDir::new().expect("a temp dir");
+        let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+        db.record_session(&SessionInfo {
+            session_id: SESSION_ID.to_string(),
+            cwd: "/home/daniel/Coding/Archimedes".into(),
+            capabilities: serde_json::json!({}),
+            config_options: None,
+            archived: false,
+            title: None,
+            context_usage: None,
+            cost_usd: None,
+            is_subagent: false,
+        })
+        .expect("the seeded session writes");
+
+        // The two production calls, verbatim in the parts that matter: kind "user",
+        // key `None`.
+        db.record_message(SESSION_ID, "user", None, r#"{"text":"first"}"#)
+            .expect("the first prompt writes");
+        db.record_message(SESSION_ID, "user", None, r#"{"text":"second"}"#)
+            .expect("the second prompt writes");
+
+        // The table really does hold BOTH rows — this is the premise, and without it
+        // the test would pass for the wrong reason (a DB that kept one row).
+        let conn = rusqlite::Connection::open(dir.path().join("t.db")).expect("a probe");
+        let stored: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND kind = 'user'",
+                [SESSION_ID],
+                |row| row.get(0),
+            )
+            .expect("the count reads");
+        assert_eq!(
+            stored, 2,
+            "BOTH prompts are stored locally — SQL NULL never equals NULL, so the \
+             table's UNIQUE(session_id, kind, message_key) keeps both rows"
+        );
+
+        // And the walk gives them two ids. Driven through the REAL API — page the
+        // walk, keep the rows whose kind is `message`, build each id the way the
+        // sealer does — because a test that calls a purpose-built helper would not
+        // be testing the path that ships.
+        let mut walk = CorpusWalk::new(&db, 100);
+        let mut ids: Vec<String> = Vec::new();
+        while let Some(page) = walk.next().expect("the walk pages") {
+            for row in &page {
+                if row.kind() != RecordKind::Message {
+                    continue;
+                }
+                ids.push(row.record_id().expect("the id builds"));
+            }
+        }
+        assert_eq!(ids.len(), 2, "two prompts, two records: {ids:?}");
+        assert_ne!(
+            ids[0], ids[1],
+            "two NULL-keyed prompts in one session must NOT collapse to one record id: \
+             {:?} vs {:?}",
+            ids[0], ids[1]
+        );
+
+        // The keyed case is UNCHANGED by the fix — a message that HAS a key keeps its
+        // three-part id, because that is the majority and its convention was never
+        // broken.
+        db.record_message(SESSION_ID, "agent-text", Some("m1"), "{}")
+            .expect("a keyed message writes");
+        let mut walk2 = CorpusWalk::new(&db, 100);
+        let mut after: Vec<String> = Vec::new();
+        while let Some(page) = walk2.next().expect("the walk pages") {
+            for row in &page {
+                if row.kind() != RecordKind::Message {
+                    continue;
+                }
+                after.push(row.record_id().expect("the id builds"));
+            }
+        }
+        let keyed = after
+            .iter()
+            .find(|id| id.contains("m1"))
+            .expect("the keyed id");
+        assert_eq!(
+            keyed
+                .matches(crate::lever::ids::RECORD_ID_DELIMITER)
+                .count(),
+            3,
+            "a KEYED message keeps the three-part id — the row id is appended only \
+             where the key is absent: {keyed:?}"
         );
     }
 }
