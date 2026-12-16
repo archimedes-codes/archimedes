@@ -193,6 +193,20 @@ describe("the finished trigger", () => {
     ).toEqual([["finished", "s1"]]);
   });
 
+  it("bounds the settled-turn memory, so a long day cannot grow it forever", () => {
+    // A renderer lives for the life of the app and a page reload is the only reset
+    // (ADR 0039: a reload runs no React cleanup), so an unbounded list is a leak
+    // that grows with the user's day. 512 is the bound; the newest entries survive.
+    const many = Array.from({ length: 600 }, (_, i) => `s1@${i}`);
+    const { settledTurns } = leverNotifyDecisions(
+      input({ prev: snap(), snapshot: snap(), settledTurns: many }),
+    );
+    expect(settledTurns.length).toBeLessThanOrEqual(512);
+    // `Array.prototype.at` is not in this tsconfig's lib (es2021-era), so index it.
+    expect(settledTurns[settledTurns.length - 1]).toBe("s1@599");
+    expect(settledTurns[0]).toBe("s1@88");
+  });
+
   it("announces NOTHING for a `settled` candidate with any OTHER stopReason", () => {
     // The whitelist direction, asserted over the whole vocabulary: a reason nobody
     // has considered is a reason that does not alert. `attention.ts` chose

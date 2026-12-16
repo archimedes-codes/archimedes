@@ -164,6 +164,32 @@ export interface LeverNotifierDecisions {
   settledTurns: string[];
 }
 
+/** How many finished turns the notifier remembers, newest kept.
+ *
+ *  ⚠ **THE MEMORY IS BOUNDED, AND THE BOUND IS NOT ARBITRARY.** A renderer lives for
+ *  the life of the app, and a `settledTurns` entry is appended for every finished
+ *  turn in every session — so an unbounded list is a slow leak that grows with the
+ *  user's day, in a ref that is never cleared (a page reload is the only reset, and
+ *  ADR 0039 says a reload runs no React cleanup).
+ *
+ *  What is lost when the bound is hit is ONE class of duplicate: a turn older than
+ *  the window whose `settled` pulse is re-delivered much later would notify again.
+ *  A `settled` candidate is a PULSE that exists on the single snapshot where
+ *  `inTurn` fell, so re-delivery days later is not a shape this code produces — the
+ *  bound trades an unreachable duplicate for a bounded memory, which is the right
+ *  side of that trade. 512 turns is far more than one sitting produces.
+ */
+const SETTLED_TURN_MEMORY = 512;
+
+/** Drop the OLDEST entries past the bound. Insertion order is the array's own, so
+ *  the tail is the newest — `Set` iterates in insertion order, which is what makes
+ *  this deterministic rather than hash-order. */
+function trimSettledTurns(all: string[]): string[] {
+  return all.length <= SETTLED_TURN_MEMORY
+    ? all
+    : all.slice(all.length - SETTLED_TURN_MEMORY);
+}
+
 /** The two row kinds that are the ASSISTANT speaking (`Message["kind"]`). */
 const ASSISTANT_KINDS: readonly string[] = ["agent-text", "agent-thought"];
 
@@ -318,5 +344,5 @@ export function leverNotifyDecisions(input: LeverNotifierInput): LeverNotifierDe
     }
   }
 
-  return { requests, spent: announced, settledTurns: [...settledTurnsSeen] };
+  return { requests, spent: announced, settledTurns: trimSettledTurns([...settledTurnsSeen]) };
 }
