@@ -95,6 +95,15 @@ export const TranscriptUnitRow = memo(function TranscriptUnitRow({
   }
 
   const message = unit.message;
+  // A standalone `diff` message renders NOTHING here (and in `MessageBubble`).
+  // It is the ACP `ToolCallContent::Diff` channel external harnesses attach to
+  // their edit calls — the SAME change the tool-call row already carries — and
+  // printing it as its own always-expanded `DiffBlock` was the wall-of-patches
+  // complaint. The turn's file list lives in the collapsible `FileSummaryCard`
+  // instead. The early return (not a `null` from the bubble) is what keeps the
+  // padded `message-row` wrapper out of the DOM too, so the row count and the
+  // vertical rhythm stay honest.
+  if (message.kind === "diff") return null;
   if (message.kind === "tool-call" && askRequests && sessionId) {
     const anchored = askRequests.find(
       (r) => r.source === "main" && r.toolCallId === message.id,

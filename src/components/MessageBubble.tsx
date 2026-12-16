@@ -13,7 +13,6 @@ import { splitTaskBlock } from "../lib/taskPrompt";
 import ToolCallCard from "./ToolCallCard";
 import CodemodeCard from "./CodemodeCard";
 import SubagentDelegatingCard from "./SubagentDelegatingCard";
-import DiffBlock from "./DiffBlock";
 import { AgentMarkdown, COPY_GLYPH_WALL } from "./AgentMarkdown";
 import { InlineMentionText } from "./chat/InlineMentionText";
 import { MessageActionFooter } from "./chat/MessageActionFooter";
@@ -496,11 +495,20 @@ export default memo(
         );
 
       case "diff":
-        return (
-          <div className="w-full">
-            <DiffBlock path={message.path} patch={message.patch} />
-          </div>
-        );
+        // A standalone `diff` message is the ACP `ToolCallContent::Diff`
+        // channel external harnesses (agy) attach to their edit calls — the
+        // SAME change the tool-call row already carries. It used to render as
+        // an always-expanded `DiffBlock` here, which is what made an agy turn
+        // that touched 20+ files dump 20 open patches down the transcript (and
+        // break the thought/tool runs in `groupConsecutiveFileWrites`, so the
+        // thoughts never collapsed into the `Working` card). The grouper now
+        // folds these away entirely (the diff is one click away in the
+        // tool-call card's own body) and the turn's file list lives in the
+        // collapsible `FileSummaryCard`. This arm stays `null` as a belt: if a
+        // diff ever reaches a surface that renders messages WITHOUT the grouper
+        // (the flat subagent view), it must not resurrect the wall of patches —
+        // the honest fallback there is the tool row the diff belongs to.
+        return null;
     }
   },
 );

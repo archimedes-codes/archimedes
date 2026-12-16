@@ -254,6 +254,83 @@ describe("groupConsecutiveFileWrites", () => {
   });
 });
 
+// THE STANDALONE-DIFF RULE. An external harness (agy) attaches a `diff` to
+// every edit it makes, and the reducer emits it as a standalone `kind: "diff"`
+// message ALONGSIDE the tool-call row. Those messages must NOT (a) render as
+// their own always-expanded `DiffBlock` — the wall-of-patches complaint — nor
+// (b) BREAK a tool run, which is what left an external harness's thoughts
+// outside the collapsible `Working` card ("thinking doesn't collapse"). They
+// are folded away entirely: the diff is one click away in the tool-call card's
+// own body, and the turn's file list lives in the collapsible `FileSummaryCard`.
+describe("groupConsecutiveFileWrites — standalone diff messages", () => {
+  const diff = (path: string, at: number) =>
+    makeMessage("diff", { path, patch: "@@ -1 +1 @@\n-old\n+new\n", at });
+
+  it("a diff between two tool calls does NOT split the run into two groups", () => {
+    // Without the skip this yields TWO tool-groups (the diff flushes the run)
+    // plus one single diff — the exact fragmentation the complaint describes.
+    const units = groupConsecutiveFileWrites([
+      tool("t1", "read", 1),
+      tool("t2", "edit", 2),
+      diff("src/a.ts", 2),
+      tool("t3", "read", 3),
+      tool("t4", "edit", 4),
+      diff("src/b.ts", 4),
+    ]);
+    expect(units).toHaveLength(1);
+    expect(units[0].kind).toBe("tool-group");
+    if (units[0].kind !== "tool-group") return;
+    // All four tools, in order, with the diffs gone.
+    expect(
+      units[0].messages.map((m) => (m.kind === "tool-call" ? m.title : `(${m.kind})`)),
+    ).toEqual(["read", "edit", "read", "edit"]);
+  });
+
+  it("an interleaved thought survives INSIDE the group the diff would have split", () => {
+    // The thought-collapse complaint, pinned: a thought + tools + a diff-edited
+    // tool + more tools is ONE group with the thought inside it.
+    const units = groupConsecutiveFileWrites([
+      thought(1, "th1"),
+      tool("t1", "read", 2),
+      tool("t2", "edit", 3),
+      diff("src/a.ts", 3),
+      tool("t3", "bash", 4),
+    ]);
+    expect(units).toHaveLength(1);
+    expect(units[0].kind).toBe("tool-group");
+    if (units[0].kind !== "tool-group") return;
+    expect(
+      units[0].messages.map((m) => (m.kind === "agent-thought" ? "thought" : m.title)),
+    ).toEqual(["thought", "read", "edit", "bash"]);
+  });
+
+  it("a diff alone yields no units (it renders nothing, it is not a row)", () => {
+    expect(groupConsecutiveFileWrites([diff("src/a.ts", 1)])).toEqual([]);
+  });
+
+  it("a real run-break (agent-text) still flushes the group around the diff", () => {
+    // The skip must not swallow a genuine break: agent-text still ends the run.
+    const units = groupConsecutiveFileWrites([
+      tool("t1", "read", 1),
+      diff("src/a.ts", 1),
+      text(2),
+      tool("t2", "read", 3),
+    ]);
+    expect(units.map((u) => u.kind)).toEqual(["single", "single", "single"]);
+  });
+
+  it("flat mode is unchanged: a diff still renders nothing, tools still yield singles", () => {
+    const units = groupConsecutiveFileWrites(
+      [tool("t1", "read", 1), diff("src/a.ts", 1), tool("t2", "edit", 2)],
+      true,
+    );
+    expect(units.map((u) => (u.kind === "single" ? u.message.kind : u.kind))).toEqual([
+      "tool-call",
+      "tool-call",
+    ]);
+  });
+});
+
 describe("groupConsecutiveFileWrites — flat", () => {
   it("a write + edit run yields singles, not one changes-group", () => {
     const units = groupConsecutiveFileWrites(
