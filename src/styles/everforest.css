@@ -554,10 +554,10 @@
  *   bg_dim, bg1, bg0  the page, the slab and the plateau — ALL 0 of 25, and these
  *                     are the planes the census says a glyph really rides
  *
- * `--color-panel` is on the PLATEAU (`#fdf6e3`) rather than recessed the way Kanagawa
- * Lotus recesses its own, and that is forced by the census: the code-block header
- * rides `--color-panel`, so the panel must sit on a 0-of-25 step, and Lotus's
- * recessed `#d5cea3` rejects 20. `default-light` does the same thing for the same
+ * `--color-panel` is on the PLATEAU (`#fdf6e3`), and that is forced by the census:
+ * the code-block header rides `--color-panel`, so the panel must sit on a 0-of-25
+ * step, and the step it used to sit on — `#d5cea3`, still `--color-frame`'s rung in
+ * Kanagawa Lotus — rejects 20. `default-light` does the same thing for the same
  * reason — its `--color-panel` IS its `--color-card`, both `#ffffff`. Catppuccin
  * Latte and Kanagawa Lotus have since made the same move for the same reason
  * (`--color-panel` and, for Lotus, `--color-chat` too), and `fileIconContrast.test.ts`

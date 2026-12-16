@@ -189,13 +189,20 @@ const tokens = (body: string): Record<string, string> =>
  *     `INHERITED` census (`:525`), which grades COMPLETENESS, not contrast. Adding
  *     it to a 3:1 glyph table would be a category error — a text token measured
  *     against a non-text floor.
- *  2. All three are TRANSLUCENT in every block, so they are alpha FILLS rather than
- *     hues: `color-mix(in oklab, … transparent)` at `theme.css:228-229` (`@theme`)
- *     and `:429-430` (`.dark`), `rgba(26, 112, 184, 0.1 / 0.16)` at
- *     `.theme-default-light:611-612` and `rgba(112, 174, 224, 0.16 / 0.22)` at
- *     `.theme-default-dark:773-774`. ADR 0105 refuses alpha on a SURFACE, so the
- *     resolver cannot compare a translucent fill as an opaque colour — asking it to
- *     would make it throw on a chip the app really renders.
+ *  2. `file-node` AND `file-node-hover` are TRANSLUCENT in every block, so they are
+ *     alpha FILLS rather than hues: `color-mix(in oklab, … transparent)` at
+ *     `theme.css:228-229` (`@theme`) and `:429-430` (`.dark`), `rgba(26, 112, 184,
+ *     0.1 / 0.16)` at `theme.css:611-612` (`.theme-default-light`) and
+ *     `rgba(112, 174, 224, 0.16 / 0.22)` at `theme.css:773-774` (`.theme-default-
+ *     dark`). ADR 0105 refuses alpha on a SURFACE, so the resolver cannot compare a
+ *     translucent fill as an opaque colour — asking it to would make it throw on a
+ *     chip the app really renders. The `-foreground` sibling is NOT in this reason
+ *     and is excluded by reason 1 instead: all four `--color-file-node-foreground`
+ *     declarations in the tree are OPAQUE — `theme.css:230` (`@theme`) =
+ *     `var(--color-sky-600)`, `:431` (`.dark`) = `var(--color-sky-300)`,
+ *     `:613` (`.theme-default-light`) = `#1a70b8`, `:775` (`.theme-default-dark`) =
+ *     `#8fc5ef` — so nothing about its value makes it ungradeable, and the fill
+ *     argument above must not be stretched over it.
  *  3. Every Palette INHERITS all three (they are named in `inheritedFromDefault`
  *     in 12 of the 13 spec rows), so the only light readings in play are `@theme`'s
  *     and `.theme-default-light:611-613`'s — and neither is a graded plane.

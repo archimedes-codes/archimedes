@@ -98,11 +98,13 @@ export default function TaskAssistantSidecar({
   const childGates = useChildGates(activeSessionId);
   const status = sessionStatusOf({
     // A sidecar session is INVISIBLE to `useSessions`' live list by construction —
-    // `hidden_space_session_ids()` filters it out of the boot `list_sessions` (ADR 0134) —
-    // so `useSessionStatus`'s `isLive` term would read false mid-turn and the spinner
-    // would never appear. `sessionStatusOf` itself is the ONE precedence rule and is
-    // what must not be re-spelled; `isLive: true` is the honest input here because the
-    // sidecar is showing the session NOW (see the plan's decision D-1/D-2).
+    // `list_sessions` retains it out through a `TenantFilter` whose `session_ids` is
+    // `hidden_space_session_ids()` (Task Assistant + Scratchpad,
+    // `storage/db/scratchpad.rs:242`), so `useSessionStatus`'s `isLive` term would read
+    // false mid-turn and the spinner would never appear. `sessionStatusOf` itself is the
+    // ONE precedence rule and is what must not be re-spelled; `isLive: true` is the
+    // honest input here because the sidecar is showing the session NOW (ADR 0134; the
+    // plan's decision D-1/D-2).
     isLive: true,
     inTurn: isInTurn,
     prompts: pendingPrompts,

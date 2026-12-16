@@ -349,8 +349,9 @@ describe("TaskAssistantSidecar — the rewind race (Greptile #255 P1)", () => {
 describe("TaskAssistantSidecar — the working cue", () => {
   /**
    * Seed the one fact these cases are about. NO `useSessions.sessions` row on
-   * purpose: the sidecar never reads one, because `hidden_space_session_ids()`
-   * filters its session out of the boot `list_sessions` (ADR 0134) and that
+   * purpose: the sidecar never reads one, because `list_sessions` retains its
+   * session out through a `TenantFilter` whose `session_ids` is
+   * `hidden_space_session_ids()` (Task Assistant + Scratchpad) and that
    * invisibility is exactly why the derivation passes `isLive: true` by hand
    * rather than calling `useSessionStatus`. A fixture that added a row would be
    * lying about the production shape.

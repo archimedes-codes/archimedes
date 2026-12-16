@@ -35,7 +35,7 @@ over-reports by design.**
 `--color-file-*` is the proof case. A name-grep calls **all 28** of them dead. In truth
 **25 are consumed** — through the `fileIcons.ts` language table, which maps each extension
 to a `className` **string composed at render time** (`{ ts: { className: "text-file-ts" }
-… }`, read by `FileChip` and the `MessageBubble` code-block header and spread onto an
+… }`, read by `FileChip` and the `AgentMarkdown` code-block header and spread onto an
 `<Icon className={…}>`). The literal token name `--color-file-ts` appears in **no**
 component, so grep finds nothing; the *class* `text-file-ts` is what actually renders, and
 it is assembled from the table at runtime. `fileIconContrast.test.ts` polices exactly this
@@ -88,6 +88,21 @@ only to keep this change scoped to deletions that `tsc` can police):
   `file-node*` three as role chips with **zero JSX consumers** and excludes them from the
   contrast gate on that basis — the exclusion is only honest while they stay unconsumed.
 
+  > **CORRECTED 2026-12-16 (second dated amendment, same file, same rule: not renumbered, not
+  > renamed, not deleted).** A DIFFERENT sentence of this ADR carried the same misattribution and
+  > is now corrected in place too: the `--color-file-*` proof-case paragraph (immediately after the
+  > method table, before the "Rule for every future re-count" line) used to say the composed
+  > `className` string was "read by `FileChip` and the `MessageBubble` code-block header". It reads
+  > **`AgentMarkdown`** — the code-block header is `src/components/AgentMarkdown.tsx:251`
+  > (`data-testid="code-block-header"`, a `bg-panel` band carrying the glyph and its language
+  > label), and `src/components/MessageBubble.tsx` contains no `bg-panel` header and no `bg-file-*`
+  > class; it renders `<AgentMarkdown text={text} />` at `:249`. The clause now agrees with the
+  > three sites that already said so: `docs/features/palettes.md`'s D-7 bullet,
+  > `src/styles/everforest.css`'s census comment and `src/lib/fileIconContrast.test.ts`'s consumer
+  > census. **No count, classification or conclusion in this ADR changes** — the paragraph's point
+  > was always that a composed class name is invisible to a name-grep, and that holds whichever
+  > component composes it.
+  >
   > **CORRECTED 2026-12-05 (dated, amended in place — this ADR is not renumbered, renamed or
   > deleted).** The premise above is FALSE and the sentence that rests on it is withdrawn.
   > `src/components/chat/InlineMentionText.tsx` renders both chips on two live paths — `:21`
