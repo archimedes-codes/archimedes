@@ -424,28 +424,131 @@ impl SyncLoop {
 
 /// Spawn the loop as a background task, DECLINING when it cannot be started.
 ///
-/// ⚠ **THE FACTORY IS SYNC AND RETURNS `Option`, NOT `Result`, AND THAT IS THE WHOLE
-/// SAFETY ARGUMENT.** `tokio::spawn` CANNOT FAIL — it returns an infallible
-/// `JoinHandle` — so a `Result`-shaped `spawn` would have an unreachable `Err` arm and
-/// the "a loop that cannot start is logged" requirement would be a lie. The reachable
-/// failure is a runtime that will not run a task, and this repo already has the shape
-/// for it: `provider_auth::production_refresher_factory` is sync, DECLINES with `None`
-/// when it cannot get a runtime to hold its loop, and `lib.rs` therefore "never
-/// [panics] inside `tokio::spawn`". This follows that, and the caller's `None` arm is
-/// the `if let Err(reason)` the tray uses.
+/// ⚠ **THE FACTORY IS SYNC AND ITS `Err` IS "NO LOOP", NEVER FATAL** — the pattern
+/// `lib.rs` already uses for the tray ("An `Err` is 'no tray', never fatal"). The caller
+/// logs the reason and the app runs on: a settings sync that cannot start is a degraded
+/// feature, and a degraded feature must not stop an app whose every other setting still
+/// applies. (`tokio::spawn` itself CANNOT FAIL — it hands back an infallible `JoinHandle`
+/// — so the only reachable `Err` is the runtime question below, and it is a real one:
+/// with no reactor `tokio::spawn` PANICS rather than answering.)
 ///
-/// ⚠ **AN `Err` FROM [`install`] IS "NO LOOP", NEVER FATAL** — the pattern `lib.rs`
-/// already uses for the tray ("An `Err` is 'no tray', never fatal"). The caller logs the
-/// reason and the app runs on: a settings sync that cannot start is a degraded feature,
-/// and a degraded feature must not stop an app whose every other setting still applies.
+/// # ⚠ WHICH RUNTIME, AND WHY `try_current` ALONE WAS A DEAD-ON-ARRIVAL DEFECT
+///
+/// The loop is handed to [`loop_runtime`], not to "whatever happens to be current". The
+/// reason is a measurement about this repo's own boot path, and the shape is
+/// `provider_auth::refresh::production_refresher_factory` (`refresh.rs:430-432`) — the
+/// precedent `AGENTS.md` names, whose doc records that Tauri calls `.setup()` from the
+/// event loop's `RuntimeRunEvent::Ready` arm (`tauri-2.12.2/src/app.rs`), so the setup
+/// thread has **no current Tokio runtime**. A `try_current`-only `install` therefore
+/// declined on EVERY production start and settings sync never began, while every test in
+/// this file stayed green — a test can install a runtime first, which is exactly the
+/// production condition it could not reproduce.
+///
+/// So the probe is widened rather than deleted: CURRENT runtime first, Tauri's singleton
+/// second, and the decline kept for the case where neither exists. That keeps the
+/// guarantee the check was there for (`tokio::spawn` must never be reached with no
+/// reactor) and stops it reading "no runtime entered on THIS thread" as "no runtime
+/// exists".
 pub fn install(config_dir: std::path::PathBuf) -> Result<tokio::task::JoinHandle<()>, String> {
-    let sync_loop = SyncLoop::new(config_dir);
-    // The one place a start can actually fail, and it is the runtime check: `spawn`
-    // panics rather than answering an `Err` when no reactor is current, so the check
-    // happens BEFORE the spawn rather than after it.
-    tokio::runtime::Handle::try_current()
-        .map_err(|e| format!("no tokio runtime is current, so the loop cannot be spawned: {e}"))?;
-    Ok(tokio::spawn(run(sync_loop)))
+    let handle = spawn_on_runtime(loop_runtime(), sync_loop_for(config_dir))
+        // ⚠ THE SENTENCE IS WRITTEN HERE AND ONCE, and it names BOTH probes rather than
+        // the current one alone: the old sentence ("no tokio runtime is current") was
+        // true of every production start, because the setup thread never has a current
+        // runtime — which is how a declined loop shipped as a working feature.
+        .ok_or_else(|| {
+            "no tokio runtime is current and Tauri's async runtime has no handle to spawn on, \
+             so the loop cannot be started"
+                .to_string()
+        })?;
+    // ⚠ THE WITNESS IS A TEST-ONLY SEAM and it exists so a test can prove the handle it
+    // was handed really carries a running task: `run` never returns, so a finished
+    // handle means the spawn never happened, and that is the one question a test cannot
+    // ask of a `JoinHandle` from outside this module. It is `cfg(test)` because
+    // production has no way to observe a live task either — `abort()` is the whole of
+    // what the caller does with the handle.
+    #[cfg(test)]
+    witness::assert_a_task_is_running(&handle);
+    Ok(handle)
+}
+
+/// The loop, built from a config dir — the half [`install`] and the tests share, so
+/// neither has to know what the other is doing with it.
+fn sync_loop_for(config_dir: std::path::PathBuf) -> SyncLoop {
+    SyncLoop::new(config_dir)
+}
+
+/// The runtime the loop is handed: the CURRENT one when there is one, Tauri's singleton
+/// otherwise, and `None` when there is no runtime at all.
+///
+/// **`None` IS THE DECLINE, AND IT IS THE ONLY ONE LEFT.** Both arms are ways of having a
+/// reactor: a thread that entered one (an `async fn` command, a worker task), and
+/// Tauri's process-global singleton — the runtime Tauri itself runs async commands on,
+/// created on first touch by `tauri::async_runtime::handle()` and reachable with no
+/// `AppHandle`, which is why the setup hook can use it. Neither existing is the only
+/// state in which `tokio::spawn` would panic, so that is the state `install` answers
+/// `Err` for.
+///
+/// ⚠ **THE ORDER IS DELIBERATE AND IT IS THE PRECEDENT'S, not a coin flip.** A current
+/// runtime wins because the caller is already inside one and the task belongs next to
+/// the work that asked for it; Tauri's singleton is the FALLBACK, and it is what a
+/// `setup`-thread call reaches. Both are documented in
+/// `refresh::production_refresher_factory`, which states the same rule for the same
+/// reason: the `setup` hook is not a tokio context, and the plan's `try_current`-only
+/// sketch "would DECLINE in production".
+fn loop_runtime() -> Option<tokio::runtime::Handle> {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => Some(handle),
+        Err(current) => {
+            // ⚠ `tauri::async_runtime::handle()` CREATES the singleton on first touch and
+            // does not fail, so this arm cannot itself answer `Err` — the `None` above is
+            // the whole of the decline. The `debuglog` line is what a supporter reads when
+            // there is no loop, and it says which probe failed rather than that one did.
+            debuglog::log(&format!(
+                "lever sync: no current tokio runtime ({current}); falling back to Tauri's \
+                 async runtime, which is the runtime the setup hook has"
+            ));
+            Some(tauri::async_runtime::handle().inner().clone())
+        }
+    }
+}
+
+/// Spawn the loop ON a named runtime handle — the seam both [`install`] and the tests
+/// drive, and the reason the fix is testable at all.
+///
+/// `install` reaches it through [`loop_runtime`]; a test reaches it with a handle of its
+/// choosing, which is the only way to drive "a thread with no current runtime, handed
+/// Tauri's singleton" from inside a test binary whose singleton may already exist (see
+/// `the_loop_starts_on_the_runtime_it_is_handed_and_that_handle_is_a_live_task`).
+///
+/// ⚠ **`Option`, NOT `Result`, and that is the precedent's shape rather than an
+/// oversight**: `refresh::spawn_loop_on` and `retention::spawn_loop_on` both answer
+/// `Option` because `Handle::spawn` CANNOT FAIL — an infallible spawn wrapped in a
+/// `Result` would have an unreachable `Err` arm, and the one reachable failure (no
+/// runtime at all) is decided UPSTREAM by [`loop_runtime`], not here. [`install`] turns
+/// the `None` into the sentence `lib.rs` logs.
+fn spawn_on_runtime(
+    handle: Option<tokio::runtime::Handle>,
+    sync_loop: SyncLoop,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let handle = handle?;
+    // ⚠ THE SPAWN IS ON THE HANDLE AND NOT ON `tokio::spawn`: the two differ by exactly
+    // the defect this file shipped with. `handle.spawn` puts the task on the runtime the
+    // caller named, which is the only spelling that works from the setup thread.
+    Some(handle.spawn(run(sync_loop)))
+}
+
+/// The witness seam, test-only.
+#[cfg(test)]
+mod witness {
+    /// Assert the handle carries a LIVE task — the spawn really happened, on the runtime
+    /// the caller named. A handle to a task that already finished is a no-loop, so this
+    /// is the check that separates "a loop started" from "a value that looks like one".
+    pub fn assert_a_task_is_running(handle: &tokio::task::JoinHandle<()>) {
+        debug_assert!(
+            !handle.is_finished(),
+            "the handle reports its task finished, so no loop was spawned"
+        );
+    }
 }
 
 /// The loop body: tick, wait, repeat. It never returns.
@@ -474,6 +577,7 @@ async fn run(sync_loop: SyncLoop) {
 mod tests {
     use super::*;
     use crate::config::{LeverSettings, Settings};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// The three flags a test turns on, so no assertion can pass on the default.
     fn on() -> LeverSettings {
@@ -701,30 +805,148 @@ mod tests {
         assert!(!SyncLoop::delay_for(FAILURE_THRESHOLD).is_zero());
     }
 
-    /// ⚠ **A LOOP THAT CANNOT START DOES NOT FAIL APP STARTUP.** `install` DECLINES with
-    /// an `Err` string when there is no runtime to hold the loop, and the caller logs it.
-    /// Driven here directly rather than through tauri, because the contract is about the
-    /// ARM and not about tauri's runtime.
+    /// ⚠ **`install` HANDS BACK A HANDLE TO A RUNNING TASK, ON A RUNTIME THE CALLER
+    /// NAMES.** Two directions, because the defect this file shipped with was one-sided:
+    /// the old contract asked only "what happens when there is NO current runtime" (the
+    /// answer was a decline), and production's only caller — `lib.rs`'s `.setup()` hook,
+    /// which runs on Tauri's setup thread with no current runtime — was declined there
+    /// every single time, so settings sync never started while every test stayed green
+    /// (a test can install a runtime first).
+    ///
+    /// So this test does not ask `install` about a decline at all. It asks the two
+    /// questions the fix rests on, both observable rather than asserted in prose:
+    ///
+    ///   1. **Tauri's singleton handle is reachable with no `AppHandle` and no Tauri app
+    ///      in the picture** — the same reach `provider_auth::refresh`'s production
+    ///      factory and `retention`'s factory use, and the reason "no current runtime" is
+    ///      not the same fact as "no runtime to hand the task to";
+    ///   2. **a task spawned on it really runs** — observed by a flag the task sets and
+    ///      the caller reads back, so "the loop started" is a measurement.
+    ///
+    /// The third part goes through [`spawn_on_runtime`], the seam [`install`] itself
+    /// reaches, with the handle Tauri's singleton offers — so the code path production
+    /// takes from the setup thread (no current runtime → the singleton → a spawn on it)
+    /// is driven here end to end, and the witness says the handle it hands back carries a
+    /// LIVE task rather than a finished one.
+    ///
+    /// ⚠ WHAT THIS TEST CANNOT DO, said plainly rather than papered over: it cannot call
+    /// `install` on a thread with no current runtime and expect `Ok`, because Tauri's
+    /// singleton handle is a process-global that `tauri::async_runtime::handle()` creates
+    /// on first touch — once ANY test in this process has touched it (and
+    /// `the_production_runtime_fallback_spawns_where_try_current_declines` in
+    /// `agent/retention` and `agent/provider_auth/refresh` both do), the singleton exists
+    /// for the whole run, so a probe inside `install` would find it and start the loop
+    /// whether or not the fix is present. A test written against the OLD one-line check
+    /// therefore cannot be made to fail AT RUNTIME: its RED is the compile error the
+    /// missing seam produces, which is the honest form of RED here and is recorded in the
+    /// commit message. The decline path — reachable only when BOTH the current runtime and
+    /// Tauri's singleton are absent — stays pinned by
+    /// `a_loop_that_cannot_start_does_not_fail_app_startup`.
     #[test]
-    fn a_loop_that_cannot_start_does_not_fail_app_startup() {
-        // (1) THE DECLINE ARM, and it is reachable: `install` outside a runtime context
-        // has no reactor to hand the task to, and it must answer an `Err` rather than
-        // panic inside `tokio::spawn`. A thread with no runtime entered is the only way
-        // to get there, and `spawn` on such a thread is exactly the panic the
-        // refresher factory's docs warn about.
-        let declined = std::thread::spawn(|| {
-            // ⚠ No `#[tokio::main]`, no `enter()`: this thread has no current runtime.
-            let dir = std::env::temp_dir();
-            crate::lever::sync_loop::install(dir).is_err()
-        })
-        .join()
-        .expect("the probe thread returns");
+    fn the_loop_starts_on_the_runtime_it_is_handed_and_that_handle_is_a_live_task() {
+        // (1) The reach: no `AppHandle`, no `tauri::Builder`, no app — just the singleton.
+        let tauri_handle = tauri::async_runtime::handle().inner().clone();
+
+        // (2) The measurement: a task on that handle runs to completion, so a loop handed
+        // to it is a loop that runs rather than a value that looks like one.
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        let task = tauri_handle.spawn(async move {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            flag.store(true, Ordering::SeqCst);
+        });
+        tauri::async_runtime::block_on(task).expect("the task on Tauri's runtime ran");
         assert!(
-            declined,
-            "install must DECLINE outside a runtime, never panic inside tokio::spawn"
+            ran.load(Ordering::SeqCst),
+            "Tauri's singleton runtime executes a task spawned on its handle — which is \
+             what makes it the runtime `install` may fall back to"
         );
 
-        // (2) The success arm hands back a handle the caller may drop, and a tick over an
+        // (3) `install`'s own spawn seam, handed the singleton: the handle it hands back
+        // carries a LIVE task, and dropping the handle — which is all `lib.rs` does with
+        // it — is not an error.
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        runtime.block_on(async move {
+            let handle =
+                spawn_on_runtime(Some(tauri_handle), sync_loop_for(dir.path().to_path_buf()))
+                    .expect("a handle to a runtime is enough to start the loop");
+            witness::assert_a_task_is_running(&handle);
+            drop(handle);
+        });
+    }
+
+    /// ⚠ **A LOOP THAT CANNOT START DOES NOT FAIL APP STARTUP.** `install` answers an
+    /// `Err` string when there is no runtime to hold the loop, and the caller logs it.
+    /// Driven here directly rather than through tauri, because the contract is about the
+    /// ARM and not about which runtime supplied it.
+    ///
+    /// ⚠ **THE OLD ASSERTION IN THIS TEST IS THE SENTENCE THAT KILLED THE FEATURE, so it
+    /// is replaced rather than kept.** It asserted `install(dir).is_err()` from a bare
+    /// thread, i.e. "no CURRENT runtime ⇒ no loop" — and `lib.rs`'s `.setup()` hook
+    /// presents exactly that condition (Tauri calls it from the event loop's `Ready`
+    /// handler), so the loop was declined on every real start while this test stayed
+    /// green. What the guarantee has to be instead: `tokio::spawn` PANICS with no reactor,
+    /// so the decline stays, but it is reachable only when NEITHER the current runtime NOR
+    /// Tauri's singleton exists.
+    ///
+    /// ⚠ **AND THE PANIC GUARANTEE IS NOW PINNED FROM THE OTHER SIDE, which is the half
+    /// that is order-independent.** Part (1) below drives the bare-thread probe and asks
+    /// only what the code must never do — panic — plus the fact that whichever arm it
+    /// takes, the arm it takes is the one the process can actually serve: a bare thread
+    /// with Tauri's singleton already created (every other test in this binary touches
+    /// it) starts the loop, and a bare thread in a process where nothing has touched the
+    /// singleton declines. Part (2) keeps the decline arm itself, reached through the seam
+    /// with `None` — the state `loop_runtime` answers when both probes come up empty — so
+    /// the arm is pinned without depending on which test ran first.
+    #[test]
+    fn a_loop_that_cannot_start_does_not_fail_app_startup() {
+        // (1) THE BARE-THREAD PROBE, and what it is allowed to conclude. ⚠ It must NOT
+        // panic — that is the guarantee the whole check exists for, and it holds on both
+        // arms — and it must not claim a loop it cannot serve. Which arm it takes depends
+        // on whether anything earlier in this process touched
+        // `tauri::async_runtime::handle()`, so both answers are accepted and the thing
+        // that is never accepted is a panic.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let dir = std::env::temp_dir();
+            crate::lever::sync_loop::install(dir)
+        }));
+        let installed = match outcome {
+            Ok(result) => result,
+            Err(_) => panic!(
+                "install PANICKED on a thread with no current runtime — the guarantee the \
+                 runtime check exists for is `tokio::spawn` never being reached with no reactor"
+            ),
+        };
+        // Either the loop started (the singleton was already there — the production state,
+        // and the reason the old `is_err()` assertion was wrong) or it declined with a
+        // sentence. What it may never do is start without a handle, or decline silently.
+        match installed {
+            Ok(handle) => {
+                witness::assert_a_task_is_running(&handle);
+                handle.abort();
+            }
+            Err(reason) => assert!(
+                reason.contains("no tokio runtime"),
+                "a decline names what was missing: {reason}"
+            ),
+        }
+
+        // (2) THE DECLINE ARM, through the seam: `None` from the runtime probe is the only
+        // state in which a loop cannot start, and it answers an `Err` sentence rather than
+        // reaching `tokio::spawn` (which would panic). This is the arm the fix keeps.
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let declined = spawn_on_runtime(None, sync_loop_for(dir.path().to_path_buf()));
+        assert!(
+            declined.is_none(),
+            "no runtime handle means no loop, and the caller logs it"
+        );
+
+        // (3) The success arm hands back a handle the caller may drop, and a tick over an
         // unreadable settings dir reports rather than raising: `load_settings` folds an
         // unreadable file into the defaults, which are disabled.
         let dir = tempfile::tempdir().expect("a temp dir");

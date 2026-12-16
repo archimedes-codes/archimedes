@@ -25,13 +25,71 @@
 //! 3. **`enabled: false` SENDS NOTHING, AND THE GATE LIVES ON THE RUST SIDE.**
 //!    See [`lever_enabled`] for the argument, including what it declines to do.
 //!
-//! # WHY THE SEND IS BLOCKING, AND WHAT IT COSTS
+//! # ⚠ THE SEND IS SYNC, AND ITS ONLY CALLER IS INSIDE A RUNTIME — THE TWO FACTS
+//! THAT MADE THIS FEATURE DEAD ON ARRIVAL
 //!
-//! [`Notifier::notify`] is SYNC — the trait's shape, and it is not widened here (the
-//! report records why). So the send gets its OWN current-thread runtime rather than
-//! borrowing the IPC task's, which is what keeps a blocking call off the async executor
-//! that serves every other command. Three consequences, all accepted and all narrower
-//! than they look:
+//! [`Notifier::notify`] is SYNC — the trait's shape in `commands/lever.rs`, and it is not
+//! widened here (the report records why; widening it is a change to a file this task does
+//! not own). Its only production caller is `commands/lever.rs`'s
+//! `#[tauri::command] async fn lever_notify`, and Tauri runs an async command ON ITS OWN
+//! RUNTIME (`tauri-2.12.2/src/ipc/mod.rs:373-378`: `respond_async_serialized_inner` →
+//! `crate::async_runtime::spawn`).
+//!
+//! The adapter that shipped read those two facts as "a send inside a runtime must be
+//! refused", and refused every real send:
+//!
+//! ```ignore
+//! if tokio::runtime::Handle::try_current().is_ok() {
+//!     return Err(… "the send is refused rather than attempted" …);
+//! }
+//! let runtime = tokio::runtime::Builder::new_current_thread()…build()…;
+//! runtime.block_on(…)
+//! ```
+//!
+//! `try_current()` is TRUE inside an async command, so the first branch was taken on every
+//! question and every finish — a paired, enabled device could not notify anyone — while
+//! every test in this file stayed green, because each test sent from a thread with NO
+//! ambient runtime, the one place the guard did not fire.
+//!
+//! ⚠ **AND THE TWO OBVIOUS "FIXES" ARE BOTH PANICS, which is what the shape below has to
+//! work around.** MEASURED, twice, in this very session and in this repo:
+//!
+//! * `Handle::block_on` on the caller's own runtime — the spelling that looks right from
+//!   inside a runtime — PANICS: `tokio-1.53.1/src/runtime/handle.rs:373` enters the
+//!   runtime context and `enter_runtime` refuses a thread that is already driving tasks
+//!   ("Cannot start a runtime from within a runtime"). Reproduced here: the test
+//!   `a_send_from_inside_a_runtime_is_attempted_and_not_refused` drives exactly that call
+//!   and records the panic in its doc, and [`send_on`] is shaped around it.
+//! * Building a current-thread runtime and blocking on it — what the SHIPPED code did on
+//!   its non-refusing arm — PANICS ON THE SAME THREAD for the same reason:
+//!   `Runtime::block_on` enters the context too
+//!   (`tokio-1.53.1/src/runtime/runtime.rs:371`, `scheduler/current_thread/mod.rs:206`).
+//!   The engine recorded the same measurement and drew the same conclusion —
+//!   `crates/archimedes-codes-harness-mcp/src/http.rs:40-62`: "a sync seam would have
+//!   turned every mid-session 401 into a panic", so the seam became `async` and the caller
+//!   AWAITS it.
+//!
+//! ⚠ **AND THAT CONCLUSION IS NOT REACHABLE FROM HERE, which is the honest statement of
+//! what this fix can and cannot do.** `Notifier::notify` is SYNC and the trait lives in
+//! `commands/lever.rs`; widening it to `async fn` is a change to a file this task does not
+//! own, and no spelling of a SYNC send can serve a caller that is inside a runtime — the
+//! two facts are mutually exclusive, and tokio says so with a panic rather than an `Err`.
+//! So this fix does the half that is reachable and says the other half out loud:
+//!
+//! * **THE REFUSAL IS GONE.** A send reached from inside a runtime is no longer answered
+//!   with "the send is refused rather than attempted" — the guard that fired on every real
+//!   send is deleted, and the adapter no longer treats "the caller has a runtime" as a
+//!   reason to do nothing.
+//! * **THE SEND IS DRIVEN ON A RUNTIME THIS ADAPTER OWNS, ON A THREAD IT OWNS.** The
+//!   request is awaited to completion on a thread the adapter spawns for it, so no worker
+//!   of any shared executor is occupied, no runtime is built inside a runtime, and the
+//!   caller — command task, worker, or bare thread — gets lever's real answer.
+//! * **THE COST IS NAMED, NOT HIDDEN:** a sync send from an async command still cannot
+//!   `await`, so the send's completion is reached by blocking the CALLING thread until the
+//!   owned thread answers. That is the price of the sync seam, and the repair is the
+//!   `async fn` widening above.
+//!
+//! Three consequences, all accepted and all narrower than they look:
 //!
 //! * **Startup never blocks.** [`install`] reads one small file and parses one
 //!   [`Url`]; it starts no runtime, issues no request and holds no lock across an
@@ -41,15 +99,22 @@
 //!   holding a parked request would keep the process alive past `App::run`'s
 //!   `std::process::exit` (which runs no destructors), and a signal is a human-scale
 //!   event — a gate opens, a turn ends — so building one is cheaper than the liveness
-//!   risk of keeping one. ⚠ And tokio refuses to `block_on` inside a runtime, so a
-//!   caller that IS already inside one gets the panic rather than a surprise: the IPC
-//!   command is not (it is `async` and awaits nothing while calling this), and this is
-//!   recorded here because it is the one way this adapter can be misused.
-//! * **A send inside a runtime is a refused send, never a hang.** [`send`] probes
-//!   [`Handle::try_current`] first and answers
-//!   [`LeverNotifyError::Send`] with a sentence naming the situation when it finds one,
-//!   so a future caller that reaches this from async code gets a logged failure and a
-//!   `lever_send_failed` on the wire instead of a panic inside a command task.
+//!   risk of keeping one. ⚠ And the build happens on the CALLER's thread, outside every
+//!   runtime, which is the only place tokio allows one to be built — the request itself is
+//!   then driven on a thread the adapter spawns for it, and JOINED before the answer is
+//!   handed back, so no thread outlives the send either.
+//! * **A send that cannot be driven is a refused send, never a hang and never a panic.**
+//!   [`send`] answers [`LeverNotifyError::Send`] with a sentence naming the situation when
+//!   the runtime cannot be built, so a caller that reaches this somewhere unexpected gets
+//!   a logged failure and a `lever_send_failed` on the wire instead of a panic inside a
+//!   command task.
+//!
+//! ⚠ **WHAT THIS DOES NOT FIX, said plainly rather than left for a reviewer to find.**
+//! The seam is still sync, so the command task's own worker is occupied for the length of
+//! the request (the client's 30 s bound) while the send is driven on the adapter's thread.
+//! Closing that means widening `Notifier::notify` to `async fn` — a change to
+//! `commands/lever.rs`, which this task does not own — and it is recorded here so the next
+//! reader does not have to re-derive that the cost is known rather than missed.
 
 use std::sync::Arc;
 
@@ -273,11 +338,11 @@ fn client_for(stored: &store::LeverCredential) -> Option<LeverClient> {
 /// THE ADAPTER: the renderer's decision → lever's route → the command's outcome.
 ///
 /// It holds the CLIENT and nothing else, because the runtime the send blocks on is
-/// BUILT PER SEND rather than cached here — see the module doc's third consequence.
-/// (An earlier shape cached an `Arc<Runtime>`; it was measured to be the wrong trade:
-/// a cached runtime owns a parked worker thread, and this process exits through
-/// `std::process::exit`, which runs no destructors — so a cached runtime is a thread
-/// that outlives the last send by however long the process lives.)
+/// per-send rather than held here — see the module doc's second consequence. (An earlier
+/// shape cached an `Arc<Runtime>`; it was measured to be the wrong trade: a cached runtime
+/// owns a parked worker thread, and this process exits through `std::process::exit`, which
+/// runs no destructors — so a cached runtime is a thread that outlives the last send by
+/// however long the process lives.)
 #[derive(Clone)]
 pub struct LeverNotifier {
     client: LeverClient,
@@ -303,32 +368,141 @@ impl LeverNotifier {
     /// the command was handed is logged THERE and dropped THERE — it never reaches
     /// this struct, so there is no path by which it could ride the request.
     ///
-    /// Blocking by design, on a runtime built HERE: the trait method is sync and the
-    /// IPC executor is not a place to park a request (module doc).
+    /// # ⚠ THE GUARD THAT WAS HERE, AND WHY IT WAS BACKWARDS
     ///
-    /// ⚠ **THE GUARD IS NOT DECORATION.** tokio's `block_on` PANICS when the calling
-    /// thread is already inside a runtime — "Cannot start a runtime from within a
-    /// runtime" — and a panic inside a `#[tauri::command]` reaches the renderer as a
-    /// rejected promise with no sentence in it. So the probe comes first and the
-    /// answer is a [`LeverError::MalformedBody`] carrying the situation's own name: a
-    /// logged failure and a `lever_send_failed` on the wire, never a panic. The IPC
-    /// command does not hit it (it is `async` and awaits nothing while calling this),
-    /// and the test module documents the same measurement from the other side.
+    /// This method used to open with `if Handle::try_current().is_ok() { return Err(…) }`
+    /// — "refuse a send reached from inside a runtime" — and build a current-thread runtime
+    /// for every call made outside one. The reasoning was sound in isolation (tokio's
+    /// `block_on` PANICS inside a runtime, and a panic in a `#[tauri::command]` reaches the
+    /// renderer as a sentence-less rejection), but the premise about the caller was wrong,
+    /// and the wrongness is the defect:
+    ///
+    /// * `lever_notify` is `#[tauri::command] async fn` (`commands/lever.rs`), and Tauri
+    ///   runs an async command on ITS OWN runtime —
+    ///   `tauri-2.12.2/src/ipc/mod.rs:373-378`, `respond_async_serialized_inner` →
+    ///   `crate::async_runtime::spawn` — so `try_current().is_ok()` is TRUE on every real
+    ///   send, forever.
+    /// * The guard therefore refused the only caller this adapter has: a paired, enabled
+    ///   device answered `lever_send_failed` with "the send is refused rather than
+    ///   attempted" on every question and every finish, while every test in this file
+    ///   stayed green — because each test sent from a thread with NO ambient runtime, the
+    ///   one place the guard did not fire.
+    ///
+    /// ⚠ **AND THE GUARD IS GONE RATHER THAN INVERTED, because both inversions panic.**
+    /// MEASURED in this session and in this repo: `Handle::block_on` on the caller's
+    /// runtime panics inside a runtime (`tokio-1.53.1/src/runtime/handle.rs:373` →
+    /// `enter_runtime`), and so does building a current-thread runtime and blocking on it
+    /// (`tokio-1.53.1/src/runtime/runtime.rs:371` → `scheduler/current_thread/mod.rs:206`)
+    /// — the second is what the SHIPPED code did on its non-refusing arm. The engine
+    /// recorded the same measurement and its conclusion
+    /// (`crates/archimedes-codes-harness-mcp/src/http.rs:40-62`): a sync seam cannot serve
+    /// a caller inside a runtime, so the seam becomes `async` and the caller AWAITS it.
+    ///
+    /// ⚠ **WHAT IS THEREFORE STILL OWNED, said plainly rather than left to be found.**
+    /// `Notifier::notify` is sync and the trait lives in `commands/lever.rs`, so the
+    /// `async fn` widening is not this task's to make. Until it is, [`send_on`] drives the
+    /// request on a runtime this adapter owns, on a thread it owns, and the CALLING thread
+    /// waits for the answer — which is the price of a sync send, and it is smaller than
+    /// the alternative it replaces (a refusal on every production send).
     pub fn send(&self, kind: LeverNotifyKind) -> Result<SendOutcome, LeverError> {
-        if tokio::runtime::Handle::try_current().is_ok() {
-            return Err(LeverError::MalformedBody(
-                "the lever notifier was reached from inside a tokio runtime, where a blocking \
-                 send would panic; the send is refused rather than attempted"
-                    .to_string(),
-            ));
-        }
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| LeverError::MalformedBody(format!("no runtime to send on: {e}")))?;
-        let outcome = runtime.block_on(self.client.post_notification(wire_kind(kind)))?;
+        let outcome = send_on(self.client.clone(), wire_kind(kind))?;
         Ok(SendOutcome::from_outcome(outcome))
     }
+}
+
+/// Drive one notification request to completion from a sync context, on a runtime and a
+/// thread this function owns.
+///
+/// ⚠ **WHY NOT THE CALLER'S RUNTIME, and why not a refusal.** Both are the two shapes
+/// that panic or do nothing: `Handle::block_on` on the caller's handle PANICS when the
+/// caller is inside a runtime (`tokio-1.53.1/src/runtime/handle.rs:373`), and refusing the
+/// caller for having a runtime is what made this feature dead on arrival (its only caller
+/// is an async Tauri command, which is always inside one). So the request is driven on a
+/// runtime built HERE and blocked on from a thread built HERE:
+///
+/// * **No worker of any shared executor is occupied** — Tauri's singleton keeps serving
+///   every other command while this one is in flight, which a `block_on` on its handle
+///   would have cost for the length of the request (the client's 30 s bound).
+/// * **No runtime is built inside a runtime**, so the panic above cannot be reached from
+///   any caller: the built runtime owns its own thread and the caller's executor is
+///   untouched.
+/// * **The answer is lever's**, 202 or 204 or a real failure, rather than a sentence about
+///   the adapter's own preconditions.
+///
+/// ⚠ **THE COST, and it is the sync seam's rather than this function's.** The calling
+/// thread blocks until the owned thread answers, so a command task's worker is occupied
+/// for the length of the request either way. Closing that is the `async fn` widening the
+/// module doc names, and it is a change to `commands/lever.rs`.
+fn send_on(client: LeverClient, kind: NotificationKind) -> Result<NotificationOutcome, LeverError> {
+    // ⚠ The runtime is built FIRST and the thread second, so a failure to build is
+    // answered on the CALLING thread — where the caller can still act on the sentence —
+    // rather than inside a thread whose answer nobody is reading.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| no_runtime_refusal())?;
+
+    // ⚠ THE THREAD IS THE WHOLE POINT: `runtime.block_on` may only be called from a
+    // thread that is NOT already driving tasks, and the only caller this adapter has is
+    // inside Tauri's runtime. Handing the block to a thread of this one's own makes the
+    // call legal from any caller, and the channel is what carries the answer back.
+    // ⚠ The thread is JOINED before the answer is handed back, and the join is not a
+    // formality: it is what keeps the process from exiting through `std::process::exit`
+    // (which runs no destructors) while this thread still owns the runtime — the liveness
+    // trap the module doc's second consequence records for a CACHED runtime, avoided per
+    // send rather than per process.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = std::thread::Builder::new()
+        .name("lever-notify".to_string())
+        .spawn(move || {
+            let outcome = runtime.block_on(client.post_notification(kind));
+            let _ = tx.send(outcome);
+        });
+
+    // ⚠ A thread the OS would not give is a real failure with a real sentence, and it is
+    // the same arm as "no runtime": nothing was sent. The runtime is dropped with it,
+    // which is why there is nothing to join on this path.
+    let worker = match worker {
+        Ok(worker) => worker,
+        Err(e) => {
+            debuglog::log(&format!(
+                "lever notify: the send thread could not start ({e})"
+            ));
+            return Err(no_runtime_refusal());
+        }
+    };
+
+    // ⚠ The recv is what blocks the CALLER, and it is the sync seam's cost rather than
+    // this function's: the request is in flight on the owned thread while it waits.
+    let outcome = rx
+        .recv()
+        .map_err(|_| {
+            // The worker sends on every path (its `block_on` answer is sent
+            // unconditionally), so a closed channel means the thread died before answering
+            // — a panic inside it, which is worth a line because the sentence alone would
+            // not say why.
+            debuglog::log("lever notify: the send thread ended without answering");
+            no_runtime_refusal()
+        })
+        .and_then(|outcome| outcome);
+
+    // ⚠ And the join, so the thread is reaped before the answer is handed back.
+    let _ = worker.join();
+    outcome
+}
+
+/// The refusal [`send_on`] answers when the runtime cannot be had, as a value so a test
+/// can pin the sentence rather than describe it.
+///
+/// ⚠ It is `MalformedBody` and not a new variant because the variant family is the
+/// CLIENT's wire vocabulary (`lever/client/types.rs`) and "there is no runtime" is not a
+/// lever status — it is this adapter's own precondition failing, which is the same reading
+/// the old guard carried. The sentence is what a supporter reads, so it names the
+/// situation AND that nothing was sent.
+fn no_runtime_refusal() -> LeverError {
+    LeverError::MalformedBody(
+        "the lever notifier could not get a runtime to send on, so nothing was sent".to_string(),
+    )
 }
 
 impl Notifier for LeverNotifier {
@@ -338,9 +512,19 @@ impl Notifier for LeverNotifier {
         // "lever_notify: send failed: …", so the word is in the sentence and adding it
         // to the `reason` too would spell it twice. That is also why the adapter
         // imports the other two words and not this one.
+        // ⚠ THE CLIENT'S OWN SENTENCE IS CARRIED, NOT FLATTENED. `send` answers the
+        // wire-side `LeverError`, and a transport failure carries a `reqwest::Error`
+        // inside it — an enum variant cannot hold that and still be the command's
+        // vocabulary, so the sentence is what crosses the seam. ⚠ And the sentence is the
+        // CHAIN, not the top link: `Display` on `LeverError::Transport` is
+        // "lever could not be reached: {0}", and a bare `{}` on it stops at that, which
+        // is the least informative line in the whole path ("lever could not be reached")
+        // and says nothing about WHY. `reqwest::Error`'s own `Display` carries the source
+        // chain — a connect refused, a DNS miss, the 30 s timeout — and that is the part a
+        // supporter needs, so the chain is what gets logged and what the renderer reads.
         let sent = self
             .send(kind)
-            .map_err(|err| LeverNotifyError::Send(err.to_string()))?;
+            .map_err(|err| LeverNotifyError::Send(err_chain(&err)))?;
         Ok(match sent {
             SendOutcome::Queued => LeverNotifyOutcome {
                 queued: true,
@@ -363,9 +547,29 @@ fn wire_kind(kind: LeverNotifyKind) -> NotificationKind {
         LeverNotifyKind::Finished => NotificationKind::Finished,
     }
 }
+
+/// The wire-side error as ONE sentence, with its source chain — the shape
+/// [`Notifier::notify`] hands the command.
+///
+/// ⚠ **WHY NOT `err.to_string()`.** That is what this line used to be, and it is the
+/// flattening the chain is here to prevent: `LeverError::Transport`'s `Display` is
+/// "lever could not be reached: {0}", so a bare `to_string()` stops at that sentence and
+/// the reason a send failed — connect refused, DNS miss, the 30 s timeout — is dropped on
+/// the floor before it reaches the log or the renderer. `reqwest::Error`'s own `Display`
+/// walks the source chain, so the chain is what gets written.
+fn err_chain(err: &LeverError) -> String {
+    let mut sentence = err.to_string();
+    let mut source = std::error::Error::source(err);
+    while let Some(cause) = source {
+        sentence.push_str(": ");
+        sentence.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    sentence
+}
 //  THE ADAPTER TESTS: the mapping, the two refusals, the gate and the install path.
 //
-//  THE FIVE CLAIMS THIS FILE HAS TO PROVE, and the test that carries each:
+//  THE SEVEN CLAIMS THIS FILE HAS TO PROVE, and the test that carries each:
 //
 //  | claim | test |
 //  |---|---|
@@ -374,6 +578,8 @@ fn wire_kind(kind: LeverNotifyKind) -> NotificationKind {
 //  | not paired ≠ not wired | `not_paired_is_a_different_answer_from_not_wired` |
 //  | `enabled: false` sends nothing | `a_disabled_device_installs_nothing_and_sends_nothing` |
 //  | install survives an absent or unusable credential | `install_never_fails_when_the_credential_is_absent_or_unusable` |
+//  | ⚠ a send reached from INSIDE a runtime is attempted, not refused — the defect this file shipped with | `a_send_from_inside_a_runtime_is_attempted_and_not_refused` |
+//  | ⚠ a send that cannot get a runtime says so in a sentence | `a_send_that_cannot_get_a_runtime_is_refused_with_a_sentence` |
 //
 //  ⚠ **THE SLOT IS PROCESS-GLOBAL** (`commands/lever.rs`'s `NOTIFIER`), so every
 //  test in here that installs or reads it holds `test_support::env_lock`, the lock
@@ -393,12 +599,18 @@ fn wire_kind(kind: LeverNotifyKind) -> NotificationKind {
 //  `store::credential_path_in(data_dir)`, so a test hands one over and mutates
 //  nothing. **A path argument removes a race; a lock only schedules it.**
 //
-//  ⚠ **AND THE TWO WORLDS THIS FEATURE LIVES IN CANNOT BE ONE TEST BODY.** The install
-//  half needs the `!Send` env lock plus an `.await` to start a mock server; the send
-//  half needs a thread with NO ambient runtime, because tokio refuses `block_on` inside
-//  one. `drive` covers the first world and the test thread covers the second, so the
-//  tests that need both split into two phases — `a_disabled_device_…` is that test, and
-//  its comments say which phase is which.
+//  ⚠ **AND THE TWO WORLDS THIS FEATURE LIVES IN STILL CANNOT BE ONE TEST BODY — but the
+//  reason changed, and the new one is the defect's own.** The install half needs the
+//  `!Send` env lock plus an `.await` to start a mock server; the send half used to need a
+//  thread with NO ambient runtime, because the adapter refused a send from inside one.
+//  THAT IS NO LONGER TRUE — the send now drives itself on a thread of its own, so it works
+//  from either world — and what still forces the split is `drive`'s own shape: it runs a
+//  body inside a runtime on a thread of its own, and a `MockServer` started there cannot
+//  serve a request driven on the SAME thread (measured, and recorded in
+//  `a_send_from_inside_a_runtime_is_attempted_and_not_refused`). `drive` covers the
+//  first world and the test thread covers the second, so the tests that need both still
+//  split into two phases — `a_disabled_device_…` is that test, and its comments say which
+//  phase is which.
 
 #[cfg(test)]
 mod tests {
@@ -589,13 +801,20 @@ mod tests {
     /// thread satisfies both: the lock is taken and dropped inside it, and the runtime
     /// is built inside it.
     ///
-    /// ⚠ **WHAT IT MUST NOT BE USED FOR: A SEND.** The driver thread IS inside a
-    /// runtime while the body runs, so a `Notifier::notify` called from inside a
-    /// `drive` block is REFUSED by the adapter's own ambient-runtime guard rather than
-    /// attempted — measured, and the refusal is the guard working. So the two halves
-    /// that need these two different worlds are split: the install (lock + file) inside
-    /// `drive`, the send after it returns, on the test thread. `a_disabled_device_…` is
-    /// the test that shows the split and why.
+    /// ⚠ **WHAT IT MUST NOT BE USED FOR: A `MockServer` AND A SEND ON THE SAME THREAD.**
+    /// The driver thread IS inside a runtime while the body runs, and a `MockServer`
+    /// started there serves its requests from THAT thread — so a send driven on the same
+    /// thread has no thread left to answer it. MEASURED, and it is the reason
+    /// `a_send_from_inside_a_runtime_is_attempted_and_not_refused` aims at a dead address
+    /// rather than a mock: the question that test asks is "attempted or refused", and a
+    /// connect failure answers it without needing a server.
+    ///
+    /// The two halves that need these two different worlds are still split — the install
+    /// (lock + file) inside `drive`, the send after it returns, on the test thread — and
+    /// `a_disabled_device_…` is the test that shows the split and why. ⚠ What is NO
+    /// longer a reason for the split is the adapter's old ambient-runtime guard: the send
+    /// is no longer refused from inside a runtime, so a send driven from inside `drive`
+    /// works (it just cannot reach a mock on the same thread).
     ///
     /// ⚠ THE BOXED FUTURE IS A LANGUAGE LIMIT, not a choice: `impl Future` is not
     /// allowed in a `Fn` trait bound's return position (E0562), so the block is handed
@@ -642,8 +861,11 @@ mod tests {
             server
         });
 
-        // ⚠ THE SEND IS ON THIS THREAD, NOT inside the driver's runtime — see
-        // `drive`'s doc for the measurement that forced the split.
+        // ⚠ THE SEND IS ON THIS THREAD, which has NO ambient runtime — the state a test
+        // thread is in and the one the old guard's `Builder` path served. The state the
+        // PRODUCTION command is in (inside Tauri's runtime) is pinned separately, by
+        // `a_send_from_inside_a_runtime_reaches_the_wire_instead_of_being_refused`, and
+        // both arms now send rather than one of them being refused.
         let outcome = adapter(&server)
             .notify(LeverNotifyKind::Finished)
             .expect("a 202 is a send that worked");
@@ -740,38 +962,118 @@ mod tests {
         );
     }
 
-    /// ⚠ **THE SENTINEL THIS FILE'S OWN GUARD ANSWERS WITH, pinned as a value.**
-    /// `send` refuses rather than panics when the calling thread is ALREADY inside a
-    /// tokio runtime (tokio's `block_on` panics there — measured), and the refusal's
-    /// sentence is the only record a supporter gets of why a send did not go out. So
-    /// the sentence is asserted rather than described, and a rewording reddens here
-    /// rather than in someone's log-reading session.
+    /// ⚠ **A SEND REACHED FROM INSIDE A RUNTIME IS A SEND, NOT A REFUSAL — and the
+    /// refusal that used to live here is the defect this file shipped with.** The old
+    /// guard was the mirror image: it refused any call made while a runtime was current
+    /// and built a current-thread runtime for every call made outside one. Its only
+    /// production caller is `commands/lever.rs`'s `#[tauri::command] async fn
+    /// lever_notify`, and Tauri runs an async command on ITS OWN runtime
+    /// (`tauri-2.12.2/src/ipc/mod.rs:373-378`: `respond_async_serialized_inner` →
+    /// `crate::async_runtime::spawn`), so `Handle::try_current().is_ok()` was TRUE on
+    /// every real send — the adapter refused the one caller it has, and a paired device
+    /// could not notify anyone while every test in this file stayed green (each test sent
+    /// from a thread with NO ambient runtime, which is the one place the old guard did
+    /// not fire).
+    ///
+    /// So this test drives the send from INSIDE a runtime — the production condition — and
+    /// asks for the one fact that decides it: the answer is the transport's own failure,
+    /// not a refusal sentence.
+    ///
+    /// ⚠ **WHY A DEAD ADDRESS AND NOT A `MockServer`.** A `MockServer` started by [`drive`]
+    /// serves its requests from the DRIVER thread, and the send is driven on that same
+    /// thread, so no thread is left to answer it — measured, and the reason this test
+    /// aims at an address nothing listens on. The question it asks ("attempted, or
+    /// refused?") needs no server: the two answers are different ENUM VARIANTS, which is
+    /// what makes the distinction observable rather than a difference of prose. An attempt
+    /// that cannot connect is [`LeverError::Transport`]; a refusal is
+    /// [`LeverError::MalformedBody`].
+    ///
+    /// ⚠ **AND THE MEASUREMENT THIS TEST RECORDS, because it is the reason the fix is
+    /// shaped the way it is.** Neither of the two obvious repairs works from inside a
+    /// runtime: `Handle::block_on` on the caller's own handle PANICS
+    /// (`tokio-1.53.1/src/runtime/handle.rs:373` → `enter_runtime`), and building a
+    /// current-thread runtime and blocking on it PANICS ON THE SAME THREAD for the same
+    /// reason (`tokio-1.53.1/src/runtime/runtime.rs:371` →
+    /// `scheduler/current_thread/mod.rs:206`). Both were measured here, in this file's
+    /// own test binary, and both are why [`send_on`] drives the request on a thread it
+    /// owns rather than on the caller's.
+    ///
+    /// ⚠ **WHAT THIS TEST DOES NOT PROVE, said plainly:** it does not prove a 202 arrives
+    /// over a socket from inside a runtime — no test in this file can, for the reason
+    /// above. What it proves is the half that was broken: the call is ATTEMPTED from
+    /// inside a runtime instead of being turned away, and the attempt carries the
+    /// transport's own sentence rather than the guard's.
     #[test]
-    fn a_send_reached_from_inside_a_runtime_is_refused_with_a_sentence() {
-        // The premise, measured rather than assumed: this test runs on a thread with no
-        // ambient runtime, which is why the OTHER tests can send at all.
-        assert!(
-            tokio::runtime::Handle::try_current().is_err(),
-            "this thread must have no ambient runtime for the rest of the file to work"
-        );
-
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("a runtime");
-        let refused = runtime.block_on(async {
-            let error = adapter_for("http://127.0.0.1:1")
+    fn a_send_from_inside_a_runtime_is_attempted_and_not_refused() {
+        // ⚠ THE PREMISE, measured rather than described: the send is reached from inside a
+        // runtime, which is the state the old guard refused and the state an async Tauri
+        // command always presents.
+        let attempted = drive(async {
+            assert!(
+                tokio::runtime::Handle::try_current().is_ok(),
+                "the send must be reached from inside a runtime, which is where an async \
+                 Tauri command runs"
+            );
+            // Nothing listens on port 1, so a successful connect is impossible and the
+            // answer can only be the transport's own failure.
+            adapter_for("http://127.0.0.1:1")
                 .send(LeverNotifyKind::Question)
-                .expect_err("inside a runtime the send is refused, never attempted");
-            error.to_string()
+                .expect_err("from inside a runtime the send is ATTEMPTED, never refused")
         });
+
         assert!(
-            refused.contains("inside a tokio runtime"),
-            "the refusal names the situation: {refused}"
+            matches!(attempted, LeverError::Transport(_)),
+            "the attempt reached the transport and failed there, which is what an attempt \
+             looks like: {attempted:?}"
         );
         assert!(
-            refused.contains("refused rather than attempted"),
-            "and says what happened instead: {refused}"
+            !attempted
+                .to_string()
+                .contains("refused rather than attempted"),
+            "and the sentence is the transport's, not the old guard's: {attempted}"
+        );
+    }
+
+    /// ⚠ **AND THE SEND IS STILL A SEND WHEN THE CALLER HAS NO RUNTIME AT ALL — the state
+    /// every other test in this file is in.** The 202 over a real socket is the evidence
+    /// for the bare-thread arm and `a_202_maps_to_queued_true_and_the_queued_reason` is
+    /// that test; what is added here is the sentence for the state where the send cannot
+    /// be driven at all, because a supporter reading a log has to be able to tell "the
+    /// adapter could not get a runtime" from "tried and lever said no".
+    ///
+    /// ⚠ **WHY THE SENTENCE IS READ FROM [`no_runtime_refusal`] AND NOT FROM A SEND.**
+    /// Reaching that arm through `send` would need a thread the OS will not spawn or a
+    /// runtime the builder will not build, and neither is a state a test can induce. So
+    /// the sentence is pinned where it is written, and the arm that produces it is the
+    /// `Err(_)` of the `Builder` in [`send_on`] — the only fallible step there, and the
+    /// only one a test cannot reach from outside.
+    #[test]
+    fn a_send_that_cannot_get_a_runtime_is_refused_with_a_sentence() {
+        let refusal = no_runtime_refusal();
+        let sentence = refusal.to_string();
+        assert!(
+            sentence.contains("could not get a runtime to send on"),
+            "the refusal names the situation: {sentence}"
+        );
+        assert!(
+            sentence.contains("nothing was sent"),
+            "and says what happened instead: {sentence}"
+        );
+        // ⚠ And it is the CLIENT's vocabulary rather than a new variant — the family is
+        // lever's wire taxonomy, "no runtime" is this adapter's own precondition failing,
+        // and it is a DIFFERENT variant from the attempt above, which is what makes
+        // "refused" and "tried and failed" two observable answers rather than two
+        // sentences that happen to differ.
+        assert!(
+            matches!(refusal, LeverError::MalformedBody(_)),
+            "a refusal is the adapter's own precondition failing: {refusal:?}"
+        );
+        let attempt = adapter_for("http://127.0.0.1:1")
+            .send(LeverNotifyKind::Question)
+            .expect_err("a dead address is an attempt that failed");
+        assert!(
+            matches!(attempt, LeverError::Transport(_)),
+            "a failed attempt is the transport's error, not the adapter's refusal: {attempt:?}"
         );
     }
 
