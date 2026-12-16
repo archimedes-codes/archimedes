@@ -644,6 +644,13 @@ const DARK_SURFACE_READINGS = [
   ".theme-kanagawa-dark chat = #1f1f28",
   ".theme-kanagawa-dark panel = #16161d",
   ".theme-kanagawa-dark card = #363646",
+  // Material Expressive dark: the M3 neutral ramp's four rungs — surface dim
+  // (`#181620`), the chat slab (`#211f2b`), the deepest panel (`#111017`) and the
+  // raised surface-dim card (`#302d3e`).
+  ".theme-material-expressive-dark background = #181620",
+  ".theme-material-expressive-dark chat = #211f2b",
+  ".theme-material-expressive-dark panel = #111017",
+  ".theme-material-expressive-dark card = #302d3e",
 ];
 
 /** THE LIGHT READINGS' PINNED SURFACE READINGS, in registry order — the same
@@ -669,6 +676,10 @@ const LIGHT_SURFACE_READINGS = [
   // own `--color-card` already reads.
   ".theme-kanagawa-light chat = #f2ecbc",
   ".theme-kanagawa-light panel = #f2ecbc",
+  // Material Expressive light: the M3 light neutral ramp — the near-white chat
+  // (`#fef7ff`) and the surface-tinted panel (`#f3edf8`).
+  ".theme-material-expressive-light chat = #fef7ff",
+  ".theme-material-expressive-light panel = #f3edf8",
 ];
 
 const FORBIDDEN_SURFACE_FAILURES = [
@@ -768,6 +779,7 @@ describe("the file-type descriptor palette", () => {
       ".theme-ayu-dark": 25,
       ".theme-rose-pine-dark": 25,
       ".theme-kanagawa-dark": 25,
+      ".theme-material-expressive-dark": 25,
     });
   });
 

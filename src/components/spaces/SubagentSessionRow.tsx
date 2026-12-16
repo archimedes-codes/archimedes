@@ -53,9 +53,9 @@ export function SubagentSessionRow({
       data-testid="subagent-sidebar-row"
       data-subagent-id={entry.sessionId}
       className={cn(
-        "group relative flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-ui-sm transition-colors",
+        "m3-morph-pill group relative flex h-7 w-full items-center gap-1.5 rounded-full px-3 text-ui-sm transition-colors",
         active
-          ? "bg-selected text-foreground"
+          ? "bg-m3-secondary-container font-semibold text-m3-on-secondary-container"
           : "text-foreground-subtle hover:bg-surface-hover hover:text-foreground",
       )}
     >

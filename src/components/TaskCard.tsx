@@ -365,7 +365,7 @@ export default function TaskCard({
       className={cn(
         // ADR 0097's RAISED rung: a card sits ON a column, so it goes up a step
         // while the column goes down one.
-        "group flex flex-col gap-2.5 rounded-lg border border-card-border bg-card p-3 transition-colors hover:border-border-hover",
+        "group flex flex-col gap-2.5 rounded-2xl border border-card-border bg-card p-3.5 transition-colors hover:border-border-hover",
         "cursor-pointer",
       )}
     >

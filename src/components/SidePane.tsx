@@ -260,7 +260,7 @@ export default function SidePane({
     // content simply renders.
     <div
       style={{ width }}
-      className="relative m-1 flex shrink-0 flex-col overflow-hidden rounded-xl bg-inspector"
+      className="relative m-1 flex shrink-0 flex-col overflow-hidden rounded-[20px] bg-inspector"
     >
       {/* The 4px drag handle (left edge): transparent hit area, a 2px
           `bg-foreground-subtlest/50` line on hover / while dragging. It renders
@@ -287,7 +287,7 @@ export default function SidePane({
           treatment): the data-gated sections stacked in one content
           area (no tabs). The local UI state — section open/closed, scroll —
           lives in this subtree and survives every re-render of the pane. */}
-      <div className="flex-1 overflow-y-auto p-3">
+      <div className="flex-1 overflow-y-auto p-3.5">
         <div className="flex flex-col gap-3">
           {/* The session title (the old header's title — the header is
               gone, the title lives here): the generated title when there is
@@ -295,7 +295,7 @@ export default function SidePane({
               the Space's base name. Wraps naturally across lines with no
               horizontal fade mask clipping wrapped words. */}
           {sessionTitle !== null && (
-            <div className="min-w-0 text-ui-base font-medium leading-snug text-foreground">
+            <div className="min-w-0 m3-title-small-emph leading-snug text-foreground">
               {/* THE TASK BADGE (D7): the FIRST child inside the title div,
                   immediately before the title's text — NOT a sibling of this div.
                   The scroll column's child count is pinned at 2 and the cost line

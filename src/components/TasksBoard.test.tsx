@@ -796,7 +796,7 @@ describe("TasksBoard — the surface ladder (ADR 0097: island, then recess)", ()
     seeded();
     const tokens = classTokens(screen.getByTestId("tasks-board"));
     expect(tokens).toContain("m-1");
-    expect(tokens).toContain("rounded-xl");
+    expect(tokens).toContain("rounded-[20px]");
     expect(tokens).toContain("bg-chat");
     expect(tokens).toContain("overflow-hidden");
     expect(tokens).toContain("min-w-0");

@@ -196,15 +196,15 @@ export function SessionListRow({
       onClick={onOpen}
       {...drag}
       className={cn(
-        // `pl-2` = 8px, and it is measured from the list scroller's `px-3` rail, so
-        // the row's leading glyph lands 20px from the pane edge — the same x as the
-        // Tasks door, the three band doors, and this section's Archived toggle.
-        // It was `pl-2.5` when the scroller carried NO rail of its own; the rail
-        // moved the row 12px in, so the inner inset gave 4px back to keep the
-        // glyph where it was. `pr-1` stays: the time/actions column is deliberately
-        // close to the pill's right edge, and the rail now supplies that side too.
-        "group flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5",
-        active ? "bg-selected" : "hover:bg-surface-hover",
+        // M3 Expressive Expanded Navigation Rail pill (`CornerFull` + `secondary
+        // container` active indicator, matching `SettingsSidebarButton` and
+        // `PANE_COMMAND_ROW`). `px-3` inside the scroller's `px-3` rail places
+        // every sidebar row's leading glyph on one aligned 24px rail while
+        // giving full-pill ends comfortable optical clearance.
+        "m3-morph-pill group flex cursor-pointer items-center gap-2 rounded-full px-3 py-1.5",
+        active
+          ? "bg-m3-secondary-container font-semibold text-m3-on-secondary-container"
+          : "text-foreground hover:bg-surface-hover",
         // THE DROP INDICATOR — one edge, one class, and the ONLY reason a
         // border appears on this row. `border-brand` is named rather than left
         // to the initial `currentColor`, which would inherit the row's text ink
@@ -226,11 +226,11 @@ export function SessionListRow({
           a per-row decision rather than a shell default. */}
       {leading}
       {/* NOT `truncate`: the fade mask is the sole overflow cue (background-agnostic,
-          so it works over `bg-frame` / `bg-selected` / `bg-surface-hover` alike), and
-          the text overflows UNDER the fade rather than being ellipsized. */}
+          so it works over `bg-frame` / `bg-m3-secondary-container` / `bg-surface-hover`
+          alike), and the text overflows UNDER the fade rather than being ellipsized. */}
       <span
         title={title}
-        className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ui-base text-foreground"
+        className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ui-base text-current"
         style={{
           maskImage:
             "linear-gradient(to right, black calc(100% - 1.5rem), transparent)",
@@ -262,7 +262,16 @@ export function SessionListRow({
       ) : (
         <span className="group-hover:hidden">
           {time !== null ? (
-            <span className="text-ui-sm text-foreground-subtle">{time}</span>
+            <span
+              className={cn(
+                "text-ui-sm font-normal",
+                active
+                  ? "text-m3-on-secondary-container/80"
+                  : "text-foreground-subtle",
+              )}
+            >
+              {time}
+            </span>
           ) : (
             // Empty slot — keeps alignment when there is no loaded transcript.
             <span className="size-4" />

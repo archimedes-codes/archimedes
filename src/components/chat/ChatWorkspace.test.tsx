@@ -116,7 +116,7 @@ describe("ChatWorkspace", () => {
     // ADR 0097: the chrome is `bg-frame` and everything that happens is an ISLAND,
     // so the surface itself is one `m-1 rounded-xl bg-chat` slab.
     expect(island.className).toContain("bg-chat");
-    expect(island.className).toContain("rounded-xl");
+    expect(island.className).toContain("rounded-[20px]");
     expect(screen.getByTestId("chat-composer").className).toContain(
       "bg-composer",
     );

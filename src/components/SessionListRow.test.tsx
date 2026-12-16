@@ -67,19 +67,21 @@ describe("SessionListRow — the shell", () => {
     // The class string, verbatim and complete — `SpacesList.test.tsx:635` reads
     // `row.className` and the sidebar's whole layout depends on the rest.
     expect(row.className.split(/\s+/)).toEqual(
-      "group flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-surface-hover".split(
+      "m3-morph-pill group flex cursor-pointer items-center gap-2 rounded-full px-3 py-1.5 text-foreground hover:bg-surface-hover".split(
         " ",
       ),
     );
   });
 
-  it("an ACTIVE row carries bg-selected and NOT hover:bg-surface-hover", () => {
+  it("an ACTIVE row carries M3 secondary-container pill and NOT hover:bg-surface-hover", () => {
     render(<SessionListRow title="alpha" active onOpen={noop()} />);
     const row = screen.getByText("alpha").closest('[role="button"]')!;
-    // `SpacesList.test.tsx:635` — the pin the extraction must not disturb.
-    expect(row.className).toContain("bg-selected");
+    // Unified M3 Expressive Navigation Rail active indicator (matching SettingsSidebarButton).
+    expect(row.className).toContain("bg-m3-secondary-container");
+    expect(row.className).toContain("text-m3-on-secondary-container");
     const tokens = row.className.split(/\s+/);
     expect(tokens).not.toContain("hover:bg-surface-hover");
+    expect(tokens).toContain("rounded-full");
     expect(tokens).toContain("group");
     expect(tokens).toContain("flex");
   });
@@ -212,7 +214,7 @@ describe("SessionListRow — the time slot (the two arms, owned once)", () => {
     // The slot is a DIRECT child of the row, and the text span is its only child.
     expect(slot.parentElement).toBe(row);
     expect(screen.getByText("1h").className).toBe(
-      "text-ui-sm text-foreground-subtle",
+      "text-ui-sm font-normal text-foreground-subtle",
     );
     // …and it is the SECOND child now: with no `leading` passed the row is
     // (title, time) — the leading node is gone, not spaced.
@@ -242,7 +244,7 @@ describe("SessionListRow — the title", () => {
     }
     expect(title.className.split(/\s+/)).toContain("flex-1");
     expect(title.className.split(/\s+/)).toContain("text-ui-base");
-    expect(title.className.split(/\s+/)).toContain("text-foreground");
+    expect(title.className.split(/\s+/)).toContain("text-current");
     // And the title span is a DIRECT child of the row — the mask clips the
     // title's own box, so a wrapper would clip the wrong box.
     expect(title.parentElement!.getAttribute("role")).toBe("button");
@@ -385,7 +387,7 @@ describe("SessionListRow — the drop edge (T06, ADR 0075)", () => {
     // no edge — and with the explicit `null` the sidebar passes to every
     // non-target row — the serialisation must be IDENTICAL.
     const before =
-      "group flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-surface-hover";
+      "m3-morph-pill group flex cursor-pointer items-center gap-2 rounded-full px-3 py-1.5 text-foreground hover:bg-surface-hover";
     for (const edge of [undefined, null] as const) {
       const { unmount } = render(
         <SessionListRow title="alpha" onOpen={noop()} dropEdge={edge} />,

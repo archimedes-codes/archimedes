@@ -103,7 +103,7 @@ const SKILL_HEADER_WALL =
 function SkillBlockCard({ block }: { block: SkillBlock }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="rounded-lg bg-input px-3 py-2">
+    <div className="rounded-2xl bg-input px-3.5 py-2">
       <Button
         type="button"
         variant="ghost"
@@ -158,7 +158,7 @@ function NamedResourceChip({ block }: { block: MentionBlock & { kind: "agent" } 
   // pointer for the AGENT, and the chip only tells the user what they named —
   // expanding the prose hint in the UI would add noise.
   return (
-    <div className="flex items-center gap-2 rounded-lg bg-input px-3 py-2">
+    <div className="flex items-center gap-2 rounded-2xl bg-input px-3.5 py-2">
       <BotIcon className="size-4 shrink-0 text-foreground-subtle" />
       <span className="shrink-0 whitespace-nowrap font-medium text-foreground-subtlest">
         Agent
@@ -194,7 +194,7 @@ function NamedResourceChip({ block }: { block: MentionBlock & { kind: "agent" } 
  */
 function TaskMentionChip({ block }: { block: MentionBlock & { kind: "task" } }) {
   return (
-    <div className="flex items-center gap-2 rounded-lg bg-input px-3 py-2">
+    <div className="flex items-center gap-2 rounded-2xl bg-input px-3.5 py-2">
       <ClipboardListIcon className="size-4 shrink-0 text-foreground-subtle" />
       <span className="shrink-0 whitespace-nowrap font-medium text-foreground-subtlest">
         Task
@@ -243,7 +243,7 @@ function AgentText({ text, at }: { text: string; at: number }) {
           `w-fit max-w-full` so brief prose doesn't stretch to an empty box. */}
       <div
         data-testid="agent-band"
-        className="w-fit max-w-full rounded-xl bg-composer px-3 py-2 text-ui-base text-foreground"
+        className="w-fit max-w-full rounded-[20px] bg-composer px-4 py-2.5 text-ui-base text-foreground"
       >
         <AgentMarkdown text={text} />
       </div>
@@ -360,7 +360,7 @@ export default memo(
               // right-aligned via the parent's `items-end`.
               <div
                 data-testid="user-band"
-                className="w-fit max-w-[85%] whitespace-pre-wrap rounded-xl bg-composer px-3 py-2 [overflow-wrap:anywhere] text-ui-base text-foreground"
+                className="w-fit max-w-[85%] whitespace-pre-wrap rounded-[20px] rounded-br-[6px] bg-m3-secondary-container/90 px-3.5 py-2.5 [overflow-wrap:anywhere] text-ui-base text-m3-on-secondary-container"
               >
                 <InlineMentionText text={text} mode="bubble" />
               </div>

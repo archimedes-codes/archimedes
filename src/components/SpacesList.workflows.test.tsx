@@ -97,21 +97,21 @@ describe("the Workflows door", () => {
     const { rerender } = render(<SpacesList currentView="workspace" />);
     const door = () => screen.getByRole("button", { name: "Workflows" });
     expect(door().getAttribute("aria-pressed")).toBe("false");
-    expect(door().className).not.toContain("bg-selected");
+    expect(door().className).not.toContain("bg-m3-secondary-container");
 
     rerender(<SpacesList currentView="workflows" />);
     expect(door().getAttribute("aria-pressed")).toBe("true");
-    expect(door().className).toContain("bg-selected");
+    expect(door().className).toContain("bg-m3-secondary-container");
 
     // A PEER's view leaves it unpressed — the pressed state is per-door, not
     // "some non-workspace view is up".
     rerender(<SpacesList currentView="board" />);
     expect(door().getAttribute("aria-pressed")).toBe("false");
-    expect(door().className).not.toContain("bg-selected");
+    expect(door().className).not.toContain("bg-m3-secondary-container");
 
     rerender(<SpacesList currentView="settings" />);
     expect(door().getAttribute("aria-pressed")).toBe("false");
-    expect(door().className).not.toContain("bg-selected");
+    expect(door().className).not.toContain("bg-m3-secondary-container");
   });
 
   it("clicking the pressed door returns to the workspace, and does not re-open itself", () => {

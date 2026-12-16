@@ -586,7 +586,7 @@ describe("SpacesList", () => {
     const row = screen
       .getByText("Refactor the parser")
       .closest('[role="button"]');
-    expect(row!.className).toContain("bg-selected");
+    expect(row!.className).toContain("bg-m3-secondary-container");
   });
 
   it("shows the IDLE row's TIME in the expanded list, and NO ring", () => {
@@ -1610,9 +1610,9 @@ describe("SpacesList (archive, ADR 0016)", () => {
     const scroller = document.querySelector(".overflow-y-auto") as HTMLElement;
     expect(railUpTo(scroller), "the list scroller's rail").toBe(12);
 
-    // (b) THE GLYPH = 20px, across all row kinds.
-    expect(glyphPx(tasksBox.firstElementChild as HTMLElement, "Tasks")).toBe(20);
-    expect(glyphPx(rowEl("Refactor the parser"), "a live Session row")).toBe(20);
+    // (b) THE GLYPH = 24px (12px rail + 12px pill inset), across all row kinds.
+    expect(glyphPx(tasksBox.firstElementChild as HTMLElement, "Tasks")).toBe(24);
+    expect(glyphPx(rowEl("Refactor the parser"), "a live Session row")).toBe(24);
 
     // (c) THE ARCHIVED CHAIN — the one subject a scroller rail can silently break.
     // `ArchivedSection` used to carry its OWN `px-2.5`; inside a rail'd scroller
@@ -1620,7 +1620,7 @@ describe("SpacesList (archive, ADR 0016)", () => {
     // 2px RIGHT of the live rows above it. The toggle is the section's own row, so
     // its glyph is the cheapest proof the double-inset is gone.
     const archivedToggle = screen.getByRole("button", { name: /Archived/ });
-    expect(glyphPx(archivedToggle, "the Archived toggle")).toBe(20);
+    expect(glyphPx(archivedToggle, "the Archived toggle")).toBe(24);
     // And with the section OPEN, the nested rows must match too — they are the
     // case the accumulation actually bites.
     // `seedArchived` replaces `sessions` wholesale, so the live rows above are
@@ -1634,7 +1634,7 @@ describe("SpacesList (archive, ADR 0016)", () => {
     expect(
       glyphPx(rowEl("Rail the archive"), "an archived Session row"),
       "an archived Session row's glyph",
-    ).toBe(20);
+    ).toBe(24);
   });
 
   it("the empty-state sentence sits on the SAME rail, not double-inset by it", () => {
@@ -1685,17 +1685,17 @@ describe("SpacesList (archive, ADR 0016)", () => {
     expect(railUpTo(line), "the sentence's left inset").toBe(12);
   });
 
-  it("a pressed Tasks door wears the active row's bg-selected", () => {
+  it("a pressed Tasks door wears the active row's M3 secondary-container pill", () => {
     const { rerender } = render(<SpacesList currentView="workspace" />);
     const fillOf = (name: string) =>
       screen.getByRole("button", { name }).className;
-    expect(fillOf("Tasks")).not.toContain("bg-selected");
+    expect(fillOf("Tasks")).not.toContain("bg-m3-secondary-container");
 
     rerender(<SpacesList currentView="settings" />);
-    expect(fillOf("Tasks")).not.toContain("bg-selected");
+    expect(fillOf("Tasks")).not.toContain("bg-m3-secondary-container");
 
     rerender(<SpacesList currentView="board" />);
-    expect(fillOf("Tasks")).toContain("bg-selected");
+    expect(fillOf("Tasks")).toContain("bg-m3-secondary-container");
   });
 
   it("clicking the pressed Tasks door leaves the board, and the open half still opens it", () => {

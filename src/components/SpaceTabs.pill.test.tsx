@@ -168,7 +168,7 @@ describe("the space tabs, as rendered (active and inactive are one kind of objec
     ] as const) {
       const tokens = cls.split(/\s+/);
       expect(tokens, `the ${state} pill lost its inset height`).toContain("h-8");
-      expect(tokens, `the ${state} pill lost its corners`).toContain("rounded-md");
+      expect(tokens, `the ${state} pill lost its corners`).toContain("rounded-full");
     }
     // The LABEL owns the pill's height (the wrapper centres everything else) —
     // the other half of "an inset pill, not a full-height tab".
@@ -218,7 +218,7 @@ describe("the space tabs, as rendered (active and inactive are one kind of objec
     // And the one shape IS the pill's: a set of empty strings would also have
     // length 1, so presence is asserted AFTER the count.
     expect(pillShapes[0]!.split(" ")).toEqual(
-      expect.arrayContaining(["flex", "h-8", "max-w-48", "items-center", "rounded-md"]),
+      expect.arrayContaining(["flex", "h-8", "max-w-48", "items-center", "rounded-full"]),
     );
 
     const labelShapes = [...new Set(labels.map(geometryKey))];
@@ -237,31 +237,30 @@ describe("the space tabs, as rendered (active and inactive are one kind of objec
     expect(geometryKey(fromAlpha.active.label)).toBe(geometryKey(fromAlpha.inactive.label));
   });
 
-  it("lifts the active tab one step: surface-hover over surface, full-contrast ink", () => {
+  it("lifts the active tab with M3 secondary-container pill and emphasized ink", () => {
     const { active, inactive } = readStrip(ALPHA);
-    // THE FILL PAIR, asserted on the rendered pill. This is what the retired gate
-    // reached for by finding "the ternary whose ACTIVE branch carries
-    // `bg-surface-hover`"; the ternary SHAPE is no longer required, the effect is.
+    // THE FILL PAIR, asserted on the rendered pill: active wears the unified
+    // M3 `secondary container` pill matching Settings and the sidebar rail.
     expect(
       active.pill.split(/\s+/),
-      "the active tab is not a lifted pill",
-    ).toContain("bg-surface-hover");
+      "the active tab is not an M3 secondary-container pill",
+    ).toContain("bg-m3-secondary-container");
     expect(
       inactive.pill.split(/\s+/),
       "the inactive pill changed its fill",
     ).toContain("bg-surface");
-    // The active pill must not ALSO wear the plain step — otherwise "one step
-    // lifted" would be a coincidence of which rule wins in the cascade.
+    // The active pill must not ALSO wear the plain step — otherwise the lift
+    // would be a coincidence of which rule wins in the cascade.
     expect(active.pill.split(/\s+/)).not.toContain("bg-surface");
 
-    // THE INK PAIR: the active label is full-contrast and weighted, the inactive
-    // one wears the quiet text token and no weight.
+    // THE INK PAIR: the active label wears `on secondary container` and
+    // emphasized semibold weight, the inactive one wears quiet text and no weight.
     const activeLabel = active.label.split(/\s+/);
     const inactiveLabel = inactive.label.split(/\s+/);
-    expect(activeLabel).toContain("text-foreground");
-    expect(activeLabel).toContain("font-medium");
+    expect(activeLabel).toContain("text-m3-on-secondary-container");
+    expect(activeLabel).toContain("font-semibold");
     expect(inactiveLabel).toContain("text-foreground-subtle");
-    expect(inactiveLabel).not.toContain("font-medium");
+    expect(inactiveLabel).not.toContain("font-semibold");
   });
 
   it("keeps the bridge out of everything the strip renders: no h-10, no rounded-top, no bridge shadow, no paint-order hack", () => {

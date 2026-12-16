@@ -84,7 +84,7 @@ describe("ChatSidebar", () => {
     expect(resumeSession).toHaveBeenCalledWith("chat_1");
   });
 
-  it("marks the active row with bg-selected (matching Spaces)", () => {
+  it("marks the active row with M3 secondary-container pill (matching Spaces)", () => {
     useChat.setState({
       activeSessionId: "chat_1",
       sessions: [record("chat_1", "Refactor notes"), record("chat_2", "Other")],
@@ -92,8 +92,8 @@ describe("ChatSidebar", () => {
 
     render(<ChatSidebar />);
 
-    expect(rowOf("Refactor notes").className).toContain("bg-selected");
-    expect(rowOf("Other").className).not.toContain("bg-selected");
+    expect(rowOf("Refactor notes").className).toContain("bg-m3-secondary-container");
+    expect(rowOf("Other").className).not.toContain("bg-m3-secondary-container");
   });
 
   it("New chat clears the active id WITHOUT starting a session", () => {
@@ -337,13 +337,13 @@ describe("ChatSidebar", () => {
 
     const scratchpadBtn = screen.getByRole("button", { name: "Scratchpad" });
     expect(scratchpadBtn.getAttribute("aria-pressed")).toBe("false");
-    expect(rowOf("Saved chat").className).toContain("bg-selected");
+    expect(rowOf("Saved chat").className).toContain("bg-m3-secondary-container");
 
     // Clicking Scratchpad opens Chat Scratchpad and dims the selected chat row.
     fireEvent.click(scratchpadBtn);
     expect(useChat.getState().scratchpadOpen).toBe(true);
     expect(scratchpadBtn.getAttribute("aria-pressed")).toBe("true");
-    expect(rowOf("Saved chat").className).not.toContain("bg-selected");
+    expect(rowOf("Saved chat").className).not.toContain("bg-m3-secondary-container");
     expect(onReturnToWorkspace).toHaveBeenCalledTimes(1);
 
     // Clicking the + New chat icon button exits Scratchpad and clears active chat.

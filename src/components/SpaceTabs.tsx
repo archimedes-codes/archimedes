@@ -108,7 +108,7 @@ import { Button } from "./ui/button";
  * on this element, and `role="tab"` + `aria-selected` pass through `...rest`.
  */
 const TAB_LABEL_WALL =
-  "border-0 h-auto px-0 justify-start shrink whitespace-normal select-auto transition-none hover:no-underline";
+  "border-0 h-auto px-0 justify-start shrink font-normal whitespace-normal select-auto transition-none hover:no-underline";
 
 /**
  * C7: the same undo for the `+` New-Space button (`variant="ghost"
@@ -375,16 +375,12 @@ export default function SpaceTabs() {
         {spaces.map((s) => {
         const name = basenameOfPath(s.path) || s.path;
         const active = s.path === activeSpacePath;
-        // The ACTIVE tab never shows an indicator (you are looking at that
-        // Space already); an inactive tab's dot takes the ✕'s place until the
-        // pill is hovered or focused, when the ✕ comes back.
-        // TWO VALUES, because the fill and the reason are different questions:
-        // one colour now covers both attention reasons, while the `title` below
-        // still has to say which one it is. See `useSpaceTabIndicators`'s
-        // `SpaceTabIndicator` for why the reason is not a third dot state.
-        const tabState = active
-          ? { indicator: null, reason: null }
-          : (tabIndicators[s.path] ?? { indicator: null, reason: null });
+        // EVERY tab (active AND inactive) shows its traffic-light status dot at
+        // rest (`attention` blue, `working` green, or muted `idle`) in the
+        // trailing slot, yielding to the `✕` close control on hover/focus.
+        // Selecting an inactive tab with an unseen finish still clears
+        // `unseenFinished` in `useSpaceTabIndicators` so it settles back to idle.
+        const tabState = tabIndicators[s.path] ?? { indicator: null, reason: null };
         const tabIndicator = tabState.indicator;
         // ALL TABS ARE INSET PILLS — active and inactive share the pill
         // geometry (`h-8` inside the `h-10` bar, `rounded-md`). The active one
@@ -439,8 +435,13 @@ export default function SpaceTabs() {
               // element, untouched here) and `SpaceTabs.pill.test.tsx` reduces
               // class lists to geometry — a merge that only drops a losing arm
               // cannot move either.
-              "flex h-8 max-w-48 shrink-0 items-center rounded-md",
-              active ? "bg-surface-hover" : "bg-surface hover:bg-surface-hover",
+              // M3 Expressive active pill indicator: CornerFull + `secondary
+              // container` / `on secondary container`, matching the sidebar's
+              // active session, command, and Settings pills.
+              "m3-morph-pill flex h-8 max-w-48 shrink-0 items-center rounded-full",
+              active
+                ? "bg-m3-secondary-container text-m3-on-secondary-container"
+                : "bg-surface text-foreground-subtle hover:bg-surface-hover hover:text-foreground",
               // THE DROP INDICATOR — one edge, one class, on the pill that is
               // already there (spec §Indicator). `border-brand` is named rather
               // than left to `currentColor`, which would paint the line in
@@ -537,7 +538,9 @@ export default function SpaceTabs() {
               className={cn(
                 TAB_LABEL_WALL,
                 "flex min-w-0 self-stretch items-center gap-1.5 pl-3 text-ui-base",
-                active ? "font-medium text-foreground" : "text-foreground-subtle",
+                active
+                  ? "font-semibold text-m3-on-secondary-container"
+                  : "text-foreground-subtle",
               )}
             >
               <span className="truncate">{name}</span>
@@ -596,29 +599,27 @@ export default function SpaceTabs() {
               // the base's `disabled:` pair is a change to the shared primitive
               // AND to that test's contract — both out of scope for a sweep whose
               // rule is that no assertion moves.
-              className={cn(
-                "ml-1 mr-1.5 grid size-5 shrink-0 place-items-center rounded text-foreground-subtle hover:bg-surface-hover focus-visible:bg-surface-hover hover:text-foreground focus-visible:text-foreground",
-                // While a dot stands in for the ✕ it is hidden (still in layout, so
-                // the pill does not resize) and returns on hover / keyboard focus.
-                tabIndicator !== null &&
-                  "invisible group-hover:visible group-focus-within:visible",
-              )}
+              // At rest every tab displays its traffic-light dot in this trailing
+              // slot (`space-tab-mark` below); the ✕ stays in layout via
+              // `invisible` (zero width jump) and always reveals on hover or
+              // keyboard focus (`group-hover:visible group-focus-within:visible`).
+              className="ml-1 mr-1.5 grid size-5 shrink-0 place-items-center rounded-full text-current/75 hover:bg-current/15 focus-visible:bg-current/15 hover:text-current focus-visible:text-current invisible group-hover:visible group-focus-within:visible"
             >
               <XIcon className="size-3.5" />
             </button>
-            {tabIndicator !== null && (
-              <span
-                data-testid="space-tab-mark"
-                data-indicator={tabIndicator}
-                aria-hidden="true"
-                className={cn(
-                  // Centred on the ✕'s 20px box: 6px margin + 10px = 16px from the
-                  // right edge, minus half the 8px dot.
-                  "pointer-events-none absolute right-3 top-1/2 size-2 -translate-y-1/2 rounded-full group-hover:hidden group-focus-within:hidden",
-                  TRAFFIC_LIGHT_BG_CLASS[tabIndicator],
-                )}
-              />
-            )}
+            <span
+              data-testid="space-tab-mark"
+              data-indicator={tabIndicator ?? "idle"}
+              aria-hidden="true"
+              className={cn(
+                // Centred on the ✕'s 20px box: 6px margin + 10px = 16px from the
+                // right edge, minus half the 8px dot.
+                "pointer-events-none absolute right-3 top-1/2 size-2 -translate-y-1/2 rounded-full group-hover:hidden group-focus-within:hidden",
+                tabIndicator !== null
+                  ? TRAFFIC_LIGHT_BG_CLASS[tabIndicator]
+                  : "bg-current/30",
+              )}
+            />
           </div>
         );
       })}
@@ -641,7 +642,7 @@ export default function SpaceTabs() {
         // `rounded-lg`.
         className={cn(
           NEW_SPACE_BUTTON_WALL,
-          "size-8 shrink-0 rounded-md text-foreground-subtle hover:bg-surface-hover",
+          "size-8 shrink-0 rounded-full text-foreground-subtle hover:bg-surface-hover",
         )}
       >
         <PlusIcon className="size-4" />

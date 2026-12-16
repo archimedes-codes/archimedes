@@ -729,16 +729,16 @@ describe("App (the Settings door + the settings view swap)", () => {
     const tasksDoor = () => screen.getByRole("button", { name: "Tasks" });
 
     // In the workspace the active row wears the selection fill.
-    expect(rowFor("Live session").className).toContain("bg-selected");
+    expect(rowFor("Live session").className).toContain("bg-m3-secondary-container");
     fireEvent.click(tasksDoor());
     // The rows are still on screen (the pane is permanent) — they are just no
     // longer marked as the answer to "where am I".
-    expect(rowFor("Live session").className).not.toContain("bg-selected");
+    expect(rowFor("Live session").className).not.toContain("bg-m3-secondary-container");
     // The store is untouched by the dimming: only the RENDERED selection went
     // away, so toggling the door off brings it straight back.
     expect(useSessions.getState().activeSessionId).toBe("s-live");
     fireEvent.click(tasksDoor());
-    expect(rowFor("Live session").className).toContain("bg-selected");
+    expect(rowFor("Live session").className).toContain("bg-m3-secondary-container");
 
     // The **Archived** rows obey the same rule, through the OTHER site: the
     // section takes `activeSessionId` as a prop and is handed `null` while a peer
@@ -746,9 +746,9 @@ describe("App (the Settings door + the settings view swap)", () => {
     act(() => {
       useSessions.setState({ activeSessionId: "s-arch" });
     });
-    expect(rowFor("Archived session").className).toContain("bg-selected");
+    expect(rowFor("Archived session").className).toContain("bg-m3-secondary-container");
     fireEvent.click(tasksDoor());
-    expect(rowFor("Archived session").className).not.toContain("bg-selected");
+    expect(rowFor("Archived session").className).not.toContain("bg-m3-secondary-container");
     act(() => {
       useSessions.setState({ activeSessionId: "s-live" });
     });

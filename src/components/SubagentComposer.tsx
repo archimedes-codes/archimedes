@@ -100,7 +100,7 @@ export function SubagentComposer({
   return (
     <div
       data-testid="subagent-composer-island"
-      className="relative m-1 shrink-0 rounded-xl bg-composer p-3"
+      className="relative m-1 shrink-0 rounded-[20px] bg-composer px-4 py-3"
     >
       {error && <IpcErrorLine error={error} className="mb-2" />}
       <textarea
@@ -162,7 +162,7 @@ export function SubagentComposer({
             }
             disabled={sending || draft.trim() === ""}
             onClick={() => void submit()}
-            className="bg-primary text-primary-foreground"
+            className="bg-primary text-primary-foreground shadow-xs"
           >
             <ArrowUp className="size-4" />
           </Button>

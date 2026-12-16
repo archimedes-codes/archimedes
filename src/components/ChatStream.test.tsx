@@ -809,9 +809,9 @@ describe("ChatStream — the compaction indicator (ADR 0045)", () => {
     // Same visual family as the transcript and the side pane: same radius, same
     // 4px margin, and `shrink-0` so the island never absorbs the column's
     // height shortfall (the `main` is `flex-1`/basis-0 and cannot shrink).
-    expect(island.className).toContain("rounded-xl");
+    expect(island.className).toContain("rounded-[20px]");
     expect(island.className).toContain("shrink-0");
-    expect(main.className).toContain("rounded-xl");
+    expect(main.className).toContain("rounded-[20px]");
   });
 
   it("the root main carries min-h-0 (a vertical flex item must be allowed to shrink — the transcript scrolls internally, not the window)", () => {
@@ -848,12 +848,12 @@ describe("ChatStream — the compaction indicator (ADR 0045)", () => {
     expect(textarea.className).toContain("w-full");
   });
 
-  it("renders the ZCode-style send button (icon-md: size-7 rounded-lg — not the old circular size-8 rounded-full)", () => {
+  it("renders the M3 Expressive circular primary send button (icon-md: rounded-full)", () => {
     seedLiveSession();
     render(<ChatStream />);
     const sendButton = screen.getByRole("button", { name: "Send" });
-    expect(sendButton.className).toContain("rounded-lg");
-    expect(sendButton.className).not.toContain("rounded-full");
+    expect(sendButton.className).toContain("rounded-full");
+    expect(sendButton.className).not.toContain("rounded-lg");
   });
 
   it("keeps the SINGLE placeholder for a live working session (the 'Agent is working…' if/else is gone — the working indicator carries the state)", () => {

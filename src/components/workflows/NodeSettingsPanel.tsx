@@ -135,7 +135,7 @@ export interface NodeSettingsPanelProps {
  *  parent is `App`'s content-row flex ROW, so width is the axis that shrinks) and the
  *  scroller inside is what `overflow-hidden` clips. */
 const PANEL_FRAME =
-  "relative m-1 flex min-w-0 shrink-0 basis-80 flex-col overflow-hidden rounded-xl bg-inspector";
+  "relative m-1 flex min-w-0 shrink-0 basis-80 flex-col overflow-hidden rounded-[20px] bg-inspector";
 /** The inset every flanking pane in this app carries. `SidePane` — the reference ADR 0097
  *  points at — wraps its content in `p-3`, and this panel shipped WITHOUT it: the title,
  *  the switches and the `Add column` field all sat flush against the island's rounded
@@ -151,7 +151,7 @@ const PANEL_SCROLLER =
   "flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-3 pt-3";
 /** The header's subject line. ONE consumer — this file — so it lives here and not in
  *  `settingsStyles.ts`, which states that bar for itself. */
-const PANEL_TITLE = "min-w-0 truncate text-ui-base font-medium";
+const PANEL_TITLE = "min-w-0 truncate m3-title-medium-emph text-foreground";
 
 export function NodeSettingsPanel({
   spacePath,
@@ -192,7 +192,7 @@ export function NodeSettingsPanel({
       <header
         className={cn(
           PANEL_INSET_X,
-          "flex min-w-0 shrink-0 items-center gap-2 border-b border-border pt-3 pb-3",
+          "flex min-w-0 shrink-0 items-center gap-2 border-b border-m3-outline-variant/60 pt-3.5 pb-3",
         )}
       >
         <span className={PANEL_TITLE}>

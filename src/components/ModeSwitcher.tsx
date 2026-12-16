@@ -70,8 +70,9 @@ export interface ModeSwitcherProps {
 }
 
 const SEGMENT_BASE =
-  "flex h-7 w-full items-center justify-center rounded-full transition-colors";
-const SEGMENT_ACTIVE = "bg-selected text-foreground";
+  "flex h-8 w-full items-center justify-center rounded-full m3-morph-pill transition-[background-color,color,border-radius] duration-150";
+const SEGMENT_ACTIVE =
+  "bg-m3-secondary-container text-m3-on-secondary-container shadow-xs [&_svg]:stroke-[2.25]";
 const SEGMENT_INACTIVE =
   "text-foreground-subtle hover:bg-surface-hover hover:text-foreground";
 
@@ -190,7 +191,7 @@ export default function ModeSwitcher({
     >
       <div
         className={cn(
-          "grid w-full gap-1 rounded-full bg-surface p-1",
+          "grid w-full gap-0.5 rounded-full bg-surface p-1",
           // The column count follows the segments ACTUALLY RENDERED, so the pill
           // never leaves an empty cell where a button used to be. This was the
           // BINARY `segments.length === 2 ? "grid-cols-2" : "grid-cols-3"`,

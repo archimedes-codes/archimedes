@@ -56,7 +56,7 @@ export function CollapsibleArchivedSection({
     <div className="py-1">
       <RowButton
         onClick={() => setUserChoice(!open)}
-        className="group flex h-8 cursor-pointer items-center gap-2 rounded-lg px-2 hover:bg-surface-hover"
+        className="m3-morph-pill group flex h-8 cursor-pointer items-center gap-2 rounded-full px-3 hover:bg-surface-hover"
       >
         <ArchiveIcon className="size-4 shrink-0 text-foreground-subtlest" />
         <span className="flex-1 truncate text-ui-base text-foreground-subtlest group-hover:text-foreground-subtle">

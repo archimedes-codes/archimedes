@@ -307,7 +307,7 @@ export default function ChatWorkspace() {
       <div className="flex min-w-0 flex-1 flex-col">
         <main
           data-testid="chat-workspace"
-          className="relative m-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-chat"
+          className="relative m-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[20px] bg-chat"
         >
           {emptyStateAnimation !== "off" && (
             <AsciiPlasma
@@ -321,16 +321,16 @@ export default function ChatWorkspace() {
               data-testid="chat-scratchpad-floating-bar"
               className="pointer-events-none absolute inset-x-3 top-3 z-20 flex justify-center"
             >
-              <div className="pointer-events-auto flex w-full items-center justify-between gap-3 rounded-xl border border-border/60 bg-chat/70 px-3 py-1.5 backdrop-blur-md">
+              <div className="pointer-events-auto flex w-full items-center justify-between gap-3 rounded-full border border-m3-outline-variant/70 bg-popover/85 px-4 py-1.5 shadow-sm backdrop-blur-md">
                 <p className="min-w-0 truncate text-ui-sm text-foreground-subtle">
                   Nothing here is saved to your chat list unless you click Save Chat.
                 </p>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <Button
                     type="button"
-                    variant="default"
+                    variant="tonal"
                     size="sm"
-                    className="h-7 gap-1.5 rounded-lg px-2.5"
+                    className="h-7 gap-1.5 px-3"
                     disabled={!canPromoteScratchpad}
                     onClick={() => void promoteScratchpad()}
                     data-testid="chat-scratchpad-promote"
@@ -342,7 +342,7 @@ export default function ChatWorkspace() {
                     type="button"
                     variant="ghost"
                     size="icon-sm"
-                    className="size-7 rounded-lg text-foreground-subtle hover:bg-surface-hover hover:text-destructive"
+                    className="size-7 text-foreground-subtle hover:bg-surface-hover hover:text-destructive"
                     disabled={!canClearScratchpad}
                     onClick={() => void clearScratchpad()}
                     data-testid="chat-scratchpad-clear"
@@ -362,7 +362,7 @@ export default function ChatWorkspace() {
             !hasPendingRequest &&
             !workingOrInTurn) ? (
             <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden px-6 text-center">
-              <div className="rounded-xl bg-chat/75 px-5 py-3 backdrop-blur-md">
+              <div className="rounded-2xl border border-m3-outline-variant/60 bg-popover/80 px-5 py-3.5 backdrop-blur-md">
                 <p className="text-ui-base text-foreground-subtle">
                   {scratchpadOpen
                     ? "Chat freely here — explore, ask questions, or draft ideas without cluttering your chat list."

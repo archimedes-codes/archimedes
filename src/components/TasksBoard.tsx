@@ -528,24 +528,24 @@ export default function TasksBoard({
       // so width is the main axis and without it a long row of `w-72` columns
       // would push this section wide instead of handing the overflow to the
       // scroller below.
-      className="relative m-1 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-chat"
+      className="relative m-1 flex min-w-0 flex-1 flex-col overflow-hidden rounded-[20px] bg-chat"
       data-testid="tasks-board"
       aria-label="Task board"
     >
-      <header className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-2.5">
+      <header className="flex shrink-0 items-center gap-2 border-b border-m3-outline-variant/60 px-3 py-3">
         {/* An `h1` because this surface replaces the whole content row while it is
             up, and a screen reader needs the surface named the way Settings' page is
             named. */}
-        <h1 className="flex-1 text-ui-base font-semibold text-foreground">Tasks</h1>
-        {/* Primary board creation CTA (`variant="default"`) paired with the
+        <h1 className="flex-1 m3-title-large-emph text-foreground">Tasks</h1>
+        {/* Primary board creation CTA (`variant="tonal"`) paired with the
             secondary `Configure` button (`variant="outline"`), matching the
-            app-wide 3-tier button hierarchy. */}
+            M3 Expressive action hierarchy. */}
         <Button
           type="button"
-          variant="outline"
+          variant="tonal"
           size="sm"
           aria-label="New task"
-          className="h-7 shrink-0 gap-1.5 px-2.5"
+          className="h-8 shrink-0 gap-1.5 px-3.5"
           disabled={activeSpacePath === null}
           onClick={() => setNewTaskOpen(true)}
         >
@@ -557,7 +557,7 @@ export default function TasksBoard({
           variant="outline"
           size="sm"
           aria-label="Configure"
-          className="h-7 shrink-0 gap-1.5 px-2.5"
+          className="h-8 shrink-0 gap-1.5 px-3"
           disabled={activeSpacePath === null}
           onClick={() => onOpenWorkflows?.()}
         >
@@ -584,7 +584,7 @@ export default function TasksBoard({
           would read as a property of the column. */}
       {boostNote && (
         <div
-          className="flex shrink-0 items-start gap-2 border-b border-border px-3 py-2"
+          className="flex shrink-0 items-start gap-2 border-b border-m3-outline-variant/60 px-3 py-2.5"
           data-testid="boost-note"
           // `role="status"`, NOT `role="alert"`: this is not a failed action — the
           // card moved. `IpcErrorLine`'s header records that the `alert` region is
@@ -702,7 +702,7 @@ export default function TasksBoard({
         //   - `overflow-y-auto` moves the vertical scroll HERE. With content-height
         //     columns no column scrolls itself, so a tall column has to scroll the
         //     board; both axes on one element is ordinary.
-        <div className="flex min-h-0 flex-1 items-start gap-2 overflow-x-auto overflow-y-auto px-3 pt-3 pb-3">
+        <div className="flex min-h-0 flex-1 items-start gap-2 overflow-x-auto overflow-y-auto px-3 pt-3.5 pb-3">
           {stages.length === 0 ? (
             <EmptyListLine>This Space has no stages yet.</EmptyListLine>
           ) : (

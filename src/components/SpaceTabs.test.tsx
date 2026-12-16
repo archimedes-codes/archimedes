@@ -625,13 +625,14 @@ const TAB_ADDITIONS = [
   "disabled:pointer-events-none",
   "group/button",
   "h-auto",
-  "has-data-[icon=inline-end]:pr-1.5",
-  "has-data-[icon=inline-start]:pl-1.5",
+  "has-data-[icon=inline-end]:pr-2.5",
+  "has-data-[icon=inline-start]:pl-2.5",
   "hover:no-underline",
   "justify-start",
+  "m3-morph-pill",
   "outline-none",
   "px-0",
-  "rounded-md",
+  "rounded-full",
   "select-auto",
   "shrink",
   "transition-none",
@@ -656,11 +657,13 @@ const NEW_SPACE_ADDITIONS = [
   "dark:aria-invalid:ring-destructive/40",
   "disabled:opacity-50",
   "disabled:pointer-events-none",
+  "font-medium",
   "group/button",
   "hover:text-foreground-subtle",
   "inline-flex",
   "items-center",
   "justify-center",
+  "m3-morph-pill",
   "outline-none",
   "select-auto",
   "text-[length:inherit]",
@@ -677,7 +680,7 @@ describe("the tab label and the `+` route through <Button> (C7)", () => {
    *  `ChromeControls.test.tsx` (since deleted) kept for its `CONTROL_BUTTON`
    *  literal.) */
   const LABEL_WAS_ACTIVE =
-    "flex min-w-0 self-stretch items-center gap-1.5 pl-3 text-ui-base font-medium text-foreground";
+    "flex min-w-0 self-stretch items-center gap-1.5 pl-3 text-ui-base font-semibold text-m3-on-secondary-container";
   const LABEL_WAS_INACTIVE =
     "flex min-w-0 self-stretch items-center gap-1.5 pl-3 text-ui-base text-foreground-subtle";
   const labelWas = (active: boolean): string[] =>
@@ -707,7 +710,9 @@ describe("the tab label and the `+` route through <Button> (C7)", () => {
       expect(
         painted.filter((t) => !labelWas(active).includes(t)),
         `${name}: the additions are not the pinned inert set`,
-      ).toEqual(TAB_ADDITIONS);
+      ).toEqual(
+        active ? TAB_ADDITIONS : [...TAB_ADDITIONS, "font-normal"].sort(),
+      );
       // The strip's own geometry contract, restated so a future wall edit that
       // removes one of these cannot pass on the set comparison alone.
       expect(painted).toContain("self-stretch");
@@ -722,7 +727,7 @@ describe("the tab label and the `+` route through <Button> (C7)", () => {
     }
   });
 
-  it("the `+` is a <Button variant=\"ghost\" size=\"icon-lg\"> that stays a rounded-md square", () => {
+  it("the `+` is a <Button variant=\"ghost\" size=\"icon-lg\"> matching the pill tab strip", () => {
     useSessions.setState({ spaces: [space("/w/alpha")], activeSpacePath: "/w/alpha" });
     render(<SpaceTabs />);
     const plus = screen.getByRole("button", { name: "New Space" });
@@ -735,7 +740,7 @@ describe("the tab label and the `+` route through <Button> (C7)", () => {
     // sidebar — is what is pinned, not a substring of it.
     expect(plus.getAttribute("title")).toBe("New Space  ⌘O");
     const was = tokensOf(
-      "size-8 shrink-0 rounded-md text-foreground-subtle hover:bg-surface-hover",
+      "size-8 shrink-0 rounded-full text-foreground-subtle hover:bg-surface-hover",
     );
     const painted = tokensOf(plus.className);
     for (const token of was) {
@@ -744,11 +749,9 @@ describe("the tab label and the `+` route through <Button> (C7)", () => {
     expect(painted.filter((t) => !was.includes(t))).toEqual(
       NEW_SPACE_ADDITIONS,
     );
-    // The second chrome cluster's corners survive: `icon-lg` contributes
-    // `rounded-lg`, and the site's own `rounded-md` must be the one that wins
-    // the border-radius group (tailwind-merge keeps the LAST, i.e. the site).
+    // M3 Expressive CornerFull icon button alongside the pill tabs.
     expect(painted.filter((t) => /^rounded(-|$)/.test(t))).toEqual([
-      "rounded-md",
+      "rounded-full",
     ]);
     // And the box: `icon-lg`'s `size-8` is the same 32px the site spelled, so
     // exactly one size utility is declared.

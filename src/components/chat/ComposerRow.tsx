@@ -209,7 +209,7 @@ export default function ComposerRow({
       // `basis: auto` — so under pressure the `main` cannot shrink at all and
       // the composer absorbs the entire shortfall (a long transcript squashes
       // the input to nothing instead of scrolling).
-      className="relative m-1 shrink-0 rounded-xl bg-composer p-3"
+      className="relative m-1 shrink-0 rounded-[20px] bg-composer px-4 py-3"
       onDrop={handleDrop}
     >
       <ComposerMentions
@@ -412,7 +412,8 @@ export default function ComposerRow({
             onClick={() => triggerMention("$")}
             className={cn(
               "text-foreground-subtle hover:text-foreground",
-              picker?.prefix === "$" && "bg-surface-hover text-foreground",
+              picker?.prefix === "$" &&
+                "bg-m3-tertiary-container text-m3-on-tertiary-container",
             )}
           >
             <Sparkles className="size-4" />
@@ -429,7 +430,8 @@ export default function ComposerRow({
             onClick={() => triggerMention("@")}
             className={cn(
               "text-foreground-subtle hover:text-foreground",
-              picker?.prefix === "@" && "bg-surface-hover text-foreground",
+              picker?.prefix === "@" &&
+                "bg-m3-tertiary-container text-m3-on-tertiary-container",
             )}
           >
             <Bot className="size-4" />
@@ -478,7 +480,7 @@ export default function ComposerRow({
               (draft.trim() === "" && !hasImages)
             }
             onClick={() => void send()}
-            className="bg-primary text-primary-foreground"
+            className="bg-primary text-primary-foreground shadow-xs"
           >
             <ArrowUp className="size-4" />
           </Button>
