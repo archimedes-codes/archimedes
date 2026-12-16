@@ -87,7 +87,7 @@ export function SessionStatsCard({
   return (
     <div
       data-testid="session-stats"
-      className="flex flex-col gap-1.5 rounded-lg border border-border/60 bg-panel/60 px-2.5 py-2"
+      className="flex flex-col gap-1.5 rounded-2xl border border-card-border bg-panel/70 px-3 py-2.5"
     >
       {money !== null && (
         <div className="flex flex-col gap-0.5">

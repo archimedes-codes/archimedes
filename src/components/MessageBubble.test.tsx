@@ -129,10 +129,10 @@ describe("MessageBubble", () => {
 
     const band = screen.getByTestId("user-band");
     const bandTokens = band.className.split(/\s+/);
-    expect(bandTokens).toContain("bg-composer");
+    expect(bandTokens).toContain("bg-m3-secondary-container/90");
     expect(bandTokens).toContain("w-fit");
     expect(bandTokens).toContain("max-w-[85%]");
-    expect(bandTokens).toContain("rounded-xl");
+    expect(bandTokens).toContain("rounded-[20px]");
     expect(band.className).not.toContain("border");
   });
 
@@ -239,9 +239,9 @@ describe("MessageBubble", () => {
     render(<MessageBubble message={message} />);
     const band = screen.getByTestId("agent-band");
     expect(band.className).toContain("bg-composer");
-    expect(band.className).toContain("rounded-xl");
-    expect(band.className).toContain("px-3");
-    expect(band.className).toContain("py-2");
+    expect(band.className).toContain("rounded-[20px]");
+    expect(band.className).toContain("px-4");
+    expect(band.className).toContain("py-2.5");
     expect(band.className).toContain("text-ui-base");
     expect(band.className).toContain("text-foreground");
     // `[overflow-wrap:anywhere]` stays OFF: the user band needs it because it
@@ -269,7 +269,7 @@ describe("MessageBubble", () => {
     expect(tokens).toContain("w-fit");
     expect(tokens).toContain("max-w-full");
     expect(tokens).toContain("bg-composer");
-    expect(tokens).toContain("rounded-xl");
+    expect(tokens).toContain("rounded-[20px]");
     expect(tokens).not.toContain("-mt-2");
     expect(tokens).not.toContain("my-5");
 

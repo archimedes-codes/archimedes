@@ -135,7 +135,7 @@ describe("SidePane — the bare headerActions slot", () => {
     // pinning that block, not this slot.
     expect(column.querySelectorAll("button")).toHaveLength(0);
     expect(column.innerHTML).toBe(
-      '<div class="min-w-0 text-ui-base font-medium leading-snug text-foreground">Scratchpad session</div>',
+      '<div class="min-w-0 m3-title-small-emph leading-snug text-foreground">Scratchpad session</div>',
     );
   });
 });

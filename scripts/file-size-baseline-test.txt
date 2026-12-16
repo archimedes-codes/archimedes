@@ -12,10 +12,10 @@
 2496	src-tauri/tests/worker_e2e.rs
 2229	crates/archimedes-codes-harness-worker/src/harness/launch/tests/mod.rs
 2060	crates/archimedes-codes-harness-worker/src/harness/loop/tests/codemode.rs
-2029	src/components/settings/SettingsPage.test.tsx
+2032	src/components/settings/SettingsPage.test.tsx
 1906	src/App.test.tsx
 1730	src/components/ChatStream.test.tsx
-1559	src/lib/paletteCompleteness.test.ts
+1565	src/lib/paletteCompleteness.test.ts
 1487	src-tauri/tests/ipc.rs
 1469	crates/archimedes-codes-harness-worker/src/harness/loop/tests/tools_enabled.rs
 1448	src/components/SpacesList.test.tsx

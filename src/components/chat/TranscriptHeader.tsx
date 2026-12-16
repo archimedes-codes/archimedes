@@ -22,7 +22,7 @@ export function TranscriptHeader({
             type="button"
             data-testid="load-older-messages"
             onClick={context.onStartReached}
-            className="cursor-pointer rounded-md px-2.5 py-0.5 text-ui-xs text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-foreground"
+            className="cursor-pointer rounded-full bg-m3-surface-high/60 px-3 py-1 text-ui-xs font-medium text-foreground-subtle transition-colors hover:bg-m3-secondary-container hover:text-m3-on-secondary-container"
           >
             Load older messages
           </button>

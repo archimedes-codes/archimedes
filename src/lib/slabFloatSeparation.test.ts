@@ -350,6 +350,8 @@ describe("the board pills' fill, per palette (the default-dark collision)", () =
       ".theme-everforest-light",
       ".theme-kanagawa-dark",
       ".theme-kanagawa-light",
+      ".theme-material-expressive-dark",
+      ".theme-material-expressive-light",
       ".theme-rose-pine-dark",
       ".theme-rose-pine-light",
     ]);
@@ -505,9 +507,9 @@ describe("the board pills' fill, per palette (the default-dark collision)", () =
     // the island wearing it — so this pins the other side of the line, and stops
     // someone "fixing" the bug by sweeping every `bg-chat` out of the file.
     const root = code("src/components/TasksBoard.tsx").match(
-      /"([^"]*m-1[^"]*rounded-xl[^"]*)"/,
+      /"([^"]*m-1[^"]*rounded-\[20px\][^"]*)"/,
     );
-    expect(root, "the board root lost its rounded-xl recipe").toBeTruthy();
+    expect(root, "the board root lost its rounded-[20px] recipe").toBeTruthy();
     expect(root![1]).toMatch(/(^|\s)bg-chat(\s|$)/);
   });
 });

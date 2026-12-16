@@ -28,7 +28,7 @@ import { IpcErrorLine } from "../IpcErrorLine";
 import { WorkflowConfirmApplyDialog } from "./WorkflowConfirmApplyDialog";
 
 const TOOLBAR_BTN =
-  "h-7 gap-1.5 rounded-lg border border-card-border bg-chat px-2.5 text-ui-xs font-medium text-foreground-subtle shadow-sm hover:border-border-hover hover:bg-surface-hover hover:text-foreground";
+  "h-8 gap-1.5 rounded-full border border-card-border bg-chat px-3 text-ui-xs font-medium text-foreground-subtle shadow-sm hover:border-border-hover hover:bg-surface-hover hover:text-foreground";
 
 export function WorkflowFileActions({
   spacePath,

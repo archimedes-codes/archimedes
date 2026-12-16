@@ -22,7 +22,7 @@ import {
   useTaskAssistant,
 } from "../../store/taskAssistant";
 import { groupConsecutiveFileWrites } from "../../lib/toolGroups";
-import { FLOATING_ASSISTANT_WINDOW_CLASS } from "../FloatingAssistantShell";
+import { COPLANAR_ASSISTANT_SHEET_CLASS } from "../FloatingAssistantShell";
 import { IpcErrorLine } from "../IpcErrorLine";
 import { TranscriptUnitList } from "../chat/TranscriptUnitList";
 import { MutedCaption } from "../MutedCaption";
@@ -30,6 +30,7 @@ import PermissionPrompt from "../PermissionPrompt";
 import { SpaceCwdProvider } from "../SpaceCwd";
 import { BrailleSpinner } from "../ui/braille-spinner";
 import { Button } from "../ui/button";
+import { M3LoadingIndicator } from "../ui/M3LoadingIndicator";
 import {
   Select,
   SelectContent,
@@ -212,9 +213,9 @@ export default function TaskAssistantSidecar({
       <aside
         data-testid="task-assistant-sidecar"
         aria-label="Task Assistant"
-        className={FLOATING_ASSISTANT_WINDOW_CLASS}
+        className={COPLANAR_ASSISTANT_SHEET_CLASS}
       >
-        <header className="flex shrink-0 items-center gap-1.5 border-b border-border px-3 py-2">
+        <header className="flex shrink-0 items-center gap-2 border-b border-m3-outline-variant/60 px-4 py-2.5">
           {/* THE LEADING SLOT IS A STATUS SLOT, NOT A NAME. The header used to print
             "Task Assistant" in here — the name of a surface the user opened themselves,
             and the region already says it out loud through the `<aside>`'s
@@ -280,7 +281,7 @@ export default function TaskAssistantSidecar({
           </Select>
           <Button
             type="button"
-            variant="ghost"
+            variant="tonal"
             size="xs"
             disabled={!spacePath}
             onClick={() => {
@@ -302,11 +303,13 @@ export default function TaskAssistantSidecar({
           </Button>
         </header>
 
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-3">
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-3.5">
           {messages.length === 0 && pendingPrompts.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-1.5 text-center">
-              <Bot className="size-6 text-foreground-subtlest" />
-              <MutedCaption as="p">
+            <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-center">
+              <span className="flex size-11 items-center justify-center rounded-2xl bg-m3-tertiary-container/60 text-m3-on-tertiary-container">
+                <Bot className="size-5" />
+              </span>
+              <MutedCaption as="p" className="max-w-[260px]">
                 Draft new tickets, inspect the codebase, or discuss tasks on
                 this board.
               </MutedCaption>
@@ -337,7 +340,7 @@ export default function TaskAssistantSidecar({
 
         <div
           data-testid="task-assistant-composer"
-          className="relative m-1 shrink-0 rounded-xl bg-composer p-3"
+          className="relative m-2 shrink-0 rounded-2xl border border-m3-outline-variant/75 bg-composer px-3.5 py-2.5"
         >
           {error || rewindError ? (
             <IpcErrorLine error={error ?? rewindError} className="mb-2" />
@@ -357,17 +360,24 @@ export default function TaskAssistantSidecar({
             rows={2}
             className="block max-h-32 w-full resize-none overflow-y-auto bg-transparent whitespace-pre-wrap [overflow-wrap:anywhere] text-ui-base text-foreground caret-foreground outline-none selection:bg-primary/25 placeholder:text-foreground-subtlest"
           />
-          <div className="mt-1 flex items-center gap-2">
-            <MutedCaption className="min-w-0 flex-1 truncate">
-              {isInTurn ? "Working…" : "⌘J to toggle · Enter to send"}
-            </MutedCaption>
+          <div className="mt-1.5 flex items-center gap-2">
+            {isInTurn && status === "running" ? (
+              <span className="flex min-w-0 flex-1 items-center gap-2 text-ui-xs text-foreground-subtle">
+                <M3LoadingIndicator size="sm" tone="tertiary" />
+                <span className="truncate">Working…</span>
+              </span>
+            ) : (
+              <MutedCaption className="min-w-0 flex-1 truncate">
+                ⌘J to toggle · Enter to send
+              </MutedCaption>
+            )}
             <Button
               type="button"
               size="icon-md"
               aria-label="Send message"
               disabled={!spacePath || isInTurn || rewinding || draft.trim() === ""}
               onClick={submit}
-              className="bg-primary text-primary-foreground"
+              className="bg-primary text-primary-foreground shadow-xs"
             >
               <ArrowUp className="size-4" />
             </Button>

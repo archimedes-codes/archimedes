@@ -23,6 +23,8 @@ import {
   SidebarSessionRow,
 } from "../SidebarSessionRow";
 import {
+  PANE_COMMAND_ACTIVE,
+  PANE_COMMAND_INACTIVE,
   PANE_COMMAND_ROW,
   SIDEBAR_COMMAND_BUTTON,
 } from "../spaces/sessionRowStyles";
@@ -200,7 +202,7 @@ export default function ChatSidebar({
           className={cn(
             SIDEBAR_COMMAND_BUTTON,
             PANE_COMMAND_ROW,
-            scratchpadOpen && "bg-selected",
+            scratchpadOpen ? PANE_COMMAND_ACTIVE : PANE_COMMAND_INACTIVE,
           )}
         >
           <NotebookPenIcon className="size-4" />
@@ -209,7 +211,7 @@ export default function ChatSidebar({
       </div>
 
       <div className="flex items-center justify-between px-3 py-1.5">
-        <span className="pl-2 text-ui-sm font-medium text-foreground-subtlest">
+        <span className="pl-3 text-ui-sm font-medium text-foreground-subtlest">
           Chats
         </span>
         <Button
@@ -219,7 +221,7 @@ export default function ChatSidebar({
           aria-label="New chat"
           title="New chat"
           onClick={newChat}
-          className="text-foreground-subtle hover:bg-surface-hover hover:text-foreground"
+          className="text-foreground-subtle hover:bg-m3-secondary-container/70 hover:text-m3-on-secondary-container"
         >
           <PlusIcon className="size-4" />
         </Button>

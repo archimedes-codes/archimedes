@@ -203,7 +203,7 @@ export function TaskColumn({
         data-testid={`task-column-${column.stage.slug}`}
         data-over={over ? "true" : undefined}
         className={cn(
-          "flex w-14 shrink-0 flex-col items-center gap-2 rounded-xl border border-card-border bg-panel p-2.5 transition-colors hover:border-border-hover",
+          "flex w-14 shrink-0 flex-col items-center gap-2 rounded-[20px] border border-card-border bg-panel p-2.5 transition-colors hover:border-border-hover",
           over && "border-brand bg-selected",
         )}
       >
@@ -245,7 +245,7 @@ export function TaskColumn({
       // group against the resting `bg-panel`, which a merge does and a concatenation
       // leaves to CSS order.
       className={cn(
-        "flex w-72 shrink-0 flex-col gap-2.5 rounded-xl border border-card-border bg-panel p-2.5",
+        "flex w-72 shrink-0 flex-col gap-2.5 rounded-[20px] border border-card-border bg-panel p-3",
         // The drop-target band. `border-brand` is the SAME ink the two existing drag
         // call sites use for "you will land here" (`SessionListRow`'s `border-brand`
         // edge, `SpaceTabs`' `border-brand`), so one gesture keeps one visual language.
@@ -256,7 +256,7 @@ export function TaskColumn({
         {/* `board.stage.label` — the NESTED read. A column built from the flat shape
             (`column.label`) renders an EMPTY header here with no type error, which is
             the failure mode `TasksBoard.test.tsx` pins by name. */}
-        <span className="min-w-0 flex-1 truncate text-ui-sm font-medium text-foreground-subtle">
+        <span className="min-w-0 flex-1 truncate m3-title-small-emph text-foreground-subtle">
           {column.stage.label}
         </span>
         {/* The count is a COUNT and not a caption, so it gets a fill — and the fill is
@@ -335,7 +335,7 @@ export function TaskColumn({
                   // `border-2` is reserved for the drop edge (the
                   // `SessionListRow`/`SpaceTabs` idiom), so the slot carries no border
                   // at rest and the edge cannot be swallowed by a merge.
-                  "rounded-lg",
+                  "rounded-2xl",
                   edge === "before" && "border-t-2 border-brand",
                   edge === "after" && "border-b-2 border-brand",
                 )}

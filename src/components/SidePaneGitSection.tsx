@@ -93,7 +93,7 @@ export function SidePaneGitSection({
   return (
     <div
       data-testid="side-pane-git"
-      className="flex flex-col gap-1.5 rounded-lg border border-border/60 bg-panel/60 px-2.5 py-2"
+      className="flex flex-col gap-1.5 rounded-2xl border border-card-border bg-panel/70 px-3 py-2.5"
     >
       <div className="flex min-w-0 items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
@@ -123,7 +123,7 @@ export function SidePaneGitSection({
             <span
               data-testid="side-pane-git-worktree-badge"
               title={summary.worktreeName ?? "Git worktree"}
-              className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-ui-xs font-medium text-primary"
+              className="shrink-0 rounded-full bg-m3-primary-container px-2 py-0.5 text-ui-xs font-medium text-m3-on-primary-container"
             >
               worktree
             </span>

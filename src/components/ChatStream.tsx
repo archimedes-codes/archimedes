@@ -879,7 +879,7 @@ export default function ChatStream() {
 
   if (!activeSessionId) {
     return (
-      <main className="m-1 flex min-w-0 min-h-0 flex-1 items-center justify-center rounded-xl bg-chat">
+      <main className="m-1 flex min-w-0 min-h-0 flex-1 items-center justify-center rounded-[20px] bg-chat">
         <p className="text-ui-base text-foreground-subtle">
           No active session — open a Space from the tabs above
         </p>
@@ -927,7 +927,7 @@ export default function ChatStream() {
 
   return (
     <>
-      <main className="relative m-1 flex min-w-0 min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-chat">
+      <main className="relative m-1 flex min-w-0 min-h-0 flex-1 flex-col overflow-hidden rounded-[20px] bg-chat">
       {emptyStateAnimation !== "off" && (
         <AsciiPlasma
           setting={emptyStateAnimation}

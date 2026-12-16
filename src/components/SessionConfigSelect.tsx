@@ -52,7 +52,7 @@ const COMPOSER_TRIGGER_WIDTH = "min-w-0 shrink max-w-72";
  */
 const FULL_WIDTH_TRIGGER = "min-w-0 shrink w-full h-7 px-2 gap-2";
 /** The model trigger's right edge (it faces the thinking trigger). */
-const COMPOSER_MODEL_EDGE = "pr-1";
+const COMPOSER_MODEL_EDGE = "px-2 pr-1";
 /** The thinking trigger's left edge (it faces the model trigger). */
 const COMPOSER_THINKING_EDGE = "pl-1";
 

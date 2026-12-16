@@ -98,14 +98,21 @@ import { basenameOfPath } from "../../lib/paths";
  */
 export const ROW_HOVER_ACTION = "border-0 transition-none shrink";
 export const SESSION_ROW_ACTION_ROW =
-  "hidden size-6 items-center justify-center rounded-md group-hover:flex hover:bg-surface-hover";
+  "hidden size-6 items-center justify-center rounded-full group-hover:flex hover:bg-surface-hover";
 
 /** Shared negation wall + box classes for sidebar top-level command rows
  *  (Scratchpad, Workflows, Tasks — used by both `SpacesList` and `ChatSidebar`). */
 export const SIDEBAR_COMMAND_BUTTON =
   "border-0 justify-start transition-none whitespace-normal shrink [user-select:auto]";
 export const PANE_COMMAND_ROW =
-  "flex h-8 w-full items-center gap-2 rounded-lg px-2 text-ui-base hover:bg-surface-hover";
+  "m3-morph-pill flex h-9 w-full items-center gap-2.5 rounded-full px-3 text-ui-base";
+/** M3 Expressive Navigation Rail active/inactive pill states, matching
+ *  `SettingsSidebarButton` and `SessionListRow` (`secondary container` /
+ *  `on secondary container` + emphasized label). */
+export const PANE_COMMAND_ACTIVE =
+  "bg-m3-secondary-container font-semibold text-m3-on-secondary-container hover:bg-m3-secondary-container hover:text-m3-on-secondary-container [&_svg]:stroke-[2.25]";
+export const PANE_COMMAND_INACTIVE =
+  "text-foreground-subtle hover:bg-surface-hover hover:text-foreground";
 
 /** The **Space** a Session belongs to, as a folder NAME — the label `titleFor`
  *  falls back to when a Session has neither a generated title nor a loaded

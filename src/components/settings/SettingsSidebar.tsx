@@ -147,11 +147,11 @@ export default function SettingsSidebar({
     <nav
       data-testid="settings-sidebar"
       aria-label="Settings sections"
-      className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2.5 py-2"
+      className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3 py-3"
     >
       {SIDEBAR_GROUPS.map((group) => (
-        <div key={group.label} className="flex flex-col gap-0.5">
-          <MutedCaption className="px-2 pb-1 uppercase tracking-wide">
+        <div key={group.label} className="flex flex-col gap-1">
+          <MutedCaption className="px-3.5 pb-0.5 text-[11px] font-semibold uppercase tracking-[0.06em]">
             {group.label}
           </MutedCaption>
           {group.items.map((item) => (

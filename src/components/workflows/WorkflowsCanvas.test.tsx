@@ -1115,7 +1115,7 @@ describe("WorkflowsCanvas — two sibling islands, one themed plane (ADR 0097)",
     // island's corner; without one of them the surface is flat next to its neighbour.
     for (const island of [canvas, panel]) {
       expect(island.classList.contains("m-1"), island.className).toBe(true);
-      expect(island.classList.contains("rounded-xl"), island.className).toBe(true);
+      expect(island.classList.contains("rounded-[20px]"), island.className).toBe(true);
       expect(island.classList.contains("overflow-hidden"), island.className).toBe(true);
     }
 

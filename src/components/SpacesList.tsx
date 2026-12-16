@@ -29,6 +29,8 @@ import { SessionRow } from "./spaces/SessionRow";
 import { SubagentSessionRow } from "./spaces/SubagentSessionRow";
 import { ArchivedSection } from "./spaces/ArchivedSection";
 import {
+  PANE_COMMAND_ACTIVE,
+  PANE_COMMAND_INACTIVE,
   PANE_COMMAND_ROW,
   SIDEBAR_COMMAND_BUTTON,
   spaceNameFor,
@@ -442,7 +444,9 @@ export default function SpacesList({
           className={cn(
             SIDEBAR_COMMAND_BUTTON,
             PANE_COMMAND_ROW,
-            currentView === "scratchpad" && "bg-selected",
+            currentView === "scratchpad"
+              ? PANE_COMMAND_ACTIVE
+              : PANE_COMMAND_INACTIVE,
           )}
         >
           <NotebookPenIcon className="size-4" />
@@ -477,7 +481,9 @@ export default function SpacesList({
           className={cn(
             SIDEBAR_COMMAND_BUTTON,
             PANE_COMMAND_ROW,
-            currentView === "workflows" && "bg-selected",
+            currentView === "workflows"
+              ? PANE_COMMAND_ACTIVE
+              : PANE_COMMAND_INACTIVE,
           )}
         >
           <WorkflowIcon className="size-4" />
@@ -514,7 +520,9 @@ export default function SpacesList({
           className={cn(
             SIDEBAR_COMMAND_BUTTON,
             PANE_COMMAND_ROW,
-            currentView === "board" && "bg-selected",
+            currentView === "board"
+              ? PANE_COMMAND_ACTIVE
+              : PANE_COMMAND_INACTIVE,
           )}
         >
           <ListTodoIcon className="size-4" />
@@ -528,7 +536,7 @@ export default function SpacesList({
           same store action through the same closure the root ⌘N chord calls, so the
           no-Space dialog fallback comes from the store and is not re-decided here. */}
       <div className="flex items-center justify-between px-3 py-1.5">
-        <span className="pl-2 text-ui-sm font-medium text-foreground-subtlest">
+        <span className="pl-3 text-ui-sm font-medium text-foreground-subtlest">
           Sessions
         </span>
         <Button
@@ -538,7 +546,7 @@ export default function SpacesList({
           aria-label="New Session"
           title={newSessionError ?? "New Session  ⌘N"}
           onClick={handleNewSession}
-          className="text-foreground-subtle hover:bg-surface-hover hover:text-foreground"
+          className="text-foreground-subtle hover:bg-m3-secondary-container/70 hover:text-m3-on-secondary-container"
         >
           <PlusIcon className="size-4" />
         </Button>

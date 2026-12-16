@@ -140,8 +140,8 @@ export default function SubagentDetailHost() {
     >
       {selected && (
         <>
-          <main className="m-1 flex min-w-0 min-h-0 flex-1 flex-col rounded-xl bg-chat">
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-4 py-2.5">
+          <main className="m-1 flex min-w-0 min-h-0 flex-1 flex-col rounded-[20px] bg-chat">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-m3-outline-variant/60 px-4 py-2.5">
               <div className="flex min-w-0 items-center gap-2">
                 <Button
                   type="button"
@@ -155,7 +155,7 @@ export default function SubagentDetailHost() {
                   <ArrowLeft className="size-4" />
                 </Button>
                 <StatusIcon status={selected.status} />
-                <span className="min-w-0 truncate capitalize text-ui-base font-medium text-foreground">
+                <span className="min-w-0 truncate capitalize m3-title-small-emph text-foreground">
                   {selected.agentName}
                 </span>
                 <span

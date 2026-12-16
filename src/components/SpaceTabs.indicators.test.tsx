@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 describe("SpaceTabs — traffic-light status dots", () => {
-  it("shows green working, then blue finished, on an INACTIVE tab only; selecting clears it", () => {
+  it("shows green working on active and inactive tabs, blue finished on inactive, and settles to idle on select", () => {
     useSessions.setState({
       spaces: [space("/w/alpha"), space("/w/beta")],
       activeSpacePath: "/w/alpha",
@@ -36,8 +36,10 @@ describe("SpaceTabs — traffic-light status dots", () => {
     });
     render(<SpaceTabs />);
 
-    // The active tab never carries a dot, even while working.
-    expect(markOf("alpha")).toBeNull();
+    // The active tab ALSO displays its live traffic-light dot when not hovered.
+    const alphaWorking = markOf("alpha");
+    expect(alphaWorking?.getAttribute("data-indicator")).toBe("working");
+    expect(alphaWorking?.className).toContain("bg-success");
 
     const working = markOf("beta");
     expect(working?.getAttribute("data-indicator")).toBe("working");
@@ -57,11 +59,14 @@ describe("SpaceTabs — traffic-light status dots", () => {
     expect(done?.className).toContain("bg-attention");
     expect(screen.getByRole("tab", { name: "beta" }).getAttribute("title")).toContain("finished");
 
+    // Selecting beta clears its unseen-finished notification and returns it to idle.
     fireEvent.click(screen.getByRole("tab", { name: "beta" }));
-    expect(markOf("beta")).toBeNull();
+    const settled = markOf("beta");
+    expect(settled?.getAttribute("data-indicator")).toBe("idle");
+    expect(settled?.className).toContain("bg-current/30");
   });
 
-  it("the dot stands in for the ✕ and yields to it on hover", () => {
+  it("every tab (active, inactive, idle, or busy) shows its traffic light at rest and yields to ✕ on hover", () => {
     useSessions.setState({
       spaces: [space("/w/alpha"), space("/w/beta")],
       activeSpacePath: "/w/alpha",
@@ -69,16 +74,22 @@ describe("SpaceTabs — traffic-light status dots", () => {
       inTurn: { "s-beta": true },
     });
     render(<SpaceTabs />);
-    const dot = markOf("beta")!;
-    const betaClose = screen.getByRole("button", { name: "Close beta" });
+    const alphaDot = markOf("alpha")!;
+    const betaDot = markOf("beta")!;
     const alphaClose = screen.getByRole("button", { name: "Close alpha" });
-    // Inactive tab with a dot: the ✕ is hidden until the pill is hovered/focused,
-    // and the dot is hidden by that same hover.
-    expect(betaClose.className).toContain("invisible");
-    expect(betaClose.className).toContain("group-hover:visible");
-    expect(dot.className).toContain("group-hover:hidden");
-    // The active tab keeps a plain, always-visible ✕.
-    expect(alphaClose.className).not.toContain("invisible");
+    const betaClose = screen.getByRole("button", { name: "Close beta" });
+    // Both tabs hide ✕ at rest and reveal it on hover/focus while hiding the dot.
+    for (const close of [alphaClose, betaClose]) {
+      expect(close.className).toContain("invisible");
+      expect(close.className).toContain("group-hover:visible");
+      expect(close.className).toContain("group-focus-within:visible");
+    }
+    for (const dot of [alphaDot, betaDot]) {
+      expect(dot.className).toContain("group-hover:hidden");
+      expect(dot.className).toContain("group-focus-within:hidden");
+    }
+    expect(alphaDot.getAttribute("data-indicator")).toBe("idle");
+    expect(betaDot.getAttribute("data-indicator")).toBe("working");
   });
 
   it("shows the attention dot instead of green when an inactive Space's session is waiting", () => {
@@ -156,7 +167,7 @@ describe("SpaceTabs — traffic-light status dots", () => {
     expect(waitingTitle).not.toBe(finishedTitle);
   });
 
-  it("an active Space waiting on the user shows no dot", () => {
+  it("an active Space waiting on the user shows the attention dot too", () => {
     useSessions.setState({
       spaces: [space("/w/alpha")],
       activeSpacePath: "/w/alpha",
@@ -169,6 +180,11 @@ describe("SpaceTabs — traffic-light status dots", () => {
       },
     });
     render(<SpaceTabs />);
-    expect(markOf("alpha")).toBeNull();
+    const dot = markOf("alpha");
+    expect(dot?.getAttribute("data-indicator")).toBe("attention");
+    expect(dot?.className).toContain("bg-attention");
+    expect(screen.getByRole("tab", { name: "alpha" }).getAttribute("title")).toContain(
+      "waiting for you",
+    );
   });
 });

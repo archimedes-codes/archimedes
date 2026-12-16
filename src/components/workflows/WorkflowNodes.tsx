@@ -68,7 +68,7 @@ import {
  *  measures 3.5–4.2 against a fill step of ~1.1, i.e. the outline dominates the elevation
  *  it is meant to be signalling. */
 const NODE_BOX =
-  "flex flex-col justify-between rounded-xl border border-card-border bg-card p-3 text-left shadow-sm transition-colors hover:border-border-hover";
+  "flex flex-col justify-between rounded-2xl border border-card-border bg-card p-3 text-left shadow-sm transition-colors hover:border-border-hover";
 
 /** The shared box's SIZE, and the reason it is inline rather than a class.
  *
@@ -102,7 +102,7 @@ const handleAnchorProps = (isConnectable: boolean) => ({
  *  here, so the component owns the pair and this constant owns only the chip's box.
  *  A badge's `title` carries the meaning a glyph alone does not. */
 const BADGE =
-  "inline-flex items-center gap-1 rounded-md border border-card-border px-1.5 py-0.5";
+  "inline-flex items-center gap-1 rounded-full border border-card-border px-2 py-0.5";
 
 /** One column of the workflow, as a node.
  *
@@ -275,7 +275,7 @@ export function WorkflowMissingNode({
   const { slug } = data;
   return (
     <div
-      className="rounded-xl border border-dashed border-warning/60 bg-warning/10 px-3 py-2 text-ui-sm text-foreground"
+      className="rounded-2xl border border-dashed border-warning/60 bg-warning/10 px-3 py-2 text-ui-sm text-foreground"
       style={NODE_BOX_STYLE}
       data-testid={`workflow-node-missing-${slug}`}
       // Not a `<button>`: there is nothing to open. A destination with no column has no

@@ -326,7 +326,7 @@ describe("the panel's mounts and surfaces", () => {
     expect(classes).toContain("border-card-border");
     // The frame's own tokens survive a caller's override — `cn` merges, it does not
     // replace the element.
-    expect(classes).toContain("rounded-xl");
+    expect(classes).toContain("rounded-[20px]");
     // `bg-inspector`, the right-hand pane's own token (ADR 0097's island parity with
     // `SidePane`). It was `bg-chat` while this component was a pane nested inside the
     // canvas island; as a sibling island it names what it IS.
@@ -385,7 +385,7 @@ describe("the panel's mounts and surfaces", () => {
       expect(
         heights,
         `${field.getAttribute("aria-label") ?? field.tagName} has no form-scale height: ${cls}`,
-      ).toEqual([" h-7"]);
+      ).toEqual([" h-8"]);
     }
   });
 

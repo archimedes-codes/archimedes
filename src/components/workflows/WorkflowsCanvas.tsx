@@ -605,7 +605,7 @@ export default function WorkflowsCanvas() {
           carries the silent-else pin the `h1` used to serve, re-pointed at the panel's
           accessible name. */}
       <section
-        className="relative m-1 flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-chat"
+        className="relative m-1 flex min-w-0 flex-1 flex-col overflow-hidden rounded-[20px] bg-chat"
         data-testid="workflows-canvas"
         aria-label="Workflow graph"
       >
@@ -701,7 +701,7 @@ export default function WorkflowsCanvas() {
                   variant="ghost"
                   size="sm"
                   aria-label="Tidy up"
-                  className="h-7 gap-1.5 rounded-lg border border-card-border bg-chat px-2.5 text-ui-xs font-medium text-foreground-subtle shadow-sm hover:border-border-hover hover:bg-surface-hover hover:text-foreground"
+                  className="h-8 gap-1.5 rounded-full border border-card-border bg-chat px-3 text-ui-xs font-medium text-foreground-subtle shadow-sm hover:border-border-hover hover:bg-surface-hover hover:text-foreground"
                   aria-disabled={positionedSlugs.length === 0 || undefined}
                   onClick={tidyUp}
                 >

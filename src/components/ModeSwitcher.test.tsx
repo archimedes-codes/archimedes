@@ -69,9 +69,9 @@ describe("ModeSwitcher", () => {
     expect(spaces.getAttribute("aria-pressed")).toBe("true");
     expect(chat.getAttribute("aria-pressed")).toBe("false");
     expect(settings.getAttribute("aria-pressed")).toBe("false");
-    expect(spaces.className).toContain("bg-selected");
-    expect(chat.className).not.toContain("bg-selected");
-    expect(settings.className).not.toContain("bg-selected");
+    expect(spaces.className).toContain("bg-m3-secondary-container");
+    expect(chat.className).not.toContain("bg-m3-secondary-container");
+    expect(settings.className).not.toContain("bg-m3-secondary-container");
   });
 
   it("marks Chat pressed in chat mode and Settings pressed when currentView is settings", () => {
@@ -104,7 +104,7 @@ describe("ModeSwitcher", () => {
     expect(screen.getByRole("button", { name: "Spaces" }).getAttribute("aria-pressed")).toBe("false");
     expect(screen.getByRole("button", { name: "Chat" }).getAttribute("aria-pressed")).toBe("false");
     expect(screen.getByRole("button", { name: "Settings" }).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("button", { name: "Settings" }).className).toContain("bg-selected");
+    expect(screen.getByRole("button", { name: "Settings" }).className).toContain("bg-m3-secondary-container");
   });
 
   it("invokes onSelectSpaces, onSelectChat, and onToggleSettings on click", () => {
@@ -307,7 +307,7 @@ describe("ModeSwitcher", () => {
       ]);
       expect(
         screen.getByRole("button", { name: "Chat" }).className,
-      ).toContain("bg-selected");
+      ).toContain("bg-m3-secondary-container");
     });
 
     it("presses Settings, and no workspace mode, while the settings view is up", () => {

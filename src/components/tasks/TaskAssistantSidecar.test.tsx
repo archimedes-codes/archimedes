@@ -57,10 +57,12 @@ describe("TaskAssistantSidecar", () => {
     render(<TaskAssistantSidecar spacePath="/repo" />);
 
     const island = screen.getByTestId("task-assistant-sidecar");
-    expect(island.className).toContain("bg-chat");
-    expect(island.className).toContain("fixed");
-    expect(island.className).toContain("bottom-4");
-    expect(island.className).toContain("right-4");
+    // M3 Expressive: the island is the co-planar Standard Side Sheet — opaque
+    // popover surface, `rounded-[20px]`, and co-planar with the board at xl
+    // (`xl:static`) instead of floating over it.
+    expect(island.className).toContain("bg-popover");
+    expect(island.className).toContain("rounded-[20px]");
+    expect(island.className).toContain("xl:static");
     // QUERIED BY ROLE, NOT BY TEXT: the header no longer PRINTS the name (the
     // leading slot is a status slot now), but the region still carries it — an
     // `<aside>` is implicitly `complementary` and keeps
