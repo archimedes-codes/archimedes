@@ -89,7 +89,12 @@ describe("TranscriptUnitList & TranscriptUnitRow", () => {
     const rows = [
       ...(container.querySelectorAll('[data-testid="message-row"]') as NodeListOf<HTMLElement>),
     ];
-    expect(rows).toHaveLength(7);
+    // 7 units in, but the standalone `diff` unit renders NOTHING (a diff is the
+    // same change the tool-call row already carries; printing it as its own
+    // expanded `DiffBlock` was the wall-of-patches complaint, and the turn's
+    // file list lives in the collapsible `FileSummaryCard` instead). So six
+    // rows, not seven.
+    expect(rows).toHaveLength(6);
     for (const row of rows) {
       expect(row.className.split(/\s+/)).toEqual(
         expect.arrayContaining(["flex", "flex-col", "min-w-0", "max-w-full"]),
@@ -101,7 +106,8 @@ describe("TranscriptUnitList & TranscriptUnitRow", () => {
     expect(screen.getByText("Ran")).toBeTruthy();
     expect(screen.getByText("Changes")).toBeTruthy();
     expect(screen.getByText("Worked")).toBeTruthy();
-    expect(screen.getByText("src/app.ts")).toBeTruthy();
+    // The diff's path is NOT printed as its own row any more.
+    expect(screen.queryByText("src/app.ts")).toBeNull();
     expect(screen.getByText("All done")).toBeTruthy();
   });
 

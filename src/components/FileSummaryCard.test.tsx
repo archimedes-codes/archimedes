@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import FileSummaryCard from "./FileSummaryCard";
 
 /** Build a single-hunk unified patch from added/removed content lines. */
@@ -22,11 +22,11 @@ describe("FileSummaryCard", () => {
       />,
     );
     expect(screen.getByText("2 files changed")).toBeTruthy();
-    // The header total AND file 1's own stats are both `+2` (the fixture's
-    // first file matches the total) — both render.
-    expect(screen.getAllByText("+2")).toHaveLength(2);
+    // The header totals render while collapsed.
+    expect(screen.getByText("+2")).toBeTruthy();
     expect(screen.getByText("−4")).toBeTruthy();
-    // Each file row shows its path + stats.
+    // Expand to check the per-file rows.
+    fireEvent.click(screen.getByRole("button"));
     const rowA = screen.getByText("src/a.ts").parentElement!;
     expect(rowA.textContent).toContain("+2");
     expect(rowA.textContent).toContain("−1");
@@ -40,7 +40,10 @@ describe("FileSummaryCard", () => {
       <FileSummaryCard diffs={[{ path: "src/a.ts", patch: patch(["x"], ["y"]) }]} />,
     );
     expect(screen.getByText("1 file changed")).toBeTruthy();
-    // Exactly one `h-8` file row.
+    // Collapsed by default: no rows yet.
+    expect(container.querySelectorAll(".h-8")).toHaveLength(0);
+    // Expand to check the single row.
+    fireEvent.click(screen.getByRole("button"));
     expect(container.querySelectorAll(".h-8")).toHaveLength(1);
     expect(screen.getByText("src/a.ts")).toBeTruthy();
   });
@@ -52,9 +55,9 @@ describe("FileSummaryCard", () => {
       />,
     );
     expect(screen.getByText("1 file changed")).toBeTruthy();
-    // Header total and the file row both read +0 −0.
-    expect(screen.getAllByText("+0")).toHaveLength(2);
-    expect(screen.getAllByText("−0")).toHaveLength(2);
+    // Header totals read +0 −0.
+    expect(screen.getAllByText("+0")).toHaveLength(1);
+    expect(screen.getAllByText("−0")).toHaveLength(1);
   });
 
   it("dedupes by path (last wins) before computing stats", () => {
@@ -69,12 +72,30 @@ describe("FileSummaryCard", () => {
       />,
     );
     expect(screen.getByText("1 file changed")).toBeTruthy();
-    // The LATEST patch wins: +2 −3 (header total = the single file's
-    // stats, so each appears twice: header + row), and the superseded
-    // +1 −1 is gone.
-    expect(screen.getAllByText("+2")).toHaveLength(2);
-    expect(screen.getAllByText("−3")).toHaveLength(2);
+    // The LATEST patch wins: header total +2 −3.
+    expect(screen.getAllByText("+2")).toHaveLength(1);
+    expect(screen.getAllByText("−3")).toHaveLength(1);
     expect(screen.queryByText("+1")).toBeNull();
     expect(screen.queryByText("−1")).toBeNull();
+  });
+
+  it("starts collapsed and toggles open on click", () => {
+    render(
+      <FileSummaryCard
+        diffs={[{ path: "src/a.ts", patch: patch(["x"], ["y"]) }]}
+      />,
+    );
+    // Collapsed by default: the file row is not in the DOM.
+    expect(screen.queryByText("src/a.ts")).toBeNull();
+    const button = screen.getByRole("button");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    // Click to expand.
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("src/a.ts")).toBeTruthy();
+    // Click again to collapse.
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("src/a.ts")).toBeNull();
   });
 });

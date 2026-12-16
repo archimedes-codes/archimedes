@@ -760,11 +760,12 @@ describe("ChatStream — the compaction indicator (ADR 0045)", () => {
     });
     render(<ChatStream />);
     await flush();
-    // The LATEST patch wins: +2 −3 (header total = the single file's
-    // stats, so each appears twice: header + row); the superseded
-    // +1 −1 is not counted.
+    // The LATEST patch wins: +2 −3 (header totals), and the superseded
+    // +1 −1 is not counted. The card starts COLLAPSED (the per-file rows are
+    // one click away, not printed at full height), so only the header's totals
+    // render until it is expanded.
     expect(screen.getByText("1 file changed")).toBeTruthy();
-    expect(screen.getAllByText("−3")).toHaveLength(2);
+    expect(screen.getAllByText("−3")).toHaveLength(1);
     expect(screen.queryByText("+1")).toBeNull();
     expect(screen.queryByText("−1")).toBeNull();
   });

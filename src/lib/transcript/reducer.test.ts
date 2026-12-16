@@ -289,6 +289,184 @@ describe("src/lib/transcript", () => {
     });
   });
 
+  // THE EXTERNAL-HARNESS VOCABULARY MAP (see `canonicalTool.ts` for the wire
+  // facts). An ACP harness (agy) announces tool calls with its OWN names
+  // (`run_command`, `read_file`, `edit_file`, …) and PascalCase args; the
+  // reducer must rewrite them onto the house vocabulary (`bash`, `read`,
+  // `edit`, … + `command`/`path`/`edits[]`) so the transcript's tables (verb,
+  // icon, file chip, change stat) house them like native rows. The gate is the
+  // presence of `name` — native frames never carry it, so they are no-ops.
+  describe("applySessionUpdate — external-harness vocabulary map", () => {
+    it("maps an agy run_command announce onto bash with the house `command`", () => {
+      const [msg] = applySessionUpdate(
+        [],
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc1",
+          title: "ls -la && git status",
+          name: "run_command",
+          args: { CommandLine: "ls -la && git status", WaitMsBeforeAsync: 5000 },
+          status: "completed",
+        },
+        100,
+      );
+      if (msg?.kind !== "tool-call") throw new Error("no tool-call message");
+      expect(msg.title).toBe("bash");
+      expect(msg.rawInput).toEqual({ command: "ls -la && git status" });
+    });
+
+    it("maps an agy read_file announce onto read with offset + COUNT limit", () => {
+      const [msg] = applySessionUpdate(
+        [],
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc1",
+          title: "File /x/SKILL.md",
+          name: "read_file",
+          args: { Path: "/x/SKILL.md", StartLine: 1, EndLine: 100 },
+          status: "completed",
+        },
+        100,
+      );
+      if (msg?.kind !== "tool-call") throw new Error("no tool-call message");
+      expect(msg.title).toBe("read");
+      expect(msg.rawInput).toEqual({ path: "/x/SKILL.md", offset: 1, limit: 100 });
+    });
+
+    it("maps an agy edit_file announce onto edit with one edits[] entry", () => {
+      const [msg] = applySessionUpdate(
+        [],
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc1",
+          title: "File src/a.ts",
+          name: "edit_file",
+          args: { Path: "src/a.ts", Target: "old", Replacement: "new" },
+          status: "completed",
+        },
+        100,
+      );
+      if (msg?.kind !== "tool-call") throw new Error("no tool-call message");
+      expect(msg.title).toBe("edit");
+      expect(msg.rawInput).toEqual({
+        path: "src/a.ts",
+        edits: [{ oldText: "old", newText: "new" }],
+      });
+    });
+
+    it("maps the agy settle frame too (a resumed transcript stays housed)", () => {
+      // The announce and the settle can arrive in SEPARATE turns; the settle
+      // frame carries the same `name` + `args`, so mapping it here is what
+      // keeps a row written by the settle from rendering as a wrench.
+      const [msg] = applySessionUpdate(
+        [],
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc1",
+          title: "Run manage_task",
+          name: "manage_task",
+          args: { Action: "list" },
+          status: "completed",
+        },
+        100,
+      );
+      if (msg?.kind !== "tool-call") throw new Error("no tool-call message");
+      expect(msg.title).toBe("manage_task");
+      expect(msg.rawInput).toEqual({ Action: "list" });
+    });
+
+    it("leaves a NATIVE frame (no `name`) byte-identical — the gate is the name", () => {
+      const [msg] = applySessionUpdate(
+        [],
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc1",
+          title: "bash",
+          rawInput: { command: "ls" },
+          status: "completed",
+        },
+        100,
+      );
+      if (msg?.kind !== "tool-call") throw new Error("no tool-call message");
+      expect(msg.title).toBe("bash");
+      expect(msg.rawInput).toEqual({ command: "ls" });
+    });
+
+    it("leaves an UNMAPPED name's frame untouched (a future harness tool is not guessed)", () => {
+      const [msg] = applySessionUpdate(
+        [],
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc1",
+          title: "Run some_future_tool",
+          name: "some_future_tool",
+          args: { x: 1 },
+          status: "completed",
+        },
+        100,
+      );
+      if (msg?.kind !== "tool-call") throw new Error("no tool-call message");
+      expect(msg.title).toBe("Run some_future_tool");
+    });
+
+    it("maps inside applySessionUpdateBatch identically to the folded path", () => {
+      const batched = applySessionUpdateBatch(
+        [],
+        [
+          {
+            sessionUpdate: "tool_call",
+            toolCallId: "tc1",
+            title: "ls",
+            name: "run_command",
+            args: { CommandLine: "ls" },
+            status: "completed",
+          },
+        ],
+        100,
+      );
+      if (batched[0]?.kind !== "tool-call") throw new Error("no tool-call message");
+      expect(batched[0].title).toBe("bash");
+      expect(batched[0].rawInput).toEqual({ command: "ls" });
+    });
+  });
+
+  describe("rowToMessages — external-harness vocabulary map", () => {
+    it("hydrates a persisted agy row onto the house vocabulary", () => {
+      // A row written by an external harness carries the same `name`/`args`
+      // the wire did; hydrate must run the SAME map so a resumed transcript
+      // shows housed rows, not wrench icons.
+      const [msg] = rowToMessages(
+        toolRow({
+          toolCallId: "tc1",
+          title: "File src/a.ts",
+          name: "edit_file",
+          args: { Path: "src/a.ts", Target: "old", Replacement: "new" },
+          status: "completed",
+        }),
+      );
+      if (msg?.kind !== "tool-call") throw new Error("no tool-call message");
+      expect(msg.title).toBe("edit");
+      expect(msg.rawInput).toEqual({
+        path: "src/a.ts",
+        edits: [{ oldText: "old", newText: "new" }],
+      });
+    });
+
+    it("hydrates a native row (no `name`) untouched", () => {
+      const [msg] = rowToMessages(
+        toolRow({
+          toolCallId: "tc1",
+          title: "bash",
+          rawInput: { command: "ls" },
+          status: "completed",
+        }),
+      );
+      if (msg?.kind !== "tool-call") throw new Error("no tool-call message");
+      expect(msg.title).toBe("bash");
+      expect(msg.rawInput).toEqual({ command: "ls" });
+    });
+  });
+
   describe("isStaleCompactionStart", () => {
     it("filters active compaction event when session is stalled", () => {
       const activeCompaction: AcpSessionUpdate = {

@@ -87,10 +87,23 @@ export function groupConsecutiveFileWrites(
   for (const m of messages) {
     if (isWorkMessage(m)) {
       run.push(m);
-    } else {
-      flush();
-      units.push({ kind: "single", message: m });
+      continue;
     }
+    // A standalone `diff` message (the ACP `ToolCallContent::Diff` channel
+    // external harnesses like agy attach to their edit calls) is NOT a work
+    // step, NOT a run-breaker, and NOT a row: it is the SAME change the
+    // tool-call row already carries. Skipping it WITHOUT flushing is the whole
+    // fix for two complaints at once — flushing split one
+    // thought+tools+edits stretch into two groups and left the thought outside
+    // the collapsible `Working` card ("thinking doesn't collapse"), and
+    // emitting it as a `single` rendered an always-expanded `DiffBlock` per
+    // file ("automatically expands every single file it edits"). The diff is
+    // one click away in the tool-call card's own body, and the turn's file
+    // list lives in the collapsible `FileSummaryCard`. A REAL break
+    // (agent-text, user) still flushes and emits, exactly as before.
+    if (m.kind === "diff") continue;
+    flush();
+    units.push({ kind: "single", message: m });
   }
   flush();
   return units;

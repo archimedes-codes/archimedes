@@ -7,6 +7,7 @@ import type {
   ToolCallContent,
 } from "../tauri";
 import type { DiffRef, Message, ToolCallUiStatus } from "../sessionTypes";
+import { canonicalizeToolCall, type ToolCallWireFrame } from "./canonicalTool";
 import { diffMessages } from "./identity";
 import { tagMessageRowId } from "./unitKeys";
 
@@ -320,6 +321,26 @@ function appendToMessage(
  *   SHRINK the array, and it returns the SAME reference when nothing matched.
  * - unknown update types: ignored (forward-compat).
  */
+/**
+ * Map an external-harness tool frame onto the house vocabulary (see
+ * `canonicalTool.ts` for the wire facts this rests on). Returns a shallow clone
+ * with the house `title` + `rawInput` when the frame carries a mapped `name`,
+ * and the ORIGINAL frame untouched otherwise — native frames (which never carry
+ * `name`), house-titled frames, and unmapped future tools are all no-ops, so
+ * this is safe on every session in the store.
+ *
+ * The settle frame is covered too, and that is not redundancy: an external
+ * harness can settle a call it announced in an earlier turn (or the announce
+ * row can predate this map), and the settle frame carries the same `name` +
+ * `args` — mapping it here is what keeps a RESUMED transcript's rows housed
+ * instead of only the live ones.
+ */
+function mapToolCallFrame(update: ToolCallWireFrame): ToolCallWireFrame {
+  const canonical = canonicalizeToolCall(update);
+  if (canonical === undefined) return update;
+  return { ...update, title: canonical.title, rawInput: canonical.rawInput };
+}
+
 export function applySessionUpdate(
   messages: Message[],
   update: AcpSessionUpdate,
@@ -370,42 +391,48 @@ export function applySessionUpdate(
     }
 
     case "tool_call": {
-      const diffs = extractDiffs(update.content);
+      // `update` is narrowed to the `tool_call` variant by the switch, so the
+      // external-harness vocabulary map (`canonicalTool.ts`) can rewrite it
+      // before a single field is read. The rebind shadows the parameter for the
+      // rest of this block; every read below is the MAPPED frame.
+      const mapped = mapToolCallFrame(update);
+      const diffs = extractDiffs(mapped.content);
       const msg: Message = {
         kind: "tool-call",
-        id: update.toolCallId,
-        title: update.title ?? update.toolCallId,
-        status: mapStatus(update.status),
+        id: mapped.toolCallId,
+        title: mapped.title ?? mapped.toolCallId,
+        status: mapStatus(mapped.status),
         diff: diffs[0],
-        rawInput: update.rawInput,
-        rawOutput: update.rawOutput,
-        startedAt: readStartedAt(update.tool_started_at),
+        rawInput: mapped.rawInput,
+        rawOutput: mapped.rawOutput,
+        startedAt: readStartedAt(mapped.tool_started_at),
         // An announce can itself be a settle in one frame (a call that already finished before
         // the client saw it), so the end is stamped here under the same predicate the update
         // arms use rather than assumed absent.
-        endedAt: isSettlingStatus(update.status) ? at : undefined,
+        endedAt: isSettlingStatus(mapped.status) ? at : undefined,
         at,
       };
       return [...messages, msg, ...diffMessages(diffs, at)];
     }
 
     case "tool_call_update": {
-      const diffs = extractDiffs(update.content);
+      const mapped = mapToolCallFrame(update);
+      const diffs = extractDiffs(mapped.content);
       const index = messages.findIndex(
-        (m) => m.kind === "tool-call" && m.id === update.toolCallId,
+        (m) => m.kind === "tool-call" && m.id === mapped.toolCallId,
       );
       if (index === -1) {
         // Update for a tool call we never saw: treat it as a new one.
         const msg: Message = {
           kind: "tool-call",
-          id: update.toolCallId,
-          title: update.title ?? update.toolCallId,
-          status: mapStatus(update.status),
+          id: mapped.toolCallId,
+          title: mapped.title ?? mapped.toolCallId,
+          status: mapStatus(mapped.status),
           diff: diffs[0],
-          rawInput: update.rawInput,
-          rawOutput: update.rawOutput,
-          startedAt: readStartedAt(update.tool_started_at),
-          endedAt: isSettlingStatus(update.status) ? at : undefined,
+          rawInput: mapped.rawInput,
+          rawOutput: mapped.rawOutput,
+          startedAt: readStartedAt(mapped.tool_started_at),
+          endedAt: isSettlingStatus(mapped.status) ? at : undefined,
           at,
         };
         return [...messages, msg, ...diffMessages(diffs, at)];
@@ -420,17 +447,17 @@ export function applySessionUpdate(
       // a second start.
       const updated: Message = {
         ...prev,
-        title: update.title ?? prev.title,
-        status: update.status ? mapStatus(update.status) : prev.status,
+        title: mapped.title ?? prev.title,
+        status: mapped.status ? mapStatus(mapped.status) : prev.status,
         diff: diffs[0] ?? prev.diff,
-        rawInput: update.rawInput ?? prev.rawInput,
-        rawOutput: update.rawOutput ?? prev.rawOutput,
+        rawInput: mapped.rawInput ?? prev.rawInput,
+        rawOutput: mapped.rawOutput ?? prev.rawOutput,
         // THE END. `at` is the announce instant and this spread never re-stamps it, so without
         // this line a live row records when a call BEGAN and nothing about when it finished.
         //
         // `?? prev.endedAt` is not decoration: a partial `tool_call_update` (still running) must
         // not WIPE an end already recorded, and the same id can be settled more than once.
-        endedAt: isSettlingStatus(update.status) ? at : prev.endedAt,
+        endedAt: isSettlingStatus(mapped.status) ? at : prev.endedAt,
       };
       const next = [...messages];
       next[index] = updated;
@@ -497,7 +524,12 @@ export function applySessionUpdateBatch(
     }
   };
 
-  for (const update of updates) {
+  for (const incoming of updates) {
+    const update =
+      incoming.sessionUpdate === "tool_call" ||
+      incoming.sessionUpdate === "tool_call_update"
+        ? mapToolCallFrame(incoming)
+        : incoming;
     switch (update.sessionUpdate) {
       case "agent_message_chunk": {
         const content = update.content;
@@ -687,7 +719,30 @@ function hydrateRow(row: MessageRow): Message[] {
         typeof payload.toolCallId === "string"
           ? payload.toolCallId
           : (row.messageKey ?? "unknown");
-      const title = typeof payload.title === "string" ? payload.title : id;
+      // The SAME vocabulary map the live arms run, applied to the persisted
+      // row: a tool-call row written before the map shipped (or by a harness
+      // whose announce carried only a display title) must hydrate into the same
+      // housed rows a live one does, or a resumed session shows wrench icons
+      // and raw titles the live transcript has already replaced. The frame is
+      // rebuilt from the row's own keys — the payload carries the same
+      // `name`/`args` the wire did (the engine's `merge_json` is additive).
+      const persistedFrame: ToolCallWireFrame = {
+        sessionUpdate: "tool_call",
+        toolCallId: id,
+        ...(typeof payload.title === "string" ? { title: payload.title } : {}),
+        ...(typeof payload.name === "string" ? { name: payload.name } : {}),
+        ...(payload.args !== undefined ? { args: payload.args } : {}),
+        ...(payload.rawInput !== undefined ? { rawInput: payload.rawInput } : {}),
+        rawOutput: payload.rawOutput,
+        content: payload.content as ToolCallContent[] | undefined,
+        status: payload.status as AcpToolCallStatus | undefined,
+        ...(typeof payload.tool_started_at === "number"
+          ? { tool_started_at: payload.tool_started_at }
+          : {}),
+      };
+      const mapped = mapToolCallFrame(persistedFrame);
+      const title =
+        typeof mapped.title === "string" ? mapped.title : id;
       const diffs = extractDiffs(
         payload.content as ToolCallContent[] | undefined,
       );
@@ -697,7 +752,7 @@ function hydrateRow(row: MessageRow): Message[] {
         title,
         status: mapPersistedStatus(payload.status as AcpToolCallStatus | undefined),
         diff: diffs[0],
-        rawInput: payload.rawInput,
+        rawInput: mapped.rawInput ?? payload.rawInput,
         rawOutput: payload.rawOutput,
         // The engine's announce stamp, read off the persisted payload. `payloadJson` is disk
         // bytes parsed defensively, so this goes through `readStartedAt` rather than a cast.

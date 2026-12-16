@@ -13,6 +13,7 @@ import {
   DownloadIcon,
   MessageCircleQuestionIcon,
   ListTodoIcon,
+  SendIcon,
   SparklesIcon,
   WandSparklesIcon,
   BotIcon,
@@ -179,9 +180,15 @@ export function summarizeToolCall(title: string, rawInput: unknown): string | un
       return truncate(bundled ? `${name} → ${basenameOfPath(bundled)}` : name, SUMMARY_BUDGET);
     }
     case "manage_todo_list":
-      return str("operation") === undefined
-        ? undefined
-        : truncate(str("operation") as string, SUMMARY_BUDGET);
+      // The native todo board reads its `operation`; an external harness's
+      // `update_steps` is re-titled onto this title by `canonicalTool.ts` and
+      // carries a `steps[]` list instead, so the count is the informative
+      // header there (`3 steps`, not a JSON dump).
+      if (str("operation") !== undefined)
+        return truncate(str("operation") as string, SUMMARY_BUDGET);
+      if (Array.isArray(input.steps))
+        return `${input.steps.length} steps`;
+      return undefined;
     // The harness's compaction card (issue #90): the trigger is the only thing
     // worth the header, and the raw reason string is not prose. Exhaustive —
     // a fourth reason fails `pnpm build` (TS2322 on the never arm), so the
@@ -208,6 +215,30 @@ export function summarizeToolCall(title: string, rawInput: unknown): string | un
       if (task) return truncate(task, 60);
       const tasks = input.tasks;
       return Array.isArray(tasks) ? `${tasks.length} tasks` : undefined;
+    }
+    // The external-harness handles `canonicalTool.ts` mints (measured shapes:
+    // `invoke_subagent` carries `Prompt`/`Role`, `manage_task` and
+    // `manage_subagents` carry an `Action`, `send_message` carries `Message` +
+    // `Recipient`). The prompt/action is the one informative fragment; the raw
+    // JSON dump these would otherwise fall through to is denser and reads worse.
+    case "invoke_subagent": {
+      const prompt = str("Prompt");
+      if (prompt) return truncate(prompt, 60);
+      const role = str("Role");
+      return role === undefined ? undefined : truncate(role, 60);
+    }
+    case "manage_task":
+    case "manage_subagents": {
+      const action = str("Action");
+      return action === undefined ? undefined : truncate(action, SUMMARY_BUDGET);
+    }
+    case "send_message": {
+      const recipient = str("Recipient");
+      const message = str("Message");
+      if (message !== undefined && recipient !== undefined)
+        return truncate(`→ ${recipient}: ${message}`, SUMMARY_BUDGET);
+      if (message !== undefined) return truncate(message, SUMMARY_BUDGET);
+      return recipient === undefined ? undefined : truncate(recipient, SUMMARY_BUDGET);
     }
     case "mcp": {
       const tool = str("tool");
@@ -616,6 +647,17 @@ const VERBS: Record<string, { completed: string; running: string }> = {
   get_search_content: { completed: "Read", running: "Reading" },
   ask: { completed: "Asked", running: "Asking" },
   manage_todo_list: { completed: "Todos", running: "Updating todos" },
+  // The external-harness (ACP) tools `canonicalTool.ts` re-titles onto a stable
+  // handle, so an agy `invoke_subagent` / `manage_task` / `send_message` /
+  // `manage_subagents` row reads like a housed verb instead of the raw
+  // `Run <tool>` display title (which matched none of these tables and fell
+  // through to the wrench icon). `update_steps` and `ask_question` do NOT need
+  // entries here — the map re-titles them onto `manage_todo_list` and `ask`,
+  // which are already housed above.
+  invoke_subagent: { completed: "Delegated", running: "Delegating" },
+  manage_task: { completed: "Tasks", running: "Updating tasks" },
+  send_message: { completed: "Sent message", running: "Sending message" },
+  manage_subagents: { completed: "Subagents", running: "Managing subagents" },
   list_skills: { completed: "Skills", running: "Listing skills" },
   list_agents: { completed: "Listed Agents", running: "Listing Agents" },
   read_skill: { completed: "Skill", running: "Loading skill" },
@@ -668,6 +710,16 @@ const TOOL_ICONS: Record<string, LucideIcon> = {
   get_search_content: ArchiveIcon,
   ask: MessageCircleQuestionIcon,
   manage_todo_list: ListTodoIcon,
+  // The external-harness handles `canonicalTool.ts` mints (see the `VERBS`
+  // comment for why these four are housed and `update_steps` / `ask_question`
+  // are not). `invoke_subagent` wears the bot glyph the native `subagent` row
+  // wears; it is deliberately NOT re-titled onto `subagent` itself, because
+  // that title dispatches to `SubagentDelegatingCard`, which tracks children
+  // through the subagents store an external delegate never lands in.
+  invoke_subagent: BotIcon,
+  manage_task: ClipboardListIcon,
+  send_message: SendIcon,
+  manage_subagents: BotIcon,
   list_skills: SparklesIcon,
   list_agents: BotIcon,
   read_skill: WandSparklesIcon,
