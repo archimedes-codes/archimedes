@@ -495,7 +495,7 @@ jobs:
   # one answer.
   scripts:
     name: Shell scripts
-    runs-on: ubuntu-latest
+    runs-on: avrea-ubuntu-latest-2-vcpu
     env:
       # NOT for a live census — this job runs none any more. The live check moved
       # into `lint-test-build`, which is the job that runs `cargo test`, and it
