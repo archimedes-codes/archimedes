@@ -27,10 +27,10 @@
 //!   This file adds no second check; a duplicated cap is a cap that drifts.
 //! * **The digest is the composer's.** What this verb writes is what
 //!   `chat_memory_digest_block` renders into the next Chat session's prompt, newest
-//!   first. Both sides go through `Db::list_chat_memories` under the same key, which
-//!   is why the index-0 spelling in `host_dispatch.rs` is load-bearing rather than
-//!   cosmetic: a different index here and there is a write into a scope nothing ever
-//!   queries, and no test can see it without asserting on both sides.
+//!   first. Both sides read the table through
+//!   `SessionManager::chat_memory_workspace_key` — the one door that owns the scope,
+//!   and the key `host_dispatch.rs` hands this verb — so a write here lands in the
+//!   scope the digest queries.
 //! * **No `details` key.** The payload is a payload the model just sent, and
 //!   `src/lib/toolDetailsRegistry.test.ts` freezes the producer-key tuple at 40
 //!   names — `write_artifact` answers with meta and no echo for the same reason. The
@@ -56,9 +56,11 @@ use crate::storage::{Db, HostToolError};
 /// stands after the write — read back on the SAME blocking-pool task as the insert,
 /// so the sentence can never name a count a concurrent write moved between the two.
 /// The `N of M` form is not decoration: the three caps do not compose
-/// (`MAX_CHAT_MEMORIES * MAX_CHAT_MEMORY_BYTES` is ~5.7 KB against a 2 KB digest
-/// ceiling), so the row count a person sees in Settings is not the count that
-/// reaches a prompt, and a sentence that said only "remembered" would hide that.
+/// (`MAX_CHAT_MEMORIES * MAX_CHAT_MEMORY_BYTES` is ~5 KB of body against a 2 KB
+/// digest ceiling, and the ceiling binds at six rows — the arithmetic is written
+/// out in `agent/session/chat_memory.rs`), so the row count a person sees in
+/// Settings is not the count that reaches a prompt, and a sentence that said only
+/// "remembered" would hide that.
 pub(super) async fn remember(
     db: &Arc<Db>,
     workspace_key: &str,

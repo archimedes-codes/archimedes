@@ -19,9 +19,9 @@ import {
  *     (it keeps the user's text on screen and needs to know the write did not land),
  *     and `load` deliberately does NOT rethrow because it runs from a mount effect.
  *  2. **The optimistic paint.** `update` shows the typed body BEFORE the command
- *     answers, and a refusal leaves that text standing rather than restoring the
- *     previous body. No existing store demonstrates this shape, so this file is its
- *     first owner — see `chatMemories.ts`'s header for why the panel needs it.
+ *     answers, and a refusal RE-SYNCS the row from the table rather than leaving the
+ *     rejected text painted. No existing store demonstrates this shape, so this file
+ *     is its first owner — see `chatMemories.ts`'s header for why the panel needs it.
  *
  * THE MOCK IS THE BARREL, spread as every other store mocker does: the store imports
  * the four WRAPPERS (never the command module), and the real ones call `invoke`,
@@ -190,21 +190,31 @@ describe("useChatMemories.update", () => {
     expect(mocked.update).toHaveBeenCalledWith(1, "  padded  ");
   });
 
-  it("lands a refusal in `error`, RETHROWS, and leaves the user's text on screen", async () => {
+  it("lands a refusal in `error`, RETHROWS, and re-syncs the row from the table", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     useChatMemories.setState({ memories: TWO_ROWS });
-    mocked.update.mockRejectedValue(refusal("chat memory 1: empty body"));
+    mocked.list.mockResolvedValue(TWO_ROWS);
+    mocked.update.mockRejectedValue(refusal("chat memory 1: body over 256 bytes"));
     // The rethrow is the contract: the panel's row editor keeps its draft open and
     // needs to know the write did not land (`tasks.ts::setTaskTags`'s pattern —
     // `error` for the surfaces that read it, the rejection for the caller).
     await expect(
-      useChatMemories.getState().update(1, ""),
+      useChatMemories.getState().update(1, "a body over the cap"),
     ).rejects.toBeDefined();
-    expect(useChatMemories.getState().error).toBe("chat memory 1: empty body");
-    // THE RESTORE IS NOT TO THE OLD VALUE. The row keeps what the user typed, so a
-    // refusal never destroys the sentence they were trying to write; the disagreement
-    // a later re-read finds is the one worth showing.
-    expect(useChatMemories.getState().memories.find((r) => r.id === 1)?.body).toBe("");
+    expect(useChatMemories.getState().error).toBe(
+      "chat memory 1: body over 256 bytes",
+    );
+    // THE ROW SHOWS WHAT IS STORED, because the panel re-reads ONLY on mount and
+    // `SettingsPage` has no save button — so a refusal that left the typed body
+    // painted would keep it on screen indefinitely while the prompt carries the
+    // stored one. `error` is what explains the refusal, so the row is free to tell
+    // the truth — and the sentence SURVIVES the re-read, which is the ordering the
+    // store's header states (`load` clears `error` on the way in).
+    expect(useChatMemories.getState().memories).toEqual(TWO_ROWS);
+    expect(useChatMemories.getState().memories.find((r) => r.id === 1)?.body).toBe(
+      "use pnpm build",
+    );
+    expect(mocked.list).toHaveBeenCalledOnce();
     expect(logged).toHaveBeenCalledOnce();
     logged.mockRestore();
   });

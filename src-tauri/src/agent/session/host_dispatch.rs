@@ -77,18 +77,10 @@ impl SessionManager {
         // other pre-spawn reads (`db`, `wm`, `origin_for_exec`) and moved in as an
         // owned `Option<String>`.
         //
-        // INDEX 0 IS THE RULE, and it is the index `start_chat_session`'s digest read
-        // takes: `chat_workspace_cwd_keys` returns TWO spellings, canonical FIRST, and
-        // canonical is what `ensure_chat_workspace` returns and therefore what every
-        // well-behaved row stores — the same choice that function spells out at its
-        // own call. Taking the second would write memories under a key the digest
-        // never queries: a SILENTLY EMPTY DIGEST, the failure mode
-        // `Db::chat_scratchpad_session_ids`'s docblock spends a dozen lines on.
-        // `None` here (no Chat workspace wired, or a non-Chat tenant) is threaded
-        // through as `None` and the memory verb refuses on it; no other verb reads it.
-        let memory_workspace_key = self
-            .chat_workspace_cwd_keys()
-            .and_then(|keys| keys.into_iter().next());
+        // The door supplies the index rule and the spelling; `None` here (no Chat
+        // workspace wired, or a non-Chat tenant) is threaded through as `None` and the
+        // memory verb refuses on it — no other verb reads it.
+        let memory_workspace_key = self.chat_memory_workspace_key();
         tokio::spawn(async move {
             // The executors answer `Result<ToolResult, String>` and the frame
             // carries exactly that, because the crate has no idea what a host

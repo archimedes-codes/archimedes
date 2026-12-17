@@ -522,14 +522,12 @@ impl SessionManager {
         let file_policy = settings
             .chat
             .effective_file_policy_for_tools(Some(&enabled_tools));
-        // THE MEMORY READ, the same key rule and the same degradation as
-        // `chat_session.rs`'s start path: `chat_workspace_cwd_keys()[0]`, the
-        // CANONICAL spelling, and a failure that leaves the Scratchpad started
-        // WITHOUT a digest rather than refusing it — a push and a start are both
-        // best-effort, and a refused re-attach would be the worse of the two.
+        // THE MEMORY READ, the same degradation as `chat_session.rs`'s start path: a
+        // failure leaves the Scratchpad started WITHOUT a digest rather than refusing
+        // it — a push and a start are both best-effort, and a refused re-attach would
+        // be the worse of the two. The key comes from the door that owns the scope.
         let memories = self
-            .chat_workspace_cwd_keys()
-            .and_then(|keys| keys.into_iter().next())
+            .chat_memory_workspace_key()
             .map(|key| {
                 let read_db = db.clone();
                 tauri::async_runtime::spawn_blocking(move || read_db.list_chat_memories(&key))

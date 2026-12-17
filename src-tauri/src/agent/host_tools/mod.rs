@@ -114,10 +114,10 @@ pub(crate) struct HostToolContext {
     /// become another's.
     ///
     /// Set at BOTH construction sites: `agent/session/host_dispatch.rs` (production,
-    /// from `SessionManager::chat_workspace_cwd_keys()` index 0 — the CANONICAL
-    /// spelling `start_chat_session`'s digest read takes, so the write, the injection
-    /// and the panel agree) and [`run`]'s test door, which passes `None` unless a case
-    /// builds a context with a key through [`run_with_ctx`] itself.
+    /// from `SessionManager::chat_memory_workspace_key` — the ONE door that owns the
+    /// Chat memory scope, so the write, the injection and the panel agree) and
+    /// [`run`]'s test door, which passes `None` unless a case builds a context with a
+    /// key through [`run_with_ctx`] itself.
     pub workspace_key: Option<String>,
 }
 

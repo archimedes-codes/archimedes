@@ -185,13 +185,14 @@ const DIGEST_BODY_CEILING: usize = Db::MAX_CHAT_MEMORY_DIGEST_BYTES;
 ///
 /// ```text
 /// DIGEST_FRAME_OVERHEAD + MAX_CHAT_MEMORIES * (MAX_CHAT_MEMORY_BYTES + line overhead + 1)
-///   = 143 + 20 * 297 = 6083 bytes, against a 2048 ceiling
+///   = 171 + 20 * (256 + 30 + 1) = 171 + 20 * 287 = 5911 bytes, against a 2048 ceiling
 /// ```
 ///
 /// So the per-line check in the loop below is the bound that ACTUALLY holds the
-/// ceiling, and the row cap never does on its own. The consequence is stated here
-/// rather than discovered later: a digest of twenty maximum-size memories renders
-/// as the newest ones that fit, each line whole or cut with a marker, and the
+/// ceiling, and the row cap never does on its own — SIX maximum-size rows fit
+/// (`171 + 6 * 287 = 1893`) and the seventh does not (`2180`). The consequence is
+/// stated here rather than discovered later: a digest of twenty maximum-size memories
+/// renders as the newest ones that fit, each line whole or cut with a marker, and the
 /// memories that fall away are the OLDEST — the order `Db::list_chat_memories`
 /// answers them in, so the newest fact about a person is the one that survives.
 const DIGEST_ROW_BUDGET: usize = Db::MAX_CHAT_MEMORY_BYTES;
@@ -314,14 +315,14 @@ pub(super) fn chat_memory_digest_block(
             line.push_str(&wrap_untrusted_memory(body));
         }
         if spent + line.len() > DIGEST_BODY_CEILING {
-            // NOT unreachable: twenty bodies at the writer's cap are 6083 bytes of
+            // NOT unreachable: twenty bodies at the writer's cap are 5911 bytes of
             // render against a 2048 ceiling (the arithmetic is written out above
-            // [`DIGEST_ROW_BUDGET`]), so this is the check that holds the ceiling
-            // and what stops at it is the OLDEST row in read order. Breaking rather
-            // than cutting is deliberate: a line that cannot fit is dropped whole,
-            // so a memory is never rendered as a fragment of itself in the middle
-            // of the block — the per-BODY cut above is for a single over-long
-            // memory, not for a row with no room left.
+            // [`DIGEST_ROW_BUDGET`], and only six of them fit), so this is the check
+            // that holds the ceiling and what stops at it is the OLDEST row in read
+            // order. Breaking rather than cutting is deliberate: a line that cannot
+            // fit is dropped whole, so a memory is never rendered as a fragment of
+            // itself in the middle of the block — the per-BODY cut above is for a
+            // single over-long memory, not for a row with no room left.
             break;
         }
         block.push_str(&line);
@@ -819,8 +820,8 @@ mod tests {
         );
         // HOW MANY actually render is set by whichever bound bites first, and on a
         // 64-byte fixture it is the CEILING, not the row cap: the block's frame is
-        // 143 bytes and each line costs 114, so nineteen lines fit inside 2048 and
-        // the twentieth does not. Asserting the row cap here would be asserting a
+        // 171 bytes and each line costs 114, so sixteen lines fit inside 2048 and
+        // the seventeenth does not. Asserting the row cap here would be asserting a
         // number this fixture never reaches — the fixture that pins the row cap is
         // the one below, whose bodies are small enough for twenty to fit.
         let expected_by_size = (Db::MAX_CHAT_MEMORY_DIGEST_BYTES - super::DIGEST_FRAME_OVERHEAD)
@@ -892,15 +893,15 @@ mod tests {
         );
 
         // And the ceiling is a real ceiling rather than one that could never bite:
-        // forty bodies at the write's own cap would blow straight through it if the
-        // per-row budget were not there.
+        // twenty bodies at the write's own cap are 5911 bytes of render and would
+        // blow straight through it if the per-row budget were not there.
         let uncapped = rows_of(40, Db::MAX_CHAT_MEMORY_BYTES);
         let chat = chat_on();
         let full = chat_memory_digest_block(&chat, &uncapped).expect("rows render a block");
         assert!(
             full.len() <= Db::MAX_CHAT_MEMORY_DIGEST_BYTES,
-            "twenty bodies at MAX_CHAT_MEMORY_BYTES each still stay under the ceiling: \
-             {}",
+            "twenty bodies at MAX_CHAT_MEMORY_BYTES each still stay under the ceiling \
+             (only six of them fit at all): {}",
             full.len()
         );
     }
