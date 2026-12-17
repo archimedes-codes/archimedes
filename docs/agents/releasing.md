@@ -494,8 +494,12 @@ One keypair, held by the owner, never rotated lightly:
   ASCII-armored GnuPG private key (`gpg --export-secret-keys --armor`). `gh
   secret set` has no `--body-file`, so pipe it through command substitution —
   `-b "$(cat key.asc)"` — and never through the terminal.
-* **Public**: the `archimedes-rpm-key.asc` release asset, re-uploaded per tag so
-  the URL in the README's import instructions always resolves.
+* **Public**: `keys/archimedes-rpm-key.asc`, committed. A public key is meant to
+  be public, and a raw repo URL is stable where a per-release asset URL is not —
+  the README's import instructions point at `raw.githubusercontent.com`, so a
+  re-tag cannot break them. Verify the block says `PUBLIC KEY` before committing
+  it: `gpg --export-secret-keys` and `--export` differ by one word and the wrong
+  one is a leak.
 * **Fingerprint**: `F3BC616FF837A07568B9AB1742BC78DD4DB3549A`
   (`Archimedes Release Signing <rpm-signing@archimedes.codes>`, rsa3072, no
   passphrase). A passphrase would need `TAURI_SIGNING_RPM_KEY_PASSPHRASE` too;
@@ -510,7 +514,7 @@ gpg --batch --pinentry-mode loopback --passphrase '' \
   --export-secret-keys --armor <fingerprint> > ~/.archimedes/archimedes-rpm-key.asc
 gh secret set TAURI_SIGNING_RPM_KEY --repo <owner>/<repo> \
   -b "$(cat ~/.archimedes/archimedes-rpm-key.asc)"
-gpg --armor --export <fingerprint> > archimedes-rpm-key.asc   # → release asset
+gpg --armor --export <fingerprint> > keys/archimedes-rpm-key.asc   # → committed
 ```
 
 `tauri-bundler` signs during `tauri build`, BEFORE the minisign signature is

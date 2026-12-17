@@ -115,9 +115,11 @@ Import the release key once and the in-app updater works like any other platform
 
 ```sh
 curl -fsSL -o /tmp/archimedes-rpm-key.asc \
-  https://github.com/archimedes-codes/archimedes/releases/latest/download/archimedes-rpm-key.asc
+  https://raw.githubusercontent.com/archimedes-codes/archimedes/main/keys/archimedes-rpm-key.asc
 rpmkeys --import /tmp/archimedes-rpm-key.asc
 ```
+
+The key is committed at [`keys/archimedes-rpm-key.asc`](keys/archimedes-rpm-key.asc) — a public key is meant to be public, and a raw URL is stable where a release asset's is not.
 
 Verify what you imported before trusting it — `rpmkeys --list` prints the fingerprint, and it must be **`F3BC616FF837A07568B9AB1742BC78DD4DB3549A`** (`Archimedes Release Signing <rpm-signing@archimedes.codes>`). Until you do, install updates with `dnf install ./Archimedes-<version>-1.<arch>.rpm`, which skips the local-package check; the `.deb` and `.AppImage` paths need no key at all.
 
@@ -305,10 +307,11 @@ With `createUpdaterArtifacts: true` in `src-tauri/tauri.conf.json`, every instal
    gh secret set TAURI_SIGNING_RPM_KEY --repo <owner>/<repo> \
      -b "$(cat ~/.archimedes/archimedes-rpm-key.asc)"
 
-   # The PUBLIC half is a release asset, not a repo file, so it can be re-published
-   # per release: upload it once per tag alongside the installers.
-   gpg --armor --export <fingerprint> > archimedes-rpm-key.asc
-   gh release upload vX.Y.Z archimedes-rpm-key.asc
+   # The PUBLIC half is committed — a public key is meant to be public, and a raw
+   # URL is stable where a per-release asset URL is not:
+   gpg --armor --export <fingerprint> > keys/archimedes-rpm-key.asc
+   # verify it is the PUBLIC block and not the private one before committing:
+   grep -q "BEGIN PGP PUBLIC KEY BLOCK" keys/archimedes-rpm-key.asc
    ```
 
    `.github/workflows/release.yml` passes `TAURI_SIGNING_RPM_KEY` (and `TAURI_SIGNING_RPM_KEY_PASSPHRASE`, when the key has one) to the build job, and `tauri-bundler` signs the rpm during `tauri build` — before the minisign signature is computed over the final bytes, so nothing is re-signed afterwards. The publish job then **refuses** a release whose rpm is still unsigned (`compose-updater-manifest.sh --require-rpm-payload`), because an unsigned rpm is a release that looks complete and installs nowhere.
