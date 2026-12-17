@@ -36,10 +36,11 @@ use std::path::{Path, PathBuf};
 use crate::agent::harness::{build_main_prompt, tool_specs, PromptContext};
 use crate::agent::host_tools::host_tool_specs;
 use crate::config::Settings;
+use crate::storage::ChatMemoryRow;
 
+use super::chat_memory::build_chat_scratchpad_system_prompt_with_memory;
 use super::chat_session::build_chat_system_prompt_for;
 use super::chat_tools::effective_chat_session_tools_for;
-use super::scratchpad::build_chat_scratchpad_system_prompt;
 use super::task_assistant::{build_task_assistant_system_prompt, effective_task_assistant_tools};
 
 /// What one live session is pushed: the tool allowlist and the rendered prompt.
@@ -81,7 +82,7 @@ pub(super) async fn push_values_for(
             .filter_map(|(id, row)| row.live.as_ref().map(|l| (id.clone(), l.cwd.clone())))
             .collect()
     };
-    let (task, scratch) = read_tenant_ids(manager).await;
+    let (task, scratch, memories) = read_tenant_ids(manager).await;
     let live: HashSet<String> = ids.iter().cloned().collect();
     let tenant_ids = TenantIds {
         chat_scratchpad: scratch
@@ -97,18 +98,44 @@ pub(super) async fn push_values_for(
             .collect(),
         task_assistant: task.intersection(&live).cloned().collect(),
     };
-    values_via(settings, chat_ids, &tenant_ids, &cwds, ids)
+    values_via(settings, chat_ids, &tenant_ids, &cwds, ids, &memories)
 }
 
-/// Collect the narrowed tenants' marker ids in ONE blocking pass.
+/// Collect the narrowed tenants' marker ids AND the Chat memory digest in ONE
+/// blocking pass.
 ///
 /// A refused read degrades to an EMPTY set rather than aborting the whole push:
 /// the consequence is that the affected sessions are pushed the coding values
 /// (the `chat_ids`-only behaviour this module shipped with), and the push is
 /// best-effort by `save_settings`' own contract. The marker reads are the same
 /// cheap indexed selects `live_chat_session_ids` already does per save.
-async fn read_tenant_ids(manager: &super::SessionManager) -> (HashSet<String>, HashSet<String>) {
+///
+/// THE THIRD ELEMENT IS THE MEMORY ROWS, and they ride the SAME `spawn_blocking`
+/// rather than a second one: one key per Chat tenant installation means one
+/// indexed select, and a push that spawned twice to read a table of at most
+/// `MAX_CHAT_MEMORIES` rows would pay two pool round-trips per Settings save.
+///
+/// A failed memory read degrades to an EMPTY vec and is LOGGED rather than shouted
+/// about like the marker failure below, and the two degradations differ for a
+/// reason worth stating: the marker reads decide WHICH POLICY a Worker gets, so
+/// their failure widens a security window and is printed to stderr; a memory read
+/// fetches TEXT to render INTO a prompt and hides no tenant, so its failure is one
+/// push's digests going missing and belongs in the debug log with the rest of the
+/// best-effort failures this push already absorbs.
+async fn read_tenant_ids(
+    manager: &super::SessionManager,
+) -> (HashSet<String>, HashSet<String>, Vec<ChatMemoryRow>) {
     let db = manager.driver.db.clone();
+    // THE KEY IS RESOLVED HERE, OUTSIDE the blocking task, and it is
+    // `chat_workspace_cwd_keys()[0]` — the CANONICAL spelling, the same index the
+    // start path (`chat_session.rs`), the Chat-Scratchpad start/re-attach
+    // (`scratchpad.rs`) and the write verb's scope all take. A different index
+    // here would be a SILENTLY EMPTY DIGEST on every push: the read would ask for
+    // the raw spelling and the rows would be stored under the canonical one, and
+    // no test can see that difference without asserting on both sides.
+    let memory_key = manager
+        .chat_workspace_cwd_keys()
+        .and_then(|keys| keys.into_iter().next());
     tauri::async_runtime::spawn_blocking(move || {
         let task = db
             .as_ref()
@@ -118,7 +145,19 @@ async fn read_tenant_ids(manager: &super::SessionManager) -> (HashSet<String>, H
             .as_ref()
             .and_then(|db| db.scratchpad_session_ids().ok())
             .unwrap_or_default();
-        (task, scratch)
+        let memories = match (&db, memory_key.as_deref()) {
+            (Some(db), Some(key)) => db.list_chat_memories(key).unwrap_or_else(|e| {
+                crate::agent::debuglog::log(&format!(
+                    "push_values: chat memory digest query failed, pushing this push's Chat \
+                     sessions without one: {e}"
+                ));
+                Vec::new()
+            }),
+            // No data dir means no Chat workspace was ever resolved, so there is no
+            // scope to read and an empty digest is the truth rather than a failure.
+            _ => Vec::new(),
+        };
+        (task, scratch, memories)
     })
     .await
     .unwrap_or_else(|e| {
@@ -127,7 +166,9 @@ async fn read_tenant_ids(manager: &super::SessionManager) -> (HashSet<String>, H
              Task Assistant / Space Scratchpad sessions degrade to the \
              coding push values for this push"
         );
-        (HashSet::new(), HashSet::new())
+        // The memory read rode this task, so its rows go the same way: every Chat
+        // session in this push is pushed the constant prompt and no digest.
+        (HashSet::new(), HashSet::new(), Vec::new())
     })
 }
 
@@ -171,19 +212,30 @@ fn tenant_of(id: &str, chat_ids: &HashSet<String>, tenant_ids: &TenantIds) -> Te
 /// A session absent from `cwds` gets NO entry, so the caller pushes the policy
 /// and no prompt for it. That is deliberate: an empty-prompt push would be a
 /// transcript record of a prompt the model never received.
+///
+/// `memories` is the SIXTH argument and it is ONE slice for the whole
+/// `Tenant::Chat | Tenant::ChatScratchpad` arm, which is a property of the tenant
+/// and not a shortcut: `chat_memories` is scoped by `workspace_key` and there is
+/// one key per Chat tenant INSTALLATION, so every live Chat and Chat-Scratchpad
+/// session shares the same digest. A reader will assume a per-session prompt
+/// implies a per-session READ — the neighbouring P1 below is exactly that shape of
+/// bug — so the reason this function has no `SessionManager` and no way to resolve
+/// a per-session key is recorded here rather than left to be rediscovered.
 fn values_via(
     settings: &Settings,
     chat_ids: &HashSet<String>,
     tenant_ids: &TenantIds,
     cwds: &HashMap<String, PathBuf>,
     ids: &[String],
+    memories: &[ChatMemoryRow],
 ) -> HashMap<String, PushValues> {
-    // LOOP-INVARIANT, hoisted out of the per-session loop: every Chat and
-    // Scratchpad session shares these two, and `build_chat_system_prompt_for`
-    // touches no per-session state.
+    // LOOP-INVARIANT, hoisted out of the per-session loop: the ALLOWLIST is the one
+    // value every Chat and Chat-Scratchpad session genuinely shares — it is
+    // `settings.enabled_tools` intersected with the tenant's toggles and nothing
+    // else. The two PROMPTS are NOT hoisted any more, because the memory digest is
+    // text this push read and rendering it per session is what lets a memory
+    // learned while a chat is already open reach that chat without a resume.
     let tenant_tools = effective_chat_session_tools_for(&settings.enabled_tools, &settings.chat);
-    let tenant_prompt = build_chat_system_prompt_for(&settings.chat);
-    let chat_scratchpad_prompt = build_chat_scratchpad_system_prompt(&settings.chat);
     // Memo for the MAIN-session prompt: the same cwd renders the same prompt for
     // every session under it, and `discover_skills` walks the filesystem.
     let mut main_cache: HashMap<(PathBuf, String), String> = HashMap::new();
@@ -192,9 +244,14 @@ fn values_via(
     for id in ids {
         match tenant_of(id, chat_ids, tenant_ids) {
             Tenant::Chat | Tenant::ChatScratchpad => {
+                // BOTH prompts are composed HERE, per session, through the same two
+                // composers the start path and the Scratchpad re-attach use — so a
+                // push cannot drift from what a fresh start would have rendered.
                 let system_prompt = match tenant_of(id, chat_ids, tenant_ids) {
-                    Tenant::ChatScratchpad => chat_scratchpad_prompt.clone(),
-                    _ => tenant_prompt.clone(),
+                    Tenant::ChatScratchpad => {
+                        build_chat_scratchpad_system_prompt_with_memory(&settings.chat, memories)
+                    }
+                    _ => build_chat_system_prompt_with_memory(&settings.chat, memories),
                 };
                 out.insert(
                     id.clone(),
@@ -360,9 +417,11 @@ fn render_main_prompt(cwd: &Path, enabled_tools: Option<&[String]>) -> String {
 
 // (The old dead `scratchpad_prompt` wrapper is GONE: the Chat-Scratchpad
 // branch in `values_via` derives its prompt through
-// `build_chat_scratchpad_system_prompt` directly, which is what Greptile
-// #281 P2 asked for — a wrapper nothing called would not compile under
-// `-D warnings` anyway.)
+// `chat_memory::build_chat_scratchpad_system_prompt_with_memory` directly — the
+// composer that appends the memory digest and then the `<scratchpad>` note, and
+// which replaced the note-only builder this module used to import from
+// `scratchpad.rs` — which is what Greptile #281 P2 asked for. A wrapper nothing
+// called would not compile under `-D warnings` anyway.)
 
 #[cfg(test)]
 mod tests {
@@ -382,6 +441,18 @@ mod tests {
         TenantIds::default()
     }
 
+    /// ONE memory row, the shape `Db::list_chat_memories` answers with. The
+    /// timestamp is a fixed constant rather than a clock reading so the fixture is
+    /// reproducible; the digest renders in the order it is GIVEN and never sorts,
+    /// so the field is inert here.
+    fn memory(body: &str) -> ChatMemoryRow {
+        ChatMemoryRow {
+            id: 1,
+            body: body.to_string(),
+            created_at: 1_700_000_000_000,
+        }
+    }
+
     /// The tenant allowlist comes from the Chat capabilities, not from a stored
     /// per-row snapshot — which is the whole point of pushing.
     #[test]
@@ -397,6 +468,7 @@ mod tests {
             &no_tenants(),
             &cwds_for(&["chat-1"]),
             &ids(&["chat-1"]),
+            &[],
         );
         let pushed = values.get("chat-1").expect("a value for the tenant");
         let tools = pushed.enabled_tools.as_deref().expect("a tenant allowlist");
@@ -422,6 +494,7 @@ mod tests {
             &no_tenants(),
             &cwds_for(&["main-1"]),
             &ids(&["main-1"]),
+            &[],
         );
         let pushed = values.get("main-1").expect("a value for the main session");
         assert_eq!(
@@ -443,6 +516,7 @@ mod tests {
             &no_tenants(),
             &cwds_for(&["main-1"]),
             &ids(&["main-1"]),
+            &[],
         );
         let pushed = values.get("main-1").expect("a value");
         assert_eq!(
@@ -464,6 +538,7 @@ mod tests {
             &no_tenants(),
             &HashMap::new(),
             &ids(&["ghost"]),
+            &[],
         );
         assert!(
             values.is_empty(),
@@ -517,6 +592,7 @@ mod tests {
             &tenant_ids,
             &cwds_for(&["ta-1"]),
             &ids(&["ta-1"]),
+            &[],
         );
         let pushed = values.get("ta-1").expect("a value for the sidecar");
         assert_eq!(
@@ -547,6 +623,7 @@ mod tests {
             &tenant_ids,
             &cwds_for(&["sp-1"]),
             &ids(&["sp-1"]),
+            &[],
         );
         let pushed = values.get("sp-1").expect("a value for the scratchpad");
         assert!(
@@ -662,6 +739,7 @@ mod tests {
             &tenant_ids,
             &cwds_for(&["cs-1"]),
             &ids(&["cs-1"]),
+            &[],
         );
         let pushed = values.get("cs-1").expect("a value for the chat scratchpad");
         assert!(
@@ -674,6 +752,174 @@ mod tests {
                 .as_deref()
                 .is_some_and(|t| t.contains(&"ask".to_string())),
             "and the tenant allowlist, unchanged"
+        );
+    }
+
+    // ── THE DIGEST ON THE PUSH PATH ───────────────────────────────────────────
+    //
+    // Four pins for the half of this feature that a Settings save can reach, and
+    // they are here rather than in `agent/session/tests/chat_settings.rs` because
+    // NONE of them needs a manager: `values_via` is the pure core, so a memory is
+    // a fixture slice and the whole claim is one function call. The end-to-end
+    // half — a row written through the `remember` verb while a chat is open — is
+    // the start path's read plus this one, and the composer in `chat_memory.rs`
+    // owns the text either way.
+
+    /// A memory learned AFTER a session started reaches that session on the next
+    /// push, which is D5's whole content: the engine re-renders every live Chat
+    /// prompt and sends it in one frame, and this is the half of that which knows
+    /// about memory.
+    ///
+    /// THE FIXTURE IS THE POINT: the session is in `chat_ids` from the moment it
+    /// started and the rows arrive with it, so what is asserted is that the push
+    /// path does not carry a prompt frozen at start.
+    #[test]
+    fn a_memory_stored_after_a_chat_started_is_pushed_to_that_chat() {
+        let settings = Settings::default();
+        let mut chat_ids = HashSet::new();
+        chat_ids.insert("chat-1".to_string());
+        let memories = [memory("the deploy key lives in 1Password")];
+        let constant = build_chat_system_prompt_for(&settings.chat);
+
+        let values = values_via(
+            &settings,
+            &chat_ids,
+            &no_tenants(),
+            &cwds_for(&["chat-1"]),
+            &ids(&["chat-1"]),
+            &memories,
+        );
+        let pushed = values.get("chat-1").expect("a value for the tenant");
+        assert!(
+            pushed.system_prompt.contains("the deploy key lives in 1Password"),
+            "the memory body is in the pushed prompt, which is the memory a session \
+             learned mid-conversation never seeing it until a resume: {}",
+            &pushed.system_prompt[..200.min(pushed.system_prompt.len())]
+        );
+        assert!(
+            pushed.system_prompt.starts_with(&constant),
+            "and it rides AFTER the constant rather than replacing it"
+        );
+        assert!(
+            pushed.system_prompt.contains("<chat_memory>"),
+            "inside the digest's own tag, so the model is told the text is data"
+        );
+    }
+
+    /// NO ROWS means NO EMPTY TAG: the pushed prompt is the CONSTANT, byte for
+    /// byte. Equality and not containment, because a composer that appended
+    /// `<chat_memory>\n\n</chat_memory>` would satisfy a `contains`-based test and
+    /// would tell the model this person has no stored facts, which is a different
+    /// claim from "none were rendered".
+    #[test]
+    fn no_memories_pushes_the_constant_and_no_empty_digest_tag() {
+        let settings = Settings::default();
+        let mut chat_ids = HashSet::new();
+        chat_ids.insert("chat-1".to_string());
+        let constant = build_chat_system_prompt_for(&settings.chat);
+
+        let values = values_via(
+            &settings,
+            &chat_ids,
+            &no_tenants(),
+            &cwds_for(&["chat-1"]),
+            &ids(&["chat-1"]),
+            &[],
+        );
+        let pushed = values.get("chat-1").expect("a value for the tenant");
+        assert_eq!(
+            pushed.system_prompt, constant,
+            "no rows: the constant itself, with no empty `<chat_memory>` tag"
+        );
+        assert!(
+            !pushed.system_prompt.contains("<chat_memory>"),
+            "and the tag is nowhere in it"
+        );
+    }
+
+    /// THE OFF SWITCH ON THE PUSH PATH, and it is the D10 pair with the test above:
+    /// rows PRESENT and the switch OFF, and the prompt is still the constant. The
+    /// gate lives in the composer, so this asserts that the push path reaches it —
+    /// a switch held anywhere per-caller would leave exactly this case red.
+    #[test]
+    fn memory_disabled_pushes_the_constant_even_with_memories_present() {
+        let mut settings = Settings::default();
+        settings.chat.memory_enabled = false;
+        let mut chat_ids = HashSet::new();
+        chat_ids.insert("chat-1".to_string());
+        let memories = [memory("the deploy key lives in 1Password")];
+        let constant = build_chat_system_prompt_for(&settings.chat);
+
+        let values = values_via(
+            &settings,
+            &chat_ids,
+            &no_tenants(),
+            &cwds_for(&["chat-1"]),
+            &ids(&["chat-1"]),
+            &memories,
+        );
+        let pushed = values.get("chat-1").expect("a value for the tenant");
+        assert_eq!(
+            pushed.system_prompt, constant,
+            "switch off: the rows are read and rendered nowhere"
+        );
+        assert!(
+            !pushed.system_prompt.contains("<chat_memory>"),
+            "no digest tag reaches the Worker either"
+        );
+    }
+
+    /// A Chat Scratchpad's pushed prompt carries BOTH halves: the digest AND the
+    /// `<scratchpad>` note. This is the tenant the two compositions meet in, and
+    /// the pin that says the de-hoist did not cost the note its section — the
+    /// Scratchpad used to get a hoisted constant string, and now it gets the
+    /// composer that appends the digest in front of the same note.
+    #[test]
+    fn a_chat_scratchpad_push_carries_both_the_digest_and_the_scratchpad_note() {
+        let settings = Settings::default();
+        let mut chat_ids = HashSet::new();
+        chat_ids.insert("cs-1".to_string());
+        let mut tenant_ids = TenantIds::default();
+        tenant_ids.chat_scratchpad.insert("cs-1".to_string());
+        let memories = [memory("the deploy key lives in 1Password")];
+
+        let values = values_via(
+            &settings,
+            &chat_ids,
+            &tenant_ids,
+            &cwds_for(&["cs-1"]),
+            &ids(&["cs-1"]),
+            &memories,
+        );
+        let pushed = values.get("cs-1").expect("a value for the chat scratchpad");
+        assert!(
+            pushed.system_prompt.contains("<chat_memory>"),
+            "the digest is there, so a memory learned before the re-attach is not \
+             lost by the Scratchpad branch: {}",
+            &pushed.system_prompt[..200.min(pushed.system_prompt.len())]
+        );
+        assert!(
+            pushed.system_prompt.contains("the deploy key lives in 1Password"),
+            "and the body itself, not only the tag"
+        );
+        assert!(
+            pushed.system_prompt.contains("<scratchpad>")
+                && pushed.system_prompt.contains("\"Save Chat\""),
+            "beside the note that says what a Chat Scratchpad IS"
+        );
+        // THE ORDER, asserted because the two are independent appends and either
+        // could have gone first: the digest sits between the constant and the note,
+        // so the note is the LAST section and the DATA sentence still governs the
+        // lines directly under it.
+        let digest_at = pushed.system_prompt.find("<chat_memory>").expect("digest");
+        let note_at = pushed
+            .system_prompt
+            .rfind("<scratchpad>")
+            .expect("note");
+        assert!(
+            digest_at < note_at,
+            "the digest precedes the note: {}",
+            pushed.system_prompt
         );
     }
 }

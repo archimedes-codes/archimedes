@@ -204,6 +204,10 @@ pub struct ChatSettings {
     /// Dedicated Chat file & shell access policy (independent of coding Spaces).
     #[serde(default)]
     pub file_policy: ChatFilePolicy,
+    /// Whether the Chat tenant injects its memory digest. `true` — the feature
+    /// ships ON, like `chat_enabled`.
+    #[serde(default = "default_true")]
+    pub memory_enabled: bool,
 }
 
 impl ChatSettings {
@@ -1275,6 +1279,12 @@ mod tests {
         assert_eq!(def.file_policy.reads, AccessPolicy::Sandboxed);
         assert_eq!(def.file_policy.writes, AccessPolicy::Sandboxed);
         assert_eq!(def.file_policy.shell, AccessPolicy::Ask);
+        // THE ONE FIELD THIS NAME IS WRONG ABOUT, and it is `true` on purpose: every
+        // capability switch above is opt-in because granting a verb is a widening,
+        // while this one ships ON like `chat_enabled` — it grants nothing, it
+        // declines to inject the digest of memories this install already holds, and
+        // a feature that arrives off is a feature nobody finds.
+        assert!(def.memory_enabled);
 
         // Pre-feature settings.json with no `chat` key at all.
         let missing: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
@@ -1309,6 +1319,7 @@ mod tests {
                     writes: AccessPolicy::Ask,
                     shell: AccessPolicy::Sandboxed,
                 },
+                memory_enabled: true,
             },
             ..Settings::default()
         };
@@ -1323,6 +1334,7 @@ mod tests {
             "\"allowSubagents\":true",
             "\"allowMcp\":true",
             "\"filePolicy\":{\"reads\":\"allow\",\"writes\":\"ask\",\"shell\":\"sandboxed\"}",
+            "\"memoryEnabled\":true",
         ] {
             assert!(json.contains(key), "missing {key} in {json}");
         }
