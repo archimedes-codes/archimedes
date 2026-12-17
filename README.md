@@ -31,21 +31,9 @@ And under the hood, it's a fast, lightweight **native Rust + Tauri 2 desktop app
   <img src="docs/screenshots/board-v0.23.png" alt="The Archimedes Task Board: cards moving through Backlog, Research, Specify, Implement and Done, with a card in Implement carrying a live agent session, its session count and the cost that session has spent" width="960">
 </p>
 
-A card in *Implement* with an agent on it. Each card carries the sessions running against it and what they have cost, so you can see the work spend money while it happens.
+Cards move left to right through the stages you configure. Each one carries the sessions running against it and what they have cost — so a card in *Implement* shows its agent, its token spend and the button that advances it.
 
-<p align="center">
-  <img src="docs/screenshots/session-sidecar-v0.23.png" alt="One open session's side panel: cost, active time, the git branch with its untracked and unstaged counts, and the agent's Todos checklist" width="360">
-</p>
-
-The side panel keeps the numbers beside the transcript — cost, active time, the branch you are on, and the agent's own checklist.
-
-<p align="center">
-  <img src="docs/screenshots/model-picker-v0.23.png" alt="The model picker's search dialog listing models from an OpenAI-compatible gateway and from an external ACP harness side by side" width="620">
-</p>
-
-Every model you have configured, plus any external harness's, in one searchable list. Switch mid-session without restarting anything.
-
-> Screenshots are named for the app version they show, and the board one is rendered from the real app against synthetic data — no real project, branch or spend figure. See [`docs/screenshots/`](docs/screenshots/) for how to refresh the set.
+*Renders the app's real UI against synthetic data. [How these are made](docs/screenshots/) and refreshed per release.*
 
 ---
 
@@ -88,7 +76,7 @@ Keep each stage's main context clean by delegating focused work to named special
 ### Multi-Project Spaces & True Parallelism
 - **Sandboxed Spaces**: Open every repository as its own Space with its own Task Board, workflow rules, file-access sandbox, trust policy, and session history.
 - **Work in parallel across repos**: Run multiple live sessions simultaneously across different cards and projects. Switching tabs never pauses an in-flight agent — every live session runs in its own isolated Rust worker process.
-- **Persistent, resumable & compact**: Full transcripts, tool calls, inline unified diffs, token counts, and live session cost persist in local SQLite. Automatic context compaction keeps long tasks moving smoothly, and prompt queuing lets you stack follow-up instructions while an agent is still working.
+- **Persistent, resumable & compact**: Full transcripts, tool calls, inline unified diffs, token counts, and live session cost persist in local SQLite. Automatic context compaction keeps long tasks moving smoothly, and prompt queuing lets you stack follow-up instructions while an agent is still working. A side panel beside every transcript keeps the running numbers in view — **cost**, **active agent time**, the branch you are on with its staged/unstaged/untracked counts, and the agent's own **Todos** checklist.
 
 ### Fast, Native & Safe by Default
 - **Everything built in**: File reading, editing with inline unified diffs, search, shell execution, sandboxed JavaScript codemode, and web fetch/search all run natively through [Archimedes Codes Harness](#the-engine-archimedes-codes-harness) — no external CLI wrappers to juggle.
