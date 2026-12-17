@@ -11,7 +11,7 @@
 [![Built with Tauri 2 + Rust](https://img.shields.io/badge/built%20with-Tauri%202%20%2B%20Rust-orange?style=flat-square)](https://tauri.app)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 
-[Download](#download--install) · [Structured Workflows](#from-idea-to-shipped-code-not-just-another-chat-box) · [Providers & Tools](#bring-any-model-any-tool) · [Build from Source](#build-from-source)
+[Download](#download--install) · [Structured Workflows](#from-idea-to-shipped-code-not-just-another-chat-box) · [Providers & Tools](#bring-any-model-any-tool) · [The Engine](#the-engine-archimedes-codes-harness) · [Build from Source](#build-from-source)
 
 </div>
 
@@ -21,7 +21,7 @@ Most AI coding tools drop you into a blank chat box and hope for the best. You p
 
 **Archimedes** gives you a **structured way to build with AI agents**. Instead of improvising every feature in an ephemeral chat thread, you guide ideas through a **Kanban Task Board** wired to a **Visual Workflow Pipeline** — moving work deliberately from rough thought, to research, to an approved spec, to implementation, to review, with the right agent, model, skill, and guardrails at every stage.
 
-And under the hood, it's a fast, lightweight **native Rust + Tauri 2 desktop app** powered by our built-in agent engine ([Fulcrum](https://github.com/archimedes-codes/fulcrum)) — **zero external agent CLIs to install, no Electron bloat, and complete control over your models, keys, and local data.**
+And under the hood, it's a fast, lightweight **native Rust + Tauri 2 desktop app** powered by **[Archimedes Codes Harness](#the-engine-archimedes-codes-harness)** — the agent engine this repo builds and ships itself: seven Rust crates, no Electron, no external agent CLI to install, and complete control over your models, keys, and local data.
 
 ---
 
@@ -36,16 +36,18 @@ flowchart LR
     E --> F["Done"]
 ```
 
+*An example pipeline — stages, transitions and bound skills are all yours to edit. Onboarding's **Default** workflow is **Backlog → Research → Specify → Implement → Done → Archive**, with Research, Specify and Implement set to *Continue when finished*; a Space you skip that step for starts from the seeded **Backlog → Research → Approved → Doing → Done → Archive** with every column manual.*
+
 ### Visual Workflow Pipelines & Automation
 Design how you actually want software built — then let Archimedes run the playbook for you:
-- **Node-based Workflows Canvas**: Lay out your own stages and allowed transitions on a visual graph. Bind each stage to a specific specialist `@agent`, `$skill`, model, and prompt template.
+- **Node-based Workflows Canvas**: Lay out your own stages and allowed transitions on a visual graph. Bind each stage to a `$skill` that a Session launched from that column loads, plus an extra prompt prepended before it.
 - **Automated stage handoffs**: Configure stages to auto-advance when an agent completes its work (`mark_done`), automatically handing the card off to the next stage's agent without babysitting every step.
-- **Guardrails you control**: Turn on **Strict Workflow** mode to prevent cards from skipping required stages (no jumping to code before a spec exists), and set **auto-chain step caps and USD spend ceilings** per Space so autonomous pipelines never run away.
-- **Reusable workflow library**: Save your best pipelines as presets, apply them to any repository in one click, or export and share them as JSON with your team.
+- **Guardrails you control**: Turn on **Strict Workflow** mode to prevent cards from skipping required stages (no jumping to code before a spec exists), and set **auto-chain step caps and USD spend ceilings** per Space. Both are bounded even when you set nothing: an unconfigured Space gets **20 auto-advances and $10.00 per chain**, and a step bound of `0` refuses the first advance outright. One honest limit, stated in the editor too: the ceiling counts reported session cost, so a chain whose provider reports no figure is stopped by the step bound rather than the dollar one.
+- **Reusable workflow library**: **Save** the pipeline you settled on as a preset, **Apply** it to another Space in one click, and **Export** / **Import** it as a `.workflow.json` you can put in a repo or send to a teammate.
 
 ### A Kanban Task Board Built for Agents
 Your backlog, your specs, and your live agent runs live in one place — never scattered across sticky notes, chat scrollback, and browser tabs:
-- **Drag a card, launch the stage**: Move a task into *Research*, *Spec*, or *Implement* and Archimedes launches a dedicated session pre-loaded with the card's context, stage instructions, and previous stage outputs.
+- **Drag a card, launch the stage**: Drag a task into *Research*, *Spec* or *Implement* and Archimedes launches a dedicated session carrying the card's title, body and artifact keys as a `<task>` block, plus the column's own skill and extra prompt — so the agent starts from the card, not from a blank prompt.
 - **Durable task artifacts**: Research findings, design specs, implementation plans, and review notes attach directly to the task card as structured artifacts — so every downstream agent starts from the approved truth, not a noisy 100-message transcript.
 - **Live status at a glance**: See directly on every card whether an agent is actively working, paused waiting for your input, or finished and ready for you to review and advance.
 
@@ -65,10 +67,10 @@ Keep each stage's main context clean by delegating focused work to named special
 - **Persistent, resumable & compact**: Full transcripts, tool calls, inline unified diffs, token counts, and live session cost persist in local SQLite. Automatic context compaction keeps long tasks moving smoothly, and prompt queuing lets you stack follow-up instructions while an agent is still working.
 
 ### Fast, Native & Safe by Default
-- **Everything built in**: File reading, editing with inline unified diffs, search, shell execution, sandboxed JavaScript codemode, and web fetch/search all run natively through `fulcrum-harness` — no external CLI wrappers to juggle.
+- **Everything built in**: File reading, editing with inline unified diffs, search, shell execution, sandboxed JavaScript codemode, and web fetch/search all run natively through [Archimedes Codes Harness](#the-engine-archimedes-codes-harness) — no external CLI wrappers to juggle.
 - **Granular permissions & sandboxing**: File writes stay confined to the Space folder, sensitive tool calls ask before running, elevated commands use an explicit sudo prompt, and trusted spaces can be toggled per project.
 - **Quiet until you're needed**: Native OS attention notifications pull you back only when an unfocused session finishes or needs your decision.
-- **Crafted to live in**: 7 curated light and dark palettes (**Default, Ayu, Catppuccin, Dracula, Everforest, Kanagawa, and Rosé Pine**), syntax-highlighted code blocks, unified diffs, and a guided 5-step onboarding flow on first launch.
+- **Crafted to live in**: 8 curated palettes across 15 light/dark readings (**Default, Dracula, Everforest, Catppuccin, Ayu, Rosé Pine, Kanagawa, Material Expressive** — Dracula ships dark-only), syntax-highlighted code blocks, unified diffs, and a guided 5-step onboarding flow on first launch.
 
 ---
 
@@ -81,9 +83,202 @@ Archimedes is model- and gateway-agnostic. Bring your own API keys, corporate ga
 | **Model Providers** | OpenAI, Anthropic, xAI, OpenRouter, DeepSeek, Kimi, MiniMax, Z.ai, BigModel, Alibaba Cloud, Xiaomi MiMo, OpenCode Go/Zen, plus **any LiteLLM or custom OpenAI-/Anthropic-compatible endpoint** |
 | **Authentication** | API keys, OAuth / OIDC login, Google Cloud ADC, and custom shell credential helpers |
 | **Inline Mentions** | Type `$` for reusable skills, `@` for specialist agents, `#` for MCP servers, and `?` for Space files & directories |
-| **Skills & Agent Packs** | Install, update, and remove community or team skill/agent repositories straight from Git URLs in **Settings → Skills & Agents** |
-| **MCP Servers** | Connect local stdio or remote HTTP Model Context Protocol servers in **Settings → MCP** |
-| **Web Search & Fetch** | Built-in keyless web search (DuckDuckGo) plus optional API-backed search providers in **Settings → Web Search** |
+| **Skills & Agent Packs** | Install, update, and remove skill/agent repositories straight from Git URLs in **Settings → Skills** and **Settings → Agents** — onboarding offers the [Archimedes starter kit](https://github.com/archimedes-codes/skills) |
+| **MCP Servers** | Connect local stdio or remote HTTP Model Context Protocol servers in **Settings → MCP** — config is also read from `~/.pi/agent/mcp.json` and `<project>/.pi/mcp.json`, project winning |
+| **Web Search & Fetch** | Built-in keyless web search (DuckDuckGo) plus Brave, Tavily, Perplexity, SearXNG and Keenable in **Settings → Web search** |
+| **External Harnesses** | Prefer an outside agent? Add any ACP-speaking CLI (an `agy acp` preset ships ready) in **Settings → Models** — its models join the same picker and its permission requests land in the same UI |
+
+---
+
+## The Engine: Archimedes Codes Harness
+
+Everything above runs on an agent engine that lives **in this repo**, under `crates/` — not behind an API, not in a node_modules folder, not shelled out to a CLI. Seven Rust crates, 181 source files and **98,646 lines of Rust** (comments and blanks stripped), MIT-licensed and published to crates.io as `archimedes-codes-harness*` 0.12.x. It is the part people who evaluate desktop AI tools usually cannot see, and it is the part that decides what the app can honestly promise.
+
+### What it is
+
+The **tool loop, the provider clients, the tools, the sandbox and the MCP client** — and nothing else. It knows no windows, no tray and no UI: it decides what an agent does and streams back what happened. That split is not a style preference, it is a compile-time fact with a test behind it:
+
+| Crate | What it owns |
+| --- | --- |
+| `…-core` | The in-process agent loop, the three provider wires, credentials & budgets, compaction, events, persistence traits |
+| `…-web` | `web_search` / `fetch_content` / `get_search_content`, SSRF-safe fetch, PDF & content extraction |
+| `…-coding` | The file/shell tools, the boundary + policy + permission gate, the Landlock sandbox, skills & agent discovery |
+| `…-codemode` | The embedded QuickJS VM and its bridge — the sandboxed JavaScript the model writes |
+| `…-mcp` | The MCP client: stdio + streamable HTTP, OAuth 2.1 with PKCE, server manager, proxy tool |
+| `…-worker` | The out-of-process Supervisor↔Worker runtime, subagent orchestration, the desktop's full loop |
+| `…-harness` | The umbrella: re-exports all six behind one name |
+
+**No crate in that list depends on `tauri`, `rusqlite`, or the desktop package** — and the claim is enforced, not asserted. `crates/archimedes-codes-harness/tests/boundary_pins.rs` walks every engine crate's *code* (comments stripped) and fails on a single reference to the desktop's settings document, its UI framework, the SQLite driver or the desktop package — plus a manifest-level pin that fails if any of them is ever *declared* as a dependency, and a meta-pin that proves the search needles can actually match. Twelve tests, run at this commit:
+
+```
+running 12 tests
+test no_code_reads_the_desktop_settings_file ... ok
+test no_code_names_the_desktop_ui_framework ... ok
+test no_code_names_the_sqlite_driver_or_the_desktop_package ... ok
+test the_manifest_declares_no_forbidden_dependency ... ok
+…
+test result: ok. 12 passed; 0 failed
+```
+
+What the engine cannot do itself arrives as a trait the host implements, and every one of them has a real implementation in this repo — so none of these is a promise about a future API:
+
+| Seam | Who satisfies it |
+| --- | --- |
+| `Store` — transcript & display persistence | `SessionStore` (desktop SQLite) and `IpcStore` (frames every call to the Supervisor, the sole writer) |
+| `FulcrumPersistence` — durable rows | `Db` and `BatchingPersistence` |
+| `Dispatcher` — subagent dispatch | `WorkerManager` |
+| `TrustSource` — "is this Space trusted?" | `SqliteTrustSource` |
+| `ProviderSource` — provider config & budget | `SettingsProviderSource` (reads `settings.json`; the engine never opens it) |
+| `RenderRequester` — open a webview | `IpcRenderRequester` (forwards over Worker stdio) |
+| `OpenRequester` — hand a URL to the OS | `DesktopOpenRequester` |
+
+**That table is the whole reason the same engine can run headless, inside a mobile app, or in a test.** The two crates a mobile host builds on, `archimedes-codes-harness-core` and `archimedes-codes-harness-web`, are pinned here to declare no desktop or subprocess dependency. The seams whose drift would be silent are pinned by construction, not by signature comparison — `src-tauri/tests/fulcrum_seams.rs` builds a real `Db`, a real `WorkerManager` and a real `SqliteTrustSource` and asserts the trait is satisfied, because an impl nobody instantiates proves nothing.
+
+### Why you should care, if you are deciding whether to download
+
+- **It is the reason there is nothing else to install.** The 29 tools a Session sees are compiled into the binary you downloaded: `read` `write` `edit` `find` `grep` `ls` `bash` `sudo_exec` `codemode` `mcp` `subagent` `list_agents` `list_skills` `read_skill` `ask` `manage_todo_list` `web_search` `fetch_content` `get_search_content` `specstream_search`, plus the ten board/artifact verbs (`list_board` `get_task` `create_task` `edit_task` `move_task` `get_artifact` `write_artifact` `mark_done` `tag_task`). No `npx`, no plugin manager, no sidecar daemon.
+- **It is why a session is a process, not a tab.** Each live session gets its own Worker process speaking JSONL over stdio, so switching tabs never pauses an agent and a crash takes down one session, not your work.
+- **It is why the sandbox is real.** `bash` under the `Sandboxed` posture runs inside a **Landlock** ruleset installed in the child only (Linux), deny-by-default and add-only, with the kernel's access-right table pinned against `/usr/include/linux/landlock.h` at test time. `codemode` scripts run in QuickJS under a 256 MiB memory cap, a 256 KiB stack cap and a 300-second wall clock, and every nested tool call they make passes the same permission gate as a direct call.
+- **It is why your keys stay yours.** No telemetry, no analytics, no crash reporting in the dependency graph. Everything — transcripts, diffs, token counts, cost — lands in one local SQLite file.
+
+### Try it yourself
+
+The engine is a normal Rust library, and the smallest honest program that drives a turn is short. This is **not** pseudocode: it was compiled and run against the published `archimedes-codes-harness-core` 0.12.12 from a scratch crate in `/tmp`, and the assertion at the end passes.
+
+```toml
+# Cargo.toml — the crates.io route, no path and no git pin
+[dependencies]
+archimedes-codes-harness-core = "0.12.12"
+async-trait = "0.1"
+futures-util = "0.3"
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+```
+
+```rust
+use archimedes_codes_harness_core::harness::{
+    build_provider, CompactionConfig, FinishReason, Model, ModelCatalog, ModelRequest, NoopStore,
+    Provider, ProviderError, ProviderEvent, RetryPolicy, ToolSpec, Usage,
+};
+use archimedes_codes_harness_core::{CoreAgentLoop, RpcEvent, ToolContext, ToolResult};
+use futures_util::stream::BoxStream;
+
+/// A scripted model: one text delta, then done. Swap this for `build_provider(&model)`
+/// to talk to a real endpoint — same trait, wire chosen from `Model.api`.
+struct ScriptedProvider;
+
+#[async_trait::async_trait]
+impl Provider for ScriptedProvider {
+    async fn complete(
+        &self,
+        _req: &ModelRequest,
+    ) -> Result<BoxStream<'static, ProviderEvent>, ProviderError> {
+        Ok(Box::pin(futures_util::stream::iter(vec![
+            ProviderEvent::TextDelta("hello from the engine".into()),
+            ProviderEvent::Usage(Usage { input_tokens: 12, output_tokens: 5 }, Some(0.00012)),
+            ProviderEvent::Done(FinishReason::Stop),
+        ])))
+    }
+}
+
+/// One tool the model may call. `ScriptAccess::Excluded` keeps it out of the
+/// codemode sandbox's tool list; `Allowed` would expose it to scripts too.
+struct ShoutTool;
+
+impl archimedes_codes_harness_core::CoreToolExecutor for ShoutTool {
+    fn execute(
+        &self,
+        _ctx: &ToolContext,
+        params: serde_json::Value,
+    ) -> futures_util::future::BoxFuture<'static, ToolResult> {
+        let text = params["text"].as_str().unwrap_or("").to_string();
+        Box::pin(async move { ToolResult::ok_text(format!("SHOUT: {text}"), None) })
+    }
+}
+
+#[tokio::main]
+async fn main() {
+    let model = Model {
+        id: "demo-model".into(),
+        provider: "demo".into(),
+        base_url: "https://example.invalid/v1".into(),
+        api_key: String::new(),
+        context_window: 128_000,
+        cost_per_mtok_in: 0.0,
+        cost_per_mtok_out: 0.0,
+        supports_tools: true,
+        supports_thinking: false,
+        thinking_levels: vec![],
+        api: Some("openai-completions".into()),
+    };
+    let catalog = ModelCatalog {
+        models: vec![model.clone()],
+        default_model: Some("demo/demo-model".into()),
+        compaction: CompactionConfig::default(),
+    };
+
+    // `NoopStore` drops the transcript; a real host passes its own `Store`
+    // (the desktop's is SQLite) and resumes a session where it left off.
+    let (session, mut handles) = CoreAgentLoop::builder(
+        "demo-session", model.clone(), Box::new(ScriptedProvider), catalog,
+    )
+    .store(std::sync::Arc::new(NoopStore))
+    .system_prompt("You are a terse assistant.")
+    .retry(RetryPolicy::default())
+    .tool(archimedes_codes_harness_core::CoreToolEntry::new(
+        ToolSpec {
+            name: "shout".into(),
+            description: "Return the text in caps.".into(),
+            parameters: serde_json::json!({"type":"object"}),
+        },
+        std::sync::Arc::new(ShoutTool),
+        archimedes_codes_harness_core::ScriptAccess::Excluded("demo"),
+    ))
+    .build();
+
+    let task = tokio::spawn(session.run());
+    handles.send_prompt("Say hello.", vec![]).await.unwrap();
+
+    // Wait for the turn to settle, then drain what it emitted.
+    handles.settle_rx.changed().await.unwrap();
+    let mut reply = String::new();
+    while let Ok(event) = handles.events_rx.try_recv() {
+        if let RpcEvent::message_update { assistant_message_event, .. } = event {
+            if let Some(delta) = assistant_message_event["delta"].as_str() {
+                reply.push_str(delta);
+            }
+        }
+    }
+    handles.close();
+    task.await.unwrap();
+
+    println!("{reply}");
+    assert_eq!(reply, "hello from the engine");
+
+    // …and the same construction against a REAL endpoint: this one line is the
+    // only change between the fake above and a live model.
+    let _live = build_provider(&model);
+}
+```
+
+```console
+$ cargo run
+hello from the engine
+```
+
+Exit 0, assertion included. On stderr cargo prints its own two lines plus one the
+engine logs when it resolves a wire — the same line a real session prints when it
+picks its endpoint:
+
+```console
+harness: provider wire=openai-completions model=demo-model base=https://example.invalid/v1
+```
+
+Two things worth noticing in that snippet, because they are the engine's whole design in miniature: the **provider is a trait you implement** (so a corporate gateway, a local model or a test double are all the same code path), and the **loop is driven by channels you own** (`send_prompt`, `settle_rx`, `events_rx`, `cancel`), so hosting it is a queue-and-a-drain, not a framework.
+
+Rustdoc for every published crate is on [docs.rs](https://docs.rs/archimedes-codes-harness-core/latest/archimedes_codes_harness_core/), and the crate's own `//!` module docs are where the non-obvious decisions live — why `rusqlite` is not a dependency, why the sandbox is installed in the child, why a `None` cost is never rendered as `$0.00`.
+
+The engine is developed here and published from here — see [`docs/agents/publishing-crates.md`](docs/agents/publishing-crates.md) for the ceremony, and note that **the engine's `0.12.x` line and the app's own version line are independent on purpose**: `scripts/check-versions.sh` asserts every version-bearing engine crate under `crates/` agrees with the others and the app's three files agree with each other, and **refuses to compare the two**.
 
 ---
 
@@ -98,10 +293,12 @@ Grab the latest installer from [**GitHub Releases**](https://github.com/archimed
 | **macOS** | `.dmg` + `.app` (universal) | Signed with a Developer ID certificate and notarized; one **universal** binary runs on Apple silicon and Intel. Updates in place via `.app.tar.gz` |
 
 ### First Launch
-On first start, Archimedes opens a **5-step guided onboarding flow** to pick your color palette, connect a model provider, open your first Space, and optionally add skills and workflows. You can re-run it anytime from **Settings → General**.
+On first start, Archimedes opens a **5-step guided onboarding flow** — *Models* (connect a provider) → *Theme* → *Workflows* (how Tasks & Workflows work) → *Skills & Agents* (install the starter pack) → *First Space* (open your repo). You can re-run it anytime with **Settings → General → Run onboarding**.
 
 ### Signed In-App Updates
-Open **Settings → Updates** and click **Check for updates** whenever you want to check for a new release. Archimedes never checks or downloads updates silently on launch, and every update payload is cryptographically verified with **minisign** before installation.
+Open **Settings → Updates** and click **Check for updates** whenever you want to check for a new release, or leave **Check for updates automatically** on (its default) and Archimedes checks quietly every 12 hours, 5 seconds after launch. An update is **never downloaded or installed without your click** — the check is a request to the release endpoint and nothing else. Every payload that does get installed is cryptographically verified with **minisign** before installation.
+
+Turn the automatic check off in **Settings → Updates** (the row reads *Check for updates automatically*); it is stored locally, and no telemetry, analytics or crash reporting is bundled or sent anywhere.
 
 #### Fedora / other rpm hosts: import the signing key once
 
@@ -131,7 +328,7 @@ Verify what you imported before trusting it — `rpmkeys --list` prints the fing
 
 ### Prerequisites
 - **Rust** — version is automatically pinned by [`rust-toolchain.toml`](rust-toolchain.toml) at the repo root (`rustup` installs it automatically)
-- **Node.js ≥ 22.19** and **[pnpm](https://pnpm.io)**
+- **Node.js ≥ 22.22.2** and **[pnpm](https://pnpm.io)** — the floor is `jsdom` 30's (`^22.22.2 || ^24.15.0 || >=26.0.0`), which `pnpm test` needs; `vite` 8 alone would accept 20.19 or 22.12. CI installs Node 22 on all three legs.
 - **Platform dependencies**:
   - **Linux (Debian/Ubuntu)**: `libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf xdg-utils`
   - **Linux (Fedora)**: `webkit2gtk4.1-devel gtk3-devel librsvg2-devel patchelf xdg-utils`
