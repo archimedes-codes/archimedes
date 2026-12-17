@@ -98,6 +98,20 @@ fn chat_memory_workspace_key(sessions: &SessionManager) -> Option<String> {
 /// `map_err(HistoryError::from)`, which is the `From<DbError>` conversion rather than
 /// a second copy of its three arms.
 ///
+/// THE CONTRACT THE CALLERS OWE IT: `T` is the payload, so the closure has to answer
+/// `Result<T, HistoryError>` and the caller unwraps the join with `.await?` — the three
+/// board/list commands below are that shape, and [`chat_list_memories`] is the worked
+/// example. `chat.rs::chat_list_sessions` states the same split with a named inner
+/// function (`chat_list_sessions_inner` returns the `Result`, the command unwraps only
+/// the join), and `task_tags.rs` states it by passing `spawn_blocking`'s
+/// `Result<Result<..>>` straight to a flattener that unwraps BOTH layers; either is the
+/// precedent, and what is NOT either is a closure that unwraps its own layer and then
+/// leaves the doubled `Result` for the harness to find. Where a command has a THIRD
+/// layer — `chat_update_memory`'s `Option<ChatMemoryRow>`, a `None` that means the row
+/// is absent from this scope — the two refusals are composed into ONE `Result` with
+/// `.and_then(..)` rather than a `?` inside the closure: a `?` there exits the
+/// CLOSURE, so its body is still a `Result` and `join_blocking` wraps it a second time.
+///
 /// A helper rather than four copies of those two lines because the sentence
 /// (`HistoryError::Io(e.to_string())`) is a fact about this file's wire type, and
 /// four spellings of one rule is the drift `task_tags.rs`'s header argues about.
@@ -131,8 +145,7 @@ pub async fn chat_list_memories(
     let Some(key) = key else {
         return Ok(Vec::new());
     };
-    join_blocking(move || db.list_chat_memories(&key).map_err(HistoryError::from))
-        .await?
+    join_blocking(move || db.list_chat_memories(&key).map_err(HistoryError::from)).await?
 }
 
 /// Rewrite one memory's body, and answer with the row as it now reads.
@@ -163,15 +176,17 @@ pub async fn chat_update_memory(
     };
     join_blocking(move || {
         db.update_chat_memory(&key, id, &body)
-            .map_err(HistoryError::from)?
-            .ok_or_else(|| {
-                HistoryError::Io(format!(
-                    "chat memory {id}: no such memory in this Chat workspace — the id is \
-                     unknown or belongs to another scope"
-                ))
+            .map_err(HistoryError::from)
+            .and_then(|row| {
+                row.ok_or_else(|| {
+                    HistoryError::Io(format!(
+                        "chat memory {id}: no such memory in this Chat workspace — the id is \
+                         unknown or belongs to another scope"
+                    ))
+                })
             })
     })
-    .await
+    .await?
 }
 
 /// Forget one memory, answering whether there was one to forget.
@@ -193,8 +208,7 @@ pub async fn chat_delete_memory(
         // cannot act on.
         return Ok(false);
     };
-    join_blocking(move || db.delete_chat_memory(&key, id).map_err(HistoryError::from))
-        .await?
+    join_blocking(move || db.delete_chat_memory(&key, id).map_err(HistoryError::from)).await?
 }
 
 /// Forget every memory of this installation's Chat workspace, answering how many went.
@@ -211,6 +225,5 @@ pub async fn chat_clear_memories(
     let Some(key) = chat_memory_workspace_key(sessions.inner()) else {
         return Ok(0);
     };
-    join_blocking(move || db.clear_chat_memories(&key).map_err(HistoryError::from))
-        .await?
+    join_blocking(move || db.clear_chat_memories(&key).map_err(HistoryError::from)).await?
 }
