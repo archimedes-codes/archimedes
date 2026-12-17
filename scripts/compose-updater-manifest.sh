@@ -733,7 +733,23 @@ if [[ -n "$rpm_sig" ]]; then
       fail "$require_rpm_payload is UNSIGNED (rpm -Kv reports no signature line) — Fedora 45+ sets %_pkgverify_level all, so \`rpm -U\`, which is what the in-app updater runs, refuses it with \"does not verify: no signature\" and every rpm install of this release fails. Sign it at build time by setting TAURI_SIGNING_RPM_KEY (the ASCII-armored OpenPGP PRIVATE key) in the build environment; see docs/agents/releasing.md."
     fi
     printf 'rpm: %s carries an OpenPGP signature (%s)\n' "$require_rpm_payload" \
-      "$(printf '%s\n' "$rpm_kv_output" | grep -oE 'Header [A-Za-z0-9/ ]*signature, key (ID|fingerprint): [A-Za-z0-9]+' | head -1)" >&2
+      "$(printf '%s\n' "$rpm_kv_output" | grep -oE 'Header [A-Za-z0-9/ .]*signature, key (ID|fingerprint):? ?[A-Za-z0-9]+' | head -1)" >&2
+    # ⚠ THE DISPLAY PATTERN IS NOT THE GATE'S PATTERN, and they have to be read as
+    # two things. The gate above tests for the PRESENCE of a signature line and
+    # decides pass/fail; this line only prints what it found. They used to share a
+    # shape that demanded a colon after `key ID` — `key (ID|fingerprint): HEX` —
+    # and rpm prints `key ID <hex>`, with a space. So the gate was always correct
+    # and the log line always printed EMPTY PARENTHESES.
+    #
+    # MEASURED on fulcrum's v0.2.2 release log (run 50182143457, compose job
+    # 154766626431):
+    #
+    #   rpm: rpms/Fulcrum-0.2.2-1.x86_64.rpm carries an OpenPGP signature ()
+    #
+    # Cosmetic, and it stayed cosmetic — but a log line that renders `()` reads as
+    # "the check found something and could not name it", which is the one thing a
+    # signature gate's output must never suggest. `:? ?` tolerates both spellings
+    # and the fingerprint form rpm also emits.
   fi
 fi
 
