@@ -1292,94 +1292,28 @@ CREATE TABLE IF NOT EXISTS scratchpad_sessions (
 -- already holds, and `CREATE INDEX IF NOT EXISTS` is already idempotent on re-open.
 CREATE INDEX IF NOT EXISTS idx_scratchpad_sessions_space
     ON scratchpad_sessions(space_path, created_at DESC);
--- The Chat tenant's MEMORY, and the ONE table in this schema that is not about a
--- Session at all.
+-- The Chat tenant's MEMORY, and the one table here not about a Session: scope is
+-- `workspace_key` alone — no `session_id`, no `space_path` — so a memory written in
+-- one chat is present in another after a restart BY CONSTRUCTION, not by a lookup.
 --
--- WHAT IT HOLDS, AND WHAT MAKES ITS SHAPE WHAT IT IS: rows of text the Chat
--- tenant's `remember` verb stored for later chats — "the deploy key lives in
--- 1Password", "this repo's CI is slow on Tuesdays". The store is PER INSTALLATION
--- and the Chat tenant is one installation, so `workspace_key` — the chat
--- workspace directory's key, the same one
--- `Db::chat_session_ids_with_scratchpads_for` derives — is the ENTIRE scope. There
--- is deliberately NO `session_id` and NO `space_path` column: a memory written in
--- one chat must be present in a DIFFERENT chat started after a restart, and keying
--- the table by workspace makes that true BY CONSTRUCTION rather than by a lookup
--- that can miss. A `session_id` column would make every memory die with the chat
--- that learned it; a `space_path` column would put Chat memories in the Space's
--- scope, which is a different tenant's directory and a different policy.
+-- NO `REFERENCES sessions(id) ON DELETE CASCADE`, AND THAT IS THE FEATURE: a memory
+-- outlives the chat that learned it; the pin is
+-- `db/tests/chat_memories.rs::deleting_a_session_does_not_delete_memories`, the
+-- inverse of `db/tests/chat_sessions.rs`'s cascade test.
 --
--- `workspace_key` IS ALSO WHY A CHAT SCRATCHPAD IS NOT ACCIDENTALLY IN SCOPE. A
--- Scratchpad's rows live in `scratchpad_sessions` under a SPACE key and are read
--- by `storage/db/scratchpad.rs`; a Chat Scratchpad's marker carries a chat
--- workspace key, but nothing writes it into THIS table — the writer is
--- `db/chat_memories.rs`, and its verbs are reachable only through a caller that
--- resolved a Chat workspace. Two tables, two keys, no join between them, and no
--- query in `scratchpad.rs` or `tenant_filter.rs` names `chat_memories`.
---
--- **NO `REFERENCES sessions(id) ON DELETE CASCADE`, AND THAT IS THE FEATURE.**
--- Every neighbouring marker table above (`chat_sessions`, `task_assistant_sessions`,
--- `scratchpad_sessions`) carries the clause, because each of them describes a
--- Session and must not outlive it. This one is not a marker: a memory is what
--- SURVIVES the chat that learned it, so a cascade would delete the store on the
--- first session deletion and the table would hold nothing at the moment the user
--- restarts. `db/tests/chat_memories.rs`'s
--- `deleting_a_session_does_not_delete_memories` is the pin — the inverse of
--- `db/tests/chat_sessions.rs`'s cascade test — and it exists because the absence
--- of a clause that four neighbours carry has to be a decision on the page, not a
--- reader's inference.
---
--- NO `gate` ENTRY, for the reason the `lever_sync_state` note above gives: `gate`
--- is a TRANSACTION FACTORY for adding a COLUMN to an EXISTING table (it probes
--- `pragma_table_info`), so a NEW TABLE needs none — the `CREATE TABLE IF NOT
--- EXISTS` batch is already idempotent on re-open, which is exactly why this needs
--- no migration either. `db/tests/open.rs`'s
--- `the_three_task_tables_are_in_schema_and_have_no_gate_entry` is the guard that
--- catches a `gate(` call naming this table.
---
--- `id` is `INTEGER PRIMARY KEY AUTOINCREMENT` because a memory has no natural key:
--- `body` is text the model may rewrite and two memories may legitimately hold the
--- same sentence, so the identity is the row's own and nothing more. `body` is
--- `TEXT NOT NULL` with NO `CHECK` — the caps (row count, byte length) are enforced
--- in `db/chat_memories.rs`, at the write, where a refusal can name both the cap
--- and the actual length; `agent/retention.rs` prunes only `is_subagent = 1` rows
--- and would never see this table, so nothing else in the app can enforce them.
--- `created_at` is the digest's order (newest first) and the panel's, and the row
--- cap's eviction order — the one ordering both readers share.
---
--- MEASURED, NOT ASSUMED, on the two figures a reader is most likely to re-derive
--- by hand and get wrong: the DDL BELOW costs ZERO code lines against
--- `scripts/file-size-baseline.txt`, because the instrument strips nothing inside a
--- string literal — the whole `const SCHEMA` batch is ONE literal — so this
--- statement adds no rise to the row it sits in. What DOES rise that file is the
--- subject's two registration lines (`mod chat_memories;` and its `pub use`, both
--- below), and that is the row this commit re-stamps.
+-- NO `gate` entry — a NEW table rides the idempotent `CREATE TABLE IF NOT EXISTS`
+-- batch — and the caps live at the write in `db/chat_memories.rs`, which
+-- `retention.rs` never reads.
+-- The INDEX sits after its own table because `SCHEMA` is ONE `execute_batch`: a
+-- statement cannot name a table a LATER one creates.
 CREATE TABLE IF NOT EXISTS chat_memories (
     workspace_key TEXT NOT NULL,
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     body TEXT NOT NULL,
     created_at INTEGER NOT NULL
 );
--- The index sits HERE, directly after its own table, for the reason
--- `idx_workflow_runs_open` and `idx_chat_sessions_created` give verbatim: `SCHEMA`
--- runs as ONE `execute_batch`, so a statement cannot reference a table a LATER
--- statement creates. Its three columns ARE the read's `ORDER BY` —
--- `(workspace_key, created_at DESC, id DESC)` — so the list read is an index scan
--- and not a sort, and the `id DESC` tail is a tie-break the AUTOINCREMENT primary
--- key makes necessary (two memories written in the same millisecond are two rows
--- the digest must order the same way twice). Like every other INDEX above, it gets
--- NO `gate` entry: `CREATE INDEX IF NOT EXISTS` is already idempotent on re-open.
 CREATE INDEX IF NOT EXISTS idx_chat_memories_workspace_created
     ON chat_memories(workspace_key, created_at DESC, id DESC);
--- The Chat tenant's memory, in the one table whose scope is not a Session:
--- `workspace_key` is the chat workspace directory's key and nothing else, so a
--- memory written in one chat is present in a chat started after a restart BY
--- CONSTRUCTION rather than by a lookup that can miss. Every one of its verbs —
--- `add`, `list`, `update`, `delete`, `clear` — takes the key FIRST, in
--- `db/chat_memories.rs` beside the caps (`MAX_CHAT_MEMORIES`,
--- `MAX_CHAT_MEMORY_BYTES`, `MAX_CHAT_MEMORY_DIGEST_BYTES`) the digest and the
--- write share; there is deliberately no unscoped verb to call by accident. No
--- method is declared here either: this file sits AT its ledger row, and the two
--- statements above are inside a string literal, so the DDL costs it no code line.
 "#;
 
 // ── The Task board tables (spec §2, ADR 0090) — notes on the batch above ───
@@ -1490,13 +1424,9 @@ mod archive;
 mod artifacts;
 mod auto_guards;
 mod board;
-// The Chat tenant's MEMORY is its own subject, and its own subject rather than a
-// region inside `chat_sessions.rs` because the two answer different questions on
-// different lifetimes: that sibling owns the MARKER rows that name a Session as a
-// Chat one and cascade with it, this owns text that OUTLIVES every Session it was
-// learned in. Nothing in this table is about a Session at all — which is also why
-// it carries no `REFERENCES sessions(id)` clause and why no retention sweep can
-// see it (`agent/retention.rs` prunes `is_subagent = 1` rows only).
+// Its own subject, not a region of `chat_sessions.rs`: that sibling owns the MARKER
+// rows that name a Session a Chat one and cascade with it, this owns text that
+// OUTLIVES every Session it was learned in.
 mod chat_memories;
 // The Chat Client Mode's marker rows (the third narrowed session tenant) are their
 // own subject: the table, its idempotent record verb, and the id set the tenant
@@ -1561,16 +1491,9 @@ pub use task_assistant::TaskAssistantSessionRecord;
 // first non-test caller is Task 5.
 pub use chat_sessions::ChatSessionRecord;
 
-// The Chat memory subject's PUBLIC row shape, widened through the same two hops as
-// the record above and for the same mechanical reason (`mod db;` is PRIVATE in
-// `storage/mod.rs`). The composer in `agent/session/chat_memory.rs` builds a
-// `<chat_memory>` digest out of these rows and `commands/chat_memories.rs` (a
-// later task) hands them to the panel, so the type has to be nameable past
-// `storage/`; and because a reachable `pub` item is exported from the lib crate,
-// `dead_code` cannot fire on it and no `allow(dead_code)` belongs here. Its
-// three caps are NOT re-exported: a composer reads `MAX_CHAT_MEMORIES` through
-// `db::chat_memories` inside the crate, and widening the numbers into crate API
-// would let a second copy of the rule appear beside them.
+// The same two-hop widening as the record above (`mod db;` is PRIVATE in
+// `storage/mod.rs`); a reachable `pub` item is lib API, so no `allow(dead_code)`
+// belongs here, and the caps stay un-re-exported.
 pub use chat_memories::ChatMemoryRow;
 
 // The narrowed-tenant exclusion mechanism's three verbs, widened for the same
