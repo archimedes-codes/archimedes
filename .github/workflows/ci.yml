@@ -75,107 +75,65 @@ jobs:
     # A platform whose compiler has never been run is an untested platform:
     # `src-tauri` carries deliberate `#[cfg(unix)]`/`#[cfg(target_os = "linux")]`
     # hygiene that only a Windows/macOS compile proves, and finding it on the
-    # first release tag would mean the tag is the test.
+    # first release tag would mean the tag is the test. `macos-latest` is the
+    # standard (free for a public repo) runner — never an `-xlarge`-class
+    # label (charged even here) and never a pinned `macos-14` (deprecated
+    # upstream, so the label dies under us).
     #
     # `#[cfg(target_os = "macos")]` hygiene is the case NO local check proves: the host strips it
     # and the mingw check sets `unix = false`, so this leg is the only compile the macOS arm ever
     # gets. It is a required status check for exactly that reason.
     # `docs/features/macos-cfg-known-gaps.md` carries the measurements.
+    # ── THE MACOS LEG, AND WHAT IT IS ACTUALLY FIGHTING ─────────────────────────────
+    # GitHub's free MacCloud arm64 pool does not always hand out a runner. The job
+    # sits Queued and GitHub gives up after ~15 minutes with:
     #
-    # ── RUNNER LABELS: `matrix.os` IS NOT THE LABEL, AND THE SPLIT IS DELIBERATE ──────────
-    # Every leg runs on Avrea. `matrix.os` keeps holding GITHUB's label for three
-    # reasons, and all three are load-bearing:
+    #   The job was not acquired by Runner of type hosted even after multiple attempts
+    #   Due to capacity constraints, jobs targeting macOS arm64 runners may experience
+    #   longer queue times.
     #
-    #   1. **The required check's name interpolates it.** The ruleset requires the
-    #      exact context `Lint, test, and build (macos-latest)`, and this job's
-    #      `name:` is `Lint, test, and build (${{ matrix.os }})`. Put an `avrea-…`
-    #      value in the matrix and the emitted name changes, so GitHub looks for a
-    #      context that never appears and BLOCKS EVERY PR — a red build gets fixed,
-    #      a name that never appears gets noticed by nobody. `docs/features/
-    #      macos-cfg-known-gaps.md` §7.3 is the write-up of exactly this.
-    #   2. The vitest artifact name (`vitest-results-${{ matrix.os }}`) and every
-    #      `runner.os`-gated step keep reading a value whose meaning is the
-    #      PLATFORM, not a vendor's SKU.
-    #   3. It keeps the display name stable across a future runner vendor change —
-    #      the second time this file has needed that (WarpBuild before Avrea).
+    # Zero steps run, `runner_id` is 0, and the run is `cancelled`. MEASURED HERE:
+    # run `49844666543` queued at 16:20:25Z, its macOS leg started 17:04:45Z — a
+    # **44-minute** wait — and was then cancelled with `runner_id=0`, `steps=0`.
+    # Because this leg is a REQUIRED check, that is not a slow build, it is a
+    # BLOCKED MERGE, which is the whole reason this block is longer than the code.
     #
-    # So the mapping lives HERE, in `runs-on`, and nowhere else. `&&`/`||` chains as
-    # a ternary because the empty string is falsy, so the first matching arm wins.
+    # WHAT DOES NOT FIX IT, each ruled out by measurement or by GitHub's own notes:
     #
-    # THE FORK GATE IS KEPT, ON THE macOS LEG ONLY — and that asymmetry is now
-    # WEAKER than it was, so read this before widening it. An external fork PR falls
-    # back to GitHub-hosted `macos-latest` because Avrea bills per minute against the
-    # org's allocation while GitHub-hosted runners are FREE on a public repo, so an
-    # untrusted fork must not spend the org's minutes.
+    #   - **A different macOS version.** `macos-latest` is ALREADY arm64 (the
+    #     label table: `macos-13`/`macos-15-intel` are the only X64 ones), and the
+    #     capacity notice names the arm64 pool as a whole. Reports from other repos
+    #     cluster across `macos-latest`, `macos-15` AND `macos-26` alike, with one
+    #     project pinned to `macos-15` and cancelled eight more times. Moving between
+    #     arm64 labels does not reliably help, and pinning an older one risks the
+    #     `macos-14`-style retirement brownout this file already refuses.
+    #   - **A small `timeout-minutes`.** NOT set at JOB level, deliberately: queue
+    #     time counts against the job budget, so a job-level 15 minutes is
+    #     indistinguishable from the acquisition cancel — the same annotation, the
+    #     same 15m01s, and a reader who then "fixes" the wrong number. Do NOT add a
+    #     job-level one.
     #
-    # ⚠ THE GATE WAS NEVER ABOUT macOS SPECIFICALLY — it was about which runner was
-    # SCARCE. It was written when only MacCloud was (15-minute acquisition aborts at
-    # peak), and ubuntu/windows had no gate because GitHub-hosted Linux/Windows were
-    # free AND unlimited for a public repo. Avrea removes that excuse on all three
-    # legs: every leg now bills the org, including a fork's. So a fork PR still costs
-    # org minutes on the ubuntu and Windows legs, ungated, exactly as it did before
-    # on none of them.
+    #     ⚠ STEP-level timeouts DO exist, on the three `cargo test` steps only, and
+    #     that is a different thing with a different job: those guard against a HUNG
+    #     test, not against the queue. They are sized from measurement (20 min where
+    #     the suite runs 2–4 min, 30 where Windows runs ~21) so they cannot fire on
+    #     a slow runner. Read the note at the first one before touching either.
+    #   - **A larger label.** `-xlarge` is charged even on a public repo, and the
+    #     constraint is pool availability, not the size of the machine that is found.
     #
-    # Widening the gate to all three legs is a REAL option and is deliberately NOT
-    # taken here, for two reasons rather than oversight: it changes what a fork PR
-    # proves (a fork's Linux leg would compile on a different image than `main`'s,
-    # which is the same class of drift the glibc comment in `release.yml` refuses),
-    # and it needs a decision about whether an untrusted fork gets a Linux verdict at
-    # all. Left as a named, sized gap rather than a silent one.
+    # SO THE LEVER IS THE ONE THING THAT ACTUALLY DIFFERS: which POOL the job asks
+    # GitHub for. Same-repo runs and `main` pushes go to **WarpBuild**
+    # (`warp-macos-26-arm64-6x`, 6 vCPU Apple Silicon on the same macOS 26 image
+    # family) — a separate pool with its own capacity, so GitHub's MacCloud queue
+    # depth stops gating the required check. External fork PRs fall back to free
+    # `macos-latest` so untrusted forks cannot spend WarpBuild credits, which costs
+    # a fork's macOS leg the reliability but keeps the bill honest.
     #
-    # EVERY LABEL BELOW WAS PROBED, TWICE, AND NEITHER ROUND WAS OPTIONAL. Run
-    # `49998156060` (PR #309) proved the `-2-vcpu` forms; run `50007609765` (PR
-    # #311) proved the `-8-vcpu` forms this file now uses. Both matters because the
-    # `-latest` forms are NOT in Avrea's published tables (Windows is tabled as a
-    # pinned `avrea-windows-2025-*`, macOS as `avrea-macos-26-*`/`27-*`) — and an
-    # unknown label leaves a job QUEUED forever rather than failing, so "the docs do
-    # not list it" is evidence of nothing and a probe is the only honest answer.
-    #
-    # `avrea-windows-latest-8-vcpu` is the interesting one: it has NO row in the
-    # table at all, yet it resolved. That is what makes the table untrustworthy in
-    # both directions rather than merely incomplete — had this file trusted the
-    # table it would have pinned `avrea-windows-2025-8-vcpu` instead and inherited
-    # a year that dies under it, the exact failure the `macos-14` note below warns
-    # about.
-
-    # ⚠ 8 vCPU / 32 GB IS A MEASUREMENT, NOT A DEFAULT. The 2-vCPU / 8 GB size ran
-    # out of BOTH disk and memory on this workspace: the Linux leg died at link
-    # time (`ld terminated with signal 7 [Bus error]`), the Windows leg failed six
-    # loopback MCP tests, and a temp-dir census reddened behind both. The failing
-    # job's Metrics tab read **Disk max 100 %, Memory max 90 %** — one cause, three
-    # symptoms. Probed at the new size: 29 GB RAM and 233 GB free (`nproc`,
-    # `free -g`, `df -h /` on the probe runner).
-    #
-    # Read `docs/agents/repo-gotchas.md`'s "Avrea is not a drop-in" section before
-    # sizing DOWN again, and do not "fix" a capacity failure by cutting tests — a
-    # narrower run hides it until a release.
-
-    #
-    # ⚠ WHAT THIS JOB IS ACTUALLY FOR, which is NOT speed — read this before
-    # "simplifying" the label. GitHub's free MacCloud arm64 pool DROPS
-    # `macos-latest` jobs after 15 minutes with `The job was not acquired by Runner
-    # of type hosted even after multiple attempts`, ZERO steps executed. The
-    # workaround that landed as `ac5f8160` before Avrea (routing the same-repo leg
-    # to `warp-macos-26-arm64-6x`) exists for exactly that. Moving to Avrea's macOS
-    # runners is the fix, and the required-check NAME is preserved so the ruleset
-    # does not notice.
-    #
-    # MEASURED, because the version behind the alias is load-bearing and was a
-    # moving target: `avrea-macos-latest-8-vcpu` resolves to **macOS 26.5.1, arm64**
-    # (probed with `sw_vers` on the runner, run `50009776665`). Avrea's docs
-    # describe `-latest` as "currently pointing to macOS 26" — the same class of
-    # prose claim about a moving alias that this repo has been burned by twice now.
-    #
-    # So there is NO need to pin `avrea-macos-26-8-vcpu` to escape a macOS 27 pool:
-    # `-latest` is already 26. If Avrea moves it forward, the pinned
-    # `avrea-macos-26-8-vcpu` label is the lever, and re-probe with `sw_vers`
-    # rather than trusting the alias to stay put.
-    runs-on: ${{
-      matrix.os == 'ubuntu-latest'  && 'avrea-ubuntu-latest-8-vcpu' ||
-      matrix.os == 'windows-latest' && 'avrea-windows-latest-8-vcpu' ||
-      matrix.os == 'macos-latest'   && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'avrea-macos-latest-8-vcpu' || 'macos-latest') ||
-      matrix.os
-      }}
+    # `matrix.os` stays `macos-latest` so the job display name and the branch
+    # ruleset's required context are unchanged — see the name guard in the `scripts`
+    # job, and `docs/features/macos-cfg-known-gaps.md` §7.3 for what happens if it
+    # ever moves.
+    runs-on: ${{ matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'warp-macos-26-arm64-6x' || matrix.os }}
     strategy:
       # One platform's red must not cancel the other two: a Windows-only
       # compile error hiding a macOS-only one costs a second full round-trip
@@ -184,12 +142,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
 
-    env:
-      # Inherited by every process the Rust suite spawns, so the stray-process
-      # census can attribute a live pid to THIS run by value. Must be exported
-      # BEFORE `cargo test`: a child that starts without it is
-      # indistinguishable from somebody else's process and is left alone forever.
-      ARCHIMEDES_CI_RUN_MARKER: ${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -401,8 +353,21 @@ jobs:
       # already chose lowercase, so a second spelling would be a false
       # distinction). The three `cargo test` steps are mutually exclusive and
       # exhaustive — every OS in the matrix still runs the full Rust suite.
+      # `timeout-minutes` IS THE HANG GUARD, and it replaces the stray-process
+      # census this file used to run (deleted — see the note above the `scripts`
+      # job). MEASURED, not guessed: `cargo test` took 4.1 / 4.2 min on ubuntu and
+      # 1.9 / 2.0 min on macOS across two green runs, so 20 is a 5–10x ceiling that
+      # never fires on a slow runner but does fire on a worker that blocks forever.
+      #
+      # WHY A TIMEOUT AND NOT A CENSUS: a leaked process on a GitHub-hosted runner
+      # is not a leak anybody has to clean up — the runner is ephemeral and tears
+      # the whole VM down when the job ends, and this repo has no self-hosted
+      # runner where a stray pid could outlive the job. What a leaked worker DOES
+      # cause is a HANG, and a hang is exactly what this catches, with a message
+      # that says "timed out" rather than "I found a pid".
       - name: cargo test
         if: runner.os == 'linux'
+        timeout-minutes: 20
         env:
           XDG_DATA_HOME: ${{ runner.temp }}/archimedes-test-data
           ARCHIMEDES_TEST_DATA_DIR: ${{ runner.temp }}/archimedes-test-data
@@ -416,6 +381,7 @@ jobs:
       # this step ever turns slow, that is the first thing to look at.
       - name: cargo test (data dir redirected via HOME)
         if: runner.os == 'macos'
+        timeout-minutes: 20
         env:
           HOME: ${{ runner.temp }}/archimedes-test-data
           ARCHIMEDES_TEST_DATA_DIR: ${{ runner.temp }}/archimedes-test-data
@@ -426,6 +392,7 @@ jobs:
       # `src-tauri/src/agent/childproc.rs`, and nothing here.
       - name: cargo test (no data-dir redirect exists on Windows)
         if: runner.os == 'windows'
+        timeout-minutes: 30
         run: cargo test
 
       # The guard's second half. Re-exports the same path on THIS step, because
@@ -510,36 +477,30 @@ jobs:
       # untouched (verified locally, including on a failing run: the report is
       # written and the step still exits non-zero, so `failure()` below fires).
 
-      # The engine's child-process census: no leaked worker or fixture process
-      # outlives the run. ENFORCED ON UNIX ONLY, and the Windows leg is
-      # ADVISORY on purpose — it reports every live match and kills nothing,
-      # because no bash-accessible mechanism there reads another process's
-      # environment to attribute it to this run. The self-test therefore takes
-      # `--allow-skips` on the non-unix legs (setsid is absent there, so two
-      # self-test cases cannot plant a process), while the ubuntu leg runs the
-      # same self-test WITHOUT the flag and proves those paths.
-      - name: Prove the stray-process census can fail (ubuntu, no skip tolerated)
-        if: runner.os == 'linux'
-        run: bash scripts/check-no-stray-processes.sh --self-test
-
-      - name: Prove the stray-process census can fail (macOS and Windows, expected skips tolerated loudly)
-        if: runner.os != 'linux'
-        run: bash scripts/check-no-stray-processes.sh --self-test --allow-skips "setsid absent on macOS and on Git-for-Windows bash, so the self-test cases that plant a process cannot run here; the ubuntu leg runs this same self-test WITHOUT the flag and proves those paths"
-
-      - name: Check for stray worker/fixture processes from this run
-        # `!cancelled()`, not the default success condition: a step with no `if:`
-        # is SKIPPED when an earlier step fails, and the failure case is the only
-        # one worth this guard. A worker orphaned by a panicking or timed-out test
-        # is exactly the leak nobody would otherwise see — the build is already
-        # red, the log is already about the test, and the census would be skipped
-        # instead of naming the process. `cancelled()` (manual cancel) still skips,
-        # which is right: there is no finished test run to attribute anything to.
-        #
-        # Scope note, because it is easy to over-read: a step can only observe
-        # steps BEFORE it, so this cannot report a leak from `pnpm test` below —
-        # the census guards the Rust suite that ran above it.
-        if: ${{ !cancelled() }}
-        run: bash scripts/check-no-stray-processes.sh
+      # ── THE STRAY-PROCESS CENSUS WAS HERE, AND WAS DELETED ────────────────────────────
+      # Three steps ran `scripts/check-no-stray-processes.sh` (a 4,085-line census
+      # plus its own harness): two `--self-test` proofs and one live check, all
+      # looking for a `fake_worker_core` / `fake_mcp_stdio_core` process that
+      # outlived `cargo test`. Deleted because the thing it polices cannot happen
+      # here, and the reasoning is worth more than the code:
+      #
+      #   1. **The runner is ephemeral.** A leaked process dies with the VM when the
+      #      job ends. There is nothing to clean up and nothing to attribute.
+      #   2. **This repo has no self-hosted runner** (zero `runs-on: self-hosted`
+      #      anywhere in `.github/`). The script's own header names "a self-hosted
+      #      Windows runner" as the one thing that would change the calculus — so by
+      #      its own terms it was written for a world this repo is not in.
+      #   3. **On Windows it was advisory already**: it reported every match and
+      #      killed nothing, because no bash-accessible mechanism there reads
+      #      another process's environment. And on macOS/Windows the self-test ran
+      #      with `--allow-skips`, skipping every case that actually plants a
+      #      process — so those legs proved a guard that could not see a leak.
+      #
+      # WHAT A LEAKED WORKER ACTUALLY COSTS IS A HANG, NOT A LEFTOVER. That is now
+      # covered by `timeout-minutes` on the three `cargo test` steps above, sized
+      # from measurement, with a message that says "timed out" instead of "I found a
+      # pid". If this ever needs coming back, the precondition is a self-hosted
+      # runner — not a slow CI leg.
 
       - name: pnpm test
         run: pnpm test --reporter=default --reporter=junit --outputFile=vitest-results.xml
@@ -580,20 +541,7 @@ jobs:
   # one answer.
   scripts:
     name: Shell scripts
-    runs-on: avrea-ubuntu-latest-2-vcpu
-    env:
-      # NOT for a live census — this job runs none any more. The live check moved
-      # into `lint-test-build`, which is the job that runs `cargo test`, and it
-      # could not work here in any case: these jobs run on SEPARATE runners, and a
-      # census can only read the environment of processes on its own machine, so a
-      # marker in this job could never attribute anything spawned over there.
-      #
-      # It stays here so the two `--self-test` invocations below run under the same
-      # contract CI uses: the census REFUSES with exit 2 when this is unexported, so
-      # a self-test that quietly leaned on the developer's shell would prove less
-      # than it claims. (`run_attempt` in the value: a rerun re-scopes instead of
-      # inheriting the previous attempt's processes.)
-      ARCHIMEDES_CI_RUN_MARKER: ${{ github.run_id }}-${{ github.run_attempt }}
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
