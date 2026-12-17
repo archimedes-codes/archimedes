@@ -309,6 +309,29 @@ describe("runCheck — silent (the 12-hour timer)", () => {
     });
   });
 
+  it("the Linux package manager's own reason reaches the screen, not a bare code", async () => {
+    // The regression this whole pair of changes exists for. `tauri-plugin-updater`
+    // installs an rpm/deb by spawning `pkexec rpm -U …` and throwing the child's
+    // stderr away, so on Fedora 45 — where `%_pkgverify_level all` refuses an
+    // unsigned package — every rpm update failed with the bare string
+    // `install-failed` and the user had no way to learn the reason. The Rust side
+    // now runs the manager itself and keeps the output
+    // (`update_install::install_failure_code`); this pins the OTHER half of the
+    // contract, that the renderer shows the whole code rather than trimming it to
+    // the frozen prefix. A future "just show the kind" edit reddens here.
+    const detailed =
+      "install-failed:rpm:package archimedes-0:0.23.0-1.x86_64 does not verify: no signature (exit 1)";
+    mockedCheck.mockResolvedValueOnce({ state: "available", version: "0.2.0", notes: "Notes.", date: null });
+    await runCheck({ silent: false });
+    mockedInstall.mockRejectedValueOnce({ kind: "install_failed", message: detailed });
+    await runInstall("0.2.0", "Notes.", null);
+    expect(getPhase()).toMatchObject({
+      kind: "available",
+      version: "0.2.0",
+      error: detailed,
+    });
+  });
+
   it("a silent check that finds a different version does not carry the old install failure over", async () => {
     // The preserved error belongs to THIS version's failed install. A newer
     // offer is a new situation, so the old failure must not follow it.

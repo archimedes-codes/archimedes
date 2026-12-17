@@ -29,6 +29,9 @@
     "active": true,
     "targets": ["nsis", "app", "dmg", "appimage", "deb", "rpm"],
     "shortDescription": "Archimedes Desktop Coding Agent",
+    "longDescription": "Archimedes Desktop runs coding agents in-process: a native session harness (ADR 0022) drives the model, with external ACP harnesses available as configured processes. Sessions are grouped into Spaces, each with its own task board, and the board's verbs are exposed to the agent as tools.",
+    "homepage": "https://github.com/archimedes-codes/archimedes",
+    "copyright": "Copyright (c) 2026 Daniel Cherubini",
     "category": "DeveloperTool",
     "createUpdaterArtifacts": true,
     "icon": [
@@ -43,6 +46,11 @@
     "license": "MIT",
     "linux": {
       "rpm": {
+        "depends": [
+          "webkit2gtk4.1",
+          "gtk3",
+          "libappindicator-gtk3"
+        ],
         "files": {
           "/usr/share/licenses/archimedes/LICENSE": "../LICENSE"
         }

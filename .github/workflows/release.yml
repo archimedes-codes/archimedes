@@ -191,6 +191,37 @@ jobs:
       # signatures are what the publish job composes `latest.json` from.
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      # ── The RPM's OWN signature, and it is a different thing from the two above ──
+      #
+      # `TAURI_SIGNING_PRIVATE_KEY` is MINISIGN: it produces the `.sig` that
+      # `latest.json` carries and `tauri-plugin-updater` verifies before installing.
+      # `TAURI_SIGNING_RPM_KEY` is an OpenPGP key that `tauri-bundler` uses to sign
+      # the `.rpm` HEADER itself, during `tauri build`, before the minisign
+      # signature is computed over the final bytes (`crates/tauri-bundler/src/
+      # bundle/linux/rpm.rs`: `if let Ok(raw_secret_key) = env::var(
+      # "TAURI_SIGNING_RPM_KEY") { … build_and_sign(signer) } else { builder.build() }`).
+      #
+      # WHY IT IS REQUIRED AND NOT OPTIONAL. Fedora 45 moved `%_pkgverify_level`
+      # from `digest` to `all`, so `rpm -U` — which is exactly what the updater
+      # runs — REFUSES a package with no OpenPGP signature
+      # (`does not verify: no signature`). dnf and GNOME Software skip that check
+      # for a local file, which is why an unsigned rpm still INSTALLS on first run
+      # and only ever fails as an in-app update: v0.23.0 shipped unsigned and every
+      # rpm user got `install-failed` with no reason attached. Signing fixes the
+      # cause; `scripts/compose-updater-manifest.sh` refuses a release whose rpm is
+      # still unsigned, so the two halves cannot drift apart again.
+      #
+      # The value is the ASCII-armored PRIVATE key (`gpg --export-secret-keys
+      # --armor`), never a path and never a fingerprint — `pgp::Signer::
+      # load_from_asc` parses the key material itself. The public half is committed
+      # at `keys/archimedes-rpm-key.asc` and `docs/agents/releasing.md` carries the
+      # `rpmkeys --import` line users need, because a signature from an untrusted
+      # key is `NOKEY` and installs exactly like no signature at all.
+      #
+      # A passphrase, when the key has one, goes in the second variable; the
+      # bundler only reads it when it is set, so an unprotected key needs neither.
+      TAURI_SIGNING_RPM_KEY: ${{ secrets.TAURI_SIGNING_RPM_KEY }}
+      TAURI_SIGNING_RPM_KEY_PASSPHRASE: ${{ secrets.TAURI_SIGNING_RPM_KEY_PASSPHRASE }}
       # macOS re-enable, checklist item (c): JOB-level `env:` may read `secrets`,
       # which is what makes the notarization block possible at all — a step `if:`
       # cannot, and that is why the skip gate below goes through a step output.
@@ -643,6 +674,18 @@ jobs:
             exit 1
           }
 
+      # The `.rpm` ITSELF, and only it — ~17 MB where the whole installer set is
+      # ~300 MB, and the reason for the asymmetry is that the rpm OpenPGP-signature
+      # gate in the compose step reads a package HEADER, which nothing else in this
+      # job can supply. `--pattern` matches nothing and exits non-zero when the
+      # release has no rpm (a Windows-only re-release, a rehearsal), so the `|| true`
+      # is deliberate and the gate downstream reports the absence loudly rather
+      # than this step failing a legitimate release.
+      - name: Download the rpm payload (for its OpenPGP signature check)
+        run: |
+          gh release download "$TAG" --pattern '*.x86_64.rpm' --dir rpms --clobber || true
+          ls rpms/*.rpm 2>/dev/null || echo "no .rpm asset on $TAG — the composer's rpm gate will say so"
+
       # The completeness gate, asked of the RELEASE, and deliberately BEFORE the
       # manifest is composed: the composer derives its keys FROM the `.sig` files
       # it is handed, so any completeness question put to the manifest afterwards
@@ -747,6 +790,33 @@ jobs:
               require_args+=(--require-payload "$payload")
             fi
           done < expected-payloads.txt
+          # The rpm's own path, when one was downloaded — see the download step
+          # above. Empty means the gate skips LOUDLY, which is the honest outcome
+          # for a release that shipped no rpm.
+          rpm_payload=$(ls rpms/*.rpm 2>/dev/null | head -n1 || true)
+          rpm_args=()
+          if [[ -n "$rpm_payload" ]]; then
+            rpm_args+=(--require-rpm-payload "$rpm_payload")
+          elif grep -qE '\.x86_64\.rpm$' expected-payloads.txt; then
+            # THE RELEASE SAYS IT SHIPPED AN RPM AND WE DO NOT HAVE IT. The download
+            # above is `|| true`, so an empty `rpm_payload` means ONE of two very
+            # different things: a Windows-only release with no rpm asset, or a
+            # network/`gh` failure that swallowed a real rpm. Falling through to the
+            # opt-out here would skip the signature check on exactly the release
+            # that needs it — which is the hole `--require-rpm-payload` was added to
+            # close, re-opened one level up. `expected-payloads.txt` is the release's
+            # OWN asset list (the completeness gate's output), so it is the only
+            # thing here that can tell the two apart.
+            echo "::error::the release lists an .x86_64.rpm but none was downloaded — the composer would skip the OpenPGP signature check, so this run fails instead"
+            grep -E '\.x86_64\.rpm$' expected-payloads.txt
+            exit 1
+          else
+            # No rpm asset in the release at all (a Windows-only re-run), so there is
+            # nothing to check. ANNOUNCED rather than implied, because the composer
+            # refuses by default and a silent skip is how the last version of this
+            # gate was bypassed.
+            rpm_args+=(--no-rpm-payload)
+          fi
           bash scripts/compose-updater-manifest.sh \
             --sigs-dir sigs \
             --version "$VER" \
@@ -755,7 +825,8 @@ jobs:
             --out latest.json \
             --notes "${NOTES_SUMMARY:-Archimedes $TAG}" \
             --arch darwin-universal \
-            ${require_args[@]+"${require_args[@]}"}
+            ${require_args[@]+"${require_args[@]}"} \
+            ${rpm_args[@]+"${rpm_args[@]}"}
 
       # The one and only `latest.json` upload (ADR 0052).
       - name: Upload the updater manifest

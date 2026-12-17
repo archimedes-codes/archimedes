@@ -86,6 +86,8 @@ workflow can do — is writing notes a person would read.
    set -euo pipefail   # a plain terminal does NOT have this on — see the trap below
    gh release download vX.Y.Z --pattern '*.sig' --dir sigs --clobber
    gh release download vX.Y.Z --pattern latest.json --clobber
+   # The .rpm ITSELF, for the OpenPGP-signature gate below — see step 6.
+   gh release download vX.Y.Z --pattern '*.x86_64.rpm' --dir rpms --clobber || true
    bash scripts/check-release-signatures.sh \
      --repo "<owner>/<repo>" --tag vX.Y.Z > expected-payloads.txt
    require_args=()
@@ -99,6 +101,20 @@ workflow can do — is writing notes a person would read.
        require_args+=(--require-payload "$payload")
      fi
    done < expected-payloads.txt
+   rpm_args=()
+   rpm_payload=$(ls rpms/*.rpm 2>/dev/null | head -n1 || true)
+   if [[ -n "$rpm_payload" ]]; then
+     rpm_args+=(--require-rpm-payload "$rpm_payload")
+   elif grep -qE '\.x86_64\.rpm$' expected-payloads.txt; then
+     # The release lists an rpm and the download did not land — a `gh` failure, not
+     # a Windows-only release. Do NOT pass the opt-out here: that would skip the
+     # signature check on the one release that needs it.
+     echo "the release lists an .x86_64.rpm but none was downloaded — re-run the download above" >&2
+     exit 1
+   else
+     # No rpm asset in this release at all, so there is nothing to check.
+     rpm_args+=(--no-rpm-payload)
+   fi
    bash scripts/compose-updater-manifest.sh \
      --sigs-dir sigs \
      --version X.Y.Z \
@@ -107,7 +123,8 @@ workflow can do — is writing notes a person would read.
      --out latest.json \
      --notes "<the new one-liner>" \
      --arch darwin-universal \
-     ${require_args[@]+"${require_args[@]}"}
+     ${require_args[@]+"${require_args[@]}"} \
+     ${rpm_args[@]+"${rpm_args[@]}"}
    gh release upload vX.Y.Z latest.json --clobber
    ```
 
@@ -447,3 +464,122 @@ workflow can do — is writing notes a person would read.
     being a reasonable default. Adding `environment:` with required reviewers to
     the `publish` job is the correct response at that point, and it is a change to
     every platform's ceremony, so make it deliberately rather than mid-release.
+
+---
+
+# The rpm's OpenPGP signature — a second signing key, and a gate that refuses without it
+
+## Why this section exists
+
+The updater has TWO signatures over an rpm and they answer different questions.
+
+| Signature | Signed by | Verified by | What it proves |
+|---|---|---|---|
+| `Archimedes-0.23.0-1.x86_64.rpm.sig` | minisign (`TAURI_SIGNING_PRIVATE_KEY`) | `tauri-plugin-updater`, before installing | the DOWNLOAD is ours |
+| the rpm header's OpenPGP signature | GnuPG (`TAURI_SIGNING_RPM_KEY`) | `rpm -U`, during the transaction | the PACKAGE is ours |
+
+The first has always been wired up. The second was not, and on Fedora 45 that is
+fatal to in-app updates: Fedora moved `%_pkgverify_level` from `digest` to `all`
+(Change container: *Enforcing signature checking by default*), so `rpm -U` —
+which is exactly what `tauri-plugin-updater` runs, as
+`pkexec rpm -U <tmp>/package.rpm` — refuses a package with no OpenPGP signature
+and says `does not verify: no signature`.
+
+**dnf and GNOME Software skip that check for a local file**, which is what made
+the gap survivable until now: an unsigned rpm installs perfectly on first run and
+only ever fails as an *update*. v0.23.0 shipped that way — minisign signature
+present, manifest key present, download and verify both succeeding — and every
+rpm host got `install-failed` with no reason attached, because the plugin throws
+the package manager's stderr away. `src-tauri/src/commands/update_install.rs` now
+runs the manager itself and keeps the output, so the same refusal reads
+`install-failed:rpm:package archimedes-0:0.23.0-1.x86_64 does not verify: no
+signature (exit 1)`.
+
+## The key
+
+One keypair, held by the owner, never rotated lightly:
+
+* **Private**: the `TAURI_SIGNING_RPM_KEY` repository secret, as an
+  ASCII-armored GnuPG private key (`gpg --export-secret-keys --armor`). `gh
+  secret set` has no `--body-file`, so pipe it through command substitution —
+  `-b "$(cat key.asc)"` — and never through the terminal.
+* **Public**: `keys/archimedes-rpm-key.asc`, committed. A public key is meant to
+  be public, and a raw repo URL is stable where a per-release asset URL is not —
+  the README's import instructions point at `raw.githubusercontent.com`, so a
+  re-tag cannot break them. Verify the block says `PUBLIC KEY` before committing
+  it: `gpg --export-secret-keys` and `--export` differ by one word and the wrong
+  one is a leak.
+* **Fingerprint**: `F3BC616FF837A07568B9AB1742BC78DD4DB3549A`
+  (`Archimedes Release Signing <rpm-signing@archimedes.codes>`, rsa3072, no
+  passphrase). A passphrase would need `TAURI_SIGNING_RPM_KEY_PASSPHRASE` too;
+  the workflow sets both, and the bundler reads the second only when it exists.
+
+Generating it, and what to do with each half:
+
+```sh
+gpg --batch --passphrase '' --quick-gen-key \
+  "Archimedes Release Signing <rpm-signing@archimedes.codes>" rsa3072 sign never
+gpg --batch --pinentry-mode loopback --passphrase '' \
+  --export-secret-keys --armor <fingerprint> > ~/.archimedes/archimedes-rpm-key.asc
+gh secret set TAURI_SIGNING_RPM_KEY --repo <owner>/<repo> \
+  -b "$(cat ~/.archimedes/archimedes-rpm-key.asc)"
+gpg --armor --export <fingerprint> > keys/archimedes-rpm-key.asc   # → committed
+```
+
+`tauri-bundler` signs during `tauri build`, BEFORE the minisign signature is
+computed over the final bytes, so no step re-signs anything afterwards.
+
+## The gate
+
+`scripts/compose-updater-manifest.sh` refuses a release whose rpm is unsigned,
+when it is told where the rpm is:
+
+```sh
+… --require-rpm-payload rpms/Archimedes-0.23.0-1.x86_64.rpm
+```
+
+It reads the package header (`rpm -qp --qf '%{SIGPGP:pgpsig}'`) and exits 1 with
+the fix in the message when the field is empty or `(none)`. Both spellings are
+"unsigned" — MEASURED, not assumed: rpm 6 prints the literal `(none)` for an
+empty OpenPGP field on this host.
+
+**Three honest limits, stated rather than papered over:**
+
+1. **It needs `rpm` on the machine.** A macOS or Windows runner, or a minimal
+   image, gets a LOUD skip naming the command to run by hand — never a silent
+   pass, because "we did not check" and "we checked and it passed" must not look
+   alike in a log.
+2. **It needs the payload on disk**, which a signatures-only `--sigs-dir` does
+   not carry. Hence the flag; the workflow downloads `*.x86_64.rpm` (~17 MB, not
+   the ~300 MB installer set) for exactly this, and the manual recipe in step 4
+   above does the same.
+3. **Without the payload it REFUSES**, unless `--no-rpm-payload` is typed. That
+   shape is the fix for a hole in the first one: keying the gate off "was the flag
+   passed" made the skip reachable by an ERROR, because the recipe's download is
+   `|| true` — a transient `gh` failure leaves the variable empty, the flag is
+   never passed, and an unsigned rpm composes with a warning. A release that
+   legitimately ships no rpm now says so explicitly.
+
+## The trust side, measured
+
+Signing is only half of it: a signature from a key the host does not trust is
+`NOKEY`, and installs exactly like no signature. The user-facing half is
+`sudo rpmkeys --import archimedes-rpm-key.asc`, and the README carries it.
+
+What was investigated and REJECTED as a shortcut: rpm 6 has three keyring
+backends (`%_keyring`: `rpmdb`, `fs`, and an experimental `openpgp` cert-dir),
+and Fedora 45's default here is `rpmdb` with the path `/usr/lib/sysimage/rpm/pubkeys/`
+— measured with `rpm --eval '%{_keyring}'` / `rpm --eval '%{_keyringpath}'`.
+`/usr/share/openpgp-keys/` is a **Gentoo** convention (it is `verify-sig`'s
+`VERIFY_SIG_OPENPGP_KEY_PATH`, not an rpm path) and does not exist on this host
+at all, so dropping a key file there would have been a documented instruction
+that works nowhere. `rpmkeys --import` is the supported path on every backend — with `sudo`, because the keyring directory is root-owned (`drwxr-xr-x root root /usr/lib/sysimage/rpm/`), so an unprivileged import fails with a permission error rather than succeeding quietly.
+
+## Verifying a release by hand
+
+```sh
+gh release download vX.Y.Z --repo <owner>/<repo> --pattern '*.x86_64.rpm' --dir rpms --clobber
+rpm -qp --qf '%{SIGPGP:pgpsig}\n' rpms/*.x86_64.rpm   # must NOT be empty or (none)
+rpm -Kv rpms/*.x86_64.rpm                             # NOKEY until the key is imported
+sudo rpmkeys --import archimedes-rpm-key.asc && rpm -Kv rpms/*.x86_64.rpm
+```

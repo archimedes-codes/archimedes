@@ -268,6 +268,13 @@ pub async fn check_update(app: AppHandle) -> Result<CheckOutcome, UpdateError> {
 /// invites — comes back as the typed `"install-in-progress"` instead of racing
 /// the first one into the same package state.
 ///
+/// On a `.deb` / `.rpm` install the install half is [`update_install`] rather
+/// than the plugin's own, for one reason and only one: the plugin discards the
+/// package manager's stderr, and the reason an rpm update fails on Fedora 45 and
+/// later (`%_pkgverify_level all` refusing an unsigned package) is exactly there.
+/// The download, the signature check, the progress frames and the error codes are
+/// all unchanged.
+///
 /// **On Windows this future never resolves.** `install_inner` launches the NSIS
 /// installer and calls `std::process::exit(0)` once `ShellExecuteW` succeeds
 /// (`updater.rs:1050`), so the `Ok(())`/`Err(…)` arm below is not reached on that
@@ -276,14 +283,16 @@ pub async fn check_update(app: AppHandle) -> Result<CheckOutcome, UpdateError> {
 /// has to relaunch. The consequence for the UI is the load-bearing part: it must
 /// say "this window is about to close" BEFORE awaiting, never after.
 ///
-/// The throttle lives behind a lock for one reason and not for concurrency:
-/// `download_and_install` takes two callbacks and `on_download_finish` is a
-/// `FnOnce()` with no arguments, so it cannot reach the accumulator unless the
-/// same `ProgressThrottle` is shared — still ONE total, just reachable twice.
+/// The throttle lives behind a lock for one reason and not for concurrency: both
+/// install paths take two callbacks, and `on_download_finish` is a `FnOnce()` with
+/// no arguments, so it cannot reach the accumulator unless the same
+/// `ProgressThrottle` is shared — still ONE total, just reachable twice. Each
+/// handler is built by [`chunk_handler`] / [`finish_handler`] rather than written
+/// as a closure inline, because the two install paths below each need their own
+/// and a closure moved into one branch is moved for the code after it.
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), UpdateError> {
     use std::sync::{Arc, Mutex};
-    use tauri::Emitter;
     use tauri_plugin_updater::UpdaterExt;
 
     // Claimed BEFORE the re-check, so a second click cannot even start a
@@ -304,45 +313,129 @@ pub async fn install_update(app: AppHandle) -> Result<(), UpdateError> {
         ProgressThrottle::DEFAULT_MIN_INTERVAL,
         ProgressThrottle::DEFAULT_MIN_RATIO,
     )));
-    let progress_app = app.clone();
-    let chunk_throttle = throttle.clone();
 
-    update
-        .download_and_install(
-            move |chunk_bytes, content_length| {
-                let mut throttle = chunk_throttle
-                    .lock()
-                    .expect("the progress throttle is never poisoned");
-                if throttle.should_emit(Instant::now(), chunk_bytes, content_length) {
-                    let payload = ProgressPayload {
-                        downloaded: throttle.downloaded(),
-                        total: content_length,
-                    };
-                    // A dropped frame is never a failed update: the emit is
-                    // presentation, the download is the thing.
-                    let _ = progress_app.emit(PROGRESS_EVENT, &payload);
-                }
+    // ── WHICH install path runs, and why the two differ ─────────────────────
+    //
+    // The module is reached through its full path rather than an import because
+    // its only caller is Linux-gated: a plain `use super::update_install;` is an
+    // `unused_imports` warning on the macOS and Windows CI rows, where
+    // `-D warnings` makes that an error (the same reason this file's `Manager`
+    // import carries its own `#[cfg(target_os = "linux")]`).
+    //
+    // On a `.deb` / `.rpm` install the plugin's own `download_and_install` is NOT
+    // used. It spawns `pkexec rpm -U <tmp>/package.rpm`, checks
+    // `status.success()` and DISCARDS the child's stderr, so every failure on
+    // that path — an untrusted signing key, an unsatisfiable dependency, a
+    // missing `pkexec` — arrives as one bare `install-failed` and the user is
+    // given nothing to act on. That is the failure this repo shipped through:
+    // Fedora 45 sets `%_pkgverify_level all`, the v0.23.0 `.rpm` was unsigned,
+    // `rpm -U` refused it with `does not verify: no signature`, and the Settings
+    // panel said `install-failed` while the reason sat in the journal.
+    // `update_install` runs the SAME manager with the SAME flags and keeps the
+    // output, so the same refusal now says what it said.
+    //
+    // Everything else is unchanged and deliberately so:
+    //
+    // * The DOWNLOAD is still `Update::download`, which verifies the signature
+    //   internally — the install half never re-verifies, so there is exactly one
+    //   owner of that check.
+    // * The progress frames are the same throttle and the same event, so the
+    //   renderer cannot tell the two paths apart.
+    // * AppImage, macOS and Windows keep `download_and_install` byte for byte:
+    //   the AppImage path owns the same-mount-point backup and the FUSE-mount
+    //   reasoning, and the Windows path ends in the `std::process::exit` that
+    //   makes this future never resolve.
+    //
+    // The handlers are built by FUNCTIONS rather than by two closures because a
+    // closure moved into a conditional branch is moved for the code after it, and
+    // both branches need one.
+    let install_result = {
+        #[cfg(target_os = "linux")]
+        if let Some(manager) = super::update_install::package_manager_for_current_install() {
+            let bytes = update
+                .download(
+                    chunk_handler(app.clone(), throttle.clone()),
+                    finish_handler(app.clone(), throttle.clone()),
+                )
+                .await
+                .map_err(|e| UpdateError(map_check_error(&e)))?;
+            // The ladder BLOCKS (a polkit prompt can sit unanswered, a package
+            // transaction runs for as long as it runs), so the call crosses into
+            // `spawn_blocking` INSIDE `install_downloaded_package` rather than
+            // here — that is where the repo's other blocking commands put their
+            // boundary, and it keeps the temp file's lifecycle in one function.
+            super::update_install::install_downloaded_package(manager, bytes).await
+        } else {
+            update
+                .download_and_install(
+                    chunk_handler(app.clone(), throttle.clone()),
+                    finish_handler(app.clone(), throttle),
+                )
+                .await
+                .map_err(|e| UpdateError(map_check_error(&e)))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            update
+                .download_and_install(
+                    chunk_handler(app.clone(), throttle.clone()),
+                    finish_handler(app, throttle),
+                )
+                .await
+                .map_err(|e| UpdateError(map_check_error(&e)))
+        }
+    };
+
+    install_result
+}
+
+/// The `on_chunk` handler, as a function so both install paths can each build
+/// their own (a closure moved into one branch is moved for the other).
+///
+/// Behaviour is unchanged from the inline closure it replaces: the throttle owns
+/// the running total (the plugin hands per-chunk INCREMENTS) and the emit
+/// decision, and a dropped frame is never a failed update — the emit is
+/// presentation, the download is the thing.
+fn chunk_handler(
+    app: AppHandle,
+    throttle: std::sync::Arc<std::sync::Mutex<ProgressThrottle>>,
+) -> impl FnMut(usize, Option<u64>) {
+    use tauri::Emitter;
+    move |chunk_bytes, content_length| {
+        let mut throttle = throttle
+            .lock()
+            .expect("the progress throttle is never poisoned");
+        if throttle.should_emit(Instant::now(), chunk_bytes, content_length) {
+            let payload = ProgressPayload {
+                downloaded: throttle.downloaded(),
+                total: content_length,
+            };
+            let _ = app.emit(PROGRESS_EVENT, &payload);
+        }
+    }
+}
+
+/// The `on_download_finish` handler: the terminal frame, `total: Some(..)` rather
+/// than the server's, because a bar that showed `x / None` all the way should not
+/// invent a denominator at 100%.
+fn finish_handler(
+    app: AppHandle,
+    throttle: std::sync::Arc<std::sync::Mutex<ProgressThrottle>>,
+) -> impl FnOnce() {
+    use tauri::Emitter;
+    move || {
+        let downloaded = throttle
+            .lock()
+            .expect("the progress throttle is never poisoned")
+            .downloaded();
+        let _ = app.emit(
+            PROGRESS_EVENT,
+            &ProgressPayload {
+                downloaded,
+                total: Some(downloaded),
             },
-            || {
-                // The terminal frame: the bar reads full whether or not the last
-                // tick happened to land on the last chunk. `total: Some(..)` rather
-                // than the server's, because a bar that showed `x / None` all the
-                // way should not suddenly invent a denominator at 100%.
-                let downloaded = throttle
-                    .lock()
-                    .expect("the progress throttle is never poisoned")
-                    .downloaded();
-                let _ = app.emit(
-                    PROGRESS_EVENT,
-                    &ProgressPayload {
-                        downloaded,
-                        total: Some(downloaded),
-                    },
-                );
-            },
-        )
-        .await
-        .map_err(|e| UpdateError(map_check_error(&e)))
+        );
+    }
 }
 
 /// What to exec to restart into the current build, and with which args.

@@ -30,7 +30,7 @@
 1168	src-tauri/src/commands/agents.rs
 1141	src-tauri/src/agent/session/router.rs
 1105	crates/archimedes-codes-harness-coding/src/agents.rs
-1086	src-tauri/src/agent/errors.rs
+1101	src-tauri/src/agent/errors.rs
 1081	crates/archimedes-codes-harness-web/src/tools.rs
 1022	crates/archimedes-codes-harness-coding/src/childproc.rs
 995	crates/archimedes-codes-harness-core/src/harness/provider/mod.rs
@@ -52,5 +52,6 @@
 749	crates/archimedes-codes-harness-coding/src/hostenv.rs
 748	src-tauri/src/agent/session/chat_session.rs
 735	src-tauri/src/commands/tasks.rs
+733	src-tauri/src/commands/update.rs
 732	src-tauri/src/storage/db/mod.rs
 719	crates/archimedes-codes-harness-web/src/providers/duckduckgo.rs
