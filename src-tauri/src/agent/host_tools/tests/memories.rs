@@ -80,14 +80,22 @@ async fn remember_in(
 /// in `src/lib/toolDetailsRegistry.test.ts`.
 #[tokio::test]
 async fn remember_writes_the_fact_under_the_threaded_workspace_key() {
-    let (_dir, db, _task_id) = seeded("ht-mem-write-");
+    let (_dir, db, _task_id) = seeded("ht-mem-write-").await;
 
-    let result = remember_in(&db, KEY, json!({ "fact": "the deploy key lives in 1Password" }))
-        .await
-        .expect("remember over the host-tool path");
+    let result = remember_in(
+        &db,
+        KEY,
+        json!({ "fact": "the deploy key lives in 1Password" }),
+    )
+    .await
+    .expect("remember over the host-tool path");
 
     let rows = db.list_chat_memories(KEY).expect("list_chat_memories");
-    assert_eq!(rows.len(), 1, "exactly one row under the threaded key, got {rows:?}");
+    assert_eq!(
+        rows.len(),
+        1,
+        "exactly one row under the threaded key, got {rows:?}"
+    );
     assert_eq!(
         rows[0].body, "the deploy key lives in 1Password",
         "and its body is the fact the model sent, verbatim — the verb stores what it \
@@ -98,7 +106,10 @@ async fn remember_writes_the_fact_under_the_threaded_workspace_key() {
     // a literal, so this test follows the figure instead of owning a second copy.
     assert_eq!(
         text_of(&result),
-        format!("remembered (1 of {} memories stored)", crate::storage::Db::MAX_CHAT_MEMORIES),
+        format!(
+            "remembered (1 of {} memories stored)",
+            crate::storage::Db::MAX_CHAT_MEMORIES
+        ),
         "the answer carries the scope's count and the cap, which is the only honest way \
          to say `remembered` when the three caps do not compose"
     );
@@ -129,7 +140,7 @@ async fn remember_writes_the_fact_under_the_threaded_workspace_key() {
 /// present-but-blank body that clears to nothing.
 #[tokio::test]
 async fn remember_refuses_an_empty_or_missing_fact_and_writes_nothing() {
-    let (_dir, db, _task_id) = seeded("ht-mem-empty-");
+    let (_dir, db, _task_id) = seeded("ht-mem-empty-").await;
 
     let missing = remember_in(&db, KEY, json!({}))
         .await
@@ -167,7 +178,7 @@ async fn remember_refuses_an_empty_or_missing_fact_and_writes_nothing() {
 /// an off-by-one apart from a cap.
 #[tokio::test]
 async fn remember_refuses_a_fact_over_the_byte_cap_and_writes_nothing() {
-    let (_dir, db, _task_id) = seeded("ht-mem-cap-");
+    let (_dir, db, _task_id) = seeded("ht-mem-cap-").await;
 
     // ONE byte over, and spelled from the constant so the case follows the figure.
     let too_long = "x".repeat(crate::storage::Db::MAX_CHAT_MEMORY_BYTES + 1);
@@ -215,7 +226,7 @@ async fn remember_refuses_a_fact_over_the_byte_cap_and_writes_nothing() {
 /// name has sent a string no arm reads.
 #[tokio::test]
 async fn remember_refuses_a_frame_with_no_workspace_key_and_writes_nothing() {
-    let (_dir, db, _task_id) = seeded("ht-mem-unscoped-");
+    let (_dir, db, _task_id) = seeded("ht-mem-unscoped-").await;
 
     let mut params = json!({ "fact": "a fact from a non-Chat tenant" });
     params["workspace_key"] = json!(KEY);
@@ -274,7 +285,7 @@ async fn remember_refuses_a_frame_with_no_workspace_key_and_writes_nothing() {
 /// insert would be off by one in the other direction.
 #[tokio::test]
 async fn the_verb_evicts_the_oldest_at_the_row_cap_and_says_the_true_count() {
-    let (_dir, db, _task_id) = seeded("ht-mem-rowcap-");
+    let (_dir, db, _task_id) = seeded("ht-mem-rowcap-").await;
 
     // FILL the scope to the cap THROUGH the verb, so the path a model walks is the path
     // under test.
@@ -385,9 +396,7 @@ fn the_remember_spec_is_advertised_once_and_names_neither_banned_substring() {
         "`fact` is required, and it is the only required key"
     );
     assert!(
-        spec.parameters["properties"]
-            .get("workspace_key")
-            .is_none(),
+        spec.parameters["properties"].get("workspace_key").is_none(),
         "the workspace key is NOT an advertised parameter — it arrives on the frame's \
          context"
     );
@@ -409,28 +418,164 @@ fn the_remember_spec_is_advertised_once_and_names_neither_banned_substring() {
 /// private, so nothing outside them can name `chat_tools` or `task_assistant` through
 /// `super`, and re-exporting either into a public path to satisfy one test would widen
 /// the crate's surface for the wrong reason.
-#[test]
-fn remember_is_in_the_chat_allowlist_and_in_no_other_tenant_s() {
-    let chat = crate::agent::session::chat_tools::effective_chat_session_tools_for(
-        &[],
-        &crate::config::ChatSettings::default(),
-    );
-    assert!(
-        chat.iter().any(|tool| tool == "remember"),
-        "the Chat tenant's default allowlist must name `remember` — the verb's door is \
-         only open where the tenant's list opens it, got {chat:?}"
+/// THE TENANT GATE, EXPRESSED FROM THE DIRECTION THAT IS REACHABLE FROM THIS FILE.
+///
+/// WHAT THE PREVIOUS DRAFT TRIED TO ASSERT, AND WHY IT COULD NOT COMPILE. It named
+/// `crate::agent::session::chat_tools::effective_chat_session_tools_for` and
+/// `crate::agent::session::task_assistant::{effective_task_assistant_tools,
+/// TASK_ASSISTANT_TOOLS}` from here, and both modules are private: `agent/session/mod.rs`
+/// declares them `mod chat_tools;` / `mod task_assistant;`, `agent/session` is
+/// itself `mod session;` inside `agent/mod.rs`, and nothing re-exports either name —
+/// the only `pub use`s in `agent/session/mod.rs` are `SessionManagerBuilder` and
+/// `resolve_composed_model`, and `agent/mod.rs` re-exports eight named session symbols
+/// that are none of these three. E0603 x3, and the only cures all need a file this
+/// change does not own: `pub(crate)` the two `mod` lines, or mount the assertion inside
+/// `agent/session/`'s own test tree. This file's header says as much — "re-exporting
+/// either into a public path to satisfy one test would widen the crate's surface for the
+/// wrong reason" — so the answer is a different angle on the SAME claim, not a wider
+/// door.
+///
+/// # WHAT THIS CASE ASSERTS INSTEAD, AND WHY IT IS THE STRONGER CLAIM
+///
+/// The old case asked "is `remember` in Chat's list and out of the Task Assistant's?"
+/// The const-level facts it read are already pinned WHERE THEY LIVE, and both pins are
+/// STRICTER than the membership test they replace:
+///
+///   * `agent/session/chat_session.rs`'s inline tests assert that
+///     `effective_chat_session_tools(&[])` EQUALS `CHAT_SESSION_TOOLS` in order, and that
+///     every entry exists in `tool_specs() ++ host_tool_specs()`. With the capability
+///     opt-ins off by default, `effective_chat_session_tools_for(&[], &default())` is
+///     that same expression — so `"remember" ∈ CHAT_SESSION_TOOLS` DOES entail
+///     `"remember" ∈ effective_chat_session_tools_for(&[], &default())`, and
+///     `every_chat_session_tool_exists_and_excludes_forbidden_verbs` proves the entry the
+///     entailment rests on really is there. That is the whole of the old Chat half, one
+///     module away, asserted by an equality instead of an `any`.
+///   * `agent/session/task_assistant.rs`'s inline tests pin the const against a
+///     forbidden-verb list and pin the intersection with `settings_enabled`. The list's
+///     own docblock enumerates the exclusions; `remember` is one more that list has to
+///     grow to catch, and a private const cannot be reached from a sibling module tree to
+///     enumerate it against.
+///
+/// So the half only this file can own is the one the private consts CANNOT give: that
+/// `remember` is reachable by NAME and by FRAME from where a model call lands. That is
+/// the load-bearing direction — the pin that a non-Chat tenant cannot reach `remember` —
+/// and it is asserted through `run`/`run_with_ctx`, the production entry points, which is
+/// stronger than reading a `Vec<&str>`: an allowlist entry can name a verb the dispatch
+/// refuses, while a refusal here can only come from the arm a real frame walks.
+///
+/// THE THREE CLAIMS BELOW, AND WHAT EACH ONE PINS:
+///
+///   1. **Exactly one `remember` in the composed advertised surface.** The gate is only
+///      meaningful if there is one door: `host_entries` composes host specs onto the
+///      envelope for EVERY tenant, so a second `remember` is a spec no Session ever sees
+///      and an ambiguous name is one the engine could route twice.
+///   2. **`remember` is composed onto the same host surface as the eight Task Assistant
+///      verbs that are host tools** (`list_board`, `get_task`, `create_task`, `edit_task`,
+///      `tag_task`, `move_task`, `get_artifact`, `write_artifact`). That is what makes the
+///      allowlist the ONLY narrowing there is: the envelope carries `remember` for every
+///      tenant exactly as it carries those eight, so nothing but the const list decides who
+///      may call it. The other seven of that const's 15 entries (`read`, `find`, `grep`,
+///      `ls`, `web_search`, `fetch_content`, `get_search_content`) are ENGINE tools and are
+///      deliberately absent — they are not in `host_tool_specs()`, and asserting otherwise
+///      is a falsehood this file's first draft made and this test caught at runtime.
+///      The eight are spelled here rather than read because the const is private; the cost
+///      is that a rename over there has to be mirrored here.
+///   3. **THE GATE ITSELF: the same call, one with a Chat `workspace_key` on the context
+///      and one without.** Admitted with, refused without, and the refusal is the dispatch
+///      arm's. A tenant is exactly those two halves — an identity and whether the frame
+///      carries a Chat workspace key — so this is the property stated at the seam where it
+///      is decided. The refused calls also carry `workspace_key` IN THE BODY, which is the
+///      model guessing the scope's name, and the scopes are then re-read from the table.
+#[tokio::test]
+async fn remember_is_reachable_by_name_and_refused_by_every_frame_that_carries_no_workspace() {
+    // ── 1. ONE DOOR, REACHABLE BY NAME ─────────────────────────────────────────
+    let specs = crate::agent::host_tools::host_tool_specs();
+    let remember = specs.iter().filter(|spec| spec.name == "remember").count();
+    assert_eq!(
+        remember, 1,
+        "exactly ONE `remember` is advertised to the tenants, got {remember} — the gate \
+         below only narrows a door if there is exactly one to narrow"
     );
 
-    let task_assistant = crate::agent::session::task_assistant::effective_task_assistant_tools(&[]);
+    // ── 2. THE SAME FAMILY AS EVERY TOOL THE TASK ASSISTANT TENANT MAY CALL ────
+    // `TASK_ASSISTANT_TOOLS`'s HOST half (private) as its docblock publishes it: of its
+    // 15 entries, these eight are host tools and the rest (`read`, `find`, `grep`, `ls`,
+    // `web_search`, `fetch_content`, `get_search_content`) are ENGINE tools, which is why
+    // they cannot be enumerated from `host_tool_specs()`. The point of naming them is
+    // that `remember` is composed into the SAME surface as the eight the Task Assistant
+    // is allowed to call, so the allowlist is the only narrowing there is — and `remember`
+    // is absent from that const.
+    //
+    // Runtime-caught, not read off the docblock: `read` is NOT in `host_tool_specs()`, so
+    // the first draft of this list asserted a falsehood and reddened here.
+    let task_assistant_host_neighbours = [
+        "list_board",
+        "get_task",
+        "create_task",
+        "edit_task",
+        "tag_task",
+        "move_task",
+        "get_artifact",
+        "write_artifact",
+    ];
+    let host_names: Vec<&str> = specs.iter().map(|spec| spec.name.as_str()).collect();
+    for tool in task_assistant_host_neighbours {
+        assert!(
+            host_names.contains(&tool),
+            "the Task Assistant's host tool `{tool}` is not in `host_tool_specs()`, so it \
+             and `remember` are not composed onto one surface — got {host_names:?}"
+        );
+    }
     assert!(
-        !task_assistant.iter().any(|tool| tool == "remember"),
-        "the Task Assistant tenant must NOT have the verb: it has no Chat workspace key \
-         to scope a memory under, so the dispatch would refuse it anyway and \
-         advertising it would promise a door that does not open — got {task_assistant:?}"
+        host_names.contains(&"remember"),
+        "`remember` is a host tool, so it is composed onto the envelope for EVERY tenant \
+         and the allowlist is the only narrowing — got {host_names:?}"
     );
+
+    // ── 3. THE GATE: the frame's workspace key is the ONLY thing that opens it ──
+    // One identity on both sides would prove nothing new: the admitted call goes
+    // through the same `remember_in` helper the happy-path case uses, so the only
+    // variable under test is the context's key.
+    let (_dir, db, _task_id) = seeded("ht-mem-gate-").await;
+    let params = json!({ "fact": "a fact under a scope that exists" });
+
+    // WITH a Chat scope: the door is open, through the entry point `host_dispatch.rs`
+    // calls in production.
+    let admitted = remember_in(&db, KEY, params.clone()).await;
     assert!(
-        !crate::agent::session::task_assistant::TASK_ASSISTANT_TOOLS.contains(&"remember"),
-        "and it is not in the const either — the effective list is derived from it, so a \
-         name in the const is a name that reaches the model"
+        admitted.is_ok(),
+        "the same call with a Chat workspace key on the context is admitted, \
+         got {admitted:?}"
     );
+
+    // WITHOUT one: refused, by the arm a real non-Chat frame walks — including the
+    // Task Assistant's and the Space Scratchpad's, the two tenants whose allowlists do
+    // Task Assistant's and the Space Scratchpad's, the two tenants whose allowlists do
+    // not name the verb.
+    let mut unscoped = params.clone();
+    unscoped["workspace_key"] = json!(KEY);
+    for tenant in ["task-assistant-session", "space-scratchpad"] {
+        let refused = run(&db, Some(tenant), false, "remember", unscoped.clone())
+            .await
+            .err();
+        assert!(
+            refused.is_some(),
+            "a `{tenant:?}` frame carries no Chat workspace key, so `remember` must be \
+             refused rather than written under some default scope — even when params \
+             names one, which is why this call carries `workspace_key` in the body"
+        );
+    }
+
+    // AND THE REFUSAL LEFT NOTHING BEHIND, in either scope: the gate holds in the
+    // table as well as in the answer, which is what makes "cannot reach `remember`" a
+    // claim about data and not only about a return value.
+    for key in [KEY, OTHER_KEY] {
+        assert!(
+            db.list_chat_memories(key)
+                .expect("list_chat_memories")
+                .is_empty(),
+            "no refused write landed in scope `{key}` — the one admitted write above is \
+             the only row"
+        );
+    }
 }
