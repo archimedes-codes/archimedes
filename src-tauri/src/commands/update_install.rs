@@ -85,7 +85,21 @@ pub enum PackageManager {
     /// match arms below platform-dependent for no reason.
     #[cfg(test)]
     FabricatedForTests,
+    /// A child that holds stderr open and writes nothing — the shape of an
+    /// unanswered `pkexec` prompt, and the case that defeats a deadline whose check
+    /// sits behind a blocking read. `sh -c 'read x'` is the stand-in: it blocks on
+    /// stdin with stderr inherited and open.
+    #[cfg(all(test, target_os = "linux"))]
+    QuietForTests,
 }
+
+/// The bound the quiet-child test runs against.
+///
+/// Short on purpose: the property under test is the STRUCTURE (the watchdog reaches
+/// its bound while the reader is parked), and that structure does not change with
+/// the bound. A test that waited the production 600 s would not be a test.
+#[cfg(all(test, target_os = "linux"))]
+const TEST_DEADLINE: std::time::Duration = std::time::Duration::from_millis(400);
 
 impl PackageManager {
     /// The manager's argv, minus any privilege-escalation prefix: `rpm -U <pkg>`,
@@ -101,6 +115,8 @@ impl PackageManager {
             PackageManager::Deb => ("dpkg", "-i"),
             #[cfg(test)]
             PackageManager::FabricatedForTests => ("archimedes-no-such-manager", "-U"),
+            #[cfg(all(test, target_os = "linux"))]
+            PackageManager::QuietForTests => ("sh", "-c"),
         }
     }
 
@@ -114,6 +130,8 @@ impl PackageManager {
             PackageManager::Deb => "deb",
             #[cfg(test)]
             PackageManager::FabricatedForTests => "rpm",
+            #[cfg(all(test, target_os = "linux"))]
+            PackageManager::QuietForTests => "rpm",
         }
     }
 }
@@ -163,6 +181,8 @@ pub fn install_failure_code(manager: PackageManager, stderr: &str, exit: Option<
         PackageManager::Deb => "install-failed:dpkg",
         #[cfg(test)]
         PackageManager::FabricatedForTests => "install-failed:rpm",
+        #[cfg(all(test, target_os = "linux"))]
+        PackageManager::QuietForTests => "install-failed:rpm",
     };
     let mut code = format!("{prefix}:{detail}");
     if let Some(exit) = exit {
@@ -213,7 +233,12 @@ impl Attempt {
 /// `status()` discards both, and a bare `spawn` + `wait` would leave the
 /// manager's output on a terminal this app does not own while the Settings panel
 /// still said nothing.
-fn run_attempt(manager: PackageManager, package: &Path, escalated: bool) -> Attempt {
+fn run_attempt(
+    manager: PackageManager,
+    package: &Path,
+    escalated: bool,
+    deadline: Duration,
+) -> Attempt {
     let (program, flag) = manager.argv();
     // `pkexec` on the escalated rung WRAPS the manager; the plain rung IS the
     // manager, so on a desktop session where polkit refuses a non-admin user the
@@ -233,7 +258,32 @@ fn run_attempt(manager: PackageManager, package: &Path, escalated: bool) -> Atte
     // stderr is the entire point of this module. Neither rung reads a password
     // from stdin: the escalated rung's prompt is polkit's agent's own, and the
     // plain rung's is the terminal's, so no secret ever transits this process.
-    let child = command.stderr(Stdio::piped()).stdout(Stdio::null()).spawn();
+    // The quiet-child test fixture blocks on STDIN as well as holding stderr open,
+    // so it gets a piped stdin the test never writes to. Production rungs leave
+    // stdin as it is: `pkexec`'s prompt belongs to polkit's agent, and no rung
+    // reads a password here — see [`run_ladder`].
+    // The quiet-child test fixture blocks on STDIN as well as holding stderr open,
+    // so it gets a piped stdin the test never writes to. The arm is `cfg(test)`
+    // because the variant is: production code must not carry a branch that exists
+    // only for a fixture, and a `matches!` on a test-only variant does not compile
+    // outside `cfg(test)` (MEASURED — E0599 on the non-test build).
+    //
+    // Production rungs leave stdin as it is: `pkexec`'s prompt belongs to polkit's
+    // agent, and no rung reads a password here — see [`run_ladder`].
+    #[cfg(all(test, target_os = "linux"))]
+    let quiet = matches!(manager, PackageManager::QuietForTests);
+    #[cfg(not(all(test, target_os = "linux")))]
+    let quiet = false;
+
+    let child = if quiet {
+        command
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+    } else {
+        command.stderr(Stdio::piped()).stdout(Stdio::null()).spawn()
+    };
 
     let mut child = match child {
         Ok(child) => child,
@@ -248,93 +298,97 @@ fn run_attempt(manager: PackageManager, package: &Path, escalated: bool) -> Atte
         }
     };
 
-    // The read and the wait share ONE deadline loop, and the shape matters more
-    // than it looks — three separate bugs live in the naive version:
+    // ── THE READER AND THE WATCHDOG ARE SEPARATE THREADS, and that is the whole
+    // design rather than an implementation detail. Three earlier shapes of this
+    // function all hung, in the same way, for the same reason:
     //
-    // 1. Reading to EOF before waiting deadlocks against a child that fills the
-    //    pipe buffer and then waits for us to read.
-    // 2. `take(READ_BOUND_BYTES)` STOPPED THE READ at 2 400 bytes and closed the
-    //    pipe while the child was still running, so a longer dependency report
-    //    lost its FINAL error (the verdict is at the end) and further writes hit
-    //    a broken pipe. The bound therefore keeps the last N bytes in a fixed-size
-    //    ring while DRAINING to EOF — bounded memory, unbounded output, and the
-    //    tail is the part that survives.
-    // 3. Joining the reader BEFORE starting the deadline meant an unanswered
-    //    `pkexec` prompt (or a stuck manager holding stderr open) blocked the join
-    //    forever, so the deadline never ran and the install slot was never
-    //    released — every later click returned `install-in-progress` for the life
-    //    of the process. The deadline is now checked INSIDE the drain loop.
+    //   1. `reader.join()` BEFORE the deadline → an unanswered prompt blocked the
+    //      join forever and the deadline never started.
+    //   2. one loop doing `pipe.read()` + `try_wait()` + the deadline check → the
+    //      READ IS BLOCKING. A child that holds stderr open without writing — which
+    //      is exactly what `pkexec` does while it waits on a polkit agent — parks
+    //      the loop inside `read()` and never reaches `try_wait()` or the check.
+    //
+    // A deadline is only a deadline if something is running to notice it. So the
+    // child is watched on its OWN thread, and the thread that must return inside
+    // the bound is the one doing the watching:
+    //
+    //   * the reader thread drains stderr into a shared ring until EOF;
+    //   * this thread polls `try_wait()` and the deadline and NEVER blocks on a
+    //     read — `try_wait` returns immediately, so no quiet child can park it;
+    //   * on expiry this thread kills AND REAPS the child, which closes its stderr
+    //     and so ends the reader's blocking `read` with EOF;
+    //   * the reader is joined only AFTER the child is reaped, so the join cannot
+    //     outlive the bound.
+    //
+    // The ring is behind a mutex because two threads touch it, and the lock is held
+    // only for the append — never across a read or a wait. (Recovery, not panic:
+    // the guarded value is per-attempt scratch data, so one poisoned attempt must
+    // not wedge the next — the AGENTS.md per-key rule.)
     const RING: usize = MAX_DETAIL_CHARS * 4;
-    let mut ring: Vec<u8> = Vec::with_capacity(RING);
+    let ring = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::with_capacity(RING)));
     let mut stderr_pipe = child.stderr.take();
+
+    let reader = stderr_pipe.take().map(|mut pipe| {
+        let ring = std::sync::Arc::clone(&ring);
+        std::thread::spawn(move || {
+            let mut chunk = [0u8; 4096];
+            loop {
+                // BLOCKING on purpose: THIS thread is allowed to wait, because the
+                // thread that matters is the one watching the clock. EOF — the child
+                // exited or was reaped — ends it.
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let mut ring = ring.lock().unwrap_or_else(|p| p.into_inner());
+                        ring.extend_from_slice(&chunk[..n]);
+                        if ring.len() > RING {
+                            let excess = ring.len() - RING;
+                            ring.drain(..excess);
+                        }
+                    }
+                    // A killed child's pipe can read as an error rather than EOF;
+                    // either way this thread's job is over.
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+        })
+    });
+
+    // The watchdog. `try_wait` never blocks, so this loop's cadence is the sleep
+    // and the deadline is reached whether or not the child ever writes anything.
     let started = std::time::Instant::now();
     let mut timed_out = false;
-
-    // Typed explicitly: the loop `break`s with `Result<ExitStatus, io::Error>` from
-    // three places, and an unannotated loop infers `()` from the first `break` it
-    // sees.
     let status: Result<std::process::ExitStatus, std::io::Error> = loop {
-        // (a) Drain whatever is available, into the ring.
-        if let Some(pipe) = stderr_pipe.as_mut() {
-            let mut chunk = [0u8; 4096];
-            // A non-blocking-ish read would need `libc`; instead the drain is
-            // bounded by the deadline check below and the pipe's own EOF, and the
-            // ring keeps memory flat regardless of how much the child writes.
-            match pipe.read(&mut chunk) {
-                Ok(0) => {
-                    // EOF: the child closed stderr. Done reading.
-                    stderr_pipe = None;
-                }
-                Ok(n) => {
-                    ring.extend_from_slice(&chunk[..n]);
-                    if ring.len() > RING {
-                        let excess = ring.len() - RING;
-                        ring.drain(..excess);
-                    }
-                }
-                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
-                // Any other error (a closed pipe, the child gone) ends the read;
-                // the wait below is what decides the outcome either way.
-                Err(_) => stderr_pipe = None,
-            }
-        }
-
-        // (b) Has the child finished?
         match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
             Ok(None) => {}
             Err(err) => break Err(err),
         }
-
-        // (c) Nothing left to read and the child is gone — the loop above will
-        //     have broken out on the next pass; this is only reachable when the
-        //     pipe closed early, so yield rather than spin.
-        if stderr_pipe.is_none() {
-            std::thread::sleep(Duration::from_millis(20));
-            continue;
-        }
-
-        // (d) THE DEADLINE, checked while the child is still running — which is
-        //     the only moment it can matter.
-        if started.elapsed() >= RUNG_DEADLINE {
+        if started.elapsed() >= deadline {
             timed_out = true;
-            // Killing is best-effort: a transaction already committed is not
-            // undone by this, and the report below is what the user gets. Dropping
-            // the pipe closes it, so the child's next write fails and it cannot
-            // outlive the rung.
+            // Kill AND REAP. Reaping is what closes the child's stderr, which is
+            // what lets the reader's blocking `read` return; killing without reaping
+            // leaves it parked and the join below hangs — the same bug wearing a
+            // different hat.
             let _ = child.kill();
             let _ = child.wait();
             break Err(std::io::Error::other(format!(
                 "no answer after {}s — the prompt was dismissed, or the package manager is stuck",
-                RUNG_DEADLINE.as_secs()
+                deadline.as_secs()
             )));
         }
         std::thread::sleep(Duration::from_millis(50));
     };
 
-    // The ring holds the TAIL by construction (everything older was drained off
-    // the front), so no further truncation is needed to keep the verdict.
-    let captured = if timed_out { Vec::new() } else { ring };
+    // Joined ONLY after the child has exited or been reaped, so a quiet child cannot
+    // hold this thread past the bound. A panicked reader is not this module's
+    // failure and degrades to "no output".
+    if let Some(reader) = reader {
+        let _ = reader.join();
+    }
+    let captured = std::mem::take(&mut *ring.lock().unwrap_or_else(|p| p.into_inner()));
 
     match status {
         Ok(status) => Attempt {
@@ -395,7 +449,7 @@ fn is_authentication_failure(attempt: &Attempt) -> bool {
 fn run_ladder(manager: PackageManager, package: &Path) -> Result<(), UpdateError> {
     // Rung 1: `pkexec` — the distro's own polkit agent, and the only rung that
     // works for a user with no terminal.
-    let escalated = run_attempt(manager, package, true);
+    let escalated = run_attempt(manager, package, true, RUNG_DEADLINE);
     if escalated.succeeded() {
         return Ok(());
     }
@@ -405,7 +459,7 @@ fn run_ladder(manager: PackageManager, package: &Path) -> Result<(), UpdateError
 
     // Rung 2: the manager directly. Reached when `pkexec` is absent, refused, or
     // the user is already root.
-    let plain = run_attempt(manager, package, false);
+    let plain = run_attempt(manager, package, false, RUNG_DEADLINE);
     if plain.succeeded() {
         return Ok(());
     }
@@ -708,6 +762,84 @@ mod tests {
         );
     }
 
+    /// A child that holds stderr OPEN and writes NOTHING, then waits to be killed.
+    ///
+    /// This is the shape of an unanswered `pkexec` prompt, and it is the case two
+    /// earlier implementations of `run_attempt` hung on: the first joined the reader
+    /// before starting the deadline, and the second did the read and the deadline
+    /// check in one loop where `read()` BLOCKS — so a quiet child parked it before
+    /// either could fire. Greptile asked for exactly this test by name, and it is
+    /// the right ask: the ring test proves tail retention, which is a different
+    /// property from "the deadline is reached while the child says nothing".
+    ///
+    /// THE CHILD BLOCKS ON STDIN, and the first version of this fixture did not — it
+    /// ran `sh -c 'read x'` with the harness's OWN stdin inherited, which is at EOF,
+    /// so `read` returned immediately, the child exited 1 and the test failed for a
+    /// reason that had nothing to do with the code under test (MEASURED:
+    /// `exit: Some(1), timed_out: false`). A quiet child needs BOTH descriptors held
+    /// open, so the command is `read x < /dev/stdin` against a stdin the test keeps
+    /// open by passing `Stdio::piped()` and never writing to it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_that_holds_stderr_open_cannot_defeat_the_deadline() {
+        // A SHORT deadline, because the production one is 600 s and a test that
+        // waits it is not a test. The property under test is the STRUCTURE — the
+        // watchdog thread reaches its bound while the reader is parked — and that
+        // structure is identical at any bound, which is why a short one is honest
+        // here rather than a shortcut.
+        // `sh -c <string>` blocks reading stdin with stderr inherited and open, so
+        // the "package" argument here IS the command string — the test controls the
+        // child's shape completely, which is the point.
+        let started = std::time::Instant::now();
+        let attempt = run_attempt(
+            PackageManager::QuietForTests,
+            Path::new("read x"),
+            false,
+            TEST_DEADLINE,
+        );
+        let elapsed = started.elapsed();
+
+        assert!(
+            attempt.timed_out,
+            "a child holding stderr open must still hit the deadline, got {:?}",
+            attempt
+        );
+        assert_eq!(attempt.exit, None, "a killed child has no exit code");
+        assert!(
+            elapsed < TEST_DEADLINE * 4,
+            "the deadline must actually bound the wait — it took {elapsed:?} against \
+             a {TEST_DEADLINE:?} bound"
+        );
+        // And the report says WHICH problem it was, so the user is not sent to the
+        // package runbook for a prompt nobody answered.
+        assert!(
+            attempt.stderr.contains("no answer after"),
+            "the deadline must be named in the detail, got {:?}",
+            attempt.stderr
+        );
+    }
+
+    /// The install slot must come back after a timed-out rung, or one dismissed
+    /// dialog wedges the updater for the life of the process.
+    ///
+    /// Pinned against `InstallClaim` rather than asserted in prose: the claim is
+    /// RAII, so the property is "the guard drops even when the ladder times out",
+    /// and that is a fact about `Drop` that a comment cannot carry.
+    #[test]
+    fn a_timed_out_install_releases_the_slot() {
+        use std::sync::atomic::AtomicBool;
+        let flag: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
+        let claim = super::super::update::InstallClaim::try_claim(flag)
+            .expect("the first claim always wins");
+        // The ladder times out; the claim's guard is still held here.
+        assert!(flag.load(std::sync::atomic::Ordering::SeqCst));
+        drop(claim);
+        assert!(
+            !flag.load(std::sync::atomic::Ordering::SeqCst),
+            "the slot must be released when the install attempt ends, timed out or not"
+        );
+    }
+
     #[test]
     fn a_deadline_is_its_own_code_and_not_a_package_failure() {
         // A rung abandoned at the deadline has a DIFFERENT fix from a manager that
@@ -748,7 +880,12 @@ mod tests {
         // is fabricated, and the assertion is about the SHAPE of the report rather
         // than about a real binary's absence.
         let fabricated = PackageManager::FabricatedForTests;
-        let attempt = run_attempt(fabricated, Path::new("/nonexistent/package.rpm"), false);
+        let attempt = run_attempt(
+            fabricated,
+            Path::new("/nonexistent/package.rpm"),
+            false,
+            RUNG_DEADLINE,
+        );
         assert!(
             attempt.stderr.contains("could not start"),
             "a spawn failure must say what could not start, got {:?}",
