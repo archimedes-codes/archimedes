@@ -21,12 +21,23 @@ name: Runner label probe (TEMPORARY)
 # A job that starts and then FAILS is still a pass for this probe: the question is
 # whether a runner picked it up, and `echo` cannot fail on any real image.
 #
-# `on: workflow_dispatch` only, so this costs runner-minutes on demand and never
-# rides along with a push or a PR. Its job names are deliberately unlike the ones
-# the ruleset requires, so a probe run cannot satisfy or block a merge gate.
-
+# ⚠ THESE JOBS ARE NOT REQUIRED CHECKS AND MUST NEVER BE MADE ONE. A job that
+# never gets a runner is QUEUED, not failed, so a required check naming any of
+# these labels would sit Pending forever and block the merge gate — the exact
+# failure mode `docs/features/macos-cfg-known-gaps.md` §7.4 measured. The ruleset
+# names exactly one context (`Lint, test, and build (macos-latest)`) and none of
+# these strings is in it.
+# `on: pull_request` only, so this runs once per push to the throwaway PR and
+# never rides along with a push to `main`. Its job names are deliberately unlike
+# the ones the ruleset requires, so a probe run can neither satisfy nor block a
+# merge gate.
+#
+# NOT `workflow_dispatch`: GitHub refuses to dispatch a workflow that does not
+# exist on the DEFAULT branch (measured: `gh workflow run` on a feature branch
+# returns `HTTP 404: workflow … not found on the default branch`), and putting
+# this file on `main` to satisfy that would be the opposite of throwaway.
 on:
-  workflow_dispatch:
+  pull_request:
 
 permissions:
   contents: read
