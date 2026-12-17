@@ -38,8 +38,13 @@ use crate::agent::host_tools::host_tool_specs;
 use crate::config::Settings;
 use crate::storage::ChatMemoryRow;
 
+// THE COMPOSER'S IMPORT, not `build_chat_system_prompt_for`: the Chat-tenant arm
+// below composes the prompt the same way the start path does, so the constant AND
+// the digest arrive together. `build_chat_system_prompt_for` is still imported, but
+// at TEST scope (see `mod tests` below) — the non-test code no longer calls it,
+// because both hoisted prompts moved to the composers in `chat_memory`.
 use super::chat_memory::build_chat_scratchpad_system_prompt_with_memory;
-use super::chat_session::build_chat_system_prompt_for;
+use super::chat_memory::build_chat_system_prompt_with_memory;
 use super::chat_tools::effective_chat_session_tools_for;
 use super::task_assistant::{build_task_assistant_system_prompt, effective_task_assistant_tools};
 
@@ -426,6 +431,14 @@ fn render_main_prompt(cwd: &Path, enabled_tools: Option<&[String]>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // `build_chat_system_prompt_for` is imported HERE and not at the top of the
+    // file: the push path composes both its prompts through the two composers in
+    // `chat_memory`, so the constant builder is now read by the PINS only — three
+    // of them below, which pin "the pushed prompt rides AFTER the constant" and
+    // "the constant byte for byte, with no empty tag". The absolute spelling is the
+    // one this crate uses for a sibling of the module a `#[cfg(test)]` block sits
+    // in; `super::` from here would name `push_values` itself.
+    use crate::agent::session::chat_session::build_chat_system_prompt_for;
 
     fn ids(names: &[&str]) -> Vec<String> {
         names.iter().map(|s| s.to_string()).collect()
@@ -791,7 +804,9 @@ mod tests {
         );
         let pushed = values.get("chat-1").expect("a value for the tenant");
         assert!(
-            pushed.system_prompt.contains("the deploy key lives in 1Password"),
+            pushed
+                .system_prompt
+                .contains("the deploy key lives in 1Password"),
             "the memory body is in the pushed prompt, which is the memory a session \
              learned mid-conversation never seeing it until a resume: {}",
             &pushed.system_prompt[..200.min(pushed.system_prompt.len())]
@@ -899,7 +914,9 @@ mod tests {
             &pushed.system_prompt[..200.min(pushed.system_prompt.len())]
         );
         assert!(
-            pushed.system_prompt.contains("the deploy key lives in 1Password"),
+            pushed
+                .system_prompt
+                .contains("the deploy key lives in 1Password"),
             "and the body itself, not only the tag"
         );
         assert!(
@@ -912,10 +929,7 @@ mod tests {
         // so the note is the LAST section and the DATA sentence still governs the
         // lines directly under it.
         let digest_at = pushed.system_prompt.find("<chat_memory>").expect("digest");
-        let note_at = pushed
-            .system_prompt
-            .rfind("<scratchpad>")
-            .expect("note");
+        let note_at = pushed.system_prompt.rfind("<scratchpad>").expect("note");
         assert!(
             digest_at < note_at,
             "the digest precedes the note: {}",
