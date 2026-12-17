@@ -23,10 +23,11 @@
 //!    enough. And there is no mail surface to exclude: no `mail.db` and no `mail_sidecar`
 //!    code path exists in this repo, the email surface having been stripped in `fdbfae96`,
 //!    so a mail filter here would filter nothing.
-//! 2. **The vault route is READ-ONLY for v1.** [`vault_put_request`] builds the body a
-//!    `PUT /v1/sync/vault` would send and NOTHING SENDS IT, because the wrapping procedure
-//!    is specified in neither repository. Follow-up card: **lever: Task 6c — the vault
-//!    wrap**.
+//! 2. **The vault route is READ-ONLY for v1, and the wrap is now SPECIFIED.**
+//!    [`vault_wrap_request`] builds the body a `PUT /v1/sync/vault` would send — a
+//!    RANDOM vault key sealed under a password-derived key, ADR 0149 — and
+//!    [`vault_unwrap`] reads one back, and NOTHING SENDS IT: the `PUT` belongs to the
+//!    enrolment command that also has to store the key it sealed.
 //! 3. **The cursor is echoed and never computed**, and the one comparison in the unit —
 //!    [`is_caught_up_echo`] — refuses a rewind rather than performing one. See
 //!    [`cursor`]'s doc for lever's `4fe8eb0`.
@@ -53,8 +54,9 @@ pub use batch::{PushBatch, SealedRecord, DEFAULT_PUSH_BUDGET, PUSH_MAX_BYTES, PU
 pub use cursor::{is_caught_up_echo, PullOutcome, DEFAULT_PULL_LIMIT_BYTES, PULL_MAX_LIMIT_BYTES};
 pub use engine::SyncEngine;
 pub use seal::{
-    fresh_nonce, iterations_of, open_payload, vault_inputs, vault_put_request, CorpusRow,
-    OpenedRecord, SealError, VaultInputs, SUPPORTED_KDF_VERSION,
+    fresh_nonce, iterations_of, open_payload, vault_inputs, vault_put_request, vault_unwrap,
+    vault_unwrap_inputs, vault_wrap_request, CorpusRow, OpenedRecord, SealError, VaultInputs,
+    SUPPORTED_KDF_VERSION,
 };
 
 /// How many rows ONE page of the corpus read-all holds — 6a's `LEVER_SYNC_PAGE_ROWS`,

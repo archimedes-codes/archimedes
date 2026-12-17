@@ -20,10 +20,13 @@
 //! leaks the authentication key — so [`fresh_nonce`] is called once per record and
 //! `one_hundred_records_never_share_a_nonce` is the pin that would notice.
 //!
-//! ⚠ AND THE VAULT WRITE IS **NOT** HERE. [`vault_put_request`] builds the body a
-//! `PUT /v1/sync/vault` would send and NOTHING SENDS IT: the wrapping procedure is
-//! specified in neither repository, and a wrong wrap is worse than no wrap because it
-//! looks like it worked. Follow-up card: **lever: Task 6c — the vault wrap**.
+//! ⚠ AND THE VAULT WRITE IS **BUILT HERE AND STILL NOT SENT**. [`vault_wrap_request`]
+//! now carries a SPECIFIED wrap — ADR 0149, `0149-the-lever-vault-wrap-seals-a-random-key-under-a-
+//! password-derived-key.md`: a RANDOM 32-byte vault key sealed under a password-derived key,
+//! with the user id and the fixed `"vault"` marker in the AAD — and [`vault_unwrap`] reads one
+//! back. NOTHING SENDS THE REQUEST: the `PUT` is the enrolment command's (Task 4), and that
+//! command inherits ADR 0149's rule that the key it sealed must reach the session store in the
+//! SAME command, because `new_vault_key` runs once per install and is never re-derived.
 
 use base64::Engine as _;
 use rand::Rng as _;
@@ -376,8 +379,8 @@ pub fn iterations_of(kdf_params: &str) -> Result<u32, SealError> {
 /// The body a `PUT /v1/sync/vault` WOULD send, given a sealed blob.
 ///
 /// ⚠ **THIS IS NOT A SEND, AND NOTHING IN THIS BUILD SENDS IT.** It exists so the
-/// required-keys rule is written down once and so the follow-up card has a body to
-/// fill in rather than a discovery to make. Three rules it encodes:
+/// required-keys rule is written down once, and [`vault_wrap_request`] is its only
+/// production-shaped caller. Three rules it encodes:
 ///
 /// 1. `kdf_salt` travels beside the wrapped key. It is REQUIRED, and a wrap stored
 ///    without its salt "does not fail at write time: it succeeds, and the failure
@@ -388,12 +391,11 @@ pub fn iterations_of(kdf_params: &str) -> Result<u32, SealError> {
 ///    `null`, which lever decodes into a `*int16` ZERO and answers 400.
 /// 3. The count in `kdf_params` is the ROW'S OWN, not a constant.
 ///
-/// WHAT IS MISSING IS THE WRAP ITSELF: which secret seals the vault key, and under
-/// which key, is specified in NEITHER repository — lever's `docs/api-v1.md:830-840`
-/// says only that the blob is "stored verbatim" and cannot be opened, and
-/// `internal/web/static/sync.js:276` describes the wrap as something a DEVICE
-/// ALREADY HELD. Inventing one would store a wrap no device can open, and it would
-/// look like it worked. Follow-up card: **lever: Task 6c — the vault wrap**.
+/// WHAT WAS MISSING IS NOW [`vault_wrap_request`]: which secret seals the vault key, and
+/// under which key, is specified by ADR 0149 — a RANDOM `WK` sealed under a
+/// password-derived key, with the user id and the `"vault"` marker in the AAD. This
+/// builder is unchanged by that, because it never carried a policy: it carries the three
+/// REQUIRED KEYS, and the wrap arrives as an argument.
 pub fn vault_put_request(inputs: &VaultInputs, wrapped_key: &[u8]) -> VaultPut {
     VaultPut {
         wrapped_key: base64::engine::general_purpose::STANDARD.encode(wrapped_key),
@@ -401,6 +403,166 @@ pub fn vault_put_request(inputs: &VaultInputs, wrapped_key: &[u8]) -> VaultPut {
         kdf_salt: base64::engine::general_purpose::STANDARD.encode(&inputs.salt),
         kdf_version: None,
     }
+}
+
+/// The body a `PUT /v1/sync/vault` carries for ONE install's vault wrap (ADR 0149).
+///
+/// THE PROCEDURE, in the order it happens: `derive_vault_key(password, &inputs.salt,
+/// inputs.iterations)` — the count out of the ROW's own `kdf_params` and never
+/// [`crypto::DEFAULT_ITERATIONS`] — then [`fresh_nonce`], then
+/// `crypto::seal(derived, &nonce, &crypto::build_vault_aad(user_id), vault_key)`, and
+/// finally [`vault_put_request`], which already emits the salt and the count beside it.
+/// The blob is `crypto::seal`'s output VERBATIM: the framing is
+/// `nonce(12) ‖ ciphertext(32) ‖ tag(16)` and there is nothing to re-frame.
+///
+/// ⚠ **THE PLAINTEXT IS `vault_key` — RANDOM BYTES FROM
+/// [`crypto::new_vault_key`] — AND NEVER THE DERIVED KEY.** Sealing the derived key
+/// would make `wrapped_key` a deterministic function of `(password, salt, iterations,
+/// user_id)`: no content of its own, never read back by [`vault_unwrap`], and a SECOND
+/// offline password oracle for anybody holding the server row. PBKDF2 run against a
+/// blob whose plaintext is unguessable is the only version of this that is not an
+/// oracle. ADR 0149 records the rejection.
+///
+/// ⚠ **THE CALLER MUST KEEP THE KEY IT SEALED, IN THIS SAME COMMAND.** The enrolment
+/// command that calls this must pass its `vault_key` into the session store beside
+/// `credential.owner_hint`. [`crypto::new_vault_key`] runs exactly ONCE per install and
+/// its output is never re-derived: the sealed row is the only durable copy, no route
+/// returns a wrapped key, and an enrolment that seals `WK` and returns leaves the
+/// enrol-then-enable path deadlocked on a password prompt it cannot satisfy.
+///
+/// THE PASSWORD IS USED ONCE AND LOGGED NOWHERE. It reaches the KDF and nothing else: no
+/// log line, no field of the returned [`VaultPut`], and no error carries it —
+/// [`VaultError`]'s four variants carry no payload at all.
+///
+/// ⚠ **AND THIS STILL DOES NOT SEND.** It returns a body; the `PUT` is the caller's. What
+/// it does now is make the body a SPECIFIED one rather than an empty shape.
+pub fn vault_wrap_request(
+    user_id: &str,
+    password: &str,
+    vault_key: &[u8; VAULT_KEY_SIZE],
+    inputs: &VaultInputs,
+) -> Result<VaultPut, SealError> {
+    // THE DERIVATION, AT THE ROW'S OWN COUNT AND THE ROW'S OWN SALT. A short password,
+    // an empty salt or a zero count is refused here, before any ciphertext exists, so
+    // the failure is a named one rather than an unopenable blob.
+    let derived = crypto::derive_vault_key(password, &inputs.salt, inputs.iterations)
+        .map_err(SealError::Crypto)?;
+    let mut key = [0u8; VAULT_KEY_SIZE];
+    key.copy_from_slice(&derived);
+
+    // THE NONCE IS BORN HERE, per wrap, for the GCM reason `fresh_nonce` gives: two
+    // messages under one key and one nonce leak the authentication key. `crypto::seal`
+    // takes it as an argument and generates nothing, so it becomes the blob's own first
+    // twelve bytes.
+    let nonce = fresh_nonce();
+    // THE AAD'S RECORD SLOT IS THE MARKER, and it comes out of the same builder a
+    // record's AAD does, so the two cannot drift.
+    let aad = crypto::build_vault_aad(user_id);
+    let wrapped = crypto::seal(&key, &nonce, &aad, vault_key).map_err(SealError::Crypto)?;
+    // The existing builder, so the required-keys rule (salt beside the wrap, the row's
+    // own count in `kdf_params`, `kdf_version` OMITTED) stays written down once.
+    Ok(vault_put_request(inputs, &wrapped))
+}
+
+/// Open a wrap written by [`vault_wrap_request`], returning the vault key `WK`.
+///
+/// THE THREE DERIVATION INPUTS ARE ARGUMENTS, and they are the ones the ROW carries:
+/// `salt` and `iterations` out of `kdf_salt` / `kdf_params` — see
+/// [`vault_unwrap_inputs`], which reads both off a `GET /v1/sync/vault`'s `VaultRead` —
+/// and `password` typed by the human. Nothing derives `WK` twice and nothing defaults the
+/// count: a wrap is recoverable ONLY at the count it was wrapped at, and a count that
+/// disagrees is an unopenable ciphertext with no diagnostic anywhere
+/// (`docs/api-v1.md:764-770`).
+///
+/// ⚠ **THE NONCE IS READ OUT OF THE BLOB AND NEVER GENERATED.** `crypto::open` takes the
+/// nonce as a separate `&[u8; NONCE_SIZE]`, so `open(derived, fresh_nonce(), …)`
+/// COMPILES, runs, and fails with `Unopenable` — an error that reads exactly like a wrong
+/// password and would send a human to change a password that was never wrong. The blob
+/// carries its own nonce at its head, which is the framing's whole reason for the 12-byte
+/// prefix, so the steps are spelled out rather than folded:
+///
+/// 1. base64-decode the STANDARD-alphabet string (`crypto::b64_decode`, the one alphabet
+///    this crate decodes with — unpadded and URL-safe input are refused rather than
+///    silently accepted by one reader and rejected by another);
+/// 2. the [`crypto::MIN_BLOB_LENGTH`] floor, **before any slicing** — a 0-, 12- or
+///    27-byte value is a refusal here, not a slice out of range;
+/// 3. split the head at [`crypto::NONCE_SIZE`] and `try_into()` it — the floor above is
+///    what makes that conversion infallible, and the message says so;
+/// 4. derive at the row's own salt and count, then `crypto::open(derived, &nonce, &aad,
+///    &blob)` with the AAD of the wrap's own marker, which strips the head itself and
+///    authenticates the tail under the nonce argument;
+/// 5. `try_into()` a `[u8; VAULT_KEY_SIZE]`.
+///
+/// THE LAST STEP IS MAPPED BY HAND, because [`VaultError`] has no key-length arm and this
+/// plan adds none: a plaintext that is not exactly 32 bytes is a row whose shape is not
+/// the shape it claims, which is [`SealError::UnknownSchemaVersion`] carrying `u8::MAX` —
+/// the arm [`iterations_of`] and [`text_cell`] already use for that meaning. Reaching it
+/// needs a wrap this build did not write, since [`vault_wrap_request`] seals exactly
+/// `VAULT_KEY_SIZE` bytes.
+///
+/// EVERY FAILURE IS AN `Err` AND NONE IS A PANIC, and no error names the password, the
+/// key or a blob byte: a wrong key, a wrong AAD and a corrupt blob are
+/// [`VaultError::Unopenable`] on purpose, because telling them apart would answer "is
+/// this someone else's wrap?" for anybody who can present one.
+pub fn vault_unwrap(
+    user_id: &str,
+    salt: &[u8],
+    iterations: u32,
+    password: &str,
+    wrapped_key_b64: &str,
+) -> Result<[u8; VAULT_KEY_SIZE], SealError> {
+    // (1) THE DECODE FIRST. The input is a base64 `&str` and the blob is bytes; the
+    // alphabet is the one every other decoding site in this crate uses.
+    let blob = crypto::b64_decode(wrapped_key_b64).map_err(SealError::Crypto)?;
+
+    // (2) THE FLOOR, BEFORE ANY SLICING. Without it a 12-byte or a 0-byte value is a
+    // panic on attacker-influenced bytes, and `crypto::open` makes the same argument for
+    // its own slicing.
+    if blob.len() < crypto::MIN_BLOB_LENGTH {
+        return Err(SealError::Crypto(VaultError::Unopenable));
+    }
+
+    // (3) THE BLOB'S OWN NONCE, at its head. The conversion cannot fail: the slice is
+    // `MIN_BLOB_LENGTH` bytes or more and `NONCE_SIZE` by construction, which the floor
+    // above proves.
+    let (head, _) = blob.split_at(crypto::NONCE_SIZE);
+    let nonce: &[u8; crypto::NONCE_SIZE] = head.try_into().expect("NONCE_SIZE bytes");
+
+    // (4) THE DERIVATION AT THE ROW'S OWN SALT AND ITS OWN COUNT — the same two values
+    // the derivation arguments carry, because a wrap is recoverable ONLY at the count it
+    // was wrapped at and a disagreement is an unopenable ciphertext with no diagnostic.
+    // A short password, an empty salt or a zero count is refused here by
+    // `derive_vault_key` itself.
+    let derived =
+        crypto::derive_vault_key(password, salt, iterations).map_err(SealError::Crypto)?;
+    let mut key = [0u8; VAULT_KEY_SIZE];
+    key.copy_from_slice(&derived);
+
+    // (5) THE OPEN. The nonce is the BLOB'S OWN, read at step (3) and never generated —
+    // see the doc comment for what `open(key, fresh_nonce(), …)` would look like instead.
+    let aad = crypto::build_vault_aad(user_id);
+    let plaintext = crypto::open(&key, nonce, &aad, &blob).map_err(SealError::Crypto)?;
+
+    // (6) THE LENGTH, MAPPED BY HAND — see the doc comment for why this arm and not a
+    // new `VaultError` variant.
+    plaintext
+        .try_into()
+        .map_err(|_| SealError::UnknownSchemaVersion(u8::MAX))
+}
+
+/// [`vault_unwrap`] with its derivation inputs read off a row.
+///
+/// THE WRAP IS NOT ONE OF [`VaultRead`]'S FOUR FIELDS, which is the limit ADR 0149
+/// records: lever stores `wrapped_key` verbatim and NEVER returns it, so today the only
+/// string this function has an input for is one a device already held — the wrap this
+/// build wrote and kept in the session store, or an export. A delivery route for the
+/// blob is a follow-up card, and when it lands the call is `vault_unwrap` over
+/// `vault_unwrap_inputs(read)?` plus that string.
+pub fn vault_unwrap_inputs(read: &VaultRead) -> Result<(Vec<u8>, u32), SealError> {
+    Ok((
+        crypto::b64_decode(&read.kdf_salt).map_err(SealError::Crypto)?,
+        iterations_of(&read.kdf_params)?,
+    ))
 }
 
 // ── the reader ────────────────────────────────────────────────────────────────

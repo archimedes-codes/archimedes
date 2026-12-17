@@ -1,7 +1,9 @@
 //! The SEAL's tests: the four-part record id, the completeness of a `sessions`
 //! row, the round trip, the nonce, the KDF count, the vault write's required keys,
-//! the schema-version refusal, the `session_id` pin for all six kinds, and the two
-//! that check ADR 0147 §2's per-kind table against the LIVE schema.
+//! the vault WRAP (ADR 0149 — a random key sealed under a password-derived key, and
+//! the three ways it refuses), the schema-version refusal, the `session_id` pin for
+//! all six kinds, and the two that check ADR 0147 §2's per-kind table against the
+//! LIVE schema.
 //!
 //! ⚠ THIS FILE IS A SPLIT OF `seal.rs`'S TEST MODULE AND NOT A NEW SUBJECT, and the
 //! reason is the size ratchet: `seal.rs` crossed the 800-code-line production gate the
@@ -18,12 +20,13 @@
 //! tests reach comes by full path below, and the `as _` imports are the traits `seal.rs`
 //! had in scope by its own `use`s. A name that goes missing is a compile error rather
 //! than a silent gap, which is the safe direction for this to fail in.
+use crate::lever::client::types::VaultRead;
 use crate::lever::crypto::{self, VaultError, VAULT_KEY_SIZE};
 use crate::lever::ids;
 use crate::lever::schema::{RecordKind, PAYLOAD_SCHEMA_VERSION};
 use crate::lever::sync::seal::{
-    fresh_nonce, iterations_of, open_payload, vault_put_request, CorpusRow, SealError, VaultInputs,
-    SUPPORTED_KDF_VERSION,
+    fresh_nonce, iterations_of, open_payload, vault_put_request, vault_unwrap, vault_unwrap_inputs,
+    vault_wrap_request, CorpusRow, SealError, VaultInputs, SUPPORTED_KDF_VERSION,
 };
 use crate::storage::Db;
 use base64::Engine as _;
@@ -599,6 +602,440 @@ fn the_vault_write_carries_its_salt_and_omits_the_version_key() {
                 .as_str()
         ),
         "and the blob is base64 STANDARD, the alphabet lever decodes with"
+    );
+}
+
+// ── the vault WRAP: a random key sealed under a password-derived key (ADR 0149) ──
+
+/// The wrap's fixtures: an encryption password, a 32-byte `WK`, and the derivation
+/// inputs a stored row would hand `vault_wrap_request`.
+///
+/// THE COUNT IS 4242 AND NOT [`crypto::DEFAULT_ITERATIONS`] ON PURPOSE, so a test
+/// that ignored `inputs.iterations` and derived at the shipped count would fail
+/// instead of passing by coincidence. The password clears
+/// [`crypto::MIN_PASSWORD_RUNES`] by a wide margin, because the floor is a refusal
+/// and not something these tests are about.
+fn wrap_fixtures() -> (String, [u8; VAULT_KEY_SIZE], VaultInputs) {
+    (
+        "correct horse battery staple".to_string(),
+        test_key(),
+        VaultInputs {
+            iterations: 4242,
+            kdf_version: SUPPORTED_KDF_VERSION,
+            salt: vec![7u8; 16],
+            has_wrapped_key: false,
+        },
+    )
+}
+
+/// ONE BIT OFF THE LAST BYTE, the way a wrong password and a wrong user id are
+/// spelled in the tests above: a mutation that is one bit and is not a no-op.
+fn flip_last_bit(bytes: &[u8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let last = out.len() - 1;
+    out[last] ^= 0x01;
+    out
+}
+
+/// A WRAP WRITTEN HERE OPENS HERE, and it hands back the SAME 32 bytes.
+///
+/// THE BODY IS CHECKED BESIDE IT, because `vault_wrap_request` is only half a
+/// procedure: a blob that round-trips through a request that omits the salt, or
+/// that defaults the count, is a wrap that succeeds at write time and fails later
+/// on every device as "wrong password" (lever ADR 0007 §8a). The blob is asserted
+/// to be `crypto::seal`'s output VERBATIM — 12 + 32 + 16 bytes, no re-framing — and
+/// the two derivations are checked to disagree, which is the claim that makes the
+/// shape a wrap of RANDOM bytes rather than a wrap of the derived key.
+#[test]
+fn the_vault_wrap_round_trips_under_the_same_password_and_user() {
+    let (password, vault_key, inputs) = wrap_fixtures();
+    let put = vault_wrap_request(USER, &password, &vault_key, &inputs)
+        .expect("the wrap's inputs are valid: a 29-rune password, a 16-byte salt, 4 242 rounds");
+
+    let raw = serde_json::to_value(&put).expect("the body serialises");
+    assert_eq!(
+        raw.get("kdf_params").and_then(serde_json::Value::as_str),
+        Some(r#"{"iterations":4242}"#),
+        "`kdf_params` ALWAYS carries the row's own count, so a reader knows the count \
+         the wrap was sealed at"
+    );
+    assert_eq!(
+        raw.get("kdf_salt").and_then(serde_json::Value::as_str),
+        Some(
+            base64::engine::general_purpose::STANDARD
+                .encode([7u8; 16])
+                .as_str()
+        ),
+        "the salt travels beside the wrap; it is never rotated and never regenerated"
+    );
+    assert!(
+        raw.get("kdf_version").is_none(),
+        "`kdf_version` stays OMITTED — a `null` decodes into lever's `*int16` as an \
+         explicit ZERO and answers 400"
+    );
+
+    // THE BLOB IS `crypto::seal`'S OUTPUT AND NOTHING ELSE. Two checks, because the
+    // two claims are different.
+    //
+    // (a) THE FRAMING, rebuilt from the row's own inputs. The NONCE IS THE REQUEST'S OWN
+    // — read out of the blob's head, which is what the wire format says — so the
+    // rebuild is exact rather than merely equal in length, and it proves
+    // `vault_wrap_request` derived at the ROW'S count (4 242) and not at the shipped
+    // one: a wrong count seals a blob this build cannot open again.
+    let derived = crypto::derive_vault_key(&password, &inputs.salt, inputs.iterations)
+        .expect("a valid derivation input");
+    let mut derived_key = [0u8; VAULT_KEY_SIZE];
+    derived_key.copy_from_slice(&derived);
+    let blob = base64::engine::general_purpose::STANDARD
+        .decode(&put.wrapped_key)
+        .expect("the request's blob is base64 STANDARD");
+    assert_eq!(
+        blob.len(),
+        crypto::NONCE_SIZE + VAULT_KEY_SIZE + crypto::TAG_SIZE,
+        "the framing is nonce(12) ‖ ciphertext(32) ‖ tag(16) — the plaintext IS WK"
+    );
+    let (head, _) = blob.split_at(crypto::NONCE_SIZE);
+    let nonce: &[u8; crypto::NONCE_SIZE] = head.try_into().expect("NONCE_SIZE bytes");
+    assert_eq!(
+        blob,
+        crypto::seal(
+            &derived_key,
+            nonce,
+            &crypto::build_vault_aad(USER),
+            &vault_key
+        )
+        .expect("sealing WK under the row's own inputs must succeed"),
+        "the request carries `crypto::seal`'s blob verbatim, framed and encoded once"
+    );
+
+    // (b) THE SHAPE IS NOT THE REJECTED ONE, and the proof is a COUNT, not a nonce
+    // comparison: GCM's ciphertext is the plaintext's own length, so a blob whose middle
+    // is 32 bytes carries a 32-byte plaintext, and the only 32-byte plaintext this build
+    // ever puts in the slot is `WK`. (Comparing two seals under different nonces would
+    // prove nothing — every GCM blob differs under a different nonce whatever its
+    // plaintext, and that vacuity is the reason this assertion is arithmetic.)
+    assert_eq!(
+        blob.len() - crypto::NONCE_SIZE - crypto::TAG_SIZE,
+        VAULT_KEY_SIZE,
+        "the ciphertext is `WK`'s own length"
+    );
+    assert_ne!(
+        blob[crypto::NONCE_SIZE..blob.len() - crypto::TAG_SIZE],
+        derived,
+        "the plaintext slot holds `WK` and NOT the derived key: the rejected shape would \
+         put a deterministic function of the password in the row and hand an attacker a \
+         second offline oracle"
+    );
+
+    // THE SEALING KEY IS THE DERIVED ONE AND THE PLAINTEXT IS `WK`, so the two are
+    // different secrets.
+    assert_ne!(
+        derived_key, vault_key,
+        "the derived key and `WK` must differ, or the row holds the derived key and \
+         ADR 0149's whole reason is gone"
+    );
+
+    // AND THE SHAPE'S LIMIT, STATED AS AN ASSERTION: a blob whose plaintext is the
+    // DERIVED key is 32 bytes too and OPENS — `vault_unwrap` answers it with the derived
+    // key, not with `WK`. So the check above is the ONLY thing that separates the two
+    // shapes, which is why it is there and why it reads the blob rather than the
+    // round trip. (The ADR's second reason — a second offline oracle — is not
+    // observable from here, and this sentence records that rather than pretending it is.)
+    let sealed_derived = crypto::seal(
+        &derived_key,
+        nonce,
+        &crypto::build_vault_aad(USER),
+        &derived_key,
+    )
+    .expect("sealing the derived key is a legal seal");
+    let derived_shaped_blob = base64::engine::general_purpose::STANDARD.encode(&sealed_derived);
+    assert_eq!(
+        vault_unwrap(
+            USER,
+            &inputs.salt,
+            inputs.iterations,
+            &password,
+            &derived_shaped_blob
+        )
+        .expect(
+            "a wrap of the derived key opens — which is exactly why the shape has to \
+                 be specified and not left to the implementer"
+        ),
+        derived_key,
+        "the rejected shape is indistinguishable from a real wrap at the open, so the \
+         only guard is the count above"
+    );
+
+    // AND THE ROUND TRIP: the same password and the same user id give `WK` back, byte
+    // for byte, from the string the request would have sent. The derivation inputs are
+    // the row's, which is what `vault_unwrap_inputs` reads off a `VaultRead`.
+    assert_eq!(
+        vault_unwrap(
+            USER,
+            &inputs.salt,
+            inputs.iterations,
+            &password,
+            &put.wrapped_key
+        )
+        .expect("the wrap opens under its own wrap"),
+        vault_key,
+        "`vault_unwrap` must return the SAME 32 bytes that went in"
+    );
+
+    // … and the derivation inputs a reader gets out of a row are the ones the wrap was
+    // written with, read through the row's own two fields.
+    let read = VaultRead {
+        kdf_params: r#"{"iterations":4242}"#.to_string(),
+        kdf_version: SUPPORTED_KDF_VERSION,
+        kdf_salt: base64::engine::general_purpose::STANDARD.encode([7u8; 16]),
+        has_vault_key: true,
+    };
+    let (salt, iterations) = vault_unwrap_inputs(&read).expect("the row's inputs read");
+    assert_eq!(
+        (salt.as_slice(), iterations),
+        (inputs.salt.as_slice(), inputs.iterations)
+    );
+    assert_eq!(
+        vault_unwrap(USER, &salt, iterations, &password, &put.wrapped_key)
+            .expect("and the row's own inputs open it"),
+        vault_key,
+        "the inputs a row carries and the inputs a wrap was written with are the same two"
+    );
+}
+
+/// A ONE-BIT-CHANGED PASSWORD IS `ERR`, and the fixture proves the failure is the
+/// password.
+///
+/// The two passwords are asserted to differ by exactly one bit first, so a test that
+/// passed for a second reason — a fixture that never matched, a `vault_unwrap` that
+/// refused everything — could not look like this one.
+#[test]
+fn a_one_bit_changed_password_does_not_open_the_wrap() {
+    let (password, vault_key, inputs) = wrap_fixtures();
+    let put =
+        vault_wrap_request(USER, &password, &vault_key, &inputs).expect("the wrap is written");
+
+    let wrong = String::from_utf8(flip_last_bit(password.as_bytes()))
+        .expect("one flipped bit in ASCII is still ASCII");
+    assert_ne!(wrong, password, "the mutated password must differ");
+    assert_eq!(
+        wrong.chars().count(),
+        password.chars().count(),
+        "one BIT is not a character: the mutation is inside the password, not at its edge"
+    );
+    assert!(
+        vault_unwrap(
+            USER,
+            &inputs.salt,
+            inputs.iterations,
+            &wrong,
+            &put.wrapped_key
+        )
+        .is_err(),
+        "a wrap sealed under one password must not open under another — and it must be \
+         an error and not a panic"
+    );
+    // The unmutated one still opens, so the row above failed on the bit and not on the
+    // fixture.
+    assert!(vault_unwrap(
+        USER,
+        &inputs.salt,
+        inputs.iterations,
+        &password,
+        &put.wrapped_key
+    )
+    .is_ok());
+}
+
+/// A ONE-BIT-CHANGED USER ID IS `ERR`: the AAD's user half is doing work.
+///
+/// This is the claim `SyncEngine`'s field doc makes about `owner_hint` — "the AAD's
+/// user half … the `user_id` every record of this install is sealed under" — checked
+/// on the wrap rather than on a record. A wrap sealed under one user must not open
+/// under another's, which is what stops a device writing under a device NAME from
+/// sealing the corpus where nobody can read it.
+#[test]
+fn a_one_bit_changed_user_id_does_not_open_the_wrap() {
+    let (password, vault_key, inputs) = wrap_fixtures();
+    let put =
+        vault_wrap_request(USER, &password, &vault_key, &inputs).expect("the wrap is written");
+
+    let wrong = String::from_utf8(flip_last_bit(USER.as_bytes()))
+        .expect("one flipped bit in ASCII is still ASCII");
+    assert_ne!(wrong, USER, "the mutated user id must differ");
+    assert_eq!(
+        wrong.len(),
+        USER.len(),
+        "the mutation is one BIT, not a length"
+    );
+    assert!(
+        vault_unwrap(
+            &wrong,
+            &inputs.salt,
+            inputs.iterations,
+            &password,
+            &put.wrapped_key
+        )
+        .is_err(),
+        "the AAD's user half is authenticated, so a different user id must be an \
+         authentication failure — and an error, not a panic"
+    );
+    assert!(vault_unwrap(
+        USER,
+        &inputs.salt,
+        inputs.iterations,
+        &password,
+        &put.wrapped_key
+    )
+    .is_ok());
+}
+
+/// A CORRUPT BLOB IS `ERR`, AND SO IS A BLOB UNDER THE LENGTH FLOOR — and neither is
+/// a panic.
+///
+/// THE FLOOR CASE IS THE ONE THAT COULD BE A PANIC: `vault_unwrap` slices the head off
+/// at `NONCE_SIZE` before it opens, so a 12-byte or a 0-byte string is a slice out of
+/// range unless the length is checked first. `crypto::open` makes the same argument for
+/// its own slicing, and a refusal here is cheap where a crash is not — the input is a
+/// base64 `&str` a caller may well have read out of a half-written row.
+#[test]
+fn a_corrupt_wrap_blob_does_not_open_and_does_not_panic() {
+    let (password, vault_key, inputs) = wrap_fixtures();
+    let put =
+        vault_wrap_request(USER, &password, &vault_key, &inputs).expect("the wrap is written");
+    let blob = base64::engine::general_purpose::STANDARD
+        .decode(&put.wrapped_key)
+        .expect("the request's blob is base64");
+
+    // One flipped byte, mid-blob: inside the ciphertext the tag covers.
+    let mut flipped = blob.clone();
+    let mid = flipped.len() / 2;
+    flipped[mid] ^= 0x01;
+    assert_ne!(flipped, blob, "the flipped blob must differ");
+    assert!(
+        vault_unwrap(
+            USER,
+            &inputs.salt,
+            inputs.iterations,
+            &password,
+            &base64::engine::general_purpose::STANDARD.encode(&flipped)
+        )
+        .is_err(),
+        "a flipped ciphertext byte must be an authentication failure"
+    );
+
+    // A blob under the floor, at three lengths, including the two that reach the
+    // slicing. Each is refused BEFORE any of it is read.
+    for len in [0usize, 12, crypto::MIN_BLOB_LENGTH - 1] {
+        let short = base64::engine::general_purpose::STANDARD.encode(&blob[..len]);
+        assert!(
+            vault_unwrap(USER, &inputs.salt, inputs.iterations, &password, &short).is_err(),
+            "a {len}-byte blob is under the {}-byte floor and must be refused, not sliced",
+            crypto::MIN_BLOB_LENGTH
+        );
+    }
+
+    // Not base64 at all is the same refusal, because the decode comes first.
+    assert!(
+        vault_unwrap(
+            USER,
+            &inputs.salt,
+            inputs.iterations,
+            &password,
+            "not base64 !!!"
+        )
+        .is_err(),
+        "a string that is not base64 must be refused by the decode, not by the cipher"
+    );
+}
+
+/// `new_vault_key()` IS THE CSPRNG'S, NOT A CONSTANT AND NOT A DERIVATION.
+///
+/// 100 draws, 100 distinct values, and none of them all-zero — the shape a failed
+/// fill or a stubbed generator produces. The count is 100 rather than 2 because the
+/// claim is about the SOURCE and not about two calls happening to differ, which a
+/// weak generator could satisfy.
+#[test]
+fn new_vault_key_yields_a_hundred_distinct_keys() {
+    let mut seen: HashSet<[u8; VAULT_KEY_SIZE]> = HashSet::new();
+    for _ in 0..100 {
+        let key = crypto::new_vault_key().expect("the OS entropy source is available");
+        assert!(
+            key.iter().any(|&b| b != 0),
+            "an all-zero vault key is what a failed fill looks like"
+        );
+        assert!(
+            seen.insert(key),
+            "two of 100 draws repeated, so the generator is not reading entropy"
+        );
+    }
+    assert_eq!(seen.len(), 100, "every draw was distinct");
+}
+
+/// THE VAULT AAD IS THE RECORD AAD WITH THE MARKER, and the marker cannot alias a
+/// real record id.
+///
+/// Byte-identity with `build_record_aad(user_id, "vault")` is the claim that matters:
+/// there is ONE builder, so the wrap's AAD and a record's AAD come out of the same
+/// length-prefixed layout and cannot drift apart — and a drift is not a readable
+/// diagnostic, it is an authentication failure on every wrap this install wrote. The
+/// aliasing claim is checked over all six kinds' shortest ids, none of which is the
+/// bare marker.
+#[test]
+fn the_vault_aad_is_the_record_aad_with_the_marker() {
+    assert_eq!(crypto::VAULT_AAD_MARKER, "vault");
+    assert_eq!(
+        crypto::build_vault_aad(USER),
+        crypto::build_record_aad(USER, crypto::VAULT_AAD_MARKER),
+        "one AAD builder, so the two roles cannot drift"
+    );
+    assert_eq!(
+        crypto::build_vault_aad(USER),
+        crypto::build_record_aad(USER, "vault"),
+        "and the marker IS the literal the ADR names"
+    );
+    // The layout is the record layout: version, the user's BYTE length, the user, the
+    // marker's length, the marker.
+    let aad = crypto::build_vault_aad(USER);
+    assert_eq!(
+        aad.len(),
+        1 + 4 + USER.len() + 4 + crypto::VAULT_AAD_MARKER.len()
+    );
+    assert_eq!(aad[0], 0x01, "the layout's version byte");
+    assert_eq!(
+        u32::from_be_bytes([aad[1], aad[2], aad[3], aad[4]]) as usize,
+        USER.len(),
+        "the user half counts BYTES"
+    );
+
+    // No real record id is the marker, so a wrap and a record never share an AAD even
+    // though they share a key. The shortest id of each kind is the fixture: every one
+    // carries the kind's delimiter.
+    for kind in [
+        RecordKind::Session,
+        RecordKind::Message,
+        RecordKind::NativeMessage,
+        RecordKind::Task,
+        RecordKind::TaskArtifact,
+        RecordKind::Stage,
+    ] {
+        let id = ids::record_id(kind, &[""]).expect("an empty subject is legal for the three");
+        assert_ne!(
+            id,
+            crypto::VAULT_AAD_MARKER,
+            "the {kind:?} id is the marker itself, so the two roles could alias"
+        );
+        assert_ne!(
+            crypto::build_record_aad(USER, &id),
+            crypto::build_vault_aad(USER),
+            "the {kind:?} row and the wrap must not share an AAD"
+        );
+    }
+    // … and the one string that DOES alias is the marker itself, which is the boundary
+    // the argument above rests on rather than a second claim.
+    assert_eq!(
+        crypto::build_record_aad(USER, crypto::VAULT_AAD_MARKER),
+        crypto::build_vault_aad(USER)
     );
 }
 
