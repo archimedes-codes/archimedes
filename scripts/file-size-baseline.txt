@@ -56,3 +56,4 @@
 733	src-tauri/src/commands/update.rs
 725	src-tauri/src/agent/session/chat_session.rs
 719	crates/archimedes-codes-harness-web/src/providers/duckduckgo.rs
+703	src/lib/tauri/types.ts
