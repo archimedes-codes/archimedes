@@ -241,12 +241,16 @@ fn values_via(
 
     let mut out = HashMap::with_capacity(ids.len());
     for id in ids {
-        match tenant_of(id, chat_ids, tenant_ids) {
+        // ONE lookup per session, bound before the dispatch: the arm below and the
+        // prompt picker nested inside it read the SAME value, so the two cannot
+        // disagree and the scan runs once.
+        let tenant = tenant_of(id, chat_ids, tenant_ids);
+        match tenant {
             Tenant::Chat | Tenant::ChatScratchpad => {
                 // BOTH prompts are composed HERE, per session, through the same two
                 // composers the start path and the Scratchpad re-attach use — so a
                 // push cannot drift from what a fresh start would have rendered.
-                let system_prompt = match tenant_of(id, chat_ids, tenant_ids) {
+                let system_prompt = match tenant {
                     Tenant::ChatScratchpad => {
                         build_chat_scratchpad_system_prompt_with_memory(&settings.chat, memories)
                     }

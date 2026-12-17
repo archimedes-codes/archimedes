@@ -1303,9 +1303,9 @@ CREATE INDEX IF NOT EXISTS idx_scratchpad_sessions_space
 --
 -- NO `gate` entry — a NEW table rides the idempotent `CREATE TABLE IF NOT EXISTS`
 -- batch — and the caps live at the write in `db/chat_memories.rs`, which
--- `retention.rs` never reads.
--- The INDEX sits after its own table because `SCHEMA` is ONE `execute_batch`: a
--- statement cannot name a table a LATER one creates.
+-- `retention.rs` never reads. The INDEX below sits after its own table, which is
+-- forced rather than chosen: `SCHEMA` is ONE `execute_batch`, so a statement cannot
+-- name a table a LATER one creates.
 CREATE TABLE IF NOT EXISTS chat_memories (
     workspace_key TEXT NOT NULL,
     id INTEGER PRIMARY KEY AUTOINCREMENT,
