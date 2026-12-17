@@ -26,20 +26,30 @@ stale one costs the reader's trust in every other claim on the page.
 
 ## The set
 
-Three shots, in the order the README shows them. Each is referenced by exactly one
-`<img>` in the root README, with descriptive alt text — an image with no alt text is
-invisible to a screen reader and to anyone grepping the repo for what it shows.
+ONE shot, because the README earns its place with prose and an image should not repeat
+prose that is already there.
 
 | File | Shows | Why it earns its place |
 |---|---|---|
 | `board-v<version>.png` | The Task Board mid-flight: several columns, a card in *Implement* with a live session on it, the per-card session count and cost chip | The app's primary job, and the whole pitch in one frame — a card moving through stages with an agent on it |
-| `session-sidecar-v<version>.png` | One open session's side panel: cost, active time, the git branch with its staged/unstaged/untracked breakdown, and the Todos checklist | The instrumentation a reader cannot guess at — what the app tracks while an agent works |
-| `model-picker-v<version>.png` | The model picker with a search box, listing models from more than one source | Proves the "bring any model" claim in one image rather than a paragraph |
 
-Two of the three are **rendered, not photographed**, and that is deliberate — see
-*Reproducing the board and sidecar shots* below. The picker is a real capture.
+**What is deliberately NOT in the set.** Two more were built and cut: a session sidecar
+(cost, active time, the git block, the Todos checklist) and the model picker. Both are
+good images and neither survives the test above — every fact they show is stated in the
+README's prose, so the image added weight without adding information. The sidecar's two
+unique claims (**active agent time** and the **Todos** checklist) moved into the
+"Persistent, resumable & compact" bullet instead, where a reader scanning features finds
+them without scrolling past a picture.
 
-## Reproducing the board and sidecar shots
+The rule that decided it: **an image earns its place when it shows something no sentence
+does.** A screenshot beside a paragraph that already says the same thing is decoration,
+and decoration in a README is length the reader pays for twice.
+
+This shot is **rendered, not photographed** — see *Reproducing the board shot* below.
+
+---
+
+## Reproducing the board shot
 
 Those two are **the real app rendering synthetic data**, not screenshots of a working
 Space — because a real capture drags your Spaces, card titles, branch names and spend
@@ -68,7 +78,9 @@ each learned by building it:
   the thing to copy from, not the Rust struct.
 - **A missing `metadata` is a blank page, not an error banner.** The first cut stubbed
   only `invoke` and rendered zero children with one console error.
-- **`Active time` is DERIVED, so fake the timestamps, not the number.**
+- **`Active time` is DERIVED, so fake the timestamps, not the number.** (The board shot
+  does not display it — the stub still answers the commands, because the table is one
+  object and a future shot may want them.)
   `computeActiveAgentDurationMs` sums each `user` message to the last non-`user` message
   before the next. Three synthetic turns at 9 / 7 / 6 minutes produce a genuine
   `22m 00s`, which is why the figure in the shot is arithmetic rather than a string.
@@ -95,8 +107,6 @@ Capture against a **scratch Space**, not a working one. Concretely, before you s
   directory name. Close or rename them, or crop the strip out.
 - **Use a neutral git branch and a synthetic cost.** A real branch name (`feature/…`) and
   a real dollar figure are both identifiable; a generic one reads the same and says nothing.
-- **Prefer stock provider names in the picker.** A picker listing your own gateway's slug
-  tells a reader nothing they can act on.
 
 Then, per shot:
 
@@ -114,7 +124,7 @@ Then, per shot:
 # 1. Read the app version the shots must be named for
 node -p "require('./package.json').version"
 
-# 2. Capture the three, then replace the old versions
+# 2. Re-render (or re-capture) the shot, then replace the old version
 ls docs/screenshots/
 
 # 3. Update the <img src> in README.md and delete the superseded files in the SAME commit
