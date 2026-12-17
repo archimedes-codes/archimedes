@@ -998,11 +998,20 @@ error: could not compile `archimedes` (test "provider_gcloud_adc") due to 1 prev
 
 A `Bus error` from the linker is not a code defect — it is the process being
 killed while mapping objects, which is what memory/disk pressure looks like at
-that stage. `archimedes-codes/fulcrum` hit the same class on the same label
-(`##[error]No space left on device`), and this repo's `target/` is far larger
-than fulcrum's, so 2 vCPU / 8 GB is the wrong size for a workspace this size.
-Avrea's table offers `avrea-ubuntu-latest-8-vcpu` (8 vCPU / 32 GB) for exactly
-this. **Do not "fix" it in the workflow by cutting tests** — the failure is
+that stage.
+
+**It reproduces, and that changes the reading.** `archimedes-codes/fulcrum` hit
+the same label with `##[error]No space left on device`, and a later run of THIS
+branch failed with fulcrum's exact string, `ld terminated with signal 7 [Bus
+error]`. Two repos, one label, two faces of one resource exhaustion — so this was
+never this repo's disk quota in particular. This repo's `target/` is far larger
+than fulcrum's, which is why it looked repo-specific first. Avrea's table offers
+`avrea-ubuntu-latest-8-vcpu` (8 vCPU / 32 GB) for exactly this.
+
+The step that reddens alongside it, `Check the test suite left no temp
+directories`, is a SYMPTOM — a suite killed mid-run leaks its temp dirs — and not
+a second defect. The same step going red on a *completed* suite would be a real
+leak; that distinction is the one to make before chasing it. **Do not "fix" it in the workflow by cutting tests** — the failure is
 capacity, and a narrower test run would hide it until a release.
 
 **2. The Windows leg's loopback MCP tests cannot reach their own listener.**
