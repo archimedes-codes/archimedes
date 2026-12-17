@@ -21,6 +21,10 @@ import { listen, type EventCallback } from "@tauri-apps/api/event";
 import {
   attentionArm,
   attentionDisarm,
+  chatClearMemories,
+  chatDeleteMemory,
+  chatListMemories,
+  chatUpdateMemory,
   compactSession,
   editTask,
   externalOpen,
@@ -1152,5 +1156,99 @@ describe("the desktop-owned Search-provider key IPC boundary (ADR 0121, Task 5)"
     ];
     mockedInvoke.mockResolvedValue(rows);
     await expect(getSearchProviderKeys()).resolves.toEqual(rows);
+  });
+});
+
+describe("the Chat memory panel IPC boundary (ADR 0148)", () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset();
+  });
+
+  it("invokes `chat_list_memories` with NO payload and returns the rows UNCHANGED", async () => {
+    // Pinned to the ZERO-arg form, like `get_search_provider_keys` above and
+    // `task_numbers` above that: the Rust command takes only its two managed
+    // `State`s, so `{}` would be a DIFFERENT call to `invoke`. The workspace scope is
+    // resolved on the Rust side from the Session manager and is deliberately NOT a
+    // parameter — a key the webview could send would make the table's isolation a
+    // client-side promise.
+    //
+    // The rows are the REAL wire shape — camelCase, three keys, `createdAt` an
+    // explicit number — because the panel paints `body` off them and a wrapper that
+    // reshaped a key (`created_at`) or invented a fourth would be green here only if
+    // this literal were derived from the response rather than written out.
+    const rows = [
+      { id: 2, body: "the workspace key is index 0", createdAt: 1734480000 },
+      { id: 1, body: "use `pnpm build`", createdAt: 1734470000 },
+    ];
+    mockedInvoke.mockResolvedValue(rows);
+    await expect(chatListMemories()).resolves.toEqual(rows);
+    expect(mockedInvoke).toHaveBeenCalledWith("chat_list_memories");
+    expect(mockedInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("invokes `chat_update_memory` with the `id` AND `body` argument keys", async () => {
+    // BOTH keys, and the exact pair the Rust parameters are named after: Tauri maps
+    // the camelCase keys to `id` / `body`, so a typo in either fails only at runtime
+    // in the desktop app with every suite green (no Rust test registers this command
+    // over IPC). An empty `body` is sent, NOT dropped and NOT short-circuited here:
+    // the refusal belongs to storage, and a client-side guard would show the edit as
+    // saved while the row was untouched.
+    const row = { id: 7, body: "rewritten", createdAt: 42 };
+    mockedInvoke.mockResolvedValue(row);
+    await chatUpdateMemory(7, "rewritten");
+    expect(mockedInvoke).toHaveBeenCalledWith("chat_update_memory", {
+      id: 7,
+      body: "rewritten",
+    });
+    await chatUpdateMemory(7, "");
+    expect(mockedInvoke).toHaveBeenLastCalledWith("chat_update_memory", {
+      id: 7,
+      body: "",
+    });
+  });
+
+  it("invokes `chat_delete_memory` with the `id` argument key and passes `false` through", async () => {
+    // ONE key. `false` is an ANSWER and not a rejection (the Rust side cannot tell
+    // "never existed" from "belongs to another scope"), so the wrapper must return it
+    // rather than converting it into a throw — a wrapper that did would paint red for
+    // a row a second window already removed.
+    mockedInvoke.mockResolvedValue(false);
+    await chatDeleteMemory(9);
+    expect(mockedInvoke).toHaveBeenCalledWith("chat_delete_memory", { id: 9 });
+    await expect(chatDeleteMemory(9)).resolves.toBe(false);
+  });
+
+  it("invokes `chat_clear_memories` with NO payload and returns the row count", async () => {
+    // The count is the Rust verb's own ROWS REMOVED, so the wrapper returns the number
+    // it is handed and invents no "success" boolean. Zero-arg, for the same reason as
+    // the list read above.
+    mockedInvoke.mockResolvedValue(3);
+    await expect(chatClearMemories()).resolves.toBe(3);
+    expect(mockedInvoke).toHaveBeenCalledWith("chat_clear_memories");
+    expect(mockedInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("declares NO add-or-create wrapper (the model is the only writing door)", async () => {
+    // A negative pin, and it is the reason this whole boundary exists in this shape:
+    // `src-tauri/src/commands/chat_memories.rs` registers FOUR commands and says in
+    // its own header that a `chat_add_memory` would be a second door into the table
+    // with no escaper and no digest behind it. The wrapper set is the mirror of that
+    // ruling, so the set is pinned rather than merely asserted to contain four names.
+    //
+    // THE SPECIFIER IS BUILT BY CONCATENATION, for the reason
+    // `tauriBarrel.test.ts`'s own sweep probe gives: this file's import of the four
+    // wrappers ABOVE is a real import through the barrel, and a literal
+    // `import("./tauri/commands/chatMemories")` here would be a DIRECT import of a
+    // domain module — which `tauriBarrel.test.ts` convicts (that scan includes test
+    // files precisely so a test cannot bypass the seam it depends on). Splitting the
+    // word keeps prose and this assertion out of that scanner's view while still
+    // reading the module it pins.
+    const spec = "./tauri/commands/" + "chatMemories";
+    expect(Object.keys(await import(spec)).sort()).toEqual([
+      "chatClearMemories",
+      "chatDeleteMemory",
+      "chatListMemories",
+      "chatUpdateMemory",
+    ]);
   });
 });

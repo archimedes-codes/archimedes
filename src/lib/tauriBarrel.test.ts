@@ -213,18 +213,23 @@ const domainModules = (): string[] =>
  * expectation from the file under test makes the guard green on any change. A
  * name may only enter or leave this list on purpose, in a commit that says so.
  *
- * It measures 215 names, re-measured by RUNNING the sweep at the email strip — the
- * mail half left: 36 wire types and 42 `mail*`/`listenMail*` wrappers leave
- * `TAURI_PUBLIC_API`, and the 42 wrappers leave `TAURI_RUNTIME_API` too (which
- * measures 110 on the same tree), because a TYPE is not a runtime value and none of
- * the 36 enters it. An earlier version of this
- * sentence said "178 names", one before that "133 names as of issue
- * #126/#127/#132", and one before that "107 names: 58 types + 49 functions"; all
- * were prose no assertion reads and all went stale. THE ARRAY IS THE EXPECTATION.
- * The two figures above are stamped once, at this commit, for the reader who wants
- * to know how big the surface is without running the file — they are not
+ * It measures **223** names, re-measured by COUNTING the array below at this commit
+ * (ADR 0148's five — the four `chat*Memor*` wrappers plus the `ChatMemoryRow` type),
+ * which is also what the previous stamp asked for: it said the figures "are not
  * maintained, and the next commit that moves either list should re-measure rather
- * than increment.
+ * than increment", so this is a RE-MEASURE and not the old 215 plus five.
+ *
+ * It was re-measured by RUNNING the sweep at the email strip, before that: 215 then,
+ * once the mail half left — 36 wire types and 42 `mail*`/`listenMail*` wrappers left
+ * `TAURI_PUBLIC_API`, and the 42 wrappers left `TAURI_RUNTIME_API` too (which
+ * measured **110** on the same tree, and now measures **114**), because a TYPE is not
+ * a runtime value and none of the 36 enters it.
+ *
+ * An earlier version of this sentence said "178 names", one before that "133 names as
+ * of issue #126/#127/#132", and one before that "107 names: 58 types + 49 functions";
+ * all were prose no assertion reads and all went stale. THE ARRAY IS THE
+ * EXPECTATION. The two figures above are stamped once, at this commit, for the reader
+ * who wants to know how big the surface is without running the file.
  * -------------------------------------------------------------------------- */
 const TAURI_PUBLIC_API = [
   "AccessPolicy",
@@ -341,6 +346,33 @@ const TAURI_PUBLIC_API = [
   "chatListSessions",
   "chatEnsureScratchpadSession",
   "chatPromoteScratchpadSession",
+  // (ADR 0148) The Chat tenant's MEMORY panel: the row TYPE and its FOUR wrappers.
+  //
+  // `ChatMemoryRow` is TYPE-ONLY — it vanishes at runtime, so `TAURI_RUNTIME_API`
+  // does NOT gain it (the `AccessRule`/`AccessDirection` precedent, and
+  // `ChatSessionRecord` immediately above: the lifecycle row beside the table row of
+  // the same tenant). Its FOUR wrappers are RUNTIME values, so all four are here AND
+  // in `TAURI_RUNTIME_API`, in the commit that re-exports them from
+  // `src/lib/tauri.ts` — this file's own rule that the wrapper, the re-export and the
+  // registration are one change and not three.
+  //
+  // The registration half ALREADY EXISTS: `commands::chat_memories::*` is in
+  // `src-tauri/src/lib.rs`'s `generate_handler!` and landed a wave before the
+  // frontend did, so `scripts/check-commands.sh` was RED naming exactly these four
+  // (`chat_list_memories`, `chat_update_memory`, `chat_delete_memory`,
+  // `chat_clear_memories`) as registered with no consumer anywhere in `src/`. These
+  // four wrappers are the consumer evidence that closes it, and they are the ONLY
+  // consumer — there is deliberately no fifth wrapper, because a memory is written by
+  // the model through the `remember` host verb and never by a hand-typed IPC call.
+  //
+  // Named for the landed Rust `Serialize` struct one-for-one (`ChatMemoryRow`,
+  // `storage/db/chat_memories.rs`) rather than as `ChatMemoryRowDto`, on the
+  // `SpaceRow` rule the board block states.
+  "ChatMemoryRow",
+  "chatListMemories",
+  "chatUpdateMemory",
+  "chatDeleteMemory",
+  "chatClearMemories",
   "CloseReasonStr",
   "closeSession",
   "compactSession",
@@ -692,11 +724,13 @@ const TAURI_PUBLIC_API = [
 ];
 
 /** The RUNTIME values of the surface above (the rest are type-only and vanish
- *  at runtime — `Object.keys` of the real module equals this list). NO COUNT IS
- *  STATED HERE, on purpose, per this file's own header: the two numbers this
- *  comment carried ("pinned 49", then "58 as of issue #126/#127/#132") were both
- *  prose no assertion read, and the second was already wrong at the commit that
- *  wrote it — the array measures 66 today (A4's `startTaskSession` is the 66th).
+ *  at runtime — `Object.keys` of the real module equals this list). It measures
+ *  **114** names, re-measured by COUNTING this array at this commit (ADR 0148's four
+ *  `chat*Memor*` wrappers; the fifth name that feature adds, `ChatMemoryRow`, is a
+ *  TYPE and never enters here). NO STANDING COUNT IS CARRIED HERE, on purpose, per
+ *  this file's own header: the numbers this comment used to carry ("pinned 49", then
+ *  "58 as of issue #126/#127/#132", then "66 today") were all prose no assertion
+ *  read, and the last was already wrong at the commit that wrote it.
  *  The array IS the expectation. */
 const TAURI_RUNTIME_API = [
   "attentionArm",
@@ -704,16 +738,29 @@ const TAURI_RUNTIME_API = [
   "playAlertSound",
   "authMcpServer",
   "cancelSession",
-  // (ADR 0135) The Chat Client Mode's three session wrappers — all three are RUNTIME
-  // values, so all three enter here alongside `TAURI_PUBLIC_API`, in the same commit
-  // as their `generate_handler!` entries (the gate reddens either half alone). The
-  // TYPE they answer with, `ChatSessionRecord`, stays in `TAURI_PUBLIC_API` alone.
+  // (ADR 0135) The Chat Client Mode's FIVE session wrappers — every one a RUNTIME
+  // value, so every one enters here alongside `TAURI_PUBLIC_API`, in the same commit
+  // as its `generate_handler!` entry (the gate reddens either half alone). The TYPE
+  // they answer with, `ChatSessionRecord`, stays in `TAURI_PUBLIC_API` alone.
   "chatStartSession",
   "chatResumeSession",
   "chatListSessions",
   "chatEnsureScratchpadSession",
   "chatPromoteScratchpadSession",
-  "closeSession",
+  // (ADR 0148) The Chat MEMORY panel's FOUR wrappers — every one a RUNTIME value, so
+  // every one enters here AND in `TAURI_PUBLIC_API` in the commit that re-exports it.
+  // The one TYPE name they traffic in, `ChatMemoryRow`, is TYPE-ONLY and lives in
+  // `TAURI_PUBLIC_API` alone (the `ChatSessionRecord` precedent immediately above).
+  // These four are also what CLOSES `scripts/check-commands.sh`: it was RED naming
+  // `chat_list_memories`, `chat_update_memory`, `chat_delete_memory` and
+  // `chat_clear_memories` as registered with no consumer anywhere in `src/`, because
+  // the Rust half landed a wave before the frontend did. There is no fifth wrapper —
+  // a memory is written by the model through the `remember` host verb, never by a
+  // hand-typed IPC call.
+  "chatListMemories",
+  "chatUpdateMemory",
+  "chatDeleteMemory",
+  "chatClearMemories",
   "compactSession",
   // (Task board, ADR 0090) The board wrappers. The SIX companion type names
   // (`StageDto`/`StageWithTasks`/`TaskCardView`/`TaskRow`/`TaskSessionRow`

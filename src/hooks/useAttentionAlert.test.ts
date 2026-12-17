@@ -105,7 +105,7 @@ const settingsFixture = (over: Partial<AppSettings> = {}): AppSettings => ({
   attentionAlertSound: "pop",
   primaryMode: "spaces",
   chatEnabled: true,
-  chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } },
+  chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" }, memoryEnabled: true },
   modeOrder: null,
   // THE EASY MISS, and the one the plan's grep did not find by name: the spread
   // sits INSIDE this arrow body, AFTER the keys, so `...over` cannot stand in for

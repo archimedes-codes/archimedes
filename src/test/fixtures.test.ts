@@ -177,6 +177,9 @@ describe("makeSettings — the one place AppSettings is spelled", () => {
       allowSubagents: false,
       allowMcp: false,
       filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" },
+      // The ONE Chat field that ships ON (ADR 0148), so this literal states the
+      // value a fresh install actually has rather than the zero value.
+      memoryEnabled: true,
     });
     expect(settings.modeOrder).toBeNull();
   });

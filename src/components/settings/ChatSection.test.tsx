@@ -59,6 +59,10 @@ describe("ChatSection (Settings → Chat)", () => {
     expect(screen.getByTestId("chat-model-defaults-card")).toBeTruthy();
     expect(screen.getByTestId("chat-capabilities-card")).toBeTruthy();
     expect(screen.getByTestId("chat-permissions-card")).toBeTruthy();
+    // Card 4 (ADR 0148): the memories panel. Its ROWS are not asserted here — the
+    // subject of that panel is `ChatMemoriesCard.test.tsx`, and a mount read is in
+    // flight by the time this runs.
+    expect(screen.getByTestId("chat-memories-card")).toBeTruthy();
 
     for (const label of [
       "Allow file editing",
@@ -70,6 +74,15 @@ describe("ChatSection (Settings → Chat)", () => {
       const toggle = screen.getByRole("switch", { name: label });
       expect(toggle.getAttribute("aria-checked")).toBe("false");
     }
+
+    // Chat memory is the ONE switch in this card that ships ON (the backend's
+    // `default = "default_true"`, and `makeSettings` mirrors it), so it is checked
+    // where the five above are not.
+    expect(
+      screen.getByRole("switch", { name: "Chat memory" }).getAttribute(
+        "aria-checked",
+      ),
+    ).toBe("true");
 
     expect(
       screen.getByRole("combobox", { name: "Reads" }).textContent,
@@ -136,6 +149,10 @@ describe("ChatSection (Settings → Chat)", () => {
       ["Allow Code Mode", "allowCodemode"],
       ["Allow subagents", "allowSubagents"],
       ["Allow MCP servers", "allowMcp"],
+      // ADR 0148's switch, in the same table: it is a `ChatSettings` field like the
+      // five above, it writes through the same `updateChat`, and the assertion below
+      // is `NOT` a `true` — the fixture ships it ON, so the click turns it OFF.
+      ["Chat memory", "memoryEnabled"],
     ];
 
     for (const [label, key] of cases) {
@@ -143,9 +160,29 @@ describe("ChatSection (Settings → Chat)", () => {
       const { onSave, settings } = renderSection();
       fireEvent.click(screen.getByRole("switch", { name: label }));
       expect(onSave).toHaveBeenCalledWith({
-        chat: { ...settings.chat, [key]: true },
+        chat: {
+          ...settings.chat,
+          [key]: !settings.chat[key],
+        },
       });
     }
+  });
+
+  it("says what the Chat memory switch does NOT do, in its own description", () => {
+    renderSection();
+
+    // The description is the only place a user learns the boundary, and the two
+    // halves of it are the two that could be written wrong: turning the switch off
+    // stops the DIGEST being injected, and it does not remove the `remember` verb
+    // nor delete a single stored row. The sentence a reader must NOT find is "the
+    // model cannot remember" — false either way the switch reads.
+    const card = screen.getByTestId("chat-capabilities-card");
+    const description = within(card)
+      .getByText(/stops the digest being injected/i)
+      .textContent;
+    expect(description).toContain("remember");
+    expect(description).toMatch(/nothing here deletes anything/i);
+    expect(screen.queryByText(/cannot remember/i)).toBeNull();
   });
 
   it("updates Chat filePolicy directions independently without touching global filePolicy", () => {
