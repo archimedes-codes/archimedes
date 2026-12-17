@@ -988,7 +988,10 @@ legs disagree, both **measured on this repo** and neither caused by the label
 edit — both are properties of the runner. `main`'s own pre-swap run
 (`49924706340`) is green on all three; the converted runs are not.
 
-**1. The 2-vCPU Linux leg dies at LINK time, not at test time.**
+**1. The 2-vCPU / 8 GB legs run out of DISK AND MEMORY, and every symptom below
+is that one cause.** Linux dies at link time; Windows fails tests that look like
+network failures; a temp-dir census reddens behind both. One finding, three
+symptoms, and the instrument that proves it is the job's Metrics tab.
 
 ```
 collect2: fatal error: ld terminated with signal 7 [Bus error], core dumped
@@ -1014,7 +1017,8 @@ a second defect. The same step going red on a *completed* suite would be a real
 leak; that distinction is the one to make before chasing it. **Do not "fix" it in the workflow by cutting tests** — the failure is
 capacity, and a narrower test run would hide it until a release.
 
-**2. The Windows leg's loopback MCP tests cannot reach their own listener.**
+**2. The Windows leg's loopback MCP tests fail — and the first diagnosis of this
+one was WRONG, which is the useful part.**
 
 Six tests in `archimedes-codes-harness-mcp` fail, every one with the same shape:
 
@@ -1029,11 +1033,23 @@ The failing six are `http_exact_request_bytes_on_the_wire`,
 `http_oauth_token_carries_the_bearer_prefix_on_the_wire`,
 `http_response_to_result_shape_branches`, `http_session_id_is_resent` and
 `http_sse_response_round_trip`. They bind a listener on `127.0.0.1` and then
-request it over HTTP; the request never arrives, which is consistent with the
-runner routing loopback through the same pull-through proxy that replaces
-crates.io (§ above — Avrea intercepts at the network layer, and
-`NODE_USE_SYSTEM_CA`/`cache.avrea.com` resolving only inside the runner is the
-same family of behaviour). All six pass on GitHub-hosted Windows.
+request it over HTTP.
+
+**What was concluded from the error string alone, and why it is refuted:** that
+the runner routes loopback through the same pull-through proxy that replaces
+crates.io, so the request never arrives. It is a real hypothesis and the string
+looks like it — a connection error to a port something is definitely listening
+on. It is also **not the cause**: the job's own Metrics tab shows **Disk max
+100 %** and Memory max 90 % on that leg, which is item 1's resource exhaustion
+arriving on a different platform. A full disk breaks a server that cannot write
+its response, and the client then reports exactly this string. The network story
+was a plausible mechanism fitted to an error message with no measurement behind
+it, which is the failure mode this file exists to prevent — it is written down
+here rather than deleted because the wrong inference is the reusable part.
+
+**The instrument that settles it is the Metrics tab, not the log.** Open the job,
+Metrics: `Disk 100 %` / `Memory max 90 %` / `CPU avg 77 %`, and the cache tab
+next to it reads 2.4 GB. Read the graph before theorising about a stack trace.
 
 **Neither entry is a flake, and neither goes in `docs/agents/flake-registry.md`.**
 That registry is for a red test whose subject the diff cannot reach, with
@@ -1042,8 +1058,8 @@ have a named mechanism, and re-running reproduces them — so the honest
 instruction is the opposite: the leg is BROKEN on this runner until the size or
 the network path changes.
 
-**What is NOT established:** whether the loopback failure is Avrea's proxy
-specifically or something about the image. The evidence is the error string and
-the pass/fail split across the two runner vendors, which is enough to file and
-not enough to hand to Avrea support as a root cause. Ask them with the run ids
-rather than asserting it.
+**The remedy is size, and it is the same lever for all three symptoms.** Avrea's
+table offers `avrea-ubuntu-latest-8-vcpu` (8 vCPU / 32 GB) and
+`avrea-windows-2025-8-vcpu` (8 vCPU / 32 GB). Nothing here needs Avrea support:
+the resource exhaustion is on the job's own graph, and the label is the switch.
+Re-measure at the size you choose rather than assuming the number.
