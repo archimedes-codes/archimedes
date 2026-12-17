@@ -131,16 +131,10 @@ async fn read_tenant_ids(
     manager: &super::SessionManager,
 ) -> (HashSet<String>, HashSet<String>, Vec<ChatMemoryRow>) {
     let db = manager.driver.db.clone();
-    // THE KEY IS RESOLVED HERE, OUTSIDE the blocking task, and it is
-    // `chat_workspace_cwd_keys()[0]` — the CANONICAL spelling, the same index the
-    // start path (`chat_session.rs`), the Chat-Scratchpad start/re-attach
-    // (`scratchpad.rs`) and the write verb's scope all take. A different index
-    // here would be a SILENTLY EMPTY DIGEST on every push: the read would ask for
-    // the raw spelling and the rows would be stored under the canonical one, and
-    // no test can see that difference without asserting on both sides.
-    let memory_key = manager
-        .chat_workspace_cwd_keys()
-        .and_then(|keys| keys.into_iter().next());
+    // THE KEY COMES FROM THE DOOR THAT OWNS THE SCOPE, resolved here and OUTSIDE the
+    // blocking task — the same one the start path, the Scratchpad re-attach and the
+    // panel's commands go through, so a push cannot read a scope nothing else reads.
+    let memory_key = manager.chat_memory_workspace_key();
     tauri::async_runtime::spawn_blocking(move || {
         let task = db
             .as_ref()

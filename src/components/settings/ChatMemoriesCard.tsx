@@ -43,6 +43,14 @@ import { SettingsGroupCard, SettingsRow } from "./primitives";
  * props of its own beyond the count and the two callbacks; `ClearDetachedSessionsDialog`
  * is a separate FILE because `SessionsSection` and its test both reach for it.
  *
+ * THE SINGLE DELETE IS TWO STEPS AND NOT A DIALOG (`MemoryRow`). Same ruling, smaller
+ * blast radius: one memory, no undo anywhere, and a ghost trash icon that sits
+ * immediately right of a `<Textarea>` — a click meant to place the caret can land on
+ * it. The first click arms a `destructive` "Delete?" affordance in that row and
+ * deletes nothing; the second click deletes. A dialog for one row would be more
+ * ceremony than the action, and the two-step still means the click alone deletes
+ * nothing, which is what `ChatMemoriesCard.test.tsx` pins of both.
+ *
  * THE MOUNT READ. `useEffect(() => { void load(); }, [load])` is `ChatWorkspace`'s
  * rail idiom verbatim: nothing pushes when the model writes a new memory, so the
  * surface re-reads on mount. `load` is a stable zustand action, so the dependency
@@ -145,7 +153,8 @@ export default function ChatMemoriesCard(): ReactElement {
 }
 
 /**
- * One memory: a `Textarea` committed on blur or Enter, and a ghost delete button.
+ * One memory: a `Textarea` committed on blur or Enter, and a delete that takes two
+ * clicks.
  *
  * KEYED ON `memory.id` BY ITS PARENT, and that is load-bearing rather than tidiness:
  * the draft below is this component's own state, so a row's draft has to live with
@@ -160,6 +169,14 @@ export default function ChatMemoriesCard(): ReactElement {
  * what was typed. An UNCHANGED body commits nothing — no round-trip that cannot
  * change anything, and no error line from a write the store would refuse for being
  * identical rather than for being wrong.
+ *
+ * THE DELETE IS TWO STEPS, AND NOT A DIALOG. The ghost trash icon sits immediately
+ * right of a `<Textarea>`, so a click meant to place the caret can land on it — and a
+ * deleted memory is unrecoverable (the store has no restore and the Rust side has no
+ * `add`), which is the in-repo ruling this card's header cites for giving clear-all a
+ * dialog. So the first click swaps the icon for a small `destructive` "Delete?"
+ * affordance and deletes NOTHING; the second click is the delete. A one-row dialog
+ * would be more ceremony than the action, and the confirm still names its own row.
  */
 function MemoryRow({
   id,
@@ -172,16 +189,15 @@ function MemoryRow({
 }): ReactElement {
   const update = useChatMemories((state) => state.update);
   const [draft, setDraft] = useState(body);
+  const [confirming, setConfirming] = useState(false);
 
   const commit = (): void => {
     if (draft === body) return;
     void update(id, draft).catch(() => {
       // Swallowed HERE on purpose: `update` rethrows so a caller that has to keep an
-      // editor open can, and this row's editor is already showing the typed text
-      // (`store/chatMemories` leaves it standing on refusal rather than restoring the
-      // old body). The refusal's sentence is in the store's `error`, rendered above
-      // the rows, so re-throwing out of an event handler would only produce an
-      // unhandled rejection next to a line the user can already read.
+      // editor open can, and the refusal's sentence is in the store's `error`,
+      // rendered above the rows — re-throwing out of an event handler would only
+      // produce an unhandled rejection next to a line the user can already read.
     });
   };
 
@@ -189,6 +205,22 @@ function MemoryRow({
     <div
       data-testid="chat-memories-row"
       className="flex items-start gap-2 border-t border-border px-5 py-3"
+      // THE CONFIRM DOES NOT OUTLIVE ITS ROW, and the listener is on the ROW rather
+      // than on the textarea's blur because React does not deliver a `blur` to a node
+      // that never had focus. A mousedown anywhere else in the row — the gap beside
+      // the box, a second click on the trash icon, anywhere that is not the confirm —
+      // is how a person shows they have moved on, so the armed affordance goes back
+      // to a ghost icon. The confirm's own click is the second step and is exempt.
+      onMouseDown={(event) => {
+        const target = event.target;
+        if (
+          target instanceof Element &&
+          target.closest("button[data-confirm-delete]")
+        ) {
+          return;
+        }
+        setConfirming(false);
+      }}
     >
       <Textarea
         value={draft}
@@ -203,16 +235,33 @@ function MemoryRow({
           }
         }}
       />
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        aria-label={`Delete memory ${id}`}
-        title="Delete this memory"
-        onClick={onDelete}
-      >
-        <TrashIcon className="size-3.5" aria-hidden="true" />
-      </Button>
+      {confirming ? (
+        <Button
+          type="button"
+          variant="destructive"
+          size="sm"
+          // THE ROW KEEPS ITS OWN LABEL even in the armed state: the icon it replaces
+          // was the thing a screen reader reads, and a control that becomes
+          // "Delete?" loses the id that said WHICH row it belongs to.
+          aria-label={`Delete memory ${id}`}
+          title="Delete this memory — click again to confirm"
+          data-confirm-delete=""
+          onClick={onDelete}
+        >
+          Delete?
+        </Button>
+      ) : (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label={`Delete memory ${id}`}
+          title="Delete this memory"
+          onClick={() => setConfirming(true)}
+        >
+          <TrashIcon className="size-3.5" aria-hidden="true" />
+        </Button>
+      )}
     </div>
   );
 }

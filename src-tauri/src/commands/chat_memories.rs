@@ -39,12 +39,11 @@
 //! picks for itself, and the memory table's whole isolation story is that its scope
 //! is not a request parameter (`storage/db/chat_memories.rs`'s header — every verb
 //! takes the key first, so a caller that cannot resolve a Chat workspace can spell
-//! no call at all). This file resolves it through
-//! [`crate::agent::SessionManager::chat_workspace_cwd_keys`], the door built for
-//! exactly this "a `TenantFilter::cwd_keys` built OUTSIDE `agent/session/`" case,
-//! and takes `keys[0]` — see [`chat_memory_workspace_key`] for why the index is a
-//! rule and not a detail. `None` is an EMPTY PANEL, never an error and never
-//! "everything".
+//! no call at all). Every command below asks
+//! [`crate::agent::SessionManager::chat_memory_workspace_key`] for it — the ONE door
+//! that owns the scope rule for the whole table, so the panel's reads and writes are
+//! in the same scope the digest reads and the `remember` verb writes. `None` is an
+//! EMPTY PANEL, never an error and never "everything".
 //!
 //! `rusqlite` is a BLOCKING driver, so each body is one
 //! `tauri::async_runtime::spawn_blocking` hop (the house dialect —
@@ -60,31 +59,6 @@ use tauri::State;
 use crate::agent::errors::HistoryError;
 use crate::agent::SessionManager;
 use crate::storage::{ChatMemoryRow, Db};
-
-/// The workspace key every one of the four commands below reads and writes under.
-///
-/// INDEX 0 IS THE RULE, AND IT WAS DECIDED BY Task 3 rather than re-derived here:
-/// `agent/session/chat_session.rs`'s memory-digest read (the composer's other end)
-/// takes `chat_workspace_cwd_keys().and_then(|keys| keys.into_iter().next())`, and
-/// the note beside it states the reason — `chat_workspace_cwd_keys` returns TWO
-/// spellings, canonical FIRST, and a mismatch between this read and a write is a
-/// SILENTLY EMPTY DIGEST, the failure mode `Db::chat_scratchpad_session_ids`'s
-/// docblock spends a dozen lines on and that no test can see without asserting on
-/// both sides. Canonical is also the spelling `ensure_chat_workspace` returns, so it
-/// is the one the rows' `cwd` carries.
-///
-/// `None` — "no Chat Session was ever started here", the owning function's own
-/// documented meaning — answers with no key at all, and every caller turns that into
-/// the EMPTY arm rather than into a failure: a fresh install has no workspace
-/// directory to canonicalize, so it has no memories to list, no row to edit and
-/// nothing to clear. `None` is NEVER "unscoped": there is no unscoped verb
-/// (`storage/db/chat_memories.rs`'s header), so an empty answer here is the only
-/// honest one.
-fn chat_memory_workspace_key(sessions: &SessionManager) -> Option<String> {
-    sessions
-        .chat_workspace_cwd_keys()
-        .and_then(|keys| keys.into_iter().next())
-}
 
 /// The join-mapping half of the `spawn_blocking` hop, spelled ONCE for the four
 /// commands below — each of them is still exactly ONE hop, and the closure it takes
@@ -138,7 +112,7 @@ pub async fn chat_list_memories(
     sessions: State<'_, Arc<SessionManager>>,
 ) -> Result<Vec<ChatMemoryRow>, HistoryError> {
     let db = db.inner().clone();
-    let key = chat_memory_workspace_key(sessions.inner());
+    let key = sessions.inner().chat_memory_workspace_key();
     // `None` never reaches the verb: an empty vec is the truth about a workspace that
     // was never created, and the alternative would be a `""` key that matches nothing
     // today and would match something the day a row carried it.
@@ -168,7 +142,7 @@ pub async fn chat_update_memory(
     body: String,
 ) -> Result<ChatMemoryRow, HistoryError> {
     let db = db.inner().clone();
-    let Some(key) = chat_memory_workspace_key(sessions.inner()) else {
+    let Some(key) = sessions.inner().chat_memory_workspace_key() else {
         return Err(HistoryError::Io(format!(
             "chat memory {id}: no Chat workspace exists here, so there is no memory \
              {id} to edit"
@@ -202,7 +176,7 @@ pub async fn chat_delete_memory(
     id: i64,
 ) -> Result<bool, HistoryError> {
     let db = db.inner().clone();
-    let Some(key) = chat_memory_workspace_key(sessions.inner()) else {
+    let Some(key) = sessions.inner().chat_memory_workspace_key() else {
         // Same answer as "there was nothing to delete", for the reason above: an
         // absent workspace holds no rows, and a refusal here would be a red the user
         // cannot act on.
@@ -222,7 +196,7 @@ pub async fn chat_clear_memories(
     sessions: State<'_, Arc<SessionManager>>,
 ) -> Result<usize, HistoryError> {
     let db = db.inner().clone();
-    let Some(key) = chat_memory_workspace_key(sessions.inner()) else {
+    let Some(key) = sessions.inner().chat_memory_workspace_key() else {
         return Ok(0);
     };
     join_blocking(move || db.clear_chat_memories(&key).map_err(HistoryError::from)).await?

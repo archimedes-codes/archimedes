@@ -18,8 +18,8 @@ import ChatMemoriesCard from "./ChatMemoriesCard";
  *
  * The four states that matter and that a reader of the JSX cannot verify: rows paint
  * from the store; an edit commits through `chatUpdateMemory`; a delete names its id
- * to `chatDeleteMemory`; **clear-all does nothing until the dialog is confirmed** —
- * which is the whole reason the confirm exists.
+ * to `chatDeleteMemory` and takes TWO clicks; **clear-all does nothing until the
+ * dialog is confirmed** — which is the whole reason the confirm exists.
  */
 vi.mock("@/lib/tauri", async () => {
   const actual = await vi.importActual<Record<string, unknown>>("@/lib/tauri");
@@ -279,7 +279,7 @@ describe("ChatMemoriesCard — the rows", () => {
 });
 
 describe("ChatMemoriesCard — deleting one", () => {
-  it("calls `chat_delete_memory` with THAT row's id", async () => {
+  it("calls `chat_delete_memory` with THAT row's id, and only on the second click", async () => {
     await renderCard();
 
     // THE BUTTON, not the row it sits in: the case is titled with an ID
@@ -295,6 +295,16 @@ describe("ChatMemoriesCard — deleting one", () => {
     const second = rowOf(1);
     fireEvent.click(within(second).getByRole("button", { name: /delete memory/i }));
 
+    // THE FIRST CLICK DELETES NOTHING — the mirror of the clear-all pin, and the
+    // reason it exists is that the ghost icon sits immediately right of a `<Textarea>`
+    // and a deleted memory is unrecoverable.
+    expect(vi.mocked(wrappers.chatDeleteMemory)).not.toHaveBeenCalled();
+    expect(screen.getAllByTestId("chat-memories-row")).toHaveLength(2);
+
+    // The armed state keeps the row's own accessible label and shows "Delete?" as its
+    // text, so the second step is found by that text.
+    fireEvent.click(within(second).getByText("Delete?"));
+
     expect(vi.mocked(wrappers.chatDeleteMemory)).toHaveBeenCalledWith(1);
     // AWAITED, not sampled: `remove` drops the row only AFTER `chatDeleteMemory`
     // answers, so the count below is the end-state of an in-flight delete rather than
@@ -309,6 +319,41 @@ describe("ChatMemoriesCard — deleting one", () => {
     // fixture: one delete is one row, and a re-read would repaint a row the user may
     // be editing.
     expect(screen.getAllByTestId("chat-memories-row")[0]).toBe(rowOf(2));
+  });
+
+  it("the armed delete is one ROW's, and clicking anywhere else in the row disarms it", async () => {
+    await renderCard();
+    const rowOf = (id: number): HTMLElement =>
+      screen
+        .getByRole("button", { name: `Delete memory ${id}` })
+        .closest('[data-testid="chat-memories-row"]') as HTMLElement;
+    // THE ROW BY THE ID THE PANEL ANNOUNCES, and the id is read BEFORE the arm: the
+    // armed control keeps that label, but reading it up front keeps this case about
+    // the ARMING rather than about which label the two states happen to carry.
+    const armed = rowOf(2);
+
+    fireEvent.click(within(armed).getByRole("button", { name: "Delete memory 2" }));
+    // Per-row state: only ONE confirm exists on the screen, and the other row's icon
+    // is untouched.
+    expect(within(armed).queryByText("Delete?")).toBeTruthy();
+    expect(within(rowOf(1)).queryByText("Delete?")).toBeNull();
+    expect(screen.getAllByText("Delete?")).toHaveLength(1);
+    // The confirm is `destructive`, the variant the in-repo ruling gives a
+    // destructive action (the clear-all dialog's button is the same one).
+    expect(
+      within(armed)
+        .getByText("Delete?")
+        .closest("button")
+        ?.getAttribute("data-variant"),
+    ).toBe("destructive");
+
+    // THE MIS-CLICK THIS STEP EXISTS FOR: a click that lands beside the box — the
+    // gap, the row's padding, the other row's control — is a change of mind, so the
+    // affordance goes back to a ghost icon and nothing was deleted.
+    fireEvent.mouseDown(armed.querySelector("textarea") as Element);
+    expect(screen.queryByText("Delete?")).toBeNull();
+    expect(vi.mocked(wrappers.chatDeleteMemory)).not.toHaveBeenCalled();
+    expect(screen.getAllByTestId("chat-memories-row")).toHaveLength(2);
   });
 
   it("names the row in the button's accessible label", async () => {
@@ -447,6 +492,9 @@ describe("ChatMemoriesCard — the empty and error states", () => {
       const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 
       fireEvent.click(screen.getByRole("button", { name: "Delete memory 2" }));
+      // THE SECOND CLICK IS THE DELETE (the card's two-step confirm): the first click
+      // arms a `destructive` "Delete?" affordance and deletes nothing.
+      fireEvent.click(screen.getByText("Delete?"));
 
       expect(
         (await screen.findByTestId("chat-memories-error")).textContent,

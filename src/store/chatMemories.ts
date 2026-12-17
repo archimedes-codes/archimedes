@@ -38,16 +38,23 @@ import { describeIpcError } from "../lib/ipcError";
  *     disagrees — which for a body edit it cannot, since `body` is "this is the body
  *     now".
  *   - A refusal (`chat_update_memory` sends an empty body, an id that is not in this
- *     workspace, a body over `Db::MAX_CHAT_MEMORY_BYTES`) must leave the user's text
- *     on screen so they can fix it. Restoring the PREVIOUS body would destroy the
- *     thing they were trying to say in order to show them a sentence.
+ *     workspace, a body over `Db::MAX_CHAT_MEMORY_BYTES`) is REFUSED by the table, and
+ *     a panel that kept showing the rejected text would be showing a memory that was
+ *     never stored. So the row re-reads.
  *
- * So the RESTORE is not to the old value: on rejection the row is left exactly as the
- * user typed it, `error` carries the refusal, and the row is re-read from the table on
- * the panel's next mount — which is when a real disagreement (a second window edited
- * the same row) shows up. `update` still RETHROWS, for the reason `setTaskTags`
- * gives: `error` is for the surfaces that already read it, and the rejection is for
- * the caller that has to keep its editor open and say why.
+ * So the RESTORE is a re-read, not the old value held in memory: on rejection
+ * `update` calls `load()` so the row shows what IS stored, sets `error` to the
+ * refusal's sentence — in THAT order, because `load` clears `error` on the way in and
+ * a line erased by the re-read would be no explanation at all — logs, and THEN
+ * rethrows. The header used to justify leaving the typed text painted with "the
+ * row is re-read from the table on the panel's next mount" — but the panel re-reads
+ * ONLY on mount (`useEffect` on `load`), and `SettingsPage` has no save button and no
+ * dirty state, so nothing remounts it: a 300-byte body refused for exceeding the
+ * 256-byte cap stayed on screen indefinitely while the prompt carried the stored one.
+ * The refusal's own sentence in `error` is what tells the user their text did not
+ * land, so the row is free to tell the truth. `update` still RETHROWS, for the reason
+ * `setTaskTags` gives: `error` is for the surfaces that already read it, and the
+ * rejection is for the caller that has to keep its editor open and say why.
  *
  * ---------------------------------------------------------------------------
  * WHAT IS NOT HERE, AND WHY
@@ -95,7 +102,9 @@ export interface ChatMemoriesState {
    *  verbatim). */
   load: () => Promise<void>;
   /** Rewrite one memory's body, painting the typed text BEFORE the await and
-   *  correcting it from the answered row afterwards. Rethrows on rejection. */
+   *  correcting it from the answered row afterwards. On rejection: `error` is set,
+   *  the row is RE-READ from the table (so it shows what IS stored, not the text the
+   *  table refused), and the rejection is rethrown. */
   update: (id: number, body: string) => Promise<void>;
   /** Forget one memory. A `false` answer (never existed, or another scope's row) is
    *  an ANSWER, so the row is dropped from the list either way and nothing is
@@ -140,9 +149,10 @@ export const useChatMemories = create<ChatMemoriesState>((set, get) => ({
 
   update: async (id, body) => {
     // THE OPTIMISTIC PAINT, and its justification is in the header: a row the user
-    // is typing into must show what they typed the moment they commit it, and a
-    // refusal must not replace that text with the older body. `body` goes through
-    // UNTOUCHED — no trim, no collapse, no length check here; storage owns all three.
+    // is typing into must show what they typed the moment they commit it. `body` goes
+    // through UNTOUCHED — no trim, no collapse, no length check here; storage owns all
+    // three. A refusal does NOT keep that text (the catch below re-reads), because a
+    // panel showing a body the table rejected is a panel lying about what is stored.
     const previous = get().memories;
     set({
       memories: previous.map((row) => (row.id === id ? { ...row, body } : row)),
@@ -152,11 +162,21 @@ export const useChatMemories = create<ChatMemoriesState>((set, get) => ({
     try {
       row = await chatUpdateMemoryCommand(id, body);
     } catch (err) {
-      // The row is LEFT AS THE USER TYPED IT (see the header) — only `error` is
-      // written — and the rejection is rethrown for the `setTaskTags` reason: the
-      // caller keeps its editor open and needs to know the write did not land.
+      // THE ROW RE-SYNCS, and this is the half the header used to get wrong: the
+      // panel re-reads ONLY on mount and `SettingsPage` has no save button and no
+      // dirty state, so nothing else would ever remount it — a 300-byte body refused
+      // for exceeding the 256-byte cap would sit on screen as if saved, while the
+      // prompt carries the stored one. `error` is what explains the refusal, so the
+      // user is not left guessing which of the two they are looking at.
+      //
+      // THE ORDER OF THE TWO SETS IS LOAD-BEARING: `load` sets `error: null` on the
+      // way in, so the re-read goes FIRST and the refusal's sentence goes after it —
+      // the other way round leaves the panel with a re-synced row and no explanation.
+      await get().load();
       set({ error: describeIpcError(err) });
       console.error(`Failed to update chat memory ${id}:`, err);
+      // Rethrown for the `setTaskTags` reason: the caller keeps its editor open and
+      // needs to know the write did not land.
       throw err;
     }
     // The ANSWERED ROW wins, and only if the row is still on the list: a `remove`

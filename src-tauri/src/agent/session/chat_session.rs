@@ -152,11 +152,6 @@ pub(crate) fn build_chat_system_prompt_for(chat: &ChatSettings) -> String {
     prompt
 }
 
-#[cfg(test)]
-pub(crate) fn build_chat_system_prompt() -> String {
-    build_chat_system_prompt_for(&ChatSettings::default())
-}
-
 impl SessionManager {
     /// The app data dir the Chat workspace is joined onto — and, since the email
     /// surface was stripped, the dir the ADR 0132 mail-workspace exclusion reads
@@ -190,6 +185,31 @@ impl SessionManager {
     pub(crate) fn chat_workspace_cwd_keys(&self) -> Option<Vec<String>> {
         let app_data = self.chat_app_data_dir()?;
         super::chat_workspace::chat_workspace_cwd_keys(&app_data)
+    }
+
+    /// The Chat workspace's memory SCOPE — the ONE door for every reader and writer
+    /// of `chat_memories` (ADR 0148): the start path's digest read, the Chat
+    /// Scratchpad's, `push_values`'s, the `remember` verb's scope and the panel's four
+    /// commands.
+    ///
+    /// INDEX 0 IS THE RULE THIS OWNS, and owning it here is the point.
+    /// `chat_workspace_cwd_keys` answers TWO spellings, CANONICAL FIRST, and canonical
+    /// is what `ensure_chat_workspace` returns — therefore what `Db::record_session`
+    /// stores for every well-behaved row, therefore what the writes land under. Five
+    /// sites each spelled `keys.into_iter().next()` and each argued the same index
+    /// rule in its own prose; a site taking the second entry instead would write or
+    /// read a scope nothing else queries, and the failure is a SILENTLY EMPTY DIGEST —
+    /// the one `Db::chat_scratchpad_session_ids`'s docblock
+    /// (`storage/db/chat_sessions.rs`) spends a dozen lines on.
+    ///
+    /// `None` means no Chat workspace resolved, and every caller turns it into its own
+    /// empty arm rather than a refusal: a digest read becomes an empty digest (the
+    /// truth about a workspace that was never created), the panel lists nothing, the
+    /// write verb refuses its frame. It is NEVER "unscoped" —
+    /// `storage/db/chat_memories.rs`'s header has no unscoped verb.
+    pub(crate) fn chat_memory_workspace_key(&self) -> Option<String> {
+        self.chat_workspace_cwd_keys()
+            .and_then(|keys| keys.into_iter().next())
     }
 
     /// The mail workspace's two `cwd` spellings — the mail leg's
@@ -283,29 +303,11 @@ impl SessionManager {
         // memory for a chat the user cannot open. It still LOGS, which is the half
         // of the rule that does apply.
         //
-        // THE KEY IS `chat_workspace_cwd_keys()[0]`, the CANONICAL spelling, and the
-        // choice is recorded here because a mismatch between this read and the write
-        // verb's is a SILENTLY EMPTY DIGEST — the failure mode
-        // `Db::chat_scratchpad_session_ids`'s docblock in `storage/db/chat_sessions.rs`
-        // spends a dozen lines on, and which no test can see without asserting on
-        // both sides. That function returns TWO spellings, canonical FIRST (its own
-        // `chat_workspace_cwd_keys_includes_the_canonical_and_the_raw_spelling` pin
-        // asserts `keys[0]`), and canonical is the one `ensure_chat_workspace`
-        // returns and therefore the one `Db::record_session` stores for every
-        // well-behaved row — so it is the spelling the later tasks' writes and the
-        // Settings commands' IPC reads must agree with.
-        //
-        // Deriving the key from `workspace` instead would give the SAME string on
-        // this path (`ensure_chat_workspace` canonicalises, and this file's own
-        // test-module pin compares the started session's `cwd` against
-        // `canonicalize(chat_workspace_dir(app_data))`, so the two spellings are the
-        // same string today), but going through the function that OWNS the pair
-        // means the read and every other consumer of that pair cannot drift apart on
-        // the spelling rule — only on the index, which is the one thing a later task
-        // has to agree with.
-        let memory_key = self
-            .chat_workspace_cwd_keys()
-            .and_then(|keys| keys.into_iter().next());
+        // The KEY comes from the one door that owns the index rule, so it cannot
+        // disagree with any other reader or writer of the table — deriving it from
+        // `workspace` would give the same string today, but only by coincidence of
+        // `ensure_chat_workspace` canonicalising.
+        let memory_key = self.chat_memory_workspace_key();
         let memories = match memory_key {
             Some(key) => {
                 // Blocking SQLite on a tokio worker, so it rides the pool exactly
@@ -825,7 +827,11 @@ mod tests {
 
     #[test]
     fn chat_system_prompt_names_the_boundaries() {
-        let prompt = build_chat_system_prompt();
+        // THE DEFAULT SETTINGS, read through the builder the composer calls rather
+        // than through a helper of this file's own: the prompt's subject is the
+        // composer's, and a second door into it would be a second owner of "the
+        // default posture".
+        let prompt = build_chat_system_prompt_for(&ChatSettings::default());
         let lower = prompt.to_lowercase();
         // What it is.
         assert!(
