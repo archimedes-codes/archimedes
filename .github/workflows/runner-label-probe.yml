@@ -1,0 +1,88 @@
+name: Runner label probe (TEMPORARY)
+
+# THROWAWAY. This file exists to answer one question and is deleted before the
+# branch that carries it merges: do the runner labels `avrea-windows-latest-2-vcpu`
+# and `avrea-macos-latest-8-vcpu` actually resolve to a runner?
+#
+# WHY A PROBE AND NOT THE DOCS. The Avrea label tables list `avrea-windows-2025-*-vcpu`
+# (a PINNED year) with no `avrea-windows-latest-*` row, and the macOS table lists only
+# `avrea-macos-26-*` / `avrea-macos-27-*` — the `-latest` form is described in prose
+# ("follows GitHub's macos-latest") rather than tabled. So both labels PR #308 wrote
+# into release.yml are UNVERIFIED, and release.yml only fires on a tag or a dispatch,
+# meaning the first run that would find out is a real release.
+#
+# HOW TO READ THE RESULT. An unknown label does NOT fail fast: GitHub leaves the job
+# QUEUED forever, because it is looking for a runner that will never register. So the
+# verdict is the opposite of the usual one —
+#
+#   completed (success or failure)  => the label RESOLVES; the label is real
+#   still queued after ~10 minutes  => the label does NOT resolve
+#
+# A job that starts and then FAILS is still a pass for this probe: the question is
+# whether a runner picked it up, and `echo` cannot fail on any real image.
+#
+# `on: workflow_dispatch` only, so this costs runner-minutes on demand and never
+# rides along with a push or a PR. Its job names are deliberately unlike the ones
+# the ruleset requires, so a probe run cannot satisfy or block a merge gate.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # ── Controls: labels already PROVEN to resolve in this repo ────────────────
+  # Both must complete. If a control sits queued, the probe is not measuring the
+  # labels — it is measuring an Avrea outage or an org/app disconnect, and every
+  # verdict below would be wrong.
+  control-ubuntu-proven:
+    name: Probe control (ubuntu, proven by PR #308)
+    runs-on: avrea-ubuntu-latest-2-vcpu
+    steps:
+      - run: |
+          echo "runner resolved: $RUNNER_OS on $RUNNER_ARCH"
+          uname -a
+
+  control-macos-proven:
+    name: Probe control (macos, proven by WarpBuild today)
+    # NOT a control for Avrea — this is the label the WarpBuild leg proves RESOLVES
+    # on GitHub's own MacCloud. It is here to confirm the org's Avrea app is
+    # reachable at all before any avrea- label verdict is trusted.
+    runs-on: macos-latest
+    steps:
+      - run: |
+          echo "runner resolved: $RUNNER_OS on $RUNNER_ARCH"
+          sw_vers || true
+
+  # ── The two labels PR #308 wrote, unverified ───────────────────────────────
+  probe-windows-latest:
+    name: Probe avrea-windows-latest-2-vcpu
+    runs-on: avrea-windows-latest-2-vcpu
+    steps:
+      - run: |
+          echo "runner resolved: $RUNNER_OS on $RUNNER_ARCH"
+
+  probe-macos-latest:
+    name: Probe avrea-macos-latest-8-vcpu
+    runs-on: avrea-macos-latest-8-vcpu
+    steps:
+      - run: |
+          echo "runner resolved: $RUNNER_OS on $RUNNER_ARCH"
+          sw_vers || true
+
+  # ── The documented fallbacks, so a negative verdict has a replacement ready ─
+  probe-windows-pinned:
+    name: Probe avrea-windows-2025-2-vcpu (documented fallback)
+    runs-on: avrea-windows-2025-2-vcpu
+    steps:
+      - run: |
+          echo "runner resolved: $RUNNER_OS on $RUNNER_ARCH"
+
+  probe-macos-26:
+    name: Probe avrea-macos-26-8-vcpu (documented fallback)
+    runs-on: avrea-macos-26-8-vcpu
+    steps:
+      - run: |
+          echo "runner resolved: $RUNNER_OS on $RUNNER_ARCH"
+          sw_vers || true
