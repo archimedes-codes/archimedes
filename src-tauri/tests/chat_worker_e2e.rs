@@ -79,6 +79,7 @@ const CHAT_ADVERTISED_SET: &[&str] = &[
     "mark_done",
     "manage_todo_list",
     "ask",
+    "remember",
 ];
 
 /// The verbs forbidden by default, plus the two spellings of the delegation
@@ -1140,13 +1141,13 @@ fn the_chat_allowlist_narrows_a_thirty_six_name_surface() {
     surface.extend(host_tool_specs().into_iter().map(|spec| spec.name));
     assert_eq!(
         surface.len(),
-        29,
+        30,
         "the composed advertised set moved — the default Chat allowlist's 19 names are a \
          subset of exactly this surface"
     );
     assert_eq!(
         CHAT_ADVERTISED_SET.len(),
-        19,
+        20,
         "the default Chat allowlist is 19 names — a change here is a change to the tenant's \
          capability, not a refactor"
     );

@@ -26,6 +26,12 @@
 //! no 0.7.0 ancestor, so it APPENDS after those sixteen — at the END, which is the
 //! only position that keeps the rule above about the seven intact.
 //!
+//! The eleventh ADVERTISED spec is `remember` (ADR 0148), appended after `tag_task` by
+//! the same rule: no 0.7.0 ancestor, so it moves nothing. Its ordinal in this history
+//! is not its position — the eight Mail verbs sit between the two in the record above
+//! and are gone from the vector, which is why the count and the ordinals in this header
+//! are read together and not one in place of the other.
+//!
 //! # The seven texts are carried over VERBATIM, and that is a correctness rule
 //!
 //! ADR 0102's byte-identity rule is that the model sees ONE description per tool.
@@ -292,6 +298,45 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                     "tags": { "type": "string", "description": "Comma-separated lowercase tags, e.g. \"auth,bug\"" }
                 },
                 "required": ["task_id", "tags"]
+            }),
+        },
+        // THE ELEVENTH, and the first whose subject is NEITHER a card NOR the caller
+        // NOR the web: the Chat tenant's own memory (`chat_memories`, ADR 0148). It
+        // appends for the same reason the three above do — it has no 0.7.0 ancestor,
+        // so nothing about the first seven moves.
+        //
+        // The SCOPE IS NOT A PARAMETER, and that is the whole design of this spec.
+        // There is no `workspace_key` in `properties`, so a model cannot name the
+        // store it writes into: `exec::memories::remember` takes the key from the
+        // `HostToolContext` the Supervisor built (`agent/session/host_dispatch.rs`
+        // resolves `chat_workspace_cwd_keys()[0]`, the canonical spelling), never out
+        // of `params`. `surface::every_host_tool_spec_advertises_the_keys_its_executor_
+        // reads` is the pin on the parameter set, and the tenant boundary test in
+        // `super::tests::memories` is the pin on the frame: a context with no key
+        // refuses, which is what makes "a non-Chat tenant cannot write" reviewable.
+        //
+        // The vocabulary is the ban's at the top of this file, and the check is over
+        // the JOINED string rather than these source lines, because a `\` continuation
+        // joins with NO space and a wrap can therefore create a substring no single
+        // line shows. Verified at the commit that added this: no `read`, no
+        // `subagent` in the name, the description, or the parameters — and `remember`
+        // is clean where the measured traps (`thread`, `already`, `spread`, `reads`,
+        // `ready`, `review`) are not. "durable", "standing", "future", "injected",
+        // "conversation" are the words that had to be spelled deliberately.
+        ToolSpec {
+            name: "remember".into(),
+            description: "Store one durable fact about this person in Chat memory. It is \
+                          injected into every future Chat session's prompt, newest first, \
+                          and the person can see, edit and delete it from Settings. Use it \
+                          for a standing preference or a correction worth keeping, not for \
+                          the content of this conversation."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "fact": { "type": "string", "description": "One short sentence, stated as a fact about the person or their standing preference. Max 256 bytes." }
+                },
+                "required": ["fact"]
             }),
         },
     ]

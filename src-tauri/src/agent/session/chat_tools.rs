@@ -105,10 +105,23 @@ pub const CHAT_SESSION_TOOLS: &[&str] = &[
     // UI.
     "manage_todo_list",
     "ask",
+    // Chat memory (ADR 0148). IN, and the placement is the decision: the verb is
+    // advertised to EVERY tenant exactly like the host verbs above — `host_entries`
+    // composes it onto the envelope regardless of tenant — so what this const decides
+    // is who may CALL it, and the engine's `enabled_tools` gate is what refuses it
+    // elsewhere. `remember` is the one verb here whose STORE is tenant-scoped: it
+    // writes under `HostToolContext::workspace_key`, resolved from
+    // `chat_workspace_cwd_keys()[0]`, and a Task Assistant or Space Scratchpad frame
+    // carries no such key, so `exec/mod.rs`'s arm refuses it. That is the
+    // tenant-narrowing this feature's D13 chose — the allowlist is the only narrowing
+    // there is, so the memory verb is named in Chat's and in NO other tenant's list
+    // (`TASK_ASSISTANT_TOOLS` is pinned as not containing it in
+    // `agent/host_tools/tests/memories.rs`).
+    "remember",
 ];
 
 /// Computes the effective Chat Session tool allowlist for a given `ChatSettings`:
-/// starts with the 19 default `CHAT_SESSION_TOOLS`, appends any capabilities
+/// starts with the 20 default `CHAT_SESSION_TOOLS`, appends any capabilities
 /// the user explicitly opted into in Settings → Chat (`allow_file_edits` →
 /// `write`/`edit`, `allow_shell` → `bash`, `allow_codemode` → `codemode`,
 /// `allow_subagents` → `subagent`, `allow_mcp` → `mcp`), and intersects with

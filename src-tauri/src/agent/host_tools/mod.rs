@@ -101,6 +101,24 @@ pub fn host_tool_specs() -> Vec<crate::agent::harness::ToolSpec> {
 /// Supervisor-side dependencies threaded into every host-tool executor.
 pub(crate) struct HostToolContext {
     pub db: std::sync::Arc<crate::storage::Db>,
+    /// The Chat workspace key this frame's Session writes memory under — the
+    /// SCOPE `exec::memories::remember` stores into, and the ONLY thing a memory
+    /// verb needs that `params` may not carry.
+    ///
+    /// `None` means "this Supervisor resolved no Chat workspace", which is a
+    /// NON-CHAT TENANT as far as the memory verb is concerned: a Task Assistant
+    /// frame, a Space Scratchpad frame, or a Chat frame from an install whose data
+    /// dir was never wired. Every host verb above ignores the field; only
+    /// `remember` reads it, and `exec`'s dispatch arm REFUSES on `None` rather than
+    /// reaching for a default scope — a default is how one tenant's memories would
+    /// become another's.
+    ///
+    /// Set at BOTH construction sites: `agent/session/host_dispatch.rs` (production,
+    /// from `SessionManager::chat_workspace_cwd_keys()` index 0 — the CANONICAL
+    /// spelling `start_chat_session`'s digest read takes, so the write, the injection
+    /// and the panel agree) and [`run`]'s test door, which passes `None` unless a case
+    /// builds a context with a key through [`run_with_ctx`] itself.
+    pub workspace_key: Option<String>,
 }
 
 /// Run one host-tool call against the Supervisor's [`HostToolContext`], answering

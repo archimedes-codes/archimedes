@@ -757,13 +757,13 @@ mod tests {
     fn every_chat_session_tool_exists_and_excludes_forbidden_verbs() {
         // Composed the way the ENGINE composes it (`builtins() ++
         // host_entries(env.host_tools)`), which is what
-        // `host_tools/tests/surface.rs` pins at 29 names: the 19 engine specs
-        // plus the 10 desktop host verbs.
+        // `host_tools/tests/surface.rs` pins at 30 names: the 19 engine specs
+        // plus the 11 desktop host verbs.
         let mut surface: HashSet<String> = tool_specs().into_iter().map(|s| s.name).collect();
         surface.extend(host_tool_specs().into_iter().map(|s| s.name));
         assert_eq!(
             surface.len(),
-            29,
+            30,
             "the composed advertised set moved — this test's premise is the surface \
              `host_tools/tests/surface.rs` pins"
         );
@@ -780,8 +780,8 @@ mod tests {
         // is a pin and not a constant.
         assert_eq!(
             CHAT_SESSION_TOOLS.len(),
-            19,
-            "the default Chat allowlist is 19 names — a change here is a change to the tenant's \
+            20,
+            "the default Chat allowlist is 20 names — a change here is a change to the tenant's \
              capability, not a refactor"
         );
         for forbidden in [
