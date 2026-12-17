@@ -311,8 +311,8 @@ pub struct VaultPut {
     pub kdf_version: Option<i16>,
 }
 
-/// The device's own row, `GET /v1/devices/current` — EXACTLY THREE keys, pinned by
-/// lever's `TestCurrentDeviceCarriesExactlyThreeKeys`.
+/// The device's own row, `GET /v1/devices/current` — **FOUR** keys since lever's
+/// `0c02770`, and the fourth is the one this install cannot work without.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct CurrentDevice {
     /// The device's human-supplied label.
@@ -328,6 +328,31 @@ pub struct CurrentDevice {
     /// (`store_device_lookup.go:34-38`) — which is why "a `GET /v1/settings` is not
     /// free".
     pub last_used_at: Option<String>,
+    /// The `users.id` of the human who owns this device, or `""` when the device is
+    /// **unowned** (lever `0c02770`; `internal/server/handlers_devices.go`'s
+    /// `currentDeviceResponse.OwnerID`, populated from `auth.Device.UserID` and never
+    /// from a second query).
+    ///
+    /// ⚠ **IT IS NOT A DISPLAY HINT, it is the AAD's user half.** `SyncEngine`'s
+    /// `user_id` field doc says outright that it is "the AAD's user half … the
+    /// `user_id` every record of this install is sealed under" (`sync/engine.rs:37-40`)
+    /// and [`open_payload`] rebuilds the AAD from it (`sync/seal.rs:452`). A device
+    /// name written here would seal device A under one AAD and device B under another,
+    /// so each would overwrite the other's records on every push and neither could open
+    /// the other's blob — with no server-side repair, because lever has no delete verb
+    /// and no GC.
+    ///
+    /// ⚠ **`""` IS A REFUSAL, NOT A VALUE.** A caller that pairs MUST refuse to write a
+    /// credential when this is empty (`commands/lever.rs`'s `LeverPairError::Ownerless`):
+    /// an empty AAD's user half is fail-closed (every record fails to open), a device
+    /// name would be fail-silent (they open, and they are the wrong records).
+    ///
+    /// ⚠ AND IT IS **REQUIRED**, not optional: the route answers the key since lever
+    /// `0c02770`, so a body without it is an OLDER lever and the pairing this install is
+    /// doing cannot succeed against it. A `String` and not an `Option<String>` is the
+    /// honest shape — a missing key is a `MalformedBody` from `serde`, which is a failed
+    /// pairing rather than a device that happens to be unowned.
+    pub owner_id: String,
 }
 
 /// What happened to a notification.

@@ -67,3 +67,74 @@ export async function leverNotify(
   // place a drift can be caught (no Rust test registers this command over IPC).
   return invoke<LeverNotifyOutcome>("lever_notify", { kind, sessionId });
 }
+
+// ---------------------------------------------------------------------------
+// Pairing (total sync — the entry point)
+// ---------------------------------------------------------------------------
+
+/**
+ * ⚠ **DECLARED HERE AND NOT IN `src/lib/tauri/types.ts`, and that is a
+ * DELIBERATE DEVIATION from the house pattern rather than an oversight.**
+ * `types.ts` is baselined at its ledger row with ZERO headroom
+ * (`scripts/file-size-baseline.txt`), and the size ratchet refuses
+ * `measured_count > baseline_count` — so an interface added there would redden
+ * `check-file-size.sh` and the repair would be a ledger edit outside this
+ * feature's ownership. The pairing outcome is declared beside its one wrapper
+ * instead, which is also where a reader looks for it: the type and the command
+ * that answers it are one subject.
+ */
+export interface LeverPairOutcome {
+  /** `true` on every resolved pairing — a credential is on disk. */
+  paired: boolean;
+  /**
+   * The lever **user id** written into `lever-device.json`'s `owner_hint`.
+   *
+   * ⚠ IT IS IDENTITY, NEVER A DEVICE NAME. It is the AAD's user half: every
+   * record this install seals is authenticated under it, so a device name there
+   * would seal this device's records under one AAD and every other device's
+   * under another.
+   */
+  ownerHint: string;
+  /** The device's human-supplied label, cosmetic — shown beside the owner. */
+  deviceName?: string | null;
+}
+
+/**
+ * The seven pairing refusals, each with the `kind` Rust puts on the wire.
+ *
+ * A union and not a bare `string`, because the panel renders each state
+ * distinctly and collapsing them was a review finding on the notifier: "already
+ * claimed" and "expired" both mean mint another code, but "ownerless" means the
+ * device's owner has to claim it, and "write failed" means the code is spent and
+ * a NEW one is needed.
+ */
+export type LeverPairErrorKind =
+  | "lever_bad_url"
+  | "lever_bad_code"
+  | "lever_pairing_consumed"
+  | "lever_pairing_gone"
+  | "lever_unreachable"
+  | "lever_write_failed"
+  | "lever_ownerless";
+
+/**
+ * Pair this install with a lever deployment: claim a code, store the credential,
+ * and refuse an ownerless device (the landed `lever_pair`).
+ *
+ * The user mints the code on lever's website `/mint` (there is no programmatic
+ * mint in the API), pastes it here, and the claim buys a device token that Rust
+ * writes 0600 to `lever-device.json`. Rust reads the device's OWNER from
+ * `GET /v1/devices/current` and REFUSES the pairing when it comes back empty —
+ * `lever_ownerless` — because the owner is the AAD's user half and the wrong AAD
+ * is permanent (lever has no delete verb and no GC).
+ *
+ * ⚠ **A REJECTION IS NOT RETRIED HERE AND THE CODE IS NOT REUSED.** A 409 or a
+ * 410 is terminal: lever's claim budget is a token bucket with a real cost to
+ * spending, and the code is single-use.
+ */
+export async function leverPair(baseUrl: string, code: string): Promise<LeverPairOutcome> {
+  // The arg keys map to the Rust `base_url` / `code` parameters. The literal
+  // `invoke("lever_pair")` is what `scripts/check-commands.sh` counts as this
+  // command's consumer, and `src/lib/tauri.test.ts` pins the command NAME.
+  return invoke<LeverPairOutcome>("lever_pair", { baseUrl, code });
+}

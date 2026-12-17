@@ -505,6 +505,17 @@ export {
 // reddens that gate.
 export { leverNotify } from "./tauri/commands/lever";
 export type { LeverNotifyKind } from "./tauri/commands/lever";
+// (total sync — the pairing entry point) `leverPair` enters `TAURI_RUNTIME_API`
+// AND `TAURI_PUBLIC_API`; the TWO type names it traffics in,
+// `LeverPairOutcome` and `LeverPairErrorKind`, enter `TAURI_PUBLIC_API` ALONE,
+// because a type has no runtime key and adding either to the runtime list would
+// fail that list's `Object.keys(mod)` assertion. Both types are declared in
+// `tauri/commands/lever.ts` and NOT in `src/lib/tauri/types.ts`, which is at its
+// ledger row with zero headroom — a deliberate deviation recorded at the
+// declaration. The literal `invoke("lever_pair")` inside the wrapper is what
+// `scripts/check-commands.sh` counts as that command's consumer.
+export { leverPair } from "./tauri/commands/lever";
+export type { LeverPairOutcome, LeverPairErrorKind } from "./tauri/commands/lever";
 
 export {
   externalOpen,

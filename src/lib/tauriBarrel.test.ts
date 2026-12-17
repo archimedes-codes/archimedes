@@ -213,16 +213,19 @@ const domainModules = (): string[] =>
  * expectation from the file under test makes the guard green on any change. A
  * name may only enter or leave this list on purpose, in a commit that says so.
  *
- * It measures **223** names, re-measured by COUNTING the array below at this commit
- * (ADR 0148's five — the four `chat*Memor*` wrappers plus the `ChatMemoryRow` type),
- * which is also what the previous stamp asked for: it said the figures "are not
- * maintained, and the next commit that moves either list should re-measure rather
- * than increment", so this is a RE-MEASURE and not the old 215 plus five.
+ * It measures **226** names, re-measured by COUNTING the array below at this commit
+ * — 223 at the previous stamp plus THREE that the total-sync pairing entry point
+ * adds: `leverPair` (the runtime wrapper) and the two TYPE names `LeverPairOutcome`
+ * and `LeverPairErrorKind`. It is a RE-MEASURE and not "223 plus three", which is
+ * what this comment has asked of every commit that moves either list: the figures
+ * "are not maintained, and the next commit that moves either list should re-measure
+ * rather than increment". (The previous stamp's own five were ADR 0148's — the four
+ * `chat*Memor*` wrappers plus the `ChatMemoryRow` type.)
  *
  * It was re-measured by RUNNING the sweep at the email strip, before that: 215 then,
  * once the mail half left — 36 wire types and 42 `mail*`/`listenMail*` wrappers left
  * `TAURI_PUBLIC_API`, and the 42 wrappers left `TAURI_RUNTIME_API` too (which
- * measured **110** on the same tree, and now measures **115**), because a TYPE is not
+ * measured **110** on the same tree, and now measures **116**), because a TYPE is not
  * a runtime value and none of the 36 enters it.
  *
  * An earlier version of this sentence said "178 names", one before that "133 names as
@@ -470,6 +473,20 @@ const TAURI_PUBLIC_API = [
   // `SpaceRow` rule the board block states — `LeverNotifyOutcome` is the landed
   // `Serialize` struct, and `LeverNotifyKind` is lever's own `notify.Kind`
   // (`internal/notify/notifier.go`).
+  // (total sync — the pairing entry point) The TWO type names `leverPair`
+  // traffics in. TYPE-ONLY, so both enter THIS list ALONE and not
+  // `TAURI_RUNTIME_API`: a type has no runtime key, and adding either there would
+  // fail that list's `Object.keys(mod)` assertion.
+  //
+  // ⚠ AND THEY ARE DECLARED IN `tauri/commands/lever.ts` AND NOT IN
+  // `src/lib/tauri/types.ts`, which is a DELIBERATE DEVIATION from the house
+  // pattern rather than an oversight: `types.ts` sits at its ledger row with ZERO
+  // headroom (`scripts/file-size-baseline.txt`), and the ratchet refuses
+  // `measured_count > baseline_count` — so an interface added there would redden
+  // `check-file-size.sh` and the repair would be a ledger edit outside this
+  // feature's ownership. The reason is recorded at the declaration too.
+  "LeverPairErrorKind",
+  "LeverPairOutcome",
   "LeverNotifyKind",
   "LeverNotifyOutcome",
   "listAgentDefinitionReports",
@@ -505,6 +522,11 @@ const TAURI_PUBLIC_API = [
   // has no runtime key, so adding it to THIS list would fail the
   // `Object.keys(mod)` assertion below. The literal `invoke("lever_notify")` inside
   // it is what `scripts/check-commands.sh` counts as the command's consumer.
+  // (total sync — the pairing entry point) The RUNTIME wrapper. It enters BOTH
+  // lists, and the TWO type names above are the only names that enter
+  // `TAURI_PUBLIC_API` alone. The literal `invoke("lever_pair")` inside it is what
+  // `scripts/check-commands.sh` counts as that command's consumer.
+  "leverPair",
   "leverNotify",
   "listKnownProviders",
   "listModels",
@@ -725,9 +747,13 @@ const TAURI_PUBLIC_API = [
 
 /** The RUNTIME values of the surface above (the rest are type-only and vanish
  *  at runtime — `Object.keys` of the real module equals this list). It measures
- *  **115** names, re-measured by COUNTING this array at this commit (ADR 0148's four
- *  `chat*Memor*` wrappers; the fifth name that feature adds, `ChatMemoryRow`, is a
- *  TYPE and never enters here). NO STANDING COUNT IS CARRIED HERE, on purpose, per
+ *  **116** names, re-measured by COUNTING this array at this commit: 115 at the
+ *  previous stamp plus ONE, `leverPair`, the total-sync pairing entry point's runtime
+ *  wrapper. Its two type names (`LeverPairOutcome`, `LeverPairErrorKind`) never enter
+ *  here — a TYPE is not a runtime value — so the public list grew by three and this
+ *  one by one. (ADR 0148's four `chat*Memor*` wrappers were the previous feature's;
+ *  the fifth name that feature adds, `ChatMemoryRow`, is a TYPE and never enters
+ *  here either.) NO STANDING COUNT IS CARRIED HERE, on purpose, per
  *  this file's own header: the numbers this comment used to carry ("pinned 49", then
  *  "58 as of issue #126/#127/#132", then "66 today") were all prose no assertion
  *  read, and the last was already wrong at the commit that wrote it.
@@ -822,6 +848,12 @@ const TAURI_RUNTIME_API = [
   // from `src/lib/tauri.ts` (the `writeArtifact`/`Artifact` precedent: the ONE type
   // name it traffics in, `LeverNotifyOutcome`, is TYPE-ONLY and lives in
   // `TAURI_PUBLIC_API` alone, because a type has no runtime key).
+  // (total sync — the pairing entry point) The RUNTIME wrapper for `lever_pair`,
+  // so it enters this list AND `TAURI_PUBLIC_API`. No type name enters this list
+  // with it: `LeverPairOutcome` and `LeverPairErrorKind` are TYPE-ONLY and live in
+  // `TAURI_PUBLIC_API` alone (the `leverNotify`/`LeverNotifyOutcome` precedent two
+  // blocks above).
+  "leverPair",
   "leverNotify",
   "linkSession",
   "listAgentDefinitionReports",

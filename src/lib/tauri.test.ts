@@ -30,6 +30,7 @@ import {
   externalOpen,
   getSearchProviderKeys,
   getWindowState,
+  leverPair,
   listenAttentionAlertClicked,
   listenWindowState,
   listAgentDefinitionReports,
@@ -1250,5 +1251,61 @@ describe("the Chat memory panel IPC boundary (ADR 0148)", () => {
       "chatListMemories",
       "chatUpdateMemory",
     ]);
+  });
+});
+
+describe("leverPair (the total-sync pairing entry point)", () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset();
+  });
+
+  it("invokes `lever_pair` with the `baseUrl`/`code` argument keys", async () => {
+    // The command name and the two argument keys are the whole wire contract: a
+    // drift (`base_url` vs Rust's `base_url` parameter, or a renamed command) would
+    // pass every test on BOTH sides and fail only at runtime, in the desktop app —
+    // no Rust test registers `commands::lever::lever_pair` over IPC.
+    mockedInvoke.mockResolvedValue({
+      paired: true,
+      ownerHint: "usr_0123456789abcdef",
+      deviceName: "laptop",
+    });
+    await expect(leverPair("https://lever.example", "lever_pair_x")).resolves.toEqual({
+      paired: true,
+      ownerHint: "usr_0123456789abcdef",
+      deviceName: "laptop",
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("lever_pair", {
+      baseUrl: "https://lever.example",
+      code: "lever_pair_x",
+    });
+    expect(mockedInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards the code VERBATIM — no trimming, no case folding, no re-encoding", async () => {
+    // ⚠ THE SHAPE CHECK IS RUST'S AND RUST'S ALONE. `commands/lever.rs` refuses an
+    // unshaped code with `lever_bad_code` BEFORE the claim limiter is spent, and a
+    // wrapper that trimmed or upper-cased the code would turn a paste with a
+    // trailing newline into a DIFFERENT code rather than into a refusal.
+    const code = "  lever_pair_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_______\n ";
+    mockedInvoke.mockResolvedValue({ paired: true, ownerHint: "u", deviceName: null });
+    await leverPair("https://lever.example", code);
+    expect(mockedInvoke).toHaveBeenCalledWith("lever_pair", {
+      baseUrl: "https://lever.example",
+      code,
+    });
+  });
+
+  it("returns the payload UNCHANGED — an ownerless refusal is a REJECTION, not a payload", async () => {
+    // ⚠ `lever_ownerless` arrives as a REJECTION carrying `{kind, message}`, never as
+    // an `Ok` with `paired: false`: Rust writes NO credential on that arm, so a
+    // resolved pairing always means a token is on disk. The panel renders the
+    // `kind` verbatim (see `SyncSection`), which is why the states stay distinct.
+    mockedInvoke.mockRejectedValue({
+      kind: "lever_ownerless",
+      message: "this device has no owner on the lever deployment",
+    });
+    await expect(leverPair("https://lever.example", "lever_pair_x")).rejects.toMatchObject({
+      kind: "lever_ownerless",
+    });
   });
 });

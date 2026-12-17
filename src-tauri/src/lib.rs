@@ -779,14 +779,36 @@ pub fn run() {
             // managed for the session commands above, so no new `app.manage(...)`
             // line comes with this entry.
             //
-            // ⚠ THE SEND IS NOT WIRED YET, and the reason is the wave's disjointness
-            // rule rather than an oversight: `crate::lever`'s HTTP client is built by
-            // another task in the SAME wave, so this file may not name it (see
-            // `commands/lever.rs`'s header for the three lines that install it).
-            // Until they land, a notify answers `lever_not_wired` — a refusal that
-            // names the missing registration, never a "queued" for a send that never
-            // happened.
+            // ⚠ THE SEND **IS** WIRED, and the comment that said otherwise was stale:
+            // `lever::notify::install(&lever_notify_credential_dir,
+            // &lever_notify_config_dir)` runs in `.setup()` BELOW (search
+            // `notify::install`), and it either installs an `impl Notifier` over
+            // `LeverClient::post_notification` or logs why it did not. The two
+            // refusals a notify can still answer are therefore both about the DEVICE,
+            // not about this file: `lever_not_paired` (no credential on disk — the
+            // ordinary fresh-install state) and `lever_not_wired` (the slot is empty
+            // because startup never ran, or a test cleared it).
             commands::lever::lever_notify,
+            // ⚠ THE PAIRING ENTRY POINT, and the reason a stock install can reach ANY
+            // lever route: it claims a code the user minted on lever's `/mint`, reads
+            // the device's owner from `GET /v1/devices/current` (lever `0c02770`), and
+            // writes `lever-device.json` 0600 — REFUSING an ownerless device, because
+            // the owner is the AAD's user half and the wrong AAD is permanent.
+            //
+            // It takes the managed `Arc<LeverCredentialDir>` rather than re-resolving
+            // `dirs::data_dir()`, on the rule stated above this block (`lib.rs:190`):
+            // the on-disk dirs are resolved ONCE in `setup()` and the command is
+            // handed the one `setup()` resolved. `setup()` manages it just above the
+            // `notify::install` call; a doubled `archimedes/` component made a paired
+            // device answer `NotPaired` and shipped once.
+            //
+            // ⚠ THE STATE ARGUMENT IS SYNTHETIC AND NOT A WIRE ARGUMENT: Tauri
+            // resolves `State<…>` from the registry and the renderer sends only
+            // `{baseUrl, code}`. So `src/lib/tauri.test.ts`'s `leverPair` pin
+            // (command name + the two camelCase keys) is the other half of this
+            // contract, and `scripts/check-commands.sh` counts its literal
+            // `invoke("lever_pair")` as this command's consumer.
+            commands::lever::lever_pair,
             commands::open::external_open,
             commands::window_state::get_window_state,
             commands::window_state::raise_attention_window,
@@ -832,11 +854,27 @@ pub fn run() {
             // path appends only the filename and a second `archimedes` would send
             // `install` to a path nothing writes.
             let lever_notify_credential_dir = app_data_dir.clone();
+            // The CREDENTIAL DIR as MANAGED STATE, for the commands that write and
+            // read `lever-device.json` rather than being handed to it at startup:
+            // `lever_pair` takes it as `State<Arc<LeverCredentialDir>>` because
+            // pairing CREATES the credential, so it cannot be given to an installer at
+            // setup time the way the notifier is. Same value as the clone above — one
+            // resolution, no second `dirs::data_dir()` call — and a newtype so the
+            // TypeId is unambiguous beside the bare `PathBuf`s this file manages.
+            let lever_credential_dir =
+                commands::lever::LeverCredentialDir(lever_notify_credential_dir.clone());
+            app.manage(std::sync::Arc::new(lever_credential_dir));
             // The production entry: the shared core WITH the credential
             // refresher (`setup_dirs_with_factory` is the test-facing entry
             // and starts NO loop — see the seam's docs).
             setup_dirs_with_factory_refresher(app, config_dir, app_data_dir, None)?;
             sync_main_window_title(app);
+
+            // THE LEVER PAIRER, and its ONLY construction site. One line, because a
+            // pairer needs no dirs and no credential: pairing is what CREATES the
+            // credential, the base URL arrives as the user's argument, and the
+            // credential dir arrives as the managed state above.
+            commands::lever::install_pairer();
 
             #[cfg(target_os = "linux")]
             commands::window_state::install_gtk_bridge(app);

@@ -433,19 +433,30 @@ describe("the memory this function hands back", () => {
 // ------------------------------------------------------ 5. the barrel import
 
 describe("the command is reached only through the barrel", () => {
-  it("the barrel's runtime surface carries `leverNotify` and nothing else lever-shaped", async () => {
+  it("the barrel's runtime surface carries `leverNotify`, and every other lever-shaped runtime name is exactly `leverPair`", async () => {
     // The barrel guard (`src/lib/tauriBarrel.test.ts`) scans EVERY file under
     // `src/`, tests included, for an import that RESOLVES inside
     // `src/lib/tauri/` from outside it — so this file's own `import { leverNotify }
     // from "./tauri"` above is already covered by that scan, and so is any future
     // one that reached for `./tauri/commands/lever` instead. What is pinned here is
     // the property that makes the scan meaningful for THIS command: the name is
-    // reachable THROUGH the barrel, and it is the only lever-shaped runtime name on
-    // it (the type-only `LeverNotifyKind`/`LeverNotifyOutcome` have no runtime key,
-    // which is why neither enters `TAURI_RUNTIME_API`).
+    // reachable THROUGH the barrel, and the lever-shaped RUNTIME names on it are
+    // `leverNotify` and nothing else but the total-sync pairing entry point's
+    // `leverPair` — a CLOSED list, so a third one still reddens.
+    //
+    // The type-only names have no runtime key and so enter neither side of this
+    // assertion: `LeverNotifyKind`/`LeverNotifyOutcome` for the notifier, and
+    // `LeverPairOutcome`/`LeverPairErrorKind` for pairing (which is why none of
+    // them enter `TAURI_RUNTIME_API`).
     const barrel = await import("./tauri");
     expect(typeof barrel.leverNotify).toBe("function");
-    expect(Object.keys(barrel).filter((k) => /lever/i.test(k))).toEqual(["leverNotify"]);
+    // ⚠ SORTED, because `Object.keys` is in insertion order and a later export in
+    // `tauri.ts` would otherwise make this order-dependent. The list is still
+    // CLOSED: it holds `leverPair` and nothing beyond it.
+    expect(Object.keys(barrel).filter((k) => /lever/i.test(k))).toEqual([
+      "leverNotify",
+      "leverPair",
+    ]);
     // …and the name this file imported at the top IS that runtime value, so the
     // import is the barrel's and not a second path to the same function.
     expect(leverNotify).toBe(barrel.leverNotify);
