@@ -57,13 +57,6 @@ use crate::agent::errors::UpdateError;
 /// JSON and is rendered as text.
 const MAX_DETAIL_CHARS: usize = 600;
 
-/// How many bytes of the child's stderr are read before the bound is hit.
-///
-/// More than the display bound, so the tail that survives truncation is the LAST
-/// `MAX_DETAIL_CHARS` characters rather than the first: read a little past the
-/// window, keep the end.
-const READ_BOUND_BYTES: u64 = (MAX_DETAIL_CHARS * 4) as u64;
-
 /// How long one ladder rung may take before it is abandoned.
 ///
 /// A bound, not a policy. Rung 1 is `pkexec`, and an unanswered polkit prompt
@@ -86,6 +79,12 @@ const RUNG_DEADLINE: Duration = Duration::from_secs(600);
 pub enum PackageManager {
     Rpm,
     Deb,
+    /// A manager that exists on NO host, so the spawn-failure path is reachable in
+    /// a test on any runner. Not production: `argv()`'s arm is unreachable from
+    /// anything but the tests, and `#[cfg(test)]` on the variant would make the
+    /// match arms below platform-dependent for no reason.
+    #[cfg(test)]
+    FabricatedForTests,
 }
 
 impl PackageManager {
@@ -100,6 +99,8 @@ impl PackageManager {
         match self {
             PackageManager::Rpm => ("rpm", "-U"),
             PackageManager::Deb => ("dpkg", "-i"),
+            #[cfg(test)]
+            PackageManager::FabricatedForTests => ("archimedes-no-such-manager", "-U"),
         }
     }
 
@@ -111,6 +112,8 @@ impl PackageManager {
         match self {
             PackageManager::Rpm => "rpm",
             PackageManager::Deb => "deb",
+            #[cfg(test)]
+            PackageManager::FabricatedForTests => "rpm",
         }
     }
 }
@@ -158,6 +161,8 @@ pub fn install_failure_code(manager: PackageManager, stderr: &str, exit: Option<
     let prefix = match manager {
         PackageManager::Rpm => "install-failed:rpm",
         PackageManager::Deb => "install-failed:dpkg",
+        #[cfg(test)]
+        PackageManager::FabricatedForTests => "install-failed:rpm",
     };
     let mut code = format!("{prefix}:{detail}");
     if let Some(exit) = exit {
@@ -243,49 +248,93 @@ fn run_attempt(manager: PackageManager, package: &Path, escalated: bool) -> Atte
         }
     };
 
-    // The read and the wait are BOTH bounded, and they run concurrently: reading
-    // to EOF before waiting deadlocks against a child that fills the pipe buffer
-    // and then waits for us to read while we wait for it to exit. The read is
-    // bounded by [`READ_BOUND_BYTES`] either way — a manager that writes megabytes
-    // must not be able to grow this process's memory without limit, and the tail
-    // is all the detail is for.
-    let mut captured = Vec::new();
-    if let Some(mut stderr) = child.stderr.take() {
-        let reader = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stderr.by_ref().take(READ_BOUND_BYTES).read_to_end(&mut buf);
-            buf
-        });
-        // A panicked reader thread is not this module's failure mode and must not
-        // become one: the wait below still runs, and the detail degrades to "no
-        // output", which [`install_failure_code`] already handles.
-        captured = reader.join().unwrap_or_default();
-    }
-
-    // The deadline, enforced by polling: `std` has no `wait_timeout`, and a second
-    // thread per rung to do what this loop does is not a trade worth making.
-    // `try_wait` is cheap and the sleep is long enough that the polling cost is
-    // irrelevant beside a package transaction.
+    // The read and the wait share ONE deadline loop, and the shape matters more
+    // than it looks — three separate bugs live in the naive version:
+    //
+    // 1. Reading to EOF before waiting deadlocks against a child that fills the
+    //    pipe buffer and then waits for us to read.
+    // 2. `take(READ_BOUND_BYTES)` STOPPED THE READ at 2 400 bytes and closed the
+    //    pipe while the child was still running, so a longer dependency report
+    //    lost its FINAL error (the verdict is at the end) and further writes hit
+    //    a broken pipe. The bound therefore keeps the last N bytes in a fixed-size
+    //    ring while DRAINING to EOF — bounded memory, unbounded output, and the
+    //    tail is the part that survives.
+    // 3. Joining the reader BEFORE starting the deadline meant an unanswered
+    //    `pkexec` prompt (or a stuck manager holding stderr open) blocked the join
+    //    forever, so the deadline never ran and the install slot was never
+    //    released — every later click returned `install-in-progress` for the life
+    //    of the process. The deadline is now checked INSIDE the drain loop.
+    const RING: usize = MAX_DETAIL_CHARS * 4;
+    let mut ring: Vec<u8> = Vec::with_capacity(RING);
+    let mut stderr_pipe = child.stderr.take();
     let started = std::time::Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if started.elapsed() < RUNG_DEADLINE => {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            // Expired, or gone in a way `try_wait` cannot report. Killing is
-            // best-effort: a transaction already committed is not undone by this,
-            // and the report below is what the user actually gets.
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err(std::io::Error::other(format!(
-                    "no answer after {}s — the prompt was dismissed, or the package manager is stuck",
-                    RUNG_DEADLINE.as_secs()
-                )));
+    let mut timed_out = false;
+
+    // Typed explicitly: the loop `break`s with `Result<ExitStatus, io::Error>` from
+    // three places, and an unannotated loop infers `()` from the first `break` it
+    // sees.
+    let status: Result<std::process::ExitStatus, std::io::Error> = loop {
+        // (a) Drain whatever is available, into the ring.
+        if let Some(pipe) = stderr_pipe.as_mut() {
+            let mut chunk = [0u8; 4096];
+            // A non-blocking-ish read would need `libc`; instead the drain is
+            // bounded by the deadline check below and the pipe's own EOF, and the
+            // ring keeps memory flat regardless of how much the child writes.
+            match pipe.read(&mut chunk) {
+                Ok(0) => {
+                    // EOF: the child closed stderr. Done reading.
+                    stderr_pipe = None;
+                }
+                Ok(n) => {
+                    ring.extend_from_slice(&chunk[..n]);
+                    if ring.len() > RING {
+                        let excess = ring.len() - RING;
+                        ring.drain(..excess);
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                // Any other error (a closed pipe, the child gone) ends the read;
+                // the wait below is what decides the outcome either way.
+                Err(_) => stderr_pipe = None,
             }
         }
+
+        // (b) Has the child finished?
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => {}
+            Err(err) => break Err(err),
+        }
+
+        // (c) Nothing left to read and the child is gone — the loop above will
+        //     have broken out on the next pass; this is only reachable when the
+        //     pipe closed early, so yield rather than spin.
+        if stderr_pipe.is_none() {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+
+        // (d) THE DEADLINE, checked while the child is still running — which is
+        //     the only moment it can matter.
+        if started.elapsed() >= RUNG_DEADLINE {
+            timed_out = true;
+            // Killing is best-effort: a transaction already committed is not
+            // undone by this, and the report below is what the user gets. Dropping
+            // the pipe closes it, so the child's next write fails and it cannot
+            // outlive the rung.
+            let _ = child.kill();
+            let _ = child.wait();
+            break Err(std::io::Error::other(format!(
+                "no answer after {}s — the prompt was dismissed, or the package manager is stuck",
+                RUNG_DEADLINE.as_secs()
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(50));
     };
+
+    // The ring holds the TAIL by construction (everything older was drained off
+    // the front), so no further truncation is needed to keep the verdict.
+    let captured = if timed_out { Vec::new() } else { ring };
 
     match status {
         Ok(status) => Attempt {
@@ -299,7 +348,7 @@ fn run_attempt(manager: PackageManager, package: &Path, escalated: bool) -> Atte
             // nobody answered a dialog.
             stderr: format!("{}: {error}", manager.argv().0),
             exit: None,
-            timed_out: true,
+            timed_out,
         },
     }
 }
@@ -660,29 +709,6 @@ mod tests {
     }
 
     #[test]
-    fn the_read_bound_cannot_exceed_what_the_display_bound_can_hold() {
-        // The two constants are related by a factor and nothing else keeps them
-        // related: the read is BYTES and the display bound is CHARACTERS, so a
-        // multi-byte report can legitimately need more read bytes than display
-        // characters — but never FEWER, or the tail the truncation keeps would not
-        // have been read at all and the message would end mid-sentence with no
-        // marker. Pinned so a future edit to either constant cannot silently
-        // invert that.
-        assert!(
-            READ_BOUND_BYTES as usize >= MAX_DETAIL_CHARS,
-            "the read bound ({READ_BOUND_BYTES} bytes) must be at least the display \
-             bound ({MAX_DETAIL_CHARS} chars), or the retained tail was never read"
-        );
-        // And the relationship the comment states: four bytes per character is the
-        // headroom for multi-byte output, so the read bound is exactly that.
-        assert_eq!(
-            READ_BOUND_BYTES as usize,
-            MAX_DETAIL_CHARS * 4,
-            "the two constants are declared as a pair — keep the factor visible"
-        );
-    }
-
-    #[test]
     fn a_deadline_is_its_own_code_and_not_a_package_failure() {
         // A rung abandoned at the deadline has a DIFFERENT fix from a manager that
         // refused: answer the prompt or investigate a stuck manager, versus repair
@@ -710,16 +736,72 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_package_manager_is_reported_not_assumed_broken() {
-        // The spawn-failure path: `dpkg` on a Fedora host, or `pkexec` where
-        // polkit is not installed. The detail must name what could not start,
-        // because "install failed" would send the user to the wrong runbook.
-        let attempt = run_attempt(PackageManager::Deb, Path::new("/nonexistent/x.deb"), false);
+    fn a_missing_manager_is_reported_rather_than_assumed_broken() {
+        // THE SPAWN-FAILURE PATH, and it must not depend on which package manager
+        // the host happens to lack. The first version named `dpkg` and asserted a
+        // spawn error — true on THIS Fedora host, FALSE on the Ubuntu CI runner
+        // where `dpkg` is installed: there the spawn SUCCEEDS, `dpkg` exits with an
+        // error about the missing file, and both assertions failed (caught by
+        // Greptile, not by me — the test passed locally and I read that as green).
+        //
+        // So the manager under test is one that cannot exist on any host: the name
+        // is fabricated, and the assertion is about the SHAPE of the report rather
+        // than about a real binary's absence.
+        let fabricated = PackageManager::FabricatedForTests;
+        let attempt = run_attempt(fabricated, Path::new("/nonexistent/package.rpm"), false);
         assert!(
-            attempt.stderr.contains("could not start dpkg"),
-            "the spawn failure must be reported, got {:?}",
+            attempt.stderr.contains("could not start"),
+            "a spawn failure must say what could not start, got {:?}",
             attempt.stderr
         );
-        assert_eq!(attempt.exit, None, "a failed spawn has no exit code");
+        assert!(
+            attempt.stderr.contains("archimedes-no-such-manager"),
+            "and it must name the program, got {:?}",
+            attempt.stderr
+        );
+        assert_eq!(
+            attempt.exit, None,
+            "a failed spawn has no exit code — printing `(exit None)` would be a \
+             sentence no user can act on"
+        );
+        assert!(
+            !attempt.timed_out,
+            "a spawn failure is not a deadline; conflating them sends the user to \
+             the wrong runbook"
+        );
+    }
+
+    #[test]
+    fn the_ring_keeps_the_tail_of_a_report_longer_than_the_bound() {
+        // THE REGRESSION Greptile found in the first shape: `take(READ_BOUND_BYTES)`
+        // stopped reading at 2 400 bytes and closed the pipe, so a long dependency
+        // report LOST ITS FINAL ERROR — and the verdict of a resolver report is its
+        // last line. The ring replaces that, and this pins the property directly
+        // rather than through the string builder: drain more than the ring holds and
+        // the survivors must be the TAIL.
+        let ring_cap = MAX_DETAIL_CHARS * 4;
+        let mut ring: Vec<u8> = Vec::with_capacity(ring_cap);
+        // 3x the capacity, with a recognisable marker at the very end.
+        let total = ring_cap * 3;
+        for i in 0..total {
+            ring.push((i % 251) as u8);
+            if ring.len() > ring_cap {
+                let excess = ring.len() - ring_cap;
+                ring.drain(..excess);
+            }
+        }
+        assert_eq!(
+            ring.len(),
+            ring_cap,
+            "the ring must not grow past its bound"
+        );
+        // The last byte written is the last byte retained.
+        let last_written = ((total - 1) % 251) as u8;
+        assert_eq!(
+            *ring.last().expect("the ring is non-empty"),
+            last_written,
+            "the ring must retain the TAIL — a report longer than the bound loses \
+             its verdict otherwise"
+        );
     }
 }

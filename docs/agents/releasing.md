@@ -105,10 +105,14 @@ workflow can do — is writing notes a person would read.
    rpm_payload=$(ls rpms/*.rpm 2>/dev/null | head -n1 || true)
    if [[ -n "$rpm_payload" ]]; then
      rpm_args+=(--require-rpm-payload "$rpm_payload")
+   elif grep -qE '\.x86_64\.rpm$' expected-payloads.txt; then
+     # The release lists an rpm and the download did not land — a `gh` failure, not
+     # a Windows-only release. Do NOT pass the opt-out here: that would skip the
+     # signature check on the one release that needs it.
+     echo "the release lists an .x86_64.rpm but none was downloaded — re-run the download above" >&2
+     exit 1
    else
-     # The download above is `|| true`, so an empty variable can mean "no rpm in
-     # this release" OR "gh failed" — and the composer refuses by default precisely
-     # because it cannot tell. Say which one you mean.
+     # No rpm asset in this release at all, so there is nothing to check.
      rpm_args+=(--no-rpm-payload)
    fi
    bash scripts/compose-updater-manifest.sh \
@@ -560,7 +564,7 @@ empty OpenPGP field on this host.
 
 Signing is only half of it: a signature from a key the host does not trust is
 `NOKEY`, and installs exactly like no signature. The user-facing half is
-`rpmkeys --import archimedes-rpm-key.asc`, and the README carries it.
+`sudo rpmkeys --import archimedes-rpm-key.asc`, and the README carries it.
 
 What was investigated and REJECTED as a shortcut: rpm 6 has three keyring
 backends (`%_keyring`: `rpmdb`, `fs`, and an experimental `openpgp` cert-dir),
@@ -569,7 +573,7 @@ and Fedora 45's default here is `rpmdb` with the path `/usr/lib/sysimage/rpm/pub
 `/usr/share/openpgp-keys/` is a **Gentoo** convention (it is `verify-sig`'s
 `VERIFY_SIG_OPENPGP_KEY_PATH`, not an rpm path) and does not exist on this host
 at all, so dropping a key file there would have been a documented instruction
-that works nowhere. `rpmkeys --import` is the supported path on every backend.
+that works nowhere. `rpmkeys --import` is the supported path on every backend — with `sudo`, because the keyring directory is root-owned (`drwxr-xr-x root root /usr/lib/sysimage/rpm/`), so an unprivileged import fails with a permission error rather than succeeding quietly.
 
 ## Verifying a release by hand
 
@@ -577,5 +581,5 @@ that works nowhere. `rpmkeys --import` is the supported path on every backend.
 gh release download vX.Y.Z --repo <owner>/<repo> --pattern '*.x86_64.rpm' --dir rpms --clobber
 rpm -qp --qf '%{SIGPGP:pgpsig}\n' rpms/*.x86_64.rpm   # must NOT be empty or (none)
 rpm -Kv rpms/*.x86_64.rpm                             # NOKEY until the key is imported
-rpmkeys --import archimedes-rpm-key.asc && rpm -Kv rpms/*.x86_64.rpm
+sudo rpmkeys --import archimedes-rpm-key.asc && rpm -Kv rpms/*.x86_64.rpm
 ```

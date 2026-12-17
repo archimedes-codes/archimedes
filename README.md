@@ -116,8 +116,10 @@ Import the release key once and the in-app updater works like any other platform
 ```sh
 curl -fsSL -o /tmp/archimedes-rpm-key.asc \
   https://raw.githubusercontent.com/archimedes-codes/archimedes/main/keys/archimedes-rpm-key.asc
-rpmkeys --import /tmp/archimedes-rpm-key.asc
+sudo rpmkeys --import /tmp/archimedes-rpm-key.asc
 ```
+
+The `sudo` is not optional — rpm's keyring is `/usr/lib/sysimage/rpm/pubkeys/`, root-owned, so an unprivileged import fails with a permission error and the update still will not work.
 
 The key is committed at [`keys/archimedes-rpm-key.asc`](keys/archimedes-rpm-key.asc) — a public key is meant to be public, and a raw URL is stable where a release asset's is not.
 

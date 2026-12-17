@@ -797,11 +797,24 @@ jobs:
           rpm_args=()
           if [[ -n "$rpm_payload" ]]; then
             rpm_args+=(--require-rpm-payload "$rpm_payload")
+          elif grep -qE '\.x86_64\.rpm$' expected-payloads.txt; then
+            # THE RELEASE SAYS IT SHIPPED AN RPM AND WE DO NOT HAVE IT. The download
+            # above is `|| true`, so an empty `rpm_payload` means ONE of two very
+            # different things: a Windows-only release with no rpm asset, or a
+            # network/`gh` failure that swallowed a real rpm. Falling through to the
+            # opt-out here would skip the signature check on exactly the release
+            # that needs it — which is the hole `--require-rpm-payload` was added to
+            # close, re-opened one level up. `expected-payloads.txt` is the release's
+            # OWN asset list (the completeness gate's output), so it is the only
+            # thing here that can tell the two apart.
+            echo "::error::the release lists an .x86_64.rpm but none was downloaded — the composer would skip the OpenPGP signature check, so this run fails instead"
+            grep -E '\.x86_64\.rpm$' expected-payloads.txt
+            exit 1
           else
-            # A release with no rpm asset is legitimate (a Windows-only re-run), so
-            # it is ANNOUNCED rather than implied by an empty variable — the
-            # composer refuses by default now, and the refusal is what stops a
-            # FAILED download above from skipping the check silently.
+            # No rpm asset in the release at all (a Windows-only re-run), so there is
+            # nothing to check. ANNOUNCED rather than implied, because the composer
+            # refuses by default and a silent skip is how the last version of this
+            # gate was bypassed.
             rpm_args+=(--no-rpm-payload)
           fi
           bash scripts/compose-updater-manifest.sh \
