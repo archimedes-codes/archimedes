@@ -69,6 +69,14 @@ mod builder;
 mod chat_session;
 #[allow(unused_imports)]
 mod chat_tools;
+// The Chat tenant's untrusted-text ESCAPER, and it is registered HERE rather than
+// by the task that needs it because an unregistered `.rs` file is not compiled at
+// all: cargo does not walk it, so a file with tests and no `mod` line produces a
+// green run that proved nothing. It holds `wrap_untrusted_memory` only — the
+// `<chat_memory>` digest composer is a later task's append to this same file, and
+// it does NOT add this line. See the file's header for why the escaper is written
+// fresh rather than calling the one the deleted Mail tenant had.
+mod chat_memory;
 mod chat_workspace;
 mod config_options;
 mod external;

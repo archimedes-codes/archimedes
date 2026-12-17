@@ -17,7 +17,7 @@
 1554	crates/archimedes-codes-harness-worker/src/worker/core.rs
 1544	crates/archimedes-codes-harness-core/src/harness/catalog.rs
 1533	crates/archimedes-codes-harness-worker/src/worker/manager/subagent_flow.rs
-1507	src-tauri/src/agent/session/mod.rs
+1508	src-tauri/src/agent/session/mod.rs
 1504	crates/archimedes-codes-harness-mcp/src/oauth.rs
 1446	crates/archimedes-codes-harness-core/src/harness/agent_loop.rs
 1385	crates/archimedes-codes-harness-coding/src/harness/tool_specs.rs
@@ -42,6 +42,7 @@
 867	crates/archimedes-codes-harness-worker/src/harness/loop.rs
 835	crates/archimedes-codes-harness-coding/src/skills.rs
 832	crates/archimedes-codes-harness-worker/src/worker/host_tools.rs
+822	src-tauri/src/storage/db/mod.rs
 812	crates/archimedes-codes-harness-worker/src/fixtures/worker.rs
 810	crates/archimedes-codes-harness-core/src/provider_auth/gcloud.rs
 797	src-tauri/src/commands/skill_remotes.rs
@@ -52,5 +53,4 @@
 749	crates/archimedes-codes-harness-coding/src/hostenv.rs
 735	src-tauri/src/commands/tasks.rs
 733	src-tauri/src/commands/update.rs
-732	src-tauri/src/storage/db/mod.rs
 719	crates/archimedes-codes-harness-web/src/providers/duckduckgo.rs
