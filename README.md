@@ -103,6 +103,24 @@ On first start, Archimedes opens a **5-step guided onboarding flow** to pick you
 ### Signed In-App Updates
 Open **Settings → Updates** and click **Check for updates** whenever you want to check for a new release. Archimedes never checks or downloads updates silently on launch, and every update payload is cryptographically verified with **minisign** before installation.
 
+#### Fedora / other rpm hosts: import the signing key once
+
+The `.rpm` carries a second, **OpenPGP** signature of its own — distinct from the minisign `.sig` above, which signs the *download*. Fedora 45 and later set `%_pkgverify_level all`, so `rpm -U` — the exact command the in-app updater runs — refuses a package whose key it does not already trust, and the update fails with:
+
+```
+install-failed:rpm:package archimedes-… does not verify: no signature (exit 1)
+```
+
+Import the release key once and the in-app updater works like any other platform:
+
+```sh
+curl -fsSL -o /tmp/archimedes-rpm-key.asc \
+  https://github.com/archimedes-codes/archimedes/releases/latest/download/archimedes-rpm-key.asc
+rpmkeys --import /tmp/archimedes-rpm-key.asc
+```
+
+Verify what you imported before trusting it — `rpmkeys --list` prints the fingerprint, and it must be **`F3BC616FF837A07568B9AB1742BC78DD4DB3549A`** (`Archimedes Release Signing <rpm-signing@archimedes.codes>`). Until you do, install updates with `dnf install ./Archimedes-<version>-1.<arch>.rpm`, which skips the local-package check; the `.deb` and `.AppImage` paths need no key at all.
+
 ---
 
 ## Build from Source
@@ -274,9 +292,30 @@ With `createUpdaterArtifacts: true` in `src-tauri/tauri.conf.json`, every instal
    sed -n 2p some-scratch-file.sig | base64 -d | od -An -tx1 | head -n1
    ```
 
-5. **Local unsigned builds**: run `pnpm tauri build --no-sign` (short-circuits before reading signing keys and emits no `.sig` files), or `make appimage` / `make install` on Linux.
+5. **The rpm signing key** — a SECOND keypair, and not interchangeable with the minisign one above. Minisign signs the *download* (the `.sig` in `latest.json`); OpenPGP signs the *package header*, which is what `rpm -U` verifies on Fedora 45+ (`%_pkgverify_level all`). Without it the rpm builds, publishes, downloads and verifies perfectly and then fails to install on every rpm host:
 
-6. **macOS releases** — signed and notarized on the `macos-latest` matrix row, which builds `--target universal-apple-darwin`. Six secrets, and the names matter more than usual because two of them are not what they look like:
+   ```sh
+   # A dedicated key, no passphrase (CI reads the key itself, and a passphrase
+   # would have to live in a second secret for no gain):
+   gpg --batch --passphrase '' --quick-gen-key \
+     "Archimedes Release Signing <rpm-signing@archimedes.codes>" rsa3072 sign never
+
+   # The PRIVATE half is the secret — `gh secret set` has no --body-file, so the
+   # file goes through command substitution and never through the terminal:
+   gh secret set TAURI_SIGNING_RPM_KEY --repo <owner>/<repo> \
+     -b "$(cat ~/.archimedes/archimedes-rpm-key.asc)"
+
+   # The PUBLIC half is a release asset, not a repo file, so it can be re-published
+   # per release: upload it once per tag alongside the installers.
+   gpg --armor --export <fingerprint> > archimedes-rpm-key.asc
+   gh release upload vX.Y.Z archimedes-rpm-key.asc
+   ```
+
+   `.github/workflows/release.yml` passes `TAURI_SIGNING_RPM_KEY` (and `TAURI_SIGNING_RPM_KEY_PASSPHRASE`, when the key has one) to the build job, and `tauri-bundler` signs the rpm during `tauri build` — before the minisign signature is computed over the final bytes, so nothing is re-signed afterwards. The publish job then **refuses** a release whose rpm is still unsigned (`compose-updater-manifest.sh --require-rpm-payload`), because an unsigned rpm is a release that looks complete and installs nowhere.
+
+6. **Local unsigned builds**: run `pnpm tauri build --no-sign` (short-circuits before reading signing keys and emits no `.sig` files), or `make appimage` / `make install` on Linux.
+
+7. **macOS releases** — signed and notarized on the `macos-latest` matrix row, which builds `--target universal-apple-darwin`. Six secrets, and the names matter more than usual because two of them are not what they look like:
 
    ```sh
    # The Developer ID certificate, base64'd. Export the .p12 WITH its private key

@@ -1142,9 +1142,121 @@ assert_eq "no manifest survives a single-arch payload dressed as universal" \
 # extract each invocation, assert on the text. A comment in the doc block is not
 # a fix, so the assertion runs against the block with shell comments stripped —
 # the same "mentioned is not passed" discipline case 13 records.
-# ---------------------------------------------------------------------------
 release_workflow="$test_dir/../.github/workflows/release.yml"
 releasing_doc="$test_dir/../docs/agents/releasing.md"
+# strip_shell_comments BLOCK — drop whole-line comments, so a commented-out flag
+# cannot satisfy the pin. Trailing `# …` is left alone on purpose: an argument
+# value like `--notes "…# …"` is real content, and this pin is about a flag being
+# present as LIVE code, not about a line being tidy.
+strip_shell_comments() {
+  printf '%s\n' "$1" | grep -v '^[[:space:]]*#' || true
+}
+
+# ---------------------------------------------------------------------------
+# 19. THE RPM'S OWN SIGNATURE — a minisign `.sig` is not an rpm signature, and on
+# Fedora 45+ the difference is the difference between an update and a failure.
+#
+# `tauri-plugin-updater` installs an rpm by running `pkexec rpm -U <tmp>/package.rpm`.
+# Fedora 45 moved `%_pkgverify_level` from `digest` to `all`, so that command
+# REFUSES a package whose header carries no OpenPGP signature
+# (`does not verify: no signature`) — while dnf and GNOME Software skip the check
+# for a local file, which is why an unsigned rpm still installs on first run and
+# only ever fails as an in-app update. v0.23.0 shipped exactly that: the minisign
+# signature was there, the manifest key was there, the download and the verify
+# both succeeded, and every rpm host got `install-failed`.
+#
+# So the composer refuses a release whose rpm is unsigned. The gate reads the
+# package HEADER, which a signatures-only `--sigs-dir` cannot supply — hence
+# `--require-rpm-payload`, and hence the skip paths below, which must be LOUD
+# rather than silent: "we did not check" and "we checked and it passed" may never
+# look alike in a log.
+#
+# THE FIXTURE IS COMMITTED, not built at test time: `scripts/fixtures/
+# unsigned-rpm-fixture.rpm`, a 7 KB package whose OpenPGP header field is empty
+# (`rpm -qp --qf '%{SIGPGP:pgpsig}'` prints nothing). It is committed rather than
+# generated because the gate's input is `rpm`'s opinion of a real header, and a
+# text file would only prove the text file. `scripts/fixtures/README.md` carries
+# the `rpmbuild` command that reproduces it.
+#
+# A SIGNED fixture is deliberately NOT committed: producing one needs a private
+# key, and a key in the repo would be a key anyone can sign with. The signed path
+# is therefore covered by the skip cases below plus the manual check in
+# `docs/agents/releasing.md`, and that gap is stated here rather than papered over.
+# ---------------------------------------------------------------------------
+if ! command -v rpm >/dev/null 2>&1; then
+  echo "skip case 19: rpm is not on PATH, so no package header can be read"
+else
+  rpm_unsigned_fixture="$test_dir/../scripts/fixtures/unsigned-rpm-fixture.rpm"
+  if [[ ! -f "$rpm_unsigned_fixture" ]]; then
+    echo "FAIL case 19: the committed unsigned-rpm fixture is missing: $rpm_unsigned_fixture"
+    failures=$((failures + 1))
+  else
+    # The fixture must actually be unsigned, or every case below passes
+    # vacuously. `(none)` IS rpm 6's spelling of an empty signature field —
+    # MEASURED, not assumed: `rpm -qp --qf '%{SIGPGP:pgpsig}'` on this fixture
+    # prints the literal `(none)`, while the SAME format on a package with a real
+    # OpenPGP signature prints the signature. So the guard accepts both spellings
+    # of "no signature" and refuses anything else, which is the same two-value
+    # test the composer's own gate makes.
+    fixture_sig="$(rpm -qp --qf '%{SIGPGP:pgpsig}' "$rpm_unsigned_fixture" 2>/dev/null || true)"
+    case "$fixture_sig" in
+      "" | "(none)") ;;
+      *)
+        echo "FAIL case 19: the fixture is SIGNED ($fixture_sig) — it must be unsigned for the gate to have anything to refuse"
+        failures=$((failures + 1))
+        ;;
+    esac
+
+    dir="$tmp_root/rpm-gate-unsigned"
+    make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig" "$deb_sig" "$rpm_sig"
+    out_file="$dir/out/latest.json"
+    run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" \
+      --require-rpm-payload "$rpm_unsigned_fixture"
+    assert_fails "an unsigned rpm refuses the composition"
+    assert_contains "the refusal names the payload" "unsigned-rpm-fixture.rpm" "$output"
+    assert_contains "the refusal says the signature is missing" "UNSIGNED" "$output"
+    assert_contains "the refusal says how to fix it" "TAURI_SIGNING_RPM_KEY" "$output"
+    assert_eq "no manifest survives the refusal" "no" "$(path_exists "$out_file")"
+
+    # The skip path: no flag, so the gate must SAY IT DID NOT CHECK rather than
+    # compose silently. This is the case that catches a future edit moving the
+    # declaration of `require_rpm_payload` below the parse loop — the flag would
+    # parse, be overwritten with "", and the gate would warn on every release
+    # while looking like it worked.
+    dir="$tmp_root/rpm-gate-skipped"
+    make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig" "$deb_sig" "$rpm_sig"
+    out_file="$dir/out/latest.json"
+    run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+    assert_eq "an unchecked rpm still composes (the gate refuses, it does not block)" "0" "$status"
+    assert_contains "and it says the rpm signature was NOT checked" "NOT checked" "$output"
+
+    # A flag naming a file that is not there is a refusal, never a skip: the
+    # operator asked for a check and got none.
+    dir="$tmp_root/rpm-gate-missing"
+    # The FULL Linux set, because the AppImage requirement fires before the rpm
+    # gate: a signatures dir holding only the rpm would be refused for a different
+    # reason and this case would assert the wrong refusal while passing.
+    make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig" "$deb_sig" "$rpm_sig"
+    out_file="$dir/out/latest.json"
+    run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" \
+      --require-rpm-payload "$tmp_root/does-not-exist.rpm"
+    assert_fails "a --require-rpm-payload that names nothing refuses"
+    assert_contains "and it names the path" "does-not-exist.rpm" "$output"
+
+    # The workflow must actually PASS the flag, or the gate is decoration. Read
+    # as text with comments stripped — the same instrument case 13 uses, so a
+    # commented-out flag cannot satisfy the pin.
+    assert_contains "release.yml passes --require-rpm-payload to the composer" \
+      "--require-rpm-payload" "$(strip_shell_comments "$(cat "$release_workflow")")"
+    # And the build job must set the key the gate tells the operator to set. A
+    # gate whose remedy is not wired into the workflow sends the reader on an
+    # errand the pipeline cannot complete.
+    assert_contains "release.yml sets TAURI_SIGNING_RPM_KEY in the build job" \
+      "TAURI_SIGNING_RPM_KEY" "$(cat "$release_workflow")"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
 for required_file in "$release_workflow" "$releasing_doc"; do
   if [[ ! -f "$required_file" ]]; then
     echo "FATAL: $required_file does not exist — the composer call-site pin cannot run." >&2
@@ -1166,14 +1278,6 @@ compose_call_sites() {
       if ($0 !~ /\\[[:space:]]*$/) { collecting = 0; print "@@@END@@@" }
     }
   ' "$1"
-}
-
-# strip_shell_comments BLOCK — drop whole-line comments, so a commented-out flag
-# cannot satisfy the pin. Trailing `# …` is left alone on purpose: an argument
-# value like `--notes "…# …"` is real content, and this pin is about a flag being
-# present as LIVE code, not about a line being tidy.
-strip_shell_comments() {
-  printf '%s\n' "$1" | grep -v '^[[:space:]]*#' || true
 }
 
 for site_file in "$release_workflow" "$releasing_doc"; do

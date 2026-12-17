@@ -422,7 +422,8 @@ impl From<OpenError> for tauri::ipc::InvokeError {
 /// A NEWTYPE over the FROZEN kebab-code vocabulary `map_check_error` produces
 /// in `commands/update.rs` (`release-not-found`, `endpoints-not-configured`,
 /// `network:{s}`, `invalid-target:{t}`, `signature-mismatch`, `install-failed`,
-/// `install-in-progress`, `no-update-available`, `unsupported-platform`,
+/// `install-failed:{rpm,dpkg}:{detail}`, `install-in-progress`,
+/// `no-update-available`, `unsupported-platform`,
 /// `invalid-update-format`, `authentication-failed`, `io:{s}`,
 /// `update-error:{s}`). `message` IS the code verbatim — the frontend renders it
 /// (`UpdateSection.tsx` through `describeIpcError`) and `UpdateSection.test.tsx`
@@ -466,6 +467,13 @@ impl UpdateError {
             s if s.starts_with("network:") => "network",
             s if s.starts_with("invalid-target:") => "invalid_target",
             s if s.starts_with("io:") => "io",
+            // `install-failed:<manager>:<detail>` — the Linux package-manager
+            // path's own code, which carries the manager's stderr because a bare
+            // `install-failed` told the user nothing about an unsigned rpm on
+            // Fedora 45 (`update_install::install_failure_code` builds it). The
+            // bare `install-failed` above stays: it is what the plugin's
+            // `PackageInstallFailed` maps to on every other path.
+            s if s.starts_with("install-failed:") => "install_failed",
             // `update-error:{…}` (map_check_error's own fallback) and anything a
             // future plugin bump surfaces: the sentence still reaches the user
             // unchanged, and `kind` declines to guess.
@@ -1494,9 +1502,13 @@ mod tests {
         );
     }
 
-    /// `kind_of`'s ENTIRE frozen code table, every arm named — the thirteen
-    /// codes `map_check_error` (in `commands/update.rs`, UNCHANGED by this
-    /// migration) can produce, plus the `other` fallback. `release-not-found` is
+    /// `kind_of`'s ENTIRE frozen code table, every arm named — the codes
+    /// `map_check_error` (in `commands/update.rs`) and
+    /// `update_install::install_failure_code` can produce, plus the `other`
+    /// fallback. The KIND count is what the frontend mirrors, and the two new
+    /// `install-failed:{manager}:…` rows do NOT move it: they are the same
+    /// `install_failed` kind with a reason attached, which is the whole point of
+    /// giving the Linux package path its own code builder instead of a new kind. `release-not-found` is
     /// the row `UpdateSection.test.tsx` and `AGENTS.md`'s release ceremony both
     /// quote, so it is asserted twice: as a `kind`, and as a `message` that is
     /// the code byte-identical.
@@ -1513,6 +1525,16 @@ mod tests {
             ),
             ("signature-mismatch", "signature_mismatch"),
             ("install-failed", "install_failed"),
+            // The Linux package path's detailed form (update_install.rs): the
+            // kind must not move just because the message gained a reason.
+            (
+                "install-failed:rpm:package archimedes does not verify: no signature (exit 1)",
+                "install_failed",
+            ),
+            (
+                "install-failed:dpkg:dependency problems prevent configuration (exit 1)",
+                "install_failed",
+            ),
             ("install-in-progress", "install_in_progress"),
             ("no-update-available", "no_update_available"),
             ("unsupported-platform", "unsupported_platform"),

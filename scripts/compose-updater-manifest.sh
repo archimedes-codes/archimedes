@@ -19,7 +19,12 @@
 # Usage:
 #   compose-updater-manifest.sh \
 #     --sigs-dir DIR --version X.Y.Z --tag v0.2.0 --repo owner/name --out latest.json \
-#     [--notes TEXT] [--arch darwin-arm64|darwin-x64|darwin-universal] [--require-payload NAME]...
+#     [--notes TEXT] [--arch darwin-arm64|darwin-x64|darwin-universal] [--require-payload NAME]... \
+#     [--require-rpm-payload PATH]
+#
+# `--require-rpm-payload` is what turns the rpm OpenPGP-signature gate below from
+# a loud skip into a refusal: the pipeline hands this script a signatures-only
+# directory, so the `.rpm` itself has to be named for its header to be readable.
 
 set -euo pipefail
 
@@ -51,6 +56,7 @@ usage: compose-updater-manifest.sh --sigs-dir DIR --version X.Y.Z --tag TAG \
                                    --repo owner/name --out FILE \
                                    [--notes TEXT] [--arch darwin-arm64|darwin-x64|darwin-universal]
                                    [--require-payload PAYLOAD_NAME]...
+                                   [--require-rpm-payload PATH]
 USAGE
 }
 
@@ -133,6 +139,12 @@ arch=""
 # same name is the normal call shape — release.yml passes one line per installer
 # the completeness gate accepted).
 required_payloads=()
+# The rpm payload whose OpenPGP header the signature gate reads. Declared HERE,
+# before the parse loop, because the loop assigns it: a declaration after the loop
+# would reset whatever the flag set to empty, which is exactly the silent
+# "the gate never fired" this gate exists to prevent. (It was, once — the first
+# version of this flag was declared beside the other slots, far below the loop.)
+require_rpm_payload=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -170,6 +182,16 @@ while [[ $# -gt 0 ]]; do
         fail "--require-payload got a signature name ($2) — pass the payload name instead (pass ${2%.sig}): a `.sig` is never itself an updater payload, so requiring one would be a check for X.sig.sig that can never be satisfied"
       fi
       required_payloads+=("$2")
+      shift 2
+      ;;
+    # The rpm payload whose OpenPGP header the signature gate below reads. The
+    # same value-guarding idiom as `--require-payload` above, for the same reason:
+    # a value-less flag must refuse with a message, not die under `set -e`.
+    --require-rpm-payload)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        fail "--require-rpm-payload requires a path to the .rpm itself"
+      fi
+      require_rpm_payload="$2"
       shift 2
       ;;
     *)
@@ -607,6 +629,50 @@ if [[ -n "$darwin_sig" ]]; then
       darwin-x64) darwin_key="darwin-x86_64" ;;
     esac
     add_key "$darwin_key" "$darwin_payload" "$darwin_sig"
+  fi
+fi
+
+# --- the rpm must carry an OpenPGP signature, not just a minisign one ----------
+#
+# WHY THIS GATE EXISTS. A release's `.sig` files are MINISIGN signatures over the
+# payload bytes: they are what `latest.json` carries and what
+# `tauri-plugin-updater` verifies. They say NOTHING about whether the `.rpm`
+# itself is signed, and on Fedora 45+ those are two different requirements —
+# `%_pkgverify_level all` makes `rpm -U`, the exact command the updater runs,
+# refuse a package with no OpenPGP signature, with
+# `does not verify: no signature`. v0.23.0 shipped that way: the minisign
+# signature was present, the manifest key was present, the download and the verify
+# both succeeded, and the install failed on every rpm host with a bare
+# `install-failed`.
+#
+# It is a REFUSAL rather than a warning because the failure it prevents is
+# invisible everywhere else: the build is green, the manifest is valid, the
+# signature verifies, and the only symptom is a user's update failing. A gate that
+# warns is a gate that gets waved off, which is the lesson ADR 0052's amendment
+# already recorded once.
+#
+# WHAT IT NEEDS, AND THE ONE HONEST LIMIT. Reading the header needs `rpm` on the
+# machine AND the payload on disk. The pipeline hands this script a
+# signatures-only directory, so the payload arrives through `--require-rpm-payload`
+# — the same accumulator the completeness gate already feeds it, which keeps ONE
+# allow-list rather than two. Without that flag (or without `rpm`) the check is
+# SKIPPED LOUDLY: the skip names the command to run by hand, because "we did not
+# check" and "we checked and it passed" must never look alike in a log.
+if [[ -n "$rpm_sig" ]]; then
+  if [[ -z "$require_rpm_payload" ]]; then
+    printf 'warning: %s claims the rpm slot but no --require-rpm-payload was given — its OpenPGP signature was NOT checked. An unsigned rpm installs nowhere on Fedora 45+ (`rpm -U` refuses it); check it with `rpm -qp --qf "%%{SIGPGP:pgpsig}\\n" <payload>` before publishing.\n' \
+      "$rpm_sig" >&2
+  elif ! command -v rpm >/dev/null 2>&1; then
+    printf 'warning: --require-rpm-payload %s was given but `rpm` is not on PATH, so its OpenPGP signature could NOT be checked. Run `rpm -qp --qf "%%{SIGPGP:pgpsig}\\n" %s` on a machine that has rpm.\n' \
+      "$require_rpm_payload" "$require_rpm_payload" >&2
+  elif [[ ! -f "$require_rpm_payload" ]]; then
+    fail "--require-rpm-payload names a file that is not there: $require_rpm_payload"
+  else
+    rpm_sig_field="$(rpm -qp --qf '%{SIGPGP:pgpsig}' "$require_rpm_payload" 2>/dev/null || true)"
+    if [[ -z "$rpm_sig_field" || "$rpm_sig_field" == "(none)" ]]; then
+      fail "$require_rpm_payload is UNSIGNED (rpm reports SIGPGP=(none)) — Fedora 45+ sets %_pkgverify_level all, so \`rpm -U\`, which is what the in-app updater runs, refuses it with \"does not verify: no signature\" and every rpm install of this release fails. Sign it at build time by setting TAURI_SIGNING_RPM_KEY (the ASCII-armored OpenPGP PRIVATE key) in the build environment; see docs/agents/releasing.md."
+    fi
+    printf 'rpm: %s carries an OpenPGP signature (%s)\n' "$require_rpm_payload" "$rpm_sig_field" >&2
   fi
 fi
 

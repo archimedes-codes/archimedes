@@ -46,6 +46,7 @@ pub mod tasks;
 // `tasks` (`s`) sorts before `tray` (`r`).
 pub mod tray;
 pub mod update;
+pub mod update_install;
 pub mod update_progress;
 pub mod update_release_notes;
 pub mod window_state;
