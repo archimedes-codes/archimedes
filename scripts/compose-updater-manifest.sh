@@ -702,16 +702,38 @@ if [[ -n "$rpm_sig" ]]; then
     fail "%s claims the rpm slot but no --require-rpm-payload PATH was given — pass the .rpm you downloaded, or pass --no-rpm-payload to say this release ships no rpm; composing without the check is how an unsigned rpm reached a release before" \
       "$rpm_sig"
   elif ! command -v rpm >/dev/null 2>&1; then
-    printf 'warning: --require-rpm-payload %s was given but `rpm` is not on PATH, so its OpenPGP signature could NOT be checked. Run `rpm -qp --qf "%%{SIGPGP:pgpsig}\\n" %s` on a machine that has rpm.\n' \
-      "$require_rpm_payload" "$require_rpm_payload" >&2
+    printf 'warning: --require-rpm-payload %s was given but `rpm` is not on PATH, so its OpenPGP signature could NOT be checked. Run `rpm -Kv %s` on a machine that has rpm.\n' \
+      "$require_rpm_payload" >&2
   elif [[ ! -f "$require_rpm_payload" ]]; then
     fail "--require-rpm-payload names a file that is not there: $require_rpm_payload"
   else
-    rpm_sig_field="$(rpm -qp --qf '%{SIGPGP:pgpsig}' "$require_rpm_payload" 2>/dev/null || true)"
-    if [[ -z "$rpm_sig_field" || "$rpm_sig_field" == "(none)" ]]; then
-      fail "$require_rpm_payload is UNSIGNED (rpm reports SIGPGP=(none)) — Fedora 45+ sets %_pkgverify_level all, so \`rpm -U\`, which is what the in-app updater runs, refuses it with \"does not verify: no signature\" and every rpm install of this release fails. Sign it at build time by setting TAURI_SIGNING_RPM_KEY (the ASCII-armored OpenPGP PRIVATE key) in the build environment; see docs/agents/releasing.md."
+    # ── WHY THIS IS `rpm -Kv` AND NOT `%{SIGPGP:pgpsig}` ─────────────────────────────
+    # The first version queried `rpm -qp --qf '%{SIGPGP:pgpsig}'` and treated an empty
+    # or `(none)` result as "unsigned". On rpm 6.1.0 (Fedora 45) that format string
+    # returns `(none)` FOR EVERY PACKAGE — measured across 12 rpms on a Fedora host,
+    # ZERO returned a signature, including ones `rpm -Kv` reports as signed. The gate
+    # therefore rejected every correctly-signed rpm, and it did so on the very release
+    # whose whole purpose was to ship a signed one (v0.23.1, run 50068982153: every
+    # build succeeded, the manifest job died here in 1 second).
+    #
+    # `rpm -Kv` DOES discriminate, and unambiguously — the signed package prints an
+    # RSA/SHA256 signature line, the unsigned one does not print any:
+    #
+    #   signed:    Header OpenPGP V4 RSA/SHA256 signature, key ID 42bc78dd4db3549a: NOKEY
+    #              Header OpenPGP signature: NOTFOUND
+    #   unsigned:  Header OpenPGP signature: NOTFOUND
+    #
+    # `NOKEY` is NOT a failure here — it means "signed by a key this keyring does not
+    # have", which is exactly right for a build machine that signs with a key the
+    # runner has never seen. Do NOT test for `OK` and do NOT use bare `rpm -K`'s exit
+    # status: both read NOKEY as failure, so both would reject a correctly signed rpm.
+    # The discriminator is the PRESENCE OF THE SIGNATURE LINE, nothing else.
+    rpm_kv_output="$(rpm -Kv "$require_rpm_payload" 2>/dev/null || true)"
+    if ! printf '%s\n' "$rpm_kv_output" | grep -qE 'Header (OpenPGP )?[A-Za-z0-9/ ]*signature, key (ID|fingerprint)'; then
+      fail "$require_rpm_payload is UNSIGNED (rpm -Kv reports no signature line) — Fedora 45+ sets %_pkgverify_level all, so \`rpm -U\`, which is what the in-app updater runs, refuses it with \"does not verify: no signature\" and every rpm install of this release fails. Sign it at build time by setting TAURI_SIGNING_RPM_KEY (the ASCII-armored OpenPGP PRIVATE key) in the build environment; see docs/agents/releasing.md."
     fi
-    printf 'rpm: %s carries an OpenPGP signature (%s)\n' "$require_rpm_payload" "$rpm_sig_field" >&2
+    printf 'rpm: %s carries an OpenPGP signature (%s)\n' "$require_rpm_payload" \
+      "$(printf '%s\n' "$rpm_kv_output" | grep -oE 'Header [A-Za-z0-9/ ]*signature, key (ID|fingerprint): [A-Za-z0-9]+' | head -1)" >&2
   fi
 fi
 

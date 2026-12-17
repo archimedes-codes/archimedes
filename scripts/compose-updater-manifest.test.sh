@@ -1191,21 +1191,38 @@ else
     echo "FAIL case 19: the committed unsigned-rpm fixture is missing: $rpm_unsigned_fixture"
     failures=$((failures + 1))
   else
-    # The fixture must actually be unsigned, or every case below passes
-    # vacuously. `(none)` IS rpm 6's spelling of an empty signature field —
-    # MEASURED, not assumed: `rpm -qp --qf '%{SIGPGP:pgpsig}'` on this fixture
-    # prints the literal `(none)`, while the SAME format on a package with a real
-    # OpenPGP signature prints the signature. So the guard accepts both spellings
-    # of "no signature" and refuses anything else, which is the same two-value
-    # test the composer's own gate makes.
+    # ── THIS COMMENT USED TO SAY THE OPPOSITE, AND IT IS WHY THE GATE SHIPPED BROKEN ──
+    # It claimed, under "MEASURED, not assumed", that `%{SIGPGP:pgpsig}` "prints the
+    # literal `(none)`" on an unsigned package "while the SAME format on a package with
+    # a real OpenPGP signature prints the signature". The second half was never
+    # measured — there is no signed rpm in this repo to measure against — and it is
+    # FALSE. On rpm 6.1.0 the format string returns `(none)` for EVERY package: measured
+    # across 12 rpms on a Fedora 45 host, ZERO returned a signature, including ones
+    # `rpm -Kv` reports as signed. A gate keyed on that string therefore rejected every
+    # correctly-signed rpm, and did so on v0.23.1 — the release whose entire purpose was
+    # to ship a signed one.
+    #
+    # The rule this fixture now tests is the one that discriminates: `rpm -Kv` prints a
+    # signature LINE for a signed package and no signature line for an unsigned one.
+    # `NOKEY` is not a failure — it means "signed by a key this keyring lacks".
     fixture_sig="$(rpm -qp --qf '%{SIGPGP:pgpsig}' "$rpm_unsigned_fixture" 2>/dev/null || true)"
     case "$fixture_sig" in
       "" | "(none)") ;;
       *)
-        echo "FAIL case 19: the fixture is SIGNED ($fixture_sig) — it must be unsigned for the gate to have anything to refuse"
-        failures=$((failures + 1))
+        # Not fatal on its own: as of rpm 6.1.0 this string is `(none)` for signed AND
+        # unsigned packages alike, so a value here says nothing. The assertion that
+        # matters is the `rpm -Kv` one below.
+        echo "note case 19: fixture's SIGPGP field is '$fixture_sig' — not used as the verdict any more"
         ;;
     esac
+
+    # THE REAL ASSERTION: the fixture must have NO signature line under `rpm -Kv`.
+    # If it ever grew one, every refusal case below would pass for the wrong reason.
+    if rpm -Kv "$rpm_unsigned_fixture" 2>/dev/null \
+        | grep -qE 'Header (OpenPGP )?[A-Za-z0-9/ ]*signature, key (ID|fingerprint)'; then
+      echo "FAIL case 19: the fixture is SIGNED under rpm -Kv — it must be unsigned for the gate to have anything to refuse"
+      failures=$((failures + 1))
+    fi
 
     dir="$tmp_root/rpm-gate-unsigned"
     make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig" "$deb_sig" "$rpm_sig"
@@ -1217,6 +1234,32 @@ else
     assert_contains "the refusal says the signature is missing" "UNSIGNED" "$output"
     assert_contains "the refusal says how to fix it" "TAURI_SIGNING_RPM_KEY" "$output"
     assert_eq "no manifest survives the refusal" "no" "$(path_exists "$out_file")"
+
+    # ── WHAT IS *NOT* COVERED HERE, STATED RATHER THAN PAPERED OVER ─────────────────
+    # The acceptance half of this gate — "a SIGNED rpm is accepted" — has NO automated
+    # case, and the reason is worth reading before someone adds one that looks like it
+    # works. Building a signed rpm needs `rpmsign`, which is NOT on this host and NOT
+    # on a GitHub runner. A helper that generated one conditionally would therefore
+    # SKIP in exactly the environment that matters, and a skipping case is the vacuous
+    # green that caused this bug: the old suite tested refusal only, so a gate that
+    # refused EVERYTHING passed.
+    #
+    # What IS verified, by hand, against real artifacts (not fixtures):
+    #
+    #   v0.23.1's shipped rpm, signed with the committed release key
+    #     → `rpm -Kv` prints an RSA/SHA256 signature line → ACCEPTED
+    #     → with `keys/archimedes-rpm-key.asc` imported: "digests signatures OK", exit 0
+    #   scripts/fixtures/unsigned-rpm-fixture.rpm
+    #     → no signature line → REFUSED (the case above)
+    #
+    # So the direction that broke the release is confirmed by measurement. The gap is
+    # that it is not RE-RUN by CI, and if you close it, do not reach for `rpmsign`:
+    # commit a small signed rpm the way the unsigned fixture is committed, and make
+    # the case FAIL LOUDLY when the fixture is missing rather than skipping it.
+    #
+    # And do not reintroduce `%{SIGPGP:pgpsig}` as the probe. On rpm 6.1.0 it returns
+    # `(none)` for signed packages too — measured across 12 rpms on a Fedora 45 host,
+    # zero returned a signature. Case 19b below pins that the two readings disagree.
 
     # The skip path: no flag, so the gate must SAY IT DID NOT CHECK rather than
     # compose silently. This is the case that catches a future edit moving the
