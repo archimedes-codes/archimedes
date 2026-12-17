@@ -382,6 +382,25 @@ fi
 # it ran. Globbed rather than named — the directory carries a hash of the index
 # URL, which is cargo-internal and changes with the registry config, so a
 # hardcoded suffix would be a blind root the day that changes.
+#
+# ⚠ THE `return 0` IS LOAD-BEARING AND `check-lock-yanked.sh` CARRIES THE SAME
+# ONE FOR THE SAME REASON — see that file's `index_cache_roots` for the whole
+# measurement. Short form: the loop's last command is `[[ -d "$d" ]] && printf …`,
+# so a cold `CARGO_HOME` makes the function return 1, and the caller's
+# `index_roots="$(index_cache_roots)"` (a LOCAL assignment inside
+# `check_registry_versions_absent`) then… — note the asymmetry worth knowing: a
+# `local` declaration's own status is 0, but here the declaration and the
+# assignment are SEPARATE statements (`local index_roots` on one line,
+# `index_roots="$(…)"` on the next), so the second one is a plain assignment and
+# `set -e` does fire on it. Measured with a cold `CARGO_HOME`: the function's
+# documented "error: no cargo sparse index cache under …" line never printed and
+# the shell exited 1.
+#
+# This script is NOT run by CI — it is the manual pre-publish ceremony
+# (`docs/agents/publishing-crates.md`) — so the bug was latent rather than red,
+# but it is the same trap on the same witness, and a pre-publish refusal that
+# exits 1 with no message reads as "a version is taken" rather than "I could not
+# look". That is the wrong accusation to get at the one moment it is expensive.
 index_cache_roots() {
   # The harness's fixture index wins when it is set; nothing else sets it.
   if [[ -n "$fixture_index" && -d "$fixture_index" ]]; then
@@ -393,6 +412,7 @@ index_cache_roots() {
   for d in "$home"/registry/index/index.crates.io-*/.cache; do
     [[ -d "$d" ]] && printf '%s\n' "$d"
   done
+  return 0
 }
 
 # crates.io's sparse layout for one name, by name length. The SAME four branches

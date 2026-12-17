@@ -879,3 +879,201 @@ proof is a run observed in Actions, and `docs/agents/ci-trigger-deduplication.md
 `## Observed outcome` section is where that record goes. That clause is about *trigger keys*
 specifically, not about workflow files as a class — the files are read (see the scope in
 `docs/agents/ci-trigger-deduplication.md` §*Observed outcome*), just never their `on:`.
+
+## A runner swap changes what a GUARD can see, and `set -e` hides the refusal
+
+Avrea replaced the GitHub-hosted runners in both workflows (PR #308 converted
+`release.yml` and the `Shell scripts` job; the matrix legs followed). Nothing in
+the conversion's diff touches a guard — and `main` went red on the first run
+anyway. Three independent mechanisms; the third is the one that outlived the fix
+for the first two.
+
+**1. The runner's pre-installed `~/.cargo/config.toml` moves cargo's index cache.**
+Avrea ships
+
+```toml
+[registries.cache]
+index = "sparse+https://cache.avrea.com:8443/cargo/"
+[source.crates-io]
+replace-with = "cache"
+```
+
+so `crates-io` is *replaced* and every index record lands under a directory that
+is **not** `index.crates.io-<hash>`. Both `check-lock-yanked.sh` and
+`check-publish-ready.sh` globbed exactly that name, so on an Avrea runner they
+found nothing. The log says so on every line — `Downloaded X (registry `cache`)`,
+not `crates-io` — and that string is the tell for "this runner's cargo is not
+talking to crates.io under the name we look for". A guard whose witness is a *path*
+inherits every assumption about how that path got there; a runner swap is exactly
+the kind of change that moves it while the diff stays clean.
+
+**1b. So the witness glob had to widen, or the guard cannot run on Avrea at all.**
+Fixing the `set -e` death below only makes the guard *honest* — it still refuses,
+because `registry/index/index.crates.io-*/.cache` never matches a replaced
+registry. Observed on both repos after that fix landed: the "Fetch the registry
+index" step **green** (`cargo fetch` exits 0, populating
+`registry/index/<some-other-hash>/.cache`), then "Check Cargo.lock pins no yanked
+version" **red** — the two steps looking at different directories. The glob is now
+`registry/index/*/.cache`, still specific enough that only a SPARSE index matches
+(a git index has `.git`, not `.cache`).
+
+The assumption that buys, stated rather than hidden: a pull-through mirror of
+crates.io carries the same `yanked` flags, because it proxies the same index. The
+alternative — pin the glob to crates.io and accept the guard cannot run on a
+replaced registry — trades a real check for a vacuous green, which is the failure
+mode this repo refuses everywhere else.
+
+**2. `set -e` made the refusal unreachable, so the guard could not say why it failed.**
+`index_cache_roots()`'s last command is `[[ -d "$d" ]] && printf …`, which returns
+**1** when the glob matches nothing — a function's status is its last command's.
+The caller is `roots_text="$(index_cache_roots)"`, a **top-level** assignment, and
+`set -e` kills the shell on a failing top-level assignment *before* the
+`[[ -z "$roots_text" ]]` refusal below it can run. So on a cold cache the program
+exited **1** with an **empty stderr**: no message, and worse, exit 1 is this
+script's documented code for "a yanked version IS locked" — a runner with no index
+cache was reporting that it had *found* a yanked pin. The fix is `return 0` at the
+end of the function; `check-publish-ready.sh` carries the same one.
+
+**The self-test could not see any of this, and that is the part to learn from.**
+Every pre-existing case passes `--index-dir`, which sets `index_override` and
+bypasses the discovery entirely — so the one path that was broken had **zero**
+coverage. The two new cases assert the **message** as well as the code, and every
+fix was mutation-verified in both directions:
+
+| mutation | observed |
+|---|---|
+| unmodified | green, 12/12 |
+| drop `return 0` | **RED** — `got exit 1`, `output: <empty>` (the CI symptom, exactly) |
+| refusal replaced by a bare `exit 2` | **RED** — `got exit 2`, `output: <empty>` |
+| narrow the glob back to `index.crates.io-*` | **RED** — `got exit 2`, "no cargo sparse index cache" |
+
+**An exit code alone cannot distinguish "the refusal ran" from "something else
+happened to exit that code"** — the same lesson `expect_exit`'s own comment
+teaches about `if !`.
+
+**Re-run, do not carry:**
+
+```
+ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/index/*/.cache
+bash scripts/check-lock-yanked.sh --self-test
+```
+
+Two fixture traps cost a run each on the case that pins the replaced-registry
+discovery, and both are worth knowing before writing a cache-shaped fixture: the
+sparse layout is `<n[:2]>/<n[2:4]>/<FULL NAME>` (`somecrate` →
+`so/me/somecrate` — the two directory segments are a truncation, the FILENAME is
+not), and the `.cargo` level is part of the path (`${CARGO_HOME:-$HOME/.cargo}`),
+so planting at `$HOME/registry/…` reports "no cache found" and reads exactly like
+a discovery bug.
+
+**A vendor label is not evidence a label exists, in either direction.**
+Avrea's published tables list Windows as a pinned `avrea-windows-2025-*-vcpu` and
+macOS as `avrea-macos-26-*`/`27-*`; the `-latest` forms the conversion wrote are
+described only in prose. An **unknown label leaves a job QUEUED forever rather
+than failing**, so a missing docs row neither confirms nor denies — and shipping
+one costs a pending job on a real release, since `release.yml` fires only on a tag
+or a dispatch. Probed instead, with a throwaway `pull_request` workflow (run
+`49998156060`, PR #309): all five Avrea labels picked up a runner and completed,
+read from each job's `labels` field via `gh api …/actions/jobs/<id>`. Two notes
+for the next probe: **`workflow_dispatch` cannot run a workflow that exists only
+on a feature branch** (`gh workflow run` → `HTTP 404: workflow … not found on the
+default branch`), so a throwaway must ride `pull_request`; and **never make a
+probe job a required check**, because a job that never gets a runner is Pending
+and would block the merge gate.
+
+## Avrea is not a drop-in for every leg, and two of them measured RED
+
+The label swap is a one-line change per job and the docs call it a drop-in. Two
+legs disagree, both **measured on this repo** and neither caused by the label
+edit — both are properties of the runner. `main`'s own pre-swap run
+(`49924706340`) is green on all three; the converted runs are not.
+
+**1. The 2-vCPU / 8 GB legs run out of DISK AND MEMORY, and every symptom below
+is that one cause.** Linux dies at link time; Windows fails tests that look like
+network failures; a temp-dir census reddens behind both. One finding, three
+symptoms, and the instrument that proves it is the job's Metrics tab.
+
+```
+collect2: fatal error: ld terminated with signal 7 [Bus error], core dumped
+error: could not compile `archimedes` (test "provider_gcloud_adc") due to 1 previous error
+##[error]Process completed with exit code 101.
+```
+
+A `Bus error` from the linker is not a code defect — it is the process being
+killed while mapping objects, which is what memory/disk pressure looks like at
+that stage.
+
+**It reproduces, and that changes the reading.** `archimedes-codes/fulcrum` hit
+the same label with `##[error]No space left on device`, and a later run of THIS
+branch failed with fulcrum's exact string, `ld terminated with signal 7 [Bus
+error]`. Two repos, one label, two faces of one resource exhaustion — so this was
+never this repo's disk quota in particular. This repo's `target/` is far larger
+than fulcrum's, which is why it looked repo-specific first. Avrea's table offers
+`avrea-ubuntu-latest-8-vcpu` (8 vCPU / 32 GB) for exactly this.
+
+The step that reddens alongside it, `Check the test suite left no temp
+directories`, is a SYMPTOM — a suite killed mid-run leaks its temp dirs — and not
+a second defect. The same step going red on a *completed* suite would be a real
+leak; that distinction is the one to make before chasing it. **Do not "fix" it in the workflow by cutting tests** — the failure is
+capacity, and a narrower test run would hide it until a release.
+
+**2. The Windows leg's loopback MCP tests fail — and the first diagnosis of this
+one was WRONG, which is the useful part.**
+
+Six tests in `archimedes-codes-harness-mcp` fail, every one with the same shape:
+
+```
+thread 'http::tests::http_exact_request_bytes_on_the_wire' panicked
+tools/list answers: "error sending request for url (http://127.0.0.1:55457/mcp)"
+test result: FAILED. 122 passed; 6 failed
+```
+
+The failing six are `http_exact_request_bytes_on_the_wire`,
+`http_json_response_round_trip`,
+`http_oauth_token_carries_the_bearer_prefix_on_the_wire`,
+`http_response_to_result_shape_branches`, `http_session_id_is_resent` and
+`http_sse_response_round_trip`. They bind a listener on `127.0.0.1` and then
+request it over HTTP.
+
+**What was concluded from the error string alone, and why it is refuted:** that
+the runner routes loopback through the same pull-through proxy that replaces
+crates.io, so the request never arrives. It is a real hypothesis and the string
+looks like it — a connection error to a port something is definitely listening
+on. It is also **not the cause**: the job's own Metrics tab shows **Disk max
+100 %** and Memory max 90 % on that leg, which is item 1's resource exhaustion
+arriving on a different platform. A full disk breaks a server that cannot write
+its response, and the client then reports exactly this string. The network story
+was a plausible mechanism fitted to an error message with no measurement behind
+it, which is the failure mode this file exists to prevent — it is written down
+here rather than deleted because the wrong inference is the reusable part.
+
+**The instrument that settles it is the Metrics tab, not the log.** Open the job,
+Metrics: `Disk 100 %` / `Memory max 90 %` / `CPU avg 77 %`, and the cache tab
+next to it reads 2.4 GB. Read the graph before theorising about a stack trace.
+
+**Neither entry is a flake, and neither goes in `docs/agents/flake-registry.md`.**
+That registry is for a red test whose subject the diff cannot reach, with
+"re-run before investigating" as the instruction. These are deterministic, they
+have a named mechanism, and re-running reproduces them — so the honest
+instruction is the opposite: the leg is BROKEN on this runner until the size or
+the network path changes.
+
+**The remedy is size, and it is now APPLIED — at 8 vCPU / 32 GB on all three legs.**
+`avrea-ubuntu-latest-8-vcpu`, `avrea-windows-latest-8-vcpu` and
+`avrea-macos-latest-8-vcpu`. Both new labels were probed (run `50007609765`,
+PR #311, throwaway) before being trusted, and the ubuntu runner reported **29 GB
+RAM and 233 GB free** — against the 8 GB / ~82 GB the failing runs had.
+
+`avrea-windows-latest-8-vcpu` has **no row in Avrea's table at all** and still
+resolved, while the table's own `avrea-windows-2025-8-vcpu` did too. So the table
+is untrustworthy in both directions, not merely incomplete — and trusting it would
+have pinned a YEAR (`avrea-windows-2025-*`), inheriting the `macos-14`-style
+brownout the `release.yml` comments warn about.
+
+**The `Shell scripts`, `create-release` and `publish` jobs stayed at 2 vCPU on
+purpose.** They run bash guards and `gh`/`git` steps — no compiler, no test suite —
+so there is nothing for the room to be for. Sizing up work that needs no room buys
+cost and proves nothing; the size follows the workload, not the vendor's menu.
+
+**If a leg goes red on capacity again, re-measure before resizing.** The graph is
+on the job's Metrics tab; read it rather than inferring from a stack trace.
