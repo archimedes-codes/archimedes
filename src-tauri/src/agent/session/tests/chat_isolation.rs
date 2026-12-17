@@ -352,20 +352,48 @@ fn an_unwired_manager_resolves_no_memory_scope() {
 /// symlink here, so the pair the door is handed is [canonical, raw] and they are two
 /// different strings: an index that changed from first to last reddens this case,
 /// which no other case in the tree can do on a machine where the two agree.
+///
+/// WHAT MAKES THE TWO SPELLINGS DIFFER IS A REDIRECTING DIRECTORY, NOT A SYMLINK, so
+/// only the redirect's MECHANISM is per-platform and NOTHING in the test is cfg'd. The
+/// precondition this case needs is one app data dir whose configured spelling and
+/// canonical spelling are different strings, and `std::fs::canonicalize` resolves
+/// EVERY Windows redirect — a junction, a directory symlink, and a subst drive — so
+/// each arm gets a real redirect and this pin runs on all three CI legs. The one
+/// Windows-specific fact the arrangement rests on is asserted at the bottom rather
+/// than assumed in prose: the link has to resolve to a directory the link is NOT
+/// under, or there is one spelling and no index to pin.
+///
+/// (AGENTS.md's cfg rule — "if your macOS code holds a decision, the decision does
+/// not belong behind the cfg", ADR 0061's `cfg`-free seam — is satisfied in the
+/// stronger form: no arm is excluded, so no decision sits behind a cfg and no arm
+/// loses the pin. The `#[cfg(unix)]` gate was the alternative, and it would have cost
+/// exactly the thing this case exists to pin — macOS and Windows, two legs of three,
+/// would have stopped proving the index rule.)
 #[test]
 fn the_memory_scope_is_the_canonical_spelling_the_workspace_itself_hands() {
     let base = ScratchDir::in_env_temp("chat-scope-", "appdata");
     let real = base.path().join("real-appdata");
     let redirected = base.path().join("redirected-appdata");
+    std::fs::create_dir_all(&redirected).unwrap();
     std::fs::create_dir_all(&real).unwrap();
-    std::os::unix::fs::symlink(&real, &redirected).expect("a symlink can be made");
+    // The redirect is a directory link whose OWN LAST COMPONENT does not exist yet,
+    // which is why `redirected` is created above as a plain dir: `std::os::unix`
+    // names the link by its new path, so a bare `symlink(&real, &redirected)` needs
+    // `redirected` absent, while the app data dir a link sits INSIDE has to exist.
+    // The spellings then differ at that component — `/…/redirected-appdata` is the
+    // configured one and `/…/real-appdata` the canonical — for any dir under it.
+    let link = redirected.join("chat-workspace-redirect");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, &link).expect("a symlink can be made");
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(&real, &link).expect("a directory symlink can be made");
     let workspace = real.join("chat-workspace");
     std::fs::create_dir_all(&workspace).unwrap();
 
     let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
     let dir = temp_config_dir();
     let (manager, _wm, _db) = build_worker_manager(&dir, native_test_catalog(), &sink);
-    manager.attach_chat_workspace(redirected);
+    manager.attach_chat_workspace(redirected.join(link.file_name().expect("a link is named")));
 
     let keys = manager
         .chat_workspace_cwd_keys()
@@ -380,16 +408,44 @@ fn the_memory_scope_is_the_canonical_spelling_the_workspace_itself_hands() {
         keys[0], keys[1],
         "canonical FIRST, raw second, and the two differ on this machine"
     );
+    // The door's answer must be a key of the SAME list it read. Spelled that way the
+    // two halves of this case cannot drift into testing different workspaces: the
+    // `canonicalize` below is a fixture's-eye view of what `ensure_chat_workspace`
+    // returns, and `keys[0]` is what the manager says the canonical spelling is.
     assert_eq!(
         manager.chat_memory_workspace_key().as_deref(),
-        Some(
-            std::fs::canonicalize(&workspace)
-                .unwrap()
-                .to_str()
-                .expect("a temp path is UTF-8"),
-        ),
+        Some(keys[0].as_str()),
         "the door answers the CANONICAL spelling - the one `ensure_chat_workspace` \\
          returns and therefore the one a stored row's `cwd` carries"
+    );
+    // ...and that it is the same string the fixture computed independently. `is_some`
+    // rather than `is_some_and(|s| s == keys[0])`: the two must agree with each other,
+    // not merely with whatever the door happened to answer.
+    assert!(
+        manager
+            .chat_memory_workspace_key()
+            .is_some_and(|scope| scope
+                == std::fs::canonicalize(&workspace)
+                    .unwrap()
+                    .to_str()
+                    .expect("a temp path is UTF-8")),
+        "the door's scope is the canonical workspace path this fixture built"
+    );
+    // The ONE Windows-specific fact this arrangement rests on, asserted instead of
+    // argued: a link only makes the two spellings differ if it resolves to a
+    // directory the link is NOT under. If a redirect ever stopped redirecting, the
+    // only thing that would say so is `len() == 2` collapsing to one spelling — a
+    // message about the fixture's premise, from a pin whose name still claims the
+    // index rule. This names the cause instead. (On `windows-latest` `symlink_dir`
+    // needs Developer Mode or it fails where it is made — a panic at the call, not
+    // here; a junction, the fallback that needs no privilege, would need
+    // `std::os::windows`, which the mingw check cannot type-check, so it is not
+    // invented here.)
+    assert_eq!(
+        std::fs::canonicalize(&link).unwrap(),
+        std::fs::canonicalize(&real).unwrap(),
+        "the link resolves to `real`, so the configured spelling the door was handed \\
+         is not the canonical one - the redirect is what makes this case mean anything"
     );
 }
 
