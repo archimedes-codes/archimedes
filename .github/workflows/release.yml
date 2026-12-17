@@ -119,21 +119,30 @@ jobs:
           # newer image than CI tests on would ship something CI never proved.
           #
           # ⚠ THESE TWO ARE THE ONE CLAIM IN THIS FILE THAT A RUNNER SWAP CAN BREAK
-          # SILENTLY. Nothing compares the two labels: `avrea-ubuntu-latest-2-vcpu`
+          # SILENTLY. Nothing compares the two labels: `avrea-ubuntu-latest-8-vcpu`
           # here and whatever ci.yml's ubuntu leg resolves to there are two strings
-          # in two files, and a vendor change that moves only one of them leaves
-          # both green while shipping a different baseline than CI tested. If either
-          # label changes, change the other in the same commit.
+          # in two files, and a vendor change or a SIZE change that moves only one of
+          # them leaves both green while shipping a different baseline than CI tested.
+          # If either label changes, change the other in the same commit — and note
+          # that a size change counts, not just a vendor change. Both moved together
+          # here, and that pairing is the reason this sentence exists.
           #
-          # `avrea-windows-latest-2-vcpu` is the same family as ci.yml's Windows leg.
-          # It is NOT in Avrea's published label table (which lists a pinned
-          # `avrea-windows-2025-2-vcpu`), so it was PROBED before being trusted:
-          # run `49998156060` (PR #309) had it pick up a runner and complete. An
-          # unknown label leaves a job QUEUED forever rather than failing, which is
-          # why a docs table neither confirms nor denies a label.
-          - os: avrea-windows-latest-2-vcpu
+          # `avrea-windows-latest-8-vcpu` and `avrea-ubuntu-latest-8-vcpu` are the
+          # same family as ci.yml's legs. NEITHER `-8-vcpu` form is in Avrea's
+          # published label table (which lists a pinned `avrea-windows-2025-8-vcpu`),
+          # so both were PROBED before being trusted: run `50007609765` (PR #311) had
+          # each pick up a runner and complete, and the ubuntu one reported 29 GB RAM
+          # and 233 GB free. An unknown label leaves a job QUEUED forever rather than
+          # failing, which is why a docs table neither confirms nor denies a label.
+          #
+          # The size is not cosmetic here either: 2 vCPU / 8 GB ran out of disk and
+          # memory on the SAME workspace in CI (see `docs/agents/repo-gotchas.md`),
+          # and a release build is a strictly larger job than a test build — release
+          # profile plus tauri bundling on top. A leg that could not finish `cargo
+          # test` is not a leg that can ship.
+          - os: avrea-windows-latest-8-vcpu
             args: ""
-          - os: avrea-ubuntu-latest-2-vcpu
+          - os: avrea-ubuntu-latest-8-vcpu
             args: ""
 
           # ----------------------------------------------------------------

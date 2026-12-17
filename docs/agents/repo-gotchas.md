@@ -1058,8 +1058,22 @@ have a named mechanism, and re-running reproduces them — so the honest
 instruction is the opposite: the leg is BROKEN on this runner until the size or
 the network path changes.
 
-**The remedy is size, and it is the same lever for all three symptoms.** Avrea's
-table offers `avrea-ubuntu-latest-8-vcpu` (8 vCPU / 32 GB) and
-`avrea-windows-2025-8-vcpu` (8 vCPU / 32 GB). Nothing here needs Avrea support:
-the resource exhaustion is on the job's own graph, and the label is the switch.
-Re-measure at the size you choose rather than assuming the number.
+**The remedy is size, and it is now APPLIED — at 8 vCPU / 32 GB on all three legs.**
+`avrea-ubuntu-latest-8-vcpu`, `avrea-windows-latest-8-vcpu` and
+`avrea-macos-latest-8-vcpu`. Both new labels were probed (run `50007609765`,
+PR #311, throwaway) before being trusted, and the ubuntu runner reported **29 GB
+RAM and 233 GB free** — against the 8 GB / ~82 GB the failing runs had.
+
+`avrea-windows-latest-8-vcpu` has **no row in Avrea's table at all** and still
+resolved, while the table's own `avrea-windows-2025-8-vcpu` did too. So the table
+is untrustworthy in both directions, not merely incomplete — and trusting it would
+have pinned a YEAR (`avrea-windows-2025-*`), inheriting the `macos-14`-style
+brownout the `release.yml` comments warn about.
+
+**The `Shell scripts`, `create-release` and `publish` jobs stayed at 2 vCPU on
+purpose.** They run bash guards and `gh`/`git` steps — no compiler, no test suite —
+so there is nothing for the room to be for. Sizing up work that needs no room buys
+cost and proves nothing; the size follows the workload, not the vendor's menu.
+
+**If a leg goes red on capacity again, re-measure before resizing.** The graph is
+on the job's Metrics tab; read it rather than inferring from a stack trace.

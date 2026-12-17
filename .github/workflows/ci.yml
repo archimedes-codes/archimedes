@@ -123,17 +123,35 @@ jobs:
     # and it needs a decision about whether an untrusted fork gets a Linux verdict at
     # all. Left as a named, sized gap rather than a silent one.
     #
-    # All four labels below were PROBED rather than read off a docs table (run
-    # `49998156060`, PR #309, throwaway): `avrea-ubuntu-latest-2-vcpu`,
-    # `avrea-windows-latest-2-vcpu` and `avrea-macos-latest-8-vcpu` each picked up
-    # a runner and completed. That mattered because the two `-latest` forms are NOT
-    # in Avrea's published label tables (Windows is tabled as a pinned
-    # `avrea-windows-2025-*`, macOS as `avrea-macos-26-*`/`27-*`) — and an unknown
-    # label leaves a job QUEUED forever rather than failing, so "the docs do not
-    # list it" is evidence of nothing and a probe is the only honest answer.
+    # EVERY LABEL BELOW WAS PROBED, TWICE, AND NEITHER ROUND WAS OPTIONAL. Run
+    # `49998156060` (PR #309) proved the `-2-vcpu` forms; run `50007609765` (PR
+    # #311) proved the `-8-vcpu` forms this file now uses. Both matters because the
+    # `-latest` forms are NOT in Avrea's published tables (Windows is tabled as a
+    # pinned `avrea-windows-2025-*`, macOS as `avrea-macos-26-*`/`27-*`) — and an
+    # unknown label leaves a job QUEUED forever rather than failing, so "the docs do
+    # not list it" is evidence of nothing and a probe is the only honest answer.
+    #
+    # `avrea-windows-latest-8-vcpu` is the interesting one: it has NO row in the
+    # table at all, yet it resolved. That is what makes the table untrustworthy in
+    # both directions rather than merely incomplete — had this file trusted the
+    # table it would have pinned `avrea-windows-2025-8-vcpu` instead and inherited
+    # a year that dies under it, the exact failure the `macos-14` note below warns
+    # about.
+
+    # ⚠ 8 vCPU / 32 GB IS A MEASUREMENT, NOT A DEFAULT. The 2-vCPU / 8 GB size ran
+    # out of BOTH disk and memory on this workspace: the Linux leg died at link
+    # time (`ld terminated with signal 7 [Bus error]`), the Windows leg failed six
+    # loopback MCP tests, and a temp-dir census reddened behind both. The failing
+    # job's Metrics tab read **Disk max 100 %, Memory max 90 %** — one cause, three
+    # symptoms. Probed at the new size: 29 GB RAM and 233 GB free (`nproc`,
+    # `free -g`, `df -h /` on the probe runner).
+    #
+    # Read `docs/agents/repo-gotchas.md`'s "Avrea is not a drop-in" section before
+    # sizing DOWN again, and do not "fix" a capacity failure by cutting tests — a
+    # narrower run hides it until a release.
     runs-on: ${{
-      matrix.os == 'ubuntu-latest'  && 'avrea-ubuntu-latest-2-vcpu' ||
-      matrix.os == 'windows-latest' && 'avrea-windows-latest-2-vcpu' ||
+      matrix.os == 'ubuntu-latest'  && 'avrea-ubuntu-latest-8-vcpu' ||
+      matrix.os == 'windows-latest' && 'avrea-windows-latest-8-vcpu' ||
       matrix.os == 'macos-latest'   && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'avrea-macos-latest-8-vcpu' || 'macos-latest') ||
       matrix.os
       }}
