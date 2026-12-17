@@ -148,18 +148,34 @@ describe("useChatMemories.update", () => {
     );
     // The OTHER row is untouched, and the row's `createdAt` rides along — a body
     // edit does not re-stamp when the memory was written.
+    //
+    // THE FIXTURE IS READ BY THE ROW IT NAMES, not by position: `TWO_ROWS` is
+    // NEWEST-FIRST and the fixture is `row(2, …)` then `row(1, …)`, so the `id: 2`
+    // row is `TWO_ROWS[0]` and `TWO_ROWS[1]` is the `id: 1` row this case is EDITING.
+    // Comparing the untouched row against `TWO_ROWS[1]` compared it against the row
+    // being edited, which is why it reddened with the edited row on the left and the
+    // pristine one on the right. Deep equality against the fixture row is what says
+    // "byte-identical" — a per-field check would pass on a row that had gained a key
+    // or lost one.
     expect(useChatMemories.getState().memories.find((r) => r.id === 2)).toEqual(
-      TWO_ROWS[1],
+      TWO_ROWS[0],
     );
     expect(useChatMemories.getState().memories.find((r) => r.id === 1)?.createdAt).toBe(
-      TWO_ROWS[0]!.createdAt,
+      TWO_ROWS[1]!.createdAt,
     );
-    settle(row(1, "retyped by hand", TWO_ROWS[0]!.createdAt));
+    settle(row(1, "retyped by hand", TWO_ROWS[1]!.createdAt));
     await inflight;
     // The ANSWERED row wins, so the store's copy is the table's copy.
-    expect(useChatMemories.getState().memories[0]).toEqual(
-      row(1, "retyped by hand", TWO_ROWS[0]!.createdAt),
-    );
+    //
+    // READ BY ID, NOT BY POSITION. `memories` is NEWEST-FIRST and an edit does not
+    // re-sort, so the edited `id: 1` row is the SECOND entry, not `[0]`; indexing
+    // `[0]` here compared it against the untouched `id: 2` row.
+    expect(
+      useChatMemories.getState().memories.find((r) => r.id === 1),
+    ).toEqual(row(1, "retyped by hand", TWO_ROWS[1]!.createdAt));
+    // And the ORDER is the verb's, untouched by the edit — the same property the
+    // component's row test asserts of the rendered list.
+    expect(useChatMemories.getState().memories.map((r) => r.id)).toEqual([2, 1]);
     expect(mocked.update).toHaveBeenCalledWith(1, "retyped by hand");
   });
 
@@ -296,13 +312,18 @@ describe("useChatMemories declares NO writing door", () => {
     // behind it (`commands/chat_memories.rs`'s header says so of its own four
     // commands, and `src/lib/tauri.test.ts` pins the wrapper set the same way).
     const keys = Object.keys(useChatMemories.getState());
+    // THE EXPECTED LIST IS WRITTEN IN SORT ORDER, because that is what `sort()`
+    // produces and a literal in any other order reddens on a store with exactly the
+    // right keys. `loading` precedes `memories` ("loadi" < "memori" at the fourth
+    // character), which is the order this list used to have them the wrong way
+    // round.
     expect(keys.sort()).toEqual([
       "clearAll",
       "clearError",
       "error",
       "load",
-      "memories",
       "loading",
+      "memories",
       "remove",
       "update",
     ]);

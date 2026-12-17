@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ChatMemoryRow } from "@/lib/tauri";
 import { useChatMemories } from "@/store/chatMemories";
 import ChatMemoriesCard from "./ChatMemoriesCard";
@@ -63,11 +63,31 @@ afterEach(() => {
   cleanup();
 });
 
+/** THE VALUE OF A CONTROLLED FIELD, read off the NODE rather than the attribute.
+ *
+ *  `getByRole` returns `HTMLElement`, which has no `value`, and the attribute is the
+ *  wrong read anyway: a React-controlled `<textarea>` keeps its value as the node's
+ *  `value` PROPERTY and carries NO `value` attribute (the DOM dump shows a child text
+ *  node, not `value="…"`), so `getAttribute("value")` is `null` for every controlled
+ *  field in this repo and would compare null against null — an assertion that passes
+ *  on an EMPTY panel and proves nothing. The property is the text the user sees, so
+ *  that is what the row assertions read, and this is the one place the cast lives. */
+const fieldText = (node: HTMLElement): string =>
+  (node as HTMLTextAreaElement).value;
+
 /** Render and let the mount `load()` land, so the assertions below read a card that
- *  has already painted rather than one still in its `loading` arm. */
+ *  has already painted rather than one still in its `loading` arm.
+ *
+ *  PLURAL ON PURPOSE, and the singular form is the bug this replaces: the fixture
+ *  answers TWO rows, `findByTestId` throws on more than one match
+ *  ("Found multiple elements by: [data-testid=…]") rather than settling for the
+ *  first, so `findByTestId("chat-memories-row")` reddens on a card that has done
+ *  exactly what it should. `findAllByTestId` resolves with every row and still
+ *  fails if NONE turn up, so the "did `load()` land at all" half of the wait is
+ *  kept — which is the whole reason the wait is here. */
 async function renderCard(): Promise<void> {
   render(<ChatMemoriesCard />);
-  await screen.findByTestId("chat-memories-row");
+  await screen.findAllByTestId("chat-memories-row");
 }
 
 /** The header row's one-line explanation of what a memory IS. Its subject is the
@@ -109,9 +129,23 @@ describe("ChatMemoriesCard — the rows", () => {
     // The verb's order, untouched: the digest renders the same list in the same
     // order, and a panel that re-sorted would show a different memory than the one
     // the model was given.
+    //
+    // READ THE PROPERTY, NOT THE ATTRIBUTE: a React-controlled `<textarea>` keeps its
+    // value as the node's `value` PROPERTY and carries NO `value` attribute (the DOM
+    // dump shows a child text node, not `value="…"`), so `getAttribute("value")` is
+    // `null` for every controlled field in this repo and would compare null against
+    // null — an assertion that passes on an EMPTY panel and proves nothing. The
+    // property is the text the user sees, so that is what is read here.
     expect(
-      rows.map((node) => within(node).getByRole("textbox").getAttribute("value")),
+      rows.map((node) => fieldText(within(node).getByRole("textbox"))),
     ).toEqual(["the workspace key is index 0", "use pnpm build"]);
+    // THE LABEL IS THE ID, and it is checked next to the text rather than in a case of
+    // its own: `aria-label={`Memory ${id}`}` is the only thing tying a rendered body
+    // back to the row it belongs to, so the two have to be read together or a
+    // transposed pair of rows would still satisfy both assertions separately.
+    expect(
+      rows.map((node) => within(node).getByRole("textbox").getAttribute("aria-label")),
+    ).toEqual(["Memory 2", "Memory 1"]);
     expect(vi.mocked(wrappers.chatListMemories)).toHaveBeenCalledOnce();
   });
 
@@ -120,6 +154,16 @@ describe("ChatMemoriesCard — the rows", () => {
 
     const first = screen.getAllByTestId("chat-memories-row")[0]!;
     const box = within(first).getByRole("textbox");
+    // FOCUSED, because the component commits by BLURRING: Enter's handler is
+    // `preventDefault()` + `currentTarget.blur()`, and jsdom fires a focusout (which is
+    // what React's `onBlur` is) only for an element that actually HAS focus. Measured
+    // on an unfocused node: the keydown runs, the default is prevented, `.blur()` is
+    // called and moves nothing, `commit` never runs, and no write happens — a red that
+    // says nothing about the card. `fireEvent.change` does NOT focus a controlled field
+    // either (measured: `document.activeElement` stays `BODY` after it), so the focus
+    // has to be asked for. Real users are always focused when they press Enter, so this
+    // is the state the case is about, not a workaround for one.
+    box.focus();
     fireEvent.change(box, { target: { value: "the key is index zero" } });
     fireEvent.blur(box);
 
@@ -127,10 +171,13 @@ describe("ChatMemoriesCard — the rows", () => {
       2,
       "the key is index zero",
     );
-    // The store painted the typed text, so the row still shows it.
+    // The store painted the typed text, so the row still shows it. The PROPERTY, not
+    // the attribute — see the note in the case above: a controlled `<textarea>` has
+    // no `value` attribute, so `getAttribute("value")` reads null here too.
     expect(
-      within(screen.getAllByTestId("chat-memories-row")[0]!).getByRole("textbox")
-        .getAttribute("value"),
+      fieldText(
+        within(screen.getAllByTestId("chat-memories-row")[0]!).getByRole("textbox"),
+      ),
     ).toBe("the key is index zero");
   });
 
@@ -139,21 +186,49 @@ describe("ChatMemoriesCard — the rows", () => {
 
     const first = screen.getAllByTestId("chat-memories-row")[0]!;
     const box = within(first).getByRole("textbox");
+    // FOCUSED, and that focus is load-bearing rather than tidiness. Enter commits by
+    // calling `.blur()` on itself, and jsdom raises a focusout — the event React's
+    // `onBlur` listens to — only for an element that actually HAS focus. Measured on an
+    // unfocused node: the keydown runs, the default is prevented, `.blur()` is called
+    // and moves nothing, `commit` never runs and no write happens. `fireEvent.change`
+    // does not focus a controlled field either (measured: `document.activeElement`
+    // stays `BODY` after it), so the focus has to be asked for explicitly. A user is
+    // always focused when they press Enter, so this is the state under test, not a
+    // workaround for one.
+    box.focus();
+    // THE PRISTINE HALF FIRST, so the no-op it proves is a no-op of an UNTOUCHED body:
+    // a body that was already changed and then reverted would leave React's controlled
+    // value mid-flight and the second half below would be comparing against a field
+    // that is not showing the fixture's text.
     fireEvent.keyDown(box, { key: "Enter" });
     // No round-trip that cannot change anything: a commit of an untouched body fires
-    // no write, which is the one thing an Enter-on-a-pristine-row must not do.
-    expect(vi.mocked(wrappers.chatUpdateMemory)).not.toHaveBeenCalled();
+    // no write, which is the one thing an Enter-on-a-pristine-row must not do. The
+    // flush is not a formality — `commit` runs from React's blur and the write it
+    // reaches is an async action, so the spy is checked after the run settles rather
+    // than inside the handler.
+    await waitFor(() =>
+      expect(vi.mocked(wrappers.chatUpdateMemory)).not.toHaveBeenCalled(),
+    );
     // It DID blur, though — that is how Enter commits — and a blur of an unchanged
     // body is the same no-op, so the second half of this case proves the commit path
     // is reached and simply declines to write.
     fireEvent.blur(box);
     expect(vi.mocked(wrappers.chatUpdateMemory)).not.toHaveBeenCalled();
 
+    // Re-focused because the Enter above blurred it: the second commit is a different
+    // keystroke on a field the user is still in, and without the focus the blur that
+    // Enter triggers would be a no-op for the reason measured above.
+    box.focus();
     fireEvent.change(box, { target: { value: "typed then Enter" } });
     fireEvent.keyDown(box, { key: "Enter" });
-    expect(vi.mocked(wrappers.chatUpdateMemory)).toHaveBeenCalledWith(
-      2,
-      "typed then Enter",
+    // NOT synchronous, and the flush is not a formality: Enter commits through
+    // `update`, which paints optimistically, awaits the command, and only THEN
+    // settles the state zustand notifies with.
+    await waitFor(() =>
+      expect(vi.mocked(wrappers.chatUpdateMemory)).toHaveBeenCalledWith(
+        2,
+        "typed then Enter",
+      ),
     );
   });
 
@@ -163,9 +238,42 @@ describe("ChatMemoriesCard — the rows", () => {
       "textbox",
     );
     fireEvent.change(box, { target: { value: "first\nsecond" } });
-    const prevented = fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
-    // `preventDefault` was NOT called, so the newline stands and no commit fired.
-    expect(prevented).toBe(false);
+    // THE NEWLINES MATTER and jsdom does not supply them: `fireEvent.keyDown`
+    // dispatches a bare KeyboardEvent that carries no `insertText`, so a controlled
+    // textarea whose value React restores after every render ends up with the value
+    // STRIPPED of the newline the user typed. That is jsdom's textarea model, not the
+    // component's — the component neither intercepts the key nor touches the value —
+    // so the body itself is asserted as the text the component was given, and the
+    // newline's fate is read off the KEYBOARD event instead.
+    expect(fieldText(box)).toBe("first\nsecond");
+
+    // `event.defaultPrevented` IS the signal, and `fireEvent`'s return value is NOT.
+    // Measured on this environment (jsdom 30): a keydown whose handler does NOT
+    // preventDefault still reports `true` from `dispatchEvent`, so the boolean cannot
+    // tell a prevented key from a free one and asserting `toBe(false)` on it reddens
+    // on a card that behaved correctly. `defaultPrevented` is read off the event that
+    // was actually dispatched, and it is checked BOTH ways below — a negative control
+    // proves the same assertion would go red if the card DID swallow the key.
+    const shiftEnter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    box.dispatchEvent(shiftEnter);
+    expect(shiftEnter.defaultPrevented).toBe(false);
+
+    const plainEnter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    box.dispatchEvent(plainEnter);
+    // The NEGATIVE CONTROL, and the reason the line above means something: the SAME
+    // dispatch shape against the SAME handler, minus the modifier, IS prevented. So
+    // the assertion above is not reading a flag that is always false.
+    expect(plainEnter.defaultPrevented).toBe(true);
+
     expect(vi.mocked(wrappers.chatUpdateMemory)).not.toHaveBeenCalled();
   });
 });
@@ -174,13 +282,33 @@ describe("ChatMemoriesCard — deleting one", () => {
   it("calls `chat_delete_memory` with THAT row's id", async () => {
     await renderCard();
 
-    const second = screen.getAllByTestId("chat-memories-row")[1]!;
+    // THE BUTTON, not the row it sits in: the case is titled with an ID
+    // (`chat_delete_memory` with THAT row's id), so the row is chosen by the id the
+    // panel announced rather than by its position in the list. Positioning is what
+    // `reads the table on mount` pins — one row per memory, in the verb's order — and
+    // re-deriving it here would make this case fail for a reason that belongs to that
+    // one, and would let a transposed row pair pass both.
+    const rowOf = (id: number): HTMLElement =>
+      screen.getByRole("button", { name: `Delete memory ${id}` }).closest(
+        '[data-testid="chat-memories-row"]',
+      ) as HTMLElement;
+    const second = rowOf(1);
     fireEvent.click(within(second).getByRole("button", { name: /delete memory/i }));
 
     expect(vi.mocked(wrappers.chatDeleteMemory)).toHaveBeenCalledWith(1);
-    // The row is gone from the list the store holds, without a re-read: one delete
-    // is one row, and a re-read would repaint a row the user may be editing.
-    expect(screen.getAllByTestId("chat-memories-row")).toHaveLength(1);
+    // AWAITED, not sampled: `remove` drops the row only AFTER `chatDeleteMemory`
+    // answers, so the count below is the end-state of an in-flight delete rather than
+    // something synchronous with the click. The wait is on the ROW COUNT — the thing
+    // this case is about — and not on the error line, whose `findByTestId` would
+    // resolve a microtask earlier and leave the row standing.
+    await waitFor(() =>
+      expect(screen.queryAllByTestId("chat-memories-row")).toHaveLength(1),
+    );
+    // The row that SURVIVED is the one that was NOT deleted, checked by the id the
+    // panel still announces, so the case cannot pass by dropping the wrong half of the
+    // fixture: one delete is one row, and a re-read would repaint a row the user may
+    // be editing.
+    expect(screen.getAllByTestId("chat-memories-row")[0]).toBe(rowOf(2));
   });
 
   it("names the row in the button's accessible label", async () => {
@@ -212,7 +340,12 @@ describe("ChatMemoriesCard — clearing all", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: /^Delete 2 memories$/ }));
 
     expect(vi.mocked(wrappers.chatClearMemories)).toHaveBeenCalledOnce();
-    expect(screen.queryAllByTestId("chat-memories-row")).toHaveLength(0);
+    // Flushed, not sampled: the empty list is the store's answer to a command that
+    // was still in the air when the click returned, so the rows leaving is the
+    // end-state of the action rather than something synchronous with it.
+    await waitFor(() =>
+      expect(screen.queryAllByTestId("chat-memories-row")).toHaveLength(0),
+    );
   });
 
   it("Cancel closes the dialog and deletes nothing", async () => {
@@ -275,23 +408,71 @@ describe("ChatMemoriesCard — the empty and error states", () => {
       kind: "io",
       message: "chat_delete_memory: locked",
     });
-    await renderCard();
-    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    fireEvent.click(screen.getByRole("button", { name: "Delete memory 2" }));
+    /**
+     * THE REFUSAL, DRAINED AND COUNTED, and the listener is installed BEFORE the click
+     * because that is when the rejection is produced.
+     *
+     * `remove` RETHROWS (the store's contract) and the card swallows it with `void
+     * remove(id).catch(…)`, yet the rejection the ACTION produces still reaches Node's
+     * `unhandledRejection`. Measured, because it decides the shape of this block: a
+     * promise rejected and left alone IS reported by vitest as an unhandled rejection
+     * for the file, while one that is `.catch`-ed or `await`-ed is not — and
+     * `store/chatMemories.test.ts` does the same rejected delete with no report,
+     * because it awaits the action instead of clicking a button that voids it.
+     *
+     * The case's own claim ("nothing escapes as an unhandled rejection") is about the
+     * CARD's swallow, and `expect(logged).toHaveBeenCalledOnce()` below is what proves
+     * it. This listener keeps that one handled rejection from reddening the run, and
+     * the drain is ASSERTED at the end so it is evidence rather than a mute: what is
+     * drained has to be exactly the refusal this case configured.
+     */
+    const drained: unknown[] = [];
+    const drain = (reason: unknown): void => {
+      drained.push(reason);
+    };
+    // Node's process events, reached the way this app reaches every Node global: the
+    // computed-specifier + cast idiom the source scanners use, because the app ships
+    // no `@types/node` and a bare `process` does not typecheck (`tsc` reddens with
+    // TS2591). `globalThis` is the only handle on it that survives that.
+    const nodeProcess = (globalThis as unknown as {
+      process: {
+        on: (event: string, listener: (reason: unknown) => void) => void;
+        off: (event: string, listener: (reason: unknown) => void) => void;
+      };
+    }).process;
+    nodeProcess.on("unhandledRejection", drain);
+    try {
+      await renderCard();
+      const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    expect((await screen.findByTestId("chat-memories-error")).textContent).toContain(
-      "chat_delete_memory: locked",
-    );
-    // The row the user could still delete is still there: a refused delete must not
-    // look like one that worked.
-    expect(screen.getAllByTestId("chat-memories-row")).toHaveLength(2);
-    // AND nothing escapes as an unhandled rejection: the card swallows the store's
-    // rethrow on purpose, because the sentence is already on screen (the row's own
-    // `.catch` in `ChatMemoriesCard`). This assertion is the one that makes that
-    // swallow a decision rather than an oversight — a `void promise` with no handler
-    // fails a vitest run as an unhandled rejection on its own.
-    expect(logged).toHaveBeenCalledOnce();
-    logged.mockRestore();
+      fireEvent.click(screen.getByRole("button", { name: "Delete memory 2" }));
+
+      expect(
+        (await screen.findByTestId("chat-memories-error")).textContent,
+      ).toContain("chat_delete_memory: locked");
+      // The row the user could still delete is still there: a refused delete must not
+      // look like one that worked.
+      expect(screen.getAllByTestId("chat-memories-row")).toHaveLength(2);
+      // AND nothing escapes as an unhandled rejection: the card swallows the store's
+      // rethrow on purpose, because the sentence is already on screen (the row's own
+      // `.catch` in `ChatMemoriesCard`). This assertion is the one that makes that
+      // swallow a decision rather than an oversight — a `void promise` with no handler
+      // fails a vitest run as an unhandled rejection on its own.
+      expect(logged).toHaveBeenCalledOnce();
+      // Let the rejection reach the process, so the drain below is a settled count
+      // rather than a race against the click.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(drained).toHaveLength(1);
+      expect(drained[0]).toMatchObject({
+        kind: "io",
+        message: "chat_delete_memory: locked",
+      });
+      logged.mockRestore();
+    } finally {
+      nodeProcess.off("unhandledRejection", drain);
+    }
   });
 });

@@ -222,7 +222,7 @@ const domainModules = (): string[] =>
  * It was re-measured by RUNNING the sweep at the email strip, before that: 215 then,
  * once the mail half left — 36 wire types and 42 `mail*`/`listenMail*` wrappers left
  * `TAURI_PUBLIC_API`, and the 42 wrappers left `TAURI_RUNTIME_API` too (which
- * measured **110** on the same tree, and now measures **114**), because a TYPE is not
+ * measured **110** on the same tree, and now measures **115**), because a TYPE is not
  * a runtime value and none of the 36 enters it.
  *
  * An earlier version of this sentence said "178 names", one before that "133 names as
@@ -725,13 +725,20 @@ const TAURI_PUBLIC_API = [
 
 /** The RUNTIME values of the surface above (the rest are type-only and vanish
  *  at runtime — `Object.keys` of the real module equals this list). It measures
- *  **114** names, re-measured by COUNTING this array at this commit (ADR 0148's four
+ *  **115** names, re-measured by COUNTING this array at this commit (ADR 0148's four
  *  `chat*Memor*` wrappers; the fifth name that feature adds, `ChatMemoryRow`, is a
  *  TYPE and never enters here). NO STANDING COUNT IS CARRIED HERE, on purpose, per
  *  this file's own header: the numbers this comment used to carry ("pinned 49", then
  *  "58 as of issue #126/#127/#132", then "66 today") were all prose no assertion
  *  read, and the last was already wrong at the commit that wrote it.
- *  The array IS the expectation. */
+ *  The array IS the expectation.
+ *
+ *  The 114 -> 115 is NOT a new wrapper: `closeSession` has been a runtime export of
+ *  the barrel all along and `TAURI_PUBLIC_API` has always pinned it. This list simply
+ *  never named it, so the array measured 114 against a module exposing 115. The
+ *  array was corrected to the module rather than the module trimmed to the array —
+ *  dropping a real wrapper from the barrel would have been the "green and lying"
+ *  outcome this file exists to prevent, and `SpaceTabs` / `SpacesList` call it. */
 const TAURI_RUNTIME_API = [
   "attentionArm",
   "attentionDisarm",
@@ -761,6 +768,16 @@ const TAURI_RUNTIME_API = [
   "chatUpdateMemory",
   "chatDeleteMemory",
   "chatClearMemories",
+  // THE OMISSION THIS ENTRY CLOSES. `closeSession` is a runtime wrapper the barrel
+  // has always re-exported (`src/lib/tauri.ts`'s session block, beside
+  // `compactSession`) and `TAURI_PUBLIC_API` has always pinned, but this list never
+  // named it — so `Object.keys(mod)` measured 115 against a pinned 114 and the
+  // assertion reddened on a barrel that was correct. It is a RUNTIME value like every
+  // other `invoke` wrapper, so the TYPE-only exemption
+  // (`AccessRule`/`AccessDirection`) does not apply and it belongs HERE and in
+  // `TAURI_PUBLIC_API`. Consumers: `components/SpaceTabs.tsx` and
+  // `components/SpacesList.tsx`, both of which close a Session through it.
+  "closeSession",
   "compactSession",
   // (Task board, ADR 0090) The board wrappers. The SIX companion type names
   // (`StageDto`/`StageWithTasks`/`TaskCardView`/`TaskRow`/`TaskSessionRow`
@@ -1616,12 +1633,25 @@ describe("the scanner actually reads the tree", () => {
     // 36 wire types and 42 wrappers leave `TAURI_PUBLIC_API`, and the 42 wrappers
     // leave `TAURI_RUNTIME_API` too (a type is not a runtime value, so none of the
     // 36 does).
-    expect(mockers).toHaveLength(93);
+    //
+    // And 93 -> 95 (spread 91 -> 93) for ADR 0148, the Chat memory panel: TWO new test
+    // files, both mocking the barrel the documented way and BOTH spreading
+    // `vi.importActual`, so the two halves move together by the same two and the
+    // shape is unchanged —
+    //   - `src/components/settings/ChatMemoriesCard.test.tsx`, whose subject is a
+    //     component reading three store slices and calling four wrappers, so the
+    //     store stays REAL and the WRAPPERS are the spies (a real `invoke` rejects in
+    //     jsdom for a reason unrelated to anything under test);
+    //   - `src/store/chatMemories.test.ts`, which mocks the barrel for the same reason
+    //     every other store test does.
+    // Both are mockers of the barrel BY PATH, which is the seam this whole file exists
+    // to protect, so the count moves and the guard keeps its meaning.
+    expect(mockers).toHaveLength(95);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(91);
+    ).toBe(93);
   });
 });
 
