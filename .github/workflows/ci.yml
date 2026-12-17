@@ -149,6 +149,27 @@ jobs:
     # Read `docs/agents/repo-gotchas.md`'s "Avrea is not a drop-in" section before
     # sizing DOWN again, and do not "fix" a capacity failure by cutting tests — a
     # narrower run hides it until a release.
+
+    #
+    # ⚠ WHAT THIS JOB IS ACTUALLY FOR, which is NOT speed — read this before
+    # "simplifying" the label. GitHub's free MacCloud arm64 pool DROPS
+    # `macos-latest` jobs after 15 minutes with `The job was not acquired by Runner
+    # of type hosted even after multiple attempts`, ZERO steps executed. The
+    # workaround that landed as `ac5f8160` before Avrea (routing the same-repo leg
+    # to `warp-macos-26-arm64-6x`) exists for exactly that. Moving to Avrea's macOS
+    # runners is the fix, and the required-check NAME is preserved so the ruleset
+    # does not notice.
+    #
+    # MEASURED, because the version behind the alias is load-bearing and was a
+    # moving target: `avrea-macos-latest-8-vcpu` resolves to **macOS 26.5.1, arm64**
+    # (probed with `sw_vers` on the runner, run `50009776665`). Avrea's docs
+    # describe `-latest` as "currently pointing to macOS 26" — the same class of
+    # prose claim about a moving alias that this repo has been burned by twice now.
+    #
+    # So there is NO need to pin `avrea-macos-26-8-vcpu` to escape a macOS 27 pool:
+    # `-latest` is already 26. If Avrea moves it forward, the pinned
+    # `avrea-macos-26-8-vcpu` label is the lever, and re-probe with `sw_vers`
+    # rather than trusting the alias to stay put.
     runs-on: ${{
       matrix.os == 'ubuntu-latest'  && 'avrea-ubuntu-latest-8-vcpu' ||
       matrix.os == 'windows-latest' && 'avrea-windows-latest-8-vcpu' ||
