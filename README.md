@@ -25,6 +25,30 @@ And under the hood, it's a fast, lightweight **native Rust + Tauri 2 desktop app
 
 ---
 
+## See It Running
+
+<p align="center">
+  <img src="docs/screenshots/board-v0.23.png" alt="The Archimedes Task Board: cards moving through Backlog, Research, Specify, Implement and Done, with a card in Implement carrying a live agent session, its session count and the cost that session has spent" width="960">
+</p>
+
+A card in *Implement* with an agent on it. Each card carries the sessions running against it and what they have cost, so you can see the work spend money while it happens.
+
+<p align="center">
+  <img src="docs/screenshots/session-sidecar-v0.23.png" alt="One open session's side panel: cost, active time, the git branch with its untracked and unstaged counts, and the agent's Todos checklist" width="360">
+</p>
+
+The side panel keeps the numbers beside the transcript — cost, active time, the branch you are on, and the agent's own checklist.
+
+<p align="center">
+  <img src="docs/screenshots/model-picker-v0.23.png" alt="The model picker's search dialog listing models from an OpenAI-compatible gateway and from an external ACP harness side by side" width="620">
+</p>
+
+Every model you have configured, plus any external harness's, in one searchable list. Switch mid-session without restarting anything.
+
+> Screenshots are named for the app version they show, and the board one is rendered from the real app against synthetic data — no real project, branch or spend figure. See [`docs/screenshots/`](docs/screenshots/) for how to refresh the set.
+
+---
+
 ## From Idea to Shipped Code (Not Just Another Chat Box)
 
 ```mermaid
