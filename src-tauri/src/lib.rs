@@ -733,6 +733,19 @@ pub fn run() {
             commands::chat::chat_list_sessions,
             commands::chat::chat_ensure_scratchpad_session,
             commands::chat::chat_promote_scratchpad_session,
+            // The Chat MEMORY PANEL's four commands: see, edit, delete, clear. A
+            // new subject file (ADR 0113's split-on-a-subject-boundary rule — the
+            // rule that gave `task_tags` its file beside `tasks` above), NOT four
+            // more names in `commands/chat.rs`, whose subject is the session
+            // lifecycle. Registered HERE in the SAME commit as their
+            // `src/lib/tauri/commands/chat_memories.ts` wrappers, because
+            // `scripts/check-commands.sh` reddens either half alone — and at this
+            // wave only the Rust half has landed, so it reports these four as
+            // registered-but-unconsumed on purpose until the panel ships.
+            commands::chat_memories::chat_list_memories,
+            commands::chat_memories::chat_update_memory,
+            commands::chat_memories::chat_delete_memory,
+            commands::chat_memories::chat_clear_memories,
             commands::scratchpad::scratchpad_ensure_session,
             commands::scratchpad::scratchpad_clear_session,
             commands::scratchpad::scratchpad_promote_session,

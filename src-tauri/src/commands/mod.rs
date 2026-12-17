@@ -10,6 +10,13 @@ pub mod autostart_launch;
 // The Chat Client Mode's three session commands (ADR 0135). Alphabetical: `chat`
 // sorts before `clipboard` (`h` < `l`).
 pub mod chat;
+// The Chat memory PANEL's four commands (list / update / delete / clear), and the
+// subject the Chat memory table gives them a file of their own — ADR 0113's
+// split-on-a-subject-boundary rule, the rule that gave `task_tags` its file beside
+// `tasks` below. Alphabetical: `chat` < `chat_memories` < `clipboard` on the
+// first differing character, `_` 0x5F being below `l` 0x6C — the same reasoning the
+// `task_tags`/`tasks` pair carries further down.
+pub mod chat_memories;
 pub mod clipboard;
 pub mod files;
 pub mod git;
