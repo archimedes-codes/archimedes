@@ -566,6 +566,31 @@ Signing is only half of it: a signature from a key the host does not trust is
 `NOKEY`, and installs exactly like no signature. The user-facing half is
 `sudo rpmkeys --import archimedes-rpm-key.asc`, and the README carries it.
 
+**`scripts/install.sh` is the automated form of that import, and a release that
+changes the key has to change it in three places, not two.** The script carries
+the expected fingerprint HARD-CODED (`EXPECTED_KEY_FP`) precisely so the check is
+not tautological — it compares the downloaded key against a value that did not
+come from the same download — which means a rotated key breaks the installer for
+every user until the constant moves with it. The three sites:
+
+1. `keys/archimedes-rpm-key.asc` (the committed public key),
+2. `EXPECTED_KEY_FP` in `scripts/install.sh`,
+3. the fingerprint printed in `README.md` and in this document.
+
+A release that rotates the key and updates only the file leaves every installer
+run refusing with `the downloaded key is NOT the release key`, which is the
+correct behaviour and the wrong outcome — it is a refusal, not a silent trust, so
+nothing breaks quietly. Proven to fire: pointing the script at a different key
+makes it exit 1 naming both fingerprints.
+
+Verify the trio before tagging:
+
+```sh
+grep -n 'EXPECTED_KEY_FP=' scripts/install.sh
+gpg --show-keys --with-colons keys/archimedes-rpm-key.asc | awk -F: '/^fpr/{print $10; exit}'
+bash scripts/install.sh --self-test   # the platform matrix, no network, no sudo
+```
+
 What was investigated and REJECTED as a shortcut: rpm 6 has three keyring
 backends (`%_keyring`: `rpmdb`, `fs`, and an experimental `openpgp` cert-dir),
 and Fedora 45's default here is `rpmdb` with the path `/usr/lib/sysimage/rpm/pubkeys/`
