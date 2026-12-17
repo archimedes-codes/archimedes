@@ -81,7 +81,10 @@ pub(super) async fn remember(
     })
     .await?;
     Ok(ToolResult::ok_text(
-        format!("remembered ({kept} of {} memories stored)", Db::MAX_CHAT_MEMORIES),
+        format!(
+            "remembered ({kept} of {} memories stored)",
+            Db::MAX_CHAT_MEMORIES
+        ),
         None,
     ))
 }

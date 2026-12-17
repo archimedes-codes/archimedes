@@ -191,16 +191,20 @@ async fn exec(
         // tenant, or a Supervisor with no workspace wired, cannot write a memory —
         // and `ok_or_else` puts that refusal on the error half the frame carries.
         "remember" => {
-            memories::remember(db, ctx.workspace_key.as_deref().ok_or_else(|| {
-                HostToolError::Invalid {
-                    message: "`remember` needs a Chat workspace scope, and this frame's \
+            memories::remember(
+                db,
+                ctx.workspace_key
+                    .as_deref()
+                    .ok_or_else(|| HostToolError::Invalid {
+                        message: "`remember` needs a Chat workspace scope, and this frame's \
                               Session has none — a memory belongs to one Chat workspace, \
                               so a Task Assistant or Space Scratchpad Session (or a \
                               Supervisor with no data dir wired) cannot write one"
-                        .to_string(),
-                }
-            })?, params)
-                .await
+                            .to_string(),
+                    })?,
+                params,
+            )
+            .await
         }
         // The ONE verb whose subject is the calling Session, so the ONE verb the
         // frame identity is threaded into. The board verbs above take a card id from
