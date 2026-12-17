@@ -980,3 +980,61 @@ on a feature branch** (`gh workflow run` → `HTTP 404: workflow … not found o
 default branch`), so a throwaway must ride `pull_request`; and **never make a
 probe job a required check**, because a job that never gets a runner is Pending
 and would block the merge gate.
+
+## Avrea is not a drop-in for every leg, and two of them measured RED
+
+The label swap is a one-line change per job and the docs call it a drop-in. Two
+legs disagree, both **measured on this repo** and neither caused by the label
+edit — both are properties of the runner. `main`'s own pre-swap run
+(`49924706340`) is green on all three; the converted runs are not.
+
+**1. The 2-vCPU Linux leg dies at LINK time, not at test time.**
+
+```
+collect2: fatal error: ld terminated with signal 7 [Bus error], core dumped
+error: could not compile `archimedes` (test "provider_gcloud_adc") due to 1 previous error
+##[error]Process completed with exit code 101.
+```
+
+A `Bus error` from the linker is not a code defect — it is the process being
+killed while mapping objects, which is what memory/disk pressure looks like at
+that stage. `archimedes-codes/fulcrum` hit the same class on the same label
+(`##[error]No space left on device`), and this repo's `target/` is far larger
+than fulcrum's, so 2 vCPU / 8 GB is the wrong size for a workspace this size.
+Avrea's table offers `avrea-ubuntu-latest-8-vcpu` (8 vCPU / 32 GB) for exactly
+this. **Do not "fix" it in the workflow by cutting tests** — the failure is
+capacity, and a narrower test run would hide it until a release.
+
+**2. The Windows leg's loopback MCP tests cannot reach their own listener.**
+
+Six tests in `archimedes-codes-harness-mcp` fail, every one with the same shape:
+
+```
+thread 'http::tests::http_exact_request_bytes_on_the_wire' panicked
+tools/list answers: "error sending request for url (http://127.0.0.1:55457/mcp)"
+test result: FAILED. 122 passed; 6 failed
+```
+
+The failing six are `http_exact_request_bytes_on_the_wire`,
+`http_json_response_round_trip`,
+`http_oauth_token_carries_the_bearer_prefix_on_the_wire`,
+`http_response_to_result_shape_branches`, `http_session_id_is_resent` and
+`http_sse_response_round_trip`. They bind a listener on `127.0.0.1` and then
+request it over HTTP; the request never arrives, which is consistent with the
+runner routing loopback through the same pull-through proxy that replaces
+crates.io (§ above — Avrea intercepts at the network layer, and
+`NODE_USE_SYSTEM_CA`/`cache.avrea.com` resolving only inside the runner is the
+same family of behaviour). All six pass on GitHub-hosted Windows.
+
+**Neither entry is a flake, and neither goes in `docs/agents/flake-registry.md`.**
+That registry is for a red test whose subject the diff cannot reach, with
+"re-run before investigating" as the instruction. These are deterministic, they
+have a named mechanism, and re-running reproduces them — so the honest
+instruction is the opposite: the leg is BROKEN on this runner until the size or
+the network path changes.
+
+**What is NOT established:** whether the loopback failure is Avrea's proxy
+specifically or something about the image. The evidence is the error string and
+the pass/fail split across the two runner vendors, which is enough to file and
+not enough to hand to Avrea support as a root cause. Ask them with the run ids
+rather than asserting it.
