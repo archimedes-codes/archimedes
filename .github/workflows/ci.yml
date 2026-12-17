@@ -84,7 +84,7 @@ jobs:
     # and the mingw check sets `unix = false`, so this leg is the only compile the macOS arm ever
     # gets. It is a required status check for exactly that reason.
     # `docs/features/macos-cfg-known-gaps.md` carries the measurements.
-    # ── THE MACOS LEG, AND WHAT IT IS ACTUALLY FIGHTING ─────────────────────────────
+    # ── THE MACOS LEG, AND THE ONE PROBLEM STILL OPEN ───────────────────────────────
     # GitHub's free MacCloud arm64 pool does not always hand out a runner. The job
     # sits Queued and GitHub gives up after ~15 minutes with:
     #
@@ -94,46 +94,40 @@ jobs:
     #
     # Zero steps run, `runner_id` is 0, and the run is `cancelled`. MEASURED HERE:
     # run `49844666543` queued at 16:20:25Z, its macOS leg started 17:04:45Z — a
-    # **44-minute** wait — and was then cancelled with `runner_id=0`, `steps=0`.
-    # Because this leg is a REQUIRED check, that is not a slow build, it is a
-    # BLOCKED MERGE, which is the whole reason this block is longer than the code.
+    # **44-minute** wait — and was then cancelled. Because this leg is a REQUIRED
+    # check, that is not a slow build, it is a BLOCKED MERGE.
     #
-    # WHAT DOES NOT FIX IT, each ruled out by measurement or by GitHub's own notes:
+    # ⚠ THIS IS AN OPEN DEFECT AND NOTHING HERE FIXES IT. Every leg runs on
+    # GITHUB-HOSTED RUNNERS ONLY — no third-party pool, no vendor label. The
+    # acquisition failure is ACCEPTED, not solved, and the honest state is recorded
+    # rather than worked around:
     #
-    #   - **A different macOS version.** `macos-latest` is ALREADY arm64 (the
-    #     label table: `macos-13`/`macos-15-intel` are the only X64 ones), and the
-    #     capacity notice names the arm64 pool as a whole. Reports from other repos
-    #     cluster across `macos-latest`, `macos-15` AND `macos-26` alike, with one
-    #     project pinned to `macos-15` and cancelled eight more times. Moving between
-    #     arm64 labels does not reliably help, and pinning an older one risks the
-    #     `macos-14`-style retirement brownout this file already refuses.
-    #   - **A small `timeout-minutes`.** NOT set at JOB level, deliberately: queue
-    #     time counts against the job budget, so a job-level 15 minutes is
-    #     indistinguishable from the acquisition cancel — the same annotation, the
-    #     same 15m01s, and a reader who then "fixes" the wrong number. Do NOT add a
-    #     job-level one.
+    #   - **Retry does NOT fix it.** That same run's macOS leg was cancelled at
+    #     15m01s / 15m01s / 14m04s across THREE attempts.
+    #   - **A different macOS version does NOT fix it.** `macos-latest` is already
+    #     arm64 (only `macos-13`/`macos-15-intel` are X64), and the capacity notice
+    #     names the arm64 pool as a whole. Reports from other repos cluster across
+    #     `macos-latest`, `macos-15` AND `macos-26` alike, with one project pinned to
+    #     `macos-15` and cancelled eight more times.
+    #   - **A larger label does NOT fix it.** `-xlarge` is charged even on a public
+    #     repo, and the constraint is pool availability, not machine size.
+    #   - **No job-level `timeout-minutes`.** Queue time counts against the job
+    #     budget, so a job-level 15 minutes is indistinguishable from the acquisition
+    #     cancel — same annotation, same 15m01s, and a reader who then "fixes" the
+    #     wrong number. (STEP-level timeouts DO exist on the three `cargo test` steps;
+    #     those guard a HUNG test, a different problem. Read the note at the first.)
     #
-    #     ⚠ STEP-level timeouts DO exist, on the three `cargo test` steps only, and
-    #     that is a different thing with a different job: those guard against a HUNG
-    #     test, not against the queue. They are sized from measurement (20 min where
-    #     the suite runs 2–4 min, 30 where Windows runs ~21) so they cannot fire on
-    #     a slow runner. Read the note at the first one before touching either.
-    #   - **A larger label.** `-xlarge` is charged even on a public repo, and the
-    #     constraint is pool availability, not the size of the machine that is found.
+    # `runs-on: ${{ matrix.os }}` is therefore the whole story: every OS takes
+    # GitHub's own label, and the required-check name `Lint, test, and build
+    # (macos-latest)` is unchanged — see the name guard in the `scripts` job, and
+    # `docs/features/macos-cfg-known-gaps.md` §7.3 for what happens if it moves.
     #
-    # SO THE LEVER IS THE ONE THING THAT ACTUALLY DIFFERS: which POOL the job asks
-    # GitHub for. Same-repo runs and `main` pushes go to **WarpBuild**
-    # (`warp-macos-26-arm64-6x`, 6 vCPU Apple Silicon on the same macOS 26 image
-    # family) — a separate pool with its own capacity, so GitHub's MacCloud queue
-    # depth stops gating the required check. External fork PRs fall back to free
-    # `macos-latest` so untrusted forks cannot spend WarpBuild credits, which costs
-    # a fork's macOS leg the reliability but keeps the bill honest.
-    #
-    # `matrix.os` stays `macos-latest` so the job display name and the branch
-    # ruleset's required context are unchanged — see the name guard in the `scripts`
-    # job, and `docs/features/macos-cfg-known-gaps.md` §7.3 for what happens if it
-    # ever moves.
-    runs-on: ${{ matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'warp-macos-26-arm64-6x' || matrix.os }}
+    # If this leg starts blocking merges in practice, the fix worth looking for is a
+    # SELF-HOSTED macOS runner under the owner's control. A third-party pool is not
+    # the answer this repo wants. And do not conflate this with the flake in
+    # `docs/agents/flake-registry.md`: that one is a real test on a real runner
+    # (re-run it), this one is a job that never got a machine at all.
+    runs-on: ${{ matrix.os }}
     strategy:
       # One platform's red must not cancel the other two: a Windows-only
       # compile error hiding a macOS-only one costs a second full round-trip
