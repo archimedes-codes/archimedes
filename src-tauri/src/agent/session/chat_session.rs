@@ -48,6 +48,7 @@ use crate::types::SessionInfo;
 // NOT imported here — its only reader is the inline test module below, which
 // imports it from `chat_tools` at test scope, so a file-scope import of it would
 // be an unused import (and a code line this zero-slack file cannot pay).
+use super::chat_memory::build_chat_system_prompt_with_memory;
 use super::chat_tools::effective_chat_session_tools_for;
 use super::chat_workspace::{chat_workspace_cwd_keys, ensure_chat_workspace};
 use super::{SessionManager, SessionStartOverrides};
@@ -271,8 +272,77 @@ impl SessionManager {
         let file_policy = settings
             .chat
             .effective_file_policy_for_tools(Some(&enabled_tools));
+        // THE MEMORY READ, and the one place in this file where a failed read
+        // DEGRADES SILENTLY rather than failing closed — which a reader will assume
+        // it does not, because every marker read around it does. ADR 0139's rule is
+        // about a HIDDEN-SET: an empty set of session ids excludes nobody, so a
+        // swallowed error there un-hides a narrowed tenant's sessions. This read
+        // publishes NO tenant boundary — it fetches text to render INTO a prompt —
+        // so an empty answer is a chat that starts without a digest rather than a
+        // chat that starts unhidden, and failing the start would trade a missing
+        // memory for a chat the user cannot open. It still LOGS, which is the half
+        // of the rule that does apply.
+        //
+        // THE KEY IS `chat_workspace_cwd_keys()[0]`, the CANONICAL spelling, and the
+        // choice is recorded here because a mismatch between this read and the write
+        // verb's is a SILENTLY EMPTY DIGEST — the failure mode
+        // `Db::chat_scratchpad_session_ids`'s docblock in `storage/db/chat_sessions.rs`
+        // spends a dozen lines on, and which no test can see without asserting on
+        // both sides. That function returns TWO spellings, canonical FIRST (its own
+        // `chat_workspace_cwd_keys_includes_the_canonical_and_the_raw_spelling` pin
+        // asserts `keys[0]`), and canonical is the one `ensure_chat_workspace`
+        // returns and therefore the one `Db::record_session` stores for every
+        // well-behaved row — so it is the spelling the later tasks' writes and the
+        // Settings commands' IPC reads must agree with.
+        //
+        // Deriving the key from `workspace` instead would give the SAME string on
+        // this path (`ensure_chat_workspace` canonicalises, and this file's own
+        // test-module pin compares the started session's `cwd` against
+        // `canonicalize(chat_workspace_dir(app_data))`, so the two spellings are the
+        // same string today), but going through the function that OWNS the pair
+        // means the read and every other consumer of that pair cannot drift apart on
+        // the spelling rule — only on the index, which is the one thing a later task
+        // has to agree with.
+        let memory_key = self
+            .chat_workspace_cwd_keys()
+            .and_then(|keys| keys.into_iter().next());
+        let memories = match memory_key {
+            Some(key) => {
+                // Blocking SQLite on a tokio worker, so it rides the pool exactly
+                // like the marker write below — the same `spawn_blocking` the
+                // neighbouring `record_chat_session` uses.
+                let read_db = db.clone();
+                tauri::async_runtime::spawn_blocking(move || read_db.list_chat_memories(&key)).await
+            }
+            // No data dir means no Chat workspace was ever resolved, so there is no
+            // scope to read and an empty digest is the truth rather than a failure.
+            None => Ok(Ok(Vec::new())),
+        }
+        // Both failures degrade the same way, and they are two: a dead blocking task
+        // (`tauri::Error`, the JOIN) and a refused read (`DbError`). One
+        // `unwrap_or_else` covers both because neither is a reason to refuse a chat
+        // start — see the comment above for why this read is the one that degrades.
+        .unwrap_or_else(|e| {
+            crate::agent::debuglog::log(&format!(
+                "chat memory digest: read FAILED, starting this chat without a digest — \
+                 nothing is hidden by it, so the start is not refused: {e}"
+            ));
+            Ok(Vec::new())
+        })
+        // The inner `Result` is the READ's own, and it is flattened into the same
+        // degradation rather than propagated: a `DbError` here means no rows, which
+        // is the same empty digest the join failure produces.
+        .unwrap_or_else(|e| {
+            crate::agent::debuglog::log(&format!(
+                "chat memory digest: query FAILED, starting this chat without a digest: {e}"
+            ));
+            Vec::new()
+        });
         let overrides = SessionStartOverrides {
-            system_prompt: Some(build_chat_system_prompt_for(&settings.chat)),
+            system_prompt: Some(build_chat_system_prompt_with_memory(
+                &settings.chat,
+                &memories,
+            )),
             subagent_enabled: enabled_tools.iter().any(|t| t == "subagent"),
             enabled_tools: Some(enabled_tools),
             skip_upsert_space: true,
@@ -343,6 +413,16 @@ impl SessionManager {
         let overrides = SessionStartOverrides {
             // The transcript carries the system prompt (seq 0), so a resume must
             // NOT re-send one — `resume_task_assistant_session` is the same.
+            //
+            // AND THAT IS ALSO HOW A MEMORY LEARNED MID-LIFE ARRIVES: this session's
+            // seq-0 prompt is the one it started with, so a memory written after the
+            // start is not in it and cannot be — re-sending a prompt here would
+            // DOUBLE it, which is the regression this `None` prevents and which
+            // `resume_chat_session_reapplies_the_file_policy_and_allowlist` pins.
+            // What carries a new memory into a chat that is already running is the
+            // SETTINGS PUSH (`push_config_update` re-renders each live session's
+            // prompt from the composer on every save), and what gets every memory
+            // immediately is any NEW chat, whose start reads the table.
             system_prompt: None,
             subagent_enabled: enabled_tools.iter().any(|t| t == "subagent"),
             enabled_tools: Some(enabled_tools),
