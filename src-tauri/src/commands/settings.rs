@@ -953,7 +953,7 @@ mod tests {
         // naming one is parsed and never enforced.
         for name in concat!(
             "list_board get_task create_task edit_task move_task get_artifact write_artifact ",
-            "mark_done specstream_search tag_task"
+            "mark_done specstream_search tag_task remember"
         )
         .split_whitespace()
         {
