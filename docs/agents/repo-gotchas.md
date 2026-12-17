@@ -879,3 +879,104 @@ proof is a run observed in Actions, and `docs/agents/ci-trigger-deduplication.md
 `## Observed outcome` section is where that record goes. That clause is about *trigger keys*
 specifically, not about workflow files as a class — the files are read (see the scope in
 `docs/agents/ci-trigger-deduplication.md` §*Observed outcome*), just never their `on:`.
+
+## A runner swap changes what a GUARD can see, and `set -e` hides the refusal
+
+Avrea replaced the GitHub-hosted runners in both workflows (PR #308 converted
+`release.yml` and the `Shell scripts` job; the matrix legs followed). Nothing in
+the conversion's diff touches a guard — and `main` went red on the first run
+anyway. Three independent mechanisms; the third is the one that outlived the fix
+for the first two.
+
+**1. The runner's pre-installed `~/.cargo/config.toml` moves cargo's index cache.**
+Avrea ships
+
+```toml
+[registries.cache]
+index = "sparse+https://cache.avrea.com:8443/cargo/"
+[source.crates-io]
+replace-with = "cache"
+```
+
+so `crates-io` is *replaced* and every index record lands under a directory that
+is **not** `index.crates.io-<hash>`. Both `check-lock-yanked.sh` and
+`check-publish-ready.sh` globbed exactly that name, so on an Avrea runner they
+found nothing. The log says so on every line — `Downloaded X (registry `cache`)`,
+not `crates-io` — and that string is the tell for "this runner's cargo is not
+talking to crates.io under the name we look for". A guard whose witness is a *path*
+inherits every assumption about how that path got there; a runner swap is exactly
+the kind of change that moves it while the diff stays clean.
+
+**1b. So the witness glob had to widen, or the guard cannot run on Avrea at all.**
+Fixing the `set -e` death below only makes the guard *honest* — it still refuses,
+because `registry/index/index.crates.io-*/.cache` never matches a replaced
+registry. Observed on both repos after that fix landed: the "Fetch the registry
+index" step **green** (`cargo fetch` exits 0, populating
+`registry/index/<some-other-hash>/.cache`), then "Check Cargo.lock pins no yanked
+version" **red** — the two steps looking at different directories. The glob is now
+`registry/index/*/.cache`, still specific enough that only a SPARSE index matches
+(a git index has `.git`, not `.cache`).
+
+The assumption that buys, stated rather than hidden: a pull-through mirror of
+crates.io carries the same `yanked` flags, because it proxies the same index. The
+alternative — pin the glob to crates.io and accept the guard cannot run on a
+replaced registry — trades a real check for a vacuous green, which is the failure
+mode this repo refuses everywhere else.
+
+**2. `set -e` made the refusal unreachable, so the guard could not say why it failed.**
+`index_cache_roots()`'s last command is `[[ -d "$d" ]] && printf …`, which returns
+**1** when the glob matches nothing — a function's status is its last command's.
+The caller is `roots_text="$(index_cache_roots)"`, a **top-level** assignment, and
+`set -e` kills the shell on a failing top-level assignment *before* the
+`[[ -z "$roots_text" ]]` refusal below it can run. So on a cold cache the program
+exited **1** with an **empty stderr**: no message, and worse, exit 1 is this
+script's documented code for "a yanked version IS locked" — a runner with no index
+cache was reporting that it had *found* a yanked pin. The fix is `return 0` at the
+end of the function; `check-publish-ready.sh` carries the same one.
+
+**The self-test could not see any of this, and that is the part to learn from.**
+Every pre-existing case passes `--index-dir`, which sets `index_override` and
+bypasses the discovery entirely — so the one path that was broken had **zero**
+coverage. The two new cases assert the **message** as well as the code, and every
+fix was mutation-verified in both directions:
+
+| mutation | observed |
+|---|---|
+| unmodified | green, 12/12 |
+| drop `return 0` | **RED** — `got exit 1`, `output: <empty>` (the CI symptom, exactly) |
+| refusal replaced by a bare `exit 2` | **RED** — `got exit 2`, `output: <empty>` |
+| narrow the glob back to `index.crates.io-*` | **RED** — `got exit 2`, "no cargo sparse index cache" |
+
+**An exit code alone cannot distinguish "the refusal ran" from "something else
+happened to exit that code"** — the same lesson `expect_exit`'s own comment
+teaches about `if !`.
+
+**Re-run, do not carry:**
+
+```
+ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/index/*/.cache
+bash scripts/check-lock-yanked.sh --self-test
+```
+
+Two fixture traps cost a run each on the case that pins the replaced-registry
+discovery, and both are worth knowing before writing a cache-shaped fixture: the
+sparse layout is `<n[:2]>/<n[2:4]>/<FULL NAME>` (`somecrate` →
+`so/me/somecrate` — the two directory segments are a truncation, the FILENAME is
+not), and the `.cargo` level is part of the path (`${CARGO_HOME:-$HOME/.cargo}`),
+so planting at `$HOME/registry/…` reports "no cache found" and reads exactly like
+a discovery bug.
+
+**A vendor label is not evidence a label exists, in either direction.**
+Avrea's published tables list Windows as a pinned `avrea-windows-2025-*-vcpu` and
+macOS as `avrea-macos-26-*`/`27-*`; the `-latest` forms the conversion wrote are
+described only in prose. An **unknown label leaves a job QUEUED forever rather
+than failing**, so a missing docs row neither confirms nor denies — and shipping
+one costs a pending job on a real release, since `release.yml` fires only on a tag
+or a dispatch. Probed instead, with a throwaway `pull_request` workflow (run
+`49998156060`, PR #309): all five Avrea labels picked up a runner and completed,
+read from each job's `labels` field via `gh api …/actions/jobs/<id>`. Two notes
+for the next probe: **`workflow_dispatch` cannot run a workflow that exists only
+on a feature branch** (`gh workflow run` → `HTTP 404: workflow … not found on the
+default branch`), so a throwaway must ride `pull_request`; and **never make a
+probe job a required check**, because a job that never gets a runner is Pending
+and would block the merge gate.
