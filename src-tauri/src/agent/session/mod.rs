@@ -60,7 +60,23 @@ use crate::types::{ContextUsage, SessionInfo};
 // wiring live in the child module, which sees this module's private items
 // (`driver.db`, `sink`, the `sessions` per-session map) with no widening.
 mod builder;
+// The Chat tenant's TOOL ALLOWLIST (`CHAT_SESSION_TOOLS` + the function that
+// widens it from Settings → Chat). Extracted out of `chat_session.rs` because
+// that file sat AT its ledger row with zero slack and AGENTS.md's rule is to
+// extract rather than add; the prompt subject stayed behind. See its header.
+// `#[allow(unused_imports)]` carries the one `use` its docblock vocabulary needs
+// (`AccessPolicy`) into the sibling, which the allowlist's own code does not read.
 mod chat_session;
+#[allow(unused_imports)]
+mod chat_tools;
+// The Chat tenant's untrusted-text ESCAPER, and it is registered HERE rather than
+// by the task that needs it because an unregistered `.rs` file is not compiled at
+// all: cargo does not walk it, so a file with tests and no `mod` line produces a
+// green run that proved nothing. It holds `wrap_untrusted_memory` only — the
+// `<chat_memory>` digest composer is a later task's append to this same file, and
+// it does NOT add this line. See the file's header for why the escaper is written
+// fresh rather than calling the one the deleted Mail tenant had.
+mod chat_memory;
 mod chat_workspace;
 mod config_options;
 mod external;

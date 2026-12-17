@@ -93,6 +93,12 @@ mod advise_outcome;
 mod archive;
 mod auto_guards;
 mod board;
+// The Chat tenant's MEMORY store is its own production sibling
+// (`db/chat_memories.rs`), so it gets its own same-named child — ADR 0113's mirror
+// rule names the file, not the verb. Its subject is the workspace scope (the
+// tenant boundary), the caps at the write, and the deliberate absence of the
+// cascade its neighbour's child asserts the PRESENCE of.
+mod chat_memories;
 // The Chat tenant's marker table is its own production sibling
 // (`db/chat_sessions.rs`), so it gets its own same-named child (ADR 0113's mirror
 // rule names the file, not the verb).

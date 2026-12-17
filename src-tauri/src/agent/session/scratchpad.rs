@@ -27,10 +27,11 @@ use crate::agent::harness::{
     SessionStore,
 };
 use crate::agent::host_tools::host_tool_specs;
-use crate::config::{load_settings, ChatSettings};
+use crate::config::load_settings;
 use crate::storage::Db;
 
-use super::chat_session::{build_chat_system_prompt_for, effective_chat_session_tools_for};
+use super::chat_memory::build_chat_scratchpad_system_prompt_with_memory;
+use super::chat_tools::effective_chat_session_tools_for;
 use super::chat_workspace::ensure_chat_workspace;
 use super::overrides::SessionStartOverrides;
 use super::{EventSink, SessionError, SessionInfo, SessionManager};
@@ -106,25 +107,6 @@ pub(crate) fn build_scratchpad_system_prompt(cwd: &Path, enabled_tools: &[String
 /// once: `persist_system_message` refuses when `messages.len() != 1`,
 /// `system_text()` would join both rows and send two prompts, and compaction's
 /// system-head detection would pick the wrong one.
-/// Builds the system prompt for the Chat Client Mode's Scratchpad session by
-/// appending a scratchpad note to the Chat prompt.
-pub(crate) fn build_chat_scratchpad_system_prompt(chat: &ChatSettings) -> String {
-    let mut prompt = build_chat_system_prompt_for(chat);
-    prompt.push_str(
-        "\n\n<scratchpad>\n\
-         You are in a Chat Scratchpad — a persistent scratch conversation outside the user's \
-         Chats list.\n\
-         \n\
-         Important context:\n\
-         - This conversation IS stored and survives an app restart. It is NOT listed in the \
-         Chats sidebar unless the user clicks \"Save Chat\".\n\
-         - The user can wipe this Scratchpad at any time with Clear, or save it into their \
-         Chats list with \"Save Chat\".\n\
-         </scratchpad>",
-    );
-    prompt
-}
-
 fn refresh_system_row_with_prompt(
     db: &Arc<Db>,
     session_id: &str,
@@ -540,6 +522,32 @@ impl SessionManager {
         let file_policy = settings
             .chat
             .effective_file_policy_for_tools(Some(&enabled_tools));
+        // THE MEMORY READ, the same degradation as `chat_session.rs`'s start path: a
+        // failure leaves the Scratchpad started WITHOUT a digest rather than refusing
+        // it — a push and a start are both best-effort, and a refused re-attach would
+        // be the worse of the two. The key comes from the door that owns the scope.
+        let memories = self
+            .chat_memory_workspace_key()
+            .map(|key| {
+                let read_db = db.clone();
+                tauri::async_runtime::spawn_blocking(move || read_db.list_chat_memories(&key))
+            })
+            .unwrap_or_else(|| tauri::async_runtime::spawn_blocking(|| Ok(Vec::new())))
+            .await
+            .unwrap_or_else(|e| {
+                crate::agent::debuglog::log(&format!(
+                    "chat scratchpad memory digest: read task died, re-attaching without a \
+                     digest: {e}"
+                ));
+                Ok(Vec::new())
+            })
+            .unwrap_or_else(|e| {
+                crate::agent::debuglog::log(&format!(
+                    "chat scratchpad memory digest: query failed, re-attaching without a \
+                     digest: {e}"
+                ));
+                Vec::new()
+            });
 
         if let Some(existing) = existing_ids.first() {
             let resumable = {
@@ -555,10 +563,14 @@ impl SessionManager {
             };
             if resumable {
                 self.flush_batched(existing, "chat-scratchpad-resume");
+                // THE FLUSH STAYS ABOVE THIS: a buffered persister that flushed
+                // AFTER the read-modify-write below would write its own copy of the
+                // OLD seq-0 row over the refreshed one, and the re-attach would
+                // resume on the prompt this call exists to replace.
                 refresh_system_row_with_prompt(
                     &db,
                     existing,
-                    build_chat_scratchpad_system_prompt(&settings.chat),
+                    build_chat_scratchpad_system_prompt_with_memory(&settings.chat, &memories),
                 )?;
                 let overrides = SessionStartOverrides {
                     system_prompt: None,
@@ -577,7 +589,10 @@ impl SessionManager {
         }
 
         let overrides = SessionStartOverrides {
-            system_prompt: Some(build_chat_scratchpad_system_prompt(&settings.chat)),
+            system_prompt: Some(build_chat_scratchpad_system_prompt_with_memory(
+                &settings.chat,
+                &memories,
+            )),
             subagent_enabled: enabled_tools.iter().any(|t| t == "subagent"),
             enabled_tools: Some(enabled_tools),
             skip_upsert_space: true,

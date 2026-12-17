@@ -12,7 +12,13 @@
 //! - a Chat system prompt on `StartMode::Fresh` (a constant — nothing is
 //!   interpolated into it, so there is no third-party text to escape),
 //! - a narrowed tool allowlist (`CHAT_SESSION_TOOLS`, intersected with
-//!   `settings.enabled_tools` per ADR 0127 on BOTH Fresh and Resume),
+//!   `settings.enabled_tools` per ADR 0127 on BOTH Fresh and Resume) — the list
+//!   and the function that widens it are the `chat_tools` SIBLING now, extracted
+//!   out of this file when it reached its ledger row with zero slack; see that
+//!   file's header. The two production call sites below
+//!   (`start_chat_session` / `resume_chat_session`) reach it through the
+//!   `use super::chat_tools::…` line in this file's import block, so the subject
+//!   is imported at the seam where the session is assembled.
 //! - `subagent_enabled: false` and `skip_upsert_space: true`,
 //! - `FilePolicy { reads: Sandboxed, .. }` — the tenant's read confinement, with
 //!   `writes` and `shell` left at the user's own Settings values (see the
@@ -37,108 +43,15 @@ use crate::agent::policy::{AccessPolicy, FilePolicy};
 use crate::config::{load_settings, ChatSettings, Settings};
 use crate::types::SessionInfo;
 
+// `effective_chat_session_tools_for` is the file-scope import: it is what
+// `start_chat_session` and `resume_chat_session` call. `CHAT_SESSION_TOOLS` is
+// NOT imported here — its only reader is the inline test module below, which
+// imports it from `chat_tools` at test scope, so a file-scope import of it would
+// be an unused import (and a code line this zero-slack file cannot pay).
+use super::chat_memory::build_chat_system_prompt_with_memory;
+use super::chat_tools::effective_chat_session_tools_for;
 use super::chat_workspace::{chat_workspace_cwd_keys, ensure_chat_workspace};
 use super::{SessionManager, SessionStartOverrides};
-
-/// Exact tool allowlist for Chat Sessions.
-///
-/// Deliberately excludes, with the reason:
-/// - `bash`, `write`, `edit`, `sudo_exec` — the card's premise. No shell, no file
-///   write, no privilege. `sudo_exec` is the only process spawner in the app besides
-///   `bash`, so dropping both closes process creation for this tenant.
-/// - `codemode` — excluded so QuickJS is never constructed: `is_tool_enabled` is
-///   checked before the dispatch match, and `CodemodeEngine::new` runs per
-///   invocation inside `exec_codemode`.
-/// - `subagent` — an escape hatch: the Parent rung's explicit `tools: [...]` param
-///   is never gated, so a child could be handed `bash`. Doubly closed by
-///   `subagent_enabled: false`, which means no dispatcher object exists at all.
-/// - `mcp` — MCP server tools have no `ToolSpec` and no executor, so they are
-///   invisible to the advertised set, to `narrow`, and to `POLICIED_TOOLS`. A server
-///   that exports a filesystem or exec tool would bypass every layer here (opt-in via
-///   Settings → Chat).
-///
-/// `ask` IS included by default: `ChatWorkspace` mounts `MessageList` and
-/// `TranscriptFooter`, which render `AskQuestionCard` directly for Chat sessions.
-///
-/// `reads` are additionally confined by the tenant's `FilePolicy` (ADR 0135): the
-/// four read tools survive, but a beyond-boundary read is denied by default.
-pub const CHAT_SESSION_TOOLS: &[&str] = &[
-    // Read-only inspection, confined to the boundary by the tenant's file policy.
-    "read",
-    "grep",
-    "find",
-    "ls",
-    // Web.
-    "web_search",
-    "fetch_content",
-    "get_search_content",
-    "specstream_search",
-    // Board (owner's call, ADR 0135 D2). `write_artifact` writes a SQLite row,
-    // never a file; `mark_done` advances a real card and is called out there.
-    // `tag_task` is there by DECISION, not by
-    // refactor: the model is the intended author of most board moves, so what this
-    // tenant may write is a card's tag set through the same refusing predicate the
-    // Tauri command runs.
-    "list_board",
-    "get_task",
-    "create_task",
-    "edit_task",
-    "tag_task",
-    "move_task",
-    "get_artifact",
-    "write_artifact",
-    "mark_done",
-    // UI.
-    "manage_todo_list",
-    "ask",
-];
-
-/// Computes the effective Chat Session tool allowlist for a given `ChatSettings`:
-/// starts with the 19 default `CHAT_SESSION_TOOLS`, appends any capabilities
-/// the user explicitly opted into in Settings → Chat (`allow_file_edits` →
-/// `write`/`edit`, `allow_shell` → `bash`, `allow_codemode` → `codemode`,
-/// `allow_subagents` → `subagent`, `allow_mcp` → `mcp`), and intersects with
-/// `settings_enabled` when non-empty (ADR 0127).
-///
-/// The empty-`settings_enabled` arm stays DELIBERATELY STRICTER than the global
-/// "an empty `settings.enabled_tools` means ALL tools" rule: here `[]` means
-/// the Chat allowlist computed from `chat`, never "everything".
-pub fn effective_chat_session_tools_for(
-    settings_enabled: &[String],
-    chat: &ChatSettings,
-) -> Vec<String> {
-    let mut allowed: Vec<&'static str> = CHAT_SESSION_TOOLS.to_vec();
-    if chat.allow_file_edits {
-        allowed.push("write");
-        allowed.push("edit");
-    }
-    if chat.allow_shell {
-        allowed.push("bash");
-    }
-    if chat.allow_codemode {
-        allowed.push("codemode");
-    }
-    if chat.allow_subagents {
-        allowed.push("subagent");
-    }
-    if chat.allow_mcp {
-        allowed.push("mcp");
-    }
-    if settings_enabled.is_empty() {
-        return allowed.into_iter().map(str::to_string).collect();
-    }
-    allowed
-        .into_iter()
-        .filter(|tool| settings_enabled.iter().any(|enabled| enabled == tool))
-        .map(str::to_string)
-        .collect()
-}
-
-/// Computes the default (all opt-ins off) Chat Session tool allowlist.
-#[cfg(test)]
-pub fn effective_chat_session_tools(settings_enabled: &[String]) -> Vec<String> {
-    effective_chat_session_tools_for(settings_enabled, &ChatSettings::default())
-}
 
 /// Builds the system prompt for a fresh Chat Session from static clauses
 /// reflecting `chat` (nothing user-supplied or third-party is ever interpolated).
@@ -239,11 +152,6 @@ pub(crate) fn build_chat_system_prompt_for(chat: &ChatSettings) -> String {
     prompt
 }
 
-#[cfg(test)]
-pub(crate) fn build_chat_system_prompt() -> String {
-    build_chat_system_prompt_for(&ChatSettings::default())
-}
-
 impl SessionManager {
     /// The app data dir the Chat workspace is joined onto — and, since the email
     /// surface was stripped, the dir the ADR 0132 mail-workspace exclusion reads
@@ -277,6 +185,31 @@ impl SessionManager {
     pub(crate) fn chat_workspace_cwd_keys(&self) -> Option<Vec<String>> {
         let app_data = self.chat_app_data_dir()?;
         super::chat_workspace::chat_workspace_cwd_keys(&app_data)
+    }
+
+    /// The Chat workspace's memory SCOPE — the ONE door for every reader and writer
+    /// of `chat_memories` (ADR 0148): the start path's digest read, the Chat
+    /// Scratchpad's, `push_values`'s, the `remember` verb's scope and the panel's four
+    /// commands.
+    ///
+    /// INDEX 0 IS THE RULE THIS OWNS, and owning it here is the point.
+    /// `chat_workspace_cwd_keys` answers TWO spellings, CANONICAL FIRST, and canonical
+    /// is what `ensure_chat_workspace` returns — therefore what `Db::record_session`
+    /// stores for every well-behaved row, therefore what the writes land under. Five
+    /// sites each spelled `keys.into_iter().next()` and each argued the same index
+    /// rule in its own prose; a site taking the second entry instead would write or
+    /// read a scope nothing else queries, and the failure is a SILENTLY EMPTY DIGEST —
+    /// the one `Db::chat_scratchpad_session_ids`'s docblock
+    /// (`storage/db/chat_sessions.rs`) spends a dozen lines on.
+    ///
+    /// `None` means no Chat workspace resolved, and every caller turns it into its own
+    /// empty arm rather than a refusal: a digest read becomes an empty digest (the
+    /// truth about a workspace that was never created), the panel lists nothing, the
+    /// write verb refuses its frame. It is NEVER "unscoped" —
+    /// `storage/db/chat_memories.rs`'s header has no unscoped verb.
+    pub(crate) fn chat_memory_workspace_key(&self) -> Option<String> {
+        self.chat_workspace_cwd_keys()
+            .and_then(|keys| keys.into_iter().next())
     }
 
     /// The mail workspace's two `cwd` spellings — the mail leg's
@@ -359,8 +292,59 @@ impl SessionManager {
         let file_policy = settings
             .chat
             .effective_file_policy_for_tools(Some(&enabled_tools));
+        // THE MEMORY READ, and the one place in this file where a failed read
+        // DEGRADES SILENTLY rather than failing closed — which a reader will assume
+        // it does not, because every marker read around it does. ADR 0139's rule is
+        // about a HIDDEN-SET: an empty set of session ids excludes nobody, so a
+        // swallowed error there un-hides a narrowed tenant's sessions. This read
+        // publishes NO tenant boundary — it fetches text to render INTO a prompt —
+        // so an empty answer is a chat that starts without a digest rather than a
+        // chat that starts unhidden, and failing the start would trade a missing
+        // memory for a chat the user cannot open. It still LOGS, which is the half
+        // of the rule that does apply.
+        //
+        // The KEY comes from the one door that owns the index rule, so it cannot
+        // disagree with any other reader or writer of the table — deriving it from
+        // `workspace` would give the same string today, but only by coincidence of
+        // `ensure_chat_workspace` canonicalising.
+        let memory_key = self.chat_memory_workspace_key();
+        let memories = match memory_key {
+            Some(key) => {
+                // Blocking SQLite on a tokio worker, so it rides the pool exactly
+                // like the marker write below — the same `spawn_blocking` the
+                // neighbouring `record_chat_session` uses.
+                let read_db = db.clone();
+                tauri::async_runtime::spawn_blocking(move || read_db.list_chat_memories(&key)).await
+            }
+            // No data dir means no Chat workspace was ever resolved, so there is no
+            // scope to read and an empty digest is the truth rather than a failure.
+            None => Ok(Ok(Vec::new())),
+        }
+        // Both failures degrade the same way, and they are two: a dead blocking task
+        // (`tauri::Error`, the JOIN) and a refused read (`DbError`). One
+        // `unwrap_or_else` covers both because neither is a reason to refuse a chat
+        // start — see the comment above for why this read is the one that degrades.
+        .unwrap_or_else(|e| {
+            crate::agent::debuglog::log(&format!(
+                "chat memory digest: read FAILED, starting this chat without a digest — \
+                 nothing is hidden by it, so the start is not refused: {e}"
+            ));
+            Ok(Vec::new())
+        })
+        // The inner `Result` is the READ's own, and it is flattened into the same
+        // degradation rather than propagated: a `DbError` here means no rows, which
+        // is the same empty digest the join failure produces.
+        .unwrap_or_else(|e| {
+            crate::agent::debuglog::log(&format!(
+                "chat memory digest: query FAILED, starting this chat without a digest: {e}"
+            ));
+            Vec::new()
+        });
         let overrides = SessionStartOverrides {
-            system_prompt: Some(build_chat_system_prompt_for(&settings.chat)),
+            system_prompt: Some(build_chat_system_prompt_with_memory(
+                &settings.chat,
+                &memories,
+            )),
             subagent_enabled: enabled_tools.iter().any(|t| t == "subagent"),
             enabled_tools: Some(enabled_tools),
             skip_upsert_space: true,
@@ -431,6 +415,16 @@ impl SessionManager {
         let overrides = SessionStartOverrides {
             // The transcript carries the system prompt (seq 0), so a resume must
             // NOT re-send one — `resume_task_assistant_session` is the same.
+            //
+            // AND THAT IS ALSO HOW A MEMORY LEARNED MID-LIFE ARRIVES: this session's
+            // seq-0 prompt is the one it started with, so a memory written after the
+            // start is not in it and cannot be — re-sending a prompt here would
+            // DOUBLE it, which is the regression this `None` prevents and which
+            // `resume_chat_session_reapplies_the_file_policy_and_allowlist` pins.
+            // What carries a new memory into a chat that is already running is the
+            // SETTINGS PUSH (`push_config_update` re-renders each live session's
+            // prompt from the composer on every save), and what gets every memory
+            // immediately is any NEW chat, whose start reads the table.
             system_prompt: None,
             subagent_enabled: enabled_tools.iter().any(|t| t == "subagent"),
             enabled_tools: Some(enabled_tools),
@@ -630,9 +624,36 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    // The tool allowlist SUBJECT now lives in the `chat_tools` sibling (see that
+    // file's header for the extraction's reason). It is re-imported here, at TEST
+    // scope only, because the pins that read it STAYED in this file:
+    // `every_chat_session_tool_exists_and_excludes_forbidden_verbs` walks
+    // `CHAT_SESSION_TOOLS` against the composed advertised surface, and
+    // `effective_chat_session_tools_intersects_with_settings_per_adr_0127` calls
+    // the `#[cfg(test)]` helper that moved with its caller. The third reader is
+    // the `tests/chat_settings.rs` child mounted from `mod tests` above, which
+    // reaches both names through this module's `use super::*` and is not edited
+    // itself.
+    //
+    // `effective_chat_session_tools_for` is the one name here that no test in THIS
+    // module calls: its reader is the `#[path]` child, which resolves it through
+    // this module's `use super::*` and whose own file this task must not edit.
+    // The lint is therefore stated, not worked around — the name is imported once,
+    // at the seam that mounts the child, and the allowlist stays a single subject.
+    //
+    // The path is `crate::agent::session::chat_tools`, NOT `super::chat_tools`:
+    // inside an inline `mod tests` the `super` of a `use` is the module the `use`
+    // is WRITTEN in — this one — while a `mod foo;` DECLARATION's `super` is the
+    // enclosing file's module. `chat_tools` is declared in `agent/session/mod.rs`,
+    // so it is a sibling of THIS module, not of `super`. (`super::chat_settings_tests`
+    // above reads the reverse case: that one is DECLARED here.)
     use crate::agent::harness::{tool_specs, Model, ModelCatalog};
     use crate::agent::host_tools::host_tool_specs;
     use crate::agent::policy::AccessPolicy;
+    #[allow(unused_imports)]
+    use crate::agent::session::chat_tools::{
+        effective_chat_session_tools, effective_chat_session_tools_for, CHAT_SESSION_TOOLS,
+    };
     use crate::agent::worker::client::{WorkerError, WorkerHandle};
     use crate::agent::worker::manager::{WorkerFactory, WorkerManager};
     use crate::agent::worker::protocol::StartMode;
@@ -738,13 +759,13 @@ mod tests {
     fn every_chat_session_tool_exists_and_excludes_forbidden_verbs() {
         // Composed the way the ENGINE composes it (`builtins() ++
         // host_entries(env.host_tools)`), which is what
-        // `host_tools/tests/surface.rs` pins at 29 names: the 19 engine specs
-        // plus the 10 desktop host verbs.
+        // `host_tools/tests/surface.rs` pins at 30 names: the 19 engine specs
+        // plus the 11 desktop host verbs.
         let mut surface: HashSet<String> = tool_specs().into_iter().map(|s| s.name).collect();
         surface.extend(host_tool_specs().into_iter().map(|s| s.name));
         assert_eq!(
             surface.len(),
-            29,
+            30,
             "the composed advertised set moved — this test's premise is the surface \
              `host_tools/tests/surface.rs` pins"
         );
@@ -761,8 +782,8 @@ mod tests {
         // is a pin and not a constant.
         assert_eq!(
             CHAT_SESSION_TOOLS.len(),
-            19,
-            "the default Chat allowlist is 19 names — a change here is a change to the tenant's \
+            20,
+            "the default Chat allowlist is 20 names — a change here is a change to the tenant's \
              capability, not a refactor"
         );
         for forbidden in [
@@ -806,7 +827,11 @@ mod tests {
 
     #[test]
     fn chat_system_prompt_names_the_boundaries() {
-        let prompt = build_chat_system_prompt();
+        // THE DEFAULT SETTINGS, read through the builder the composer calls rather
+        // than through a helper of this file's own: the prompt's subject is the
+        // composer's, and a second door into it would be a second owner of "the
+        // default posture".
+        let prompt = build_chat_system_prompt_for(&ChatSettings::default());
         let lower = prompt.to_lowercase();
         // What it is.
         assert!(

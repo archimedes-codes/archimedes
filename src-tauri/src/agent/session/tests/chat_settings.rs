@@ -210,6 +210,13 @@ async fn start_chat_session_honours_chat_default_model_thinking_capabilities_and
                 writes: AccessPolicy::Allow,
                 shell: AccessPolicy::Ask,
             },
+            // OFF, because this fixture has no Chat workspace: the digest read is
+            // scoped by `chat_workspace_cwd_keys()[0]`, which is `None` here, so
+            // the rows it would render are EMPTY no matter what the switch says.
+            // Leaving it `true` would be a pin that reads as "memory is injected"
+            // while injecting nothing — the switch is asserted for real in
+            // `push_values`' own module, which renders a prompt with no database.
+            memory_enabled: false,
         },
         ..Settings::default()
     };
@@ -318,6 +325,12 @@ async fn push_config_update_routes_chat_policy_to_chat_and_global_policy_to_codi
                 writes: AccessPolicy::Sandboxed,
                 shell: AccessPolicy::Ask,
             },
+            // THE SWITCH OFF, and the reason is that this test owns the FILE POLICY
+            // and nothing else. A Chat fixture's workspace is a temp dir with no
+            // canonicalised `chat-workspace/`, so the digest read resolves to no
+            // rows no matter what this field says — the switch is what keeps that
+            // from reading as "memory is injected here".
+            memory_enabled: false,
             ..ChatSettings::default()
         },
         ..Settings::default()
@@ -409,6 +422,12 @@ async fn push_config_update_routes_chat_scratchpad_to_the_scoped_chat_policy() {
                 writes: AccessPolicy::Sandboxed,
                 shell: AccessPolicy::Ask,
             },
+            // THE SWITCH OFF, and the reason is that this test owns the FILE POLICY
+            // and nothing else. A Chat fixture's workspace is a temp dir with no
+            // canonicalised `chat-workspace/`, so the digest read resolves to no
+            // rows no matter what this field says — the switch is what keeps that
+            // from reading as "memory is injected here".
+            memory_enabled: false,
             ..ChatSettings::default()
         },
         ..Settings::default()
@@ -462,6 +481,12 @@ async fn a_push_derives_the_chat_policy_from_the_pushed_allowlist() {
                 writes: AccessPolicy::Sandboxed,
                 shell: AccessPolicy::Ask,
             },
+            // THE SWITCH OFF, and the reason is that this test owns the FILE POLICY
+            // and nothing else. A Chat fixture's workspace is a temp dir with no
+            // canonicalised `chat-workspace/`, so the digest read resolves to no
+            // rows no matter what this field says — the switch is what keeps that
+            // from reading as "memory is injected here".
+            memory_enabled: false,
             ..ChatSettings::default()
         },
         ..Settings::default()
@@ -496,6 +521,12 @@ async fn a_push_derives_the_chat_policy_from_the_pushed_allowlist() {
                 writes: AccessPolicy::Sandboxed,
                 shell: AccessPolicy::Ask,
             },
+            // THE SWITCH OFF, and the reason is that this test owns the FILE POLICY
+            // and nothing else. A Chat fixture's workspace is a temp dir with no
+            // canonicalised `chat-workspace/`, so the digest read resolves to no
+            // rows no matter what this field says — the switch is what keeps that
+            // from reading as "memory is injected here".
+            memory_enabled: false,
             ..ChatSettings::default()
         },
         ..Settings::default()
@@ -523,6 +554,12 @@ async fn a_push_derives_the_chat_policy_from_the_pushed_allowlist() {
                 writes: AccessPolicy::Sandboxed,
                 shell: AccessPolicy::Ask,
             },
+            // THE SWITCH OFF, and the reason is that this test owns the FILE POLICY
+            // and nothing else. A Chat fixture's workspace is a temp dir with no
+            // canonicalised `chat-workspace/`, so the digest read resolves to no
+            // rows no matter what this field says — the switch is what keeps that
+            // from reading as "memory is injected here".
+            memory_enabled: false,
             ..ChatSettings::default()
         },
         ..Settings::default()
@@ -658,6 +695,12 @@ async fn push_config_update_keeps_inactive_chat_axes_allow_when_verbs_were_not_e
                 writes: AccessPolicy::Sandboxed,
                 shell: AccessPolicy::Ask,
             },
+            // THE SWITCH OFF, and the reason is that this test owns the FILE POLICY
+            // and nothing else. A Chat fixture's workspace is a temp dir with no
+            // canonicalised `chat-workspace/`, so the digest read resolves to no
+            // rows no matter what this field says — the switch is what keeps that
+            // from reading as "memory is injected here".
+            memory_enabled: false,
             ..ChatSettings::default()
         },
         ..Settings::default()
@@ -918,6 +961,12 @@ async fn push_config_update_leaves_a_space_scratchpad_on_the_global_policy() {
                 writes: AccessPolicy::Sandboxed,
                 shell: AccessPolicy::Ask,
             },
+            // THE SWITCH OFF, and the reason is that this test owns the FILE POLICY
+            // and nothing else. A Chat fixture's workspace is a temp dir with no
+            // canonicalised `chat-workspace/`, so the digest read resolves to no
+            // rows no matter what this field says — the switch is what keeps that
+            // from reading as "memory is injected here".
+            memory_enabled: false,
             ..ChatSettings::default()
         },
         ..Settings::default()

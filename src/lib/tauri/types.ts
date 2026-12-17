@@ -706,6 +706,29 @@ export interface ChatSessionRecord {
   archived: boolean;
 }
 
+/** One remembered **Chat** memory (ADR 0148) — a row the model wrote through the
+ *  `remember` host verb, which Settings → Chat lists so a person can SEE, EDIT and
+ *  DELETE it. The panel is the other half of that decision: the model is the only
+ *  door that WRITES, and a human is the only door that removes.
+ *
+ *  Deliberately WITHOUT a workspace key, and that absence is the same shape as
+ *  `ChatSessionRecord`'s missing `spacePath`: the scope is resolved on the Rust side
+ *  from the Session manager (`commands/chat_memories.rs`), never carried in the row
+ *  and never a parameter of an IPC call — a key the webview could choose would make
+ *  the table's isolation a client-side promise.
+ *
+ *  Rust twin: `pub struct ChatMemoryRow` (`storage/db/chat_memories.rs`),
+ *  `#[serde(rename_all = "camelCase")]`, declaration order `id`, `body`, `created_at`
+ *  — mirrored here in the same order, so the three keys are the whole wire shape and
+ *  a fourth would have to be added on both sides at once. `body` is the fact; there
+ *  is no `source`/`confidence` column, because a memory is a sentence the model was
+ *  asked to keep, not a claim with metadata. */
+export interface ChatMemoryRow {
+  id: number;
+  body: string;
+  createdAt: number;
+}
+
 
 /** A card's Session link: which Session the card owns, and the stage it was in
  *  when linked (so a later drag knows which stage to compact from). */
@@ -1667,6 +1690,25 @@ export interface ChatSettings {
   allowMcp: boolean;
   /** Dedicated Chat file & shell access policy (independent of coding Spaces). */
   filePolicy: ChatFilePolicy;
+  /** Whether Chat injects the memory digest it already holds (ADR 0148).
+   *
+   *  The ONE switch in this interface that ships ON rather than opted-out, and the
+   *  reason is what it controls: every other field here GRANTS a capability (a tool
+   *  in the allowlist, a wider file policy), while this one only DECLINES to inject
+   *  memories this installation already owns — the rows the `remember` verb wrote and
+   *  the panel lists stay in the table either way. So turning it off empties the
+   *  prompt, not the store, and it is not a privacy switch for data deletion: use the
+   *  panel's Delete / Clear all for that.
+   *
+   *  LAST, matching the Rust field order (`config/settings_types.rs` appends
+   *  `memory_enabled` after `file_policy`) and the rule the Task-card block above
+   *  states: a declaration order that disagrees with the twin is a mirror that has
+   *  already started drifting. Rust twin: `pub memory_enabled: bool`,
+   *  `#[serde(default = "default_true")]` — and note that attribute governs
+   *  DESERIALISATION only, which is why the backend hand-writes `impl Default` with
+   *  `memory_enabled: true` rather than deriving one. A fresh fixture is therefore
+   *  `true`, like `chatEnabled` above. */
+  memoryEnabled: boolean;
 }
 
 export interface AppSettings {

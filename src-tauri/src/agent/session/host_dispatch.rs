@@ -68,13 +68,29 @@ impl SessionManager {
                 return;
             }
         };
+        // THE MEMORY SCOPE, resolved HERE and not inside the `spawn` below — the
+        // reason is ownership rather than taste: that closure is `async move`, so it
+        // takes the captures it lists, and `self` is among none of them. Reading the
+        // key inside would need a clone of the whole `SessionManager` (or a move of
+        // the one field), and either would put a SECOND owner of the workspace's
+        // lifetime inside a task that outlives this call. So it is read with the
+        // other pre-spawn reads (`db`, `wm`, `origin_for_exec`) and moved in as an
+        // owned `Option<String>`.
+        //
+        // The door supplies the index rule and the spelling; `None` here (no Chat
+        // workspace wired, or a non-Chat tenant) is threaded through as `None` and the
+        // memory verb refuses on it — no other verb reads it.
+        let memory_workspace_key = self.chat_memory_workspace_key();
         tokio::spawn(async move {
             // The executors answer `Result<ToolResult, String>` and the frame
             // carries exactly that, because the crate has no idea what a host
             // tool is and so cannot name a host tool's failure KIND.
             let result: Result<ToolResult, String> = match db {
                 Some(db) => {
-                    let ctx = HostToolContext { db };
+                    let ctx = HostToolContext {
+                        db,
+                        workspace_key: memory_workspace_key,
+                    };
                     crate::agent::host_tools::run_with_ctx(
                         &ctx,
                         origin_for_exec.as_deref(),

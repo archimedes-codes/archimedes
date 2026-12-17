@@ -55,7 +55,7 @@ const FULL_SETTINGS: AppSettings = {
   attentionAlertSound: "pop",
   primaryMode: "spaces",
   chatEnabled: true,
-  chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" } },
+  chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" }, memoryEnabled: true },
   modeOrder: null,
   closeToTray: false,
   startAtLogin: false,

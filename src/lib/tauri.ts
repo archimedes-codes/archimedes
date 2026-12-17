@@ -198,6 +198,17 @@ export type {
   // shape this one copies MINUS `spacePath` for the reason the type's own doc gives).
   // Its three wrappers enter BOTH lists below.
   ChatSessionRecord,
+  // (ADR 0148) The Chat tenant's MEMORY row — the shape the Settings panel lists,
+  // edits and deletes. TYPE-ONLY: it vanishes at runtime, so `TAURI_RUNTIME_API`
+  // does NOT gain it (the `AccessRule`/`AccessDirection` precedent, and
+  // `ChatSessionRecord` immediately above, whose subject neighbour this one is — the
+  // lifecycle row and the table row). Its FOUR wrappers enter BOTH lists below, in
+  // `./tauri/commands/chatMemories.ts`.
+  //
+  // It carries no `Dto` suffix and no workspace key, for the reasons the type's own
+  // doc gives: it is the landed Rust `Serialize` struct one-for-one, and the scope is
+  // resolved in `commands/chat_memories.rs` rather than sent by the webview.
+  ChatMemoryRow,
   MoveTaskOutcome,
   // (issue #180 D1, spec §1, ADR 0100) The two Task-artifact wire shapes.
   // TYPE-ONLY — they vanish at runtime, so `TAURI_RUNTIME_API` does NOT gain them
@@ -432,6 +443,24 @@ export {
   chatEnsureScratchpadSession,
   chatPromoteScratchpadSession,
 } from "./tauri/commands/chat";
+// (ADR 0148) The Chat tenant's MEMORY panel — FOUR commands (see / edit / delete /
+// clear), registered in `src-tauri/src/lib.rs`'s `generate_handler!` in the wave
+// that landed them, and each one's literal `invoke("chat_…_memor*")` inside
+// `./tauri/commands/chatMemories.ts` is that registration's consumer:
+// `scripts/check-commands.sh` reddens EITHER half alone, and this barrel is the only
+// path a store or component may take (its header explains the mock seam, and
+// `src/lib/tauriBarrel.test.ts` convicts a consumer that bypasses it).
+//
+// There is deliberately NO add/create wrapper: a memory is written by the model
+// through the `remember` host verb, never by a hand-typed IPC call. The one TYPE name
+// these four traffic in, `ChatMemoryRow`, is TYPE-ONLY and lands in
+// `TAURI_PUBLIC_API` alone above (the `ChatSessionRecord` precedent).
+export {
+  chatListMemories,
+  chatUpdateMemory,
+  chatDeleteMemory,
+  chatClearMemories,
+} from "./tauri/commands/chatMemories";
 export {
   scratchpadEnsureSession,
   scratchpadClearSession,

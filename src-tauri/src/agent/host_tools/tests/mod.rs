@@ -11,10 +11,15 @@
 //!   * [`tags`] — the `tag_task` verb, on its own subject-boundary child rather than
 //!     four more cases in [`verbs`]; the raw-pass-through pin that the SPLIT-AND-TRIM
 //!     belongs to `Db::set_task_tags` and to no caller;
+//!   * [`memories`] — the `remember` verb (ADR 0148), the mirror child of
+//!     `exec/memories.rs`: the write under a threaded scope, the tenant boundary at the
+//!     frame, the row cap as the VERB reports it, and the tenant gate on the Chat
+//!     allowlist;
 //!   * [`search`] — the `specstream_search` cases, the mirror child of
 //!     `exec/search.rs` (ADR 0113), with the environment guard ADR 0121's "green on
 //!     CI, wrong on a developer's machine" ruling demands.
 mod mapping;
+mod memories;
 mod search;
 mod shape;
 mod surface;

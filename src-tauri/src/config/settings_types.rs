@@ -175,7 +175,7 @@ impl ChatFilePolicy {
 /// `allow_codemode`, `allow_subagents`, `allow_mcp`) ship `false`, model and
 /// thinking defaults fall back to the app defaults (`None`), and `file_policy`
 /// starts at `reads: Sandboxed, writes: Sandboxed, shell: Ask`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSettings {
     /// Default model for fresh Chat Sessions (`"provider/id"`). `None` falls
@@ -204,6 +204,39 @@ pub struct ChatSettings {
     /// Dedicated Chat file & shell access policy (independent of coding Spaces).
     #[serde(default)]
     pub file_policy: ChatFilePolicy,
+    /// Whether the Chat tenant injects its memory digest. `true` — the feature
+    /// ships ON, like `chat_enabled`.
+    #[serde(default = "default_true")]
+    pub memory_enabled: bool,
+}
+
+/// HAND-WRITTEN (do NOT `#[derive(Default)]`).
+///
+/// A derived `Default` would give `memory_enabled: false`, because `bool`'s own
+/// default is `false` — and the `#[serde(default = "default_true")]` on the field
+/// CANNOT reach it: that attribute governs DESERIALISATION only, so it decides what
+/// a settings file with no `memoryEnabled` key reads as, and never what
+/// `ChatSettings::default()` hands a caller. The two would then disagree, and the
+/// digest tests that build their settings from `ChatSettings::default()` would be
+/// testing a switch the shipped app never has. This is the same reason
+/// `Settings` derives no `Default` and writes `chat_enabled: true` by hand.
+impl Default for ChatSettings {
+    fn default() -> Self {
+        Self {
+            default_model: None,
+            default_thinking_level: None,
+            allow_file_edits: false,
+            allow_shell: false,
+            allow_codemode: false,
+            allow_subagents: false,
+            allow_mcp: false,
+            file_policy: ChatFilePolicy::default(),
+            // ON, unlike every capability switch above: granting a verb widens what
+            // Chat may do, while this only declines to inject memories this install
+            // already holds. See the field's doc comment.
+            memory_enabled: true,
+        }
+    }
 }
 
 impl ChatSettings {
@@ -1275,6 +1308,12 @@ mod tests {
         assert_eq!(def.file_policy.reads, AccessPolicy::Sandboxed);
         assert_eq!(def.file_policy.writes, AccessPolicy::Sandboxed);
         assert_eq!(def.file_policy.shell, AccessPolicy::Ask);
+        // THE ONE FIELD THIS NAME IS WRONG ABOUT, and it is `true` on purpose: every
+        // capability switch above is opt-in because granting a verb is a widening,
+        // while this one ships ON like `chat_enabled` — it grants nothing, it
+        // declines to inject the digest of memories this install already holds, and
+        // a feature that arrives off is a feature nobody finds.
+        assert!(def.memory_enabled);
 
         // Pre-feature settings.json with no `chat` key at all.
         let missing: Settings = serde_json::from_str(r#"{ "theme": "dark" }"#).unwrap();
@@ -1309,6 +1348,7 @@ mod tests {
                     writes: AccessPolicy::Ask,
                     shell: AccessPolicy::Sandboxed,
                 },
+                memory_enabled: true,
             },
             ..Settings::default()
         };
@@ -1323,6 +1363,7 @@ mod tests {
             "\"allowSubagents\":true",
             "\"allowMcp\":true",
             "\"filePolicy\":{\"reads\":\"allow\",\"writes\":\"ask\",\"shell\":\"sandboxed\"}",
+            "\"memoryEnabled\":true",
         ] {
             assert!(json.contains(key), "missing {key} in {json}");
         }

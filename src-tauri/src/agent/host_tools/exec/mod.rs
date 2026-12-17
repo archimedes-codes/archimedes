@@ -16,6 +16,9 @@
 //!   * [`board`] — the seven board / artifact verb bodies;
 //!   * [`session`] — the one verb whose subject is the calling Session rather than a
 //!     card, and therefore the one verb that reads [`run`]'s origin identity;
+//!   * [`memories`] — the one verb whose subject is the TENANT, and therefore the one
+//!     that reads [`HostToolContext`]'s workspace key rather than the frame identity
+//!     (ADR 0148: a Chat memory is stored under a scope the model never names);
 //!   * [`search`] — the one verb whose subject is neither: ADR 0121's desktop-owned
 //!     Search provider, and the ONLY arm that awaits the network. That is why it
 //!     enters [`with_board_deadline`] directly instead of through [`spawn_host_call`],
@@ -65,6 +68,7 @@
 //! [`storage::MoveOutcome`]: crate::storage::MoveOutcome
 
 mod board;
+mod memories;
 mod search;
 mod session;
 
@@ -129,6 +133,15 @@ pub(crate) async fn run_with_ctx(
 }
 
 /// Convenience test entry delegating to [`run_with_ctx`].
+///
+/// THE SCOPE IT THREADS IS `None`, and the reason is that this door's shape has no
+/// room for one: its whole point is "a `Db` and a frame", so a caller that needs a
+/// Chat workspace key reaches [`run_with_ctx`] with a `HostToolContext` it built
+/// itself. What that means for the verbs is the split `super::tests::memories`
+/// depends on: the board verbs are UNAFFECTED (they never read the field), and
+/// `remember` takes its refusal path through here — which is the case that file
+/// asserts, and the happy path is built at the context level where the key is an
+/// argument rather than a missing one.
 #[cfg(test)]
 pub(crate) async fn run(
     db: &std::sync::Arc<crate::storage::Db>,
@@ -137,7 +150,10 @@ pub(crate) async fn run(
     tool: &str,
     params: Value,
 ) -> Result<ToolResult, String> {
-    let ctx = HostToolContext { db: db.clone() };
+    let ctx = HostToolContext {
+        db: db.clone(),
+        workspace_key: None,
+    };
     run_with_ctx(&ctx, origin, is_subagent, tool, params).await
 }
 
@@ -165,6 +181,31 @@ async fn exec(
         // — gets its own verb rather than a third state bolted onto `edit_task`. It
         // forwards `tags` to `Db::set_task_tags` WHOLE; storage owns the split-and-trim.
         "tag_task" => board::tag_task(db, params).await,
+        // THE ELEVENTH, and the only arm that reads the CONTEXT's workspace key
+        // rather than the frame identity. It is also the only one whose subject is
+        // neither a card nor the caller nor the web but the TENANT, and the key is
+        // therefore taken from `HostToolContext` and never from `params`: a
+        // `workspace_key` in model JSON would be a store the model chose, which is
+        // the same objection `origin` / `is_subagent` settle at the top of this
+        // module. `None` is a refusal rather than a default scope — a non-Chat
+        // tenant, or a Supervisor with no workspace wired, cannot write a memory —
+        // and `ok_or_else` puts that refusal on the error half the frame carries.
+        "remember" => {
+            memories::remember(
+                db,
+                ctx.workspace_key
+                    .as_deref()
+                    .ok_or_else(|| HostToolError::Invalid {
+                        message: "`remember` needs a Chat workspace scope, and this frame's \
+                              Session has none — a memory belongs to one Chat workspace, \
+                              so a Task Assistant or Space Scratchpad Session (or a \
+                              Supervisor with no data dir wired) cannot write one"
+                            .to_string(),
+                    })?,
+                params,
+            )
+            .await
+        }
         // The ONE verb whose subject is the calling Session, so the ONE verb the
         // frame identity is threaded into. The board verbs above take a card id from
         // `params` because a card is not the caller; this one takes the SUBJECT from the

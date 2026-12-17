@@ -124,6 +124,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
     allowSubagents: false,
     allowMcp: false,
     filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" },
+    // ON, like `chatEnabled` above, and for the same shape of reason: the backend's
+    // `#[serde(default = "default_true")]` means a `settings.json` with no
+    // `memoryEnabled` key reads as ENABLED (ADR 0148), so a fixture spelling it
+    // `false` would describe a document the shipped app never has. It is also the
+    // only field in `ChatSettings` that ships on rather than opted-out, because
+    // every other one GRANTS a capability while this only declines to inject rows
+    // this install already owns.
+    memoryEnabled: true,
   },
   modeOrder: null,
   // OFF, matching the backend's plain `#[serde(default)]` on

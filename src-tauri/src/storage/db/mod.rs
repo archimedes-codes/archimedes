@@ -1292,6 +1292,28 @@ CREATE TABLE IF NOT EXISTS scratchpad_sessions (
 -- already holds, and `CREATE INDEX IF NOT EXISTS` is already idempotent on re-open.
 CREATE INDEX IF NOT EXISTS idx_scratchpad_sessions_space
     ON scratchpad_sessions(space_path, created_at DESC);
+-- The Chat tenant's MEMORY, and the one table here not about a Session: scope is
+-- `workspace_key` alone — no `session_id`, no `space_path` — so a memory written in
+-- one chat is present in another after a restart BY CONSTRUCTION, not by a lookup.
+--
+-- NO `REFERENCES sessions(id) ON DELETE CASCADE`, AND THAT IS THE FEATURE: a memory
+-- outlives the chat that learned it; the pin is
+-- `db/tests/chat_memories.rs::deleting_a_session_does_not_delete_memories`, the
+-- inverse of `db/tests/chat_sessions.rs`'s cascade test.
+--
+-- NO `gate` entry — a NEW table rides the idempotent `CREATE TABLE IF NOT EXISTS`
+-- batch — and the caps live at the write in `db/chat_memories.rs`, which
+-- `retention.rs` never reads. The INDEX below sits after its own table, which is
+-- forced rather than chosen: `SCHEMA` is ONE `execute_batch`, so a statement cannot
+-- name a table a LATER one creates.
+CREATE TABLE IF NOT EXISTS chat_memories (
+    workspace_key TEXT NOT NULL,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    body TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_memories_workspace_created
+    ON chat_memories(workspace_key, created_at DESC, id DESC);
 "#;
 
 // ── The Task board tables (spec §2, ADR 0090) — notes on the batch above ───
@@ -1402,6 +1424,10 @@ mod archive;
 mod artifacts;
 mod auto_guards;
 mod board;
+// Its own subject, not a region of `chat_sessions.rs`: that sibling owns the MARKER
+// rows that name a Session a Chat one and cascade with it, this owns text that
+// OUTLIVES every Session it was learned in.
+mod chat_memories;
 // The Chat Client Mode's marker rows (the third narrowed session tenant) are their
 // own subject: the table, its idempotent record verb, and the id set the tenant
 // filter reads. Shape copied from `task_assistant` — same database, same cascade —
@@ -1464,6 +1490,11 @@ pub use task_assistant::TaskAssistantSessionRecord;
 // `dead_code` cannot fire on it and why no `allow(dead_code)` belongs here. Its
 // first non-test caller is Task 5.
 pub use chat_sessions::ChatSessionRecord;
+
+// The same two-hop widening as the record above (`mod db;` is PRIVATE in
+// `storage/mod.rs`); a reachable `pub` item is lib API, so no `allow(dead_code)`
+// belongs here, and the caps stay un-re-exported.
+pub use chat_memories::ChatMemoryRow;
 
 // The narrowed-tenant exclusion mechanism's three verbs, widened for the same
 // mechanical reason as the record above. `Db::chat_session_ids` and

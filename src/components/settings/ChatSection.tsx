@@ -15,6 +15,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import ChatMemoriesCard from "./ChatMemoriesCard";
 import { PolicyRow } from "./PolicyRow";
 import { SettingsGroupCard, SettingsRow } from "./primitives";
 
@@ -32,8 +33,9 @@ export interface ChatSectionProps {
 
 /**
  * Settings → Chat: per-mode model/thinking defaults, opt-in capabilities
- * (file editing, shell, Code Mode, subagents, MCP), and dedicated Chat file &
- * shell permissions independent of coding Spaces.
+ * (file editing, shell, Code Mode, subagents, MCP), the Chat memory switch,
+ * dedicated Chat file & shell permissions independent of coding Spaces, and the
+ * memories panel (ADR 0148).
  */
 export default function ChatSection({
   settings,
@@ -187,6 +189,27 @@ export default function ChatSection({
               />
             }
           />
+          {/* Chat memory (ADR 0148) — the one switch in this card that ships ON, and
+              the one whose description has to say what it does NOT do as carefully as
+              what it does. It stops the DIGEST being injected. It does not remove the
+              `remember` verb (that stays in `CHAT_SESSION_TOOLS`; gating a host verb
+              on a settings field is the per-tenant filter D13 rejected), and it does
+              not delete anything — the rows stay in the table and the panel below
+              still lists them precisely so they can be deleted. "The model cannot
+              remember" would be FALSE, so it is not written here. */}
+          <SettingsRow
+            label="Chat memory"
+            description="Inject the memories this installation already holds into Chat sessions (on by default). Turning this off stops the digest being injected — the chat can still write memories with its remember tool, and nothing here deletes anything: use the memories panel below to see, edit, delete or clear them. Takes effect on new or resumed chats."
+            control={
+              <Switch
+                checked={chat.memoryEnabled}
+                aria-label="Chat memory"
+                onCheckedChange={(checked) =>
+                  updateChat({ memoryEnabled: checked })
+                }
+              />
+            }
+          />
         </SettingsGroupCard>
       </div>
 
@@ -227,6 +250,13 @@ export default function ChatSection({
           />
         </SettingsGroupCard>
       </div>
+
+      {/* Card 4 — the Chat tenant's MEMORY (ADR 0148): SEE / EDIT / DELETE, which is
+          the half of that decision a person owns. The model writes memories through
+          the `remember` verb; this card is the only door that removes one. Mounted
+          here rather than in its own Settings page because this section already owns
+          Chat-scoped configuration and its card idiom is already in this file. */}
+      <ChatMemoriesCard />
     </div>
   );
 }

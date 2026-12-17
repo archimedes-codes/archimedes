@@ -33,7 +33,10 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::{build_worker_manager, native_test_catalog, temp_config_dir, SessionManager};
+use crate::agent::host_tools::{run_with_ctx, HostToolContext};
+use crate::agent::worker::manager::WorkerManager;
 use crate::agent::EventSink;
+use crate::config::{write_settings, ChatSettings, Settings};
 use crate::storage::Db;
 use crate::test_support::ScratchDir;
 use crate::types::SessionInfo;
@@ -57,10 +60,17 @@ impl EventSink for NoopSink {
 struct ChatEnv {
     /// The fixture root (the config dir + `archimedes.db`). Declared FIRST so it
     /// drops LAST - the `Db`'s SQLite file lives inside it.
-    _dir: ScratchDir,
+    dir: ScratchDir,
     /// The stand-in app data dir; the workspace lives inside it.
     app_data: ScratchDir,
     manager: Arc<SessionManager>,
+    /// The `WorkerManager` the sessions were started against. THE STORE OF A START
+    /// ENVELOPE: `test_env_for` reads the `WorkerEnv` a started session's Worker was
+    /// given, which is how these cases read a session's seq-0 system prompt. A local
+    /// in `chat_env` would drop with it (the `Arc` inside `SessionManager` survives,
+    /// the handle to the manager does not), and a case that needs the envelope cannot
+    /// rebuild one — `attach_worker_manager` is a `OnceLock`.
+    wm: Arc<WorkerManager>,
     db: Arc<Db>,
     sink: Arc<dyn EventSink>,
 }
@@ -72,12 +82,371 @@ fn chat_env() -> ChatEnv {
     let (manager, _wm, db) = build_worker_manager(&dir, native_test_catalog(), &sink);
     manager.attach_chat_workspace(app_data.path().to_path_buf());
     ChatEnv {
-        _dir: dir,
+        dir,
         app_data,
         manager,
+        wm: _wm,
         db,
         sink,
     }
+}
+
+// ── THE MEMORY SCOPE ACROSS A RESTART (done-when 1 of ADR 0148) ────────────────
+//
+// The card's first done-when is "a memory written in one chat is present in a
+// DIFFERENT chat started after an app restart", and it has two halves. The
+// PERSISTENCE half is true by construction — `chat_memories` carries no
+// `session_id`, so a row belongs to the installation's workspace rather than to a
+// transcript, and nothing deletes it when a chat closes. The KEY-AGREEMENT half was
+// protected by six docblocks and no test: deleting the digest read from
+// `chat_session.rs`, from `scratchpad.rs`, from `push_values::read_tenant_ids`, or
+// the scope from `host_dispatch.rs` left the whole suite green, because every
+// `chat_settings.rs` fixture runs with `memory_enabled: false`, every `push_values`
+// memory case calls the PURE core with hand-built rows, and
+// `host_tools/tests/memories.rs` uses a synthetic key that no resolution ever
+// produces.
+//
+// The cases below close that with the SHARED FIXTURE: the manager is the one whose
+// `chat_memory_workspace_key()` the production paths read, the key is taken FROM THE
+// DOOR rather than spelled as a string constant, and the first chat's close is the
+// restart boundary — the `Db` file outlives the Worker, so the table outlives the
+// chat exactly as it does across a real app restart.
+//
+// WHY THE CASES LIVE HERE AND NOT IN `chat_settings.rs`: that file's fixture holds a
+// `WorkerManager` as a local, so its binding drops at the end of `setup_env` and
+// every test there re-builds one through `push_config_update`. That is the right
+// shape for a routing test and the wrong one for the case that must prove a
+// SESSION'S OWN START envelope carries the digest, so `ChatEnv` keeps the handle
+// (`test_env_for` reads the envelope out of it).
+//
+// WHAT IS NOT PINNED HERE, AND WHY IT IS NOT A GAP IN THE DOOR: the two readers that
+// cannot be reached from a unit test are `push_values::read_tenant_ids` (its function
+// is `pub(super)`, so an integration test cannot name it) and the panel's four IPC
+// commands (`tauri::State` has no public constructor — the reason
+// `commands/history`, `commands/tasks` and `commands/agents` all split a PURE CORE
+// out from under their command wrapper). Both now go through the door, so the index
+// rule has one owner rather than five spellings, and the case below pins the rule on
+// the two readers a test CAN reach.
+
+/// The probe body, distinctive enough that a match can only be the row this case
+/// wrote — and written THROUGH THE VERB in one case and through `Db` directly in
+/// another, so neither half of the pair can be satisfied by the other's shortcut.
+const PROBE: &str = "PROBE-A-MEMORY-WRITTEN-IN-A-DIFFERENT-CHAT";
+
+/// The settings every case below writes: memory ON, and nothing else touched, so a
+/// failure in these cases is about the scope and not about a tool toggle.
+fn chat_memory_on() -> Settings {
+    Settings {
+        chat: ChatSettings {
+            memory_enabled: true,
+            ..ChatSettings::default()
+        },
+        ..Settings::default()
+    }
+}
+
+/// The scope the manager resolves, and the one every read and write below goes
+/// through.
+///
+/// THE WORKSPACE IS CREATED FIRST, and that is the fixture standing in for the app's
+/// boot path: the door resolves the workspace out of `chat_app_data_dir` by
+/// CANONICALIZING it, and a `canonicalize` only succeeds on a path that already
+/// exists. In the app the first Chat session creates it (`ensure_chat_workspace`),
+/// and this fixture does the same on the first write rather than making a case that
+/// writes before any session has started depend on a directory nobody made.
+///
+/// It still answers `Option`, and the unwired case below pins the `None` arm.
+fn memory_scope(env: &ChatEnv) -> String {
+    let workspace = env.app_data.path().join("chat-workspace");
+    std::fs::create_dir_all(&workspace).expect("the Chat workspace can be created");
+    env.manager
+        .chat_memory_workspace_key()
+        .expect("a wired manager resolves the workspace it was handed")
+}
+
+/// A memory written the way the MODEL writes one: through the `remember` verb, over
+/// the same production entry `host_dispatch.rs` calls, with the scope the DOOR
+/// handed the frame. This is the write side of done-when 1, and it is the half the
+/// synthetic-key fixture could not reach.
+async fn remember_through_the_verb(env: &ChatEnv, fact: &str) {
+    let answer = run_with_ctx(
+        &HostToolContext {
+            db: env.db.clone(),
+            workspace_key: Some(memory_scope(env)),
+        },
+        Some("chat-session"),
+        false,
+        "remember",
+        serde_json::json!({ "fact": fact }),
+    )
+    .await
+    .expect("a Chat frame carrying the door's scope is accepted");
+    let Some(crate::agent::tools::ContentBlock::Text { text }) = answer.content.first() else {
+        panic!("`remember` answers a text block, got {:?}", answer.content);
+    };
+    assert!(
+        text.contains("remembered"),
+        "the verb's answer is the model-facing sentence: {text}"
+    );
+}
+
+/// A memory written through storage directly — the same row the verb writes, by the
+/// other door. Kept as its own helper because the prompt cases want a row that does
+/// not depend on the verb compiling.
+fn remember_directly(env: &ChatEnv, body: &str) {
+    env.db
+        .add_chat_memory(&memory_scope(env), body)
+        .expect("a body under the writer's cap stores");
+}
+
+/// DONE-WHEN 1, END TO END, ACROSS THE RESTART BOUNDARY.
+///
+/// A chat keeps a memory, the session is closed (the `Db` file survives, which is
+/// what a restart does to the table and nothing to the rows), and a SECOND chat —
+/// a different session, started after that — begins its life with the memory inside
+/// its seq-0 system prompt.
+///
+/// WHAT THIS PINS THAT NOTHING ELSE COULD: the read that carries it is
+/// `start_chat_session`'s `list_chat_memories` call, keyed by the door above. Delete
+/// that call, or change the index the door takes, or have the composer stop
+/// appending the digest, and the assertion below reddens. The write side is the verb
+/// rather than a hand-built row, so a scope the digest never queries — the silent
+/// empty digest — is the failure this case shows rather than describes.
+#[tokio::test]
+async fn a_memory_written_in_one_chat_is_in_a_second_chat_started_after_the_first_closes() {
+    let env = chat_env();
+    let config_dir = env.dir.join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    write_settings(&config_dir, &chat_memory_on()).unwrap();
+
+    let first = env
+        .manager
+        .start_chat_session(&env.sink)
+        .await
+        .expect("the first chat starts");
+    // THE PREMISE: the door answers, and it answers with the workspace's own
+    // canonical spelling — the same string the session's `cwd` carries. Without it,
+    // "a different chat agrees with this one" would be true of two empty scopes.
+    let scope = memory_scope(&env);
+    assert_eq!(
+        Path::new(&first.cwd),
+        Path::new(&scope),
+        "the scope the door names is the workspace the session runs in"
+    );
+
+    // The model asks for the fact, and the chat is closed: the restart boundary. The
+    // Worker dies here and NOTHING in the table does — the `Db` file is the app's own
+    // SQLite file across a restart, and the marker row is what a restart leaves behind
+    // for the next boot to find.
+    remember_through_the_verb(&env, PROBE).await;
+    env.manager
+        .close_session(&first.session_id)
+        .await
+        .expect("the first chat closes");
+    assert!(
+        env.db
+            .chat_session_ids()
+            .expect("the marker read")
+            .contains(&first.session_id),
+        "premise: the closed chat's marker row SURVIVED the close, so the table is not \
+         torn down with the Worker - which is what makes the second chat's read a \
+         cross-restart one"
+    );
+
+    let second = env
+        .manager
+        .start_chat_session(&env.sink)
+        .await
+        .expect("the second chat starts after the restart");
+    assert_ne!(
+        second.session_id, first.session_id,
+        "a DIFFERENT chat, not the same one resumed"
+    );
+    // `system_prompt` is an `Option` on the envelope (a resume sends none), so the
+    // read says which of the two a missing prompt would be.
+    let prompt = env
+        .wm
+        .test_env_for(&second.session_id)
+        .unwrap()
+        .system_prompt
+        .expect("a fresh chat starts with a prompt");
+    assert!(
+        prompt.contains(PROBE),
+        "the memory the first chat was told is in the second chat's start prompt"
+    );
+    assert!(
+        prompt.contains("<chat_memory>"),
+        "inside the digest block the composer owns, so the model is told the text is \
+         stored data rather than part of its instructions"
+    );
+
+    env.manager
+        .close_session(&second.session_id)
+        .await
+        .expect("the second chat closes");
+}
+
+/// THE SAME SCOPE ON THE CHAT-SCRATCHPAD START PATH — the second reader of the table
+/// inside `agent/session/`, and the one whose read a reader would least expect: the
+/// Scratchpad re-attaches through `scratchpad.rs`, which resolves the scope itself.
+///
+/// A deleted or re-keyed read there leaves this prompt without the digest and nothing
+/// else in the suite reddens, because every `push_values` memory case calls the PURE
+/// core (`values_via`) with a hand-built rows array.
+#[tokio::test]
+async fn a_chat_scratchpad_start_carries_a_memory_stored_by_another_chat() {
+    let env = chat_env();
+    let config_dir = env.dir.join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    write_settings(&config_dir, &chat_memory_on()).unwrap();
+    remember_directly(&env, PROBE);
+
+    let scratch = env
+        .manager
+        .start_chat_scratchpad_session(&env.sink)
+        .await
+        .expect("the Chat Scratchpad starts");
+    let prompt = env
+        .wm
+        .test_env_for(&scratch.session_id)
+        .expect("the Scratchpad's start envelope is in the registry")
+        .system_prompt
+        .expect("a fresh Scratchpad starts with a prompt");
+    assert!(
+        prompt.contains(PROBE),
+        "the Scratchpad's prompt carries the memory a plain chat stored, so both Chat \
+         tenants read one scope"
+    );
+    assert!(prompt.contains("<chat_memory>"));
+
+    env.manager
+        .close_session(&scratch.session_id)
+        .await
+        .expect("the Scratchpad closes");
+}
+
+/// The scope is the TENANT's, and a manager no app data dir was ever attached to
+/// resolves none: the door answers `None`, which is what makes every caller's empty
+/// arm reachable rather than theoretical (an empty digest, an empty panel, a refused
+/// `remember` frame).
+#[test]
+fn an_unwired_manager_resolves_no_memory_scope() {
+    let dir = temp_config_dir();
+    let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
+    let (manager, _wm, _db) = build_worker_manager(&dir, native_test_catalog(), &sink);
+    assert_eq!(
+        manager.chat_memory_workspace_key(),
+        None,
+        "no data dir means no Chat workspace, so there is no scope to read or write"
+    );
+}
+
+/// THE INDEX RULE, spelled against a workspace whose two spellings DIFFER, which a
+/// `TMPDIR` that is itself a symlink normally hides (macOS `/var` → `/private/var`,
+/// and a redirected temp dir on any platform).
+///
+/// The rule is "the CANONICAL spelling", and the canonical one is what
+/// `ensure_chat_workspace` returns — so what it returns and what the door answers
+/// must be the SAME string, or a row written under one is read under the other and
+/// the digest is silently empty. The workspace's real directory is reached through a
+/// symlink here, so the pair the door is handed is [canonical, raw] and they are two
+/// different strings: an index that changed from first to last reddens this case,
+/// which no other case in the tree can do on a machine where the two agree.
+///
+/// WHAT MAKES THE TWO SPELLINGS DIFFER IS A REDIRECTING DIRECTORY, NOT A SYMLINK, so
+/// only the redirect's MECHANISM is per-platform and NOTHING in the test is cfg'd. The
+/// precondition this case needs is one app data dir whose configured spelling and
+/// canonical spelling are different strings, and `std::fs::canonicalize` resolves
+/// EVERY Windows redirect — a junction, a directory symlink, and a subst drive — so
+/// each arm gets a real redirect and this pin runs on all three CI legs. The one
+/// Windows-specific fact the arrangement rests on is asserted at the bottom rather
+/// than assumed in prose: the link has to resolve to a directory the link is NOT
+/// under, or there is one spelling and no index to pin.
+///
+/// (AGENTS.md's cfg rule — "if your macOS code holds a decision, the decision does
+/// not belong behind the cfg", ADR 0061's `cfg`-free seam — is satisfied in the
+/// stronger form: no arm is excluded, so no decision sits behind a cfg and no arm
+/// loses the pin. The `#[cfg(unix)]` gate was the alternative, and it would have cost
+/// exactly the thing this case exists to pin — macOS and Windows, two legs of three,
+/// would have stopped proving the index rule.)
+#[test]
+fn the_memory_scope_is_the_canonical_spelling_the_workspace_itself_hands() {
+    let base = ScratchDir::in_env_temp("chat-scope-", "appdata");
+    let real = base.path().join("real-appdata");
+    let redirected = base.path().join("redirected-appdata");
+    std::fs::create_dir_all(&redirected).unwrap();
+    std::fs::create_dir_all(&real).unwrap();
+    // The redirect is a directory link whose OWN LAST COMPONENT does not exist yet,
+    // which is why `redirected` is created above as a plain dir: `std::os::unix`
+    // names the link by its new path, so a bare `symlink(&real, &redirected)` needs
+    // `redirected` absent, while the app data dir a link sits INSIDE has to exist.
+    // The spellings then differ at that component — `/…/redirected-appdata` is the
+    // configured one and `/…/real-appdata` the canonical — for any dir under it.
+    let link = redirected.join("chat-workspace-redirect");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, &link).expect("a symlink can be made");
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(&real, &link).expect("a directory symlink can be made");
+    let workspace = real.join("chat-workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+
+    let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
+    let dir = temp_config_dir();
+    let (manager, _wm, _db) = build_worker_manager(&dir, native_test_catalog(), &sink);
+    manager.attach_chat_workspace(redirected.join(link.file_name().expect("a link is named")));
+
+    let keys = manager
+        .chat_workspace_cwd_keys()
+        .expect("a workspace that exists resolves two spellings");
+    assert_eq!(
+        keys.len(),
+        2,
+        "the fixture's premise: the two spellings are distinct here, so the index is \\
+         observable at all - {keys:?}"
+    );
+    assert_ne!(
+        keys[0], keys[1],
+        "canonical FIRST, raw second, and the two differ on this machine"
+    );
+    // The door's answer must be a key of the SAME list it read. Spelled that way the
+    // two halves of this case cannot drift into testing different workspaces: the
+    // `canonicalize` below is a fixture's-eye view of what `ensure_chat_workspace`
+    // returns, and `keys[0]` is what the manager says the canonical spelling is.
+    assert_eq!(
+        manager.chat_memory_workspace_key().as_deref(),
+        Some(keys[0].as_str()),
+        "the door answers the CANONICAL spelling - the one `ensure_chat_workspace` \\
+         returns and therefore the one a stored row's `cwd` carries"
+    );
+    // ...and that it is the same string the fixture computed independently. `is_some`
+    // rather than `is_some_and(|s| s == keys[0])`: the two must agree with each other,
+    // not merely with whatever the door happened to answer.
+    assert!(
+        manager
+            .chat_memory_workspace_key()
+            .is_some_and(|scope| scope
+                == std::fs::canonicalize(&workspace)
+                    .unwrap()
+                    .to_str()
+                    .expect("a temp path is UTF-8")),
+        "the door's scope is the canonical workspace path this fixture built"
+    );
+    // The ONE Windows-specific fact this arrangement rests on, asserted instead of
+    // argued: a link only makes the two spellings differ if it resolves to a
+    // directory the link is NOT under. If a redirect ever stopped redirecting, the
+    // only thing that would say so is `len() == 2` collapsing to one spelling — a
+    // message about the fixture's premise, from a pin whose name still claims the
+    // index rule. This names the cause instead. (On `windows-latest` `symlink_dir`
+    // needs Developer Mode or it fails where it is made — a panic at the call, not
+    // here; a junction, the fallback that needs no privilege, would need
+    // `std::os::windows`, which the mingw check cannot type-check, so it is not
+    // invented here.)
+    assert_eq!(
+        std::fs::canonicalize(&link).unwrap(),
+        std::fs::canonicalize(&real).unwrap(),
+        "the link resolves to `real`, so the configured spelling the door was handed \\
+         is not the canonical one - the redirect is what makes this case mean anything"
+    );
 }
 
 /// A stored row with a chosen `cwd` and NO tenant marker - the shape a crash

@@ -12,6 +12,7 @@ import { useAppMode } from "../store/appMode";
 import { useAppBoot } from "../store/appBoot";
 import { useTaskAssistant } from "../store/taskAssistant";
 import { useChat } from "../store/chat";
+import { useChatMemories } from "../store/chatMemories";
 import { useScratchpad } from "../store/scratchpad";
 import { useDrafts } from "../store/drafts";
 import { useSidePane } from "../store/sidePane";
@@ -72,6 +73,15 @@ import type { StoreApi } from "zustand";
  * and `SettingsPage.test.tsx:374` both document that exclusion at their own reset
  * sites — a later executor adding it here must expect those two to change shape.
  *
+ * `useChatMemories` (ADR 0148, the Chat memories panel's store) is IN, and it is
+ * worth saying why rather than leaving it to the list: `ChatSection` renders
+ * `ChatMemoriesCard`, whose mount effect calls `load()`, so every file that mounts
+ * Settings → Chat leaves `memories` / `loading` / `error` populated unless something
+ * clears them. That is the exact leak this module exists to end — and
+ * `App.test.tsx`'s hand-written per-test `setState` key lists cannot clear a store
+ * they never name. Unlike `useModelCatalog` it holds no lazily-loaded cache and no
+ * early-return, so a fresh reset costs one mocked read, not an un-mocked IPC storm.
+ *
  * Typed as `StoreApi<unknown>[]` rather than left to inference: the state
  * types differ, so an inferred array has a UNION element type, and calling
  * `setState` on a union of differently-typed signatures is a `tsc` error ("Each
@@ -93,6 +103,7 @@ const ALL_STORES: readonly StoreApi<unknown>[] = [
   useAppBoot,
   useTaskAssistant,
   useChat,
+  useChatMemories,
   useScratchpad,
   useDrafts,
   useSidePane,
