@@ -75,22 +75,68 @@ jobs:
     # A platform whose compiler has never been run is an untested platform:
     # `src-tauri` carries deliberate `#[cfg(unix)]`/`#[cfg(target_os = "linux")]`
     # hygiene that only a Windows/macOS compile proves, and finding it on the
-    # first release tag would mean the tag is the test. `macos-latest` is the
-    # standard (free for a public repo) runner — never an `-xlarge`-class
-    # label (charged even here) and never a pinned `macos-14` (deprecated
-    # upstream, so the label dies under us).
+    # first release tag would mean the tag is the test.
     #
     # `#[cfg(target_os = "macos")]` hygiene is the case NO local check proves: the host strips it
     # and the mingw check sets `unix = false`, so this leg is the only compile the macOS arm ever
     # gets. It is a required status check for exactly that reason.
     # `docs/features/macos-cfg-known-gaps.md` carries the measurements.
-    # Route same-repo macOS runs to WarpBuild (`warp-macos-26-arm64-6x`, 6 vCPU
-    # Apple Silicon on the same macOS 26 image family) to avoid GitHub's free
-    # MacCloud arm64 15-minute runner-acquisition aborts during peak hours.
-    # External fork PRs fall back to free `macos-latest` so untrusted forks
-    # cannot spend WarpBuild credits. `matrix.os` stays `macos-latest` so the
-    # job display name and branch ruleset required context remain unchanged.
-    runs-on: ${{ matrix.os == 'macos-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'warp-macos-26-arm64-6x' || matrix.os }}
+    #
+    # ── RUNNER LABELS: `matrix.os` IS NOT THE LABEL, AND THE SPLIT IS DELIBERATE ──────────
+    # Every leg runs on Avrea. `matrix.os` keeps holding GITHUB's label for three
+    # reasons, and all three are load-bearing:
+    #
+    #   1. **The required check's name interpolates it.** The ruleset requires the
+    #      exact context `Lint, test, and build (macos-latest)`, and this job's
+    #      `name:` is `Lint, test, and build (${{ matrix.os }})`. Put an `avrea-…`
+    #      value in the matrix and the emitted name changes, so GitHub looks for a
+    #      context that never appears and BLOCKS EVERY PR — a red build gets fixed,
+    #      a name that never appears gets noticed by nobody. `docs/features/
+    #      macos-cfg-known-gaps.md` §7.3 is the write-up of exactly this.
+    #   2. The vitest artifact name (`vitest-results-${{ matrix.os }}`) and every
+    #      `runner.os`-gated step keep reading a value whose meaning is the
+    #      PLATFORM, not a vendor's SKU.
+    #   3. It keeps the display name stable across a future runner vendor change —
+    #      the second time this file has needed that (WarpBuild before Avrea).
+    #
+    # So the mapping lives HERE, in `runs-on`, and nowhere else. `&&`/`||` chains as
+    # a ternary because the empty string is falsy, so the first matching arm wins.
+    #
+    # THE FORK GATE IS KEPT, ON THE macOS LEG ONLY — and that asymmetry is now
+    # WEAKER than it was, so read this before widening it. An external fork PR falls
+    # back to GitHub-hosted `macos-latest` because Avrea bills per minute against the
+    # org's allocation while GitHub-hosted runners are FREE on a public repo, so an
+    # untrusted fork must not spend the org's minutes.
+    #
+    # ⚠ THE GATE WAS NEVER ABOUT macOS SPECIFICALLY — it was about which runner was
+    # SCARCE. It was written when only MacCloud was (15-minute acquisition aborts at
+    # peak), and ubuntu/windows had no gate because GitHub-hosted Linux/Windows were
+    # free AND unlimited for a public repo. Avrea removes that excuse on all three
+    # legs: every leg now bills the org, including a fork's. So a fork PR still costs
+    # org minutes on the ubuntu and Windows legs, ungated, exactly as it did before
+    # on none of them.
+    #
+    # Widening the gate to all three legs is a REAL option and is deliberately NOT
+    # taken here, for two reasons rather than oversight: it changes what a fork PR
+    # proves (a fork's Linux leg would compile on a different image than `main`'s,
+    # which is the same class of drift the glibc comment in `release.yml` refuses),
+    # and it needs a decision about whether an untrusted fork gets a Linux verdict at
+    # all. Left as a named, sized gap rather than a silent one.
+    #
+    # All four labels below were PROBED rather than read off a docs table (run
+    # `49998156060`, PR #309, throwaway): `avrea-ubuntu-latest-2-vcpu`,
+    # `avrea-windows-latest-2-vcpu` and `avrea-macos-latest-8-vcpu` each picked up
+    # a runner and completed. That mattered because the two `-latest` forms are NOT
+    # in Avrea's published label tables (Windows is tabled as a pinned
+    # `avrea-windows-2025-*`, macOS as `avrea-macos-26-*`/`27-*`) — and an unknown
+    # label leaves a job QUEUED forever rather than failing, so "the docs do not
+    # list it" is evidence of nothing and a probe is the only honest answer.
+    runs-on: ${{
+      matrix.os == 'ubuntu-latest'  && 'avrea-ubuntu-latest-2-vcpu' ||
+      matrix.os == 'windows-latest' && 'avrea-windows-latest-2-vcpu' ||
+      matrix.os == 'macos-latest'   && ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'avrea-macos-latest-8-vcpu' || 'macos-latest') ||
+      matrix.os
+      }}
     strategy:
       # One platform's red must not cancel the other two: a Windows-only
       # compile error hiding a macOS-only one costs a second full round-trip

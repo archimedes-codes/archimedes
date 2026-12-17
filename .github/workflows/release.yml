@@ -111,10 +111,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # `ubuntu-latest` matches ci.yml's runner on purpose: validate and
-          # ship on one glibc baseline. The shipped AppImage's minimum glibc is
+          # THE LABEL PAIRING IS THE POINT OF THIS COMMENT, and it outlives the
+          # vendor: whichever runner each file uses, ci.yml's ubuntu leg and this
+          # ubuntu row must be the SAME image family, because validate-and-ship on
+          # one glibc baseline is the claim. The shipped AppImage's minimum glibc is
           # the BUILD runner's — there is no auto-compat magic, so building on a
           # newer image than CI tests on would ship something CI never proved.
+          #
+          # ⚠ THESE TWO ARE THE ONE CLAIM IN THIS FILE THAT A RUNNER SWAP CAN BREAK
+          # SILENTLY. Nothing compares the two labels: `avrea-ubuntu-latest-2-vcpu`
+          # here and whatever ci.yml's ubuntu leg resolves to there are two strings
+          # in two files, and a vendor change that moves only one of them leaves
+          # both green while shipping a different baseline than CI tested. If either
+          # label changes, change the other in the same commit.
+          #
+          # `avrea-windows-latest-2-vcpu` is the same family as ci.yml's Windows leg.
+          # It is NOT in Avrea's published label table (which lists a pinned
+          # `avrea-windows-2025-2-vcpu`), so it was PROBED before being trusted:
+          # run `49998156060` (PR #309) had it pick up a runner and complete. An
+          # unknown label leaves a job QUEUED forever rather than failing, which is
+          # why a docs table neither confirms nor denies a label.
           - os: avrea-windows-latest-2-vcpu
             args: ""
           - os: avrea-ubuntu-latest-2-vcpu
@@ -142,14 +158,23 @@ jobs:
           # fat binary asks for `aarch64` or `x86_64`, so a `darwin-universal` key
           # would be unreachable dead weight in the manifest.
           #
-          # `macos-latest` is an ARM64 (M1/M2) image today — every current macOS
-          # label is (`macos-15` and `macos-26` are both arm64; the retired
-          # `macos-14` was too). That is what makes a *cross*-arch link
+          # `avrea-macos-latest-8-vcpu` is an ARM64 image today — every current
+          # Apple Silicon macOS runner label is (GitHub's `macos-15` and `macos-26`
+          # are both arm64; the retired `macos-14` was too), and Avrea's macOS
+          # runners are Apple Silicon. That is what makes a *cross*-arch link
           # unavoidable here, so item (b) below is load-bearing rather than
           # cosmetic: `lipo` needs both stdlibs, and linking the x86_64 half is
           # the first time this repo cross-compiles. Do NOT pin `macos-14` — it
           # was retired in 2026 and a retired label is a brownout away from a red
           # release.
+          #
+          # PROBED, NOT ASSUMED: run `49998156060` (PR #309) had this label pick up
+          # a runner and complete. It is absent from Avrea's published table (which
+          # lists `avrea-macos-26-*` / `avrea-macos-27-*` and describes the `-latest`
+          # form only in prose), so item (b)'s `rustup target add` line is the thing
+          # to re-check if Avrea ever moves `-latest` to a new macOS major: a jump to
+          # a newer macOS does not change the arm, but it does change which stdlib
+          # the x86_64 half links against.
           #
           # Re-enable checklist — every item is load-bearing, and the step that
           # carries each one says so again at its own location:
@@ -175,6 +200,37 @@ jobs:
       # signatures are what the publish job composes `latest.json` from.
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      # ── The RPM's OWN signature, and it is a different thing from the two above ──
+      #
+      # `TAURI_SIGNING_PRIVATE_KEY` is MINISIGN: it produces the `.sig` that
+      # `latest.json` carries and `tauri-plugin-updater` verifies before installing.
+      # `TAURI_SIGNING_RPM_KEY` is an OpenPGP key that `tauri-bundler` uses to sign
+      # the `.rpm` HEADER itself, during `tauri build`, before the minisign
+      # signature is computed over the final bytes (`crates/tauri-bundler/src/
+      # bundle/linux/rpm.rs`: `if let Ok(raw_secret_key) = env::var(
+      # "TAURI_SIGNING_RPM_KEY") { … build_and_sign(signer) } else { builder.build() }`).
+      #
+      # WHY IT IS REQUIRED AND NOT OPTIONAL. Fedora 45 moved `%_pkgverify_level`
+      # from `digest` to `all`, so `rpm -U` — which is exactly what the updater
+      # runs — REFUSES a package with no OpenPGP signature
+      # (`does not verify: no signature`). dnf and GNOME Software skip that check
+      # for a local file, which is why an unsigned rpm still INSTALLS on first run
+      # and only ever fails as an in-app update: v0.23.0 shipped unsigned and every
+      # rpm user got `install-failed` with no reason attached. Signing fixes the
+      # cause; `scripts/compose-updater-manifest.sh` refuses a release whose rpm is
+      # still unsigned, so the two halves cannot drift apart again.
+      #
+      # The value is the ASCII-armored PRIVATE key (`gpg --export-secret-keys
+      # --armor`), never a path and never a fingerprint — `pgp::Signer::
+      # load_from_asc` parses the key material itself. The public half is
+      # published as a release asset and `docs/agents/releasing.md` carries the
+      # `rpmkeys --import` line users need, because a signature from an
+      # untrusted key is `NOKEY` and installs exactly like no signature at all.
+      #
+      # A passphrase, when the key has one, goes in the second variable; the
+      # bundler only reads it when it is set, so an unprotected key needs neither.
+      TAURI_SIGNING_RPM_KEY: ${{ secrets.TAURI_SIGNING_RPM_KEY }}
+      TAURI_SIGNING_RPM_KEY_PASSPHRASE: ${{ secrets.TAURI_SIGNING_RPM_KEY_PASSPHRASE }}
       # macOS re-enable, checklist item (c): JOB-level `env:` may read `secrets`,
       # which is what makes the notarization block possible at all — a step `if:`
       # cannot, and that is why the skip gate below goes through a step output.
@@ -627,6 +683,18 @@ jobs:
             exit 1
           }
 
+      # The `.rpm` ITSELF, and only it — ~17 MB where the whole installer set is
+      # ~300 MB, and the reason for the asymmetry is that the rpm OpenPGP-signature
+      # gate in the compose step reads a package HEADER, which nothing else in this
+      # job can supply. `--pattern` matches nothing and exits non-zero when the
+      # release has no rpm (a Windows-only re-release, a rehearsal), so the `|| true`
+      # is deliberate and the gate downstream reports the absence loudly rather
+      # than this step failing a legitimate release.
+      - name: Download the rpm payload (for its OpenPGP signature check)
+        run: |
+          gh release download "$TAG" --pattern '*.x86_64.rpm' --dir rpms --clobber || true
+          ls rpms/*.rpm 2>/dev/null || echo "no .rpm asset on $TAG — the composer's rpm gate will say so"
+
       # The completeness gate, asked of the RELEASE, and deliberately BEFORE the
       # manifest is composed: the composer derives its keys FROM the `.sig` files
       # it is handed, so any completeness question put to the manifest afterwards
@@ -731,6 +799,14 @@ jobs:
               require_args+=(--require-payload "$payload")
             fi
           done < expected-payloads.txt
+          # The rpm's own path, when one was downloaded — see the download step
+          # above. Empty means the gate skips LOUDLY, which is the honest outcome
+          # for a release that shipped no rpm.
+          rpm_payload=$(ls rpms/*.rpm 2>/dev/null | head -n1 || true)
+          rpm_args=()
+          if [[ -n "$rpm_payload" ]]; then
+            rpm_args+=(--require-rpm-payload "$rpm_payload")
+          fi
           bash scripts/compose-updater-manifest.sh \
             --sigs-dir sigs \
             --version "$VER" \
@@ -739,7 +815,8 @@ jobs:
             --out latest.json \
             --notes "${NOTES_SUMMARY:-Archimedes $TAG}" \
             --arch darwin-universal \
-            ${require_args[@]+"${require_args[@]}"}
+            ${require_args[@]+"${require_args[@]}"} \
+            ${rpm_args[@]+"${rpm_args[@]}"}
 
       # The one and only `latest.json` upload (ADR 0052).
       - name: Upload the updater manifest
