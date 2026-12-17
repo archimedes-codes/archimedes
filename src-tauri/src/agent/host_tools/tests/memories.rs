@@ -566,16 +566,34 @@ async fn remember_is_reachable_by_name_and_refused_by_every_frame_that_carries_n
         );
     }
 
-    // AND THE REFUSAL LEFT NOTHING BEHIND, in either scope: the gate holds in the
-    // table as well as in the answer, which is what makes "cannot reach `remember`" a
-    // claim about data and not only about a return value.
-    for key in [KEY, OTHER_KEY] {
-        assert!(
-            db.list_chat_memories(key)
-                .expect("list_chat_memories")
-                .is_empty(),
-            "no refused write landed in scope `{key}` — the one admitted write above is \
-             the only row"
-        );
-    }
+    // AND THE REFUSAL LEFT NOTHING BEHIND: the gate holds in the table as well as in
+    // the answer, which is what makes "cannot reach `remember`" a claim about data and
+    // not only about a return value. THE TWO SCOPES HAVE DIFFERENT EXPECTATIONS, so
+    // they are stated as two assertions rather than one loop: `KEY` is the scope the
+    // ADMITTED write above targeted, so it must hold exactly the one row that write
+    // put there — zero would mean the admitted write vanished, two would mean a
+    // refused write inserted as well — while `OTHER_KEY` is the scope no admitted write
+    // ever named, so it must stay empty, which is what proves the refusals did not fall
+    // through into some other scope.
+    let rows = db.list_chat_memories(KEY).expect("list_chat_memories");
+    assert_eq!(
+        rows.len(),
+        1,
+        "the admitted write is the only row in scope `{KEY}` — not zero, which would mean \
+         it never landed, and not two, which would mean a refused write inserted \
+         alongside it — got {rows:?}"
+    );
+    assert_eq!(
+        rows[0].body, params["fact"],
+        "and that one row IS the fact the admitted call sent, so the refused frames wrote \
+         nothing into the scope they were refused from"
+    );
+    assert!(
+        db.list_chat_memories(OTHER_KEY)
+            .expect("list_chat_memories")
+            .is_empty(),
+        "the refused frames wrote nothing into `{OTHER_KEY}` either — there is no default \
+         scope to fall back to, and a refusal that fell through into another scope would \
+         still be a refusal that wrote"
+    );
 }
