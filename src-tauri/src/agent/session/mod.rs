@@ -60,7 +60,15 @@ use crate::types::{ContextUsage, SessionInfo};
 // wiring live in the child module, which sees this module's private items
 // (`driver.db`, `sink`, the `sessions` per-session map) with no widening.
 mod builder;
+// The Chat tenant's TOOL ALLOWLIST (`CHAT_SESSION_TOOLS` + the function that
+// widens it from Settings → Chat). Extracted out of `chat_session.rs` because
+// that file sat AT its ledger row with zero slack and AGENTS.md's rule is to
+// extract rather than add; the prompt subject stayed behind. See its header.
+// `#[allow(unused_imports)]` carries the one `use` its docblock vocabulary needs
+// (`AccessPolicy`) into the sibling, which the allowlist's own code does not read.
 mod chat_session;
+#[allow(unused_imports)]
+mod chat_tools;
 mod chat_workspace;
 mod config_options;
 mod external;

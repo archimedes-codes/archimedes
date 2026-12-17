@@ -30,7 +30,8 @@ use crate::agent::host_tools::host_tool_specs;
 use crate::config::{load_settings, ChatSettings};
 use crate::storage::Db;
 
-use super::chat_session::{build_chat_system_prompt_for, effective_chat_session_tools_for};
+use super::chat_session::build_chat_system_prompt_for;
+use super::chat_tools::effective_chat_session_tools_for;
 use super::chat_workspace::ensure_chat_workspace;
 use super::overrides::SessionStartOverrides;
 use super::{EventSink, SessionError, SessionInfo, SessionManager};

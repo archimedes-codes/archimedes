@@ -12,7 +12,13 @@
 //! - a Chat system prompt on `StartMode::Fresh` (a constant — nothing is
 //!   interpolated into it, so there is no third-party text to escape),
 //! - a narrowed tool allowlist (`CHAT_SESSION_TOOLS`, intersected with
-//!   `settings.enabled_tools` per ADR 0127 on BOTH Fresh and Resume),
+//!   `settings.enabled_tools` per ADR 0127 on BOTH Fresh and Resume) — the list
+//!   and the function that widens it are the `chat_tools` SIBLING now, extracted
+//!   out of this file when it reached its ledger row with zero slack; see that
+//!   file's header. The two production call sites below
+//!   (`start_chat_session` / `resume_chat_session`) reach it through the
+//!   `use super::chat_tools::…` line in this file's import block, so the subject
+//!   is imported at the seam where the session is assembled.
 //! - `subagent_enabled: false` and `skip_upsert_space: true`,
 //! - `FilePolicy { reads: Sandboxed, .. }` — the tenant's read confinement, with
 //!   `writes` and `shell` left at the user's own Settings values (see the
@@ -37,108 +43,14 @@ use crate::agent::policy::{AccessPolicy, FilePolicy};
 use crate::config::{load_settings, ChatSettings, Settings};
 use crate::types::SessionInfo;
 
+// `effective_chat_session_tools_for` is the file-scope import: it is what
+// `start_chat_session` and `resume_chat_session` call. `CHAT_SESSION_TOOLS` is
+// NOT imported here — its only reader is the inline test module below, which
+// imports it from `chat_tools` at test scope, so a file-scope import of it would
+// be an unused import (and a code line this zero-slack file cannot pay).
+use super::chat_tools::effective_chat_session_tools_for;
 use super::chat_workspace::{chat_workspace_cwd_keys, ensure_chat_workspace};
 use super::{SessionManager, SessionStartOverrides};
-
-/// Exact tool allowlist for Chat Sessions.
-///
-/// Deliberately excludes, with the reason:
-/// - `bash`, `write`, `edit`, `sudo_exec` — the card's premise. No shell, no file
-///   write, no privilege. `sudo_exec` is the only process spawner in the app besides
-///   `bash`, so dropping both closes process creation for this tenant.
-/// - `codemode` — excluded so QuickJS is never constructed: `is_tool_enabled` is
-///   checked before the dispatch match, and `CodemodeEngine::new` runs per
-///   invocation inside `exec_codemode`.
-/// - `subagent` — an escape hatch: the Parent rung's explicit `tools: [...]` param
-///   is never gated, so a child could be handed `bash`. Doubly closed by
-///   `subagent_enabled: false`, which means no dispatcher object exists at all.
-/// - `mcp` — MCP server tools have no `ToolSpec` and no executor, so they are
-///   invisible to the advertised set, to `narrow`, and to `POLICIED_TOOLS`. A server
-///   that exports a filesystem or exec tool would bypass every layer here (opt-in via
-///   Settings → Chat).
-///
-/// `ask` IS included by default: `ChatWorkspace` mounts `MessageList` and
-/// `TranscriptFooter`, which render `AskQuestionCard` directly for Chat sessions.
-///
-/// `reads` are additionally confined by the tenant's `FilePolicy` (ADR 0135): the
-/// four read tools survive, but a beyond-boundary read is denied by default.
-pub const CHAT_SESSION_TOOLS: &[&str] = &[
-    // Read-only inspection, confined to the boundary by the tenant's file policy.
-    "read",
-    "grep",
-    "find",
-    "ls",
-    // Web.
-    "web_search",
-    "fetch_content",
-    "get_search_content",
-    "specstream_search",
-    // Board (owner's call, ADR 0135 D2). `write_artifact` writes a SQLite row,
-    // never a file; `mark_done` advances a real card and is called out there.
-    // `tag_task` is there by DECISION, not by
-    // refactor: the model is the intended author of most board moves, so what this
-    // tenant may write is a card's tag set through the same refusing predicate the
-    // Tauri command runs.
-    "list_board",
-    "get_task",
-    "create_task",
-    "edit_task",
-    "tag_task",
-    "move_task",
-    "get_artifact",
-    "write_artifact",
-    "mark_done",
-    // UI.
-    "manage_todo_list",
-    "ask",
-];
-
-/// Computes the effective Chat Session tool allowlist for a given `ChatSettings`:
-/// starts with the 19 default `CHAT_SESSION_TOOLS`, appends any capabilities
-/// the user explicitly opted into in Settings → Chat (`allow_file_edits` →
-/// `write`/`edit`, `allow_shell` → `bash`, `allow_codemode` → `codemode`,
-/// `allow_subagents` → `subagent`, `allow_mcp` → `mcp`), and intersects with
-/// `settings_enabled` when non-empty (ADR 0127).
-///
-/// The empty-`settings_enabled` arm stays DELIBERATELY STRICTER than the global
-/// "an empty `settings.enabled_tools` means ALL tools" rule: here `[]` means
-/// the Chat allowlist computed from `chat`, never "everything".
-pub fn effective_chat_session_tools_for(
-    settings_enabled: &[String],
-    chat: &ChatSettings,
-) -> Vec<String> {
-    let mut allowed: Vec<&'static str> = CHAT_SESSION_TOOLS.to_vec();
-    if chat.allow_file_edits {
-        allowed.push("write");
-        allowed.push("edit");
-    }
-    if chat.allow_shell {
-        allowed.push("bash");
-    }
-    if chat.allow_codemode {
-        allowed.push("codemode");
-    }
-    if chat.allow_subagents {
-        allowed.push("subagent");
-    }
-    if chat.allow_mcp {
-        allowed.push("mcp");
-    }
-    if settings_enabled.is_empty() {
-        return allowed.into_iter().map(str::to_string).collect();
-    }
-    allowed
-        .into_iter()
-        .filter(|tool| settings_enabled.iter().any(|enabled| enabled == tool))
-        .map(str::to_string)
-        .collect()
-}
-
-/// Computes the default (all opt-ins off) Chat Session tool allowlist.
-#[cfg(test)]
-pub fn effective_chat_session_tools(settings_enabled: &[String]) -> Vec<String> {
-    effective_chat_session_tools_for(settings_enabled, &ChatSettings::default())
-}
 
 /// Builds the system prompt for a fresh Chat Session from static clauses
 /// reflecting `chat` (nothing user-supplied or third-party is ever interpolated).
@@ -630,9 +542,36 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    // The tool allowlist SUBJECT now lives in the `chat_tools` sibling (see that
+    // file's header for the extraction's reason). It is re-imported here, at TEST
+    // scope only, because the pins that read it STAYED in this file:
+    // `every_chat_session_tool_exists_and_excludes_forbidden_verbs` walks
+    // `CHAT_SESSION_TOOLS` against the composed advertised surface, and
+    // `effective_chat_session_tools_intersects_with_settings_per_adr_0127` calls
+    // the `#[cfg(test)]` helper that moved with its caller. The third reader is
+    // the `tests/chat_settings.rs` child mounted from `mod tests` above, which
+    // reaches both names through this module's `use super::*` and is not edited
+    // itself.
+    //
+    // `effective_chat_session_tools_for` is the one name here that no test in THIS
+    // module calls: its reader is the `#[path]` child, which resolves it through
+    // this module's `use super::*` and whose own file this task must not edit.
+    // The lint is therefore stated, not worked around — the name is imported once,
+    // at the seam that mounts the child, and the allowlist stays a single subject.
+    //
+    // The path is `crate::agent::session::chat_tools`, NOT `super::chat_tools`:
+    // inside an inline `mod tests` the `super` of a `use` is the module the `use`
+    // is WRITTEN in — this one — while a `mod foo;` DECLARATION's `super` is the
+    // enclosing file's module. `chat_tools` is declared in `agent/session/mod.rs`,
+    // so it is a sibling of THIS module, not of `super`. (`super::chat_settings_tests`
+    // above reads the reverse case: that one is DECLARED here.)
     use crate::agent::harness::{tool_specs, Model, ModelCatalog};
     use crate::agent::host_tools::host_tool_specs;
     use crate::agent::policy::AccessPolicy;
+    #[allow(unused_imports)]
+    use crate::agent::session::chat_tools::{
+        effective_chat_session_tools, effective_chat_session_tools_for, CHAT_SESSION_TOOLS,
+    };
     use crate::agent::worker::client::{WorkerError, WorkerHandle};
     use crate::agent::worker::manager::{WorkerFactory, WorkerManager};
     use crate::agent::worker::protocol::StartMode;

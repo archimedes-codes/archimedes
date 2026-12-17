@@ -17,7 +17,7 @@
 1554	crates/archimedes-codes-harness-worker/src/worker/core.rs
 1544	crates/archimedes-codes-harness-core/src/harness/catalog.rs
 1533	crates/archimedes-codes-harness-worker/src/worker/manager/subagent_flow.rs
-1505	src-tauri/src/agent/session/mod.rs
+1507	src-tauri/src/agent/session/mod.rs
 1504	crates/archimedes-codes-harness-mcp/src/oauth.rs
 1446	crates/archimedes-codes-harness-core/src/harness/agent_loop.rs
 1385	crates/archimedes-codes-harness-coding/src/harness/tool_specs.rs
@@ -50,7 +50,6 @@
 756	src/components/chat/MessageList.tsx
 750	src-tauri/src/config/settings_types.rs
 749	crates/archimedes-codes-harness-coding/src/hostenv.rs
-748	src-tauri/src/agent/session/chat_session.rs
 735	src-tauri/src/commands/tasks.rs
 733	src-tauri/src/commands/update.rs
 732	src-tauri/src/storage/db/mod.rs

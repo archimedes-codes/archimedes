@@ -37,7 +37,8 @@ use crate::agent::harness::{build_main_prompt, tool_specs, PromptContext};
 use crate::agent::host_tools::host_tool_specs;
 use crate::config::Settings;
 
-use super::chat_session::{build_chat_system_prompt_for, effective_chat_session_tools_for};
+use super::chat_session::build_chat_system_prompt_for;
+use super::chat_tools::effective_chat_session_tools_for;
 use super::scratchpad::build_chat_scratchpad_system_prompt;
 use super::task_assistant::{build_task_assistant_system_prompt, effective_task_assistant_tools};
 
