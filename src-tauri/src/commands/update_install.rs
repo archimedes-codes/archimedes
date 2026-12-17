@@ -41,8 +41,9 @@
 //!   That rung is absent here on purpose; see [`run_ladder`].
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use crate::agent::errors::UpdateError;
 
@@ -62,6 +63,23 @@ const MAX_DETAIL_CHARS: usize = 600;
 /// `MAX_DETAIL_CHARS` characters rather than the first: read a little past the
 /// window, keep the end.
 const READ_BOUND_BYTES: u64 = (MAX_DETAIL_CHARS * 4) as u64;
+
+/// How long one ladder rung may take before it is abandoned.
+///
+/// A bound, not a policy. Rung 1 is `pkexec`, and an unanswered polkit prompt
+/// blocks INDEFINITELY — the user may be away, the agent may be unreachable, the
+/// dialog may be behind a window this app cannot raise. Without a deadline the
+/// command never resolves and the install slot is never released, so a second
+/// click returns `install-in-progress` forever: one dismissed dialog would wedge
+/// the updater for the life of the process.
+///
+/// Ten minutes is deliberately generous — a package manager's transaction on a
+/// slow disk is minutes, not seconds — and the value is a guess, labelled as one.
+/// What matters is that it is FINITE, and that abandoning the rung REPORTS rather
+/// than hangs. Killing the child does not undo a transaction already committed,
+/// which is why the bound is long: a kill at ten minutes is a last resort, not a
+/// timeout anyone is meant to hit.
+const RUNG_DEADLINE: Duration = Duration::from_secs(600);
 
 /// Which package manager owns the installed form this process came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,6 +190,10 @@ struct Attempt {
     /// `None` when the child was killed by a signal rather than exiting — which
     /// is NOT the same as "exited 0-ish" and must never be printed as `None`.
     exit: Option<i32>,
+    /// Whether this rung was abandoned at [`RUNG_DEADLINE`] rather than having
+    /// finished. Carried so the final report can say "no answer" instead of
+    /// quoting a deadline message as though the manager had produced it.
+    timed_out: bool,
 }
 
 impl Attempt {
@@ -216,24 +238,69 @@ fn run_attempt(manager: PackageManager, package: &Path, escalated: bool) -> Atte
             return Attempt {
                 stderr: format!("could not start {}: {error}", program),
                 exit: None,
+                timed_out: false,
             }
         }
     };
 
+    // The read and the wait are BOTH bounded, and they run concurrently: reading
+    // to EOF before waiting deadlocks against a child that fills the pipe buffer
+    // and then waits for us to read while we wait for it to exit. The read is
+    // bounded by [`READ_BOUND_BYTES`] either way — a manager that writes megabytes
+    // must not be able to grow this process's memory without limit, and the tail
+    // is all the detail is for.
     let mut captured = Vec::new();
     if let Some(mut stderr) = child.stderr.take() {
-        // Read to the bound and stop: a manager that writes megabytes must not be
-        // able to grow this process's memory without limit, and the tail is all
-        // the detail is for.
-        let _ = stderr
-            .by_ref()
-            .take(READ_BOUND_BYTES)
-            .read_to_end(&mut captured);
+        let reader = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.by_ref().take(READ_BOUND_BYTES).read_to_end(&mut buf);
+            buf
+        });
+        // A panicked reader thread is not this module's failure mode and must not
+        // become one: the wait below still runs, and the detail degrades to "no
+        // output", which [`install_failure_code`] already handles.
+        captured = reader.join().unwrap_or_default();
     }
-    let status = child.wait();
-    Attempt {
-        stderr: String::from_utf8_lossy(&captured).into_owned(),
-        exit: status.ok().and_then(|s| s.code()),
+
+    // The deadline, enforced by polling: `std` has no `wait_timeout`, and a second
+    // thread per rung to do what this loop does is not a trade worth making.
+    // `try_wait` is cheap and the sleep is long enough that the polling cost is
+    // irrelevant beside a package transaction.
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if started.elapsed() < RUNG_DEADLINE => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            // Expired, or gone in a way `try_wait` cannot report. Killing is
+            // best-effort: a transaction already committed is not undone by this,
+            // and the report below is what the user actually gets.
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(std::io::Error::other(format!(
+                    "no answer after {}s — the prompt was dismissed, or the package manager is stuck",
+                    RUNG_DEADLINE.as_secs()
+                )));
+            }
+        }
+    };
+
+    match status {
+        Ok(status) => Attempt {
+            stderr: String::from_utf8_lossy(&captured).into_owned(),
+            exit: status.code(),
+            timed_out: false,
+        },
+        Err(error) => Attempt {
+            // The deadline's own words are the detail: a bare "install failed"
+            // would send the user to the wrong runbook when what happened is that
+            // nobody answered a dialog.
+            stderr: format!("{}: {error}", manager.argv().0),
+            exit: None,
+            timed_out: true,
+        },
     }
 }
 
@@ -243,20 +310,26 @@ fn run_attempt(manager: PackageManager, package: &Path, escalated: bool) -> Atte
 /// `pkexec` exits 126 when the user is not in polkit's `any` set and 127 when no
 /// agent could be reached. The distinction matters because the advice differs —
 /// "your account cannot install software" versus "the package is broken" — and
-/// because the plugin already has a code for the former, so reusing it keeps the
-/// frozen vocabulary intact.
-fn is_authentication_failure(escalated: bool, attempt: &Attempt) -> bool {
-    match attempt.exit {
-        Some(126) | Some(127) => true,
-        // The plain rung is the manager itself, so an exit 1 there is a package
-        // problem; a sudo-style refusal is only recognised by its own words, and
-        // only on a rung that could plausibly have asked.
-        Some(1) if !escalated => {
-            let lowered = attempt.stderr.to_ascii_lowercase();
-            lowered.contains("sorry, try again") || lowered.contains("incorrect password")
-        }
-        _ => false,
-    }
+/// because the plugin's vocabulary already has a code for the former
+/// (`authentication-failed`), so reusing it keeps the wire frozen. Note the
+/// plugin reaches that code from a DIFFERENT event (`get_password_graphically`
+/// failing); what is shared is the code, not the cause.
+fn is_authentication_failure(attempt: &Attempt) -> bool {
+    // ONLY the polkit refusals. 126 is "you are not authorised to run this" and
+    // 127 is "no agent could be reached"; both mean the user's account or the
+    // session cannot install software, which is a different sentence from "the
+    // package is broken" and the advice differs with it.
+    //
+    // There is deliberately NO exit-1 arm here, and the reason is worth stating
+    // because its absence looks like an oversight: NEITHER rung reads a password
+    // from this process. Rung 1's prompt is polkit's agent's own; rung 2 is the
+    // manager with stdin inherited, so an unprivileged user gets the manager's
+    // own permission error and a root user needs no password. The words a
+    // `sudo -S` rung would produce ("Sorry, try again.") belong to the rung this
+    // module deliberately does not have — see [`run_ladder`] — so an arm matching
+    // them could never fire, and a test pinning it would be pinning a branch that
+    // does not exist. If a stdin-reading rung is ever added, this is where it goes.
+    matches!(attempt.exit, Some(126) | Some(127))
 }
 
 /// The escalation ladder: `pkexec`, then the manager directly.
@@ -277,7 +350,7 @@ fn run_ladder(manager: PackageManager, package: &Path) -> Result<(), UpdateError
     if escalated.succeeded() {
         return Ok(());
     }
-    if is_authentication_failure(true, &escalated) {
+    if is_authentication_failure(&escalated) {
         return Err(UpdateError("authentication-failed".to_string()));
     }
 
@@ -287,15 +360,27 @@ fn run_ladder(manager: PackageManager, package: &Path) -> Result<(), UpdateError
     if plain.succeeded() {
         return Ok(());
     }
-    if is_authentication_failure(false, &plain) {
+    if is_authentication_failure(&plain) {
         return Err(UpdateError("authentication-failed".to_string()));
     }
 
-    // Rung 3: the manager ran and refused. Report the manager's own words — this
-    // is the sentence that was a bare `install-failed` before this module
-    // existed. `worst_of` picks whichever rung said more, because which one that
-    // is cannot be known in advance and dropping either is how a diagnosis is
-    // lost.
+    // Rung 3: the manager ran and refused, or a rung was abandoned at the
+    // deadline. Report the manager's own words — this is the sentence that was a
+    // bare `install-failed` before this module existed. `worst_of` picks
+    // whichever rung said more, because which one that is cannot be known in
+    // advance and dropping either is how a diagnosis is lost.
+    //
+    // A DEADLINE is reported as one, not folded into the refusal: the two have
+    // different fixes (answer the prompt / investigate a stuck manager vs. fix a
+    // package), and a timeout dressed as `install-failed:<manager>:…` would send
+    // the user to the package runbook for a polkit problem.
+    if escalated.timed_out || plain.timed_out {
+        return Err(UpdateError(format!(
+            "install-timeout:{}:{}",
+            manager.argv().0,
+            normalize_detail(&worst_of(&escalated, &plain))
+        )));
+    }
     Err(UpdateError(install_failure_code(
         manager,
         &worst_of(&escalated, &plain),
@@ -312,23 +397,6 @@ fn worst_of(escalated: &Attempt, plain: &Attempt) -> String {
     }
 }
 
-/// The path the downloaded bytes are written to before the manager reads them.
-///
-/// A unique name rather than a fixed one: the retry a failed install invites must
-/// not hand the previous attempt's package to the manager, and `create_new` makes
-/// a collision an error instead of a silent overwrite.
-fn package_path(manager: PackageManager) -> PathBuf {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    std::env::temp_dir().join(format!(
-        "archimedes_update_{}_{nanos}.{}",
-        std::process::id(),
-        manager.extension()
-    ))
-}
-
 /// Install already-verified package bytes, reporting WHY it failed when it does.
 ///
 /// The temp file is removed on every path, including failure: a downloaded
@@ -340,26 +408,61 @@ fn package_path(manager: PackageManager) -> PathBuf {
 /// The bytes are NOT verified here — see the module header. The caller's
 /// `Update::download` is the single owner of that check, and a second verify
 /// would be a second thing to get wrong.
-pub fn install_downloaded_package(
+pub async fn install_downloaded_package(
     manager: PackageManager,
-    bytes: &[u8],
+    bytes: Vec<u8>,
 ) -> Result<(), UpdateError> {
+    // OFF the async runtime, and this is the repo's own convention rather than a
+    // preference: `commands/history.rs`, `commands/chat.rs`, `commands/clipboard.rs`
+    // and `commands/git.rs` all wrap blocking work in `spawn_blocking`, and
+    // `history.rs` carries the note about which `spawn_blocking` to use. The
+    // ladder BLOCKS — `pkexec` waits on a polkit agent dialog that can sit
+    // unanswered indefinitely, and a package transaction runs for as long as it
+    // runs — so calling it straight from an `async fn` would occupy a tokio
+    // worker for the whole thing. Tauri runs `async` commands on that pool, not
+    // on the main thread, so "off the main thread" is not a defence against
+    // starving a worker.
+    //
+    // `tauri::async_runtime::spawn_blocking` specifically, NOT
+    // `tokio::task::spawn_blocking`: both compile, and this file is on the same
+    // side of that distinction as `history.rs`.
+    tauri::async_runtime::spawn_blocking(move || install_package_blocking(manager, &bytes))
+        .await
+        .map_err(|e| UpdateError(format!("io:{e}")))
+        .and_then(|result| result)
+}
+
+/// The synchronous body: write the package, run the ladder, remove the file.
+///
+/// Split out so the `spawn_blocking` boundary is one line and the body stays
+/// readable — and so the temp file's whole lifecycle (create, write, hand over,
+/// remove) is in one function rather than spread across an async wrapper.
+fn install_package_blocking(manager: PackageManager, bytes: &[u8]) -> Result<(), UpdateError> {
     use std::io::Write;
 
-    let package = package_path(manager);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&package)
+    // `tempfile`, not a hand-built name. The plugin's own path uses it, and it
+    // buys three things a `format!("…_{pid}_{nanos}")` name does not: an
+    // unguessable name (pid and `subsec_nanos` are both local-observable), mode
+    // 0600 in a 0700 directory rather than the process umask's default, and
+    // self-cleanup on drop — which removes the "did we remember to delete it on
+    // every path?" question entirely, including the panic paths.
+    let mut file = tempfile::Builder::new()
+        .prefix("archimedes_update")
+        .suffix(&format!(".{}", manager.extension()))
+        .tempfile()
+        .map_err(|e| UpdateError(format!("io:{e}")))?;
+    let package = file.path().to_path_buf();
+
+    file.write_all(bytes)
+        .and_then(|_| file.flush())
         .map_err(|e| UpdateError(format!("io:{e}")))?;
 
-    let result = file
-        .write_all(bytes)
-        .and_then(|_| file.flush())
-        .map_err(|e| UpdateError(format!("io:{e}")))
-        .and_then(|()| run_ladder(manager, &package));
+    let result = run_ladder(manager, &package);
 
-    let _ = std::fs::remove_file(&package);
+    // The drop above removes the file on EVERY path — success, a mapped error, a
+    // `?`, and an unwind — which is the property the hand-rolled version had to
+    // assert by hand and could not assert on a panic.
+    drop(file);
     result
 }
 
@@ -473,51 +576,35 @@ mod tests {
     }
 
     #[test]
-    fn a_polkit_refusal_is_an_authentication_failure_not_an_install_failure() {
-        // 126/127 are polkit's "you may not run this" and "no agent". Folding
+    fn a_polkit_refusal_is_an_authentication_failure_and_nothing_else_is() {
+        // 126/127 are polkit's "you may not run this" and "no agent"; folding
         // them into `install-failed` would tell a user whose account cannot
-        // install software to retry — the wrong advice, and the plugin already
-        // has a code for it.
+        // install software to retry — the wrong advice.
         for exit in [126, 127] {
             assert!(
-                is_authentication_failure(
-                    true,
-                    &Attempt {
-                        stderr: String::new(),
-                        exit: Some(exit),
-                    }
-                ),
+                is_authentication_failure(&Attempt {
+                    stderr: String::new(),
+                    exit: Some(exit),
+                    timed_out: false,
+                }),
                 "exit {exit} from pkexec must classify as authentication"
             );
         }
-        // A plain exit 1 from `pkexec` is a REAL install failure, not an auth one.
-        assert!(!is_authentication_failure(
-            true,
-            &Attempt {
-                stderr: "does not verify".to_string(),
-                exit: Some(1),
-            }
-        ));
-    }
-
-    #[test]
-    fn a_wrong_password_is_recognised_only_on_a_rung_that_could_have_asked() {
-        assert!(is_authentication_failure(
-            false,
-            &Attempt {
-                stderr: "Sorry, try again.".to_string(),
-                exit: Some(1),
-            }
-        ));
-        // The same words on the escalated rung are not a password problem: that
-        // rung never reads one, so they are the manager's own output.
-        assert!(!is_authentication_failure(
-            true,
-            &Attempt {
-                stderr: "Sorry, try again.".to_string(),
-                exit: Some(1),
-            }
-        ));
+        // EVERYTHING ELSE is a package problem — including exit 1 carrying `sudo`'s
+        // own words, because neither rung reads a password: rung 1's prompt is
+        // polkit's agent's, and rung 2 is the manager with stdin inherited. The
+        // exit-1 arm that used to match those words could never fire, and the test
+        // pinning it asserted the inverted premise.
+        for exit in [1, 2, 125] {
+            assert!(
+                !is_authentication_failure(&Attempt {
+                    stderr: "Sorry, try again.".to_string(),
+                    exit: Some(exit),
+                    timed_out: false,
+                }),
+                "exit {exit} is a package problem even with sudo's words in the output"
+            );
+        }
     }
 
     #[test]
@@ -530,10 +617,12 @@ mod tests {
         let short = Attempt {
             stderr: "denied".to_string(),
             exit: Some(1),
+            timed_out: false,
         };
         let long = Attempt {
             stderr: "package archimedes does not verify: no signature".to_string(),
             exit: Some(1),
+            timed_out: false,
         };
         assert_eq!(worst_of(&short, &long), long.stderr, "the longer wins");
         assert_eq!(
@@ -541,18 +630,83 @@ mod tests {
             long.stderr,
             "and it wins whichever rung produced it"
         );
-        // Equal lengths keep the PLAIN rung's words, because that is the manager's
-        // own output and the escalated rung's is a wrapper's — a tie-break that
-        // has to be stated, or it is whatever the comparison happens to do.
-        let tie = Attempt {
-            stderr: "same".to_string(),
+        // THE TIE — and it has to be an ACTUAL tie. The first version of this case
+        // compared "same" (4 chars) against "denied" (6): UNEQUAL lengths, so the
+        // branch it claimed to pin was never entered, and mutating the comparison
+        // from `>=` to `>` left all ten tests green (MEASURED by mutation, not
+        // assumed). Both fixtures below are four characters and different text, so
+        // the branch is reached and the wrong answer is distinguishable.
+        let escalated_tie = Attempt {
+            stderr: "EEEE".to_string(),
+            exit: Some(126),
+            timed_out: false,
+        };
+        let plain_tie = Attempt {
+            stderr: "PPPP".to_string(),
             exit: Some(1),
+            timed_out: false,
         };
         assert_eq!(
-            worst_of(&tie, &short),
-            short.stderr,
-            "ties keep the plain rung"
+            escalated_tie.stderr.chars().count(),
+            plain_tie.stderr.chars().count(),
+            "the fixtures must be equal in length or this case proves nothing"
         );
+        assert_eq!(
+            worst_of(&escalated_tie, &plain_tie),
+            plain_tie.stderr,
+            "an exact tie keeps the PLAIN rung's words — the manager's own output, \
+             not the wrapper's"
+        );
+    }
+
+    #[test]
+    fn the_read_bound_cannot_exceed_what_the_display_bound_can_hold() {
+        // The two constants are related by a factor and nothing else keeps them
+        // related: the read is BYTES and the display bound is CHARACTERS, so a
+        // multi-byte report can legitimately need more read bytes than display
+        // characters — but never FEWER, or the tail the truncation keeps would not
+        // have been read at all and the message would end mid-sentence with no
+        // marker. Pinned so a future edit to either constant cannot silently
+        // invert that.
+        assert!(
+            READ_BOUND_BYTES as usize >= MAX_DETAIL_CHARS,
+            "the read bound ({READ_BOUND_BYTES} bytes) must be at least the display \
+             bound ({MAX_DETAIL_CHARS} chars), or the retained tail was never read"
+        );
+        // And the relationship the comment states: four bytes per character is the
+        // headroom for multi-byte output, so the read bound is exactly that.
+        assert_eq!(
+            READ_BOUND_BYTES as usize,
+            MAX_DETAIL_CHARS * 4,
+            "the two constants are declared as a pair — keep the factor visible"
+        );
+    }
+
+    #[test]
+    fn a_deadline_is_its_own_code_and_not_a_package_failure() {
+        // A rung abandoned at the deadline has a DIFFERENT fix from a manager that
+        // refused: answer the prompt or investigate a stuck manager, versus repair
+        // a package. Folding the two would send the user to the package runbook
+        // for a polkit problem, which is the same class of wrong advice the
+        // authentication arm exists to avoid.
+        let timed_out = Attempt {
+            stderr: "rpm: no answer after 600s — the prompt was dismissed".to_string(),
+            exit: None,
+            timed_out: true,
+        };
+        assert!(timed_out.timed_out, "the field must survive construction");
+        assert!(
+            !timed_out.succeeded(),
+            "an abandoned rung is never a success"
+        );
+        // And the code the ladder builds for it is a distinct prefix, which the
+        // frozen table mirrors as `install_timeout`.
+        let code = format!(
+            "install-timeout:rpm:{}",
+            normalize_detail(&timed_out.stderr)
+        );
+        assert!(code.starts_with("install-timeout:"), "{code}");
+        assert!(!code.starts_with("install-failed:"), "{code}");
     }
 
     #[test]

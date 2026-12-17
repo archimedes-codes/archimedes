@@ -451,8 +451,14 @@ impl UpdateError {
     /// it is `map_check_error`'s own fallback arm — the plugin's open enum
     /// beyond the named codes — and mirroring the fallback in both layers keeps
     /// "a code nobody named" one answer instead of two. Frozen by
-    /// `update_error_kind_of_maps_the_frozen_code_table`; the frontend mirror
-    /// lands the same thirteen values in `src/lib/tauri/types.ts`.
+    /// `update_error_kind_of_maps_the_frozen_code_table`. There is NO mirror of
+    /// this table in the frontend, and the sentence that used to claim one in
+    /// `src/lib/tauri/types.ts` was false when written: that file carries no
+    /// updater kind union at all. The renderer's only consumer of the envelope is
+    /// `src/lib/ipcError.ts::describeIpcError`, which returns `message` verbatim
+    /// and never branches on `kind` — so a new code reaches the screen correctly
+    /// without any frontend change, and `kind` is for anything machine-readable
+    /// that arrives later.
     pub fn kind_of(code: &str) -> &'static str {
         match code {
             "release-not-found" => "release_not_found",
@@ -474,6 +480,11 @@ impl UpdateError {
             // bare `install-failed` above stays: it is what the plugin's
             // `PackageInstallFailed` maps to on every other path.
             s if s.starts_with("install-failed:") => "install_failed",
+            // `install-timeout:<manager>:<detail>` — a ladder rung abandoned at
+            // its deadline. Its OWN kind rather than `install_failed`, because the
+            // fix differs: answer the prompt or investigate a stuck manager, not
+            // repair a package.
+            s if s.starts_with("install-timeout:") => "install_timeout",
             // `update-error:{…}` (map_check_error's own fallback) and anything a
             // future plugin bump surfaces: the sentence still reaches the user
             // unchanged, and `kind` declines to guess.
@@ -1535,6 +1546,10 @@ mod tests {
                 "install-failed:dpkg:dependency problems prevent configuration (exit 1)",
                 "install_failed",
             ),
+            (
+                "install-timeout:rpm:no answer after 600s",
+                "install_timeout",
+            ),
             ("install-in-progress", "install_in_progress"),
             ("no-update-available", "no_update_available"),
             ("unsupported-platform", "unsupported_platform"),
@@ -1577,6 +1592,7 @@ mod tests {
                 "endpoints_not_configured",
                 "install_failed",
                 "install_in_progress",
+                "install_timeout",
                 "invalid_target",
                 "invalid_update_format",
                 "io",
@@ -1587,7 +1603,7 @@ mod tests {
                 "unsupported_platform",
             ],
             "the UpdateError `kind` vocabulary (besides `other`) is exactly these \
-             twelve spellings — the thirteenth value in the frontend union is `other`"
+             thirteen spellings — `other` is the fourteenth and final value"
         );
     }
 

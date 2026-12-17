@@ -59,7 +59,11 @@ release whose rpm is still unsigned. The ceremony is
 - **An installed rpm whose key was never imported still cannot self-update.**
   Signing fixes packages built from now on; it does nothing for the 0.22.0 → 0.23.0
   transition on a host that never ran `rpmkeys --import`. Such a host must install
-  the next version with `dnf install ./…rpm` once, then update in place.
+  the next version with `dnf install ./…rpm` once, then update in place. The
+  CONCLUSION is sound but its premise shares the unmeasured claim below: what was
+  measured here is the UNSIGNED refusal (`no signature`), not the untrusted-key
+  refusal, so "cannot self-update" is inferred from rpm's documented verification
+  policy rather than observed on a signed-but-untrusted package.
 - **`NOKEY` versus `no signature` is UNMEASURED on this host.** rpm 6's manual
   names `NOKEY` ("the public key is not available") as a distinct per-verifiable
   result, and the audit line's `gpg_res=0` is consistent with it, but no signed
@@ -72,6 +76,20 @@ release whose rpm is still unsigned. The ceremony is
   the same new code (`src-tauri/src/commands/update_install.rs`) with `dpkg -i`,
   and the unit tests pin the code shape, but no Debian host was available to run
   a real update on.
+- **Two plugin behaviours the new path does not reproduce, both deliberate.**
+  (1) The plugin's `install_deb` / `install_rpm` sniff the payload with
+  `infer::archive::is_deb` / `is_rpm` and refuse a non-package with
+  `invalid-update-format` BEFORE spawning anything; the new path writes the bytes
+  it was given and lets the manager complain, so a corrupt payload now surfaces as
+  `install-failed:<manager>:…` instead. The bytes are already signature-verified by
+  `Update::download`, so this is a code change on a path that cannot be reached by
+  a bad payload — only by a corrupted one that still verifies, which is not a state
+  the minisign check permits. (2) The plugin tries `temp_dir()`, then
+  `dirs::cache_dir`, then the app's own directory before giving up with
+  `temp-dir-not-found`; the new path uses `tempfile`'s default alone, so an
+  unwritable `/tmp` reports `io:…` where it used to fall through. Neither was
+  restored: (1) would reintroduce a second format check the signature already
+  covers, and (2) is a fallback for a condition the error already names.
 - **The plugin's middle privilege rung is deliberately absent.** `tauri-plugin-updater`
   tries `zenity` / `kdialog` for a password dialog and pipes it to `sudo -S` on
   stdin; that rung collects the user's password in the app process. The repo's

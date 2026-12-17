@@ -359,10 +359,12 @@ pub async fn install_update(app: AppHandle) -> Result<(), UpdateError> {
                 )
                 .await
                 .map_err(|e| UpdateError(map_check_error(&e)))?;
-            // Blocking, and intentionally so: the ladder is two short-lived
-            // child processes and a package manager's transaction, and this is
-            // already an `async` command running off the main thread.
-            super::update_install::install_downloaded_package(manager, &bytes)
+            // The ladder BLOCKS (a polkit prompt can sit unanswered, a package
+            // transaction runs for as long as it runs), so the call crosses into
+            // `spawn_blocking` INSIDE `install_downloaded_package` rather than
+            // here — that is where the repo's other blocking commands put their
+            // boundary, and it keeps the temp file's lifecycle in one function.
+            super::update_install::install_downloaded_package(manager, bytes).await
         } else {
             update
                 .download_and_install(

@@ -797,6 +797,12 @@ jobs:
           rpm_args=()
           if [[ -n "$rpm_payload" ]]; then
             rpm_args+=(--require-rpm-payload "$rpm_payload")
+          else
+            # A release with no rpm asset is legitimate (a Windows-only re-run), so
+            # it is ANNOUNCED rather than implied by an empty variable — the
+            # composer refuses by default now, and the refusal is what stops a
+            # FAILED download above from skipping the check silently.
+            rpm_args+=(--no-rpm-payload)
           fi
           bash scripts/compose-updater-manifest.sh \
             --sigs-dir sigs \

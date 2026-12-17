@@ -226,7 +226,7 @@ deb_payload="Archimedes_0.2.0_amd64.deb"
 dir="$tmp_root/full-set"
 make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_targz_sig" "$appimage_bare_sig" "$deb_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --notes "Archimedes $tag"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload --notes "Archimedes $tag"
 assert_eq "the full fixture set exits 0" "0" "$status"
 assert_manifest_eq "the full fixture set emits all five platform keys" \
   '.platforms | keys | sort | join(" ")' "$five_keys"
@@ -266,7 +266,7 @@ mkdir -p "$dir/sigs"
 printf 'dGVzdA==\ndW5pcg==\n' >"$dir/sigs/$win_sig"
 printf '%s\n' "$sig_text" >"$dir/sigs/$appimage_bare_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_eq "a signature with an embedded newline exits 0" "0" "$status"
 assert_eq "the manifest is still valid JSON" "yes" "$(jq -e . "$out_file" >/dev/null 2>&1 && echo yes || echo no)"
 assert_manifest_eq "the embedded newline survives into the signature" \
@@ -285,7 +285,7 @@ assert_manifest_eq "a single-line signature keeps its bytes" \
 dir="$tmp_root/bare-appimage-only"
 make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig" "$deb_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_eq "the bare .AppImage pair alone exits 0" "0" "$status"
 assert_manifest_eq "the bare .AppImage set emits all five keys" \
   '.platforms | keys | sort | join(" ")' "$five_keys"
@@ -305,7 +305,7 @@ assert_manifest_eq "linux-x86_64-appimage falls back to the bare .AppImage" \
 dir="$tmp_root/no-appimage-sig"
 make_sigs_dir "$dir/sigs" "$win_sig" "$deb_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_fails "a Linux set with no AppImage sig exits 1"
 assert_contains "that failure names the AppImage" "AppImage" "$output"
 assert_eq "no manifest survives the failure" "no" "$(path_exists "$out_file")"
@@ -318,7 +318,7 @@ assert_eq "no manifest survives the failure" "no" "$(path_exists "$out_file")"
 dir="$tmp_root/unrecognized-sig"
 make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig" "$deb_sig" "weird.txt.sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_fails "an unrecognized .sig exits 1"
 assert_contains "the unrecognized signature is named" "weird.txt.sig" "$output"
 # Named as an unrecognized-ASSET problem, not as an orphaned-signature problem:
@@ -346,7 +346,7 @@ win_exe_payload="Archimedes_0.2.0_x64-setup.exe"
 dir="$tmp_root/nsis-exe-only"
 make_sigs_dir "$dir/sigs" "$win_exe_sig" "$appimage_targz_sig" "$appimage_bare_sig" "$deb_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_eq "the raw NSIS .exe.sig composes instead of being skipped" "0" "$status"
 assert_manifest_eq "the .exe-only set emits all five keys" \
   '.platforms | keys | sort | join(" ")' "$five_keys"
@@ -369,7 +369,7 @@ assert_not_contains "the retired skipped-signature summary is gone" "signature(s
 dir="$tmp_root/nsis-exe-only-windows-only"
 make_sigs_dir "$dir/sigs" "$win_exe_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_eq "a Windows-only .exe release exits 0 instead of failing on zero keys" "0" "$status"
 assert_manifest_eq "the Windows-only .exe set emits exactly the two windows keys" \
   '.platforms | keys | sort | join(" ")' "windows-x86_64 windows-x86_64-nsis"
@@ -385,7 +385,7 @@ make_sigs_dir "$dir/sigs" \
   "Archimedes_0.1.0_amd64.AppImage.sig" \
   "Archimedes_0.1.0_amd64.deb.sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_eq "the real v0.1.0 asset set composes" "0" "$status"
 assert_manifest_eq "the real v0.1.0 asset set emits all five keys" \
   '.platforms | keys | sort | join(" ")' "$five_keys"
@@ -398,7 +398,7 @@ assert_manifest_eq "the real v0.1.0 windows key names the setup.exe" \
 dir="$tmp_root/nsis-zip-and-exe"
 make_sigs_dir "$dir/sigs" "$win_sig" "$win_exe_sig" "$appimage_targz_sig" "$appimage_bare_sig" "$deb_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_eq "zip + exe composes instead of colliding" "0" "$status"
 assert_manifest_eq "zip + exe emits all five keys" \
   '.platforms | keys | sort | join(" ")' "$five_keys"
@@ -419,7 +419,7 @@ assert_contains "the winner line names the raw installer" "$win_exe_payload" "$o
 dir="$tmp_root/installer-sig-plus-unknown"
 make_sigs_dir "$dir/sigs" "$win_sig" "$win_exe_sig" "weird.txt.sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_fails "an unknown .sig alongside the installer .sig still exits 1"
 assert_contains "the unknown signature is still the one named" "weird.txt.sig" "$output"
 assert_contains "the failure still calls it an unrecognized signature" "unrecognized signature" "$output"
@@ -428,7 +428,7 @@ assert_eq "no manifest survives the unknown signature" "no" "$(path_exists "$out
 dir="$tmp_root/installer-exe-only-plus-unknown"
 make_sigs_dir "$dir/sigs" "$win_exe_sig" "weird.txt.sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_fails "an unknown .sig alongside an exe-only Windows set exits 1"
 assert_contains "the unknown signature is named, not the installer" "weird.txt.sig" "$output"
 assert_eq "no manifest survives that failure" "no" "$(path_exists "$out_file")"
@@ -438,7 +438,7 @@ assert_eq "no manifest survives that failure" "no" "$(path_exists "$out_file")"
 dir="$tmp_root/two-installers"
 make_sigs_dir "$dir/sigs" "Archimedes_0.2.0_x64-setup.exe.sig" "Archimedes_0.2.0_x86-setup.exe.sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_fails "two installer .sigs collide instead of picking one"
 assert_contains "the collision names both installers" "setup.exe.sig" "$output"
 
@@ -454,13 +454,13 @@ darwin_payload="Archimedes.app.tar.gz"
 dir="$tmp_root/darwin-without-arch"
 make_sigs_dir "$dir/sigs" "$darwin_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_fails "an *.app.tar.gz.sig without --arch exits 1"
 
 dir="$tmp_root/darwin-arm64"
 make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_targz_sig" "$appimage_bare_sig" "$deb_sig" "$darwin_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --arch darwin-arm64
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload --arch darwin-arm64
 assert_eq "--arch darwin-arm64 exits 0" "0" "$status"
 assert_manifest_eq "--arch darwin-arm64 emits the darwin-aarch64 key" \
   '.platforms | has("darwin-aarch64")' "true"
@@ -472,7 +472,7 @@ assert_manifest_eq "the Windows/Linux keys still compose alongside darwin" \
 dir="$tmp_root/darwin-x64"
 make_sigs_dir "$dir/sigs" "$darwin_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --arch darwin-x64
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload --arch darwin-x64
 assert_eq "--arch darwin-x64 exits 0" "0" "$status"
 assert_manifest_eq "--arch darwin-x64 emits the darwin-x86_64 key" \
   '.platforms | has("darwin-x86_64")' "true"
@@ -485,7 +485,7 @@ assert_manifest_eq "--arch darwin-x64 emits the darwin-x86_64 key" \
 dir="$tmp_root/version-with-v"
 make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig" "$deb_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "v0.2.0" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "v0.2.0" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_fails "--version with a leading v exits 1"
 # Named as an argument problem, not as a self-validation problem: the composer
 # rejects the shape before it can reach the emit, so a caller sees which flag to
@@ -496,14 +496,14 @@ assert_eq "no manifest survives the bad version" "no" "$(path_exists "$out_file"
 dir="$tmp_root/empty-sigs-dir"
 make_sigs_dir "$dir/sigs"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_fails "an empty --sigs-dir exits 1"
 assert_contains "the empty sigs dir says why" "zero platforms" "$output"
 
 dir="$tmp_root/missing-sigs-dir"
 mkdir -p "$dir"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/nope" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/nope" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_fails "a --sigs-dir that does not exist exits 1"
 assert_contains "the missing sigs dir names the path" "$dir/nope" "$output"
 
@@ -592,7 +592,7 @@ mkdir -p "$dir/sigs"
 : >"$dir/sigs/$appimage_bare_sig"
 printf '%s\n' "$sig_text" >"$dir/sigs/$deb_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_fails "a zero-byte signature exits 1"
 assert_eq "no manifest survives an empty signature" "no" "$(path_exists "$out_file")"
 # The post-emit half of the cleanup policy, stated as a state: this failure happens
@@ -613,7 +613,7 @@ assert_eq "and what was written before the rejection is gone too, not left as a 
 dir="$tmp_root/manifest-shape"
 make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_targz_sig" "$appimage_bare_sig" "$deb_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --notes "Archimedes $tag"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload --notes "Archimedes $tag"
 assert_eq "the shape fixture exits 0" "0" "$status"
 assert_manifest_eq "pub_date is RFC3339 UTC with no offset" \
   ".pub_date | test(\"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\$\")" "true"
@@ -642,7 +642,7 @@ rpm_payload="Archimedes-0.2.0-1.x86_64.rpm"
 dir="$tmp_root/rpm-key"
 make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_targz_sig" "$appimage_bare_sig" "$rpm_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_eq "the rpm fixture composes instead of failing as unrecognized" "0" "$status"
 assert_manifest_eq "the rpm fixture emits the rpm key alongside the AppImage keys" \
   '.platforms | keys | sort | join(" ")' \
@@ -670,7 +670,7 @@ dir="$tmp_root/full-set-with-rpm"
 make_sigs_dir "$dir/sigs" \
   "$win_exe_sig" "$appimage_targz_sig" "$appimage_bare_sig" "$deb_sig" "$rpm_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --notes "Archimedes $tag"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload --notes "Archimedes $tag"
 assert_eq "the full five-plus-rpm fixture exits 0" "0" "$status"
 assert_manifest_eq "the full fixture with an rpm emits all six platform keys" \
   '.platforms | keys | sort | join(" ")' "$six_keys"
@@ -698,7 +698,7 @@ assert_manifest_eq "no key is served the rpm by accident" \
 dir="$tmp_root/rpm-and-deb"
 make_sigs_dir "$dir/sigs" "$appimage_bare_sig" "$deb_sig" "$rpm_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_eq "an rpm and a deb in one release compose together" "0" "$status"
 assert_manifest_eq "the rpm + deb set emits the four Linux keys and nothing else" \
   '.platforms | keys | sort | join(" ")' \
@@ -721,7 +721,7 @@ dir="$tmp_root/two-rpms"
 make_sigs_dir "$dir/sigs" \
   "Archimedes-0.2.0-1.x86_64.rpm.sig" "Archimedes_0.2.0_x86_64.rpm.sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_fails "two rpm .sigs collide instead of picking one"
 assert_contains "the rpm collision names both files" ".rpm.sig" "$output"
 assert_contains "the rpm collision says the platform is claimed twice" "same platform" "$output"
@@ -736,7 +736,7 @@ assert_eq "no manifest survives the rpm collision" "no" "$(path_exists "$out_fil
 dir="$tmp_root/rpm-unknown-arch"
 make_sigs_dir "$dir/sigs" "$appimage_bare_sig" "$rpm_sig" "Archimedes-0.2.0-1.aarch64.rpm.sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_fails "an *.aarch64.rpm.sig exits 1"
 assert_contains "the unknown-arch rpm is named" "Archimedes-0.2.0-1.aarch64.rpm.sig" "$output"
 assert_contains "the unknown-arch rpm is called an unrecognized signature" "unrecognized signature" "$output"
@@ -756,7 +756,7 @@ assert_contains "the accepted-suffix list names the rpm pattern" "*_x86_64.rpm" 
 dir="$tmp_root/rpm-without-appimage"
 make_sigs_dir "$dir/sigs" "$win_sig" "$rpm_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_fails "a Linux set with an rpm sig and no AppImage sig exits 1"
 assert_contains "that failure names the AppImage as the missing payload" "AppImage" "$output"
 assert_eq "no manifest survives the orphaned rpm signature" "no" "$(path_exists "$out_file")"
@@ -792,7 +792,7 @@ assert_eq "no manifest survives the orphaned rpm signature" "no" "$(path_exists 
 dir="$tmp_root/require-payload-satisfied"
 make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig" "$deb_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" \
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload \
   --require-payload "$deb_payload" --require-payload "$appimage_bare_payload"
 assert_eq "--require-payload for payloads whose sigs are present exits 0" "0" "$status"
 assert_manifest_eq "the flag adds no key to a five-key manifest" \
@@ -808,7 +808,7 @@ assert_manifest_eq "the flag adds no key to a five-key manifest" \
 dir="$tmp_root/require-payload-unsigned-deb"
 make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" \
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload \
   --require-payload "$deb_payload"
 assert_fails "an expected payload with no signature in --sigs-dir exits 1"
 assert_contains "the failure names the payload that was expected" "$deb_payload" "$output"
@@ -838,7 +838,7 @@ assert_contains "the refusal says the cleanup happened, so the operator at the t
 dir="$tmp_root/require-payload-two-missing"
 make_sigs_dir "$dir/sigs" "$appimage_bare_sig" "$deb_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" \
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload \
   --require-payload "$deb_payload" \
   --require-payload "$appimage_bare_payload" \
   --require-payload "$rpm_payload" \
@@ -857,7 +857,7 @@ assert_eq "no manifest survives the two missing signatures" "no" "$(path_exists 
 dir="$tmp_root/require-payload-sig-name"
 make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig" "$deb_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" \
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload \
   --require-payload "$deb_sig"
 assert_fails "--require-payload with a .sig name exits 1"
 assert_contains "the failure says to pass the payload name" "pass the payload name" "$output"
@@ -872,7 +872,7 @@ assert_eq "no manifest survives a mistyped flag value" "no" "$(path_exists "$out
 dir="$tmp_root/require-payload-no-value"
 make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig" "$deb_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" \
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload \
   --require-payload
 assert_fails "--require-payload with no value exits 1"
 assert_contains "and it says which flag needs a value" "requires a payload asset name" "$output"
@@ -885,7 +885,7 @@ assert_contains "and it says which flag needs a value" "requires a payload asset
 dir="$tmp_root/require-payload-absent"
 make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig" "$deb_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_eq "composing with no --require-payload at all still exits 0" "0" "$status"
 assert_manifest_eq "and the key set is the plain five keys" \
   '.platforms | keys | sort | join(" ")' "$five_keys"
@@ -899,7 +899,7 @@ assert_manifest_eq "and the key set is the plain five keys" \
 dir="$tmp_root/require-payload-before-derivation"
 make_sigs_dir "$dir/sigs" "$win_sig" "$deb_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" \
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload \
   --require-payload "$appimage_bare_payload"
 assert_fails "an expected payload with no signature beats the AppImage rule it would otherwise hit"
 assert_contains "the expectation failure is what is reported" "expected $appimage_bare_sig" "$output"
@@ -1045,7 +1045,7 @@ universal_payload="Archimedes_0.2.0_universal.app.tar.gz"
 dir="$tmp_root/darwin-universal"
 make_sigs_dir "$dir/sigs" "$universal_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --arch darwin-universal
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload --arch darwin-universal
 assert_eq "--arch darwin-universal exits 0" "0" "$status"
 assert_manifest_eq "darwin-universal emits the darwin-aarch64 key" \
   '.platforms | has("darwin-aarch64")' "true"
@@ -1067,7 +1067,7 @@ assert_manifest_eq "both keys carry the single signature verbatim" \
 dir="$tmp_root/darwin-universal-with-others"
 make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig" "$deb_sig" "$rpm_sig" "$universal_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --arch darwin-universal
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload --arch darwin-universal
 assert_eq "a universal darwin sig composes alongside Windows and Linux" "0" "$status"
 assert_manifest_eq "eight keys: the five per-installer ones, the rpm, and both darwin archs" \
   '.platforms | keys | sort | join(" ")' \
@@ -1079,7 +1079,7 @@ assert_manifest_eq "eight keys: the five per-installer ones, the rpm, and both d
 dir="$tmp_root/darwin-universal-required"
 make_sigs_dir "$dir/sigs" "$universal_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" \
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload \
   --arch darwin-universal --require-payload "$universal_payload"
 assert_eq "--require-payload accepts the universal payload name" "0" "$status"
 
@@ -1089,14 +1089,14 @@ assert_eq "--require-payload accepts the universal payload name" "0" "$status"
 dir="$tmp_root/darwin-universal-without-arch"
 make_sigs_dir "$dir/sigs" "$universal_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
 assert_fails "a universal payload with no --arch still exits 1"
 
 # The two refusals.
 dir="$tmp_root/universal-payload-narrow-arch"
 make_sigs_dir "$dir/sigs" "$universal_sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --arch darwin-arm64
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload --arch darwin-arm64
 assert_fails "a universal payload composed as --arch darwin-arm64 exits 1"
 assert_contains "and the refusal names the fix" "--arch darwin-universal" "$output"
 assert_contains "and says which key would be MISSING" "darwin-x86_64" "$output"
@@ -1106,7 +1106,7 @@ assert_eq "no manifest survives the universal payload narrowed to one arch" \
 dir="$tmp_root/single-arch-payload-universal-arch"
 make_sigs_dir "$dir/sigs" "Archimedes_0.2.0_aarch64.app.tar.gz.sig"
 out_file="$dir/out/latest.json"
-run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --arch darwin-universal
+run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload --arch darwin-universal
 assert_fails "a single-arch payload composed as --arch darwin-universal exits 1"
 assert_contains "and the refusal names the offending payload" "aarch64" "$output"
 assert_eq "no manifest survives a single-arch payload dressed as universal" \
@@ -1222,13 +1222,30 @@ else
     # compose silently. This is the case that catches a future edit moving the
     # declaration of `require_rpm_payload` below the parse loop — the flag would
     # parse, be overwritten with "", and the gate would warn on every release
-    # while looking like it worked.
-    dir="$tmp_root/rpm-gate-skipped"
+    # THE HOLE THIS CASE EXISTS FOR. The gate used to warn-and-compose when no
+    # payload was named, and that skip was reachable by an ERROR: the manual
+    # recipe downloads the rpm with `… || true`, so a transient `gh` failure left
+    # the payload variable empty, the flag was never passed, and an unsigned rpm
+    # composed with a warning. Silence is no longer an outcome — an unnamed payload
+    # REFUSES, and a release that genuinely ships no rpm has to type
+    # `--no-rpm-payload`.
+    dir="$tmp_root/rpm-gate-unnamed"
     make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig" "$deb_sig" "$rpm_sig"
     out_file="$dir/out/latest.json"
     run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo"
-    assert_eq "an unchecked rpm still composes (the gate refuses, it does not block)" "0" "$status"
-    assert_contains "and it says the rpm signature was NOT checked" "NOT checked" "$output"
+    assert_fails "an unnamed rpm payload refuses rather than composing with a warning"
+    assert_contains "and the refusal names both ways out" "--no-rpm-payload" "$output"
+    assert_eq "no manifest survives that refusal" "no" "$(path_exists "$out_file")"
+
+    # The typed opt-out still composes, and says so out loud: "we did not check"
+    # must be visible in the log even when the operator asked for it.
+    dir="$tmp_root/rpm-gate-optout"
+    make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig" "$deb_sig" "$rpm_sig"
+    out_file="$dir/out/latest.json"
+    run_compose "$dir" --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" --no-rpm-payload
+    assert_eq "--no-rpm-payload composes" "0" "$status"
+    assert_contains "and it announces that the check was skipped" "NOT checked" "$output"
+    assert_manifest_eq "the rpm key is still emitted" '.platforms | has("linux-x86_64-rpm")' "true"
 
     # A flag naming a file that is not there is a refusal, never a skip: the
     # operator asked for a check and got none.

@@ -105,6 +105,11 @@ workflow can do — is writing notes a person would read.
    rpm_payload=$(ls rpms/*.rpm 2>/dev/null | head -n1 || true)
    if [[ -n "$rpm_payload" ]]; then
      rpm_args+=(--require-rpm-payload "$rpm_payload")
+   else
+     # The download above is `|| true`, so an empty variable can mean "no rpm in
+     # this release" OR "gh failed" — and the composer refuses by default precisely
+     # because it cannot tell. Say which one you mean.
+     rpm_args+=(--no-rpm-payload)
    fi
    bash scripts/compose-updater-manifest.sh \
      --sigs-dir sigs \
@@ -544,9 +549,12 @@ empty OpenPGP field on this host.
    not carry. Hence the flag; the workflow downloads `*.x86_64.rpm` (~17 MB, not
    the ~300 MB installer set) for exactly this, and the manual recipe in step 4
    above does the same.
-3. **Without the flag it warns and composes.** That is deliberate — a release
-   that ships no rpm at all is legitimate — and it is why the workflow and the
-   manual recipe both pass the flag rather than relying on the gate to notice.
+3. **Without the payload it REFUSES**, unless `--no-rpm-payload` is typed. That
+   shape is the fix for a hole in the first one: keying the gate off "was the flag
+   passed" made the skip reachable by an ERROR, because the recipe's download is
+   `|| true` — a transient `gh` failure leaves the variable empty, the flag is
+   never passed, and an unsigned rpm composes with a warning. A release that
+   legitimately ships no rpm now says so explicitly.
 
 ## The trust side, measured
 
