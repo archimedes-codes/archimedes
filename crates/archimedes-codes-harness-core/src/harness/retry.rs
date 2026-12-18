@@ -29,28 +29,23 @@
 //! final retry". Read that test before treating `max_attempts` as a cap on
 //! anything but the ladder.
 //!
-//! What that shared counter is NOT is per-turn: it is never reset at a turn
-//! boundary. `RetryPolicy` is `Copy` and is built once per `AgentLoop`
-//! (`RetryPolicy::new()` in `worker/core.rs` — the only non-test
-//! construction), so the counter's lifetime is the **Worker's**, not the
-//! turn's. After four unrelated retries anywhere in a Worker's life `attempt`
-//! is 5, and a LATER turn whose reply comes back empty gets no retry at all.
-//! A *truncated* turn is never re-issued either, but for an UNRELATED reason
-//! the budget has nothing to do with: the truncation route is terminal by
-//! design — `handle_truncated_turn` returns `TurnFlow::Return` unconditionally
-//! and never reaches [`RetryPolicy::next_retry_delay`], so no retry is offered
-//! whether `attempt` is 1 or 5 (ADR 0108, Decision 1). Whether the emptiness
-//! exhaustion is a defect or the price of a single shared counter is an open
-//! question — it belongs on the engine's tracker, not settled here.
+//! The budget's lifetime is ONE PROMPT. Both loops call
+//! [`RetryPolicy::reset_for_prompt`] at the top of `begin_turn` — the setup
+//! their `handle_turn` runs once per real prompt — so every prompt starts with
+//! a fresh `attempt` counter and fresh report state, while every model round
+//! INSIDE that prompt (the ladder, the mid-stream-error route, the emptiness
+//! route) keeps sharing the ONE counter. A *truncated* turn is never re-issued,
+//! but for an UNRELATED reason the budget has nothing to do with: the
+//! truncation route is terminal by design — `handle_truncated_turn` returns
+//! `TurnFlow::Return` unconditionally and never reaches
+//! [`RetryPolicy::next_retry_delay`], so no retry is offered whether `attempt`
+//! is 1 or 5 (ADR 0108, Decision 1).
 //!
-//! The per-turn CEILING above is pinned; the Worker-lifetime exhaustion is
-//! **UNTESTED**, and the reason is worth naming:
+//! The per-prompt CEILING is pinned by
 //! `an_empty_turn_shares_the_retry_budget_with_the_ladder`
-//! (`loop/tests/turn_lifecycle.rs`) calls `handle_prompt` ONCE, so it pins the
-//! per-turn ceiling and cannot tell a per-turn budget from a Worker-lifetime
-//! one. `docs/features/abandoned-tool-rows.md` §11 is the file that states the
-//! operative fact correctly (the counter belongs to the **Worker** and is never
-//! reset at a turn boundary).
+//! (`loop/tests/turn_lifecycle.rs`), which calls `handle_prompt` ONCE; the
+//! reset itself is pinned by `reset_for_prompt_clears_attempt_and_reported`
+//! in this file's `tests` module.
 
 use std::future::Future;
 use std::time::Duration;
@@ -69,13 +64,14 @@ pub struct RetryPolicy {
     max_attempts: u64,
     base_delay: Duration,
     /// The current attempt number (the first attempt is `1`; `0` before the
-    /// first call). NEVER reset at a turn boundary — see the module docblock:
-    /// the counter outlives the turn that spent it, so the budget is the
-    /// Worker's.
+    /// first call). Reset by [`Self::reset_for_prompt`] at `begin_turn`, so the
+    /// counter's lifetime is one PROMPT (every model round inside it shares it).
     attempt: u64,
     /// The `auto_retry_end { success: true }` was already reported for
-    /// the current retry (cleared by the next `next_retry_delay`, so a
-    /// LATER retry in the same session reports again).
+    /// the current retry. Cleared by the next `next_retry_delay` (so a
+    /// LATER retry in the same session reports again) and by
+    /// [`Self::reset_for_prompt`] at `begin_turn` (so a LATER prompt does
+    /// not inherit the flag).
     reported: bool,
 }
 
@@ -115,6 +111,16 @@ impl RetryPolicy {
         self.attempt
     }
 
+    /// Start a fresh budget and report state for a new PROMPT: both accounting
+    /// fields go back to zero (`attempt = 0`, `reported = false`); the
+    /// configured `max_attempts` and `base_delay` are untouched. Called once
+    /// per prompt from each loop's `begin_turn`, so every model round inside
+    /// the prompt shares one budget while each real prompt gets its own.
+    pub fn reset_for_prompt(&mut self) {
+        self.attempt = 0;
+        self.reported = false;
+    }
+
     /// The delay for the NEXT retry (recording that attempt), or
     /// `None` when the budget is exhausted (the next attempt number
     /// must be ≤ `max_attempts`). The first retry is the base delay
@@ -151,13 +157,16 @@ impl RetryPolicy {
     /// CONSUMED so no later call can report it — the caller emits the closing
     /// `auto_retry_end { success: false }` for the reason it knows.
     ///
-    /// WHY THIS EXISTS (`reported` is otherwise cleared ONLY by
-    /// `next_retry_delay()`): a turn that retried and then settled on a route
-    /// that returns BEFORE `note_success()` leaves the report pending, and the
-    /// NEXT ordinary successful prompt walks into `note_success()`, gets
-    /// `Some(attempt)` for the PREVIOUS turn's retry, and emits
-    /// `auto_retry_end { success: true }` — a "Retry succeeded" banner for a turn
-    /// that did not succeed. Issue #190's `Length` route is such a route (its gate
+    /// WHY THIS EXISTS: `reported` has THREE clearing paths —
+    /// `next_retry_delay()` (a later retry re-arms it), `reset_for_prompt()` at
+    /// `begin_turn` (a later prompt starts clean), and the retirement below —
+    /// and a turn that retried and then settled on a route that returns BEFORE
+    /// `note_success()` leaves the report pending within that prompt. What
+    /// remains load-bearing after `reset_for_prompt` landed is NOT the next
+    /// prompt (the reset means it no longer inherits the flag and walks into
+    /// `note_success()`); it is the CLOSE FRAME the caller emits from this
+    /// return value: a peer that opened a retry card on `auto_retry_start`
+    /// must see it close. Issue #190's `Length` route is such a route (its gate
     /// sits ahead of `note_success()` deliberately, so the truncated attempt is
     /// never called a success), so it closes its own report here.
     ///
@@ -165,12 +174,6 @@ impl RetryPolicy {
     /// made — as the `success: false` close the caller emits from this return
     /// value. A later `next_retry_delay()` re-arms it exactly as it does for
     /// `note_success`, so a genuinely retried turn after this one still reports.
-    ///
-    /// SCOPE, deliberately narrow: the cancel settles and the mid-stream-error
-    /// settle reach the same pending-report state and are NOT changed here —
-    /// that is a pre-existing class this PR does not own, recorded as an open item
-    /// in `docs/features/abandoned-tool-rows.md` §11 rather than silently widened
-    /// into (those paths have tests pinning their current event streams).
     pub fn retire_pending_report(&mut self) -> Option<u64> {
         if self.attempt > 1 && !self.reported {
             self.reported = true;
@@ -494,6 +497,39 @@ mod tests {
         assert_eq!(policy.note_success(), Some(2));
         // A second successful call (no new retry) reports nothing.
         assert_eq!(policy.note_success(), None);
+    }
+
+    #[test]
+    fn reset_for_prompt_clears_attempt_and_reported() {
+        let mut policy = RetryPolicy::new_with(2, Duration::from_millis(1));
+        // Two retries then a success: `attempt == 2`, `reported == true`.
+        // (Order matters: `note_success` FIRST would return `None` and leave
+        // `reported == false`.)
+        assert!(policy.next_retry_delay().is_some()); // attempt 1
+        assert!(policy.next_retry_delay().is_some()); // attempt 2
+        assert_eq!(policy.attempt(), 2);
+        assert_eq!(policy.note_success(), Some(2));
+        assert!(policy.reported, "the success report is armed");
+        policy.reset_for_prompt();
+        // `attempt() == 0` is the discriminator — NOT the returned delay:
+        // with a 1 ms base the delay is 1 ms at `attempt == 0` AND at
+        // `attempt == 1` (exponent `saturating_sub(1)` is 0 either way), so a
+        // delay assert cannot tell a correct reset from one that merely left
+        // `attempt == 1`.
+        assert_eq!(
+            policy.attempt(),
+            0,
+            "the counter is fresh for the new prompt"
+        );
+        assert!(
+            !policy.reported,
+            "the pending report state does not carry over"
+        );
+        assert_eq!(
+            policy.max_attempts(),
+            2,
+            "the configured budget is untouched by the reset"
+        );
     }
 
     /// (issue #190 follow-up, F3) `retire_pending_report` consumes the pending

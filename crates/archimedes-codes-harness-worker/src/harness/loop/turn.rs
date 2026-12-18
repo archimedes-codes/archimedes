@@ -37,6 +37,10 @@ impl AgentLoop {
         // `overflow` trigger, compacts for a reason it never hit, and —
         // `run_compaction` having shrunk nothing — settles as an error without
         // a model call.
+        // A fresh retry budget + report state for THIS prompt: both loops reset
+        // here (once per real prompt, before any provider call), while every
+        // model round inside the prompt keeps sharing one counter.
+        self.retry.reset_for_prompt();
         self.turn_control.enter_turn();
         let content = if images.is_empty() {
             MessageContent::Text(text.to_string())
@@ -490,11 +494,15 @@ impl AgentLoop {
         }
         // (issue #190 follow-up, F3) Retire a retry report this turn left
         // pending, and CLOSE it honestly. `RetryPolicy::reported` is set only by
-        // `note_success()` and cleared only by `next_retry_delay()`, and this
-        // route returns before `note_success()` is ever reached (deliberately — a
-        // truncated attempt is not a success), so a turn that retried to get here
-        // would leave the report outstanding for the NEXT prompt to call a
-        // success.
+        // `note_success()` and cleared by `next_retry_delay()` or by
+        // `reset_for_prompt()` at `begin_turn`, and this route returns before
+        // `note_success()` is ever reached (deliberately — a truncated attempt
+        // is not a success), so a turn that retried to get here leaves the
+        // report pending. What this retire feeds is the `success: false` CLOSE
+        // FRAME the caller emits below — a peer that opened a retry card on the
+        // `auto_retry_start` must see it close. The NEXT prompt not inheriting
+        // the flag is `begin_turn`'s `reset_for_prompt()` doing that
+        // independently; this close is the remaining half of the contract.
         //
         // THE SHAPE CHOSEN: one `auto_retry_end { success: false }` whose
         // `final_error` names the truncation — the same close
