@@ -847,7 +847,7 @@ impl<'a> SyncEngine<'a> {
     }
 
     /// Drain the park: re-open every parked row and apply the ones whose parent has
-    /// arrived, bounding the retries and dropping past the cap.
+    /// arrived, bounding the re-opens past the cap by retiring the row, never deleting it.
     ///
     /// THE FOUR RULES, in the order they run, because each is a way this fails silently:
     ///
@@ -856,9 +856,11 @@ impl<'a> SyncEngine<'a> {
     ///    and store a row that authenticates under an id the server never saw.
     /// 2. **The drain runs FIRST, every cycle, before `take_dirty`.** The pull is
     ///    forward-only, so nothing else will ever hand these rows back.
-    /// 3. **`attempts` bounds it.** A parent that never arrives is a permanent row and a
-    ///    permanent re-open cost per cycle without a cap, so a row past
-    ///    [`crate::storage::PARK_ATTEMPT_CAP`] is DROPPED and the drop is LOGGED.
+    /// 3. **⚠ `attempts` bounds the RE-OPEN, never the row's existence.** A parent that
+    ///    never arrives is a permanent row and a permanent re-open cost per cycle without
+    ///    a cap, so a row past [`crate::storage::PARK_ATTEMPT_CAP`] is RETIRED — logged,
+    ///    and LEFT WHERE IT IS: the pull cursor has passed it, so the parked row is the
+    ///    only local copy of a record lever will never re-send.
     /// 4. **A row is cleared only after it is APPLIED**, and a clear failure keeps the
     ///    row — the same discipline as `clear_dirty`, because every writer is an UPSERT
     ///    on its table's own key, so a re-apply is idempotent.
@@ -877,8 +879,13 @@ impl<'a> SyncEngine<'a> {
         let mut applied = 0usize;
         for (record_id, kind, payload) in parked {
             let attempts = self.db.parked_attempts(&record_id)?.unwrap_or(0);
+            // THE CAP ARM RETIRES AND DOES NOT DELETE: `retire_parked_row` LOGS the
+            // record's cap and leaves the row where it is, so the row a parent may still
+            // arrive for is the row a later cycle or a re-seed can apply. No bump here —
+            // the count already sits AT the cap, and re-bumping would push a retired row
+            // further past it every cycle.
             if attempts >= crate::storage::PARK_ATTEMPT_CAP {
-                self.db.drop_parked(&record_id, attempts)?;
+                self.db.retire_parked_row(&record_id, attempts)?;
                 continue;
             }
             let blob = match base64::engine::general_purpose::STANDARD.decode(payload.as_str()) {
@@ -1023,12 +1030,16 @@ impl<'a> SyncEngine<'a> {
                     ));
                     self.db.drop_parked(&record_id, attempts)?;
                 }
+                // ⚠ A TRANSIENT WRITE FAILURE RETAINS THE ROW AND BUOYS ITS COUNT — and
+                // the old shape's `drop_parked` here was permanent loss on a transient
+                // fault: disk full and SQLITE_BUSY are not facts about the record, the
+                // write can succeed next cycle, and the pull cursor has already passed
+                // it, so this row was the ONLY local copy. The bump is what makes the
+                // cap reachable, so a row whose write fails EVERY cycle still retires
+                // at the cap instead of re-opening forever — the pairing retention owes.
                 Err(error) => {
-                    crate::agent::debuglog::log(&format!(
-                        "lever: parked record `{record_id}` could not be written ({error}) — \
-                         dropped"
-                    ));
-                    self.db.drop_parked(&record_id, attempts)?;
+                    crate::agent::debuglog::log(&format!("lever: parked record `{record_id}` could not be written ({error}) — RETAINED and re-tried next cycle: a write failure is not a fact about the record, and the pull cursor has passed it, so this row is the only local copy"));
+                    self.db.bump_parked_attempts(&record_id)?;
                 }
             }
         }
@@ -1395,6 +1406,14 @@ mod tests {
 #[cfg(test)]
 #[path = "tests/dirty_push.rs"]
 mod dirty_push_tests;
+
+// THE PARK DRAIN'S ARM DISCIPLINE lives in `tests/park_drain.rs`, attached by the
+// `#[path]` below — the same shape and the same reason: which VERB a parked row's
+// failure calls (the cap arm, the transient-write arm, the permanent arms) is a subject
+// of its own, and its fixtures are engine fixtures.
+#[cfg(test)]
+#[path = "tests/park_drain.rs"]
+mod park_drain_tests;
 
 // THE TOMBSTONE GRAMMAR'S TESTS (ADR 0150) LIVE IN `tests/tombstone.rs`, attached by the
 // `#[path]` below — the shape `seal.rs` and `apply.rs` use for the same reason. `engine.rs`
