@@ -113,6 +113,26 @@ fn session_cells(id: &str) -> Vec<(String, serde_json::Value)> {
     ]
 }
 
+/// The local row's `updated_at`, MOVED BACK to a fixed instant — this child's clock control,
+/// and the same shape the conflict cases below use to move it FORWARD.
+///
+/// ⚠ **WHY A PULLED FIXTURE MUST NOT CARRY A FUTURE DATE.** `create_task` stamps the row with
+/// `now_ms()`, so a hard-coded pulled stamp only wins the conflict rule while the machine's
+/// clock is BELOW it. On the day the wall clock passes that literal the local row is the newer
+/// one, the pull reports a CONFLICT and writes nothing — and an assertion about which COLUMNS
+/// a write does not touch would then pass vacuously, or fail outright, with the machine's date
+/// as the only difference. Pinning the LOCAL clock instead makes the comparison independent of
+/// when the suite runs.
+fn pin_local_clock(db: &Db, task_id: &str, stamp: i64) {
+    let writer = rusqlite::Connection::open(db.path()).expect("an independent connection");
+    writer
+        .execute(
+            "UPDATE tasks SET updated_at = ?2 WHERE id = ?1",
+            rusqlite::params![task_id, stamp],
+        )
+        .expect("the local clock moves");
+}
+
 /// A `tasks` row's cells, as 6a's reader hands them over.
 fn task_cells(id: &str, updated_at: i64) -> Vec<(String, serde_json::Value)> {
     vec![
@@ -213,6 +233,12 @@ fn a_pulled_row_does_not_move_the_local_board_ordering() {
     let card = db
         .create_task(SPACE, "Local card", None, Some("todo"))
         .expect("a task writes");
+    // ⚠ THE LOCAL CLOCK IS PINNED **BELOW** THE PULLED ONE, and the pulled instant below is
+    // therefore NOT the thing that has to outrun "now". A `create_task` stamp rides the wall
+    // clock, so on any machine whose clock passes the pulled literal the local row would be
+    // the newer one, this pull would report a CONFLICT and write NOTHING — and the assertions
+    // below that a column was NOT moved would then pass on a row no pull ever wrote.
+    pin_local_clock(&db, &card.id, 1_000);
     let local_number = {
         let rows = db.tasks_page_for_sync("", 10).expect("the board reads");
         rows.iter()

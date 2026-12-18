@@ -21,6 +21,27 @@ use crate::lever::schema::RecordKind;
 use crate::storage::db::*;
 use crate::types::SessionInfo;
 
+/// The local row's `updated_at`, MOVED BACK to a fixed instant — this file's clock control,
+/// and the same shape `a_task_conflict_reports_the_record_id_the_writers_mark_under` uses to
+/// move it FORWARD.
+///
+/// ⚠ **WHY A PULLED FIXTURE MUST NOT CARRY A FUTURE DATE.** `create_task` stamps the row with
+/// `now_ms()`, so a hard-coded pulled stamp only wins the conflict rule while the machine's
+/// clock is BELOW it. The rule is `pulled_updated_at < local_updated_at`, so on the day the
+/// wall clock passes that literal the local row is "newer", `apply_task` answers `Conflict`,
+/// and every assertion below the call stops being reached — a fixture that was deterministic
+/// on the day it was written and a date bomb after that. Pinning the LOCAL clock instead
+/// makes the comparison independent of when the suite runs.
+fn pin_local_clock(db: &Db, task_id: &str, stamp: i64) {
+    let writer = rusqlite::Connection::open(db.path()).expect("an independent connection");
+    writer
+        .execute(
+            "UPDATE tasks SET updated_at = ?2 WHERE id = ?1",
+            rusqlite::params![task_id, stamp],
+        )
+        .expect("the local clock moves");
+}
+
 /// A custom Space, and NOT the repo's own path: `create_task` seeds a default stage set
 /// for the Space it is given, so pointing a fixture at a real checkout would read THAT
 /// Space's board and make the corpus a function of whoever ran the test.
@@ -76,6 +97,12 @@ fn a_pulled_task_writes_its_content_and_neither_number_nor_sort_order() {
     let card = db
         .create_task(SPACE, "Local card", None, Some("todo"))
         .expect("a task writes");
+    // ⚠ THE LOCAL CLOCK IS PINNED **BELOW** THE PULLED ONE, and the pulled instant below is
+    // therefore NOT the thing that has to outrun "now". A `create_task` stamp rides the wall
+    // clock, so on any machine whose clock passes the pulled literal the local row would be
+    // the newer one, this writer would answer `Conflict`, and the layout assertions below —
+    // the entire subject of the case — would never run.
+    pin_local_clock(&db, &card.id, 1_000);
     let before = cells_of(&db, "tasks", &card.id);
     let number = int(&before, "number").expect("a number");
     let sort_order = int(&before, "sort_order").expect("a sort_order");
