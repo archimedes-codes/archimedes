@@ -37,6 +37,53 @@ not the old one, and the fix is in the commit named in the entry.
 The three that are fixed and still live HERE (the two engine-side ones are in
 `archimedes-codes/fulcrum`, whose tests do not run from this checkout at all):
 
+- **`lever::notify::tests::a_disabled_device_installs_nothing_and_sends_nothing`
+  — FIXED AT THE CAUSE on 2026-12-18: the test outlived its own mock server. The
+  fix is a LIFETIME change and NOT a retry, a sleep or a loosened assertion.** It
+  failed intermittently with a panic carrying `Send("lever answered 404 ")`. Match
+  on the test NAME, never the line (`:1236` when filed — per rule #2 below, the line
+  is the part that moves).
+  **PRE-EXISTING, and proven so at the pristine baseline rather than argued:** 2 of
+  4 `cargo test --lib` runs failed on it at `4c61db42` — a commit that predates
+  every commit on the branch that filed this — while that same branch's HEAD
+  `186cb156` measured 1 failure in 8 FULL `cargo test` runs (its run 5 of 8) plus 1
+  of 2 full runs from a separate gate, and **0 of 30 runs in isolation**. It was
+  absent from this file until 2026-12-18, which is why it sat unnoticed across a
+  six-commit branch.
+  **THE CAUSE, read off wiremock 0.6.5 rather than reasoned about.** The test runs in
+  TWO PHASES — an install inside a `drive` helper (whose thread holds an ambient
+  runtime and the `!Send` env-lock guard) and a send after `drive` returns, on the
+  test thread, which has no ambient runtime. `MockServer` was a local of the phase-one
+  ASYNC BLOCK, so the block DROPPED it when it returned, one phase before the send that
+  needed it. Three consequences, each at a cited site: `MockServer::drop` drops the
+  sender half of a `tokio::sync::watch` channel the listener's loop selects on, so the
+  listener is on its way out (`mock_server/exposed_server.rs`,
+  `mock_server/bare_server.rs`); it is a POOLED object — `MockServer::start()` borrows
+  from a process-wide `deadpool` and returning it runs `recycle` → `reset()` →
+  `mock_set.reset()`, which UNMOUNTS every mock and hands the address to the next test
+  that asks (`mock_server/pool.rs`); and a request matching no mounted mock is answered
+  **404** (`mock_set.rs`) — which is the symptom verbatim, since
+  `LeverError::Unexpected(u16, String)` renders `"lever answered {0} {1}"` and hyper
+  sends an EMPTY reason phrase for 404, giving `404 ` with its trailing space.
+  **Why it read as an arbitrary coin toss: a phase-two send needs BOTH halves to still
+  hold — the port still connectable AND the mock still mounted — and losing either
+  reddens with a DIFFERENT string.** A dead listener reddens as
+  `LeverError::Transport` (`"lever could not be reached: …"`, wrapped in
+  `LeverNotifyError::Send`); a recycled one reddens as the `404` above. Only the second
+  was ever cited, so the entry could have been mis-triaged as "the mock vanished, the
+  listener is fine". Both faces are one defect.
+  **THE FIX:** phase one's `drive` block now RETURNS the server — `(MockServer, String)`
+  instead of `String` — bound in the test body so it lives past phase two, which is the
+  shape three sibling tests in that same module already had (`a_202_maps_to_queued_true…`
+  and its two neighbours); this one was the outlier. `MockServer` is `Send` (the driver
+  hands it across the same `mpsc` the install's answer already crosses), so nothing
+  else had to move. The two-phase split is KEPT — it is forced by the `!Send` env-lock
+  guard and the ambient-runtime constraint, not chosen. ⚠ Do NOT "fix" this with a
+  retry loop or a sleep: `assert!(sent.queued)` and the 202 stay strict, because a
+  retry would hide the next real regression the test exists to catch. And do NOT read
+  the test's older comment as the diagnosis — it blamed the missing `expect` COUNT and
+  misfiled the hazard it was describing; the count was never the issue, the mock's
+  LIFETIME was, and that comment is corrected in the same commit.
 - **`update_release_notes::a_slow_response_times_out_to_no_body_within_the_bound`
   — FIXED, and the fix is an injected bound rather than a wider ceiling.** It ran
   the 5 s production bound against a 10 s mock and asserted `elapsed < 9 s`, a
