@@ -67,15 +67,28 @@ impl Db {
     ///
     /// Updates only `capabilities_json` for the given session id; `title`, `sort_order`,
     /// `cost_usd`, and `archived` remain untouched. A missing row is a no-op; returns `Ok(())`.
+    ///
+    /// A MARKED WRITE: `capabilities_json` is a column `apply_session` writes back, so
+    /// an unmarked edit leaves the server's value stale forever — the marker is consumed
+    /// by `take_dirty` and no rescan path exists to find it.
     pub fn update_session_capabilities(
         &self,
         id: &str,
         capabilities_json: &str,
     ) -> Result<(), DbError> {
-        self.conn.lock().expect("db mutex poisoned").execute(
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let changed = guard.execute(
             "UPDATE sessions SET capabilities_json = ?2 WHERE id = ?1",
             params![id, capabilities_json],
         )?;
+        if changed > 0 {
+            // THE SYNC MARKER, under the same guard as the UPDATE. `changed > 0` keeps
+            // the documented missing-row no-op: nothing was written, so there is no row
+            // for the server to pull.
+            let record = session_record_id(id).map_err(lever_marker_error)?;
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Session))
+                .map_err(lever_marker_error)?;
+        }
         Ok(())
     }
 
@@ -89,6 +102,11 @@ impl Db {
     /// `context_usage_json`, so a re-record on resume can't clobber the
     /// persisted usage. A missing row is a no-op (the session is recorded
     /// before its first frame can land).
+    ///
+    /// A MARKED WRITE: `context_usage_json` is a column `apply_session` writes back, so
+    /// an unmarked edit leaves the server's value stale forever. The marker is an
+    /// UPSERT on the primary key, so a per-frame write re-stamps the ONE queue row
+    /// instead of growing it — a frame-per-second writer cannot flood the queue.
     pub fn record_session_context_usage(
         &self,
         id: &str,
@@ -99,21 +117,40 @@ impl Db {
             "used": used,
             "window": window,
         }))?;
-        self.conn.lock().expect("db mutex poisoned").execute(
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let changed = guard.execute(
             "UPDATE sessions SET context_usage_json = ?2 WHERE id = ?1",
             params![id.to_string(), payload],
         )?;
+        if changed > 0 {
+            // THE SYNC MARKER, under the same guard as the UPDATE — see the doc above
+            // for why a missing row (zero rows changed) marks nothing.
+            let record = session_record_id(id).map_err(lever_marker_error)?;
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Session))
+                .map_err(lever_marker_error)?;
+        }
         Ok(())
     }
 
     /// Update a session's persisted todos JSON (ADR 0073).
     ///
     /// A missing session row is a no-op; returns `Ok(())`.
+    ///
+    /// A MARKED WRITE: `todos_json` is a column `apply_session` writes back, so an
+    /// unmarked edit leaves the server's value stale forever.
     pub fn record_session_todos(&self, id: &str, todos_json: Option<&str>) -> Result<(), DbError> {
-        self.conn.lock().expect("db mutex poisoned").execute(
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let changed = guard.execute(
             "UPDATE sessions SET todos_json = ?2 WHERE id = ?1",
             params![id, todos_json],
         )?;
+        if changed > 0 {
+            // THE SYNC MARKER, under the same guard as the UPDATE — a missing row
+            // (zero rows changed) marks nothing.
+            let record = session_record_id(id).map_err(lever_marker_error)?;
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Session))
+                .map_err(lever_marker_error)?;
+        }
         Ok(())
     }
 
@@ -176,13 +213,26 @@ impl Db {
     /// subagent's first `cost_update` can arrive before any `StoreFrame` has
     /// created its row, so `apply_interactive_event` calls `ensure_session_row`
     /// before reaching here. Do not "fix" this into an error.
+    ///
+    /// A MARKED WRITE: `cost_usd` is a column `apply_session` writes back, so an
+    /// unmarked edit leaves the server's value stale forever. The marker is an
+    /// UPSERT on the primary key, so a replayed frame — the idempotency this
+    /// column's contract is built on — re-stamps the ONE queue row instead of
+    /// growing it.
     pub fn record_session_cost(&self, id: &str, total: f64) -> Result<(), DbError> {
-        self.conn.lock().expect("db mutex poisoned").execute(
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let changed = guard.execute(
             "UPDATE sessions SET cost_usd = ?2 WHERE id = ?1",
             params![id, total],
         )?;
         // A missing row matches zero rows and `execute` reports `Ok(0)`, which
-        // this discards — the silent no-op Trap 1 requires (see the doc above).
+        // discards the UPDATE — the silent no-op Trap 1 requires (see the doc
+        // above) — and MARKS NOTHING: there is no row for the server to pull.
+        if changed > 0 {
+            let record = session_record_id(id).map_err(lever_marker_error)?;
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Session))
+                .map_err(lever_marker_error)?;
+        }
         Ok(())
     }
 
@@ -361,10 +411,20 @@ impl Db {
     ///     deciding "closed" belongs to the caller, and the caller can see it
     ///     while this layer cannot.
     pub fn set_session_archived(&self, id: &str, archived: bool) -> Result<bool, DbError> {
-        let n = self.conn.lock().expect("db mutex poisoned").execute(
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let n = guard.execute(
             "UPDATE sessions SET archived = ?2 WHERE id = ?1",
             params![id, archived],
         )?;
+        if n > 0 {
+            // THE SYNC MARKER, under the same guard as the UPDATE: `archived` is a
+            // column `apply_session` writes back, so an unmarked archive leaves the
+            // server's flag stale forever. A missing row (nothing matched) marks
+            // nothing — there is no row for the server to pull.
+            let record = session_record_id(id).map_err(lever_marker_error)?;
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Session))
+                .map_err(lever_marker_error)?;
+        }
         Ok(n > 0)
     }
 
@@ -435,7 +495,8 @@ impl Db {
         ready: Option<bool>,
         outcome: Option<&str>,
     ) -> Result<bool, DbError> {
-        let n = self.conn.lock().expect("db mutex poisoned").execute(
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let n = guard.execute(
             "UPDATE sessions SET ready = ?2, advance_outcome = ?3 WHERE id = ?1",
             params![
                 id,
@@ -443,6 +504,15 @@ impl Db {
                 outcome
             ],
         )?;
+        if n > 0 {
+            // THE SYNC MARKER, under the same guard as the UPDATE: `ready` and
+            // `advance_outcome` are the pair `apply_session` writes back — a claim a
+            // second device never hears about is a claim it cannot act on. A missing
+            // row (nothing matched) marks nothing.
+            let record = session_record_id(id).map_err(lever_marker_error)?;
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Session))
+                .map_err(lever_marker_error)?;
+        }
         Ok(n > 0)
     }
 
@@ -488,10 +558,23 @@ impl Db {
         from_stage: i64,
         to_stage: i64,
     ) -> Result<bool, DbError> {
-        let n = self.conn.lock().expect("db mutex poisoned").execute(
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let n = guard.execute(
             "UPDATE sessions SET title = ?2, title_stage = ?4 WHERE id = ?1 AND title_stage = ?3",
             params![id, title, from_stage, to_stage],
         )?;
+        if n > 0 {
+            // THE SYNC MARKER, under the same guard as the UPDATE. `title` IS a column
+            // `apply_session` writes back — coalesced, and the record a pull carries is
+            // this row's own title once this write lands. ⚠ `title_stage` rides the
+            // SAME statement but is NOT why the marker exists: `apply_session` never
+            // writes it (the compare-and-set below is guarded locally, and a blind
+            // write would defeat it). A row that did not match the stage predicate
+            // wrote nothing and marks nothing.
+            let record = session_record_id(id).map_err(lever_marker_error)?;
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Session))
+                .map_err(lever_marker_error)?;
+        }
         Ok(n > 0)
     }
 

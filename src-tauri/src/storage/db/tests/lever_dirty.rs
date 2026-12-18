@@ -28,6 +28,24 @@ fn fresh() -> (crate::test_support::ScratchDir, Db) {
     (dir, db)
 }
 
+/// A recorded session named `id`, for the writer pins' fixtures — the writer verbs
+/// below are id-only `UPDATE`s, so the row has to exist or each is a silent no-op
+/// and the pin would be vacuous.
+fn record(db: &Db, id: &str) {
+    db.record_session(&crate::types::SessionInfo {
+        session_id: id.to_string(),
+        cwd: std::path::PathBuf::from("/tmp/proj"),
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("record_session");
+}
+
 /// `lever_dirty` and `lever_parked` arrive from `SCHEMA`, carry no `gate` entry, and
 /// survive a re-open with their rows untouched.
 ///
@@ -387,5 +405,123 @@ fn a_replayed_keyless_message_keeps_the_inserted_rows_id() {
         !held.contains(&stale.as_str()),
         "the replay did NOT stamp a stale `last_insert_rowid` — the decoy's id would \
          be {stale:?}"
+    );
+}
+
+/// EVERY writer of a column `apply_session` writes back MARKS the session dirty.
+///
+/// THE DEFECT THIS PINS: only `record_session` marked, so a later edit to any of
+/// these columns left the server's value stale forever — the marker is consumed by
+/// `take_dirty`, and no rescan path exists to find an unmarked edit. The nine verbs
+/// are the set `apply_session`'s UPSERT actually writes back, checked against its own
+/// statement rather than against a list: `title`, `capabilities_json`,
+/// `context_usage_json`, `todos_json`, `cost_usd`, `archived`, `ready` +
+/// `advance_outcome`, `harness_id` + `external_session_id`, `parent_session_id`.
+///
+/// ⚠ `reorder_sessions` is deliberately NOT in this table: `sort_order` is LOCAL
+/// LAYOUT — `apply_session` never writes it — and the negative pin below says so,
+/// so the next reader cannot "fix" it back.
+#[test]
+fn every_session_column_writer_marks_the_session_dirty() {
+    /// One writer, named for the message, behind a `fn` pointer so the table below
+    /// stays a list of names rather than nine inlined closures.
+    type Writer = (&'static str, fn(&Db, &str));
+
+    let writers: [Writer; 9] = [
+        ("capabilities", |db, id| {
+            db.update_session_capabilities(id, "{\"model\":\"x\"}")
+                .expect("update_session_capabilities")
+        }),
+        ("context_usage", |db, id| {
+            db.record_session_context_usage(id, 10, 100)
+                .expect("context usage")
+        }),
+        ("todos", |db, id| {
+            db.record_session_todos(id, Some("[{\"t\":1}]"))
+                .expect("record_session_todos")
+        }),
+        ("cost", |db, id| {
+            db.record_session_cost(id, 0.42)
+                .expect("record_session_cost")
+        }),
+        ("archived", |db, id| {
+            db.set_session_archived(id, true)
+                .expect("set_session_archived");
+        }),
+        ("ready", |db, id| {
+            db.set_session_ready(id, Some(true), Some("done"))
+                .expect("set_session_ready");
+        }),
+        ("title_stage", |db, id| {
+            db.set_session_title_stage(id, "a title", 0, 1)
+                .expect("title stage");
+        }),
+        ("harness", |db, id| {
+            db.set_session_harness(id, Some("acp"), Some("ext-1"))
+                .expect("set_session_harness");
+        }),
+        ("parent_link", |db, id| {
+            db.set_session_parent_if_unset(id, "parent-row")
+                .expect("set_session_parent_if_unset");
+        }),
+    ];
+
+    for (name, write) in writers {
+        let (_dir, db) = fresh();
+        record(&db, "s_marked");
+        // Drain the queue the `record_session` above left behind, so the assertion
+        // below is about THIS writer's mark and not the fixture's.
+        db.clear_dirty(
+            &db.take_dirty(10)
+                .expect("the queue reads")
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+        )
+        .expect("the drain");
+
+        write(&db, "s_marked");
+
+        let taken = db.take_dirty(10).expect("the queue reads");
+        let expected = session_record_id("s_marked").expect("the id builds");
+        assert!(
+            taken.iter().any(|(id, _)| *id == expected),
+            "the `{name}` writer marks the session dirty — the queue held {taken:?}, and \
+             an unmarked edit leaves the server's value stale forever because the marker \
+             is consumed by `take_dirty` and no rescan path exists"
+        );
+    }
+}
+
+/// ⚠ THE NEGATIVE, so the next reader cannot "fix" local layout back: `reorder_sessions`
+/// writes `sort_order`, which `apply_session` NEVER writes back — a drag is this
+/// machine's arrangement (ADR 0075), and syncing it would ship one device's layout
+/// over another's. The write must leave the queue EMPTY.
+#[test]
+fn a_session_reorder_is_local_layout_and_marks_nothing() {
+    let (_dir, db) = fresh();
+    record(&db, "s_a");
+    record(&db, "s_b");
+    // Drain the queue the two `record_session` calls left behind, so the assertion
+    // below is about the DRAG's marks and not the fixture's.
+    db.clear_dirty(
+        &db.take_dirty(10)
+            .expect("the queue reads")
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+    )
+    .expect("the drain");
+    let ids = vec!["s_b".to_string(), "s_a".to_string()];
+    db.reorder_sessions(&ids).expect("reorder_sessions");
+
+    let taken = db.take_dirty(10).expect("the queue reads");
+    let held = taken.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+    let b = session_record_id("s_b").expect("the id builds");
+    let a = session_record_id("s_a").expect("the id builds");
+    assert!(
+        !held.contains(&b.as_str()) && !held.contains(&a.as_str()),
+        "`sort_order` is local layout — `apply_session` never writes it, so a drag \
+         marks nothing; the queue held {held:?}"
     );
 }
