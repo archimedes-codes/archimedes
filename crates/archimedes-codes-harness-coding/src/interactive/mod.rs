@@ -205,7 +205,18 @@ pub async fn sudo_run_flow(
     // nothing could have failed for a cause unrelated to the arguments. This arm's
     // failure has ONLY the missing `command` as its cause, which is exactly the
     // inference class 2 is entitled to make. Contrast the four post-run arms below.
-    if command.is_empty() {
+    //
+    // TWO DOORS, ONE REJECTION, and the argv is built HERE so both are covered by
+    // this single arm: a `command` that is empty raw, AND one that is nothing but
+    // a leading `sudo` (`"sudo"`, `"  sudo  "`). The RAW test alone misses the
+    // second — `"sudo"` passes it, and `build_sudo_argv`'s strip would then leave
+    // nothing behind, wrapping to `sh -c ""`: a root shell that parses nothing and
+    // exits 0, a reported SUCCESS for a command that never ran. The builder owns
+    // the strip predicate, so an EMPTY argv is its answer for "no command", and
+    // this arm answers before any prompt — a credential is never asked for a
+    // command that cannot run.
+    let argv = build_sudo_argv(&command);
+    if argv.is_empty() {
         return (
             ToolResult {
                 content: vec![ContentBlock::Text {
@@ -409,7 +420,6 @@ pub async fn sudo_run_flow(
         .and_then(Value::as_u64)
         .filter(|ms| *ms > 0)
         .unwrap_or(SUDO_DEFAULT_TIMEOUT_MS);
-    let argv = build_sudo_argv(&command);
     let run = runner
         .run(argv, password.clone(), Duration::from_millis(timeout_ms))
         .await;
@@ -1007,6 +1017,50 @@ mod tests {
         assert!(pending_sudo.lock().await.is_empty());
     }
 
+    /// A `command` that is ONLY a leading `sudo` reaches the SAME rejection as a
+    /// raw-empty one. The guard above tests the RAW string, which `"sudo"`
+    /// passes, so the strip's empty result is caught one layer down — and
+    /// without that catch the run would be `sh -c ""`: a root shell that parses
+    /// nothing and exits 0, reported as a SUCCESS.
+    #[tokio::test]
+    async fn sudo_exec_a_command_that_is_only_a_leading_sudo_is_rejected_not_run() {
+        let runner = Arc::new(FakeRunner::default());
+        let (pending_sudo, _password, close_tx, sink) = sudo_fixtures(runner.clone()).await;
+        let response = run_sudo(
+            "id1",
+            json!({ "command": "sudo", "reason": "r" }),
+            runner.clone(),
+            pending_sudo.clone(),
+            _password,
+            close_tx,
+            sink.clone(),
+        )
+        .await
+        .await
+        .unwrap();
+        let result = &response["result"];
+        // The SAME wire as the raw-empty arm — same text, same `error`, and no
+        // fabricated exit code (ADR 0080's amendment).
+        assert_eq!(
+            result["content"][0]["text"],
+            "The command is empty — provide the exact command to run with elevated privileges."
+        );
+        assert_eq!(result["details"]["error"], "empty command");
+        assert!(result["details"]["exitCode"].is_null());
+        assert_eq!(result["isError"], true);
+        assert_eq!(
+            runner.call_count(),
+            0,
+            "no `sh -c \"\"` — an elevation request with no command behind it never runs"
+        );
+        // And no credential was asked for a command that cannot run.
+        assert!(
+            sink.events_named("interactive-request").is_empty(),
+            "no confirm and no password prompt"
+        );
+        assert!(pending_sudo.lock().await.is_empty());
+    }
+
     #[tokio::test]
     async fn sudo_exec_without_confirmation_does_not_prompt_or_run() {
         let runner = Arc::new(FakeRunner::default());
@@ -1075,6 +1129,12 @@ mod tests {
 
     #[tokio::test]
     async fn sudo_exec_with_a_confirmed_password_runs_and_scrubs_the_secret() {
+        // The command carries SHELL SYNTAX on purpose (`&&` is a metacharacter,
+        // not a word): this is the last pin on the argv `sudo_run_flow` HANDS the
+        // runner, so a re-split upstream of it would have to break here too. A
+        // boring `apt update` proved only that the string survives — the pure
+        // builder's own tests are the only other place the metacharacter
+        // property is pinned, and they sit below this seam.
         let runner = Arc::new(FakeRunner::with_result(SudoRun {
             exit_code: Some(0),
             stdout: "out line\nhunter2\nthird".to_string(),
@@ -1087,7 +1147,7 @@ mod tests {
         let (pending_sudo, password, close_tx, sink) = sudo_fixtures(runner.clone()).await;
         let task = run_sudo(
             "id1",
-            json!({ "command": "apt update", "reason": "need it" }),
+            json!({ "command": "cd /tmp && echo done", "reason": "need it" }),
             runner.clone(),
             pending_sudo.clone(),
             password.clone(),
@@ -1123,23 +1183,17 @@ mod tests {
         assert_eq!(result["details"]["stdout"], "out line\n[redacted]\nthird");
         assert_eq!(result["details"]["stderr"], "prompt\n[redacted]");
         assert_eq!(result["details"]["exitCode"], 0);
-        assert_eq!(result["details"]["command"], "apt update");
+        assert_eq!(result["details"]["command"], "cd /tmp && echo done");
         assert_eq!(result["details"]["reason"], "need it");
         assert!(result.get("isError").is_none());
-        // The runner got `buildSudoArgv` (quoted-arg split, leading-`sudo`
-        // strip, the `--` options terminator, NO `-p`) + the password + the
-        // 120 s default timeout.
         assert_eq!(runner.call_count(), 1);
         let (argv, pw, timeout) = runner.last_call().unwrap();
+        // ONE entry behind `sh -c` — a word-split argv is the bug this replaced,
+        // and the `&&` above is what a word split would have turned into a
+        // literal word.
         assert_eq!(
             argv,
-            vec![
-                "sudo".to_string(),
-                "-S".to_string(),
-                "--".to_string(),
-                "apt".to_string(),
-                "update".to_string()
-            ]
+            ["sudo", "-S", "--", "sh", "-c", "cd /tmp && echo done"]
         );
         assert_eq!(pw, "hunter2");
         assert_eq!(timeout, Duration::from_millis(120_000));
@@ -1292,6 +1346,20 @@ mod tests {
         assert!(
             !password.lock().await.contains_key("sid1"),
             "the cached password was cleared on an auth failure"
+        );
+    }
+
+    /// The `sudo_exec` DESCRIPTION tells the model "cached in memory for 15
+    /// minutes"; this constant is what makes that sentence true, and nothing
+    /// else in the tree asserts it — change `SUDO_TTL` and the model-facing
+    /// copy becomes a lie with a green suite. (The house precedent for pinning
+    /// a prose claim against its constant: `src-tauri/src/agent/retention/tests/mod.rs`.)
+    #[test]
+    fn the_sudo_ttl_is_the_fifteen_minutes_the_description_promises() {
+        assert_eq!(
+            SUDO_TTL,
+            Duration::from_millis(15 * 60 * 1000),
+            "the advertised `sudo_exec` description says 15 minutes"
         );
     }
 

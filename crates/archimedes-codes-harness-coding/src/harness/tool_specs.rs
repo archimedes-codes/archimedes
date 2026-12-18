@@ -325,7 +325,15 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         archimedes_codes_harness_core::harness::ask::ask_tool_spec(),
         ToolSpec {
             name: "sudo_exec".into(),
-            description: "Run a command with elevated privileges (confirm + masked password)."
+            // The shell clause is this fix's disclosure half: the argv hands
+            // `command` to `sh -c` and the old wording implied neither, so the
+            // model's reasonable assumption (a shell-shaped command, the card
+            // renders it beside `bash`) went unhonoured. Under the same
+            // no-`read`/no-`subagent` constraint as the other long descriptions
+            // — the `<tools>` section renders it on every platform — pinned by
+            // `the_sudo_exec_description_says_the_command_is_a_shell_line`.
+            description: concat!("Run a command with elevated privileges (confirm + masked password). ",
+                "`command` is a SHELL LINE and reaches `sh -c` exactly as written, so pipes, redirects, `&&` and `;` all work — write it the way you would type it into a terminal. The password is prompted for, never passed in, and cached in memory for 15 minutes; there is no `sudo` on Windows.")
                 .into(),
             parameters: json!({
                 "type": "object",
@@ -1389,6 +1397,47 @@ mod tests {
              with only `bash` enabled contains neither tool name, and a description \
              that trips it reddens the Worker e2e. got {d:?}"
         );
+    }
+
+    /// The `sudo_exec` description must SAY the command is a shell line, carry
+    /// the password/cache/Windows facts nothing else pins, and obey the same
+    /// substring ban the other long descriptions carry.
+    #[test]
+    fn the_sudo_exec_description_says_the_command_is_a_shell_line() {
+        let d = tool_specs()
+            .into_iter()
+            .find(|s| s.name == "sudo_exec")
+            .expect("`sudo_exec` is advertised")
+            .description;
+        // The argv fix alone leaves the contract implicit: the old wording is
+        // consistent with BOTH behaviours, and the measured cost was five calls
+        // in one session concluding the tool was broken.
+        assert!(d.contains("SHELL LINE") && d.contains("sh -c"), "got {d:?}");
+        // The cache and the platform clauses are the NEW facts, and nothing
+        // else in the tree pins them: the "15 minutes" half has its own pin on
+        // the constant it describes (`interactive/mod.rs`,
+        // `the_sudo_ttl_is_the_fifteen_minutes_the_description_promises`), but
+        // this is the only place the SENTENCE is checked, and the Windows half
+        // has no pin at all — drop it and the model is still told a `sudo_exec`
+        // can run on a platform where there is no `sudo`.
+        assert!(
+            d.contains("15 minutes") && d.contains("Windows"),
+            "the description promises the password is cached for 15 minutes and \
+             says there is no `sudo` on Windows; got {d:?}"
+        );
+        // A LOCAL ban, not one `worker_e2e.rs` enforces: that file's
+        // `full_turn_real_worker_canned_provider` used to assert
+        // `!tools_section.contains("read") && !tools_section.contains("subagent")`,
+        // and issue #180 F1 replaced it with `assert_advertised_tools(tools_section,
+        // &["bash"])` — advertised NAMES compared against the case's enabled set,
+        // precisely because a substring test over the whole rendered section
+        // passes for any tool whose DESCRIPTION merely contains the word. So no
+        // description wording can redden that e2e any more, and the ban that
+        // remains here is this file's own: keep `read` / `subagent` out of the
+        // advertised prose so the section stays legible to a model.
+        for banned in ["read", "subagent"] {
+            assert!(!d.contains(banned), "banned {banned:?} in {d:?}");
+        }
     }
 
     /// Both descriptions POINT AT EACH OTHER for MCP batching, and say so in the
