@@ -44,8 +44,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 // spelled through its full path — the `commands/tasks/tests/board.rs` rule this tree's
 // `mod.rs` states.
 use crate::commands::lever::enrol::{
-    forget_vault_key, installed_vaulter, set_vault_key, take_vault_key, with_vaulter,
-    LeverEnrolError, VaultKeyStore, Vaulter,
+    installed_vaulter, set_vault_key, take_vault_key, with_vaulter, LeverEnrolError, VaultKeyStore,
+    Vaulter,
 };
 use crate::commands::lever::store;
 use crate::commands::lever::sync::{
@@ -252,13 +252,6 @@ fn with_slots<T>(
         Ok(outcome) => outcome,
         Err(error) => panic!("the slot door failed where no route was reached: {error}"),
     }
-}
-
-/// Drop `user_id`'s key — the RESTART state, made reachable. THE ONLY CALLERS ARE TESTS:
-/// production never clears a key, because dropping one would drop the only readable copy.
-fn forget_key(user_id: &str) {
-    let _guard = crate::commands::lever::tests::enrol::key_slot_guard();
-    forget_vault_key(user_id);
 }
 
 /// A key that is not the all-zero key, so a pass that ignored it could not pass.
@@ -495,15 +488,21 @@ fn a_session_with_no_held_key_refuses_even_when_the_row_says_enrolled() {
     // ⚠ `None` IS THE STATE, and it is the door's ARGUMENT rather than a `forget` call:
     // production never clears a key (dropping one would drop the only readable copy), so a
     // test that cleared one would be testing a state the product cannot be in.
-    // ⚠ **AND THE KEY SLOT IS EMPTIED FIRST, so the premise is a STATEMENT rather than a
-    // side effect of the door.** `forget` is the store's own door for exactly this, and its
-    // doc says the only callers are tests because production never clears a key.
-    forget_key(OWNER);
-    assert!(
-        take_vault_key(OWNER).is_none(),
-        "the restart state is real: this process holds no key"
-    );
+    // ⚠ **AND THE PREMISE IS ASSERTED INSIDE THE WINDOW, and the reason is that the old
+    // shape checked it OUTSIDE one.** This case used to call the store's `forget` door and
+    // then assert `take_vault_key(OWNER).is_none()` before reaching `with_slots`. `forget`
+    // takes `key_slot_guard()` and DROPS it on the way out, so both the assertion and the gap
+    // before `with_slots` re-acquired the guards sat outside any window: a concurrently
+    // running enrolment case — which holds the key and vaulter guards — could repopulate the
+    // key in that gap, and the premise would fail spuriously on a race rather than on the
+    // state under test. With `None` the door EMPTIES the live store itself, under the guards,
+    // and the read-back is inside the callback.
     let error = with_slots(CannedVaulter(vault_hit()), None, || {
+        assert!(
+            take_vault_key(OWNER).is_none(),
+            "the restart state is real: this process holds no key, and it is read INSIDE the \
+             window that just emptied it"
+        );
         sync_now_body(
             &fixture.credential_dir,
             &fixture.db,

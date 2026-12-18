@@ -1063,16 +1063,24 @@ mod tests {
         // on whether anything earlier in this process touched
         // `tauri::async_runtime::handle()`, so both answers are accepted and the thing
         // that is never accepted is a panic.
+        // ⚠ **THE TEMP DIR IS OWNED AND HOISTED ABOVE THE `catch_unwind`, and the reason is
+        // the old shape's two defects.** It used to be `std::env::temp_dir()` INSIDE the
+        // closure, at a FIXED path (`archimedes-install-probe.db`) that was never removed —
+        // so two concurrent runs, or a leftover db beside its `-wal` / `-shm`, collided inside
+        // `Db::open`'s migration, and the comment claimed "a tempdir it owns keeps the
+        // connection off any real file", which `temp_dir()` is not. Every other test in this
+        // module already takes a `tempfile::tempdir()`, whose name is unique per call, so the
+        // probe introduces no new collision surface and the dir is dropped at scope end.
+        let probe_dir = tempfile::tempdir().expect("a temp dir");
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let dir = std::env::temp_dir();
             // ⚠ `install` TAKES THE LIVE HANDLE NOW, and this probe is about the RUNTIME
-            // arm, not the database: a tempdir it owns keeps the connection off any real
-            // file, and the loop never reaches `corpus_cycle` on this path.
+            // arm, not the database: the connection lives in a dir this case owns, and the
+            // loop never reaches `corpus_cycle` on this path.
             let db = Arc::new(
-                crate::storage::Db::open(&dir.join("archimedes-install-probe.db"))
+                crate::storage::Db::open(&probe_dir.path().join("archimedes-install-probe.db"))
                     .expect("a db opens"),
             );
-            crate::lever::sync_loop::install(dir, db)
+            crate::lever::sync_loop::install(probe_dir.path().to_path_buf(), db)
         }));
         let installed = match outcome {
             Ok(result) => result,
