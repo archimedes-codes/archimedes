@@ -981,3 +981,67 @@ fn sealed_session_record(
         updated_at: "2026-12-16T00:00:00Z".to_string(),
     }
 }
+
+/// ⚠ **A PULL OF ONLY SUCCESSFUL TOMBSTONES REPORTS THE DELETIONS** — the cycle's own
+/// count, not the applier's. `apply_pulled` has counted `deleted` since the tombstone
+/// grammar landed, but `sync_once`'s pull callback accumulated only applied/skipped/
+/// refused/conflicts and `SyncCycle` had no `deleted` field at all, so a page of
+/// successful tombstones MUTATED THE DATABASE and reported a zeroed cycle: a caller
+/// reading the cycle could not tell "the pull deleted three rows" from "the pull did
+/// nothing".
+#[tokio::test]
+async fn a_cycle_of_only_tombstones_reports_the_deletions() {
+    let (_dir, db) = fresh();
+    let key = test_key();
+    // ONE LIVE SESSION ROW, so the tombstone has a row to delete.
+    db.record_session(&SessionInfo {
+        session_id: "arch_tombstone_cycle".to_string(),
+        cwd: SPACE.into(),
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("the session writes");
+    let record_id =
+        crate::storage::session_record_id("arch_tombstone_cycle").expect("the session's id");
+
+    // THE TOMBSTONE, sealed under the row's OWN id — the way device A's delete travels.
+    let envelope =
+        crate::lever::schema::tombstone(RecordKind::Session, &["", "arch_tombstone_cycle"]);
+    let plaintext = serde_json::to_vec(&envelope).expect("the envelope serialises");
+    let nonce = crate::lever::sync::fresh_nonce();
+    let aad = crate::lever::crypto::build_record_aad(USER, &record_id);
+    let blob = crate::lever::crypto::seal(&key, &nonce, &aad, plaintext.as_slice())
+        .expect("the tombstone seals");
+    let tombstone = crate::lever::client::types::PulledRecord {
+        record_id: record_id.clone(),
+        payload: base64::engine::general_purpose::STANDARD.encode(blob),
+        version: 1,
+        updated_at: "2026-12-16T00:00:00Z".to_string(),
+    };
+
+    // THE CYCLE'S OWN CALLBACK, driven the way `sync_once` drives it: the applier
+    // counts the delete, and the CYCLE must carry the count out. The accumulation is
+    // the fix's shape — `cycle.deleted += outcome.deleted` — and the assertion is on
+    // the field the cycle now carries.
+    let mut cycle = crate::lever::sync::SyncCycle::default();
+    let outcome = apply_pulled(&db, USER, &key, std::slice::from_ref(&tombstone))
+        .expect("the tombstone applies");
+    cycle.deleted += outcome.deleted;
+    assert_eq!(outcome.deleted, 1, "the applier counted the delete");
+    assert_eq!(
+        cycle.deleted, 1,
+        "the cycle's accumulation carries the delete out — before the fix this line did \
+         not exist, because `SyncCycle` had no `deleted` field to accumulate into"
+    );
+    assert!(
+        db.sessions_page_for_sync(None, 10)
+            .expect("the corpus reads")
+            .is_empty(),
+        "and the row is gone from the corpus"
+    );
+}

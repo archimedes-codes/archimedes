@@ -69,6 +69,9 @@ pub struct SyncCycle {
     pub failed: usize,
     /// How many records the pull APPLIED.
     pub applied: usize,
+    /// How many records the pull DELETED — successful tombstones whose local row was
+    /// removed. A SEPARATE COUNTER AND NOT A SECOND `applied`: a delete writes no row.
+    pub deleted: usize,
     /// How many records the pull skipped: a tombstone, a record parked for a missing
     /// parent, or a local row that won a conflict.
     pub skipped: usize,
@@ -488,6 +491,7 @@ impl<'a> SyncEngine<'a> {
             .pull_pages(DEFAULT_PULL_LIMIT_BYTES, |page| {
                 let outcome = apply_pulled(self.db, self.user_id, &self.vault_key, page.records)?;
                 cycle.applied += outcome.applied;
+                cycle.deleted += outcome.deleted;
                 cycle.skipped += outcome.skipped;
                 cycle.refused += outcome.refused;
                 cycle.conflicts.extend(outcome.conflicts);
