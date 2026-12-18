@@ -45,6 +45,7 @@ use crate::commands::lever::enrol::{
 use crate::commands::lever::LeverCredentialDir;
 use crate::lever::client::types::{LeverError, VaultRead};
 use crate::lever::crypto::VAULT_KEY_SIZE;
+use crate::lever::store;
 use crate::lever::sync::{run, run_once, SyncError, Trigger};
 use crate::storage::Db;
 
@@ -475,7 +476,7 @@ pub fn sync_now_body(
     // device can open. The cost is one `GET` per pass, and every `GET` stamps
     // `devices.last_used_at` — which is the price this API charges for any read at all, and
     // the loop's own cadence already pays it for the settings push.
-    let read = read_vault_row(credential_dir)?;
+    let read = read_vault_row(credential_dir, &owner)?;
     if !read.has_vault_key {
         debuglog::log(
             "lever sync: REFUSED — the vault row carries no wrapped key, so this install has \
@@ -520,7 +521,17 @@ pub fn sync_now_body(
 /// ⚠ **A MISS IS A 200 WITH `has_vault_key: false`, NEVER A 404** — so there is no
 /// "row not found" branch here and none is needed: the salt and the count exist from the
 /// row's creation and `kdf_salt` is never rotated (lever ADR 0007 §11).
-fn read_vault_row(credential_dir: &std::path::Path) -> Result<VaultRead, LeverSyncError> {
+///
+/// ⚠ **THE CREDENTIAL IS RESOLVED HERE, ONCE, AND HANDED TO THE ROUTE** — the
+/// enrolment family's [`Vaulter`] takes the credential as an argument precisely so no
+/// route re-reads it from disk per call. This is the one caller that has not read the
+/// credential before the route, so it does the read itself with the enrolment command's
+/// own [`require_credential`] (the same reader step (2) uses, so the two commands answer
+/// the same two empty states with the same two kinds).
+fn read_vault_row(
+    credential_dir: &std::path::Path,
+    credential: &store::LeverCredential,
+) -> Result<VaultRead, LeverSyncError> {
     let vaulter = installed_vaulter().ok_or_else(|| {
         debuglog::log(
             "lever sync: REFUSED — no vaulter is registered (this build's setup() did not \
@@ -529,7 +540,7 @@ fn read_vault_row(credential_dir: &std::path::Path) -> Result<VaultRead, LeverSy
         LeverSyncError::NotPaired
     })?;
     vaulter
-        .read_vault(credential_dir)
+        .read_vault(credential_dir, credential)
         .map_err(LeverSyncError::from)
 }
 

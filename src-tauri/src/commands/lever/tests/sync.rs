@@ -103,7 +103,11 @@ fn vault_miss() -> VaultRead {
 struct CannedVaulter(VaultRead);
 
 impl Vaulter for CannedVaulter {
-    fn read_vault(&self, _credential_dir: &std::path::Path) -> Result<VaultRead, LeverEnrolError> {
+    fn read_vault(
+        &self,
+        _credential_dir: &std::path::Path,
+        _credential: &crate::commands::lever::store::LeverCredential,
+    ) -> Result<VaultRead, LeverEnrolError> {
         Ok(self.0.clone())
     }
 
@@ -112,6 +116,7 @@ impl Vaulter for CannedVaulter {
     fn write_vault(
         &self,
         _credential_dir: &std::path::Path,
+        _credential: &crate::commands::lever::store::LeverCredential,
         _body: &VaultPut,
     ) -> Result<(), LeverEnrolError> {
         Err(LeverEnrolError::Unreachable(

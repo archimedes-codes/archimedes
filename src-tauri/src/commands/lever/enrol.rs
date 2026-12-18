@@ -297,29 +297,43 @@ pub fn set_vault_key(store: SharedVaultKeyStore) -> SharedVaultKeyStore {
 /// [`HttpVaulter`] rather than hidden, exactly as the parent module does for
 /// `Pairer::claim`.
 pub trait Vaulter: Send + Sync + 'static {
-    /// Read `GET /v1/sync/vault` from the deployment `credential_dir`'s credential
-    /// names, answering the row's own salt and round count plus whether a wrap is
-    /// already stored.
+    /// Read `GET /v1/sync/vault` from the deployment `credential`'s deployment,
+    /// answering the row's own salt and round count plus whether a wrap is already
+    /// stored.
     ///
-    /// ⚠ **THE DIR IS AN ARGUMENT AND NOT RESOLVED INSIDE, and the reason is Task 5's.**
-    /// `commands/lever::sync`'s seed refusal reads this same route and has to read it
-    /// from the dir `lib.rs` MANAGED, on the rule that a command that re-resolved is a
-    /// second source of truth for where the credential lives. An implementation that
-    /// resolved its own dir would answer the PRODUCTION credential from a test's
-    /// fixture-driven call — which is exactly the shape `commands/lever/tests/enrol.rs`'s
-    /// header warns has already shipped once (`lever/notify.rs` wrote a real user's token
-    /// path). The production implementation passes it straight to the reader it already
-    /// had; a test's fake ignores it.
-    fn read_vault(&self, credential_dir: &std::path::Path) -> Result<VaultRead, LeverEnrolError>;
+    /// ⚠ **THE CREDENTIAL IS AN ARGUMENT AND THE ROUTE NEVER RE-READS DISK, and the
+    /// reason is a wrong-account wrap.** The body reads the credential ONCE (its step
+    /// (2)) and hands the SAME one to both routes: the seal's AAD is built from
+    /// `credential.owner_hint`, so a `lever_pair` that swapped the credential between
+    /// the GET and the PUT would otherwise seal under the OLD owner's AAD and send with
+    /// the NEW device's token — a wrap no device could ever open, committed permanently
+    /// (lever has no delete verb and no GC). [`HttpVaulter`] builds its client from the
+    /// credential handed in here; a test's fake records it instead of ignoring it.
+    ///
+    /// ⚠ `credential_dir` stays an ARGUMENT because Task 5's caller still spells the
+    /// route by dir — `commands/lever::sync`'s seed refusal reads this same route from
+    /// the dir `lib.rs` MANAGED and resolves the credential itself with
+    /// [`require_credential`] before calling. An implementation that ignored the
+    /// argument and resolved its own would answer the PRODUCTION credential from a
+    /// test's fixture-driven call — the shape `commands/lever/tests/enrol.rs`'s header
+    /// warns has already shipped once (`lever/notify.rs` wrote a real user's token
+    /// path).
+    fn read_vault(
+        &self,
+        credential_dir: &std::path::Path,
+        credential: &store::LeverCredential,
+    ) -> Result<VaultRead, LeverEnrolError>;
 
-    /// Write `PUT /v1/sync/vault` with `body`, against the deployment
-    /// `credential_dir` names. Answers `Ok(())` on lever's **204**.
+    /// Write `PUT /v1/sync/vault` with `body`, against the deployment `credential`
+    /// names — the SAME credential the read ran against, handed by the body. Answers
+    /// `Ok(())` on lever's **204**.
     ///
     /// ⚠ `body` carries the sealed blob. It is an ARGUMENT and never logged: the one
     /// thing a caller may log about this call is the status it answered.
     fn write_vault(
         &self,
         credential_dir: &std::path::Path,
+        credential: &store::LeverCredential,
         body: &VaultPut,
     ) -> Result<(), LeverEnrolError>;
 }
@@ -360,9 +374,14 @@ fn vaulter() -> Option<SharedVaulter> {
 struct HttpVaulter;
 
 impl Vaulter for HttpVaulter {
-    fn read_vault(&self, credential_dir: &std::path::Path) -> Result<VaultRead, LeverEnrolError> {
+    fn read_vault(
+        &self,
+        credential_dir: &std::path::Path,
+        credential: &store::LeverCredential,
+    ) -> Result<VaultRead, LeverEnrolError> {
         let dir = credential_dir.to_path_buf();
-        spawn_on_in(&dir, |client| {
+        let credential = credential.clone();
+        spawn_on_in(&dir, credential, |client| {
             Box::pin(async move { client.get_vault().await })
         })
     }
@@ -370,35 +389,48 @@ impl Vaulter for HttpVaulter {
     fn write_vault(
         &self,
         credential_dir: &std::path::Path,
+        credential: &store::LeverCredential,
         body: &VaultPut,
     ) -> Result<(), LeverEnrolError> {
         let dir = credential_dir.to_path_buf();
         // OWNED, because the thread takes them by move: a `&VaultPut` cannot cross a
         // `spawn`, and the body is one base64 blob on a once-per-install call.
         let body = body.clone();
-        spawn_on_in(&dir, move |client| {
+        let credential = credential.clone();
+        spawn_on_in(&dir, credential, move |client| {
             Box::pin(async move { client.put_vault(&body).await })
         })
     }
 }
 
 /// Drive one async vault route call on a thread this spawns, with a client built
-/// from the credential in `credential_dir`.
+/// from the credential handed in — NOT re-read from disk.
 ///
-/// ⚠ **THE DIR IS THE ARGUMENT AND NOT A RESOLUTION, on the reason [`Vaulter`]'s own doc
-/// gives**: a command that resolved its own dir is a second source of truth for where the
-/// credential lives, and `commands/lever::sync` reads the same route from the dir
-/// `lib.rs` managed.
+/// ⚠ **THE CREDENTIAL IS AN ARGUMENT AND NOT A RE-READ, and the reason is the
+/// wrong-account wrap.** The enrolment body reads the credential ONCE and threads the
+/// SAME one through both routes, so a `lever_pair` that swapped the credential between
+/// the GET and the PUT cannot have the wrap sealed under the OLD owner's AAD (the AAD
+/// comes from the body's copy) and sent with the NEW device's token (which a per-route
+/// re-read would have picked up). Re-reading here per route was the defect.
+///
+/// ⚠ **`credential_dir` IS UNUSED ON PURPOSE, and kept because the trait's shape names
+/// the route's home**: `commands/lever::sync`'s seed refusal resolves its own credential
+/// first ([`require_credential`]) and still spells the route by dir. The client is built
+/// from the CREDENTIAL argument alone — never from a disk load — so no route can observe
+/// a credential the body did not hand it.
 ///
 /// `T` is `LeverEnrolError` on every call site: the route's own
 /// `Result<_, LeverError>` is mapped by [`remote`] INSIDE the spawned thread, so a
 /// `LeverError` never crosses the join and no caller has to remember to map one.
 ///
-/// THE CREDENTIAL IS READ HERE, ON THE CALLING THREAD, and the TOKEN crosses the
-/// `spawn` inside the client rather than as a captured `String`: a token in a
-/// closure's environment is one more copy of it in memory, and the client already
-/// owns one.
-fn spawn_on_in<T, F>(credential_dir: &std::path::Path, run: F) -> Result<T, LeverEnrolError>
+/// THE TOKEN crosses the `spawn` inside the client rather than as a captured
+/// `String`: a token in a closure's environment is one more copy of it in memory, and
+/// the client already owns one.
+fn spawn_on_in<T, F>(
+    _credential_dir: &std::path::Path,
+    credential: store::LeverCredential,
+    run: F,
+) -> Result<T, LeverEnrolError>
 where
     T: Send + 'static,
     F: FnOnce(
@@ -408,7 +440,6 @@ where
         + Send
         + 'static,
 {
-    let credential = require_credential(credential_dir)?;
     let url = url::Url::parse(&credential.base_url).map_err(|e| {
         LeverEnrolError::Unreachable(format!("the stored base URL is not a URL: {e}"))
     })?;
@@ -736,14 +767,14 @@ pub fn enrol_with_vaulter(
     // (2) THE CREDENTIAL AND ITS OWNER.
     let credential = require_credential(credential_dir)?;
 
-    // (3)-(6) THE TWO ROUTES AND THE SEAL, through whatever seam is installed.
+    // (3)-(6) THE TWO ROUTES AND THE SEAL, through whatever seam is installed. ⚠ THE
+    // CREDENTIAL READ IN STEP (2) IS THREADED THROUGH AND NOT RE-READ PER ROUTE, so the
+    // seal's AAD and the PUT's token can never name two different accounts — see
+    // `seal_and_store_wrap`'s doc.
     let (mut outcome, vault_key) = match installed {
-        Some(vaulter) => seal_and_store_wrap(
-            vaulter.as_ref(),
-            credential_dir,
-            &credential.owner_hint,
-            password,
-        )?,
+        Some(vaulter) => {
+            seal_and_store_wrap(vaulter.as_ref(), credential_dir, &credential, password)?
+        }
         None => {
             debuglog::log(
                 "lever: enrolment REFUSED — no vaulter is registered (this build's setup() did \
@@ -770,22 +801,32 @@ pub fn enrol_with_vaulter(
     Ok(outcome)
 }
 
-/// (3)-(6): read the row, generate `WK`, seal it, store the body.
+/// (3)-(6): read the row, generate `WK`, seal it, store the body — all against ONE
+/// credential.
 ///
 /// Returns the outcome AND the key rather than writing the store itself, so a reader
 /// of [`enrol_with_vaulter`] can see exactly ONE place the key leaves — and so a test
 /// can assert the store write happened by reading the key back out of it.
+///
+/// ⚠ **THE CREDENTIAL IS AN ARGUMENT AND BOTH ROUTES RUN AGAINST IT, and the reason is
+/// the wrong-account wrap: the seal's AAD is built from `credential.owner_hint`, so if
+/// the routes could observe DIFFERENT credentials — a `lever_pair` swapping the file
+/// between the GET and the PUT — the wrap would be sealed under the OLD owner's AAD and
+/// sent with the NEW device's token. Lever has no delete verb and no GC, so such a wrap
+/// would be committed permanently, unreadable by anyone. The credential is therefore
+/// read ONCE (step (2), in the caller) and threaded through here; before the PUT, the
+/// disk is re-read and a DIFFERENT credential is a REFUSAL rather than a proceed.**
 fn seal_and_store_wrap(
     vaulter: &dyn Vaulter,
     credential_dir: &std::path::Path,
-    owner_hint: &str,
+    credential: &store::LeverCredential,
     password: &str,
 ) -> Result<(LeverEnrolOutcome, [u8; VAULT_KEY_SIZE]), LeverEnrolError> {
     // (3) THE ROW'S OWN DERIVATION INPUTS. A vault miss is a 200 with
     // `has_vault_key: false`, and no salt is ever generated here — `kdf_salt` is NOT
     // NULL from the row's creation and is never rotated (lever ADR 0007 §11), and
     // regenerating it would orphan every derivation keyed on the old one.
-    let read = vaulter.read_vault(credential_dir)?;
+    let read = vaulter.read_vault(credential_dir, credential)?;
     let inputs = vault_inputs_from(&read).map_err(LeverEnrolError::Seal)?;
 
     // (3b) ⚠ AN ENROLMENT AGAINST AN EXISTING WRAP IS REFUSED, and this is the
@@ -809,18 +850,38 @@ fn seal_and_store_wrap(
     let vault_key = crypto::new_vault_key().map_err(LeverEnrolError::Crypto)?;
 
     // (5) THE SEAL. The count is the row's own and the plaintext is `vault_key`, not
-    // the derived key; `vault_wrap_request`'s doc carries both warnings.
-    let body = seal::vault_wrap_request(owner_hint, password, &vault_key, &inputs)
+    // the derived key; `vault_wrap_request`'s doc carries both warnings. ⚠ THE AAD'S
+    // USER HALF IS THE ONE CREDENTIAL'S OWNER — the same credential the read ran
+    // against, which is the whole point of threading it.
+    let body = seal::vault_wrap_request(&credential.owner_hint, password, &vault_key, &inputs)
         .map_err(LeverEnrolError::Seal)?;
+
+    // (5b) ⚠ THE RE-PAIR CHECK, BETWEEN THE ROUTES: the disk is re-read and a
+    // credential that is no longer the one this enrolment read is a REFUSAL. Without
+    // it, a `lever_pair` landing between the GET and the PUT would send the wrap below
+    // with the NEW device's token while its AAD named the OLD owner — and the two
+    // routes' own clients could not notice, because each is built from the credential
+    // it was handed. The kind is the pairing family's own (`NotPaired`): the fact is
+    // "this install's pairing changed under an in-flight enrolment", and the remedy is
+    // to run the enrolment again against the stable credential.
+    let current = store::load(&store::credential_path_in(credential_dir));
+    if current.as_ref() != Some(credential) {
+        debuglog::log(
+            "lever: enrolment REFUSED — the stored credential changed between the vault read \
+             and the vault write (a re-pair mid-flight), so the wrap sealed under the old \
+             owner's AAD must not be sent with the new device's token",
+        );
+        return Err(LeverEnrolError::NotPaired);
+    }
 
     // (6) THE WRITE. 204 → `Ok(())`; every other status is a named refusal above.
     // THE BODY IS NEVER LOGGED — it carries the blob.
-    vaulter.write_vault(credential_dir, &body)?;
+    vaulter.write_vault(credential_dir, credential, &body)?;
 
     Ok((
         LeverEnrolOutcome {
             enrolled: true,
-            owner_hint: owner_hint.to_string(),
+            owner_hint: credential.owner_hint.clone(),
             key_held_in_session: false,
         },
         vault_key,

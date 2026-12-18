@@ -151,6 +151,17 @@ struct RecordingVaulter {
     read_ran: Mutex<bool>,
     /// The row's answer on the read. `Err` drives the remote-refusal arms.
     read_error: Option<LeverEnrolError>,
+    /// The credential the READ saw and the credential the WRITE saw. A fake that
+    /// re-read the disk per route would answer both from disk; this one records what
+    /// the BODY handed it, so a case can prove both routes ran against ONE credential.
+    read_credential: Mutex<Option<store::LeverCredential>>,
+    write_credential: Mutex<Option<store::LeverCredential>>,
+    /// A one-shot disk mutation, run INSIDE the fake's `read_vault` — i.e. BETWEEN the
+    /// body's step-(2) read and the body's pre-write re-read. This is the only honest
+    /// way to drive the swap window: the body reads the credential once at its step
+    /// (2), so a file replaced before the call changes nothing, and the window the fix
+    /// defends against is precisely "the file changed after the body read it".
+    swap_on_read: Mutex<Option<store::LeverCredential>>,
 }
 
 impl RecordingVaulter {
@@ -160,6 +171,9 @@ impl RecordingVaulter {
             written: Mutex::new(None),
             read_ran: Mutex::new(false),
             read_error: None,
+            read_credential: Mutex::new(None),
+            write_credential: Mutex::new(None),
+            swap_on_read: Mutex::new(None),
         })
     }
 
@@ -170,7 +184,16 @@ impl RecordingVaulter {
             written: Mutex::new(None),
             read_ran: Mutex::new(false),
             read_error: Some(error),
+            read_credential: Mutex::new(None),
+            write_credential: Mutex::new(None),
+            swap_on_read: Mutex::new(None),
         })
+    }
+
+    /// Replace the credential on disk the next time `read_vault` runs — the swap
+    /// window, driven from inside the call rather than before it.
+    fn swap_credential_on_read(&self, credential: store::LeverCredential) {
+        *self.swap_on_read.lock().expect("the swap slot") = Some(credential);
     }
 
     fn written(&self) -> Option<VaultPut> {
@@ -180,11 +203,38 @@ impl RecordingVaulter {
     fn read_ran(&self) -> bool {
         *self.read_ran.lock().expect("the read flag")
     }
+
+    /// The credential the read ran against, as the body handed it.
+    fn read_credential(&self) -> Option<store::LeverCredential> {
+        self.read_credential
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
+
+    /// The credential the write ran against, as the body handed it.
+    fn write_credential(&self) -> Option<store::LeverCredential> {
+        self.write_credential
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+    }
 }
 
 impl Vaulter for RecordingVaulter {
-    fn read_vault(&self, _credential_dir: &std::path::Path) -> Result<VaultRead, LeverEnrolError> {
+    fn read_vault(
+        &self,
+        credential_dir: &std::path::Path,
+        credential: &store::LeverCredential,
+    ) -> Result<VaultRead, LeverEnrolError> {
+        *self.read_credential.lock().expect("the read credential") = Some(credential.clone());
         *self.read_ran.lock().expect("the read flag") = true;
+        // THE SWAP WINDOW, driven from here and nowhere else: the disk changes AFTER
+        // the body read the credential and BEFORE the body's pre-write re-read.
+        if let Some(swapped) = self.swap_on_read.lock().expect("the swap slot").take() {
+            store::save(&store::credential_path_in(credential_dir), &swapped)
+                .expect("the mid-flight swap writes");
+        }
         match &self.read_error {
             Some(error) => Err(clone_enrol_error(error)),
             None => Ok(self.read.clone()),
@@ -194,8 +244,10 @@ impl Vaulter for RecordingVaulter {
     fn write_vault(
         &self,
         _credential_dir: &std::path::Path,
+        credential: &store::LeverCredential,
         body: &VaultPut,
     ) -> Result<(), LeverEnrolError> {
+        *self.write_credential.lock().expect("the write credential") = Some(credential.clone());
         *self.written.lock().expect("the written slot") = Some(body.clone());
         Ok(())
     }
@@ -635,6 +687,95 @@ fn a_re_enrol_over_an_existing_wrap_is_refused_and_the_wrap_is_untouched() {
         vaulter.written().is_none(),
         "NOTHING was PUT: a replacement blob would have orphaned every record sealed \
          under the old key, and lever has no route that could ever hand it back"
+    );
+}
+
+/// ⚠ **THE TWO ROUTES RUN AGAINST ONE CREDENTIAL, AND A RE-PAIR MID-FLIGHT IS A
+/// REFUSAL.**
+///
+/// THE DEFECT THIS PINS: the body used to re-read the credential from disk PER ROUTE —
+/// the body's step (2) read for the seal's AAD, and the vaulter re-read for the client.
+/// A `lever_pair` that swapped the credential between the GET and the PUT would have the
+/// wrap SEALED under the OLD owner's AAD and SENT with the NEW device's token — a wrap
+/// no device could ever open, committed permanently (lever has no delete verb and no
+/// GC). The body now reads the credential ONCE and hands the SAME one to both routes;
+/// the fake below records what each route was handed and the assertions are that the
+/// two are equal and equal to the disk.
+///
+/// ⚠ **THE SENTINEL OWNER IS DELIBERATELY NOT A FIXTURE OWNER.** A credential swapped in
+/// under a sibling's owner would still seal a wrap under the body's ORIGINAL owner hint
+/// — which is exactly the wrong-account wrap — so the swap is detected by the recorded
+/// credentials, and the sentinel's owner differs from every fixture owner so a leak of
+/// it into the outcome's `ownerHint` could never masquerade as a correct answer.
+#[test]
+fn a_credential_swapped_mid_enrolment_is_refused_and_the_write_never_runs() {
+    const SWAPPED_OWNER: &str = "usr_credential_swap_sentinel";
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    let credential_path = store::credential_path_in(&fixture.credential_dir);
+
+    // THE FIRST CLAIM, over a fake that records: both routes see the ONE credential the
+    // body read, and it is the credential on disk. ⚠ **THE WINDOW IS AN INNER SCOPE** —
+    // `key_slot_guard` and `slot_guard` are NOT re-entrant, so the second window below
+    // must not be taken while the first is still held (a deadlock this test measured).
+    let vaulter = RecordingVaulter::new(vault_miss());
+    let (read_seen, write_seen, on_disk) = {
+        let _key_guard = key_slot_guard();
+        let _vaulter_guard = slot_guard();
+        set_vault_key(Arc::new(VaultKeyStore::new()));
+        let outcome = enrol_through(&fixture.credential_dir, PASSWORD, vaulter.clone());
+        outcome.expect("the enrolment works with one stable credential");
+        (
+            vaulter.read_credential().expect("the read ran"),
+            vaulter.write_credential().expect("the write ran"),
+            store::load(&credential_path).expect("the credential reads"),
+        )
+    };
+    assert_eq!(
+        read_seen, write_seen,
+        "both routes ran against the SAME credential, read once"
+    );
+    assert_eq!(
+        write_seen, on_disk,
+        "and that credential is the one on disk"
+    );
+    assert_ne!(
+        read_seen.owner_hint, SWAPPED_OWNER,
+        "the sentinel owner never reached the seal"
+    );
+
+    // THE SECOND CLAIM, WITH THE SWAP: the credential on disk is replaced INSIDE the
+    // fake's read — i.e. after the body's step-(2) read and before the body's
+    // pre-write re-read — which is the window a `lever_pair` landing mid-flight opens.
+    // The production `HttpVaulter` re-read per route and would have compared nothing;
+    // the body re-reads the credential before the write and REFUSES, so no wrap is PUT
+    // under a mixture of two accounts.
+    let swapped = store::LeverCredential {
+        base_url: "https://lever.example".to_string(),
+        token: "lever_dev_swapped-device-token-not-a-real-credential-00".to_string(),
+        owner_hint: SWAPPED_OWNER.to_string(),
+        paired_at: 0,
+    };
+    let vaulter = RecordingVaulter::new(vault_miss());
+    vaulter.swap_credential_on_read(swapped);
+    let _key_guard = key_slot_guard();
+    let _vaulter_guard = slot_guard();
+    set_vault_key(Arc::new(VaultKeyStore::new()));
+    let outcome = enrol_through(&fixture.credential_dir, PASSWORD, vaulter.clone());
+    let error = outcome.expect_err("a re-pair mid-flight is refused, not proceeded past");
+    assert_eq!(
+        error.kind(),
+        "lever_not_paired",
+        "the refusal names the pairing fault: {error}"
+    );
+    assert!(
+        vaulter.written().is_none(),
+        "NOTHING was PUT — the wrap under the OLD owner's AAD must never be sent with \
+         the NEW device's token"
+    );
+    assert!(
+        vaulter.read_ran(),
+        "the read DID run — the refusal is between the routes, not before them"
     );
 }
 
