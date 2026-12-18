@@ -481,6 +481,40 @@ async fn a_row_that_cannot_be_sealed_stays_dirty_and_a_row_that_is_gone_is_clear
     mark(&db, &unpushable, RecordKind::Stage);
     mark(&db, &gone, RecordKind::Stage);
 
+    // ⚠ THE PREMISE OF THE RETAINED-HEAD SHAPE, as figures: TWO MORE MARKERS ARE STAMPED
+    // AFTER the unpushable one's, so the unpushable marker is the queue's OLDEST
+    // `marked_at`. `marked_at` is stamped in the insert's own transaction, so the
+    // ordering is not knowable from wall-clock here — it is MEASURED below and the test
+    // aborts rather than passing vacuously if the stamps did not separate.
+    let room = "/home/tester/Coding/retained-head-fixture";
+    for slug in ["b-slug", "c-slug"] {
+        db.create_stage(room, slug, slug, None)
+            .expect("a filler row writes, and marks itself dirty");
+    }
+    // ⚠ THE FILLERS' OWN MARKERS ARE DROPPED AND THE THREE MARKED ROWS RE-MARKED, because
+    // `create_stage` is a producer and marks its own row — the same hygiene `drain_queue`
+    // gives the six-row case above, so the cycle drives exactly the rows this test names
+    // and the queue's shape (one retained head, two droppable behind it) is the test's
+    // own.
+    drain_queue(&db);
+    mark(&db, &unpushable, RecordKind::Stage);
+    mark(&db, &gone, RecordKind::Stage);
+    for slug in ["b-slug", "c-slug"] {
+        let record = stage_record_id(room, slug).expect("a filler row's id builds");
+        mark(&db, &record, RecordKind::Stage);
+    }
+    // THE PREMISE, MEASURED: the unpushable marker is the queue's OLDEST row, so a
+    // second pass that re-reads the head lands on a RETAINED marker — and a retained
+    // head is what starved the cycle before the fix.
+    let head = db.take_dirty(1_000).expect("the queue reads");
+    assert_eq!(
+        head.first().map(|(record, _)| record.as_str()),
+        Some(unpushable.as_str()),
+        "⚠ THE PREMISE: the unpushable marker must be the queue's OLDEST `marked_at` row, \
+         or a re-read of the head would not land on a RETAINED marker and this case would \
+         be measuring the wrong shape"
+    );
+
     let lever = client(&server);
     let key = test_key();
     let engine = SyncEngine::new(&db, &lever, USER, key);
@@ -496,8 +530,9 @@ async fn a_row_that_cannot_be_sealed_stays_dirty_and_a_row_that_is_gone_is_clear
         "⚠ THE UNPUSHABLE ROW STAYS DIRTY, so its edit is not lost: the queue holds {held_ids:?} and the unpushable marker is {unpushable:?}"
     );
     assert_eq!(
-        cycle.pushed, 0,
-        "and NOTHING was counted as pushed — a row that was never sent is not a push"
+        cycle.pushed, 2,
+        "the two FILLER stages were SENT — the unpushable row and the gone row were not, and \
+         a row that was never sent is not a push"
     );
     assert_eq!(
         cycle.failed, 1,
@@ -518,7 +553,10 @@ async fn a_row_that_cannot_be_sealed_stays_dirty_and_a_row_that_is_gone_is_clear
     // ⚠ AND THE UNPUSHABLE ROW IS RETRIED, which is the other half of "never let a
     // failure clear a row": a second cycle reaches it again rather than having moved on.
     let again: SyncCycle = engine.sync_once().await.expect("the second cycle ran");
-    assert_eq!(again.pushed, 0, "and it is retried, not retired");
+    assert_eq!(
+        again.pushed, 0,
+        "and it is retried, not retired — the fillers already landed"
+    );
     assert_eq!(
         again.failed, 1,
         "and counted failed again, so the count is per cycle"
@@ -530,14 +568,45 @@ async fn a_row_that_cannot_be_sealed_stays_dirty_and_a_row_that_is_gone_is_clear
             .any(|(record, _)| *record == unpushable),
         "the row is still there on the second cycle too"
     );
+    let posts = server.received_requests().await.expect("requests");
+    let post_ids = posts
+        .iter()
+        .filter(|request| request.method.as_str() == "POST")
+        .flat_map(|request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).expect("json");
+            body.as_array()
+                .expect("an array")
+                .iter()
+                .map(|record| record["record_id"].as_str().expect("an id").to_string())
+                .collect::<Vec<String>>()
+        })
+        .collect::<Vec<String>>();
     assert!(
-        !server
-            .received_requests()
-            .await
-            .expect("requests")
-            .iter()
-            .any(|request| request.method.as_str() == "POST"),
-        "and no request was ever made for a row that could not be sealed"
+        !post_ids.iter().any(|id| id == &unpushable),
+        "and no request was ever made for a row that could not be sealed — the wire carried \
+         {post_ids:?} and the unpushable id is not among it"
+    );
+
+    // ⚠ **AND THE CYCLE REACHED THE PULL** — the claim this case adds to the two above.
+    // The old second pass asked `take_dirty` for `limit = 0`, which clamps to 1 and
+    // re-read the queue's head; the head was this test's unpushable marker, so
+    // `dirty.len() == 1` against `limit = 0` never broke the loop and the cycle spent
+    // itself re-reading one retained row — a GET count of ZERO, because the pull sits
+    // AFTER the loop. One retained head must not be able to starve the pull forever.
+    let pulls = server
+        .received_requests()
+        .await
+        .expect("requests")
+        .iter()
+        .filter(|request| request.method.as_str() == "GET")
+        .count();
+    assert!(
+        pulls > 0,
+        "⚠ THE CYCLE MUST REACH THE PULL EVEN WITH A RETAINED QUEUE HEAD: the cycle counted \
+         `failed: {}`, the unpushable row is still on the queue, and the server saw {pulls} \
+         pull request(s) — a zero here is the old `limit = 0` second pass re-reading the one \
+         retained marker it could not drop",
+        cycle.failed
     );
 }
 
@@ -590,4 +659,118 @@ fn a_native_message_at_seq_zero_is_reachable_only_from_a_keyset_before_it() {
         "and from seq 1 the table is exhausted — which is what the seq-0 row looks \
          like to a read that starts AFTER it"
     );
+}
+
+/// ⚠ **A FULL FIRST PAGE WHOSE HEAD CANNOT BE SEALED MUST NOT SPIN THE CYCLE — the pull
+/// still runs, and the cycle ENDS.**
+///
+/// THE MECHANISM, which needs a FULL page to appear. `take_dirty` clamps its limit into
+/// `[1, LEVER_SYNC_PAGE_ROWS]`, so the old second pass — `limit = 0` after a FULL first
+/// page — asked for ONE row and got the queue's oldest marker back. With that marker
+/// RETAINED (a `SealFailed` row is never added to `landed`), `dirty.len() == 1` against
+/// `limit = 0` never broke the loop, and the dirty loop — which contains NO await point
+/// except a push it never reaches — spun forever with the pull, which sits AFTER it,
+/// never reached. With a SHORT first page the second pass never runs at all, so the
+/// fixture below seeds a queue one row PAST `PUSH_DIRTY_PAGE_ROWS` (2,000) and makes the
+/// OLDEST row the unsealable one.
+///
+/// THE WITNESS IS A WATCHDOG, because the defect is an infinite loop with no await point
+/// inside it: there is no value to assert on, only the absence of completion. The cycle
+/// is handed to a timeout; if it does not finish in time the case fails, and the GET
+/// count proves the pull ran when it does.
+#[tokio::test(flavor = "current_thread")]
+async fn a_full_page_with_a_retained_head_still_reaches_the_pull() {
+    let server = sync_server().await;
+    let dir = tempfile::TempDir::new().expect("a temp dir");
+    let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+
+    // (1) TWO THOUSAND AND ONE MARKERS. The head names a row that EXISTS but whose id is
+    // over lever's bound, so every pass RETAINS it — that retention is the whole point.
+    //
+    // ⚠ THE ROW IS INSERTED BY HAND and not by `create_stage`, because `create_stage`
+    // builds its own marker and refuses a Space whose record id will not build; the
+    // state this case drives is a queue row from a build that did mark it, which is the
+    // same producer state the case above documents.
+    //
+    // ⚠ THE FILLERS' IDS ARE MALFORMED ON PURPOSE. The claim under test is the LOOP
+    // SHAPE, and a malformed id fails the seal at `split_record_id` without a single
+    // corpus read, so 2,000 fillers seal-or-fail in milliseconds rather than driving
+    // 2,000 keyset read-alls. A malformed id reads as `RowGone` (its edit is spent), so
+    // every filler is CLEARED on the first pass and the queue is left holding exactly
+    // the retained head.
+    let deep = format!("/{}", "deep".repeat(80));
+    let unpushable = format!("stage{d}{d}{deep}{d}triage", d = ids::RECORD_ID_DELIMITER);
+    db.upsert_space(&deep, true).expect("the deep space writes");
+    {
+        let guard = rusqlite::Connection::open(dir.path().join("t.db"))
+            .expect("an independent connection to seed the row");
+        guard
+            .execute(
+                "INSERT INTO stages (space_path, slug, label, sort_order, on_enter_skill)
+                 VALUES (?1, ?2, ?3, 0, NULL)",
+                rusqlite::params![deep, "triage", "Triage"],
+            )
+            .expect("the unsealable row inserts");
+    }
+    mark(&db, &unpushable, RecordKind::Stage);
+    for index in 0..1_999 {
+        let filler = format!(
+            "session{d}{d}filler-{index:04}",
+            d = ids::RECORD_ID_DELIMITER
+        );
+        mark(&db, &filler, RecordKind::Session);
+    }
+    let queued = db.take_dirty(2_000).expect("the queue reads");
+    assert_eq!(
+        queued.len(),
+        2_000,
+        "the premise: the queue holds a FULL page plus one — read as ONE page because \
+         `take_dirty` clamps its own limit to the page bound, so the 2,001st row is past \
+         this read and the loop's own second page is what re-reads the head"
+    );
+
+    // (2) THE CYCLE, UNDER A WATCHDOG. The server answers the pull with one empty caught-up
+    // page, so a cycle that reaches the pull FINISHES; a cycle that spins in the dirty
+    // loop never does.
+    let lever = client(&server);
+    let engine = SyncEngine::new(&db, &lever, USER, test_key());
+    let cycle = tokio::time::timeout(std::time::Duration::from_secs(15), engine.sync_once())
+        .await
+        .expect(
+            "⚠ THE CYCLE MUST END: a full page whose head is a RETAINED marker spun the dirty \
+             loop forever — `take_dirty` clamps the old `limit = 0` second pass to ONE row, \
+             the retained head answered it, `1 < 0` never broke the loop, and the pull after \
+             the loop was never reached",
+        )
+        .expect("the cycle ran");
+
+    // (3) THE WITNESS THE OLD SHAPE COULD NEVER PRODUCE: the pull RAN.
+    let pulls = server
+        .received_requests()
+        .await
+        .expect("requests")
+        .iter()
+        .filter(|request| request.method.as_str() == "GET")
+        .count();
+    assert!(
+        pulls > 0,
+        "the cycle REACHED THE PULL with a retained head on the queue: {pulls} pull \
+         request(s) were made"
+    );
+
+    // (4) AND THE HEAD IS STILL THERE — the fix ends the spin, it does not drop the row.
+    let held = db.take_dirty(2_000).expect("the queue reads");
+    assert_eq!(
+        held.len(),
+        1,
+        "the queue holds the retained head and NOTHING else — every filler was cleared as \
+         gone, and the head was kept: {held:?}"
+    );
+    assert_eq!(
+        held[0].0, unpushable,
+        "the retained row is the unsealable one"
+    );
+    assert_eq!(cycle.failed, 1, "counted failed: {cycle:?}");
+    assert_eq!(cycle.gone, 1_999, "every filler counted gone: {cycle:?}");
+    assert_eq!(cycle.pushed, 0, "and NOTHING was pushed: {cycle:?}");
 }

@@ -405,22 +405,27 @@ impl<'a> SyncEngine<'a> {
         // (1) THE PARK, FIRST. Every cycle, before anything else.
         let mut cycle = SyncCycle::default();
         cycle.parked_drained += self.drain_park().await?;
-        // (2) THE DIRTY SET. A page is sealed and pushed; the ids that landed are
+        // (2) THE DIRTY SET. ONE page is sealed and pushed; the ids that landed are
         // cleared, and a push that failed leaves them dirty for the next cycle.
         //
         // ⚠ **THE ONE ROW A CYCLE MAY DROP IS A ROW WHOSE LOCAL ROW IS GONE.** `lever_dirty`
-        // is a durable queue whose ONLY re-entry path is this loop, and lever has no delete
+        // is a durable queue whose ONLY re-entry path is this pass, and lever has no delete
         // verb and no GC — so a marker cleared for a row that was merely NOT PUSHABLE is a
         // local edit that is gone forever, with no server-side repair either. The old shape
         // pushed every unsealable id into `landed`, cleared it and counted it as `pushed`,
         // which is why a row the corpus read could not find left this device silently and
         // why a cycle that sent nothing could still report a push.
-        let mut limit = PUSH_DIRTY_PAGE_ROWS;
-        loop {
-            let dirty = self.db.take_dirty(limit)?;
-            if dirty.is_empty() {
-                break;
-            }
+        //
+        // ⚠ AND ONE CYCLE PUSHES ONE PAGE, and the second pass the old code ran here —
+        // `take_dirty(0)`, which clamps to ONE row — is what starved the pull. When that
+        // one row was a RETAINED marker (a `SealFailed` row is never added to `landed`),
+        // `dirty.len() == 1` never broke the loop, and the loop — which holds NO await
+        // point except a push it never reaches — spun forever with the pull after it never
+        // run. The queue is durable and `marked_at`-ordered, so the next cycle re-reads the
+        // same head: nothing is lost by stopping here, and the cycle's own pull is not lost
+        // by staying.
+        let dirty = self.db.take_dirty(PUSH_DIRTY_PAGE_ROWS)?;
+        if !dirty.is_empty() {
             let mut batch = PushBatch::with_budget(DEFAULT_PUSH_BUDGET);
             let mut landed: Vec<String> = Vec::with_capacity(dirty.len());
             let mut failed = 0usize;
@@ -476,10 +481,6 @@ impl<'a> SyncEngine<'a> {
             cycle.pushed += landed.len() - gone;
             cycle.gone += gone;
             cycle.failed += failed;
-            if (dirty.len() as i64) < limit {
-                break;
-            }
-            limit = 0;
         }
         // (3) THE PULL, and every page is APPLIED inside the callback — see
         // `pull_pages` for why the records leave there and not in a summary.
