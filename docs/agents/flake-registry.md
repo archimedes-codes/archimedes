@@ -640,6 +640,38 @@ Two rules apply to every entry here:
   single-target `cargo test` log survives in `/tmp`), so that figure is the close-out's, not a
   re-measurement here.** Re-run alone before investigating.
 
+- **`src-tauri/src/lever/notify.rs`'s
+  `lever::notify::tests::a_disabled_device_installs_nothing_and_sends_nothing` — FIXED, and the
+  "deterministic" appearance was a small-sample coincidence: 1 reddened run in 4 full
+  `cargo test --lib -p archimedes` runs on the branch tree before the fix.** It is an IN-CRATE
+  `src-tauri` test, so the command that surfaces it is `cargo test --lib -p archimedes` and not a
+  `--test <file>` run — which is also why it reads as a load flake rather than a logic bug: the
+  same test passed in isolation every time. Quoted because line numbers move and this does not
+  (`notify.rs:1291` is dated provenance, not a match key):
+  `a notifier pointed at the same deployment sends: Send("lever answered 404 ")`. **The mechanism
+  is wiremock's POOL, and it is proven in the vendored crate rather than argued.** `wiremock`
+  0.6.5's `MockServer::start()` does not bind a dedicated port — it borrows a `BareMockServer` from
+  a process-global pool (`wiremock-0.6.5/src/mock_server/pool.rs`) and the `MockServer` value is
+  only a HANDLE. The test returned only `server.uri()` out of its async `drive` block, dropping
+  that handle at the block's end; the drop recycles the server into the pool, where `recycle()`
+  calls `reset()` (`mock_set.rs::reset`, which is `self.mocks = vec![]`) and so ERASES the mounted
+  mocks — while the port stays listening, because `BareServer::start` spawns the listener on
+  wiremock's OWN dedicated thread (`mock_server/bare_server.rs`, a `std::thread::spawn`), not the
+  dropper's. Phase two's `POST` could therefore land on the recycled port, find no mock, and
+  receive wiremock's default answer: `handle_request`'s no-match branch returns a `404` built with
+  `Full::default()`, i.e. an EMPTY body — exactly `Send("lever answered 404 ")`. **The old test
+  comment DESCRIBED the drop** ("the server it belongs to is dropped when phase one's block ends")
+  **but reasoned wrongly from it** — it claimed the request could not land on a server whose block
+  had ended; the request lands regardless, on wiremock's own thread. **The fix is
+  `5c2bc66c`** ("test(lever): keep the notify mock server alive across the send"): the handle now
+  stays alive across the phase boundary, and the mock carries an `.expect(1)` count proving the
+  request reached THIS server rather than a recycled impostor. **After it: 6 consecutive full runs
+  at `1515 passed; 0 failed; 1 ignored`.** So the opening rule "re-run before investigating" does
+  NOT apply to this entry — per this file's own convention a fixed flake that reddens again is a
+  NEW incident, and the fix is the commit named here. The transferable rule, since the trap is in
+  the dependency and not in this test: **a pooled handle is a live connection — keeping its URI is
+  not keeping its server.**
+
 - **`commands::settings::tests::provider_login_oidc_surfaces_the_manual_url_when_the_callback_fails`
   flakes on ubuntu with `EADDRINUSE`, and it is NOT yet fixed — it needs an owner.** It fails
   `assertion failed: message.contains("authorize manually at:")` with the preceding line reading
