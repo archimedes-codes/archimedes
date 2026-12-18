@@ -819,10 +819,18 @@ impl<'a> SyncEngine<'a> {
                 truncated: page.truncated,
             })?;
             applied += landed;
-            // (2) PERSIST, and only because the callback said `Ok`.
+            // (2) PERSIST, and only because the callback said `Ok`. ⚠ THE PERSIST IS A
+            // COMPARE-AND-SET, and the reason is the stale-pass rewind: two overlapping
+            // passes each read the stored cursor once at the top, and the older one's
+            // carried page used to store its older `next_cursor` over the newer one the
+            // newer pass had already written — the stored cursor went BACKWARD and the
+            // next pass re-pulled the range between the two, blind-overwriting the four
+            // kinds with no conflict rule. The verb refuses to move the row backward, so
+            // the local position below still moves (this pass's own view) while the
+            // STORED position can only ever advance.
             if carried || !super::cursor::is_caught_up_echo(received, cursor) {
                 self.db
-                    .set_lever_sync_state(self.user_id, received, now_millis())?;
+                    .advance_lever_sync_state(self.user_id, received, now_millis())?;
                 // (3) … and only now does the local position move.
                 cursor = received;
             } else {
