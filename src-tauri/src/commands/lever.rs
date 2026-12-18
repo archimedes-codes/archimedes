@@ -624,6 +624,16 @@ pub enum LeverPairError {
     /// silent failure.
     #[error("lever_pair: this device has no owner on the lever deployment, so it cannot sync (ask its owner to claim it)")]
     Ownerless,
+
+    /// ⚠ **THE INSECURE-HTTP REFUSAL.** The deployment's base URL is plain `http://` to
+    /// a NON-LOOPBACK host, so the one-use pairing code would cross the wire in the
+    /// clear and the device bearer that comes back would be stored and replayed by every
+    /// later request over plain HTTP. The gate mirrors
+    /// `provider_auth::headers::validate_base_url`'s rule — https always, loopback is the
+    /// local-development exception, everything else over plain http is refused — and it
+    /// runs at the CLAIM BOUNDARY, before the code is spent.
+    #[error("lever_pair: {0} is plain http to a non-loopback host, so the pairing code and the device token would cross the network in the clear; use https")]
+    InsecureHttp(String),
 }
 
 impl LeverPairError {
@@ -638,6 +648,7 @@ impl LeverPairError {
             LeverPairError::Unreachable(_) => "lever_unreachable",
             LeverPairError::WriteFailed(_) => "lever_write_failed",
             LeverPairError::Ownerless => "lever_ownerless",
+            LeverPairError::InsecureHttp(_) => "lever_insecure_http",
         }
     }
 }
@@ -1052,12 +1063,134 @@ fn claim_through_installed_pairer(
     base_url: &str,
     code: &str,
 ) -> Result<ClaimedDevice, LeverPairError> {
-    let Some(pairer) = pairer() else {
-        return Err(LeverPairError::Unreachable(
-            "no lever pairer is registered (this build's setup() did not install one)".into(),
+    // ⚠ THE INSECURE-HTTP GATE RUNS HERE, AT THE CLAIM BOUNDARY, AND NOT ONLY INSIDE
+    // [`HttpPairer`]: this is the one place every route to `pairer.claim` passes through,
+    // so a non-loopback `http://` deployment is refused BEFORE the one-use code is
+    // claimed rather than after the client parsed the URL a second time. The gate's rule
+    // is [`check_pair_base_url`]'s.
+    //
+    // ⚠ THE `block_on` IS ON A THREAD THIS SPAWNS, on the reason [`HttpPairer`] gives:
+    // the command is async and a `block_on` on a Tauri runtime worker panics. A pairer
+    // already installed that re-checks the scheme (the production one does) pays the
+    // loopback probe once more; a cached negative resolution makes the second check
+    // cheap, and the two answers cannot disagree.
+    let base_url = base_url.to_string();
+    let code = code.to_string();
+    let handle = std::thread::Builder::new()
+        .name("lever-pair-gate".into())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| {
+                    LeverPairError::Unreachable(format!(
+                        "no runtime could be built to check the base URL on: {e}"
+                    ))
+                })?;
+            runtime.block_on(check_pair_base_url(&base_url))?;
+            let Some(pairer) = pairer() else {
+                return Err(LeverPairError::Unreachable(
+                    "no lever pairer is registered (this build's setup() did not install one)"
+                        .into(),
+                ));
+            };
+            pairer.claim(&base_url, &code)
+        })
+        .map_err(|e| {
+            LeverPairError::Unreachable(format!(
+                "no thread could be spawned to check the base URL on: {e}"
+            ))
+        })?;
+    match handle.join() {
+        Ok(result) => result,
+        // `{:?}` and not `{}`: a `JoinError`'s payload is `Box<dyn Any + Send>`, which
+        // implements `Debug` and not `Display` — the `HttpPairer` precedent's rule.
+        Err(e) => Err(LeverPairError::Unreachable(format!(
+            "the claim thread failed: {e:?}"
+        ))),
+    }
+}
+
+/// THE INSECURE-HTTP GATE, and its rule is `provider_auth::headers::validate_base_url`'s
+/// (the crate `provider_headers` module, aliased back into `provider_auth` for
+/// `agent/session/mod.rs`'s two call sites) MIRRORED rather than called: that gate is
+/// `async`, takes the provider config's `allow_insecure_http` escape hatch, and answers
+/// `Result<(), String>`, while this one is the pairing family's own and answers this
+/// family's own error kind. THE RULE IT MIRRORS:
+///
+///   * `https` short-circuits before any DNS work;
+///   * plain `http` is allowed ONLY to a LOOPBACK host — ADR 0057's "local dev server
+///     access is essential" ruling, and the exception every wiremock fixture in this repo
+///     depends on (`http://127.0.0.1:<port>`);
+///   * every other scheme, a missing host, or an UNRESOLVABLE host is refused
+///     (fail-closed — the same discipline `provider_headers`' `is_loopback_host` uses: a
+///     host that fails to resolve is NOT loopback).
+///
+/// There is NO `allow_insecure_http` hatch here on purpose: the pairing exchange puts a
+/// one-use code and a long-lived bearer on the wire, and unlike a provider's read-only
+/// API there is no documented "I accept the risk" setting for it.
+///
+/// ⚠ `IpAddr::is_loopback` IS THE ENTIRE LOOPBACK POLICY (ADR 0057) — `127.0.0.0/8` plus
+/// `::1` — and IPv4-mapped IPv6 (`::ffff:127.0.0.1`) is unwrapped before the check,
+/// exactly as `provider_headers`' `unwrap_mapped` does.
+pub(super) async fn check_pair_base_url(base_url: &str) -> Result<(), LeverPairError> {
+    let url = Url::parse(base_url).map_err(|e| LeverPairError::BadUrl(format!("{e}")))?;
+    let scheme = url.scheme();
+    if scheme == "https" {
+        return Ok(());
+    }
+    if scheme != "http" {
+        // Fail-closed: lever speaks http(s) only, and `file:` et al are not deployments.
+        return Err(LeverPairError::BadUrl(format!(
+            "the base URL uses the `{scheme}` scheme; only http:// and https:// are supported"
+        )));
+    }
+    let Some(host) = url.host_str() else {
+        return Err(LeverPairError::InsecureHttp(
+            "the base URL uses http:// with no host".into(),
         ));
     };
-    pairer.claim(base_url, code)
+    if pair_base_url_is_loopback(host).await {
+        return Ok(());
+    }
+    Err(LeverPairError::InsecureHttp(format!(
+        "{base_url} — https:// only, or a loopback host for local development"
+    )))
+}
+
+/// `true` when `host` can only resolve to loopback addresses — the
+/// `provider_headers` gate's own discipline: a bare-IP `parse` first, then a lookup, an
+/// empty or failing answer is NOT loopback (fail-closed), and IPv4-mapped IPv6 is
+/// unwrapped before the check.
+async fn pair_base_url_is_loopback(host: &str) -> bool {
+    use std::net::IpAddr;
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return unwrap_mapped_ip(ip).is_loopback();
+    }
+    // Port 0: only the addresses matter. An unresolvable name is `false`.
+    let Ok(addrs) = tokio::net::lookup_host((host, 0)).await else {
+        return false;
+    };
+    let mut saw = false;
+    for sa in addrs {
+        saw = true;
+        if !unwrap_mapped_ip(sa.ip()).is_loopback() {
+            return false;
+        }
+    }
+    saw
+}
+
+/// Unwrap an IPv4-mapped IPv6 address, as `provider_headers`' `unwrap_mapped` does.
+fn unwrap_mapped_ip(ip: std::net::IpAddr) -> std::net::IpAddr {
+    match ip {
+        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => std::net::IpAddr::V4(v4),
+            None => std::net::IpAddr::V6(v6),
+        },
+        other => other,
+    }
 }
 
 /// The managed credential dir — `dirs::data_dir()/archimedes`, resolved ONCE.

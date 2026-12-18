@@ -26,6 +26,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 // the parent is spelled through `crate::commands::lever::…` — the
 // `commands/tasks/tests/board.rs` precedent's rule, and the reason the two test doors
 // below are re-exported through the tree's own `mod.rs`-adjacent names.
+use crate::commands::lever::check_pair_base_url;
 use crate::commands::lever::claim_through_installed_pairer;
 use crate::commands::lever::installed_pairer;
 use crate::commands::lever::pairing_code_is_shaped;
@@ -337,6 +338,45 @@ fn every_pair_refusal_has_its_own_kind_and_no_variant_echoes_a_secret() {
             "and the sentence, so the panel has something to render"
         );
         assert_eq!(body.len(), 2, "and nothing beyond those two keys: {body:?}");
+    }
+
+    // AND THE GATE'S OWN REFUSAL, over an address a real deployment could own. THE
+    // SENTENCE NAMES THE URL — which is the deployment's ADDRESS, identity rather than
+    // credential, the same class as the owner id — and must still carry neither secret.
+    let error = LeverPairError::InsecureHttp("http://lever.example".into());
+    assert_eq!(error.kind(), "lever_insecure_http");
+    let sentence = error.to_string();
+    assert!(
+        sentence.contains("lever.example"),
+        "the sentence names the deployment it refused: {sentence}"
+    );
+    assert!(
+        !sentence.contains(TOKEN) && !sentence.contains(CODE),
+        "and still no secret: {sentence}"
+    );
+}
+
+/// A pairer that RECORDS how many claims reached it — the proof the insecure-http gate
+/// runs BEFORE the claim rather than inside the client, where the code would already be
+/// on the wire.
+struct CountingPairer(Mutex<usize>);
+
+impl CountingPairer {
+    /// How many claims this fake answered.
+    fn claims(&self) -> usize {
+        *self.0.lock().expect("the claim count")
+    }
+}
+
+impl Pairer for CountingPairer {
+    fn claim(&self, base_url: &str, _code: &str) -> Result<ClaimedDevice, LeverPairError> {
+        *self.0.lock().expect("the claim count") += 1;
+        Ok(ClaimedDevice {
+            token: TOKEN.to_string(),
+            base_url: base_url.to_string(),
+            owner_id: OWNER.to_string(),
+            device_name: None,
+        })
     }
 }
 
@@ -662,6 +702,96 @@ async fn the_production_pairer_maps_the_claim_statuses_and_reads_the_owner() {
         .claim(&server.uri(), CODE)
         .expect_err("a token with no owner is a failed pairing");
     assert_eq!(error.kind(), "lever_unreachable");
+}
+
+/// ⚠ **THE INSECURE-HTTP GATE, MIRRORED FROM `provider_auth::headers::validate_base_url`
+/// AND PLACED AT THE CLAIM BOUNDARY.**
+///
+/// A non-loopback `http://` deployment would put the one-use pairing code on the wire in
+/// the clear AND store the long-lived device bearer that comes back, so every later
+/// request replays it over plain HTTP. Three claims, in one test:
+///
+///   * a non-loopback `http://` URL is REFUSED with `lever_insecure_http` BEFORE the code
+///     is claimed — the counting fake answers no claim at all, which is the proof the
+///     refusal precedes the request rather than following it;
+///   * a loopback `http://` URL is ACCEPTED (the exception the ADR 0057 ruling grants and
+///     every wiremock fixture in this repo depends on) — driven through the REAL
+///     [`HttpPairer`] against wiremock, so the exception is proven over a socket and not
+///     merely over a fake;
+///   * `https://` passes the gate (pinned by
+///     `the_production_pairer_maps_the_claim_statuses_and_reads_the_owner` above, which
+///     drives every claim against a mock — the gate must not be what that test exercises).
+///
+/// ⚠ THE GATE IS ASSERTED AT [`claim_through_installed_pairer`] AND NOT ONLY INSIDE
+/// [`HttpPairer`], because a stored credential must not be able to bypass it: the claim
+/// boundary is the one place every route to `pairer.claim` passes through.
+#[tokio::test]
+async fn a_non_loopback_plain_http_base_url_is_refused_before_the_code_is_claimed() {
+    // THE GATE ITSELF, over the shapes it decides. A literal test address — RFC 5737
+    // documentation space, so it never resolves to a real host.
+    let error = check_pair_base_url("http://lever.example/v1")
+        .await
+        .expect_err("non-loopback http is refused");
+    assert_eq!(error.kind(), "lever_insecure_http", "for {error:?}");
+    check_pair_base_url("http://127.0.0.1:8080")
+        .await
+        .expect("loopback http is the granted exception");
+    check_pair_base_url("http://[::1]:8080")
+        .await
+        .expect("IPv6 loopback is the granted exception");
+    check_pair_base_url("https://lever.example")
+        .await
+        .expect("https always passes");
+    check_pair_base_url("not a url")
+        .await
+        .expect_err("a URL that does not parse is refused, as before");
+    check_pair_base_url("file:///etc/passwd")
+        .await
+        .expect_err("a scheme lever does not speak is refused, as before");
+
+    // THE BOUNDARY: the refusal lands BEFORE the pairer, so a counting fake proves the
+    // code never left. Installed through the slot door, on the file's one rule.
+    let fixture = Fixture::new();
+    let fake = Arc::new(CountingPairer(Mutex::new(0)));
+    let error = with_pairer_for(fake.clone(), || {
+        claim_through_installed_pairer("http://lever.example/v1", CODE)
+    })
+    .expect_err("the boundary refuses before any pairer sees the code");
+    assert_eq!(error.kind(), "lever_insecure_http", "for {error:?}");
+    assert_eq!(
+        fake.claims(),
+        0,
+        "the code must not reach a pairer, over http or otherwise"
+    );
+    assert!(
+        store::load(&fixture.written_path()).is_none(),
+        "and no credential is written for a refused deployment"
+    );
+
+    // AND THE EXCEPTION OVER A REAL SOCKET: the production pairer claims happily against
+    // a loopback http deployment — the wiremock fixtures above all live there.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/pairing/claim"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+            "token": TOKEN
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/devices/current"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "name": "laptop",
+            "created_at": "2026-12-01T00:00:00Z",
+            "last_used_at": null,
+            "owner_id": OWNER
+        })))
+        .mount(&server)
+        .await;
+    let claimed = HttpPairer
+        .claim(&server.uri(), CODE)
+        .expect("loopback http is the local-development exception");
+    assert_eq!(claimed.owner_id, OWNER);
 }
 
 /// ⚠ **THE EMPTY SLOT'S REFUSAL IS A NAMED SENTENCE, not a panic and not a success.**
