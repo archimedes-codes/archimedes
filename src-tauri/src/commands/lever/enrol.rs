@@ -463,11 +463,6 @@ where
 pub struct LeverEnrolOutcome {
     /// `true` — the wrap is stored and this process holds the key it sealed.
     pub enrolled: bool,
-    /// Whether a wrap was ALREADY stored before this call. `false` is the
-    /// first-enrolment state; `true` means this call REPLACED one — a different fact
-    /// for a user to be told, because the old password no longer opens the new wrap
-    /// and `kdf_salt` was never rotated, so the old wrap is gone.
-    pub replaced: bool,
     /// The lever user id the wrap was sealed under — the AAD's user half, and the
     /// key Task 5's store is keyed on. Identity, so it is safe to show and to log.
     pub owner_hint: String,
@@ -551,6 +546,29 @@ pub enum LeverEnrolError {
     )]
     Forbidden,
 
+    /// Lever already holds a wrapped key for this user, so THIS build cannot
+    /// enrol again without ORPHANING the corpus.
+    ///
+    /// ⚠ **THE REFUSAL IS THE FIX FOR A DATA-LOSS DEFECT, not a convenience.**
+    /// `seal_and_store_wrap` used to mint a fresh vault key unconditionally and
+    /// `PUT` it over the old wrap, so a second enrolment at a new password
+    /// replaced the key every existing record was sealed under. Lever never
+    /// returns `wrapped_key` (ADR 0149's first limit: `VaultRead` has four
+    /// fields and none of them is the blob), so there is no route back — not for
+    /// another device, not for this one, and lever has no delete verb and no GC.
+    /// What the old copy on screen called "the previous password no longer opens
+    /// it" was really "the corpus is gone".
+    ///
+    /// A real password CHANGE is a separate feature: it needs the OLD password
+    /// to unwrap the existing blob and re-seal the SAME key under the new one,
+    /// and it needs lever's key-delivery route before any OTHER device could
+    /// read either wrap. Until both exist, refusing is the only honest answer.
+    #[error(
+        "lever_enrol: this account already has an encryption password, and this build cannot \
+         replace it without losing access to everything sealed under it"
+    )]
+    AlreadyEnrolled,
+
     /// The read or the write never completed: DNS, TLS, the 30 s bound, a 5xx, a
     /// 413, a malformed body, or a thread that could not be spawned. Lever's own
     /// sentence rides inside and it NEVER carries the password, the key or the blob —
@@ -589,6 +607,7 @@ impl LeverEnrolError {
             LeverEnrolError::Seal(_) => "lever_enrol_seal",
             LeverEnrolError::Unauthenticated => "lever_enrol_unauthenticated",
             LeverEnrolError::Forbidden => "lever_enrol_forbidden",
+            LeverEnrolError::AlreadyEnrolled => "lever_already_enrolled",
             LeverEnrolError::Unreachable(_) => "lever_unreachable",
         }
     }
@@ -654,8 +673,10 @@ fn remote(err: LeverError) -> LeverEnrolError {
 ///    [`LeverEnrolError::Ownerless`].
 /// 3. `GET /v1/sync/vault` reads the row's OWN salt and round count
 ///    ([`vault_inputs_from`]). **A MISS IS A 200 WITH `has_vault_key: false`, never a
-///    404**, so a first enrolment needs no branch — the salt exists from the row's
-///    creation and `kdf_salt` is never rotated (lever ADR 0007 §11).
+///    404** — and a HIT is a refusal: a wrap that already exists is
+///    [`LeverEnrolError::AlreadyEnrolled`], because replacing it would orphan every
+///    record sealed under its key (ADR 0149's third limit). The salt exists from the
+///    row's creation and `kdf_salt` is never rotated (lever ADR 0007 §11).
 /// 4. [`crypto::new_vault_key`] — the CSPRNG, once, and NOT derived from anything.
 /// 5. [`seal::vault_wrap_request`] seals it: PBKDF2 at the row's own count, a fresh
 ///    nonce, the AAD `crypto::build_vault_aad(user_id)`, and the plaintext is the
@@ -742,14 +763,9 @@ pub fn enrol_with_vaulter(
     // (identity — `auth.Device.UserID`'s own doc says it is safe to log) and NOT the
     // password, NOT the key and NOT the blob.
     debuglog::log(&format!(
-        "lever: enrolled — a fresh vault key was sealed under owner {}{} and is held in this \
+        "lever: enrolled — a fresh vault key was sealed under owner {} and is held in this \
          process for the session (the sealed row is the only durable copy; a restart re-prompts)",
-        credential.owner_hint,
-        if outcome.replaced {
-            " (replacing an existing wrap)"
-        } else {
-            ""
-        }
+        credential.owner_hint
     ));
     Ok(outcome)
 }
@@ -766,12 +782,28 @@ fn seal_and_store_wrap(
     password: &str,
 ) -> Result<(LeverEnrolOutcome, [u8; VAULT_KEY_SIZE]), LeverEnrolError> {
     // (3) THE ROW'S OWN DERIVATION INPUTS. A vault miss is a 200 with
-    // `has_vault_key: false`, so a first enrolment needs no branch and no salt is
-    // ever generated here — `kdf_salt` is NOT NULL from the row's creation and is
-    // never rotated (lever ADR 0007 §11), and regenerating it would orphan every
-    // derivation keyed on the old one.
+    // `has_vault_key: false`, and no salt is ever generated here — `kdf_salt` is NOT
+    // NULL from the row's creation and is never rotated (lever ADR 0007 §11), and
+    // regenerating it would orphan every derivation keyed on the old one.
     let read = vaulter.read_vault(credential_dir)?;
     let inputs = vault_inputs_from(&read).map_err(LeverEnrolError::Seal)?;
+
+    // (3b) ⚠ AN ENROLMENT AGAINST AN EXISTING WRAP IS REFUSED, and this is the
+    // line that stops a silent, permanent loss of the corpus. Sealing is one-way
+    // and `kdf_salt` is never rotated: a second enrolment would mint a DIFFERENT
+    // random key and PUT it over the wrap every existing record was sealed under.
+    // Lever never returns `wrapped_key` (ADR 0149's first limit), so nothing could
+    // ever recover the old key — and lever has no delete verb and no GC, so the
+    // records stay on the server unreadable by anyone. A real password CHANGE
+    // needs the old password and lever's delivery route; until both exist this is
+    // a refusal, not a replacement.
+    if read.has_vault_key {
+        debuglog::log(
+            "lever: enrolment REFUSED — this account already has a wrapped key, and replacing \
+             it would orphan every record sealed under the old one",
+        );
+        return Err(LeverEnrolError::AlreadyEnrolled);
+    }
 
     // (4) THE KEY — RANDOM, from the OS CSPRNG, and NEVER derived (ADR 0149).
     let vault_key = crypto::new_vault_key().map_err(LeverEnrolError::Crypto)?;
@@ -788,7 +820,6 @@ fn seal_and_store_wrap(
     Ok((
         LeverEnrolOutcome {
             enrolled: true,
-            replaced: read.has_vault_key,
             owner_hint: owner_hint.to_string(),
             key_held_in_session: false,
         },

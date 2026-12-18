@@ -119,6 +119,18 @@ that gets forgotten by the next reader:
    back to it from this client. A **delivery route is a follow-up card**, not part of this one:
    until it exists, `vault_unwrap` is exercised by this repo's own tests and by whatever the follow-up
    wires up, and a second device cannot restore the vault key from lever.
+3. **A RE-ENROLMENT IS REFUSED, NOT A PASSWORD CHANGE** — decided after this ADR's first
+   implementation, and recorded here because it is a fact about the PROCEDURE rather than about the
+   code that performs it. Sealing is one-way and `kdf_salt` is never rotated, so minting a fresh
+   vault key over an existing wrap would orphan every record sealed under the old one: lever never
+   returns `wrapped_key` (limit 1 above), and lever has no delete verb and no GC. A second enrolment
+   against a row answering `has_vault_key: true` therefore returns
+   `LeverEnrolError::AlreadyEnrolled` (`kind()` = `lever_already_enrolled`) BEFORE the CSPRNG or a
+   PUT, and `LeverEnrolOutcome` lost its `replaced` field — it could no longer be true. A real
+   password CHANGE needs the OLD password to unwrap the existing blob and re-seal the SAME key under
+   the new one, and it needs limit 1's delivery route before any OTHER device could read either wrap.
+   Until both exist, refusing keeps the corpus.
+
 2. **THE SHIPPED BROWSER PAGE STILL CANNOT OPEN A WRAP.** `internal/web/static/sync.js` never reads
    `wrapped_key` — `grep wrapped_key internal/web/static/sync.js` matches only comments, and
    `unlock()` (`:275-402`) derives the record key from the password and goes straight to opening

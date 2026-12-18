@@ -156,13 +156,6 @@ export interface LeverEnrolOutcome {
   /** `true` on every resolved enrolment — the wrap is stored. */
   enrolled: boolean;
   /**
-   * Whether a wrap was ALREADY stored before this call. `false` is the first-enrolment
-   * state; `true` means this call REPLACED one — a different fact to tell the user,
-   * because the old password no longer opens the new wrap and `kdf_salt` was never
-   * rotated, so the old wrap is gone.
-   */
-  replaced: boolean;
-  /**
    * The lever **user id** the wrap was sealed under — the AAD's user half, and the key
    * the session's vault-key store is keyed on. Identity, so it is safe to show.
    */

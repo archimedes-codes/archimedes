@@ -90,6 +90,7 @@ const ENROLMENT_KINDS: ReadonlySet<string> = new Set<string>([
   "lever_enrol_seal",
   "lever_enrol_unauthenticated",
   "lever_enrol_forbidden",
+  "lever_already_enrolled",
   "lever_unreachable",
 ]);
 
@@ -376,7 +377,7 @@ function EnrolmentCard(): ReactElement {
   const password = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<IpcRefusal | null>(null);
-  const [enrolled, setEnrolled] = useState<{ replaced: boolean } | null>(null);
+  const [enrolled, setEnrolled] = useState<boolean>(false);
 
   const enrol = useCallback(async () => {
     // ⚠ READ, BLANK AND CLEAR THE NODE — all three BEFORE the first `await`, so there is
@@ -392,7 +393,7 @@ function EnrolmentCard(): ReactElement {
       // ⚠ THE KEY IS NOT IN THIS OBJECT AND MUST NOT BE ASKED FOR. `new_vault_key()`
       // runs once per install and Rust holds the fresh key in the process's memory for
       // the session (ADR 0149); a restart means this form prompts again.
-      setEnrolled({ replaced: outcome.replaced });
+      setEnrolled(outcome.enrolled);
     } catch (error) {
       setRefusal(readRefusal(error));
     } finally {
@@ -448,15 +449,13 @@ function EnrolmentCard(): ReactElement {
             </div>
           </div>
           {refusal !== null && <EnrolmentRefusal refusal={refusal} />}
-          {enrolled !== null && (
+          {enrolled && (
             <p
               data-testid="sync-enrolled"
               role="status"
               className="mt-2 text-ui-sm text-foreground-subtle"
             >
-              {enrolled.replaced
-                ? "The stored wrap was replaced. The previous password no longer opens it."
-                : "Enrolled. Your vault key is sealed and held for this session."}
+              Enrolled. Your vault key is sealed and held for this session.
             </p>
           )}
         </SettingsDataRow>
@@ -536,6 +535,12 @@ const ENROLMENT_HEADINGS: Record<string, string> = {
     "Lever rejected this device's credential, so it must pair again.",
   lever_enrol_forbidden:
     "This device has no user on the deployment, so it cannot enrol.",
+  // ⚠ A REFUSAL THAT PREVENTS CORPUS LOSS, not a convenience: replacing an existing wrap
+  // would mint a new vault key and orphan every record sealed under the old one, and lever
+  // has no route that could ever hand it back. The sentence says what the user still HAS
+  // — their data — rather than only that the button did not work.
+  lever_already_enrolled:
+    "This account already has an encryption password, so this build cannot replace it without losing access to what is already sealed under it.",
   lever_unreachable: "The deployment could not be reached.",
 };
 

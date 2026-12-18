@@ -348,7 +348,6 @@ describe("SyncSection — the enrolment form", () => {
   it("calls `leverEnrol` with the typed password and reports the outcome", async () => {
     mockedEnrol.mockResolvedValue({
       enrolled: true,
-      replaced: false,
       ownerHint: "usr_0123456789abcdef",
       keyHeldInSession: true,
     });
@@ -368,12 +367,13 @@ describe("SyncSection — the enrolment form", () => {
     );
   });
 
-  it("says the previous wrap was REPLACED when the row already had one", async () => {
-    mockedEnrol.mockResolvedValue({
-      enrolled: true,
-      replaced: true,
-      ownerHint: "usr_1",
-      keyHeldInSession: true,
+  it("renders `lever_already_enrolled` as its own sentence, not the generic one", async () => {
+    // ⚠ THE REFUSAL IS THE FIX FOR A DATA-LOSS DEFECT: replacing an existing wrap would
+    // mint a new vault key and orphan everything sealed under the old one. The panel must
+    // say WHY rather than leaving the user to guess that the button is broken.
+    mockedEnrol.mockRejectedValue({
+      kind: "lever_already_enrolled",
+      message: "lever_enrol: this account already has an encryption password",
     });
     renderSection();
 
@@ -382,10 +382,14 @@ describe("SyncSection — the enrolment form", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "Enrol password" }));
 
-    await screen.findByTestId("sync-enrolled");
-    // ⚠ THE USER HAS TO BE TOLD: `kdf_salt` is never rotated, so the old wrap is gone
-    // and the old password no longer opens it.
-    expect(screen.getByTestId("sync-enrolled").textContent).toContain("replaced");
+    const alert = await screen.findByTestId("sync-enrol-error");
+    expect(alert.getAttribute("data-kind")).toBe("lever_already_enrolled");
+    expect(alert.textContent).toContain(
+      "already has an encryption password",
+    );
+    // And it says what the user still HAS — the corpus — not only that it failed.
+    expect(alert.textContent).toContain("losing access");
+    expect(screen.queryByTestId("sync-enrolled")).toBeNull();
   });
 
   /**
@@ -405,7 +409,6 @@ describe("SyncSection — the enrolment form", () => {
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     mockedEnrol.mockResolvedValue({
       enrolled: true,
-      replaced: false,
       ownerHint: "usr_1",
       keyHeldInSession: true,
     });
@@ -454,7 +457,6 @@ describe("SyncSection — the enrolment form", () => {
       "enrolled",
       "keyHeldInSession",
       "ownerHint",
-      "replaced",
     ]);
     consoleSpy.mockRestore();
     logSpy.mockRestore();
@@ -463,7 +465,6 @@ describe("SyncSection — the enrolment form", () => {
   it("does NOT re-send the password on a second enrol — the field was emptied", async () => {
     mockedEnrol.mockResolvedValue({
       enrolled: true,
-      replaced: false,
       ownerHint: "usr_1",
       keyHeldInSession: true,
     });
@@ -482,7 +483,7 @@ describe("SyncSection — the enrolment form", () => {
     expect(mockedEnrol.mock.calls[1]).toEqual([""]);
   });
 
-  it("renders each of the eight enrolment refusals as its own sentence", async () => {
+  it("renders each of the nine enrolment refusals as its own sentence", async () => {
     const cases: Array<[string, string]> = [
       ["lever_bad_password", "That password is too short — at least 8 characters."],
       ["lever_not_paired", "This device is not paired with a lever deployment, so pair it first."],
@@ -494,6 +495,10 @@ describe("SyncSection — the enrolment form", () => {
         "Lever rejected this device's credential, so it must pair again.",
       ],
       ["lever_enrol_forbidden", "This device has no user on the deployment, so it cannot enrol."],
+      [
+        "lever_already_enrolled",
+        "This account already has an encryption password, so this build cannot replace it without losing access to what is already sealed under it.",
+      ],
       ["lever_unreachable", "The deployment could not be reached."],
     ];
     for (const [kind, heading] of cases) {

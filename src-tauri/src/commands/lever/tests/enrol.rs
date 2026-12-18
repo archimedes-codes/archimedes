@@ -91,7 +91,8 @@ fn vault_miss() -> VaultRead {
 }
 
 /// The same row AFTER a wrap was stored — the one difference is the flag, which is
-/// what the outcome's `replaced` reads.
+/// what the enrolment REFUSAL reads (`AlreadyEnrolled`), so this is the row a second
+/// enrolment meets.
 fn vault_hit() -> VaultRead {
     VaultRead {
         has_vault_key: true,
@@ -150,11 +151,6 @@ struct RecordingVaulter {
     read_ran: Mutex<bool>,
     /// The row's answer on the read. `Err` drives the remote-refusal arms.
     read_error: Option<LeverEnrolError>,
-    /// The row a LATER read answers, once one is set — a re-enrol test has to see a
-    /// row whose flag flipped, because `has_vault_key` is what the outcome's `replaced`
-    /// reads and a fake that answered the same row twice could not tell the two cases
-    /// apart.
-    next_read: Mutex<Option<VaultRead>>,
 }
 
 impl RecordingVaulter {
@@ -164,13 +160,7 @@ impl RecordingVaulter {
             written: Mutex::new(None),
             read_ran: Mutex::new(false),
             read_error: None,
-            next_read: Mutex::new(None),
         })
-    }
-
-    /// The row a LATER read answers.
-    fn then(&self, read: VaultRead) {
-        *self.next_read.lock().expect("the next-read slot") = Some(read);
     }
 
     /// The same, but the read fails with `error` — the two remote-refusal arms.
@@ -180,7 +170,6 @@ impl RecordingVaulter {
             written: Mutex::new(None),
             read_ran: Mutex::new(false),
             read_error: Some(error),
-            next_read: Mutex::new(None),
         })
     }
 
@@ -198,12 +187,7 @@ impl Vaulter for RecordingVaulter {
         *self.read_ran.lock().expect("the read flag") = true;
         match &self.read_error {
             Some(error) => Err(clone_enrol_error(error)),
-            None => {
-                // THE PENDING ROW WINS AND IS CLEARED, so a test can stage exactly one
-                // changed read rather than reconfiguring the fake.
-                let staged = self.next_read.lock().expect("the next-read slot").take();
-                Ok(staged.unwrap_or_else(|| self.read.clone()))
-            }
+            None => Ok(self.read.clone()),
         }
     }
 
@@ -414,7 +398,6 @@ fn the_key_the_command_seals_is_the_key_the_session_store_holds() {
     let outcome = outcome.expect("the enrolment works");
 
     assert!(outcome.enrolled, "a wrap was stored");
-    assert!(!outcome.replaced, "the row had no wrap before this call");
     assert_eq!(
         outcome.owner_hint, OWNER,
         "sealed under the credential's owner"
@@ -493,7 +476,6 @@ fn no_password_key_or_blob_is_written_to_disk() {
     // none of them a key, a blob or a password.
     let outcome = LeverEnrolOutcome {
         enrolled: true,
-        replaced: false,
         owner_hint: OWNER.to_string(),
         key_held_in_session: true,
     };
@@ -507,8 +489,8 @@ fn no_password_key_or_blob_is_written_to_disk() {
     keys.sort();
     assert_eq!(
         keys,
-        vec!["enrolled", "keyHeldInSession", "ownerHint", "replaced"],
-        "four keys and none of them a secret"
+        vec!["enrolled", "keyHeldInSession", "ownerHint"],
+        "three keys and none of them a secret"
     );
     assert!(
         !serde_json::to_string(&wire)
@@ -609,49 +591,77 @@ fn the_wrap_seals_the_random_key_at_the_rows_own_salt_and_count() {
     );
 }
 
-/// A re-enrol over an EXISTING wrap answers `replaced: true`, and the store holds the
-/// NEW key rather than the old one — because a re-enrol at a new password seals a new
-/// `WK`, and the old one is then the wrong key for every record sealed from now on.
+/// A re-enrol over an EXISTING wrap is REFUSED, and the stored wrap is untouched.
+///
+/// ⚠ **THIS TEST IS THE FIX FOR A DATA-LOSS DEFECT.** `seal_and_store_wrap` used to
+/// mint a fresh vault key unconditionally and PUT it over the old wrap, so a second
+/// enrolment at a new password replaced the key every existing record was sealed
+/// under. Lever never returns `wrapped_key` (ADR 0149's first limit), so nothing
+/// could recover the old key, and lever has no delete verb and no GC — the records
+/// stayed on the server unreadable by anyone. The refusal is the fix; the assertion
+/// that the wire carried NO Put is what makes it non-vacuous.
 #[test]
-fn a_re_enrol_replaces_the_wrap_and_the_key_with_it() {
+fn a_re_enrol_over_an_existing_wrap_is_refused_and_the_wrap_is_untouched() {
+    let fixture = Fixture::new();
+    // ⚠ A DISTINCT OWNER, and it is the fix for a measured flake rather than tidiness:
+    // `VAULT_KEYS` is a process-global `OnceLock`, so `set_vault_key` only sets it ONCE
+    // and a key a SIBLING test put under `OWNER` is still there when this test reads.
+    // Asserting "no key is held under OWNER" would then redden on another test's key —
+    // and it did, in the full run but not in isolation. A unique owner cannot be another
+    // test's, so the assertion below is about THIS call.
+    const ONLY_OWNER: &str = "usr_re_enrol_refusal_owner";
+    fixture.pair(ONLY_OWNER);
+    // The fake answers a row that ALREADY has a wrap, which is the state a second
+    // enrolment — or a first one against an account enrolled on another device —
+    // meets.
+    let vaulter = RecordingVaulter::new(vault_hit());
+
+    let _key_guard = key_slot_guard();
+    let _vaulter_guard = slot_guard();
+    let outcome = enrol_through(&fixture.credential_dir, PASSWORD, vaulter.clone());
+    let error = outcome.expect_err("an existing wrap is refused, not replaced");
+
+    assert_eq!(
+        error.kind(),
+        "lever_already_enrolled",
+        "its own kind, so the panel can tell a user why the form is refusing"
+    );
+    assert!(
+        take_vault_key(ONLY_OWNER).is_none(),
+        "no key was sealed or stored for this owner — the refusal fires before \
+         `new_vault_key` and before the store write"
+    );
+    assert!(
+        vaulter.written().is_none(),
+        "NOTHING was PUT: a replacement blob would have orphaned every record sealed \
+         under the old key, and lever has no route that could ever hand it back"
+    );
+}
+
+/// A FIRST enrolment still works — the refusal above must not have swallowed the
+/// ordinary path. Paired with the test above, the pair pins that the branch is on
+/// the ROW'S state (`has_vault_key`) and not on "an enrolment happened".
+#[test]
+fn a_first_enrolment_against_a_miss_still_seals_and_stores() {
     let fixture = Fixture::new();
     fixture.pair(OWNER);
-    // ⚠ THE FAKE STARTS ON A MISS, exactly as a real install does, and the SECOND read is
-    // the one staged to have a wrap — because `has_vault_key` is the row's state BEFORE
-    // the call and a fake that answered a hit twice would report `replaced: true` both
-    // times and prove nothing about the flag.
     let vaulter = RecordingVaulter::new(vault_miss());
 
-    let (first_outcome, first_held) = enrol_key_slot!(&fixture, PASSWORD, vaulter.clone());
-    let first = first_outcome.expect("the first enrolment");
-    assert!(!first.replaced, "the row had no wrap");
-    // ⚠ THE FIRST KEY IS READ INSIDE ITS OWN WINDOW, on the reason [`enrol_key_slot`] gives:
-    // the slot is a process-global and the tests run concurrently, so a read taken outside
-    // the window can land on another test's key.
-    let first_key = first_held.expect("and the first key is held");
-
-    // THE SECOND ENROLMENT, over a row that already has a wrap. ⚠ THE FAKE'S READ IS
-    // RE-STAGED FIRST, because a fake that answered the same row twice would report
-    // `replaced: false` both times and this test would prove nothing about the flag.
-    vaulter.then(vault_hit());
-    let (second_outcome, second_held) = enrol_key_slot!(&fixture, PASSWORD, vaulter.clone());
-    let second = second_outcome.expect("the second enrolment");
-    assert!(second.replaced, "the row DID have a wrap this time");
-    let second_key = second_held.expect("and a key is held");
-
-    assert_ne!(
-        first_key, second_key,
-        "the store holds the NEW key — `new_vault_key` runs once per call and the old \
-         one is stale"
-    );
-    // And the row the SECOND call wrote opens at the SECOND key, so the store and the
-    // server agree after a re-enrol rather than disagreeing silently.
-    let written = vaulter.written().expect("the second PUT ran");
+    let (outcome, held) = enrol_key_slot!(&fixture, PASSWORD, vaulter.clone());
+    let outcome = outcome.expect("a first enrolment works");
+    assert!(outcome.enrolled);
+    let key = held.expect("and the key is held for the session");
     assert_eq!(
-        seal::vault_unwrap(OWNER, SALT, ITERATIONS, PASSWORD, &written.wrapped_key)
-            .expect("the second wrap opens"),
-        second_key,
-        "the row and the store agree after a re-enrol"
+        seal::vault_unwrap(
+            OWNER,
+            SALT,
+            ITERATIONS,
+            PASSWORD,
+            &vaulter.written().expect("a PUT ran").wrapped_key
+        )
+        .expect("the wrap opens"),
+        key,
+        "the row and the store agree"
     );
 }
 
@@ -1192,7 +1202,6 @@ fn the_credential_reader_answers_the_two_empty_states() {
 fn the_enrol_outcome_serializes_in_camel_case() {
     let outcome = LeverEnrolOutcome {
         enrolled: true,
-        replaced: true,
         owner_hint: OWNER.to_string(),
         key_held_in_session: true,
     };
@@ -1200,7 +1209,6 @@ fn the_enrol_outcome_serializes_in_camel_case() {
         serde_json::to_value(&outcome).expect("serializes"),
         serde_json::json!({
             "enrolled": true,
-            "replaced": true,
             "ownerHint": OWNER,
             "keyHeldInSession": true,
         }),
