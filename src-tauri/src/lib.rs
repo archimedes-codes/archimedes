@@ -972,7 +972,15 @@ pub fn run() {
             // handle is dropped on purpose — the loop is a daemon with nothing to
             // cancel it, and a stored `JoinHandle` would only invite a `join().await`
             // that never returns.
-            if let Err(reason) = lever::sync_loop::install(lever_config_dir) {
+            // ⚠ THE LIVE `Arc<Db>` IS PASSED RATHER THAN RE-OPENED: `Db::open` runs the
+            // full migration set, so a loop that opened its own connection re-ran them
+            // against the file the UI is writing on every tick. `state` is the same
+            // handle `app.manage(db)` stored above and the retention loop is given.
+            let lever_db = app
+                .state::<std::sync::Arc<crate::storage::Db>>()
+                .inner()
+                .clone();
+            if let Err(reason) = lever::sync_loop::install(lever_config_dir, lever_db) {
                 crate::agent::debuglog::log(&format!(
                     "lever sync: not started ({reason}) — the app is unaffected"
                 ));

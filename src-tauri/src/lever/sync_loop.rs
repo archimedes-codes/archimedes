@@ -327,14 +327,22 @@ pub struct SyncLoop {
     watcher: Arc<std::sync::Mutex<SettingsWatcher>>,
     /// Where the settings document is read from.
     config_dir: std::path::PathBuf,
+    /// ⚠ **THE LIVE DATABASE HANDLE, AND IT IS A HANDLE RATHER THAN A PATH.** The corpus
+    /// cycle used to `Db::open` the file itself on every tick, and `Db::open` runs the
+    /// FULL migration set — so a loop on a 120-second cadence re-ran the migrations
+    /// against the file the UI is writing, forever. Handing it the one `Arc<Db>` that
+    /// `lib.rs` already `manage`s (the same value the retention loop is given) means the
+    /// migrations run once, at startup, on the connection everything else uses.
+    db: Arc<crate::storage::Db>,
 }
 
 impl SyncLoop {
-    /// A loop over `config_dir`.
-    pub fn new(config_dir: std::path::PathBuf) -> Self {
+    /// A loop over `config_dir` and the live database handle.
+    pub fn new(config_dir: std::path::PathBuf, db: Arc<crate::storage::Db>) -> Self {
         Self {
             watcher: Arc::new(std::sync::Mutex::new(SettingsWatcher::new())),
             config_dir,
+            db,
         }
     }
 
@@ -510,9 +518,12 @@ impl SyncLoop {
             return None;
         }
         let vault_key = crate::commands::lever::take_vault_key(owner_hint)?;
-        let dir = store::credential_dir()?;
-        let db = crate::storage::Db::open(&dir.join("archimedes.db")).ok()?;
-        match crate::lever::sync::run_once(&db, client, owner_hint, vault_key, Trigger::Cycle).await
+        // ⚠ THE HANDED HANDLE, NOT A SECOND `Db::open`. `Db::open` runs the whole
+        // migration set on every call, so re-opening here re-ran them against the file
+        // the UI is writing on every tick of a 120-second cadence. One `Arc<Db>` is
+        // managed by `lib.rs` and shared with every other writer.
+        match crate::lever::sync::run_once(&self.db, client, owner_hint, vault_key, Trigger::Cycle)
+            .await
         {
             Ok(outcome) => Some(outcome),
             Err(error) => {
@@ -574,8 +585,11 @@ impl SyncLoop {
 /// guarantee the check was there for (`tokio::spawn` must never be reached with no
 /// reactor) and stops it reading "no runtime entered on THIS thread" as "no runtime
 /// exists".
-pub fn install(config_dir: std::path::PathBuf) -> Result<tokio::task::JoinHandle<()>, String> {
-    let handle = spawn_on_runtime(loop_runtime(), sync_loop_for(config_dir))
+pub fn install(
+    config_dir: std::path::PathBuf,
+    db: Arc<crate::storage::Db>,
+) -> Result<tokio::task::JoinHandle<()>, String> {
+    let handle = spawn_on_runtime(loop_runtime(), sync_loop_for(config_dir, db))
         // ⚠ THE SENTENCE IS WRITTEN HERE AND ONCE, and it names BOTH probes rather than
         // the current one alone: the old sentence ("no tokio runtime is current") was
         // true of every production start, because the setup thread never has a current
@@ -598,8 +612,8 @@ pub fn install(config_dir: std::path::PathBuf) -> Result<tokio::task::JoinHandle
 
 /// The loop, built from a config dir — the half [`install`] and the tests share, so
 /// neither has to know what the other is doing with it.
-fn sync_loop_for(config_dir: std::path::PathBuf) -> SyncLoop {
-    SyncLoop::new(config_dir)
+fn sync_loop_for(config_dir: std::path::PathBuf, db: Arc<crate::storage::Db>) -> SyncLoop {
+    SyncLoop::new(config_dir, db)
 }
 
 /// The runtime the loop is handed: the CURRENT one when there is one, Tauri's singleton
@@ -704,6 +718,17 @@ mod tests {
     use crate::config::{LeverSettings, Settings};
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    /// A live `Arc<Db>` for the loop's `corpus_cycle` to be handed, in the dir the
+    /// tempdir fixture owns.
+    ///
+    /// ⚠ THE LOOP NO LONGER OPENS ITS OWN CONNECTION — it is handed this one, which is
+    /// the fix for a tick that re-ran the whole migration set on every 120-second
+    /// cadence against the file the UI is writing. A test that never reaches
+    /// `corpus_cycle` still needs one because `SyncLoop` holds it.
+    fn test_db(dir: &std::path::Path) -> Arc<crate::storage::Db> {
+        Arc::new(crate::storage::Db::open(&dir.join("archimedes.db")).expect("a db opens"))
+    }
+
     /// The three flags a test turns on, so no assertion can pass on the default.
     fn on() -> LeverSettings {
         LeverSettings {
@@ -756,7 +781,7 @@ mod tests {
     #[tokio::test]
     async fn a_disabled_device_sends_nothing_and_that_is_the_fresh_install_default() {
         let dir = tempfile::tempdir().expect("a temp dir");
-        let sync_loop = SyncLoop::new(dir.path().to_path_buf());
+        let sync_loop = SyncLoop::new(dir.path().to_path_buf(), test_db(dir.path()));
 
         // `load_settings` WRITES the defaults on a missing file, which is the fresh
         // install's real first-run behaviour.
@@ -997,9 +1022,11 @@ mod tests {
             .build()
             .expect("a runtime");
         runtime.block_on(async move {
-            let handle =
-                spawn_on_runtime(Some(tauri_handle), sync_loop_for(dir.path().to_path_buf()))
-                    .expect("a handle to a runtime is enough to start the loop");
+            let handle = spawn_on_runtime(
+                Some(tauri_handle),
+                sync_loop_for(dir.path().to_path_buf(), test_db(dir.path())),
+            )
+            .expect("a handle to a runtime is enough to start the loop");
             witness::assert_a_task_is_running(&handle);
             drop(handle);
         });
@@ -1038,7 +1065,14 @@ mod tests {
         // that is never accepted is a panic.
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let dir = std::env::temp_dir();
-            crate::lever::sync_loop::install(dir)
+            // ⚠ `install` TAKES THE LIVE HANDLE NOW, and this probe is about the RUNTIME
+            // arm, not the database: a tempdir it owns keeps the connection off any real
+            // file, and the loop never reaches `corpus_cycle` on this path.
+            let db = Arc::new(
+                crate::storage::Db::open(&dir.join("archimedes-install-probe.db"))
+                    .expect("a db opens"),
+            );
+            crate::lever::sync_loop::install(dir, db)
         }));
         let installed = match outcome {
             Ok(result) => result,
@@ -1065,7 +1099,10 @@ mod tests {
         // state in which a loop cannot start, and it answers an `Err` sentence rather than
         // reaching `tokio::spawn` (which would panic). This is the arm the fix keeps.
         let dir = tempfile::tempdir().expect("a temp dir");
-        let declined = spawn_on_runtime(None, sync_loop_for(dir.path().to_path_buf()));
+        let declined = spawn_on_runtime(
+            None,
+            sync_loop_for(dir.path().to_path_buf(), test_db(dir.path())),
+        );
         assert!(
             declined.is_none(),
             "no runtime handle means no loop, and the caller logs it"
@@ -1080,12 +1117,16 @@ mod tests {
             .build()
             .expect("a runtime");
         runtime.block_on(async {
-            let handle = crate::lever::sync_loop::install(dir.path().to_path_buf())
-                .expect("inside a runtime the loop starts");
+            let handle =
+                crate::lever::sync_loop::install(dir.path().to_path_buf(), test_db(dir.path()))
+                    .expect("inside a runtime the loop starts");
             handle.abort();
         });
 
-        let sync_loop = SyncLoop::new(dir.path().join("nope").join("settings.json"));
+        let sync_loop = SyncLoop::new(
+            dir.path().join("nope").join("settings.json"),
+            test_db(dir.path()),
+        );
         let tick = runtime.block_on(sync_loop.tick());
         assert_eq!(
             tick,
@@ -1139,7 +1180,7 @@ mod tests {
     #[tokio::test]
     async fn a_tick_on_an_unkeyed_device_reports_the_settings_arm_and_not_the_corpus_arm() {
         let dir = tempfile::tempdir().expect("a temp dir");
-        let sync_loop = SyncLoop::new(dir.path().to_path_buf());
+        let sync_loop = SyncLoop::new(dir.path().to_path_buf(), test_db(dir.path()));
 
         // (1) THE FRESH-INSTALL DEFAULT: disabled, so nothing is sent and no cycle runs.
         let tick = sync_loop.tick().await;
@@ -1173,6 +1214,37 @@ mod tests {
             keyless.is_none(),
             "the restart state is real: a key lives in memory only, so an unknown user \
              holds nothing"
+        );
+    }
+
+    /// ⚠ **THE LOOP USES THE HANDLE IT WAS GIVEN AND NEVER OPENS A SECOND CONNECTION.**
+    ///
+    /// The corpus cycle used to `Db::open` `archimedes.db` itself on every tick, and
+    /// `Db::open` runs the FULL migration set (`storage/db/mod.rs::open` — the
+    /// drop-migration and the gates are the expensive writes). On a 120-second cadence
+    /// that re-ran the migrations forever against the file the UI is writing. The loop
+    /// now holds one `Arc<Db>`, the same value `lib.rs` `manage`s and the retention loop
+    /// is given, so the migrations run once at startup.
+    ///
+    /// ⚠ **WHAT THIS PROVES, AND WHAT IT DOES NOT.** `Arc::ptr_eq` proves the loop holds
+    /// the SAME pointer rather than a second handle to the same path — which is the whole
+    /// of the field's contract, and the half a test can reach without a socket: driving
+    /// `corpus_cycle` for real needs a paired credential on disk, a held vault key and a
+    /// server, and none of those belong in a unit test. The OTHER half — that
+    /// `corpus_cycle` passes THIS field to `run_once` and never calls `Db::open` — is
+    /// `grep -c 'Db::open' src-tauri/src/lever/sync_loop.rs` in production code reading
+    /// **zero** (the remaining hits are this test's fixtures and the doc comments), which
+    /// is a fact about the file and would be a source-text pin if written as a test.
+    #[test]
+    fn the_loop_holds_the_handle_it_was_given_and_not_a_second_connection() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let handed = test_db(dir.path());
+
+        let sync_loop = SyncLoop::new(dir.path().to_path_buf(), Arc::clone(&handed));
+
+        assert!(
+            Arc::ptr_eq(&sync_loop.db, &handed),
+            "the loop holds the SAME `Arc<Db>` it was handed, not a second handle"
         );
     }
 

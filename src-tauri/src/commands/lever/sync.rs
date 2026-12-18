@@ -45,7 +45,6 @@ use crate::commands::lever::enrol::{
 use crate::commands::lever::LeverCredentialDir;
 use crate::lever::client::types::{LeverError, VaultRead};
 use crate::lever::crypto::VAULT_KEY_SIZE;
-use crate::lever::store;
 use crate::lever::sync::{run, run_once, SyncError, Trigger};
 use crate::storage::Db;
 
@@ -324,9 +323,9 @@ impl SyncDriver for HttpDriver {
     ) -> Result<LeverSyncOutcome, LeverSyncError> {
         // ⚠ THE OWNER IS READ HERE AND NOT IN THE BODY, because the body's step (3) has
         // to decide whether a wrap is stored before a key can even be looked for, and the
-        // owner is the key it is looked up under. Two reads of one file is the cheaper of
-        // the two available evils; the alternative is a credential type crossing the
-        // seam, which would put a TOKEN in a test's hands.
+        // owner is the key it is looked up under. The credential is read ONCE and reused
+        // below for the client — a second `store::load` of the same file bought nothing
+        // and cost a second read of a 0600 secret on a path a user can hit repeatedly.
         let owner = require_credential(credential_dir)?;
         // ⚠ THE KEY COMES OUT OF THE SESSION STORE AND GOES STRAIGHT INTO THE ENGINE.
         // It is not logged, not stored further, not in the outcome, and not in a local
@@ -345,10 +344,11 @@ impl SyncDriver for HttpDriver {
             .map_err(|error| {
                 LeverSyncError::Unreachable(format!("no runtime could be built: {error}"))
             })?;
+        // ⚠ THE CLIENT IS BUILT FROM THE CREDENTIAL ALREADY IN HAND — `require_credential`
+        // above read it, so a second `store::load` of the same file was a second read of
+        // a 0600 secret that bought nothing.
+        let client = run::client_for(&owner).ok_or(LeverSyncError::NotPaired)?;
         let outcome = runtime.block_on(async {
-            let stored = store::load(&store::credential_path_in(credential_dir))
-                .ok_or(LeverSyncError::NotPaired)?;
-            let client = run::client_for(&stored).ok_or(LeverSyncError::NotPaired)?;
             run_once(db, &client, &owner.owner_hint, vault_key, mode.into())
                 .await
                 .map_err(LeverSyncError::from)
