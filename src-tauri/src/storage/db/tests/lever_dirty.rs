@@ -525,3 +525,116 @@ fn a_session_reorder_is_local_layout_and_marks_nothing() {
          marks nothing; the queue held {held:?}"
     );
 }
+
+/// EVERY writer of a column `apply_stage` writes back MARKS the stage dirty.
+///
+/// THE DEFECT THIS PINS: `stages.rs` marked only `create_stage` and `rename_stage`,
+/// so the four setters the Tauri commands wire — `set_stage_skill`, `set_stage_next`,
+/// `set_stage_auto`, `set_stage_prompt_prefix` — left the queue empty. The concrete
+/// wrong outcome: a column configured on one device (a Skill, an edge graph, the
+/// auto-advance flag, a prompt prefix) is invisible to the other, whose cards then
+/// run the OLD configuration — and `create_task` ERRORS on an absent `stage_slug`,
+/// the same failure shape `create_stage`'s marker exists to prevent.
+///
+/// ⚠ `set_stage_position` and `reorder_stages` are deliberately NOT in this table:
+/// `apply_stage`'s never-write list keeps `sort_order` local, and the canvas
+/// coordinates are machine-local layout under lever's "client's boundary" — the
+/// negative pin below says so, so the next reader cannot "fix" them back.
+#[test]
+fn every_stage_column_writer_marks_the_stage_dirty() {
+    /// One writer, named for the message, behind a `fn` pointer so the table below
+    /// stays a list of names rather than four inlined closures.
+    type Writer = (&'static str, fn(&Db, &str));
+
+    let writers: [Writer; 4] = [
+        ("skill", |db, slug| {
+            db.set_stage_skill("/space/one", slug, Some("research"))
+                .expect("set_stage_skill");
+        }),
+        ("next", |db, slug| {
+            // The edge must name a column THIS Space has, and the writer validates
+            // that before writing — so the fixture's second column is the edge.
+            db.create_stage("/space/one", "doing", "Doing", None)
+                .expect("create_stage");
+            db.clear_dirty(
+                &db.take_dirty(10)
+                    .expect("the queue reads")
+                    .iter()
+                    .map(|(id, _)| id.as_str())
+                    .collect::<Vec<_>>(),
+            )
+            .expect("the drain");
+            let next: Vec<String> = vec!["doing".to_string()];
+            let outcomes: Vec<Option<String>> = vec![None];
+            db.set_stage_next("/space/one", slug, &next, &outcomes)
+                .expect("set_stage_next");
+        }),
+        ("auto", |db, slug| {
+            db.set_stage_auto("/space/one", slug, true)
+                .expect("set_stage_auto");
+        }),
+        ("prompt_prefix", |db, slug| {
+            db.set_stage_prompt_prefix("/space/one", slug, Some("go "))
+                .expect("set_stage_prompt_prefix");
+        }),
+    ];
+
+    for (name, write) in writers {
+        let (_dir, db) = fresh();
+        db.create_stage("/space/one", "todo", "To do", None)
+            .expect("create_stage");
+        // Drain the queue the fixtures left behind, so the assertion below is about
+        // THIS writer's mark and not `create_stage`'s.
+        db.clear_dirty(
+            &db.take_dirty(10)
+                .expect("the queue reads")
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+        )
+        .expect("the drain");
+
+        write(&db, "todo");
+
+        let taken = db.take_dirty(10).expect("the queue reads");
+        let expected = stage_record_id("/space/one", "todo").expect("the id builds");
+        assert!(
+            taken.iter().any(|(id, _)| *id == expected),
+            "the `{name}` writer marks the stage dirty — the queue held {taken:?}, and \
+             an unmarked edit leaves the other device on the old column configuration"
+        );
+    }
+}
+
+/// ⚠ THE NEGATIVE, so the next reader cannot "fix" local layout back: `set_stage_position`
+/// writes the canvas coordinates and `reorder_stages` writes `sort_order`, and BOTH are
+/// machine-local — `apply_stage` never writes `sort_order`, and lever's design puts the
+/// canvas coordinates under "client's boundary" (the machine, not the server, owns the
+/// arrangement). Neither write may leave a marker in the queue.
+#[test]
+fn a_stage_layout_write_is_local_and_marks_nothing() {
+    let (_dir, db) = fresh();
+    db.create_stage("/space/one", "todo", "To do", None)
+        .expect("create_stage");
+    db.clear_dirty(
+        &db.take_dirty(10)
+            .expect("the queue reads")
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+    )
+    .expect("the drain");
+
+    db.set_stage_position("/space/one", "todo", Some((1.5, -2.5)))
+        .expect("set_stage_position");
+    let slugs = vec!["todo".to_string()];
+    db.reorder_stages("/space/one", &slugs)
+        .expect("reorder_stages");
+
+    let taken = db.take_dirty(10).expect("the queue reads");
+    assert!(
+        taken.is_empty(),
+        "the canvas coordinates and `sort_order` are local layout — `apply_stage` never \
+         writes them back, so neither a drag nor a canvas move marks; the queue held {taken:?}"
+    );
+}

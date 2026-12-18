@@ -132,6 +132,13 @@ impl Db {
             "UPDATE stages SET on_enter_skill = ?3 WHERE space_path = ?1 AND slug = ?2",
             params![space_path, slug, skill],
         )?;
+        // THE SYNC MARKER, under the same guard as the UPDATE: `on_enter_skill` is a
+        // column `apply_stage` writes back, so a Skill a second device never hears
+        // about leaves its Sessions launching from the WRONG column configuration —
+        // the failure shape `create_stage`'s marker exists to prevent. The pre-check
+        // above already refused an absent slug, so the row being marked exists.
+        let record = stage_record_id(space_path, slug)?;
+        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
         stage_row_by_slug(&guard, space_path, slug)
     }
 
@@ -215,6 +222,12 @@ impl Db {
              WHERE space_path = ?1 AND slug = ?2",
             params![space_path, slug, encoded, encoded_outcomes],
         )?;
+        // THE SYNC MARKER, under the same guard as the UPDATE: `next_slugs` and
+        // `next_outcomes` are a POSITIONAL PAIR and `apply_stage` writes both back —
+        // a graph a second device never hears about is a workflow that silently shrank
+        // there, the failure ADR 0099 refuses twice.
+        let record = stage_record_id(space_path, slug)?;
+        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
         stage_row_by_slug(&guard, space_path, slug)
     }
 
@@ -252,6 +265,11 @@ impl Db {
             "UPDATE stages SET auto = ?3 WHERE space_path = ?1 AND slug = ?2",
             params![space_path, slug, auto],
         )?;
+        // THE SYNC MARKER, under the same guard as the UPDATE: `auto` is a column
+        // `apply_stage` writes back, so a flag a second device never hears about
+        // leaves its cards advancing by hand where this board advances itself.
+        let record = stage_record_id(space_path, slug)?;
+        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
         stage_row_by_slug(&guard, space_path, slug)
     }
 
@@ -290,6 +308,11 @@ impl Db {
             "UPDATE stages SET prompt_prefix = ?3 WHERE space_path = ?1 AND slug = ?2",
             params![space_path, slug, prefix],
         )?;
+        // THE SYNC MARKER, under the same guard as the UPDATE: `prompt_prefix` is a
+        // column `apply_stage` writes back, so a prefix a second device never hears
+        // about leaves its Sessions launching WITHOUT the text this column says.
+        let record = stage_record_id(space_path, slug)?;
+        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
         stage_row_by_slug(&guard, space_path, slug)
     }
 
