@@ -23,23 +23,28 @@ defect it was proposed for — see the corrected reason at the instrument paragr
 **Four entries were closed on 2026-12-10** —
 three this repo plus `tool_child_reads_eof_on_closed_stdin` in the engine, and the
 engine's `a_slow_stream_completes_but_a_silent_stream_errors` alongside it (named
-below because its entry is still here, but its test does not run from this
-checkout) — after a claim that they "need an owner" turned out to be a scheduling
+below because its entry is still here, and its test has SINCE moved into this checkout — see the
+`a_slow_stream_completes_but_a_silent_stream_errors` entry) — after a claim that they "need an owner"
+turned out to be a scheduling
 gap rather than a technical wall. **Count them from the `— FIXED` / `— DELETED`
 markers rather than from this sentence**, and note the two pre-existing `**FIXED**`
 entries further down (`WebSearchSection`, `MessageBubble`) are not from this
 pass. That counting rule is the reason the fourth fixed entry —
-`lever::notify::tests::a_disabled_device_installs_nothing_and_sends_nothing` — carries no `— FIXED`
-marker: it is a `src-tauri` in-crate fix belonging to neither the three-entries list below nor the
-product-bug one, so it sits below both as a named, evidenced block rather than a bulleted marker that
+`lever::notify::tests::a_disabled_device_installs_nothing_and_sends_nothing` — carries no such marker
+(it belongs to neither the two-entries list below nor the product-bug one, so it sits below both as a named, evidenced block rather than a bulleted marker that
 would inflate the count this sentence tells you to take from the markers.
 
 **Check the entry's own status
 before re-running anything** — a fixed flake that reddens again is a NEW incident,
 not the old one, and the fix is in the commit named in the entry.
 
-The three test-side flakes fixed on the 2026-12-10 pass and still live HERE (the two engine-side ones are
-in `archimedes-codes/fulcrum`, whose tests do not run from this checkout at all):
+The two test-side flakes fixed on the 2026-12-10 pass and still live HERE, plus the one product-bug
+entry immediately below them. (The engine-side ones are engine-side no longer in the sense that used to
+be claimed: the engine MOVED INTO this repo, so the parenthetical that used to sit here — "in
+`archimedes-codes/fulcrum`, whose tests do not run from this checkout at all" — is stale, and the honest
+split is in the `a_slow_stream_completes_but_a_silent_stream_errors` entry: its test now lives at
+`crates/archimedes-codes-harness-core/src/harness/provider/transport.rs` and DOES run here, while
+`tool_child_reads_eof_on_closed_stdin` is deleted rather than relocated.)
 
 - **`update_release_notes::a_slow_response_times_out_to_no_body_within_the_bound`
   — FIXED, and the fix is an injected bound rather than a wider ceiling.** It ran

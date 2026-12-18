@@ -83,19 +83,30 @@ has built one.
 
 ## 3. `turn_capped` does not retire a pending retry report
 
-`retire_pending_report()` has exactly **one** production call site — `handle_truncated_turn`. The turn-cap
-route (`loop.rs`, `self.emit(RpcEvent::turn_capped)` then `settle_error`) has no such call, so a turn that
-retried and then hit its own turn bound leaves the report outstanding **within that prompt**. What that used
-to mean for the **next** prompt no longer holds: `RetryPolicy::reset_for_prompt` runs at the top of
-`begin_turn` in both loops (§4), so the next prompt's `note_success()` can no longer inherit the
-outstanding report and emit a stale `auto_retry_end { success: true }` — the cross-prompt success is
-prevented by the per-prompt reset. What remains open is narrower: the cap route itself still does not call
-`retire_pending_report`, so the pending report is never closed by the cap route's own settle. Any
-same-prompt dangling-notice concern stays a separate accepted gap.
+`retire_pending_report()` has exactly **TWO** production call sites at HEAD — both named
+`handle_truncated_turn`, one per loop: `crates/archimedes-codes-harness-core/src/harness/agent_loop.rs`
+(the CORE `CoreAgentLoop`) and `crates/archimedes-codes-harness-worker/src/harness/loop/turn.rs` (the
+Worker's). Measured with `grep -rn retire_pending_report --include=*.rs crates/`: **9 hits**, of which
+exactly TWO are calls — `agent_loop.rs` and `turn.rs`, both `self.retry.retire_pending_report()` inside
+`handle_truncated_turn` — and the other seven are the `pub fn` definition, `retry.rs`'s inline
+`#[cfg(test)]` test's three calls, and two doc comments. Nothing else calls it.
+(The earlier "exactly one production call site" was FALSE — it counted one loop.) **The turn-cap route has
+no such call in EITHER loop**, not just the one this section used to name: the CORE cap guard in
+`agent_loop.rs`'s `handle_turn` (`state.identical_refusal_runs >= MAX_IDENTICAL_REFUSAL_RUNS` →
+`self.emit(RpcEvent::turn_capped)` → `settle_error`) and the Worker's identical guard in `loop.rs` both
+reach `settle_error` with no retire, so a turn that retried and then hit its own turn bound leaves the
+report outstanding **within that prompt**. What that used to mean for the **next** prompt no longer holds:
+`RetryPolicy::reset_for_prompt` runs at the top of `begin_turn` in both loops (§4), so the next prompt's
+`note_success()` can no longer inherit the outstanding report and emit a stale
+`auto_retry_end { success: true }` — the cross-prompt success is prevented by the per-prompt reset. What
+remains open is narrower: the cap route ITSELF still does not call `retire_pending_report`, in either
+loop, so the pending report is never closed by the cap route's own settle. Any same-prompt
+dangling-notice concern stays a separate accepted gap.
 
-Left deliberately, and RECORDED HERE rather than in the code: `retire_pending_report()` still has exactly
-**one** production call site, and this branch deliberately did not widen it. The cancel settles and the
-mid-stream-error settle reach the same pending-report state and are deliberately out of scope. That used to
+Left deliberately, and RECORDED HERE rather than in the code: `retire_pending_report()` is still called
+from exactly those **two** production sites, and this branch deliberately did not widen it. The cancel
+settles and the mid-stream-error settle reach the same pending-report state and are deliberately out of
+scope. That used to
 be declared in `retire_pending_report`'s own docblock as a "SCOPE, deliberately narrow" paragraph; the
 branch DELETED that paragraph, and its corrected docblock now reads close to the opposite of a
 narrow-scope claim — it argues the retire is still load-bearing precisely for the CLOSE FRAME its caller
@@ -122,15 +133,32 @@ and `a_clean_prompt_does_not_report_a_previous_prompts_pending_retry` (both in
 `crates/archimedes-codes-harness-worker/src/harness/loop/tests/retry_budget.rs`); this section's
 earlier claim — four retries for the **Worker's** life, shared with the transport-error ladder — is stale.
 - **Which test catches which half — a measured coverage asymmetry, and the part a future editor needs.**
-  The `attempt` half and the `reported` half are pinned by DIFFERENT tests:
-  - `attempt`: only the CORE integration test discriminates it. Measured: mutating `reset_for_prompt` to
-    clear `attempt` but NOT `reported` leaves `cargo test -p archimedes-codes-harness-core --test retry_budget`
-    **GREEN**.
-  - `reported`: the behavioural pin lives in the inline `reset_for_prompt_clears_attempt_and_reported`
-    — which calls the METHOD directly, so it pins the method but **cannot see a missing CALL SITE** — and
-    in the worker pair, whose "prompt 2 emits no `auto_retry_end` at all" assertion FAILS when the worker
-    hook is deleted. So nothing in the core integration suite notices the hook going missing from
-    `begin_turn`; the worker tests do.
+  The `attempt` half and the `reported` half are pinned by DIFFERENT tests, and neither is covered by every
+  mutation. Measured on 2026-12-18 by deleting ONE statement at a time from `reset_for_prompt` and
+  re-running, restoring between runs (`git status --short` clean each time):
+  - **The `attempt` half — the reviewer is right, and the earlier "only the CORE integration test
+    discriminates it" superlative was FALSE and is dropped.** Deleting ONLY `self.attempt = 0;` reddens
+    FIVE tests across two crates: `a_later_prompt_retries_with_a_fresh_budget_after_an_exhausted_one`
+    (CORE, `tests/retry_budget.rs`), `an_exhausted_budget_in_one_prompt_does_not_starve_the_next_prompt`
+    and `a_clean_prompt_does_not_report_a_previous_prompts_pending_retry` (both WORKER,
+    `src/harness/loop/tests/retry_budget.rs`), plus `reset_for_prompt_clears_attempt_and_reported`
+    (`retry.rs`'s inline test) and `a_truncated_turn_does_not_leave_a_retry_report_for_the_next_prompt_to_call_success`
+    (WORKER, `turn_lifecycle.rs`). The mechanism the reviewer named is confirmed: with `max_attempts = 2`
+    and no reset, prompt 2 enters at `attempt == 2`, `next_retry_delay()` returns `None`, and the worker
+    test's `calls == 4` assert fails with `left: 3` and its event list already carrying
+    `auto_retry_end` / `turn_failed` before any retry frame.
+  - **The `reported` half — the inverse, and it is the sharper fact.** Deleting ONLY `self.reported = false;`
+    reddens EXACTLY ONE test: `reset_for_prompt_clears_attempt_and_reported`. Both `retry_budget` suites stay
+    **GREEN** (CORE 1 passed; WORKER 4 passed) and WORKER `turn_lifecycle` stays green at 49 passed. So no
+    behavioural test in either repo observes the `reported` clear — the only thing watching it is an inline
+    test that calls the METHOD directly, and therefore cannot see a missing CALL SITE either.
+  - **The `begin_turn` hook is watched by the WORKER suite and NOT by the CORE suite.** Deleting only the
+    `self.retry.reset_for_prompt();` line from the WORKER's `begin_turn` leaves
+    `cargo test -p archimedes-codes-harness-core --test retry_budget` GREEN (1 passed) — that suite drives
+    the CORE loop and so cannot see the worker's hook at all — while both WORKER `retry_budget` tests go RED.
+    The core loop's OWN hook is pinned by the CORE integration test (MUT1 above reddens it). So the right
+    sentence runs the other way from the one this section used to carry: it is the CORE integration suite
+    that does NOT notice the **worker's** hook going missing, and the worker tests do notice their own.
 
 - **The per-prompt CEILING is still pinned separately:** `an_empty_turn_shares_the_retry_budget_with_the_ladder`
   calls `handle_prompt` **once**, so it pins the per-prompt ceiling and cannot distinguish that from a

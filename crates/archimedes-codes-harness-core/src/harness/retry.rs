@@ -160,7 +160,9 @@ impl RetryPolicy {
     /// WHY THIS EXISTS: `reported` is CLEARED by exactly two paths —
     /// `next_retry_delay()` (a later retry re-arms it) and `reset_for_prompt()`
     /// at `begin_turn` (a later prompt starts clean; it is a RESET, since it
-    /// clears `attempt` too) — and SET by the retirement below —
+    /// clears `attempt` too) — and SET by exactly two paths, [`Self::note_success`]
+    /// (the success frame's owner) and the retirement below (this method, which
+    /// sets it while reporting NO success) —
     /// and a turn that retried and then settled on a route that returns BEFORE
     /// `note_success()` leaves the report pending within that prompt. What
     /// remains load-bearing after `reset_for_prompt` landed is NOT the next

@@ -333,8 +333,15 @@ crate's own `retry.rs` docblock says *"The attempt budget is shared per TURN"*, 
 (*"`attempt` is per-turn-but-never-reset-to-zero"*). **That docblock is a live trap and worth
 correcting regardless of what is decided here.**
 *(Citation note, 2026-12-18: `docs/features/abandoned-tool-rows.md` does not exist in THIS repo — it lives
-only inside the published `fulcrum-harness-*` crate tarballs, e.g.
-`~/.cargo/registry/src/*/fulcrum-harness-0.6.0/docs/features/abandoned-tool-rows.md`. It is cited here as
+only inside the published `fulcrum-harness-*` crate tarballs, and the quoted wording is version-specific:
+measured by `grep -rn` across
+`~/.cargo/registry/src/*/fulcrum-harness-*/docs/features/abandoned-tool-rows.md`, the phrase
+"`attempt` is per-turn-but-never-reset-to-zero" is present in **0.3.3**, **0.4.1** and **0.4.2** — the
+three versions in the local registry extract that carry it, and NO later one; 0.5.0 onward
+rewords it to "The `attempt` counter belongs to the **Worker**, not the turn, and is NEVER reset at a turn
+boundary" (0.5.0 and 0.6.0). So the file to open for THIS quote is
+`~/.cargo/registry/src/*/fulcrum-harness-0.4.2/docs/features/abandoned-tool-rows.md` — an earlier version of
+this note pointed at 0.6.0, which does not contain the quoted string. It is cited here as
 a sibling-crate / engine document, i.e. provenance for the measurement above, and is kept for that reason
 rather than deleted. The claim it carries — "per-turn but never reset to zero" — is the FALSIFIED one; see
 the correction at the end of this doc.)*
@@ -524,7 +531,9 @@ reasoned from verified facts, labelled as such.
    wrong and the wrong one is the one a future reader will find first.
    *(Citation note, 2026-12-18: `docs/features/abandoned-tool-rows.md` is not a file in THIS repo — it
    ships only inside the published `fulcrum-harness-*` crate tarballs (e.g.
-   `~/.cargo/registry/src/*/fulcrum-harness-0.6.0/docs/features/abandoned-tool-rows.md`), so it is cited
+   `~/.cargo/registry/src/*/fulcrum-harness-0.4.2/docs/features/abandoned-tool-rows.md`) — an earlier
+   version of this note named 0.6.0, which does NOT carry the quoted wording: measured by `grep -rn` across
+   `~/.cargo/registry/src/*/fulcrum-harness-*/docs/features/abandoned-tool-rows.md`, "per-turn-but-never-reset-to-zero" is in 0.3.3 and 0.4.2 and absent from 0.5.0 onward, which rewords it to "NEVER reset at a turn boundary". So it is cited
    here as a sibling-crate / engine document and kept as provenance for this preserved item. The claim it
    carries — "per-turn but never reset to zero" — is the FALSIFIED one; see the correction at the end of
    this doc.)*
@@ -583,7 +592,9 @@ Ranked by cost-to-coverage, and **the detector is last**:
    and `docs/features/abandoned-tool-rows.md` already states the truth.
    *(Citation note, 2026-12-18: that path is not in THIS repo — `abandoned-tool-rows.md` ships only inside
    the published `fulcrum-harness-*` crate tarballs (e.g.
-   `~/.cargo/registry/src/*/fulcrum-harness-0.6.0/docs/features/abandoned-tool-rows.md`), so it is a
+   `~/.cargo/registry/src/*/fulcrum-harness-0.4.2/docs/features/abandoned-tool-rows.md`) — an earlier
+   version of this note named 0.6.0, which does NOT carry the quoted wording: measured by `grep -rn` across
+   `~/.cargo/registry/src/*/fulcrum-harness-*/docs/features/abandoned-tool-rows.md`, "per-turn-but-never-reset-to-zero" is in 0.3.3 and 0.4.2 and absent from 0.5.0 onward, which rewords it to "NEVER reset at a turn boundary". So it is a
    sibling-crate / engine document cited as provenance and is kept rather than deleted. Its claim —
    "per-turn but never reset to zero" — is the FALSIFIED one; see the correction at the end of this doc.)*
 8. **Re-measure after `070f542` ships.** The pinned crate still sends `max_tokens = 41,024` at `xhigh`; until
