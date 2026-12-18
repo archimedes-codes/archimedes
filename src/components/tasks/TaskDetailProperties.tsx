@@ -100,7 +100,7 @@ export function TaskDetailProperties({
   return (
     <aside
       data-testid="task-properties"
-      className="flex min-w-0 shrink-0 flex-col gap-3.5 break-words border-t border-border pt-3 md:w-64 md:shrink-0 md:border-t-0 md:border-l md:pt-0 md:pl-5"
+      className="flex min-w-0 shrink-0 flex-col gap-3.5 break-words rounded-[20px] border border-m3-outline-variant/50 bg-m3-surface-low p-4 md:w-64 md:shrink-0 md:border-l"
     >
       <div data-testid="property-row" data-property="stage" className="flex min-w-0 flex-col gap-1">
         <MutedCaption>Stage</MutedCaption>

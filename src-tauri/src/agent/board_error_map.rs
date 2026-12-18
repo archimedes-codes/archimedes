@@ -215,6 +215,7 @@ impl From<BoardError> for TasksError {
             BoardError::BadTaskTag { tag } => TasksError::NotFound(format!(
                 "tag {tag:?} is not a tag — lowercase a-z, digits and hyphens, 1-40 characters"
             )),
+            BoardError::InvalidWorkflow(msg) => TasksError::NotFound(msg),
             // The sync marker's refusal, and it rides `NotFound` for the same reason
             // the Stage refusals above do: `BoardError`'s own sentence IS the answer
             // ("this row has no address the push can use"), and the frozen six-entry

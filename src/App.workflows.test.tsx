@@ -318,21 +318,18 @@ describe("App (the Workflows view)", () => {
     // panel is a SIBLING island now — a `within(canvas)` query would be asserting the
     // tree ADR 0097 rejected.
     expect(screen.getByTestId("workflows-canvas")).toBeTruthy();
+    expect(screen.getByTestId("workflow-bottom-dock")).toBeTruthy();
+    expect(screen.queryByTestId("composer-island")).toBeNull();
+
+    const row = screen.getByTestId("content-row");
+    const canvas = screen.getByTestId("workflows-canvas");
+    expect(canvas.parentElement).toBe(row);
+    // Inspector starts closed (full-bleed canvas) until opened via Settings or a node cog.
+    expect(screen.queryByTestId("workflow-settings-panel")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Workflow settings" }));
     expect(
       screen.getByRole("complementary", { name: "Workflow settings" }),
     ).toBeTruthy();
-    expect(screen.queryByTestId("composer-island")).toBeNull();
-
-    // AND THE TWO ARE SIBLINGS in the row, not one island with a pane nested in it — the
-    // ADR 0097 claim, checked where the row actually exists. `WorkflowsCanvas.test.tsx`
-    // pins the same shape in isolation; only THIS tree can say the content row is what
-    // parents them, which is the half the component test cannot see.
-    const row = screen.getByTestId("content-row");
-    const canvas = screen.getByTestId("workflows-canvas");
-    const panel = screen.getByTestId("workflow-settings-panel");
-    expect(canvas.parentElement).toBe(row);
-    expect(panel.parentElement).toBe(row);
-    expect(canvas.contains(panel)).toBe(false);
 
     // And it is the GRAPH, not an empty frame: the two columns the Space's board
     // reports are on the canvas, joined by the fallback edge.
@@ -457,42 +454,5 @@ describe("App (the Workflows view)", () => {
     // duplicate that case's whole fixture to prove the SAME wrapper is handed to this
     // arm, which `App.tsx` shows in one line: the pane gets one
     // `onReturnToWorkspace`, not one per door.
-  });
-
-  it("the BOARD's Configure door navigates to the canvas (the wiring is App's)", async () => {
-    // The board's `Configure` door used to raise a dialog of its own. It does not
-    // mount anything now — it calls `onOpenWorkflows`, and whether that callback is
-    // `setView("workflows")` is a fact about THIS file's tree and about nothing a
-    // `TasksBoard.test.tsx` case can see: that file passes a spy and asserts the spy
-    // fired, which stays true even if `App` wires it to the wrong view.
-    //
-    // THE SILENT FAILURE THIS PINS. A door wired to `() => {}` (or to
-    // `setView("board")`, or dropped from the JSX) leaves every board test green and
-    // every canvas test green, because each side's half of the wiring is correct on
-    // its own. What reddens is the seam: click the door, and the canvas is not there.
-    // So BOTH halves are asserted, the same rule the arm's own pin above follows —
-    // the canvas IS up, and the board that hosted the door is NOT.
-    await bootedWithSelectedSpace();
-    fireEvent.click(screen.getByRole("button", { name: "Tasks" }));
-    expect(screen.getByTestId("tasks-board")).toBeTruthy();
-    expect(screen.queryByTestId("workflows-canvas")).toBeNull();
-
-    const configure = screen.getByRole("button", {
-      name: "Configure",
-    }) as HTMLButtonElement;
-    // Enabled, because the helper above selected a Space. The disabled half of the
-    // same gating (no Selected Space, no door) is pinned in `TasksBoard.test.tsx`
-    // against the component, where the flag lives.
-    expect(configure.disabled).toBe(false);
-    fireEvent.click(configure);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-
-    expect(screen.getByTestId("workflows-canvas")).toBeTruthy();
-    expect(screen.queryByTestId("tasks-board")).toBeNull();
-    // And the door did not open a dialog: the board mounts none, so a `dialog` here
-    // would mean a second editor for the stage fields came back.
-    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

@@ -4,12 +4,15 @@ import {
   type TaskLaunchDestination,
 } from "../lib/taskPrompt";
 import {
+  compactSession,
   getTask,
   listAgentDefinitionsForSpace,
   listSkills,
   sendPrompt,
   startTaskSession,
+  updateTaskSessionStage,
   type AcpSessionUpdate,
+  type SessionHandoffMode,
   type SessionInfo,
 } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
@@ -26,6 +29,8 @@ import { destinationOf, readAdvanceAdvice } from "./advanceAdvice";
 // ARGUMENT of the settle rather than importing `launchTaskSession`, so the runtime edge
 // here is one-way and there is no initialisation order to get wrong.
 import { advanceWorkflowChainOnSettle, sessionCostFigure } from "./workflowChain";
+import { useWorkflowGraph } from "./workflowGraph";
+import { handoffInstructionsFor, runFollowUpPullNext } from "./workflowV2Runtime";
 
 /**
  * The ONE orchestration behind "open this **Task** as a **Session**", shared by the
@@ -523,7 +528,14 @@ export async function launchTaskSession(
   task: TaskRow,
   supplied: TaskLaunchDestination,
   catalogs: TaskLaunchCatalogs,
-  options?: { select?: boolean },
+  options?: {
+    select?: boolean;
+    sessionMode?: SessionHandoffMode;
+    reuseSessionId?: string | null;
+    followUpActionId?: string | null;
+    originSessionId?: string | null;
+    costDeltaUsd?: number | null;
+  },
 ): Promise<TaskLaunchOutcome> {
   // The parameter IS the trust claim (see the header): holding the row is the whole
   // declaration, so `trusted` and `sliceFree` are no longer derived from an argument's
@@ -674,34 +686,110 @@ export async function launchTaskSession(
     // loaded slice lacks says both true things — nothing started, and the column this
     // Space does not have — rather than dropping the warning the caller already earned.
     if (supplied.launches === false) {
+      if (options?.followUpActionId) {
+        void runFollowUpPullNext({
+          spacePath,
+          actionId: options.followUpActionId,
+          originSessionId: options.originSessionId ?? options.reuseSessionId ?? "",
+          costDeltaUsd: options.costDeltaUsd ?? null,
+          launchPulledTask: (sp, pulledTask, dest, cats) =>
+            launchTaskSession(sp, pulledTask, dest, cats, { select: false }),
+        });
+      }
       return { sessionId: null, note, startedNothing: true };
     }
-    // The block must carry the stage the card is ACTUALLY in at the moment the
-    // Session starts, not the one the modal read when it painted. After a launch into
-    // a new column those differ, and a `<task stage="backlog">` on a card the user can
-    // see sitting in Research is a small lie on the wire. That is now guaranteed rather
-    // than hoped: the arm above refuses to start anything unless the card really landed.
+    const movedTask = slug !== null ? { ...task, stageSlug: slug } : task;
+    let effectiveMode: SessionHandoffMode = options?.sessionMode ?? "new";
+    if (options?.sessionMode === undefined) {
+      const graph = useWorkflowGraph.getState().graphBySpace[spacePath];
+      const matchedEdge = graph?.edges.find(
+        (e) =>
+          e.sourceKind === "stage" &&
+          e.sourceId === task.stageSlug &&
+          e.targetKind === "stage" &&
+          e.targetId === destination.slug,
+      );
+      if (matchedEdge) effectiveMode = matchedEdge.sessionMode;
+    }
+
+    if (effectiveMode === "keep" || effectiveMode === "compact") {
+      let targetSessionId = options?.reuseSessionId ?? null;
+      if (!targetSessionId) {
+        const boardCols = useTasks.getState().boardsBySpace[spacePath] ?? [];
+        const card = boardCols
+          .flatMap((c) => c.tasks)
+          .find((t) => t.task.id === task.id);
+        const links = card?.sessions ?? [];
+        targetSessionId = links.length > 0 ? links[links.length - 1].sessionId : null;
+      }
+      if (targetSessionId) {
+        const sessionsState = useSessions.getState();
+        let liveInfo = sessionsState.sessions.find(
+          (s) => s.sessionId === targetSessionId,
+        );
+        if (!liveInfo) {
+          try {
+            liveInfo = await sessionsState.resumeSession(targetSessionId);
+          } catch {
+            liveInfo = undefined;
+          }
+        }
+        if (liveInfo) {
+          await updateTaskSessionStage(task.id, targetSessionId, movedTask.stageSlug);
+          void useSessions.getState().refreshTaskNumbers();
+          if (effectiveMode === "compact") {
+            try {
+              await compactSession(
+                targetSessionId,
+                handoffInstructionsFor(task.stageSlug, destination.slug),
+              );
+            } catch {
+              useSessions
+                .getState()
+                .addSystemLine(
+                  targetSessionId,
+                  "Could not compact this Session (continuing in the existing Session).",
+                );
+            }
+          }
+          if (options?.select ?? true) {
+            useSessions.getState().setActiveSession(targetSessionId);
+          }
+          releaseGuard();
+          void sendLaunchMessage(liveInfo, movedTask, destination, catalogs);
+          if (options?.followUpActionId) {
+            void runFollowUpPullNext({
+              spacePath,
+              actionId: options.followUpActionId,
+              originSessionId: targetSessionId,
+              costDeltaUsd: options.costDeltaUsd ?? null,
+              launchPulledTask: (sp, pulledTask, dest, cats) =>
+                launchTaskSession(sp, pulledTask, dest, cats, { select: false }),
+            });
+          }
+          return { sessionId: targetSessionId, note };
+        }
+      }
+    }
+
     const launched = await startAndSendLinked(
       spacePath,
-      slug !== null ? { ...task, stageSlug: slug } : task,
+      movedTask,
       destination,
       catalogs,
-      // THE GUARD IS RELEASED AT THE DISPATCH AND NOT AT THE RETURN, and the choice is
-      // the chain's. The guard's stated job is stopping a double click from starting TWO
-      // Sessions, and start + dispatch is the whole of that job — the badge refetch
-      // `startAndSendLinked` still awaits afterwards is cosmetic and has nothing a second
-      // click could corrupt. Holding it across that refetch instead (the old `finally`)
-      // meant a turn that settled first found the chain's OWN PARENT still holding the
-      // card's key, so the chain's next launch was refused by the launch that spawned it
-      // and the run closed `launch_refused` with "it was already being launched" — a false
-      // statement about a benign ordering, indistinguishable from a real double-click
-      // refusal. The alternative fix was to move `refreshTaskNumbers()` out of the guarded
-      // block; that was rejected because it would move the ordering rule (`sendLaunchMessage`
-      // is dispatched BEFORE the badge fetch is awaited, which its own test pins) into two
-      // call sites, and the ordering is the part that must not drift.
       () => releaseGuard(),
       options,
     );
+    if (options?.followUpActionId) {
+      void runFollowUpPullNext({
+        spacePath,
+        actionId: options.followUpActionId,
+        originSessionId: options.originSessionId ?? launched.sessionId ?? "",
+        costDeltaUsd: options.costDeltaUsd ?? null,
+        launchPulledTask: (sp, pulledTask, dest, cats) =>
+          launchTaskSession(sp, pulledTask, dest, cats, { select: false }),
+      });
+    }
     return { sessionId: launched.sessionId, note };
   } finally {
     // Idempotent, and it still has a job: every arm that returns before the dispatch
@@ -816,13 +904,11 @@ export function consumeAdvanceAdvice(
   update: AcpSessionUpdate,
 ): boolean {
   const advice = readAdvanceAdvice(update);
+  if (advice?.deferred) return false;
   const destination = advice === null ? null : destinationOf(advice);
-  // A launch needs a card, and the claim path holds only a Session id — which is
-  // precisely why the advice carries `taskId` and `spacePath` (arm 7). Either one absent
-  // and there is nothing to launch against: the `"unlinked"` arm, or a card that was
-  // deleted while the turn ran.
   const taskId = advice?.taskId;
   const spacePath = advice?.spacePath;
+  const followUpActionId = advice?.followUpActionId ?? null;
   if (destination === null || taskId == null || spacePath == null) return false;
   // THE RESERVATION, taken HERE and not inside `carryOutClaim`, and taken SYNCHRONOUSLY —
   // no `await` may sit between the decision above and the `add` below (pinned by a source
@@ -869,7 +955,7 @@ export function consumeAdvanceAdvice(
   // reporting through the same mechanism that just failed would be a rejection raised
   // from inside the handler for it, which is an unhandled rejection wearing a `.catch`.
   // The belt's job is that the failure is LOUD somewhere rather than nowhere.
-  void carryOutClaim(sessionId, spacePath, taskId, destination, claim).catch((err: unknown) => {
+  void carryOutClaim(sessionId, spacePath, taskId, destination, claim, followUpActionId).catch((err: unknown) => {
     console.error(
       `The advance advice for ${taskId} failed, and the failure could not be recorded ` +
         `in the Session it was claimed in:`,
@@ -899,6 +985,7 @@ async function carryOutClaim(
   taskId: string,
   destination: TaskLaunchDestination,
   claim: PendingClaim,
+  followUpActionId: string | null = null,
 ): Promise<void> {
   // What the other chain door is waiting on. Every arm that did not launch leaves this at
   // `NOTHING` — an honest `null`, because nothing WAS started and a step that started
@@ -968,7 +1055,11 @@ async function carryOutClaim(
         task,
         destination,
         { skills, agents },
-        { select: false },
+        {
+          select: false,
+          followUpActionId,
+          originSessionId: sessionId,
+        },
       );
     } catch (err) {
       console.error(`The advance advice could not be carried out for ${taskId}:`, err);
@@ -1265,8 +1356,15 @@ async function sendLaunchMessage(
       // this window, so it resolved a Skill-less destination, skipped the move and set a
       // note nobody renders. Passing the row the advice carried is what lets the Skill
       // actually reach the message with no board anywhere.
-      launch: (next) =>
-        launchTaskSession(task.spacePath, task, next, catalogs, { select: false }),
+      launch: (next, launchOpts) =>
+        launchTaskSession(task.spacePath, task, next, catalogs, {
+          select: false,
+          sessionMode: launchOpts?.sessionMode,
+          reuseSessionId: launchOpts?.reuseSessionId,
+          followUpActionId: launchOpts?.followUpActionId,
+          originSessionId: info.sessionId,
+          costDeltaUsd: launchOpts?.costDeltaUsd,
+        }),
     }).catch((err: unknown) => {
       console.error(`Auto-advance chain failed for task ${task.id}:`, err);
       useSessions

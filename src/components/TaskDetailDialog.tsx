@@ -412,7 +412,9 @@ export default function TaskDetailDialog({
     >
       <DialogContent
         aria-describedby={undefined}
-        className={cn("flex max-h-[85vh] w-full flex-col gap-3 sm:max-w-4xl")}
+        className={cn(
+          "flex max-h-[85vh] w-full flex-col gap-3 rounded-[28px] border-m3-outline-variant/70 bg-m3-surface sm:max-w-4xl",
+        )}
         onEscapeKeyDown={(e) => {
           // THE BLURRED-DESCRIPTION CASE. The Description editor has no `onBlur`, so a
           // click elsewhere leaves its draft open with the textarea unfocused, and the
@@ -475,7 +477,7 @@ export default function TaskDetailDialog({
                 const tabs = tablistRef.current?.querySelectorAll<HTMLElement>('[role="tab"]');
                 tabs?.[next]?.focus();
               }}
-              className="flex min-w-0 shrink-0 flex-wrap gap-1 border-b border-border"
+              className="flex min-w-0 shrink-0 flex-wrap gap-1.5 border-b border-m3-outline-variant/50 pb-2.5"
             >
               <TabButton
                 id={tabDomId(null)}
@@ -634,7 +636,7 @@ export default function TaskDetailDialog({
           </div>
         )}
 
-        <DialogFooter className="shrink-0 gap-2 border-t border-border pt-3">
+        <DialogFooter className="shrink-0 gap-2 border-t border-m3-outline-variant/60 pt-3.5">
           {/* ONE BUTTON PER OUTGOING EDGE. The first is the Primary next step; the rest are
               outline. Each is disabled while busy, when the Space is absent, or when its own
               destination's skill is not in the catalog. */}
@@ -650,7 +652,7 @@ export default function TaskDetailDialog({
                 type="button"
                 variant={index === 0 ? "default" : "outline"}
                 size="sm"
-                className="h-7 gap-1.5 px-2.5"
+                className="m3-morph-pill h-9 gap-1.5 rounded-full px-4 m3-label-large-emph"
                 onClick={() => void launch(dest)}
                 disabled={disabled}
                 aria-label={dest.label}
@@ -707,10 +709,10 @@ function TabButton({
       title={label}
       onClick={onClick}
       className={cn(
-        "-mb-px min-w-0 max-w-[14rem] cursor-pointer truncate border-b-2 px-3 py-1.5 text-ui-sm",
+        "m3-morph-pill min-w-0 max-w-[14rem] cursor-pointer truncate rounded-full border px-3.5 py-1.5 m3-label-large",
         active
-          ? "border-brand text-foreground"
-          : "border-transparent text-foreground-subtle hover:text-foreground",
+          ? "border-brand bg-m3-secondary-container text-m3-on-secondary-container font-semibold"
+          : "border-transparent text-foreground-subtle hover:bg-surface-hover hover:text-foreground",
       )}
     >
       {label}

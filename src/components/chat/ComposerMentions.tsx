@@ -110,6 +110,21 @@ function primaryLabel(row: MentionRow): string {
   return `${row.label ?? row.name}${row.isDir ? "/" : ""}`;
 }
 
+function prefixBadgeClass(prefix: ComposerPrefix): string {
+  switch (prefix) {
+    case "$":
+      return "bg-m3-primary-container/75 text-m3-on-primary-container";
+    case "@":
+      return "bg-m3-tertiary-container/75 text-m3-on-tertiary-container";
+    case "#":
+    case "/":
+      return "bg-m3-secondary-container text-m3-on-secondary-container";
+    case "?":
+    default:
+      return "bg-m3-surface-high text-foreground-subtle";
+  }
+}
+
 /**
  * The composer's picker (the floating row list above the textarea):
  * the `$`/`#`/`@`-trigger catalog rows (and, from ADR 0033, the `?` file
@@ -205,101 +220,63 @@ export default function ComposerMentions({
       {open && (filtered.length > 0 || note) && (
         <div
           data-testid="mention-picker"
-          // The height clamp: `22` is ≈10 single-line rows. A one-line row is
-          // `line-height(≈1.5 × var(--ui-font-size)) + 8px padding` ≈ `2.2 × F`,
-          // so 10 rows ≈ `22 × F` ≈ 308px at the default 14px — a normal
-          // dropdown. `--ui-font-size` is a USER setting applied as an inline
-          // px value on `<html>` (`src/lib/settings.ts`), which is why the
-          // clamp is a `calc()` over the variable and NOT a `rem` class like
-          // `max-h-64`: a fixed clamp would show FEWER rows to a user who
-          // raised the font size. `overflow-y-auto` is what makes the clamp a
-          // scrollbar rather than a clip, and it is what protects the
-          // deliberately UNCAPPED Mention lists (`$`/`@`/`#`): their bound is
-          // geometry, not a row count.
-          //
-          // 22 is a deliberate ESTIMATE, not a measurement: jsdom has no
-          // layout engine, so no test in this repo can measure a row's height
-          // — the tests pin the CLASSES and the scroll behavior, never a
-          // pixel.
-          className="absolute left-3 right-3 -top-2 z-10 -translate-y-full max-h-[calc(var(--ui-font-size)*22)] overflow-y-auto rounded-lg border border-input-border bg-input p-1 shadow-lg"
+          className="absolute left-2 right-2 -top-2 z-20 flex -translate-y-full max-h-[calc(var(--ui-font-size)*22)] flex-col overflow-hidden rounded-[20px] border border-m3-outline-variant/75 bg-popover/95 shadow-2xl backdrop-blur-sm"
         >
-          {filtered.map((row, i) => (
-            <Button
-              key={row.key}
-              ref={i === activeIndex ? activeRowRef : undefined}
-              type="button"
-              variant="ghost"
-              size="default"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                onSelect(row);
-              }}
-              className={cn(
-                PICKER_ROW_WALL,
-                "flex w-full flex-col gap-0.5 rounded-md px-2 py-1 text-left",
-                i === activeIndex && "bg-surface-hover",
-              )}
-            >
-              <span className="flex items-baseline gap-1.5">
-                <MutedCaption className="shrink-0" aria-hidden>
-                  {row.prefix}
-                </MutedCaption>
-                {/* THE PRIMARY LINE TRUNCATES, and the two classes are a PAIR,
-                    not decoration. A long absolute path is ONE unbreakable token
-                    (a 200-char Windows path has no space to wrap at), the badge
-                    beside it is `shrink-0`, and the container is
-                    `overflow-y-auto` — which per CSS forces the visible x-axis to
-                    compute to `auto` rather than `hidden`, so an unclipped label
-                    made the row scroll or clip horizontally instead of eliding.
-                    `min-w-0` is the half that lets a flex item shrink BELOW its
-                    content's intrinsic width (the default `min-width: auto` is
-                    what refuses, and it is the classic flexbox trap); `truncate`
-                    is `overflow-hidden` + `text-overflow: ellipsis` +
-                    `white-space: nowrap`. Either one alone still clips.
-
-                    The `title` is the user-visible half of the deal: an elided
-                    path is unreadable, and the FULL string is exactly what they
-                    need, so the whole path lives on hover. It is also the only
-                    part of any of this a test can assert — jsdom has NO layout
-                    engine, so no test here measures a clip, an ellipsis or a
-                    width; the elision itself is CSS-reasoned, and what
-                    `ChatStreamDirectoryCompletion.test.tsx` pins is these two class names plus the
-                    `title`. A row that wraps would ALSO break the container's
-                    `max-h-[calc(var(--ui-font-size)*22)]` clamp ("~10 single-line
-                    rows"), which is the other reason the label must not wrap.
-
-                    A DIRECTORY row's `title` carries the trailing `/` too — the
-                    same string the row SHOWS — because that slash is the visual
-                    half of "selecting this descends" and a tooltip that dropped it
-                    would disagree with the line it describes. */}
-                <span className="min-w-0 truncate text-ui-base" title={primaryLabel(row)}>
-                  {primaryLabel(row)}
+          <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+            {filtered.map((row, i) => (
+              <Button
+                key={row.key}
+                ref={i === activeIndex ? activeRowRef : undefined}
+                type="button"
+                variant="ghost"
+                size="default"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  onSelect(row);
+                }}
+                className={cn(
+                  PICKER_ROW_WALL,
+                  "flex w-full flex-col gap-0.5 rounded-xl px-2.5 py-1.5 text-left",
+                  i === activeIndex &&
+                    "bg-m3-secondary-container/85 text-m3-on-secondary-container",
+                )}
+              >
+                <span className="flex items-center gap-2">
+                  <MutedCaption
+                    className={cn(
+                      "inline-flex size-5 shrink-0 items-center justify-center rounded-lg font-mono font-semibold",
+                      prefixBadgeClass(row.prefix),
+                    )}
+                    aria-hidden
+                  >
+                    {row.prefix}
+                  </MutedCaption>
+                  <span
+                    className={cn(
+                      "min-w-0 truncate text-ui-base",
+                      row.prefix !== "?" && "font-medium",
+                    )}
+                    title={primaryLabel(row)}
+                  >
+                    {primaryLabel(row)}
+                  </span>
                 </span>
-              </span>
-              {row.description !== "" && (
-                <span
-                  className="truncate text-ui-sm text-foreground-subtle"
-                  title={row.description}
-                >
-                  {row.description}
-                </span>
-              )}
-            </Button>
-          ))}
-          {/* The note (the `?` truncation explanation). A plain `<div>`:
-              never a `<button>`, never focusable, never part of `filtered` —
-              so `activeIndex`, the arrow-wrap and Enter operate over the
-              rows ONLY. `role="status"` because in the note-ONLY state (a `?`
-              query that matched nothing while the listing is truncated) it is
-              the picker's whole payload, and a screen-reader user would
-              otherwise get no signal at all — it is exactly a transient status
-              message. The role does not make it a row: still a non-focusable
-              div, and the keyboard model stays gated on `filtered.length > 0`. */}
+                {row.description !== "" && (
+                  <span
+                    className="truncate pl-7 text-ui-sm text-foreground-subtle"
+                    title={row.description}
+                  >
+                    {row.description}
+                  </span>
+                )}
+              </Button>
+            ))}
+          </div>
           {note && (
             <div
               role="status"
               data-testid="mention-picker-note"
-              className="px-2 py-1 text-ui-sm text-foreground-subtle"
+              className="shrink-0 border-t border-m3-outline-variant/50 bg-m3-surface-low/80 px-3 py-1.5 text-ui-xs text-foreground-subtle"
             >
               {note}
             </div>

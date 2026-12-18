@@ -28,14 +28,11 @@ describe("TaskAssistantSidecar", () => {
 
   it("renders bg-chat island, loads per-Space sessions on mount, switches/starts sessions, and closes sidecar", () => {
     const loadSessions = vi.fn().mockResolvedValue(undefined);
-    const startSession = vi.fn().mockResolvedValue("ta_new");
-    const resumeSession = vi.fn().mockResolvedValue(undefined);
 
     useTaskAssistant.setState({
       sidecarOpen: true,
       loadSessions,
-      startSession,
-      resumeSession,
+      activeSessionBySpace: { "/repo": "ta_sess_1" },
       sessionsBySpace: {
         "/repo": [
           {
@@ -59,10 +56,10 @@ describe("TaskAssistantSidecar", () => {
     const island = screen.getByTestId("task-assistant-sidecar");
     // M3 Expressive: the island is the co-planar Standard Side Sheet — opaque
     // popover surface, `rounded-[20px]`, and co-planar with the board at xl
-    // (`xl:static`) instead of floating over it.
+    // Floating M3 Expressive popup anchored to bottom-right so the board stays full width.
     expect(island.className).toContain("bg-popover");
-    expect(island.className).toContain("rounded-[20px]");
-    expect(island.className).toContain("xl:static");
+    expect(island.className).toContain("rounded-[28px]");
+    expect(island.className).toContain("fixed");
     // QUERIED BY ROLE, NOT BY TEXT: the header no longer PRINTS the name (the
     // leading slot is a status slot now), but the region still carries it — an
     // `<aside>` is implicitly `complementary` and keeps
@@ -72,17 +69,9 @@ describe("TaskAssistantSidecar", () => {
       screen.getByRole("complementary", { name: "Task Assistant" }),
     ).toBeTruthy();
     expect(loadSessions).toHaveBeenCalledWith("/repo");
-
-    const switcher = screen.getByRole("combobox", {
-      name: /Task Assistant sessions/i,
-    });
-    fireEvent.click(switcher);
-    expect(screen.getByRole("option", { name: "Plan auth epic" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("option", { name: /ta_sess_2/i }));
-    expect(resumeSession).toHaveBeenCalledWith("/repo", "ta_sess_2");
-
-    fireEvent.click(screen.getByRole("button", { name: /New Session/i }));
-    expect(startSession).toHaveBeenCalledWith("/repo");
+    expect(
+      screen.getByTestId("task-assistant-session-title").textContent,
+    ).toBe("Plan auth epic");
 
     fireEvent.click(
       screen.getByRole("button", { name: /Minimize Task Assistant/i }),
@@ -118,7 +107,7 @@ describe("TaskAssistantSidecar", () => {
     expect(screen.getByText("List our backlog")).toBeTruthy();
     expect(screen.getByText("provider unreachable")).toBeTruthy();
 
-    const textarea = screen.getByPlaceholderText("Ask Task Assistant…");
+    const textarea = screen.getByPlaceholderText(/Ask anything/);
     fireEvent.change(textarea, {
       target: { value: "Draft a ticket for caching" },
     });
@@ -289,7 +278,7 @@ describe("TaskAssistantSidecar — the rewind race (Greptile #255 P1)", () => {
       await Promise.resolve();
     });
 
-    const textarea = screen.getByPlaceholderText("Ask Task Assistant…") as HTMLTextAreaElement;
+    const textarea = screen.getByPlaceholderText(/Ask anything/) as HTMLTextAreaElement;
     expect(textarea.value).toBe("");
   });
 
@@ -309,7 +298,7 @@ describe("TaskAssistantSidecar — the rewind race (Greptile #255 P1)", () => {
       await Promise.resolve();
     });
 
-    const textarea = screen.getByPlaceholderText("Ask Task Assistant…") as HTMLTextAreaElement;
+    const textarea = screen.getByPlaceholderText(/Ask anything/) as HTMLTextAreaElement;
     expect(textarea.value).toBe("");
   });
 
@@ -325,7 +314,7 @@ describe("TaskAssistantSidecar — the rewind race (Greptile #255 P1)", () => {
 
     render(<TaskAssistantSidecar spacePath="/repo" />);
     fireEvent.click(screen.getByTestId("resend-user-message"));
-    const textarea = screen.getByPlaceholderText("Ask Task Assistant…");
+    const textarea = screen.getByPlaceholderText(/Ask anything/);
     fireEvent.change(textarea, { target: { value: "follow-up" } });
     const send = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
     expect(send.disabled).toBe(true);

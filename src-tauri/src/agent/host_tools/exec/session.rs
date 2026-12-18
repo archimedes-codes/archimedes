@@ -166,7 +166,8 @@ pub(super) async fn mark_done(
         // it. Passing it keeps this door honest about what the model typed even if the
         // row write matched nothing (`claimed == false`), and `decide` prefers a name it
         // was handed over one it read.
-        let advice = db.workflow_advance_advice(&advice_session_id, outcome.as_deref(), None)?;
+        let advice =
+            db.workflow_advance_advice_for_claim(&advice_session_id, outcome.as_deref())?;
         Ok((claimed, advice))
     })
     .await?;
@@ -325,6 +326,9 @@ mod tests {
             // A refusal carries no destination, so nothing is arrived at — the same
             // value every `advance: false` arm in `advise.rs` answers with.
             starts_nothing: false,
+            session_mode: "new".to_string(),
+            deferred: false,
+            follow_up_action_id: None,
         }
     }
 

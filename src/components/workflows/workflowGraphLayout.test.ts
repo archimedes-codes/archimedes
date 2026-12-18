@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   NODE_HEIGHT,
   NODE_WIDTH,
+  deriveWorkflowStageOrder,
   edgeIdOf,
   layoutWorkflowGraph,
 } from "./workflowGraphLayout";
@@ -715,5 +716,98 @@ describe("layoutWorkflowGraph — degenerate input", () => {
       column("done"),
     ]);
     expect(edges.map((e) => e.id)).toEqual([edgeIdOf("doing", "done")]);
+  });
+});
+
+describe("deriveWorkflowStageOrder — Tasks board order follows the workflow graph", () => {
+  it("places a newly wired middle stage (Worktree) in topological order and keeps Archive last", () => {
+    const cols = [
+      column("backlog", { sortOrder: 0 }),
+      column("research", { sortOrder: 1 }),
+      column("done", { sortOrder: 2 }),
+      column("archive", { sortOrder: 3 }),
+      column("worktree", { sortOrder: 4 }),
+    ];
+    const order = deriveWorkflowStageOrder(cols, {
+      actions: [
+        {
+          id: "act_then",
+          spacePath: "/w",
+          kind: "sequence",
+          label: "Then",
+          configJson: "{}",
+          positionX: null,
+          positionY: null,
+        },
+      ],
+      edges: [
+        {
+          id: "e1",
+          spacePath: "/w",
+          sourceKind: "stage",
+          sourceId: "backlog",
+          sourcePort: "out",
+          targetKind: "stage",
+          targetId: "worktree",
+          auto: false,
+          outcome: null,
+          sessionMode: "new",
+          sortOrder: 0,
+        },
+        {
+          id: "e2",
+          spacePath: "/w",
+          sourceKind: "stage",
+          sourceId: "worktree",
+          sourcePort: "out",
+          targetKind: "stage",
+          targetId: "research",
+          auto: true,
+          outcome: null,
+          sessionMode: "keep",
+          sortOrder: 0,
+        },
+        {
+          id: "e3",
+          spacePath: "/w",
+          sourceKind: "stage",
+          sourceId: "research",
+          sourcePort: "out",
+          targetKind: "stage",
+          targetId: "done",
+          auto: true,
+          outcome: null,
+          sessionMode: "compact",
+          sortOrder: 0,
+        },
+        {
+          id: "e4",
+          spacePath: "/w",
+          sourceKind: "stage",
+          sourceId: "done",
+          sourcePort: "out",
+          targetKind: "action",
+          targetId: "act_then",
+          auto: true,
+          outcome: null,
+          sessionMode: "new",
+          sortOrder: 0,
+        },
+        {
+          id: "e5",
+          spacePath: "/w",
+          sourceKind: "action",
+          sourceId: "act_then",
+          sourcePort: "1",
+          targetKind: "stage",
+          targetId: "archive",
+          auto: true,
+          outcome: null,
+          sessionMode: "new",
+          sortOrder: 0,
+        },
+      ],
+    });
+    expect(order).toEqual(["backlog", "worktree", "research", "done", "archive"]);
   });
 });

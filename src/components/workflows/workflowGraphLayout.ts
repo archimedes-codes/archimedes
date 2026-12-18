@@ -2,9 +2,24 @@ import dagre from "@dagrejs/dagre";
 import type { CSSProperties } from "react";
 import type { Edge, Node } from "@xyflow/react";
 
+import { ARCHIVE_STAGE_SLUG } from "../../lib/archiveStage";
 import { nextStepSlugs } from "../../lib/workflowGraph";
 import { edgeOutcomesOf } from "../../lib/workflowEdgeWrite";
-import type { StageDto, StageWithTasks } from "../../lib/tauri";
+import type {
+  StageDto,
+  StageWithTasks,
+  WorkflowActionDto,
+  WorkflowEdgeDto,
+} from "../../lib/tauri";
+import {
+  ACTION_NODE_HEIGHT,
+  ACTION_NODE_TYPE,
+  ACTION_NODE_WIDTH,
+  parsePullNextConfig,
+  type WorkflowActionFlowNode,
+  type WorkflowActionNodeData,
+} from "./WorkflowActionNode";
+import { RULE_EDGE_TYPE, type WorkflowRuleEdgeData } from "./WorkflowRuleEdge";
 
 /**
  * The **layout** of the workflow graph — columns in, positioned nodes and edges
@@ -127,22 +142,16 @@ const NODE_SEPARATION = 40;
 export interface WorkflowStageNodeData extends Record<string, unknown> {
   slug: string;
   label: string;
-  /** The Skill this column launches, or `null` for "launches nothing". */
   onEnterSkill: string | null;
-  /** The per-column auto-advance flag, ON meaning a card here moves itself. */
   auto: boolean;
-  /** The column's extra prompt. `null` is the ONLY "no extra prompt" state. */
+  /** True when outgoing rules are rendered on v2 edges, so the node hides the redundant Stage-level Auto badge. */
+  hasV2Edges?: boolean;
   promptPrefix: string | null;
-  /** The cards in this column — the count the node prints, the same
-   *  `tasks.length` the Stage editor's row prints. */
   taskCount: number;
-  /** TRUE when the graph gives this column nowhere to go, i.e. it produced no
-   *  edge at all. This is the fact a kanban structurally cannot show, and the
-   *  reason the canvas exists: it is where an auto chain STOPS. */
   deadEnd: boolean;
-  /** Every edge's target, resolved label or bare slug, for the node's
-   *  accessible description (the counts are swallowed by an `aria-label`). */
   nextLabels: string[];
+  onOpenSettings?: (slug: string) => void;
+  onDelete?: (slug: string) => void;
 }
 
 /** The data the GHOST node carries — an edge whose target column is not in the
@@ -181,7 +190,10 @@ export type WorkflowMissingFlowNode = Node<
   typeof MISSING_NODE_TYPE
 >;
 /** Either node, i.e. everything the canvas hands xyflow. */
-export type WorkflowFlowNode = WorkflowStageFlowNode | WorkflowMissingFlowNode;
+export type WorkflowFlowNode =
+  | WorkflowStageFlowNode
+  | WorkflowMissingFlowNode
+  | WorkflowActionFlowNode;
 
 /** The edge id for one hop, optionally NAMED.
  *
@@ -308,8 +320,14 @@ function rank(
  *  own order, which `get_board` returns by `sort_order`). An empty slice yields
  *  an empty graph — that is the store's "this Space has no stages" state, and the
  *  canvas renders its own line for it rather than drawing a blank rectangle. */
+export interface WorkflowV2GraphInput {
+  edges: readonly WorkflowEdgeDto[];
+  actions: readonly WorkflowActionDto[];
+}
+
 export function layoutWorkflowGraph(
   columns: readonly StageWithTasks[],
+  v2?: WorkflowV2GraphInput | null,
 ): WorkflowGraph {
   const bySlug = new Map(columns.map((c) => [c.stage.slug, c]));
   /** Every hop, in column order, deduplicated on its EDGE ID.
@@ -429,30 +447,287 @@ export function layoutWorkflowGraph(
     });
   }
 
-  return {
-    nodes,
-    edges: hops.map((hop) => ({
-      id: edgeIdOf(hop.from, hop.to, hop.outcome),
-      source: hop.from,
-      target: hop.to,
-      // The inferred wire LOOKS inferred. See `IMPLICIT_EDGE_CLASS` for the contract
-      // this marks — a `null` column and a saved one are different Strict-mode
-      // permissions, and the canvas used to draw them identically.
-      ...(hop.implicit
-        ? { className: IMPLICIT_EDGE_CLASS, style: IMPLICIT_EDGE_STYLE }
-        : {}),
-      // The edge's NAME, rendered by the builtin `default` edge — `label` is a
-      // first-class `EdgeLabelOptions` field in `@xyflow/react@13.0.3` and `BaseEdge`
-      // hands it to `EdgeText`, so no `edgeTypes` and no custom edge component are
-      // needed, and `WorkflowsCanvas.tsx` passing none is what makes that true.
-      //
-      // SPREAD CONDITIONALLY, never `label: hop.outcome`. Spreading an unset key puts a
-      // `label` property on every edge of every board, and an unlabelled board is then a
-      // different object than it was — the layout test asserts the exact key set, and the
-      // canvas tests assert literal DOM attributes, because "`null` means no edge carries
-      // a label, so behaviour is exactly as today" is a promise about the byte-level
-      // picture and not a claim about intent.
-      ...(hop.outcome === null ? {} : { label: hop.outcome }),
-    })),
+  const baseEdges: Edge[] = hops.map((hop) => ({
+    id: edgeIdOf(hop.from, hop.to, hop.outcome),
+    source: hop.from,
+    target: hop.to,
+    ...(hop.implicit
+      ? { className: IMPLICIT_EDGE_CLASS, style: IMPLICIT_EDGE_STYLE }
+      : {}),
+    ...(hop.outcome === null ? {} : { label: hop.outcome }),
+  }));
+
+  if (!v2 || (v2.edges.length === 0 && v2.actions.length === 0)) {
+    return { nodes, edges: baseEdges };
+  }
+
+  // Enrich with v2 Action nodes & explicit rule edges, and run ONE unified dagre
+  // pass over Stages + Actions + all forward edges (excluding `loopBack` cycles)
+  // so `Done -> Then -> [Archive, Pull next]` lays out cleanly left-to-right.
+  const v2BySourceStage = new Set(
+    v2.edges.filter((e) => e.sourceKind === "stage").map((e) => e.sourceId),
+  );
+  const keptLegacyEdges = baseEdges.filter((e) => !v2BySourceStage.has(e.source));
+
+  const actionIds = new Set(v2.actions.map((a) => a.id));
+  const everyV2Arranged =
+    everyNodeArranged &&
+    v2.actions.every((a) => a.positionX !== null && a.positionY !== null);
+
+  const unifiedPositions = new Map<string, { x: number; y: number }>();
+  if (!everyV2Arranged) {
+    const g = new dagre.graphlib.Graph();
+    g.setGraph({
+      rankdir: "LR",
+      ranksep: 160,
+      nodesep: 56,
+    });
+    g.setDefaultEdgeLabel(() => ({}));
+    for (const column of columns) {
+      g.setNode(column.stage.slug, { width: NODE_WIDTH, height: NODE_HEIGHT });
+    }
+    for (const slug of missing) {
+      g.setNode(slug, { width: NODE_WIDTH, height: NODE_HEIGHT });
+    }
+    for (const action of v2.actions) {
+      g.setNode(action.id, { width: ACTION_NODE_WIDTH, height: ACTION_NODE_HEIGHT });
+    }
+    for (const edge of keptLegacyEdges) {
+      g.setEdge(edge.source, edge.target);
+    }
+    for (const edge of v2.edges) {
+      // Only feed valid forward edges into dagre.
+      if (
+        (bySlug.has(edge.sourceId) || actionIds.has(edge.sourceId)) &&
+        (bySlug.has(edge.targetId) || actionIds.has(edge.targetId))
+      ) {
+        g.setEdge(edge.sourceId, edge.targetId);
+      }
+    }
+    dagre.layout(g);
+    for (const slug of [...columns.map((c) => c.stage.slug), ...missing]) {
+      const box = g.node(slug);
+      unifiedPositions.set(slug, {
+        x: (box?.x ?? 0) - NODE_WIDTH / 2,
+        y: (box?.y ?? 0) - NODE_HEIGHT / 2,
+      });
+    }
+    for (const action of v2.actions) {
+      const box = g.node(action.id);
+      unifiedPositions.set(action.id, {
+        x: (box?.x ?? 0) - ACTION_NODE_WIDTH / 2,
+        y: (box?.y ?? 0) - ACTION_NODE_HEIGHT / 2,
+      });
+    }
+  }
+
+  const v2PositionOfStage = (slug: string): { x: number; y: number } => {
+    const col = bySlug.get(slug);
+    const stored = col === undefined ? null : storedPositionOf(col.stage);
+    return stored ?? unifiedPositions.get(slug) ?? positionOf(slug);
   };
+
+  const actionNodes: WorkflowActionFlowNode[] = v2.actions.map((action, idx) => {
+    const isSeq = action.kind === "sequence";
+    let portCount = 2;
+    if (isSeq) {
+      try {
+        const parsed = JSON.parse(action.configJson) as { ports?: number };
+        if (typeof parsed.ports === "number" && parsed.ports >= 2) {
+          portCount = parsed.ports;
+        }
+      } catch {
+        portCount = 2;
+      }
+    }
+    const ports = isSeq
+      ? Array.from({ length: portCount }, (_, i) => String(i + 1))
+      : [];
+    const cfg = !isSeq ? parsePullNextConfig(action.configJson) : null;
+    const srcLabel = cfg
+      ? (bySlug.get(cfg.sourceStageSlug)?.stage.label ?? cfg.sourceStageSlug)
+      : "";
+    const tgtLabel = cfg?.targetStageSlug
+      ? (bySlug.get(cfg.targetStageSlug)?.stage.label ?? cfg.targetStageSlug)
+      : "next step";
+    const summary = isSeq
+      ? `Runs ${ports.length} outputs in order`
+      : `Pull top card from ${srcLabel} → ${tgtLabel}`;
+
+    const position =
+      action.positionX !== null && action.positionY !== null
+        ? { x: action.positionX, y: action.positionY }
+        : (unifiedPositions.get(action.id) ?? {
+            x: 0,
+            y: idx * (ACTION_NODE_HEIGHT + 40),
+          });
+
+    return {
+      id: action.id,
+      type: ACTION_NODE_TYPE,
+      position,
+      data: {
+        actionId: action.id,
+        kind: action.kind,
+        label: action.label ?? (isSeq ? "Then" : "Pull next"),
+        configJson: action.configJson,
+        ports,
+        summary,
+      } satisfies WorkflowActionNodeData,
+    };
+  });
+
+  const v2FlowEdges: Edge[] = v2.edges.map((e) => ({
+    id: e.id,
+    type: RULE_EDGE_TYPE,
+    source: e.sourceId,
+    sourceHandle: e.sourcePort === "out" ? undefined : e.sourcePort,
+    target: e.targetId,
+    animated: e.auto,
+    data: {
+      dbEdgeId: e.id,
+      auto: e.auto,
+      sessionMode: e.sessionMode,
+      outcome: e.outcome,
+      sourcePort: e.sourcePort,
+    } satisfies WorkflowRuleEdgeData,
+  }));
+
+  // Draw dashed loop-back edge from each `pull_next` action to its source Stage.
+  const loopBackEdges: Edge[] = v2.actions
+    .filter((a) => a.kind === "pull_next")
+    .map((a) => {
+      const cfg = parsePullNextConfig(a.configJson);
+      return {
+        id: `loop:${a.id}->${cfg.sourceStageSlug}`,
+        type: RULE_EDGE_TYPE,
+        source: a.id,
+        target: cfg.sourceStageSlug,
+        animated: true,
+        selectable: false,
+        data: {
+          loopBack: true,
+        } satisfies WorkflowRuleEdgeData,
+      };
+    });
+
+  const allNodes: WorkflowFlowNode[] = [
+    ...nodes.map((n) => {
+      const repositioned = { ...n, position: v2PositionOfStage(n.id) };
+      if (repositioned.type === STAGE_NODE_TYPE && v2BySourceStage.has(repositioned.id)) {
+        return {
+          ...repositioned,
+          data: { ...repositioned.data, deadEnd: false, hasV2Edges: true },
+        };
+      }
+      return repositioned;
+    }),
+    ...actionNodes,
+  ];
+
+  return {
+    nodes: allNodes,
+    edges: [...keptLegacyEdges, ...v2FlowEdges, ...loopBackEdges],
+  };
+}
+
+/**
+ * Derive the canonical left-to-right Tasks board column order directly from
+ * the workflow graph (topological sort over forward Stage→Stage and
+ * Stage→Then→Stage edges, breaking ties by existing `sortOrder`, with
+ * `Archive` always pinned last).
+ */
+export function deriveWorkflowStageOrder(
+  columns: readonly StageWithTasks[],
+  v2?: {
+    readonly actions: readonly WorkflowActionDto[];
+    readonly edges: readonly WorkflowEdgeDto[];
+  } | null,
+): string[] {
+  const ordered = [...columns].sort((a, b) => a.stage.sortOrder - b.stage.sortOrder);
+  const rank = new Map(ordered.map((c, idx) => [c.stage.slug, idx]));
+  const hasArchive = rank.has(ARCHIVE_STAGE_SLUG);
+  const nonArchive = ordered
+    .map((c) => c.stage.slug)
+    .filter((slug) => slug !== ARCHIVE_STAGE_SLUG);
+  const nonArchiveSet = new Set(nonArchive);
+
+  const adj = new Map<string, Set<string>>();
+  const inDegree = new Map<string, number>();
+  for (const slug of nonArchive) {
+    adj.set(slug, new Set());
+    inDegree.set(slug, 0);
+  }
+
+  const addDirected = (from: string, to: string) => {
+    if (from === to) return;
+    if (!nonArchiveSet.has(from) || !nonArchiveSet.has(to)) return;
+    const targets = adj.get(from)!;
+    if (!targets.has(to)) {
+      targets.add(to);
+      inDegree.set(to, (inDegree.get(to) ?? 0) + 1);
+    }
+  };
+
+  if (v2 && v2.edges.length > 0) {
+    const sequenceIds = new Set(
+      v2.actions.filter((a) => a.kind === "sequence").map((a) => a.id),
+    );
+    const seqOut = new Map<string, string[]>();
+    for (const e of v2.edges) {
+      if (e.sourceKind === "action" && sequenceIds.has(e.sourceId) && e.targetKind === "stage") {
+        const list = seqOut.get(e.sourceId) ?? [];
+        list.push(e.targetId);
+        seqOut.set(e.sourceId, list);
+      }
+    }
+    for (const e of v2.edges) {
+      if (e.sourceKind === "stage" && e.targetKind === "stage") {
+        addDirected(e.sourceId, e.targetId);
+      } else if (e.sourceKind === "stage" && e.targetKind === "action" && sequenceIds.has(e.targetId)) {
+        for (const nextStage of seqOut.get(e.targetId) ?? []) {
+          addDirected(e.sourceId, nextStage);
+        }
+      }
+    }
+  } else {
+    for (const col of ordered) {
+      if (!Array.isArray(col.stage.nextSlugs)) continue;
+      for (const to of col.stage.nextSlugs) {
+        addDirected(col.stage.slug, to);
+      }
+    }
+  }
+
+  // Kahn's topological sort with deterministic lowest-existing-rank tie-breaker.
+  const ready = nonArchive
+    .filter((slug) => (inDegree.get(slug) ?? 0) === 0)
+    .sort((a, b) => (rank.get(a) ?? 0) - (rank.get(b) ?? 0));
+  const result: string[] = [];
+  const visited = new Set<string>();
+
+  while (ready.length > 0) {
+    const current = ready.shift()!;
+    visited.add(current);
+    result.push(current);
+    for (const next of adj.get(current) ?? []) {
+      const deg = (inDegree.get(next) ?? 0) - 1;
+      inDegree.set(next, deg);
+      if (deg === 0) {
+        ready.push(next);
+        ready.sort((a, b) => (rank.get(a) ?? 0) - (rank.get(b) ?? 0));
+      }
+    }
+  }
+
+  // Append any nodes trapped in a cycle in their existing relative order.
+  for (const slug of nonArchive) {
+    if (!visited.has(slug)) {
+      result.push(slug);
+    }
+  }
+  if (hasArchive) {
+    result.push(ARCHIVE_STAGE_SLUG);
+  }
+  return result;
 }

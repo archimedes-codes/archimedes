@@ -125,9 +125,9 @@ export function TaskDetailHeader({
   };
 
   return (
-    <DialogHeader className="shrink-0 border-b border-border pb-3 pr-8">
+    <DialogHeader className="shrink-0 border-b border-m3-outline-variant/60 pb-3.5 pr-8">
       <DialogTitle className="flex items-center gap-2.5">
-        <span className="shrink-0 rounded-full bg-surface px-2 py-0.5 font-mono text-ui-xs font-normal text-foreground-subtle">
+        <span className="shrink-0 rounded-full bg-m3-primary-container px-2.5 py-0.5 font-mono m3-label-medium-emph m3-tabular text-m3-on-primary-container">
           T{number}
         </span>
         {editing ? (
@@ -154,7 +154,7 @@ export function TaskDetailHeader({
           <button
             type="button"
             title="Click to edit title"
-            className="min-w-0 cursor-pointer truncate text-left text-ui-lg font-semibold hover:text-foreground"
+            className="min-w-0 cursor-pointer truncate text-left m3-title-large-emph text-foreground hover:opacity-90"
             onClick={open}
           >
             {title}

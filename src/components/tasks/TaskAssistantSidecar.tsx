@@ -1,13 +1,41 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Bot, CircleQuestionMarkIcon, Minus, Plus } from "lucide-react";
+import {
+  Bot,
+  CircleQuestionMarkIcon,
+  Maximize2,
+  Minimize2,
+  Minus,
+} from "lucide-react";
 import { useAutoGrowComposer } from "../../hooks/useAutoGrowComposer";
+import { useChatAttachments } from "../../hooks/useChatAttachments";
 import { useChildGates } from "../../hooks/useChildGates";
+import {
+  flattenBoard,
+  useCompletionDir,
+  useMentionCatalogs,
+} from "../../hooks/useMentionCatalogs";
+import {
+  useMentionPicker,
+  type MentionPickerState,
+} from "../../hooks/useMentionPicker";
+import { sentPromptsOf } from "../../hooks/usePromptHistory";
 import { sessionStatusOf } from "../../hooks/useSessionStatus";
+import { useSpinQuip } from "../../hooks/useSpinQuip";
+import { useSpinnerStyle } from "../../hooks/useSpinnerStyle";
+import {
+  draftIsMarkerOnly,
+  readAttachmentAsBase64,
+  type ImageRef,
+} from "../../lib/chatAttachments";
+import { expandDraftMentions } from "../../lib/expandComposerDraft";
 import { describeIpcError } from "../../lib/ipcError";
 import type { Message } from "../../lib/sessionTypes";
+import { dirPartOfOutsideQuery, isOutsideSpaceQuery } from "../../lib/skills";
 import type { UserMessage } from "../../lib/transcriptRewind";
 import { rewindTranscriptToUserMessage } from "../../store/transcriptRewind";
-import type { TaskAssistantSessionRecord } from "../../lib/tauri";
+import { getBoard, type TaskAssistantSessionRecord } from "../../lib/tauri";
+import { useSettings } from "../../store/settings";
+import { useTasks } from "../../store/tasks";
 import {
   usePermissions,
   type PermissionPromptData,
@@ -22,22 +50,18 @@ import {
   useTaskAssistant,
 } from "../../store/taskAssistant";
 import { groupConsecutiveFileWrites } from "../../lib/toolGroups";
-import { COPLANAR_ASSISTANT_SHEET_CLASS } from "../FloatingAssistantShell";
-import { IpcErrorLine } from "../IpcErrorLine";
+import {
+  FLOATING_ASSISTANT_EXPANDED_CLASS,
+  FLOATING_ASSISTANT_WINDOW_CLASS,
+} from "../FloatingAssistantShell";
+import ComposerRow from "../chat/ComposerRow";
+import { IpcErrorLine, MARKER_ONLY_REFUSED_NOTHING_STAGED } from "../IpcErrorLine";
 import { TranscriptUnitList } from "../chat/TranscriptUnitList";
 import { MutedCaption } from "../MutedCaption";
 import PermissionPrompt from "../PermissionPrompt";
 import { SpaceCwdProvider } from "../SpaceCwd";
 import { BrailleSpinner } from "../ui/braille-spinner";
 import { Button } from "../ui/button";
-import { M3LoadingIndicator } from "../ui/M3LoadingIndicator";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../ui/select";
 
 const EMPTY_MESSAGES: Message[] = [];
 const EMPTY_SESSIONS: TaskAssistantSessionRecord[] = [];
@@ -76,8 +100,6 @@ export default function TaskAssistantSidecar({
     spacePath ? (s.errorBySpace[spacePath] ?? null) : null,
   );
   const loadSessions = useTaskAssistant((s) => s.loadSessions);
-  const startSession = useTaskAssistant((s) => s.startSession);
-  const resumeSession = useTaskAssistant((s) => s.resumeSession);
   const sendPrompt = useTaskAssistant((s) => s.sendPrompt);
 
   const liveMessages = useSessions((s) =>
@@ -114,11 +136,71 @@ export default function TaskAssistantSidecar({
   });
 
   const [draft, setDraft] = useState("");
+  const [expanded, setExpanded] = useState(false);
   const [rewinding, setRewinding] = useState(false);
   const [rewindError, setRewindError] = useState<string | null>(null);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [picker, setPicker] = useState<MentionPickerState | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const activeSessionIdRef = useRef(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
   const scrollEndRef = useRef<HTMLDivElement>(null);
   useAutoGrowComposer(textareaRef, draft);
+
+  const composerEnabled = Boolean(spacePath);
+  const composerLocked = Boolean(isInTurn || rewinding);
+  const imageCapable = true;
+
+  const {
+    attachments,
+    attachmentsRef,
+    handlePaste,
+    handleDrop,
+    handleAttachClick,
+    removeAttachment,
+    clearAll,
+  } = useChatAttachments({
+    setDraft,
+    setError: setAttachmentError,
+    draftRef,
+    activeSessionIdRef,
+    composerRef: textareaRef,
+    imageCapable,
+    composerEnabled,
+  });
+  const hasImages = attachments.length > 0 && imageCapable;
+
+  const { skills, agents, files, tasks } = useMentionCatalogs(
+    spacePath,
+    picker?.prefix === "#",
+  );
+  const activeRemainder = picker?.prefix === "?" ? picker.query : "";
+  const outside = isOutsideSpaceQuery(activeRemainder);
+  const dirPrefix = outside ? dirPartOfOutsideQuery(activeRemainder) : null;
+  const { dir: completion, pending: completionPending } =
+    useCompletionDir(dirPrefix);
+  const { filtered, note: pickerNote, activeIndex, selectMention } =
+    useMentionPicker({
+      draft,
+      setDraft,
+      draftRef,
+      composerRef: textareaRef,
+      picker,
+      setPicker,
+      skills,
+      agents,
+      tasks,
+      files,
+      completion,
+    });
+
+  const configuredSpinnerStyle = useSettings(
+    (s) => s.settings?.spinnerStyle ?? "random",
+  );
+  const quip = useSpinQuip(isInTurn && status === "running");
+  const spinnerStyle = useSpinnerStyle(configuredSpinnerStyle, quip);
 
   useEffect(() => {
     if (!spacePath) return;
@@ -135,17 +217,94 @@ export default function TaskAssistantSidecar({
   );
   const units = useMemo(() => groupConsecutiveFileWrites(messages), [messages]);
 
+  const promptHistory = useMemo(() => sentPromptsOf(messages), [messages]);
+
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView?.({ block: "end" });
   }, [messages.length, pendingPrompts.length]);
 
-  const submit = () => {
-    const trimmed = draft.trim();
+  const submit = async (): Promise<void> => {
+    const trimmed = draftRef.current.trim();
     // `rewinding` joins the guard: a send during a rewind would hit a session whose
     // live worker is being restarted (Greptile #255 P1: sending overlaps the rewind).
-    if (!spacePath || !trimmed || isInTurn || rewinding) return;
+    if (!spacePath || isInTurn || rewinding) return;
+    if (!hasImages && trimmed !== "" && draftIsMarkerOnly(trimmed)) {
+      setAttachmentError(MARKER_ONLY_REFUSED_NOTHING_STAGED);
+      return;
+    }
+    if (!hasImages && trimmed === "") return;
+
+    setAttachmentError(null);
+    if (!hasImages && !/[$@#]/.test(trimmed)) {
+      setDraft("");
+      setPicker(null);
+      void sendPrompt(spacePath, trimmed);
+      return;
+    }
+
+    let images: ImageRef[] | undefined;
+    if (hasImages) {
+      try {
+        const read = await Promise.all(
+          attachments.map(async (att) => ({
+            id: att.id,
+            name: att.filename,
+            mimeType: att.mimeType,
+            sizeBytes: att.sizeBytes,
+            data: await readAttachmentAsBase64(att),
+          })),
+        );
+        const liveIds = new Set(attachmentsRef.current.map((a) => a.id));
+        const reconciled = read.filter((i) => liveIds.has(i.id));
+        if (reconciled.length > 0) {
+          images = reconciled.map(({ name, mimeType, sizeBytes, data }) => ({
+            name,
+            mimeType,
+            sizeBytes,
+            data,
+          }));
+        }
+      } catch {
+        setAttachmentError("Failed to read an attached image");
+        return;
+      }
+    }
+
+    const targetSpace = spacePath;
+    const expandedText = trimmed
+      ? await expandDraftMentions({
+          rawText: trimmed,
+          skills,
+          agents,
+          tasks,
+          catalogIsCold: () =>
+            useTasks.getState().boardsBySpace[targetSpace] === undefined,
+          ensureTaskCatalog: async () => {
+            if (useTasks.getState().boardsBySpace[targetSpace] !== undefined) {
+              return null;
+            }
+            try {
+              return flattenBoard(await getBoard(targetSpace));
+            } catch {
+              return null;
+            }
+          },
+        })
+      : "";
+
     setDraft("");
-    void sendPrompt(spacePath, trimmed);
+    setPicker(null);
+    clearAll();
+    if (images && images.length > 0) {
+      void sendPrompt(spacePath, expandedText, {
+        images,
+        displayText: trimmed || expandedText,
+      });
+    } else if (expandedText !== trimmed) {
+      void sendPrompt(spacePath, expandedText, { displayText: trimmed });
+    } else {
+      void sendPrompt(spacePath, trimmed);
+    }
   };
 
   // The Space on screen, read LIVE after an await. A handler's closure is the value
@@ -208,12 +367,24 @@ export default function TaskAssistantSidecar({
     [activeSessionId, spacePath, isInTurn, rewinding, messages, sendPrompt],
   );
 
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.sessionId === activeSessionId) ?? null,
+    [sessions, activeSessionId],
+  );
+  const activeSessionLabel = activeSession
+    ? sessionOptionLabel(activeSession)
+    : "New session";
+
   return (
     <SpaceCwdProvider cwd={spacePath}>
       <aside
         data-testid="task-assistant-sidecar"
         aria-label="Task Assistant"
-        className={COPLANAR_ASSISTANT_SHEET_CLASS}
+        className={
+          expanded
+            ? FLOATING_ASSISTANT_EXPANDED_CLASS
+            : FLOATING_ASSISTANT_WINDOW_CLASS
+        }
       >
         <header className="flex shrink-0 items-center gap-2 border-b border-m3-outline-variant/60 px-4 py-2.5">
           {/* THE LEADING SLOT IS A STATUS SLOT, NOT A NAME. The header used to print
@@ -250,46 +421,28 @@ export default function TaskAssistantSidecar({
           ) : (
             <Bot className="size-4 shrink-0 text-brand" />
           )}
-          <Select
-            value={activeSessionId ?? ""}
-            disabled={!spacePath || sessions.length === 0}
-            onValueChange={(value) => {
-              if (spacePath && value) {
-                void resumeSession(spacePath, value);
-              }
-            }}
+          <span
+            data-testid="task-assistant-session-title"
+            title={activeSessionLabel}
+            className="min-w-0 flex-1 truncate m3-title-small-emph text-foreground"
           >
-            <SelectTrigger
-              variant="ghost"
-              size="sm"
-              aria-label="Task Assistant sessions"
-              className="ml-auto max-w-36 text-ui-xs"
-            >
-              <SelectValue
-                placeholder={
-                  sessions.length === 0 ? "No sessions" : "Past sessions…"
-                }
-              />
-            </SelectTrigger>
-            <SelectContent position="popper" align="end">
-              {sessions.map((sess) => (
-                <SelectItem key={sess.sessionId} value={sess.sessionId}>
-                  {sessionOptionLabel(sess)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            {activeSessionLabel}
+          </span>
           <Button
             type="button"
-            variant="tonal"
-            size="xs"
-            disabled={!spacePath}
-            onClick={() => {
-              if (spacePath) void startSession(spacePath);
-            }}
+            variant="ghost"
+            size="icon-xs"
+            aria-label={
+              expanded ? "Restore Task Assistant size" : "Expand Task Assistant"
+            }
+            title={expanded ? "Restore size" : "Expand"}
+            onClick={() => setExpanded((prev) => !prev)}
           >
-            <Plus className="size-3" />
-            New Session
+            {expanded ? (
+              <Minimize2 className="size-3.5" />
+            ) : (
+              <Maximize2 className="size-3.5" />
+            )}
           </Button>
           <Button
             type="button"
@@ -338,51 +491,49 @@ export default function TaskAssistantSidecar({
           )}
         </div>
 
-        <div
-          data-testid="task-assistant-composer"
-          className="relative m-2 shrink-0 rounded-2xl border border-m3-outline-variant/75 bg-composer px-3.5 py-2.5"
-        >
-          {error || rewindError ? (
-            <IpcErrorLine error={error ?? rewindError} className="mb-2" />
-          ) : null}
-          <textarea
-            ref={textareaRef}
-            value={draft}
-            disabled={!spacePath}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                submit();
-              }
-            }}
-            placeholder="Ask Task Assistant…"
-            rows={2}
-            className="block max-h-32 w-full resize-none overflow-y-auto bg-transparent whitespace-pre-wrap [overflow-wrap:anywhere] text-ui-base text-foreground caret-foreground outline-none selection:bg-primary/25 placeholder:text-foreground-subtlest"
+        {error || rewindError || attachmentError ? (
+          <IpcErrorLine
+            error={error ?? rewindError ?? attachmentError}
+            className="mx-3 mb-1 shrink-0"
           />
-          <div className="mt-1.5 flex items-center gap-2">
-            {isInTurn && status === "running" ? (
-              <span className="flex min-w-0 flex-1 items-center gap-2 text-ui-xs text-foreground-subtle">
-                <M3LoadingIndicator size="sm" tone="tertiary" />
-                <span className="truncate">Working…</span>
-              </span>
-            ) : (
-              <MutedCaption className="min-w-0 flex-1 truncate">
-                ⌘J to toggle · Enter to send
-              </MutedCaption>
-            )}
-            <Button
-              type="button"
-              size="icon-md"
-              aria-label="Send message"
-              disabled={!spacePath || isInTurn || rewinding || draft.trim() === ""}
-              onClick={submit}
-              className="bg-primary text-primary-foreground shadow-xs"
-            >
-              <ArrowUp className="size-4" />
-            </Button>
-          </div>
-        </div>
+        ) : null}
+
+        <ComposerRow
+          composerRef={textareaRef}
+          draft={draft}
+          setDraft={setDraft}
+          picker={picker}
+          setPicker={setPicker}
+          filtered={filtered}
+          note={pickerNote}
+          activeIndex={activeIndex}
+          completionPending={completionPending}
+          selectMention={selectMention}
+          attachments={attachments}
+          removeAttachment={removeAttachment}
+          handlePaste={handlePaste}
+          handleDrop={handleDrop}
+          handleAttachClick={handleAttachClick}
+          send={submit}
+          composerEnabled={composerEnabled}
+          composerLocked={composerLocked}
+          imageCapable={imageCapable}
+          hasImages={hasImages}
+          agentState={
+            status === "waiting"
+              ? "blocked"
+              : status === "running"
+                ? "working"
+                : "idle"
+          }
+          workingOrInTurn={isInTurn}
+          spinnerStyle={spinnerStyle}
+          quip={quip}
+          testId="task-assistant-composer"
+          sendAriaLabel="Send message"
+          promptHistory={promptHistory}
+          historyScopeKey={activeSessionId}
+        />
       </aside>
     </SpaceCwdProvider>
   );

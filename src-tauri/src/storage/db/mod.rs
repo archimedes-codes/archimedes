@@ -279,28 +279,7 @@ impl Db {
             |row| row.get(0),
         )?;
         conn.execute_batch(SCHEMA)?;
-        // (the card tags) `tasks.tags` is a column `CREATE TABLE IF NOT
-        // EXISTS` does NOT re-run on a pre-existing table, so a database
-        // created before the column existed would throw `no such column:
-        // tags` on its first read. The ALTER lives HERE as a probe-guarded
-        // DATA step — the shape `migrations.rs` holds its four gate DATA STEPS
-        // in, which call no gate — and NOT as a `gate(` call, because
-        // `tasks` arrives whole from `SCHEMA` and
-        // `the_three_task_tables_are_in_schema_and_have_no_gate_entry`
-        // forbids a gate naming it (no fixture creates a legacy `tasks` table,
-        // so the `SCHEMA_WITHOUT_*` remedy is structurally unavailable).
-        // Crash-idempotent by construction: a crash between the probe and the
-        // ALTER leaves the column absent and the next open retries; a second
-        // open skips the ALTER entirely. Nullable, no DEFAULT — an absent cell
-        // is the empty tag list, never `""` (`db/tags.rs` owns the encoding).
-        let has_tags: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('tasks') WHERE name = 'tags'",
-            [],
-            |row| row.get(0),
-        )?;
-        if has_tags == 0 {
-            conn.execute_batch("ALTER TABLE tasks ADD COLUMN tags TEXT")?;
-        }
+        workflow_v2::init_schema(&conn)?;
         // A chain interrupted by a process restart: close every run still open.
         //
         // WHY THIS EXISTS. A `workflow_runs` row is OPENED by `Db::workflow_run_step`
@@ -1565,6 +1544,7 @@ mod tasks;
 // third time. This child is the mechanism both sites call.
 mod tenant_filter;
 mod workflow_runs;
+pub(crate) mod workflow_v2;
 
 pub use errors::{BoardError, DbError, FieldPatch, HostToolError};
 pub use task_assistant::TaskAssistantSessionRecord;

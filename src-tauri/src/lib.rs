@@ -688,6 +688,22 @@ pub fn run() {
             // hand on a commit that adds a command (`make check` runs neither it nor
             // any other `scripts/*.test.sh`).
             commands::tasks::workflow_advance_advice,
+            commands::workflow_v2::get_workflow_graph,
+            commands::workflow_v2::upsert_workflow_edge,
+            commands::workflow_v2::update_workflow_edge,
+            commands::workflow_v2::delete_workflow_edge,
+            commands::workflow_v2::create_workflow_action,
+            commands::workflow_v2::update_workflow_action,
+            commands::workflow_v2::delete_workflow_action,
+            commands::workflow_v2::set_workflow_action_position,
+            commands::workflow_v2::update_task_session_stage,
+            commands::workflow_v2::step_workflow_loop,
+            commands::workflow_v2::record_workflow_loop_failure,
+            commands::workflow_v2::close_workflow_loop,
+            commands::workflow_v2::replace_workflow_graph,
+            commands::workflow_files::list_workflow_files,
+            commands::workflow_files::save_workflow_file,
+            commands::workflow_files::delete_workflow_file,
             // issue #180 D1 (spec §1/§2, ADR 0100): a Task's named markdown
             // artifacts. Both take `Arc<Db>` alone — pure database writes, no
             // Session, no sink. D1 ships these as the HUMAN surface only; the

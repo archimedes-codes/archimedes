@@ -263,7 +263,7 @@ describe("TaskCard — what it renders", () => {
     render(<TaskCard task={task()} {...NO_LINKS} />);
     const tokens = classTokens(screen.getByText("Ship the board"));
     expect(tokens).toContain("line-clamp-2");
-    expect(tokens).toContain("font-medium");
+    expect(tokens).toContain("m3-title-small-emph");
     expect(tokens).toContain("leading-snug");
     expect(tokens).not.toContain("truncate");
   });
@@ -752,13 +752,24 @@ describe("TaskCard — the primary-next-step pill (issue #179 §7.1)", () => {
     expect(pill.tagName).toBe("BUTTON");
     expect(pill.getAttribute("type")).toBe("button");
     const tokens = classTokens(pill);
-    for (const t of ["ml-auto", "cursor-pointer", "rounded-md", "border", "border-card-border", "bg-surface", "px-2", "py-0.5", "text-ui-xs", "font-medium", "text-foreground-subtle", "hover:bg-surface-hover"]) {
+    for (const t of [
+      "ml-auto",
+      "cursor-pointer",
+      "rounded-xl",
+      "border",
+      "border-card-border",
+      "bg-m3-secondary-container",
+      "px-2.5",
+      "py-1",
+      "m3-label-medium-emph",
+      "text-m3-on-secondary-container",
+    ]) {
       expect(tokens).toContain(t);
     }
     expect(tokens).not.toContain("rounded-full");
     expect(tokens).not.toContain("bg-background");
     expect(tokens).not.toContain("bg-chat");
-    expect(tokens.filter((t) => /^bg-/.test(t))).toEqual(["bg-surface"]);
+    expect(tokens.filter((t) => /^bg-/.test(t))).toEqual(["bg-m3-secondary-container"]);
     expect(tokens.some((t) => t.startsWith("transition-"))).toBe(false);
   });
 

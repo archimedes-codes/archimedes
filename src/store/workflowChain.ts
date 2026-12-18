@@ -1,8 +1,9 @@
 import { costUsdOf } from "../lib/sessionCost";
 import type { SessionLookupSource } from "../lib/sessionLookup";
 import { workflowAdvanceAdvice, workflowRunClose } from "../lib/tauri";
-import type { AdvanceAdvice, StopReason, TaskRow } from "../lib/tauri";
+import type { AdvanceAdvice, SessionHandoffMode, StopReason, TaskRow } from "../lib/tauri";
 import type { TaskLaunchDestination } from "../lib/taskPrompt";
+import { reportLoopFailureIfActive, runFollowUpPullNext } from "./workflowV2Runtime";
 import {
   destinationOf,
   isAdvanceAdvice,
@@ -195,7 +196,15 @@ export interface WorkflowSettle {
    *  refusal: when the trip is caused by the chain's OWN pending claim, the executor
    *  awaits that claim and returns its outcome, so this runtime never sees the case. See
    *  [`finishLink`]'s invariant. */
-  launch: (next: TaskLaunchDestination) => Promise<TaskLaunchOutcome>;
+  launch: (
+    next: TaskLaunchDestination,
+    options?: {
+      sessionMode?: SessionHandoffMode;
+      reuseSessionId?: string | null;
+      followUpActionId?: string | null;
+      costDeltaUsd?: number | null;
+    },
+  ) => Promise<TaskLaunchOutcome>;
 }
 
 /** What ONE turn spent, from the figure on each side of it.
@@ -444,6 +453,7 @@ export async function advanceWorkflowChainOnSettle(
     }
     if (!alreadyLaunched) {
       await closeRun(runOwner(settle, advice), settle.reason);
+      void reportLoopFailureIfActive(settle.spacePath);
     }
     tellWhyStopped(
       settle.sessionId,
@@ -479,23 +489,20 @@ export async function advanceWorkflowChainOnSettle(
   // not an instruction, whatever its `destination` field happens to hold.
   const destination = destinationOf(advice);
   if (destination !== null) {
-    // Does the chain continue past the column we are about to arrive in? Read from the
-    // SAME row the destination came from — the arriving column's `auto` flag is on it, so
-    // this asks the database rather than a slice, and it is the last point that can ask
-    // before the dispatch (which is not awaited, header).
-    //
-    // A column that is not `auto` ends the chain: nothing will fire a settle hook past it.
-    // The run is then CLOSED rather than left open, and that is not tidiness — see the
-    // close rule in the header. The close happens in [`finishLink`] and not here, so that
-    // a launch which then REFUSES still records `launch_refused`: `workflow_run_close`
-    // scopes on `finished_at IS NULL`, so a close written before the dispatch would turn
-    // the refused case's reason into `manual` and the record would name the wrong bound.
-    //
-    // An absent row here is impossible (`destinationOf` returned a destination, which is
-    // built FROM the row); defaulting to "ends here" is the conservative reading of a
-    // payload that cannot be, because a leaked-open run is the worse of the two errors.
     const chainEndsHere = !(advice.destination?.auto ?? false);
-    void finishLink(settle, advice, destination, chainEndsHere);
+    void finishLink(settle, advice, destination, chainEndsHere, costDeltaUsd);
+    return;
+  }
+
+  if (advice.advance && advice.followUpActionId) {
+    await closeRun(runOwner(settle, advice), "manual");
+    void runFollowUpPullNext({
+      spacePath: settle.spacePath,
+      actionId: advice.followUpActionId,
+      originSessionId: settle.sessionId,
+      costDeltaUsd,
+      launchPulledTask: async (_sp, _pulledTask, dest) => settle.launch(dest),
+    });
     return;
   }
 
@@ -586,6 +593,7 @@ async function finishLink(
   advice: AdvanceAdvice,
   next: TaskLaunchDestination,
   chainEndsHere: boolean,
+  costDeltaUsd: number | null = null,
 ): Promise<void> {
   // THE SAME GATE AS ARM 5, and it binds here too. `alreadyLaunched` is the mechanical
   // test for "the run this link stepped is still live", and a close from inside the link
@@ -622,7 +630,12 @@ async function finishLink(
     );
   };
   try {
-    const outcome = await settle.launch(next);
+    const outcome = await settle.launch(next, {
+      sessionMode: advice.sessionMode,
+      reuseSessionId: settle.sessionId,
+      followUpActionId: advice.followUpActionId ?? null,
+      costDeltaUsd,
+    });
     // ── `startedNothing` IS READ FIRST, and the position is the whole point.
     // The outcome carries `sessionId: null` BY CONSTRUCTION — nothing was started is
     // what it means — so any arm that tests `sessionId` before this one records a

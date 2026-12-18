@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { PlusIcon, Settings2Icon, XIcon } from "lucide-react";
+import { XIcon } from "lucide-react";
 import NewTaskDialog from "./NewTaskDialog";
 import type { TaskCardProps } from "./TaskCard";
 import TaskDetailDialog from "./TaskDetailDialog";
@@ -24,7 +24,16 @@ import { sessionStatusRollupOf } from "../lib/sessionStatusRollup";
 import { useSessionStatuses } from "../hooks/useSessionStatus";
 import { useTaskBoardAutoRefresh } from "../hooks/useTaskBoardAutoRefresh";
 import type { SessionStatus } from "../hooks/useSessionStatus";
-import type { StageWithTasks, TaskCardView, TaskRow } from "../lib/tauri";
+import type {
+  StageDto,
+  StageWithTasks,
+  TaskAssistantSessionRecord,
+  TaskCardView,
+  TaskRow,
+} from "../lib/tauri";
+import { relativeTimeFromInstant } from "../lib/sessionTime";
+
+const EMPTY_ASSISTANT_SESSIONS: TaskAssistantSessionRecord[] = [];
 
 /**
  * The **Task board** — the surface `App`'s `"board"` view renders in place of the
@@ -134,7 +143,6 @@ export interface TasksBoardProps {
 
 export default function TasksBoard({
   onReturnToWorkspace,
-  onOpenWorkflows,
 }: TasksBoardProps) {
   // The board's Space — the SELECTED one, the same field the Session list and the
   // tab strip read. Read BEFORE the `useTasks` selectors below and not after them,
@@ -172,8 +180,22 @@ export default function TasksBoard({
   const taskAssistantSessionId = useTaskAssistant((s) =>
     activeSpacePath ? (s.activeSessionBySpace[activeSpacePath] ?? null) : null,
   );
+  const taskAssistantSessions = useTaskAssistant((s) =>
+    activeSpacePath
+      ? (s.sessionsBySpace[activeSpacePath] ?? EMPTY_ASSISTANT_SESSIONS)
+      : EMPTY_ASSISTANT_SESSIONS,
+  );
   const taskAssistantWorking = useSessions((s) =>
     taskAssistantSessionId ? Boolean(s.inTurn[taskAssistantSessionId]) : false,
+  );
+  const recentAssistantSessions = useMemo(
+    () =>
+      taskAssistantSessions.slice(0, 3).map((sess) => ({
+        id: sess.sessionId,
+        title: sess.title?.trim() || sess.sessionId.slice(0, 12),
+        subtitle: relativeTimeFromInstant(sess.createdAt),
+      })),
+    [taskAssistantSessions],
   );
 
   useEffect(() => {
@@ -314,7 +336,7 @@ export default function TasksBoard({
   // flag does not survive leaving the board, which is correct: the modal is the
   // board's affordance, and a Task already created survives because the store
   // and the sessions list own it, not this flag.
-  const [newTaskOpen, setNewTaskOpen] = useState(false);
+  const [newTaskStage, setNewTaskStage] = useState<StageDto | null>(null);
   // The **detail modal** names a CARD by id rather than holding an open flag.
   //
   // The id is the state and not a `boolean` plus a separately-stored row, for two
@@ -532,39 +554,8 @@ export default function TasksBoard({
       data-testid="tasks-board"
       aria-label="Task board"
     >
-      <header className="flex shrink-0 items-center gap-2 border-b border-m3-outline-variant/60 px-3 py-3">
-        {/* An `h1` because this surface replaces the whole content row while it is
-            up, and a screen reader needs the surface named the way Settings' page is
-            named. */}
-        <h1 className="flex-1 m3-title-large-emph text-foreground">Tasks</h1>
-        {/* Primary board creation CTA (`variant="tonal"`) paired with the
-            secondary `Configure` button (`variant="outline"`), matching the
-            M3 Expressive action hierarchy. */}
-        <Button
-          type="button"
-          variant="tonal"
-          size="sm"
-          aria-label="New task"
-          className="h-8 shrink-0 gap-1.5 px-3.5"
-          disabled={activeSpacePath === null}
-          onClick={() => setNewTaskOpen(true)}
-        >
-          <PlusIcon className="size-3.5" />
-          <span>New task</span>
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          aria-label="Configure"
-          className="h-8 shrink-0 gap-1.5 px-3"
-          disabled={activeSpacePath === null}
-          onClick={() => onOpenWorkflows?.()}
-        >
-          <Settings2Icon className="size-3.5" />
-          <span>Configure</span>
-        </Button>
-      </header>
+      {/* Full-bleed board (no redundant top header — the sidebar already names Tasks
+          and Workflows, and each column header carries its own `+` action). */}
 
       {/* The two things a board render needs that are NOT board rows, and they are NOT
           the same kind of thing — which is why they wear different ink and different
@@ -738,6 +729,7 @@ export default function TasksBoard({
                 onReorder={(ids) =>
                   reorderInStage(activeSpacePath, column.stage.slug, ids)
                 }
+                onAddTask={(stage) => setNewTaskStage(stage)}
               />
             ))
           )}
@@ -764,10 +756,11 @@ export default function TasksBoard({
         />
       )}
 
-      {newTaskOpen && (
+      {newTaskStage !== null && (
         <NewTaskDialog
           spacePath={activeSpacePath}
-          onClose={() => setNewTaskOpen(false)}
+          targetStage={newTaskStage}
+          onClose={() => setNewTaskStage(null)}
           onCreated={handleTaskCreated}
         />
       )}
@@ -782,6 +775,24 @@ export default function TasksBoard({
         disabled={activeSpacePath === null}
         working={taskAssistantWorking}
         onClick={toggleSidecar}
+        recentSessions={recentAssistantSessions}
+        onHoverOpen={() => {
+          if (activeSpacePath) {
+            void useTaskAssistant.getState().loadSessions(activeSpacePath);
+          }
+        }}
+        onResumeSession={(sessionId) => {
+          if (!activeSpacePath) return;
+          useTaskAssistant.getState().setSidecarOpen(true);
+          void useTaskAssistant
+            .getState()
+            .resumeSession(activeSpacePath, sessionId);
+        }}
+        onNewSession={() => {
+          if (!activeSpacePath) return;
+          useTaskAssistant.getState().setSidecarOpen(true);
+          void useTaskAssistant.getState().startSession(activeSpacePath);
+        }}
       />
     )}
     </>

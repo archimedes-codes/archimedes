@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ReactElement } from "react";
-import { ChevronDownIcon, ChevronUpIcon, Trash2Icon } from "lucide-react";
+import { Trash2Icon } from "lucide-react";
 
 import { MutedCaption } from "../MutedCaption";
 import { cn } from "../lib/utils";
@@ -118,17 +118,10 @@ export function NodeSettingsBody({
   const setStageNext = useTasks((s) => s.setStageNext);
   const setStageAuto = useTasks((s) => s.setStageAuto);
   const setStagePromptPrefix = useTasks((s) => s.setStagePromptPrefix);
-  const reorderStages = useTasks((s) => s.reorderStages);
   const deleteStage = useTasks((s) => s.deleteStage);
   // The column set, for the OTHER columns' labels — see the header. The same reference
   // the shell renders from, so the two cannot disagree about a name.
   const columns = useTasks((s) => s.boardsBySpace[spacePath]);
-
-  // The ordered slug list, for the whole-slice reorder. Built here rather than passed
-  // in: this body holds the column set already and both reads are one `map` off it.
-  const slugs = (columns ?? []).map((c) => c.stage.slug);
-  const position = slugs.indexOf(stage.slug);
-  const total = slugs.length;
 
   /** The label being typed, or `null` when the field shows the STORED label. Local on
    *  purpose: the store holds what the board paints and this holds what is being typed,
@@ -281,20 +274,6 @@ export function NodeSettingsBody({
     } catch {
       // Reverted; see `addDestination`.
     }
-  };
-
-  /** The whole-slice reorder: swap the two slugs LOCALLY and hand the command EVERY
-   *  column, not the pair that moved. `reorderStages` follows the `reorder_spaces`
-   *  contract (index becomes `sort_order`, dense from 0), so a two-slug patch would
-   *  leave the untouched columns holding a stale `sort_order` that can collide with the
-   *  renumbered ones. */
-  const moveStage = async (delta: -1 | 1): Promise<void> => {
-    const at = position;
-    const to = at + delta;
-    if (at === -1 || to < 0 || to >= total) return;
-    const next = [...slugs];
-    [next[at], next[to]] = [next[to]!, next[at]!];
-    await reorderStages(spacePath, next);
   };
 
   const requestDelete = (): void => {
@@ -518,42 +497,6 @@ export function NodeSettingsBody({
       </div>
 
       <div className={PANEL_ROW}>
-        {/* The column's place in the order — a SEPARATE question from the destinations
-            above (ADR 0099 splits "where does this render" from "what may a Task go to
-            next"), so it is a separate control. */}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label={`Move ${stage.slug} up`}
-          title={`Move ${stage.slug} up`}
-          className={PANEL_BUTTON}
-          // `aria-disabled` and not `disabled`: an inert arrow that still occupies its
-          // slot beats one that appears and disappears as the list moves.
-          aria-disabled={position <= 0 || undefined}
-          onClick={() => {
-            if (position <= 0) return;
-            void moveStage(-1);
-          }}
-        >
-          <ChevronUpIcon className="size-4" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label={`Move ${stage.slug} down`}
-          title={`Move ${stage.slug} down`}
-          className={PANEL_BUTTON}
-          aria-disabled={position >= total - 1 || undefined}
-          onClick={() => {
-            if (position >= total - 1) return;
-            void moveStage(1);
-          }}
-        >
-          <ChevronDownIcon className="size-4" />
-        </Button>
-
         {pendingDelete ? (
           // THE DESTINATION PICKER. It replaces the delete control, so the only way to
           // proceed is to name a destination — there is no "delete anyway" control

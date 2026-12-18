@@ -1,4 +1,3 @@
-import { useState } from "react";
 import type { ReactElement } from "react";
 import { ChevronUpIcon, XIcon } from "lucide-react";
 import { MutedCaption } from "../MutedCaption";
@@ -10,8 +9,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../ui/select";
-
-import { EDGE_OUTCOME_SUGGESTIONS } from "../../lib/workflowEdgeWrite";
 
 import { PANEL_SELECT } from "./settingsStyles";
 
@@ -99,7 +96,6 @@ export function NodeDestinations({
   labelOf,
   headResolvable = true,
   impliedSlug = null,
-  onPendingOutcomeChange,
   onWrite,
   onAdd,
 }: {
@@ -189,7 +185,7 @@ export function NodeDestinations({
    *  STICKY across an add, and visibly so — composing a routing table means naming several
    *  edges in a row, and a control that reset between rows would write `null` for the
    *  second one while the person believed they were still naming. */
-  const [pendingOutcome, setPendingOutcome] = useState<string | null>(null);
+
   // Only an UNCONFIGURED column has an implied next step, and the prop is honoured ONLY
   // there — so a caller that passes a slug beside a configured list gets silence rather
   // than a sentence about a fallback that `nextStepSlugs` would never answer.
@@ -202,11 +198,7 @@ export function NodeDestinations({
    *  write is the shape `set_stage_next` takes, and positionally it is the only safe one:
    *  sending just the new name would either mismatch the lengths (the `EdgeOutcomeCount`
    *  refusal) or shift every name after it off the edge it belongs to. */
-  const writeNameAt = (index: number, outcome: string | null): void => {
-    const next = [...names];
-    next[index] = outcome;
-    onWrite(list, next);
-  };
+
 
   return (
     <>
@@ -263,41 +255,11 @@ export function NodeDestinations({
               >
                 {label}
               </span>
-              {/* THE EDGE NAME — the only way D6's outcome routing is reachable at all.
-                  `mark_done` can name a transition until the cows come home and
-                  `advise.rs` will find no edge carrying it and fall back to the head.
-                  Suggestions come from `EDGE_OUTCOME_SUGGESTIONS`, the enum the tool
-                  actually advertises; they are SUGGESTIONS, since nothing on the wire
-                  validates a label, so a name outside the list still routes. */}
-              <Select
-                value={outcome ?? NO_NAME}
-                onValueChange={(next) =>
-                  writeNameAt(index, next === NO_NAME ? null : next)
-                }
-              >
-                <SelectTrigger
-                  aria-label={`Name the edge to ${chipLabel} from ${stageSlug}`}
-                  title={`Which claim takes this edge. Leave it blank and only the head edge is followed.`}
-                  // NO height override, and that is a pinned invariant, not an
-                  // oversight: `NodeSettingsPanel.test.tsx` requires every field on this
-                  // panel to carry the component's own `h-7`, because the whole reason
-                  // these controls were moved out of the dialog was that a mix of `h-5`
-                  // and `h-7` read as cramped in a 288px pane. A "compact" name control
-                  // would be the first regression that pin exists to catch.
-                  className={cn(PANEL_SELECT, "max-w-28 border-0")}
-                  variant="ghost"
-                >
-                  <SelectValue placeholder={NO_NAME} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={NO_NAME}>{NO_NAME}</SelectItem>
-                  {EDGE_OUTCOME_SUGGESTIONS.map((name) => (
-                    <SelectItem key={name} value={name}>
-                      {name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              {outcome !== null && (
+                <span className="rounded bg-background px-1.5 py-0.5 font-mono text-[10px] text-foreground-subtle">
+                  if {outcome}
+                </span>
+              )}
               <button
                 type="button"
                 aria-label={`Move ${chipLabel} earlier in ${stageSlug}`}
@@ -363,56 +325,13 @@ export function NodeDestinations({
         </MutedCaption>
       )}
 
-      {/* THE NAME THE NEXT EDGE WILL CARRY. It sits beside the add-`Select` rather than
-          being folded into it because the two picks answer different questions (which
-          column, and what a claim must say to take that edge), and because the destination
-          `Select` is uncontrolled and keyed on the list — folding the name into its values
-          would mean an `option` per (name × column) pair.
-
-          The pick is held HERE and reported upward, and both halves of that matter. Held
-          here so the value in `onAdd` is the value the trigger is showing — a name the
-          person cannot see they are about to write is the half-set this repo refuses.
-          Reported upward because `canConnectStages` refuses an unnamed edge onto a
-          destination the list already holds and ALLOWS a named one, so a caller that
-          computed its option set with `outcome = null` would never offer the second edge
-          to one destination however the trigger read.
-
-          It is STICKY across an add on purpose, and visible, so it is not a hidden mode:
-          composing a routing table means naming several edges in a row, and a control that
-          resets itself between rows would write `null` for the second one silently. */}
-      <Select
-        value={pendingOutcome ?? NO_NAME}
-        onValueChange={(next) => {
-          const picked = next === NO_NAME ? null : next;
-          setPendingOutcome(picked);
-          onPendingOutcomeChange?.(picked);
-        }}
-      >
-        <SelectTrigger
-          aria-label={`Name for a new edge from ${stageSlug}`}
-          title={`Which claim takes a newly added edge. Leave it blank and the new edge is unnamed.`}
-          className={cn(PANEL_SELECT, "max-w-28 border-0")}
-          variant="ghost"
-        >
-          <SelectValue placeholder={NO_NAME} />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value={NO_NAME}>{NO_NAME}</SelectItem>
-          {EDGE_OUTCOME_SUGGESTIONS.map((name) => (
-            <SelectItem key={name} value={name}>
-              {name}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-
       <Select
         // Uncontrolled and keyed on the current list, so the trigger reads
         // "Add a destination" again after each append instead of showing the
         // destination that was just added (a second pick would then be a
         // no-op the person reads as a broken control).
         key={`add-${stageSlug}-${list.join(",")}`}
-        onValueChange={(next) => onAdd(next, pendingOutcome)}
+        onValueChange={(next) => onAdd(next, null)}
       >
         <SelectTrigger
           aria-label={`Add a destination for ${stageSlug}`}
@@ -429,6 +348,9 @@ export function NodeDestinations({
           ))}
         </SelectContent>
       </Select>
+      <MutedCaption as="p" className="min-w-0">
+        Click any connection arrow on the canvas to configure auto-advance, session handoff, or branching conditions.
+      </MutedCaption>
       {/* The chips wrap in the CALLER's stack: this fragment adds no element of its own,
           so the DOM stays the flat sibling list the dialog's block rendered. */}
     </>
@@ -557,4 +479,4 @@ const fanOutSentence = (
  *  additionally be a label no claim can ever send, because the enum has no `""`. The word
  *  is `no name` and not `none` so it cannot collide with a Skill named `none` in a
  *  reader's head; the two controls sit six rows apart on the same panel. */
-const NO_NAME = "no name";
+

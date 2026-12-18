@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 
 import { NodeDestinations } from "./NodeDestinations";
-import { EDGE_OUTCOME_SUGGESTIONS } from "../../lib/workflowEdgeWrite";
 
 /**
  * The **destination list** of the node-settings panel — the three states of
@@ -419,95 +418,20 @@ describe("the destination list — the fan-out truth", () => {
   });
 });
 
-describe("the destination list — naming an edge (D6/D13)", () => {
-  /* An outcome is an OPTIONAL LABEL on an outgoing edge, and until a person can type one
-   * D6's routing is unreachable: `mark_done` can name a transition all day and `advise.rs`
-   * will find no edge carrying it and fall back to the head. So this is the deliverable
-   * the done-when rests on, not a decoration on the chip row.
-   *
-   * The vocabulary is `EDGE_OUTCOME_SUGGESTIONS` — a mirror of the enum `mark_done`
-   * advertises in `specs.rs`. It is a SUGGESTION and not a validator: `next_outcomes` has
-   * no `CHECK` and `set_stage_next` validates labels against nothing, so a name outside
-   * the list still writes and still routes. That is why the list is imported from the one
-   * module that owns the edge write rather than typed out here a second time. */
+describe("the destination list — labelled edges (D6/D13)", () => {
+  /* Edge branching rules are edited in the canvas Connection Inspector
+   * (`EdgeSettingsBody.tsx`), while `NodeDestinations` still displays any
+   * existing outcome badge and preserves positional `outcomes` when reordering
+   * or removing destinations. */
 
-  it("offers every edge a name control, and it reads `no name` when the edge carries none", () => {
-    renderDestinations(["doing", "done"]);
-    expect(
-      screen.getByRole("combobox", {
-        name: "Name the edge to Doing from backlog",
-      }).textContent,
-    ).toBe("no name");
-    expect(
-      screen.getByRole("combobox", {
-        name: "Name the edge to Done from backlog",
-      }).textContent,
-    ).toBe("no name");
-  });
-
-  it("shows the name the edge already carries", () => {
+  it("shows a compact badge when an edge already carries an outcome name", () => {
     renderDestinations(["doing", "done"], true, null, [null, "handoff"]);
-    expect(
-      screen.getByRole("combobox", {
-        name: "Name the edge to Done from backlog",
-      }).textContent,
-    ).toContain("handoff");
-  });
-
-  it("writes the WHOLE positional list when one edge is named, leaving the other slots alone", async () => {
-    // A whole-list write, because that is the shape `set_stage_next` takes — and the
-    // positional rule makes it dangerous: `outcomes[i]` names `slugs[i]`, so a write that
-    // sent `["handoff"]` for the second edge would either mismatch the length (the
-    // `EdgeOutcomeCount` refusal) or shift `failed` off the edge it belongs to. A shifted
-    // label is a card that advances on the wrong claim, invisibly.
-    const { onWrite } = renderDestinations(["doing", "done"], true, null, ["failed", null]);
-    fireEvent.click(
-      screen.getByRole("combobox", { name: "Name the edge to Done from backlog" }),
+    expect(screen.getByTestId("destination-done:handoff").textContent).toContain(
+      "handoff",
     );
-    await screen.findByRole("option", { name: "handoff" });
-    fireEvent.click(screen.getByRole("option", { name: "handoff" }));
-    expect(onWrite).toHaveBeenCalledWith(["doing", "done"], ["failed", "handoff"]);
-  });
-
-  it("clears a name back to `no name`, which is null and NOT the empty string", async () => {
-    // `null` is the only spelling of "this edge carries no label". `""` would be a label
-    // that renders as nothing — the `promptPrefix` `""`-vs-`null` defect, one column over,
-    // and here it would also be a label no claim can name because the enum has no `""`.
-    const { onWrite } = renderDestinations(["doing"], true, null, ["failed"]);
-    fireEvent.click(
-      screen.getByRole("combobox", { name: "Name the edge to Doing from backlog" }),
-    );
-    await screen.findByRole("option", { name: "no name" });
-    fireEvent.click(screen.getByRole("option", { name: "no name" }));
-    expect(onWrite).toHaveBeenCalledWith(["doing"], [null]);
-  });
-
-  it("offers exactly the names mark_done advertises, plus `no name`", async () => {
-    // Compared as a SET and as the enum's own membership, because a picker offering a name
-    // the tool cannot send is a control that can only fail. `ready` is the measured case:
-    // it is illegal in `specs.rs` (it contains `read`) and must not appear here.
-    renderDestinations(["doing"]);
-    fireEvent.click(
-      screen.getByRole("combobox", { name: "Name the edge to Doing from backlog" }),
-    );
-    await screen.findByRole("option", { name: "handoff" });
-    const offered = screen
-      .getAllByRole("option")
-      .map((el) => el.textContent ?? "");
-    expect(offered.sort()).toEqual(
-      ["no name", ...EDGE_OUTCOME_SUGGESTIONS].sort(),
-    );
-    expect(offered).not.toContain("ready");
-    expect(offered).not.toContain("review");
   });
 
   it("keys a labelled chip apart from an unlabelled one to the SAME destination", () => {
-    // The testid hazard. `destination-${slug}` was unique because a destination could only
-    // appear once; `["done","done"]` labelled `failed`/`success` is legal data now, and two
-    // spans sharing a testid means a test — or a person using an assistive tech that reads
-    // the DOM structure — cannot tell which edge it is looking at. The name joins the
-    // needle exactly where it joins `edgeIdOf` on the canvas, so both surfaces name an
-    // edge the same way.
     renderDestinations(["done", "done"], true, null, ["failed", "success"]);
     expect(screen.getByTestId("destination-done:failed")).toBeTruthy();
     expect(screen.getByTestId("destination-done:success")).toBeTruthy();
@@ -515,105 +439,29 @@ describe("the destination list — naming an edge (D6/D13)", () => {
   });
 
   it("keeps `destination-<slug>` for an UNLABELLED edge — the inherited needle survives", () => {
-    // Every existing case in this file and in `NodeSettingsBody.test.tsx` selects
-    // `destination-${slug}`. Those needles staying put is the panel-side half of "an
-    // unlabelled board is identical to today".
     renderDestinations(["ghost"]);
     expect(screen.getByTestId("destination-label-ghost").textContent).toBe("ghost");
     expect(screen.queryByTestId("destination-ghost:null")).toBeNull();
-    // And the chip really is UNNAMED rather than named something that reads as blank.
     expect(chipNames()).toEqual([null]);
   });
 
   it("removes one edge of a labelled pair and keeps the other's name", async () => {
-    // Removing an edge is a whole-list write of BOTH columns, and the survivor's label has
-    // to ride along in the same call. Dropping index 0 shifts index 1 down by one, so the
-    // outcomes list must be filtered by the SAME predicate or `success` lands on the wrong
-    // edge — the shift `EdgeOutcomeCount` cannot see, because the lengths still agree.
     const { onWrite } = renderDestinations(["done", "doing"], true, null, ["failed", "success"]);
     fireEvent.click(screen.getByRole("button", { name: "Remove Done from backlog" }));
     expect(onWrite).toHaveBeenCalledWith(["doing"], ["success"]);
   });
 
   it("reorders a labelled pair with its names, so the head's label stays the head's", async () => {
-    // Reordering `next_slugs` without reordering `next_outcomes` is the same shift defect
-    // wearing a different gesture: the head is the edge a claim that names nothing takes,
-    // so swapping the slugs and not the labels swaps which name the head carries.
     const { onWrite } = renderDestinations(["done", "doing"], true, null, ["failed", "success"]);
     fireEvent.click(screen.getByRole("button", { name: "Move Doing earlier in backlog" }));
     expect(onWrite).toHaveBeenCalledWith(["doing", "done"], ["success", "failed"]);
   });
-});
 
-describe("the destination list — naming the edge a NEW destination gets", () => {
-  /* A drag-to-connect can carry a name (the canvas writes `null` — a pointer gesture has
-   * no keyboard in it), but the panel is where a person actually composes a routing table,
-   * and two of its edges to one destination is the shape they want: `done` on `failed` and
-   * `done` on `success`. The add-`Select` therefore needs a name to add WITH, or the rule
-   * refuses the second `done` (an unnamed duplicate) and the picker never offers it. */
-
-  it("carries the chosen name into the add, so a second edge to one destination is reachable", async () => {
-    const { onAdd } = renderDestinations(["done"]);
-    fireEvent.click(
-      screen.getByRole("combobox", { name: "Name for a new edge from backlog" }),
-    );
-    await screen.findByRole("option", { name: "success" });
-    fireEvent.click(screen.getByRole("option", { name: "success" }));
-    fireEvent.click(addTrigger());
-    fireEvent.click(screen.getByRole("option", { name: "Doing" }));
-    expect(onAdd).toHaveBeenCalledWith("doing", "success");
-  });
-
-  it("adds with a null name when no name was picked — the ordinary case", async () => {
+  it("adds a new destination with a null name by default", async () => {
     const { onAdd } = renderDestinations(["done"]);
     fireEvent.click(addTrigger());
     fireEvent.click(screen.getByRole("option", { name: "Doing" }));
     expect(onAdd).toHaveBeenCalledWith("doing", null);
-  });
-
-  it("reports the picked name upward, so the caller can widen its candidate set with it", async () => {
-    // THE REASON THERE IS A CALLBACK AT ALL. `canConnectStages` refuses an unnamed edge
-    // onto a destination the list already holds and ALLOWS a named one, so WHICH OPTIONS
-    // ARE LEGAL depends on the name about to be added. A caller that computed its option
-    // set with `outcome = null` would never offer the second edge to one destination,
-    // however the name control read — a control that cannot be reached is the
-    // dead-control shape this repo refuses.
-    //
-    // The pick is OWNED HERE (the panel's own rule: "the drafts live here and die here")
-    // and the callback is one-directional, so this case asserts the REPORT and not a
-    // mirrored prop: a component that took the name back down as a prop would have two
-    // owners of one draft and could write a label the trigger never showed.
-    const onPending = vi.fn();
-    render(
-      <NodeDestinations
-        stageSlug="backlog"
-        destinations={["done"]}
-        candidates={CANDIDATES}
-        labelOf={labelOf}
-        onPendingOutcomeChange={onPending}
-        onWrite={vi.fn()}
-        onAdd={vi.fn()}
-      />,
-    );
-    fireEvent.click(
-      screen.getByRole("combobox", { name: "Name for a new edge from backlog" }),
-    );
-    await screen.findByRole("option", { name: "success" });
-    fireEvent.click(screen.getByRole("option", { name: "success" }));
-    expect(onPending).toHaveBeenCalledWith("success");
-    // And the trigger says so — the name the payload will carry is the name on screen.
-    expect(
-      screen.getByRole("combobox", { name: "Name for a new edge from backlog" })
-        .textContent,
-    ).toContain("success");
-  });
-
-  it("reads `no name` on the add control by default", () => {
-    renderDestinations(["done"]);
-    expect(
-      screen.getByRole("combobox", { name: "Name for a new edge from backlog" })
-        .textContent,
-    ).toBe("no name");
   });
 });
 

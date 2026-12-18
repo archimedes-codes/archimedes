@@ -1,14 +1,17 @@
 import {
+  type DragEvent,
   type KeyboardEvent,
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
-import { Wand2Icon } from "lucide-react";
+import { RepeatIcon, SquareIcon } from "lucide-react";
 import {
   Background,
   BackgroundVariant,
+  Controls,
   MarkerType,
   Panel,
   ReactFlow,
@@ -18,6 +21,8 @@ import {
   type DefaultEdgeOptions,
   type Edge,
   type FitViewOptions,
+  type OnConnectEnd,
+  type ReactFlowInstance,
 } from "@xyflow/react";
 // NO `@xyflow/react/dist/style.css` import here, and do not add one. `src/index.css`
 // owns that sheet and its cascade position (its comment argues the placement against the
@@ -32,7 +37,21 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { workflowNodeTypes } from "./WorkflowNodes";
 import { NodeSettingsPanel } from "./NodeSettingsPanel";
-import { WorkflowFileActions } from "./WorkflowFileActions";
+import { WorkflowQuickAddPopover } from "./WorkflowQuickAddPopover";
+import {
+  connectQuickAddStage,
+  createQuickAddStage,
+  createWorkflowActionNode,
+  syncStageOrderFromWorkflow,
+  type QuickAddState,
+} from "./workflowQuickAddActions";
+import {
+  DOCK_DRAG_MIME,
+  WorkflowBottomDock,
+  type DockNodeKind,
+} from "./WorkflowBottomDock";
+import { workflowEdgeTypes, type WorkflowRuleEdgeData } from "./WorkflowRuleEdge";
+import { ACTION_NODE_TYPE } from "./WorkflowActionNode";
 import {
   layoutWorkflowGraph,
   storedPositionOf,
@@ -43,8 +62,10 @@ import {
   nextOutcomesAfterConnect,
   nextSlugsAfterConnect,
 } from "../../lib/workflowEdgeWrite";
+import { useMentionCatalogs } from "../../hooks/useMentionCatalogs";
 import { useSessions } from "../../store/sessions";
 import { useTasks } from "../../store/tasks";
+import { useWorkflowGraph } from "../../store/workflowGraph";
 import { useTaskBoardAutoRefresh } from "../../hooks/useTaskBoardAutoRefresh";
 
 /**
@@ -290,7 +311,8 @@ import { useTaskBoardAutoRefresh } from "../../hooks/useTaskBoardAutoRefresh";
  *  and matches nothing. An escaped `\_` survives into the selector as the literal `_`
  *  the class actually contains.
  */
-const FIT_VIEW_OPTIONS: FitViewOptions = { padding: 0.25, maxZoom: 1 };
+const FIT_VIEW_OPTIONS: FitViewOptions = { padding: "15%", maxZoom: 1.1, minZoom: 0.4 };
+const PRO_OPTIONS = { hideAttribution: true } as const;
 
 const DEFAULT_EDGE_OPTIONS: DefaultEdgeOptions = {
   markerEnd: {
@@ -350,36 +372,154 @@ export default function WorkflowsCanvas() {
   const setStageNext = useTasks((s) => s.setStageNext);
   const setStagePosition = useTasks((s) => s.setStagePosition);
 
-  // The mount fetch, through `getState()` rather than a subscribed action: the canvas
-  // needs the ACTION and not a slice, and zustand keeps an action's identity for the
-  // life of the store, so subscribing here would re-render the canvas for nothing.
-  // The action captures its own failure into `error`, so nothing throws out of here.
+  const v2Graph = useWorkflowGraph((s) =>
+    activeSpacePath ? s.graphBySpace[activeSpacePath] : undefined,
+  );
+  const { skills } = useMentionCatalogs(activeSpacePath);
+
   useEffect(() => {
     if (activeSpacePath === null) return;
     void useTasks.getState().load(activeSpacePath);
+    void useWorkflowGraph.getState().load(activeSpacePath);
   }, [activeSpacePath]);
 
-  // The canvas shows the same `boardsBySpace` slice the board does — including each
-  // column's CARD COUNT — so it takes the same re-read on a turn settle. Without this
-  // the canvas would be the one surface where a model-written card stayed invisible
-  // until a remount, and its node labels are the fact that would go stale.
+  useEffect(() => {
+    if (activeSpacePath === null || !columns || !v2Graph || v2Graph.edges.length === 0) {
+      return;
+    }
+    void syncStageOrderFromWorkflow(activeSpacePath);
+  }, [activeSpacePath, columns, v2Graph]);
+
   useTaskBoardAutoRefresh(activeSpacePath);
 
-  /** The graph. `undefined` (no Space, or a slice never loaded) is NOT the same state
-   *  as an empty array — the empty array is "this Space has no columns" and gets its own
-   *  sentence below, so the layout is only run when there is a slice to lay out. */
+  const rfRef = useRef<ReactFlowInstance<WorkflowFlowNode, Edge> | null>(null);
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
+  const [selectedActionId, setSelectedActionId] = useState<string | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+
+  const [quickAdd, setQuickAdd] = useState<QuickAddState | null>(null);
+
   const graph = useMemo(
-    () => (columns === undefined ? undefined : layoutWorkflowGraph(columns)),
-    [columns],
+    () =>
+      columns === undefined ? undefined : layoutWorkflowGraph(columns, v2Graph ?? null),
+    [columns, v2Graph],
   );
 
-  // xyflow's controlled arrays. Both start EMPTY and are seeded by the effect below,
-  // because `graph` can be `undefined` on the first render and the hooks take arrays.
-  // `WorkflowFlowNode` and not the bare `Node`: the latter's data is
-  // `Record<string, unknown>`, which erases the payload and forces both node components
-  // to cast it back — see `workflowGraphLayout.ts`'s `WorkflowFlowNode`.
   const [nodes, setNodes, onNodesChange] = useNodesState<WorkflowFlowNode>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+
+  const handleOpenStageSettings = useCallback(
+    (slug: string) => {
+      setSelectedSlug(slug);
+      setSelectedActionId(null);
+      setSelectedEdgeId(null);
+      setInspectorOpen(true);
+      setNodes((prev) => prev.map((n) => ({ ...n, selected: n.id === slug })));
+      setEdges((prev) => prev.map((e) => (e.selected ? { ...e, selected: false } : e)));
+    },
+    [setNodes, setEdges],
+  );
+
+  const handleOpenActionSettings = useCallback(
+    (actionId: string) => {
+      setSelectedActionId(actionId);
+      setSelectedSlug(null);
+      setSelectedEdgeId(null);
+      setInspectorOpen(true);
+      setNodes((prev) => prev.map((n) => ({ ...n, selected: n.id === actionId })));
+      setEdges((prev) => prev.map((e) => (e.selected ? { ...e, selected: false } : e)));
+    },
+    [setNodes, setEdges],
+  );
+
+  const handleDeleteStage = useCallback(
+    (slug: string) => {
+      if (activeSpacePath === null || !columns) return;
+      const col = columns.find((c) => c.stage.slug === slug);
+      if (!col) return;
+      if (col.tasks.length > 0) {
+        // Open settings so the user can choose where to relocate the cards.
+        handleOpenStageSettings(slug);
+        return;
+      }
+      void useTasks
+        .getState()
+        .deleteStage(activeSpacePath, slug, null)
+        .then(() => {
+          if (selectedSlug === slug) {
+            setSelectedSlug(null);
+            setInspectorOpen(false);
+          }
+          void useWorkflowGraph.getState().load(activeSpacePath).catch(() => {});
+        })
+        .catch(() => {
+          // If refused (e.g. still referenced as a destination), open settings so the error is visible.
+          handleOpenStageSettings(slug);
+        });
+    },
+    [activeSpacePath, columns, handleOpenStageSettings, selectedSlug],
+  );
+
+  const handleDeleteAction = useCallback(
+    (actionId: string) => {
+      if (activeSpacePath === null) return;
+      void useWorkflowGraph
+        .getState()
+        .deleteAction(activeSpacePath, actionId)
+        .then(() => {
+          if (selectedActionId === actionId) {
+            setSelectedActionId(null);
+            setInspectorOpen(false);
+          }
+        })
+        .catch(() => {});
+    },
+    [activeSpacePath, selectedActionId],
+  );
+
+  const handleSelectEdge = useCallback(
+    (edgeId: string) => {
+      setSelectedSlug(null);
+      setSelectedActionId(null);
+      setSelectedEdgeId(edgeId);
+      setInspectorOpen(true);
+      setNodes((prev) => prev.map((n) => (n.selected ? { ...n, selected: false } : n)));
+      setEdges((prev) => prev.map((e) => ({ ...e, selected: e.id === edgeId })));
+    },
+    [setNodes, setEdges],
+  );
+
+  const handleSpliceEdge = useCallback(
+    (edgeId: string, anchor: { x: number; y: number }) => {
+      const dbEdge = v2Graph?.edges.find((e) => e.id === edgeId);
+      if (!dbEdge) return;
+      setQuickAdd({
+        anchor,
+        sourceId: dbEdge.sourceId,
+        sourceKind: dbEdge.sourceKind,
+        sourcePort: dbEdge.sourcePort,
+        spliceEdgeId: dbEdge.id,
+      });
+    },
+    [v2Graph],
+  );
+
+  const handleDeleteEdge = useCallback(
+    (edgeId: string) => {
+      if (activeSpacePath === null) return;
+      void useWorkflowGraph
+        .getState()
+        .deleteEdge(activeSpacePath, edgeId)
+        .then(() => {
+          if (selectedEdgeId === edgeId) setSelectedEdgeId(null);
+          void syncStageOrderFromWorkflow(activeSpacePath);
+        })
+        .catch(() => {});
+    },
+    [activeSpacePath, selectedEdgeId],
+  );
+
   const autoSlugs = useMemo(
     () =>
       new Set(
@@ -389,19 +529,28 @@ export default function WorkflowsCanvas() {
   );
   const renderedEdges = useMemo(
     () =>
-      edges.map((edge) =>
-        autoSlugs.has(edge.source) ? { ...edge, animated: true } : edge,
-      ),
-    [edges, autoSlugs],
+      edges.map((edge) => {
+        const isV2 = Boolean((edge.data as WorkflowRuleEdgeData | undefined)?.dbEdgeId);
+        const withCallbacks =
+          edge.type === "rule"
+            ? {
+                ...edge,
+                data: {
+                  ...(edge.data as WorkflowRuleEdgeData),
+                  onSelectEdge: handleSelectEdge,
+                  onSpliceEdge: handleSpliceEdge,
+                  onDeleteEdge: handleDeleteEdge,
+                },
+              }
+            : edge;
+        if (!isV2 && autoSlugs.has(edge.source)) {
+          return { ...withCallbacks, animated: true };
+        }
+        return withCallbacks;
+      }),
+    [edges, autoSlugs, handleSelectEdge, handleSpliceEdge, handleDeleteEdge],
   );
-  /** The selected node's slug, COPIED out of xyflow's selection for the panel and for
-   *  nothing else. `null` is workflow mode, and it is also what an empty selection
-   *  reports, so the two are the same state rather than two claims. */
-  const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
 
-  // Re-derive on every layout change (which means: on every change to the column set,
-  // and on every stored position). The selection is carried across the rebuild — see the
-  // header for the keystroke that would otherwise be eaten.
   useEffect(() => {
     if (graph === undefined) {
       setNodes([]);
@@ -412,48 +561,95 @@ export default function WorkflowsCanvas() {
       const selected = new Set(
         previous.filter((node) => node.selected).map((node) => node.id),
       );
-      return graph.nodes.map((node) =>
-        selected.has(node.id) ? { ...node, selected: true } : node,
+      const canDeleteStages = (columns?.length ?? 0) > 1;
+      return graph.nodes.map((node) => {
+        const withSettings =
+          node.type === "stage"
+            ? {
+                ...node,
+                data: {
+                  ...node.data,
+                  onOpenSettings: handleOpenStageSettings,
+                  onDelete: canDeleteStages ? handleDeleteStage : undefined,
+                },
+              }
+            : node.type === ACTION_NODE_TYPE
+              ? {
+                  ...node,
+                  data: {
+                    ...node.data,
+                    onOpenSettings: handleOpenActionSettings,
+                    onDelete: handleDeleteAction,
+                  },
+                }
+              : node;
+        return selected.has(node.id)
+          ? ({ ...withSettings, selected: true } as WorkflowFlowNode)
+          : (withSettings as WorkflowFlowNode);
+      });
+    });
+    setEdges((previous) => {
+      const selected = new Set(
+        previous.filter((edge) => edge.selected).map((edge) => edge.id),
+      );
+      return graph.edges.map((edge) =>
+        selected.has(edge.id) ? { ...edge, selected: true } : edge,
       );
     });
-    setEdges(graph.edges);
-  }, [graph, setNodes, setEdges]);
+  }, [
+    graph,
+    columns?.length,
+    setNodes,
+    setEdges,
+    handleOpenStageSettings,
+    handleOpenActionSettings,
+    handleDeleteStage,
+    handleDeleteAction,
+  ]);
 
-  /** xyflow's own selection, read once per change. Stable so the listener xyflow
-   *  registers for it is not torn down and re-added on every render. */
   const onSelectionChange = useCallback(
-    ({ nodes: selected }: { nodes: WorkflowFlowNode[] }): void => {
-      setSelectedSlug(selected[0]?.id ?? null);
+    ({
+      nodes: selectedNodes,
+      edges: selectedEdges,
+    }: {
+      nodes: WorkflowFlowNode[];
+      edges: Edge[];
+    }): void => {
+      const firstNode = selectedNodes[0];
+      if (firstNode) {
+        if (firstNode.type === ACTION_NODE_TYPE) {
+          setSelectedActionId(firstNode.id);
+          setSelectedSlug(null);
+          setSelectedEdgeId(null);
+        } else {
+          setSelectedSlug(firstNode.id);
+          setSelectedActionId(null);
+          setSelectedEdgeId(null);
+        }
+        return;
+      }
+      const firstEdge = selectedEdges[0];
+      if (firstEdge && (firstEdge.data as WorkflowRuleEdgeData | undefined)?.dbEdgeId) {
+        setSelectedEdgeId(firstEdge.id);
+        setSelectedSlug(null);
+        setSelectedActionId(null);
+        setInspectorOpen(true);
+        return;
+      }
+      setSelectedSlug(null);
+      setSelectedActionId(null);
+      setSelectedEdgeId(null);
     },
     [],
   );
 
-  /** Clear the selection, which is the panel's Close doing the one thing it can do.
-   *  Spelled on the controlled array's `selected` flag — xyflow's own representation —
-   *  rather than on a canvas-side flag that would be a second owner of the fact.
-   *
-   *  It also HANDS THE FOCUS BACK, and that belongs HERE rather than at either call
-   *  site: `Close` and Escape are one gesture with one effect, and a restore bolted to
-   *  the keydown handler would leave the pointer route dropping focus into `<body>` —
-   *  and the pointer user who then presses Tab is a keyboard user for that keystroke.
-   *
-   *  The focus happens BEFORE the re-render it triggers, not after, and that ordering is
-   *  the whole mechanism. `setNodes` only queues; the panel is still in the DOM for the
-   *  rest of this tick, and it is the panel's OWN control that holds focus on the Close
-   *  route. Moving focus to the node first means the panel unmounts with nothing focused
-   *  inside it — focus the node instead, and the unmount has no focused descendant left
-   *  to destroy. Focusing after the commit would be undone by that very unmount.
-   *
-   *  The selector targets the node's `<button>` and not the `workflow-node-*` div: the
-   *  div is the subject the test id names, the button is the thing actually in the tab
-   *  order (`nodesFocusable` is off, so the wrapper is not a stop). Putting focus on an
-   *  element Tab cannot reach is the same as not restoring it. The `?.` is not decoration
-   *  — a column deleted while its panel was open has no node to return to, and the choice
-   *  then is a silent no-op or a TypeError in a click handler. */
   const clearSelection = useCallback((): void => {
-    // Read the subject BEFORE the write: this is the column whose panel is closing,
-    // and it is the only place the two halves of the gesture agree on it.
     const opened = selectedSlug;
+    setInspectorOpen(false);
+    setQuickAdd(null);
+    setSelectedSlug(null);
+    setSelectedActionId(null);
+    setSelectedEdgeId(null);
     setNodes((previous) =>
       previous.some((node) => node.selected)
         ? previous.map((node) =>
@@ -461,16 +657,21 @@ export default function WorkflowsCanvas() {
           )
         : previous,
     );
+    setEdges((previous) =>
+      previous.some((edge) => edge.selected)
+        ? previous.map((edge) =>
+            edge.selected ? { ...edge, selected: false } : edge,
+          )
+        : previous,
+    );
     if (opened !== null) {
-      // `HTMLElement` and not the default `Element`: `Element` has no `focus()`, and
-      // `tsc` says so. A `<button>` is the widest thing the selector can match.
       document
         .querySelector<HTMLElement>(
           `[data-testid="workflow-node-${opened}"] button`,
         )
         ?.focus();
     }
-  }, [setNodes, selectedSlug]);
+  }, [setNodes, setEdges, selectedSlug]);
 
   /** Escape inside the viewport is the keyboard's route from node mode back to
    *  workflow mode, and it calls the SAME `clearSelection` the panel's Close control
@@ -500,29 +701,46 @@ export default function WorkflowsCanvas() {
     [clearSelection],
   );
 
-  /** Draw the edge. The rule is `lib/workflowEdgeWrite`'s, shared with the panel; this
-   *  handler only refuses (writes nothing) or appends, and never invents a list.
-   *
-   *  The `catch` is not swallowing: the store has already reverted the paint and written
-   *  the sentence into `error`, which the panel renders, and it rethrows so a caller
-   *  that cares can see — this caller's report IS the error line, and an unhandled
-   *  rejection is a crash with no subject. */
   const onConnect = useCallback(
     (connection: Connection): void => {
-      if (activeSpacePath === null) return;
+      if (activeSpacePath === null || !connection.source || !connection.target) return;
+      const actionIds = new Set((v2Graph?.actions ?? []).map((a) => a.id));
+      const sourceKind = actionIds.has(connection.source) ? "action" : "stage";
+      const targetKind = actionIds.has(connection.target) ? "action" : "stage";
+      const sourcePort = connection.sourceHandle ?? "out";
+
+      // Persist through `workflow_edges` and immediately open the Connection Inspector
+      // so the user can configure Auto / Keep / Compact rules right after wiring.
+      if (sourceKind === "action" || targetKind === "action" || (v2Graph && (v2Graph.edges.length > 0 || v2Graph.actions.length > 0))) {
+        void useWorkflowGraph
+          .getState()
+          .upsertEdge({
+            spacePath: activeSpacePath,
+            sourceKind,
+            sourceId: connection.source,
+            sourcePort,
+            targetKind,
+            targetId: connection.target,
+            auto: sourceKind === "action",
+            outcome: null,
+            sessionMode: "new",
+          })
+          .then((createdEdge) => {
+            setSelectedSlug(null);
+            setSelectedActionId(null);
+            setSelectedEdgeId(createdEdge.id);
+            setInspectorOpen(true);
+            void syncStageOrderFromWorkflow(activeSpacePath);
+          })
+          .catch(() => {});
+        return;
+      }
+
       const next = nextSlugsAfterConnect(
         columns,
         connection.source,
         connection.target,
       );
-      // THE LABEL LIST, and the drag must not skip it. `setStageNext`'s 4th argument
-      // defaults to `slugs.map(() => null)` — omitting it CLEARS every name on the
-      // column — so a 3-arg call here would silently un-name the edges a person labelled
-      // in the panel, as a side effect of a gesture that only added a destination. The
-      // drag writes NO name for its own edge (a pointer gesture has no keyboard in it, so
-      // `null` is the honest value) and carries the stored names for the edges it is not
-      // touching. Same owner as the panel, so the two surfaces cannot disagree — which is
-      // known-gaps §10b's rule: a guard belongs here and not in the handler.
       const outcomes = nextOutcomesAfterConnect(
         columns,
         connection.source,
@@ -536,24 +754,56 @@ export default function WorkflowsCanvas() {
         outcomes,
       ).catch(() => {});
     },
-    [activeSpacePath, columns, setStageNext],
+    [activeSpacePath, columns, setStageNext, v2Graph],
   );
 
-  /** The same predicate, asked while the pointer is still down, so a self-loop or a
-   *  drag onto a ghost node shows up as an invalid connection line instead of as
-   *  nothing at all. */
+  const onConnectEnd: OnConnectEnd = useCallback(
+    (event, connectionState) => {
+      if (connectionState.isValid || !connectionState.fromNode) return;
+      const target = event.target as HTMLElement | null;
+      if (!target?.classList?.contains("react-flow__pane")) return;
+      const clientX =
+        "clientX" in event ? event.clientX : (event.changedTouches?.[0]?.clientX ?? 200);
+      const clientY =
+        "clientY" in event ? event.clientY : (event.changedTouches?.[0]?.clientY ?? 200);
+      const fromId = connectionState.fromNode.id;
+      const fromKind =
+        connectionState.fromNode.type === ACTION_NODE_TYPE ? "action" : "stage";
+      const fromPort = connectionState.fromHandle?.id ?? "out";
+      setQuickAdd({
+        anchor: { x: clientX, y: clientY },
+        sourceId: fromId,
+        sourceKind: fromKind,
+        sourcePort: fromPort,
+        flowPos: connectionState.to ?? undefined,
+      });
+    },
+    [],
+  );
+
   const isValidConnection = useCallback(
-    (connection: Connection | Edge): boolean =>
-      activeSpacePath !== null &&
-      canConnectStages(columns, connection.source, connection.target),
-    [activeSpacePath, columns],
+    (connection: Connection | Edge): boolean => {
+      if (activeSpacePath === null || !connection.source || !connection.target) return false;
+      if (connection.source === connection.target) return false;
+      const actionIds = new Set((v2Graph?.actions ?? []).map((a) => a.id));
+      if (actionIds.has(connection.source) || actionIds.has(connection.target)) {
+        return true;
+      }
+      return canConnectStages(columns, connection.source, connection.target);
+    },
+    [activeSpacePath, columns, v2Graph],
   );
 
-  /** Where the pointer left the box. One call, both coordinates — the command's rule,
-   *  not a convenience: half a pair is the state it refuses to store. */
   const onNodeDragStop = useCallback(
     (_event: MouseEvent | TouchEvent, node: WorkflowFlowNode): void => {
       if (activeSpacePath === null) return;
+      if (node.type === ACTION_NODE_TYPE) {
+        void useWorkflowGraph
+          .getState()
+          .setActionPosition(activeSpacePath, node.id, node.position.x, node.position.y)
+          .catch(() => {});
+        return;
+      }
       void setStagePosition(
         activeSpacePath,
         node.id,
@@ -575,18 +825,78 @@ export default function WorkflowsCanvas() {
     [columns],
   );
 
-  /** **Tidy up**: hand the whole graph back to dagre. One clear per positioned column —
-   *  `setStagePosition` takes a pair and `null, null` is that pair's only spelling of
-   *  "nobody ever moved it", so there is no bulk verb to reach for. Each write repaints
-   *  and re-derives on its own, which means the graph settles one column per reply; on a
-   *  five-to-ten column board that is a visible cascade and not a problem, and a single
-   *  command that cleared the board would be a new IPC verb for a nicety. */
+  const positionedActionIds = useMemo(
+    () =>
+      (v2Graph?.actions ?? [])
+        .filter((a) => a.positionX !== null && a.positionY !== null)
+        .map((a) => a.id),
+    [v2Graph],
+  );
+
+  const hasPositionedNodes =
+    positionedSlugs.length > 0 || positionedActionIds.length > 0;
+
   const tidyUp = useCallback((): void => {
     if (activeSpacePath === null) return;
     for (const slug of positionedSlugs) {
       void setStagePosition(activeSpacePath, slug, null, null).catch(() => {});
     }
-  }, [activeSpacePath, positionedSlugs, setStagePosition]);
+    for (const actionId of positionedActionIds) {
+      void useWorkflowGraph
+        .getState()
+        .setActionPosition(activeSpacePath, actionId, null, null)
+        .catch(() => {});
+    }
+    void syncStageOrderFromWorkflow(activeSpacePath);
+  }, [activeSpacePath, positionedSlugs, positionedActionIds, setStagePosition]);
+
+  const handleCreateDockAction = useCallback(
+    async (kind: "sequence" | "pull_next", pos?: { x: number; y: number }) => {
+      if (activeSpacePath === null) return;
+      const action = await createWorkflowActionNode({
+        spacePath: activeSpacePath,
+        kind,
+        columns,
+        pos,
+      });
+      setSelectedActionId(action.id);
+      setSelectedSlug(null);
+      setSelectedEdgeId(null);
+      setInspectorOpen(true);
+    },
+    [activeSpacePath, columns],
+  );
+
+  const onCanvasDragOver = useCallback((e: DragEvent<HTMLDivElement>) => {
+    if (e.dataTransfer.types.includes(DOCK_DRAG_MIME)) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    }
+  }, []);
+
+  const onCanvasDrop = useCallback(
+    (e: DragEvent<HTMLDivElement>) => {
+      const kind = e.dataTransfer.getData(DOCK_DRAG_MIME) as DockNodeKind | "";
+      if (!kind || activeSpacePath === null) return;
+      e.preventDefault();
+      const flowPos = rfRef.current?.screenToFlowPosition({
+        x: e.clientX,
+        y: e.clientY,
+      });
+      if (kind === "stage") {
+        setQuickAdd({
+          anchor: { x: e.clientX, y: e.clientY },
+          sourceId: null,
+          sourceKind: null,
+          sourcePort: "out",
+          flowPos,
+        });
+        return;
+      }
+      void handleCreateDockAction(kind, flowPos);
+    },
+    [activeSpacePath, handleCreateDockAction],
+  );
 
   return (
     <>
@@ -613,7 +923,7 @@ export default function WorkflowsCanvas() {
             graph renders the same cell for every state where it is mounted, and this is
             the one state where it is not. It stayed when the header around it went, and
             `WorkflowsCanvas.test.tsx` pins that it did. */}
-        {activeSpacePath === null && (
+        {(!inspectorOpen || activeSpacePath === null) && (
           <IpcErrorLine error={error} className="shrink-0 px-3 pt-2" />
         )}
 
@@ -661,25 +971,38 @@ export default function WorkflowsCanvas() {
             className="min-h-0 flex-1"
             data-testid="workflows-canvas-viewport"
             onKeyDown={onViewportKeyDown}
+            onDragOver={onCanvasDragOver}
+            onDrop={onCanvasDrop}
           >
             <ReactFlow
               className={CANVAS_THEME}
+              proOptions={PRO_OPTIONS}
+              onInit={(instance) => {
+                rfRef.current = instance;
+              }}
               nodes={nodes}
               edges={renderedEdges}
               nodeTypes={workflowNodeTypes}
+              edgeTypes={workflowEdgeTypes}
               defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
               fitView
               fitViewOptions={FIT_VIEW_OPTIONS}
               onNodesChange={onNodesChange}
               onEdgesChange={onEdgesChange}
               onSelectionChange={onSelectionChange}
+              onPaneClick={() => {
+                setInspectorOpen(false);
+                setQuickAdd(null);
+              }}
               onConnect={onConnect}
+              onConnectEnd={onConnectEnd}
               isValidConnection={isValidConnection}
               onNodeDragStop={onNodeDragStop}
               nodesConnectable
               nodesFocusable={false}
               deleteKeyCode={null}
-              edgesFocusable={false}
+              edgesFocusable
+              elevateEdgesOnSelect
               minZoom={0.2}
               maxZoom={1.75}
             >
@@ -689,47 +1012,154 @@ export default function WorkflowsCanvas() {
                 size={1.25}
                 color="var(--color-workflow-trace)"
               />
-              <Panel position="top-right">
-                <WorkflowFileActions
+              {v2Graph?.activeLoop && activeSpacePath && (
+                <Panel position="top-left">
+                  <div
+                    className="inline-flex items-center gap-2 rounded-full border border-brand/50 bg-card px-3 py-1 text-ui-xs shadow-sm"
+                    data-testid="active-ralph-loop-banner"
+                  >
+                    <RepeatIcon className="size-3.5 animate-spin text-brand" />
+                    <span className="font-medium text-foreground">
+                      Ralph loop active · {v2Graph.activeLoop.tasksCompleted} task(s)
+                      {v2Graph.activeLoop.totalCostUsd !== null
+                        ? ` · $${v2Graph.activeLoop.totalCostUsd.toFixed(2)}`
+                        : ""}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 gap-1 rounded-full px-2 text-[11px] text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      onClick={() =>
+                        void useWorkflowGraph.getState().stopLoop(activeSpacePath)
+                      }
+                    >
+                      <SquareIcon className="size-2.5 fill-current" />
+                      Stop loop
+                    </Button>
+                  </div>
+                </Panel>
+              )}
+              <Panel position="bottom-center">
+                <WorkflowBottomDock
                   spacePath={activeSpacePath}
                   currentColumns={columns ?? []}
+                  canTidyUp={hasPositionedNodes}
+                  workflowSettingsOpen={
+                    inspectorOpen &&
+                    selectedSlug === null &&
+                    selectedActionId === null &&
+                    selectedEdgeId === null
+                  }
+                  onAddStageClick={(anchor) =>
+                    setQuickAdd({
+                      anchor,
+                      sourceId: null,
+                      sourceKind: null,
+                      sourcePort: "out",
+                    })
+                  }
+                  onAddActionClick={(kind) => void handleCreateDockAction(kind)}
+                  onTidyUp={tidyUp}
+                  onToggleWorkflowSettings={() => {
+                    const isWorkflowMode =
+                      inspectorOpen &&
+                      selectedSlug === null &&
+                      selectedActionId === null &&
+                      selectedEdgeId === null;
+                    if (isWorkflowMode) {
+                      setInspectorOpen(false);
+                    } else {
+                      setSelectedSlug(null);
+                      setSelectedActionId(null);
+                      setSelectedEdgeId(null);
+                      setInspectorOpen(true);
+                    }
+                  }}
                 />
               </Panel>
-              <Panel position="bottom-left">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  aria-label="Tidy up"
-                  className="h-8 gap-1.5 rounded-full border border-card-border bg-chat px-3 text-ui-xs font-medium text-foreground-subtle shadow-sm hover:border-border-hover hover:bg-surface-hover hover:text-foreground"
-                  aria-disabled={positionedSlugs.length === 0 || undefined}
-                  onClick={tidyUp}
-                >
-                  <Wand2Icon className="size-3.5" />
-                  <span>Tidy up</span>
-                </Button>
-              </Panel>
+              <Controls
+                showInteractive={false}
+                position="bottom-left"
+                className="overflow-hidden rounded-xl border border-card-border shadow-md"
+              />
             </ReactFlow>
+            {quickAdd && activeSpacePath && (
+              <WorkflowQuickAddPopover
+                anchor={quickAdd.anchor}
+                stages={(columns ?? []).map((c) => c.stage)}
+                skills={skills}
+                excludeStageSlug={quickAdd.sourceKind === "stage" ? quickAdd.sourceId : null}
+                onClose={() => setQuickAdd(null)}
+                onCreateStage={async (label, skill) => {
+                  const res = await createQuickAddStage({
+                    spacePath: activeSpacePath,
+                    quickAdd,
+                    v2Graph,
+                    label,
+                    skill,
+                  });
+                  if (!res) return;
+                  if (res.kind === "edge") {
+                    setSelectedEdgeId(res.edge.id);
+                    setSelectedSlug(null);
+                    setSelectedActionId(null);
+                  } else {
+                    setSelectedSlug(res.slug);
+                    setSelectedActionId(null);
+                    setSelectedEdgeId(null);
+                  }
+                  setInspectorOpen(true);
+                  void syncStageOrderFromWorkflow(activeSpacePath);
+                }}
+                onConnectStage={async (targetSlug) => {
+                  const newEdge = await connectQuickAddStage({
+                    spacePath: activeSpacePath,
+                    quickAdd,
+                    targetSlug,
+                  });
+                  if (!newEdge) return;
+                  setSelectedEdgeId(newEdge.id);
+                  setSelectedSlug(null);
+                  setSelectedActionId(null);
+                  setInspectorOpen(true);
+                }}
+                onCreateAction={async (kind) => {
+                  const action = await createWorkflowActionNode({
+                    spacePath: activeSpacePath,
+                    kind,
+                    columns,
+                    pos: quickAdd.flowPos,
+                    connectFrom:
+                      quickAdd.sourceId && quickAdd.sourceKind
+                        ? {
+                            sourceId: quickAdd.sourceId,
+                            sourceKind: quickAdd.sourceKind,
+                            sourcePort: quickAdd.sourcePort,
+                          }
+                        : undefined,
+                  });
+                  setSelectedActionId(action.id);
+                  setSelectedSlug(null);
+                  setSelectedEdgeId(null);
+                  setInspectorOpen(true);
+                }}
+              />
+            )}
           </div>
         )}
-      </section>
 
-      {/* SIBLING ISLAND TWO — the panel that edits what the picture shows. It is a
-          sibling of the canvas ISLAND now, not a pane inside it: ADR 0097 says every
-          flanking column is an island, and `SidePane` is the reference. It is still never
-          inside the `<ReactFlow>` viewport — the viewport is a transform surface xyflow
-          measures, and a text input inside a drag surface is the defect
-          `WorkflowNodes.tsx` records at length. No `className`: the frame is the
-          component's own now, with nothing per-site left to merge. */}
-      <NodeSettingsPanel
-        spacePath={activeSpacePath}
-        stageSlug={selectedSlug}
-        // Present exactly when it has a subject: workflow mode has no selection to
-        // clear, and a button that clears an already-empty selection is the dead
-        // control this repo refuses. Escape does the same thing from the graph —
-        // see `onViewportKeyDown` and the header's both-directions paragraph.
-        onClose={selectedSlug === null ? undefined : clearSelection}
-      />
+        {inspectorOpen && activeSpacePath !== null && (
+          <NodeSettingsPanel
+            spacePath={activeSpacePath}
+            stageSlug={selectedSlug}
+            edgeId={selectedEdgeId}
+            actionId={selectedActionId}
+            onClose={clearSelection}
+            className="absolute top-3 right-3 z-30 m-0 max-h-[calc(100%-6rem)] w-80 border border-card-border shadow-2xl"
+          />
+        )}
+      </section>
     </>
   );
 }

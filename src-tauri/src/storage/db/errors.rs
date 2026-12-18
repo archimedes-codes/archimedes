@@ -204,6 +204,9 @@ pub enum BoardError {
     /// written HERE, in one place".
     #[error("tag {tag:?} is not a tag — lowercase a-z, digits and hyphens, 1-40 characters")]
     BadTaskTag { tag: String },
+
+    #[error("{0}")]
+    InvalidWorkflow(String),
 }
 
 impl From<BoardError> for HostToolError {
@@ -228,6 +231,7 @@ impl From<BoardError> for HostToolError {
             | BoardError::SelfLoop { .. }
             | BoardError::EdgeOutcomeCount { .. }
             | BoardError::BadTaskTag { .. }
+            | BoardError::InvalidWorkflow(_)
             // The sync marker's own refusal: a row whose record id could not be built
             // is a POLICY answer ("this row has no address"), not an I/O one, so it
             // rides `Invalid` beside the other refusals rather than `Io`.

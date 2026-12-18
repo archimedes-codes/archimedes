@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from "react";
 import type { RefObject } from "react";
-import { fuzzyMatch } from "../lib/fuzzy";
+import { fuzzyMatch, fuzzyPathScore } from "../lib/fuzzy";
 import { composerCommands } from "../lib/composerCommands";
 import {
   activeMentionToken,
@@ -277,18 +277,28 @@ export function useMentionPicker(args: UseMentionPickerArgs): {
       // Space-RELATIVE path — what a Space file is addressed as — and
       // `selectMention` inserts it verbatim.
       if (!outside) {
-        const fileRows: MentionRow[] = files.entries
-          .map((p) => ({
+        const scored = files.entries
+          .map((p) => ({ p, score: fuzzyPathScore(query, p) }))
+          .filter((entry) => entry.score >= 0);
+        if (query.trim() !== "") {
+          scored.sort((a, b) => {
+            if (b.score !== a.score) return b.score - a.score;
+            if (a.p.length !== b.p.length) return a.p.length - b.p.length;
+            return a.p.localeCompare(b.p);
+          });
+        }
+        const fileRows: MentionRow[] = scored
+          .slice(0, MAX_PICKER_ROWS)
+          .map(({ p }) => ({
             key: `?${p}`,
             prefix: "?" as const,
             name: p,
             description: "",
-          }))
-          .filter((r) => fuzzyMatch(query, r.name));
-        const matched = fileRows.length;
+          }));
+        const matched = scored.length;
         // The cap lives HERE, on the `?` branch alone: this is the one catalog
         // whose filter is a loose subsequence over an unbounded listing.
-        return { rows: fileRows.slice(0, MAX_PICKER_ROWS), matched, live: true };
+        return { rows: fileRows, matched, live: true };
       }
       // OUT OF THE SPACE (ADR 0035): the rows are ONE directory's entries, not
       // the Space Listing. Filter the DTO entries FIRST and on each entry's OWN
@@ -308,9 +318,16 @@ export function useMentionPicker(args: UseMentionPickerArgs): {
       const hits = completion.entries.filter((e) =>
         fuzzyMatch(segment, e.name),
       );
-      const ordered = [...hits].sort(
-        (a, b) => Number(b.isDir) - Number(a.isDir),
-      );
+      const ordered = [...hits].sort((a, b) => {
+        const dirDiff = Number(b.isDir) - Number(a.isDir);
+        if (dirDiff !== 0) return dirDiff;
+        if (segment.trim() !== "") {
+          const scoreDiff =
+            fuzzyPathScore(segment, b.name) - fuzzyPathScore(segment, a.name);
+          if (scoreDiff !== 0) return scoreDiff;
+        }
+        return 0;
+      });
       const rows: MentionRow[] = ordered.slice(0, MAX_PICKER_ROWS).map((e) => ({
         // `key`/`name` are the ABSOLUTE path — `selectMention` inserts
         // `row.name`, and nothing in this app expands a tilde (ADR 0035); the

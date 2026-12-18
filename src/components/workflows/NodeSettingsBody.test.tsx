@@ -237,9 +237,6 @@ async function pick(trigger: HTMLElement, option: string): Promise<void> {
 /* NO jest-dom in this repo's vitest setup, so the DOM facts are read off the nodes —
  * the dialog's suite spelled, and which the panel's other files spell the same way. */
 const valueOf = (el: HTMLElement): string => (el as HTMLInputElement).value;
-const disabledOf = (el: HTMLElement): boolean =>
-  (el as HTMLButtonElement).disabled === true ||
-  el.getAttribute("aria-disabled") === "true";
 const checkedOf = (el: HTMLElement): { checked: boolean; disabled: boolean } => ({
   checked: el.getAttribute("aria-checked") === "true",
   disabled: (el as HTMLButtonElement).disabled === true,
@@ -915,30 +912,7 @@ describe("the node panel's destinations", () => {
       expect(stageOf("backlog")?.nextOutcomes).toEqual(["failed", null]);
     });
 
-    it("writes the name picked on the add control with the new edge", async () => {
-      // The panel is where a routing table is composed, and a drag cannot do this: a
-      // pointer gesture has no keyboard in it, so the canvas writes `null` and the panel
-      // is the ONLY way to reach D6's routing.
-      renderNode("backlog", [
-        column("backlog", { nextSlugs: ["doing"], nextOutcomes: [null] }),
-        SEED[1]!,
-        SEED[2]!,
-      ]);
-      fireEvent.click(combo("Name for a new edge from backlog"));
-      await screen.findByRole("option", { name: "success" });
-      fireEvent.click(screen.getByRole("option", { name: "success" }));
-      fireEvent.click(combo("Add a destination for backlog"));
-      await screen.findByRole("option", { name: "Done" });
-      fireEvent.click(screen.getByRole("option", { name: "Done" }));
-      await waitFor(() =>
-        expect(setStageNext).toHaveBeenCalledWith(SPACE, "backlog", ["doing", "done"], [
-          null,
-          "success",
-        ]),
-      );
-    });
-
-    it("names an existing edge and leaves every other name where it was", async () => {
+    it("shows a compact condition badge on named edges without the old 'no name' dropdowns", () => {
       renderNode("backlog", [
         column("backlog", {
           nextSlugs: ["doing", "done"],
@@ -947,67 +921,20 @@ describe("the node panel's destinations", () => {
         SEED[1]!,
         SEED[2]!,
       ]);
-      fireEvent.click(combo("Name the edge to Done from backlog"));
-      await screen.findByRole("option", { name: "handoff" });
-      fireEvent.click(screen.getByRole("option", { name: "handoff" }));
-      await waitFor(() =>
-        expect(setStageNext).toHaveBeenCalledWith(SPACE, "backlog", ["doing", "done"], [
-          "failed",
-          "handoff",
-        ]),
-      );
-    });
-
-    it("clears a name to null and not to the empty string", async () => {
-      // `""` would be a label that renders as nothing AND a label no claim can send (the
-      // enum has no `""`) — the `promptPrefix` `""`-vs-`null` defect, one column over.
-      renderNode("backlog", [
-        column("backlog", {
-          nextSlugs: ["doing"],
-          nextOutcomes: ["failed"],
+      expect(within(panel()).getByText("if failed")).toBeTruthy();
+      expect(
+        within(panel()).queryByRole("combobox", {
+          name: "Name for a new edge from backlog",
         }),
-        SEED[1]!,
-        SEED[2]!,
-      ]);
-      fireEvent.click(combo("Name the edge to Doing from backlog"));
-      await screen.findByRole("option", { name: "no name" });
-      fireEvent.click(screen.getByRole("option", { name: "no name" }));
-      await waitFor(() =>
-        expect(setStageNext).toHaveBeenCalledWith(SPACE, "backlog", ["doing"], [null]),
-      );
-    });
-
-    it("pads a short stored cell so the write never trips EdgeOutcomeCount", async () => {
-      // A cell shorter than the slug list is legal data ("the edges past its end are
-      // unlabelled" — `advise.rs`'s own reading), and `stages.rs` is explicit that
-      // padding is the CALLER'S job. Writing `["failed", "success"]` against a 3-edge
-      // list, or forwarding the short cell untouched, is a refusal and an error line for
-      // a gesture the picker offered.
-      renderNode("backlog", [
-        column("backlog", {
-          nextSlugs: ["doing", "done"],
-          nextOutcomes: ["failed"],
+      ).toBeNull();
+      expect(
+        within(panel()).queryByRole("combobox", {
+          name: "Name the edge to Done from backlog",
         }),
-        SEED[1]!,
-        SEED[2]!,
-      ]);
-      fireEvent.click(combo("Name the edge to Done from backlog"));
-      await screen.findByRole("option", { name: "success" });
-      fireEvent.click(screen.getByRole("option", { name: "success" }));
-      await waitFor(() =>
-        expect(setStageNext).toHaveBeenCalledWith(SPACE, "backlog", ["doing", "done"], [
-          "failed",
-          "success",
-        ]),
-      );
+      ).toBeNull();
     });
 
     it("does NOT offer a destination the list holds when the new edge would name nothing", async () => {
-      // THE REFUSAL HALF of the option set, and the reason `canConnectStages` is the
-      // caller's rule and not the picker's: an unnamed second edge to `done` has the SAME
-      // `edgeIdOf` as the one already there, which is the one shape that makes xyflow
-      // render one edge and warn. Offering it would be a silent no-op — the dead control
-      // this repo refuses — so it is absent from the list rather than listed and inert.
       const seed = [
         column("backlog", { nextSlugs: ["done"], nextOutcomes: [null] }),
         SEED[1]!,
@@ -1017,7 +944,6 @@ describe("the node panel's destinations", () => {
       fireEvent.click(combo("Add a destination for backlog"));
       await screen.findByRole("option", { name: "Doing" });
       expect(screen.queryByRole("option", { name: "Done" })).toBeNull();
-      // …and the pure rule answers the same for the same hop, from the one owner.
       expect(
         canConnectStages(
           useTasks.getState().boardsBySpace[SPACE],
@@ -1026,39 +952,6 @@ describe("the node panel's destinations", () => {
           null,
         ),
       ).toBe(false);
-    });
-
-    it("OFFERS that same destination once a name is picked, and writes the pair", async () => {
-      // THE ALLOWANCE HALF, and the reason the panel tells `NodeDestinations` about the
-      // pending name instead of computing `candidates` with `outcome = null`. Two edges to
-      // `done`, one unnamed and one named `success`, have different ids and mean different
-      // things — the head for a claim that names nothing, `success` for a claim that names
-      // it — and `set_stage_next` accepts the list. A panel that widened nothing would
-      // leave `Done` out of the picker however the name control read, and D6's two-way
-      // routing would be unreachable from the one surface built to configure it.
-      renderNode("backlog", [
-        column("backlog", { nextSlugs: ["done"], nextOutcomes: [null] }),
-        SEED[1]!,
-        SEED[2]!,
-      ]);
-      fireEvent.click(combo("Name for a new edge from backlog"));
-      await screen.findByRole("option", { name: "success" });
-      fireEvent.click(screen.getByRole("option", { name: "success" }));
-      fireEvent.click(combo("Add a destination for backlog"));
-      await screen.findByRole("option", { name: "Done" });
-      fireEvent.click(screen.getByRole("option", { name: "Done" }));
-      await waitFor(() =>
-        expect(setStageNext).toHaveBeenCalledWith(
-          SPACE,
-          "backlog",
-          ["done", "done"],
-          [null, "success"],
-        ),
-      );
-      // Two chips with two distinct needles — the panel shows both edges rather than
-      // collapsing them into one row, which is the panel-side twin of `edgeIdOf`.
-      expect(within(panel()).getByTestId("destination-done:success")).toBeTruthy();
-      expect(within(panel()).getByTestId("destination-done")).toBeTruthy();
     });
 
     it("removes one edge of a labelled pair and keeps the survivor's name", async () => {
@@ -1147,40 +1040,6 @@ describe("the node panel's destinations", () => {
     expect(
       within(panel()).getByTestId("destination-fanout").textContent,
     ).toMatch(/follows nothing here/);
-  });
-});
-
-describe("the node panel's place in the order — the WHOLE column order is sent", () => {
-  it("moving a column up sends every Stage's slug, not the pair that swapped", async () => {
-    renderNode("done");
-    fireEvent.click(button("Move done up"));
-    await waitFor(() => expect(reorderStages).toHaveBeenCalledTimes(1));
-    expect(reorderStages).toHaveBeenCalledWith(SPACE, ["backlog", "done", "doing"]);
-    expect(slice().map((c) => c.stage.slug)).toEqual(["backlog", "done", "doing"]);
-  });
-
-  it("moving a column down sends the whole order too", async () => {
-    renderNode("backlog");
-    fireEvent.click(button("Move backlog down"));
-    await waitFor(() =>
-      expect(reorderStages).toHaveBeenCalledWith(SPACE, [
-        "doing",
-        "backlog",
-        "done",
-      ]),
-    );
-  });
-
-  it("the first column cannot move up and the last cannot move down", () => {
-    renderNode("backlog");
-    expect(disabledOf(button("Move backlog up"))).toBe(true);
-    fireEvent.click(button("Move backlog up"));
-    expect(reorderStages).toHaveBeenCalledTimes(0);
-  });
-
-  it("the last column cannot move down", () => {
-    renderNode("done");
-    expect(disabledOf(button("Move done down"))).toBe(true);
   });
 });
 

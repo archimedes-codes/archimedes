@@ -144,4 +144,105 @@ describe("workflowFile — n8n-style .workflow.json serialization & validation",
     expect(workflowFilename("Feature Delivery!")).toBe("feature-delivery.workflow.json");
     expect(workflowFilename("   ")).toBe("workflow.workflow.json");
   });
+
+  it("round-trips v2 actions and edge transition rules (auto, sessionMode, ports)", () => {
+    const stages: StageDto[] = [
+      makeStage("backlog", { sortOrder: 0 }),
+      makeStage("research", { sortOrder: 1 }),
+      makeStage("done", { sortOrder: 2 }),
+      makeStage("archive", { sortOrder: 3 }),
+    ];
+    const doc = buildWorkflowDocument({
+      name: "Ralph Loop",
+      stages,
+      strict: false,
+      guards: { maxSteps: null, ceilingUsd: null },
+      v2Actions: [
+        {
+          id: "act_then_1",
+          spacePath: "/w/alpha",
+          kind: "sequence",
+          label: "Then",
+          configJson: "{}",
+          positionX: 500,
+          positionY: 200,
+        },
+        {
+          id: "act_pull_1",
+          spacePath: "/w/alpha",
+          kind: "pull_next",
+          label: "Pull next",
+          configJson: JSON.stringify({
+            fromStageSlug: "backlog",
+            toStageSlug: "research",
+            maxTasks: 5,
+          }),
+          positionX: 700,
+          positionY: 260,
+        },
+      ],
+      v2Edges: [
+        {
+          id: "e1",
+          spacePath: "/w/alpha",
+          sourceKind: "stage",
+          sourceId: "research",
+          sourcePort: "out",
+          targetKind: "stage",
+          targetId: "done",
+          auto: true,
+          outcome: "success",
+          sessionMode: "compact",
+          sortOrder: 0,
+        },
+        {
+          id: "e2",
+          spacePath: "/w/alpha",
+          sourceKind: "stage",
+          sourceId: "done",
+          sourcePort: "out",
+          targetKind: "action",
+          targetId: "act_then_1",
+          auto: true,
+          outcome: null,
+          sessionMode: "new",
+          sortOrder: 0,
+        },
+        {
+          id: "e3",
+          spacePath: "/w/alpha",
+          sourceKind: "action",
+          sourceId: "act_then_1",
+          sourcePort: "1",
+          targetKind: "stage",
+          targetId: "archive",
+          auto: true,
+          outcome: null,
+          sessionMode: "new",
+          sortOrder: 0,
+        },
+        {
+          id: "e4",
+          spacePath: "/w/alpha",
+          sourceKind: "action",
+          sourceId: "act_then_1",
+          sourcePort: "2",
+          targetKind: "action",
+          targetId: "act_pull_1",
+          auto: true,
+          outcome: null,
+          sessionMode: "new",
+          sortOrder: 1,
+        },
+      ],
+    });
+
+    expect(doc.version).toBe(2);
+    expect(doc.actions).toHaveLength(2);
+    expect(doc.edges).toHaveLength(4);
+    expect(doc.edges[0]?.sessionMode).toBe("compact");
+
+    const parsed = parseWorkflowDocument(serializeWorkflowDocument(doc));
+    expect(parsed).toEqual({ ok: true, document: doc });
+  });
 });

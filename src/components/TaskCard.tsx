@@ -363,9 +363,8 @@ export default function TaskCard({
       // reorder it.
       {...drag}
       className={cn(
-        // ADR 0097's RAISED rung: a card sits ON a column, so it goes up a step
-        // while the column goes down one.
-        "group flex flex-col gap-2.5 rounded-2xl border border-card-border bg-card p-3.5 transition-colors hover:border-border-hover",
+        // Optical nested radius: 28px column - 12px padding = 16px (M3 CornerLarge).
+        "group flex flex-col gap-2.5 rounded-2xl border border-card-border bg-card p-3.5 shadow-xs transition-all duration-[var(--m3-dur-fast-spatial)] ease-[var(--m3-ease-fast-spatial)] hover:-translate-y-0.5 hover:border-brand/45 hover:shadow-md",
         "cursor-pointer",
       )}
     >
@@ -502,7 +501,7 @@ export default function TaskCard({
           `white-space:nowrap`, so a two-line title lost its second half with no
           affordance on the one sentence a card exists to show. `line-clamp-2` still
           bounds the height a card strip can grow to, but it wraps to get there. */}
-      <span className="line-clamp-2 font-medium leading-snug text-ui-base">
+      <span className="line-clamp-2 m3-title-small-emph leading-snug text-foreground">
         {task.title}
       </span>
       {/* ROW 3 — spec / artifact chips. ONE row, only when there is a name to show.
@@ -563,14 +562,10 @@ export default function TaskCard({
                 launchStep.onLaunch(launchStep.destination);
               }}
               className={cn(
-                // `ml-auto`: with `justify-between` a LONE footer child would sit at
-                // the start; the next step must stay right-aligned when the card
-                // has no sessions. Stays quiet at rest (`border-card-border` + subtle
-                // ink) so stacked cards don't shout, brightening on hover and on
-                // ready cards.
-                "ml-auto cursor-pointer rounded-md border border-card-border bg-surface px-2 py-0.5 text-ui-xs font-medium text-foreground-subtle group-hover:border-border-hover group-hover:text-foreground hover:bg-surface-hover",
+                // M3 Expressive tonal squircle CTA with spring morph.
+                "m3-morph-pill ml-auto cursor-pointer rounded-xl border border-card-border bg-m3-secondary-container px-2.5 py-1 m3-label-medium-emph text-m3-on-secondary-container group-hover:border-brand/40 group-hover:bg-m3-primary-container group-hover:text-m3-on-primary-container",
                 mark === "ready" &&
-                  "border-warning/50 bg-warning/10 text-foreground",
+                  "border-warning/50 bg-warning/15 text-foreground",
               )}
             >
               {launchStep.destination.label} →

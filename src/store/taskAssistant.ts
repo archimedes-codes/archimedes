@@ -9,6 +9,7 @@ import {
   taskAssistantStartSession,
   type TaskAssistantSessionRecord,
 } from "../lib/tauri";
+import type { ImageRef } from "../lib/chatAttachments";
 import { rowToMessages } from "../lib/transcript/reducer";
 import { mergeTranscript } from "./transcriptMerge";
 import { useSessions } from "./sessions";
@@ -28,7 +29,11 @@ export interface TaskAssistantState {
   loadSessions: (spacePath: string) => Promise<void>;
   startSession: (spacePath: string) => Promise<string | null>;
   resumeSession: (spacePath: string, sessionId: string) => Promise<void>;
-  sendPrompt: (spacePath: string, text: string) => Promise<void>;
+  sendPrompt: (
+    spacePath: string,
+    text: string,
+    options?: { images?: ImageRef[]; displayText?: string },
+  ) => Promise<void>;
   clearError: (spacePath: string) => void;
 }
 
@@ -124,9 +129,10 @@ export const useTaskAssistant = create<TaskAssistantState>((set, get) => {
       }
     },
 
-    sendPrompt: async (spacePath, text) => {
+    sendPrompt: async (spacePath, text, options) => {
       const trimmed = text.trim();
-      if (!trimmed) return;
+      const images = options?.images;
+      if (!trimmed && (!images || images.length === 0)) return;
       setError(spacePath, null);
 
       let sessionId = get().activeSessionBySpace[spacePath] ?? null;
@@ -136,17 +142,22 @@ export const useTaskAssistant = create<TaskAssistantState>((set, get) => {
       }
 
       const sessions = useSessions.getState();
-      sessions.addUserMessage(sessionId, trimmed);
+      sessions.addUserMessage(
+        sessionId,
+        options?.displayText ?? trimmed,
+        images,
+      );
       sessions.beginTurn(sessionId);
 
       // Unawaited: Rust `send_prompt` resolves only when the turn settles, and
       // does not echo a `user_message_chunk` back to the frontend. Settling
       // calls `turnCompleted`, whose falling in-turn-count edge also triggers
       // `useTaskBoardAutoRefresh` so newly created/edited cards paint on the board.
-      // (That hook now has a SECOND, earlier trigger — the board-write tick, which
-      // fires mid-turn the moment a board verb's terminal frame lands — so the
-      // settle edge is the backstop here and not the only path.)
-      void sendPrompt(sessionId, trimmed)
+      const sendPromise =
+        images && images.length > 0
+          ? sendPrompt(sessionId, trimmed, images)
+          : sendPrompt(sessionId, trimmed);
+      void sendPromise
         .then((stopReason) => {
           useSessions.getState().turnCompleted(sessionId, stopReason);
         })

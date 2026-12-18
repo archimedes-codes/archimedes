@@ -57,6 +57,8 @@ pub mod update_install;
 pub mod update_progress;
 pub mod update_release_notes;
 pub mod window_state;
+pub mod workflow_files;
+pub mod workflow_v2;
 
 use serde::Serialize;
 
