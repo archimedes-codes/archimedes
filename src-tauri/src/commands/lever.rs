@@ -971,7 +971,7 @@ fn pair_with_credential_dir(
 ) -> Result<LeverPairOutcome, LeverPairError> {
     // ⚠ STEP 5 — REFUSE AN EMPTY OWNER, and it runs BEFORE the write so no credential
     // exists to be found later. See `LeverPairError::Ownerless`.
-    if owner_id.is_empty() {
+    if !has_owner(owner_id) {
         debuglog::log(
             "lever: pairing REFUSED — the device is ownerless, so no credential was written \
              (an empty AAD's user half is fail-closed and a device name would be fail-silent)",
@@ -1089,6 +1089,26 @@ impl LeverCredentialDir {
     pub fn production() -> Option<Self> {
         store::credential_dir().map(LeverCredentialDir)
     }
+}
+
+/// THE ONE PLACE THE INVARIANT "THE AAD'S USER HALF IS NEVER EMPTY" IS DECIDED.
+///
+/// WHY A NAMED PREDICATE AND NOT THREE `is_empty()` CALLS. The credential's `owner_hint`
+/// is the FIRST HALF OF EVERY RECORD'S AAD ([`crate::lever::crypto::build_record_aad`]
+/// builds it from the user id and the record id), so an empty one is not a cosmetic
+/// state: every record the install seals would fail to open, loudly, on every device, and
+/// `kdf_salt` is never rotated so the wrap could not be re-written either. THREE call
+/// sites checked it with a bare `owner.is_empty()` — `lever_pair`'s write, the enrolment
+/// command's credential read and the sync loop's corpus cycle — which is one invariant
+/// spelled three ways, and the day one of them is "fixed" the other two still disagree.
+///
+/// ⚠ WHAT IT DOES **NOT** DO, said plainly: it does not validate the owner's SHAPE, only
+/// its presence. Lever's `owner_id` is a `users.id` and this tree has no figure for its
+/// length or alphabet to check against, so a predicate that guessed one would refuse
+/// owners that are real. The invariant here is the one the AAD needs — non-empty — and it
+/// is enforced in one place rather than three.
+pub fn has_owner(owner_hint: &str) -> bool {
+    !owner_hint.is_empty()
 }
 
 // ── the tests ─────────────────────────────────────────────────────────────────

@@ -613,7 +613,6 @@ describe("the trigger card", () => {
       cursor: 77,
       pages: 1,
       applied: 3,
-      keyRecovered: false,
     });
     renderSection();
     fireEvent.click(screen.getByRole("button", { name: /run a cycle/i }));
@@ -630,7 +629,6 @@ describe("the trigger card", () => {
       cursor: 0,
       pages: 0,
       applied: 0,
-      keyRecovered: false,
     });
     renderSection();
     fireEvent.click(screen.getByRole("button", { name: /seed this device/i }));

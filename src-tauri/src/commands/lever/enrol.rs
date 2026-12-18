@@ -758,7 +758,10 @@ pub fn require_credential(
 ) -> Result<store::LeverCredential, LeverEnrolError> {
     let credential = store::load(&store::credential_path_in(credential_dir))
         .ok_or(LeverEnrolError::NotPaired)?;
-    if credential.owner_hint.is_empty() {
+    // ⚠ THE INVARIANT IS READ FROM ITS ONE HOME (`commands::lever::has_owner`) rather than
+    // re-spelled as a bare `is_empty()` — the three call sites that each spelled it are how
+    // an invariant ends up with three answers.
+    if !crate::commands::lever::has_owner(&credential.owner_hint) {
         debuglog::log(
             "lever: enrolment REFUSED — the stored credential has no owner, so the wrap would be \
              sealed under an empty AAD (fail-closed) and `kdf_salt` is never rotated, so it could \

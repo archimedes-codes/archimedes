@@ -122,14 +122,16 @@ pub struct LeverSyncOutcome {
     /// How many records the pull APPLIED — the far side's edits, which is the number a
     /// user watching a second device's changes arrive is watching.
     pub applied: usize,
-    /// ⚠ **WHETHER THIS PASS RECOVERED THE KEY BY OPENING THE SEALED BLOB, as opposed to
-    /// finding one already held in the session.** `true` is the state after a wrap came
-    /// back and opened; `false` is the ordinary state on a device that enrolled in this
-    /// session or has not restarted.
-    ///
-    /// It is a BOOL AND NEVER THE KEY: the fact a caller can act on is "your key came
-    /// back", and the bytes themselves stay in `VaultKeyStore`.
-    pub key_recovered: bool,
+    // ⚠ **`key_recovered` WAS DELETED FROM THIS STRUCT, and the deletion is the fix rather
+    // than a trim.** It was documented on both sides as "whether this pass recovered the
+    // key by opening the sealed blob", and NO PASS COULD EVER SET IT: `seal::vault_unwrap`
+    // has no non-test caller, so the state it described is unreachable and the field was
+    // hard-coded `false` at its one construction site. An always-`false` bool reads as a
+    // feature a caller can branch on, which is worse than no field at all.
+    //
+    // Recovery needs lever's delivery route (card #37), and until that lands the honest
+    // shape is no field: a caller that wants to know whether the key is held asks
+    // `take_vault_key`, which is the read that actually answers it.
 }
 
 /// The ways a pass is refused, each with its own `kind()` on the wire.
@@ -367,7 +369,6 @@ impl SyncDriver for HttpDriver {
             cursor: outcome.cursor,
             pages: outcome.pages,
             applied: outcome.applied,
-            key_recovered: false,
         })
     }
 }

@@ -165,13 +165,20 @@ async fn a_cycle_pushes_the_dirty_set_and_applies_a_pulled_page() {
         .await;
 
     let (_dir, db) = fresh();
-    // ⚠ **THE DIRTY ROW IS A MESSAGE AND NOT A SESSION, and the reason is a MEASUREMENT.**
-    // A `record_session` marker could not be sealed by `seal_row_for_push` in this
-    // fixture: the engine read the row's cells back through
-    // `sessions_page_for_sync(Some(subject), 1)` and the filter missed, so the row was
-    // dropped from the queue — `pushed: 1`, and the server had received NO POST at all.
-    // A `record_message` marker seals through the same path and DOES arrive, which is the
-    // producer the plan's own table names for the transcript half of the corpus.
+    // ⚠ **THE DIRTY ROW IS A MESSAGE AND NOT A SESSION — AND THE REASON IS NOW A FIX RATHER
+    // THAN A WORKAROUND, so read this before "restoring" the session fixture.**
+    //
+    // WHAT WAS MEASURED HERE, and it caught a real defect: a `record_session` marker could
+    // not be sealed by `seal_row_for_push`, because the engine read the row's cells back
+    // through `sessions_page_for_sync(Some(subject), 1)` — a keyset read whose `WHERE id >
+    // ?1` answers the row that sorts AFTER the subject, never the subject — so the row was
+    // dropped from the queue, `pushed: 1` was reported and the server had received NO POST
+    // AT ALL. THE OLD REMEDY FOR THAT MEASUREMENT WAS TO SWAP THE FIXTURE KIND, which hid
+    // the defect for `session`, `message`, `native_message` and `task`.
+    //
+    // THE FIXTURE IS NOW BOTH: the session row below goes through the producer too, so a
+    // cycle over this database has TWO dirty rows of two different kinds and the assertion
+    // below names BOTH ids on the wire. A kind the corpus read cannot find reddens here.
     db.record_session(&session_info("s_can_be_pushed"))
         .expect("the local write lands");
     db.record_message("s_can_be_pushed", "agent-text", Some("k1"), "{}")
@@ -184,15 +191,20 @@ async fn a_cycle_pushes_the_dirty_set_and_applies_a_pulled_page() {
 
     assert_eq!(outcome.mode, Trigger::Cycle);
     // ⚠ **THE COUNT IS NOT THE CLAIM AND THIS ASSERTION SAYS SO OUT LOUD.**
-    // MEASURED: `outcome.pushed` came back `1` while the server had received NO POST AT
-    // ALL — because `SyncEngine::sync_once` counts a row it SEALED and CLEARED, and a row
-    // whose cells `seal_row_for_push` cannot read is dropped from the queue rather than
-    // retried. So the count alone would have passed a test in which nothing was sent, and
-    // the wire is the only honest witness.
-    assert!(
-        outcome.pushed >= 1,
-        "the engine sealed a dirty row: {}",
-        outcome.pushed
+    // MEASURED, against the code this replaced: `outcome.pushed` came back `1` while the
+    // server had received NO POST AT ALL — because `SyncEngine::sync_once` counted a row it
+    // SEALED **OR DROPPED** alike, and a row whose cells `seal_row_for_push` cannot read was
+    // cleared from the queue rather than retried. So the count alone would have passed a
+    // test in which nothing was sent, and the wire is the only honest witness.
+    //
+    // ⚠ AND THE COUNT IS NOW EXACT rather than a floor: `pushed` counts what was SENT, so
+    // with two dirty rows (the session and the message) it is `2`, and a row that was not
+    // sent cannot inflate it.
+    let sent = pushed_ids(&server).await;
+    assert_eq!(
+        outcome.pushed, 2,
+        "the cycle SENT both dirty rows — the session and the message — and a row it did not \
+         send is not counted. Wire carried {sent:?}"
     );
     // ⚠ **THE WIRE IS READ OFF THE SERVER AND NOT OUT OF A CAPTURED RECORDER, and the
     // reason is a MEASUREMENT that cost four attempts.** A responder that recorded the ids
@@ -207,16 +219,25 @@ async fn a_cycle_pushes_the_dirty_set_and_applies_a_pulled_page() {
     // — `message_record_id`, the same function `record_message`'s sync marker calls. The
     // wire's spelling is visible in the failure message above (`message ␁ s_can_be_pushed ␁
     // agent-text ␁ k1`), and ADR 0147 §2's table is what fixes that shape.
-    let sent = pushed_ids(&server).await;
-    let expected =
+    let expected_message =
         crate::storage::message_record_id("s_can_be_pushed", "agent-text", Some("k1"), None)
             .expect("the fixture's message id yields a record id")
             .expect("and a keyed message always yields one");
     assert!(
-        sent.contains(&expected),
+        sent.contains(&expected_message),
         "and the id the push carried is the one the local write produced: expected \
-         `{expected}`, pushed {}, wire {sent:?}",
+         `{expected_message}`, pushed {}, wire {sent:?}",
         outcome.pushed
+    );
+    // ⚠ **AND THE SESSION ROW IS ON THE WIRE TOO, under its own producer's id** — the row
+    // whose absence this whole measurement started from. `record_session` marked it and the
+    // cycle has to find it past the head of the `sessions` table's ordering.
+    let expected_session = crate::storage::session_record_id("s_can_be_pushed")
+        .expect("the fixture's session id yields a record id");
+    assert!(
+        sent.contains(&expected_session),
+        "⚠ THE SESSION ROW THE SAME LOCAL WRITE MARKED IS ON THE WIRE AS WELL: expected \
+         `{expected_session}`, wire {sent:?}"
     );
     // ⚠ **AND THE DIAGNOSTIC, on the failure path only — and it is here because this
     // assertion took three attempts to get right and the reason was invisible.** The dirty

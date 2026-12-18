@@ -1,0 +1,593 @@
+//! THE DIRTY ROW'S JOURNEY — the two halves of one claim, and both are about PERMANENT
+//! DATA LOSS rather than about a wrong number.
+//!
+//! 1. **A DIRTY ROW IS FOUND WHEREVER IT SITS IN ITS TABLE.** `sync_once` reads a row
+//!    back by its PRIMARY KEY through the same six read-alls the corpus walk pages on,
+//!    and those read-alls are keyset reads: `WHERE <key> > ?1 … ORDER BY <key> ASC
+//!    LIMIT ?2`. TWO mistakes compounded, and this file pins both:
+//!
+//!    * **THE PAGE STARTED AFTER THE ROW.** A caller that passed the row's OWN key as the
+//!      read's `after` value asked for the rows that sort AFTER it, and a one-row page
+//!      answered with a NEIGHBOUR that a post-filter then rejected — so the row the marker
+//!      named could never be found, the row was dropped from the durable queue, and the
+//!      local edit was lost.
+//!    * **THE KEY WAS READ OFF THE WRONG PART OF THE MARKER.** A marker's subject is not
+//!      always the row's key: a `session` marker is `["", id]`, a `stage` marker is
+//!      `["", space_path, slug]` and a `task_artifact` marker is `["", task_id, key]`, so
+//!      for those three the SUBJECT is the EMPTY STRING and the key is in the COMPONENTS.
+//!      Raising the page bound would not have fixed any of them.
+//!
+//!    Every kind below is pinned, because the defect was silent for four of the six and a
+//!    fixture whose row happens to be first in its table hides all of it.
+//! 2. **A ROW THAT CANNOT BE SEALED IS NEVER CLEARED.** `lever_dirty` has no re-entry
+//!    path but a cycle's push, and lever has no delete verb and no GC — so a marker
+//!    cleared for a row that was merely NOT PUSHABLE is an edit that is gone forever,
+//!    with no server-side repair either. Only a row whose local row is GONE is spent,
+//!    and the two answers are now distinguishable ([`SealOutcome`]).
+//!
+//! ⚠ THE FIXTURE'S ROWS ARE NOT FIRST IN THEIR TABLES' ORDERING, and that is the whole
+//! point: a fixture whose row is first answers `WHERE id > <the empty key>` and hides
+//! the defect completely. Each case below measures the table first and refuses to run if
+//! the row it is about is not where it has to be.
+//!
+//! ⚠ NOTHING HERE LOGS OR PRINTS A KEY, A BLOB OR A PASSWORD: the vault key is a random
+//! fixture array, and what is asserted about a payload is that it opened under its own
+//! AAD.
+
+use rand::Rng as _;
+use url::Url;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use crate::lever::client::http::LeverClient;
+use crate::lever::crypto;
+use crate::lever::ids;
+use crate::lever::schema::RecordKind;
+use crate::lever::sync::engine::{SyncCycle, SyncEngine};
+// ⚠ THE MARKER'S OWN BUILDERS, reached through `storage`'s re-export rather than through
+// `storage::db`, which is a private module — and through the re-export rather than spelled
+// per file, because the marker a test writes has to be the marker the writers write.
+use crate::storage::Db;
+use crate::storage::{
+    artifact_record_id, native_message_record_id, session_record_id, stage_record_id,
+    task_record_id, LeverMarker,
+};
+use crate::types::SessionInfo;
+
+const USER: &str = "user-0123456789abcdef";
+/// A fixture Space path. NOT a real checkout: `create_task` seeds a default stage set
+/// for the Space it is given, so pointing a fixture at a repository would make the corpus
+/// a function of whoever ran the test.
+const SPACE: &str = "/home/tester/Coding/dirty-row-fixture";
+
+/// A key that is not the all-zero key, so a seal that ignored it would still fail every
+/// open. Spelled per file rather than imported, because an inline test module is private
+/// to its own file and this one is a sibling subject.
+fn test_key() -> [u8; crypto::VAULT_KEY_SIZE] {
+    let mut key = [0u8; crypto::VAULT_KEY_SIZE];
+    rand::rng().fill(&mut key);
+    key
+}
+
+/// A client pointed at `server`, carrying a device token shaped like lever's.
+fn client(server: &MockServer) -> LeverClient {
+    LeverClient::new(
+        Url::parse(&server.uri()).expect("a wiremock URI is a URL"),
+        "lever_dev_test-device-token-not-a-real-credential-00".to_string(),
+    )
+}
+
+/// A server that answers BOTH routes: every push with an empty result, every pull with
+/// one empty, caught-up page.
+async fn sync_server() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/sync/records"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "records": [],
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/sync/records"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "records": [], "next_cursor": 0, "truncated": false,
+        })))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// Every `record_id` in every POST body, in arrival order — the wire as lever sees it.
+fn pushed_ids(requests: &[wiremock::Request]) -> Vec<String> {
+    requests
+        .iter()
+        .filter(|request| request.method.as_str() == "POST")
+        .flat_map(|request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).expect("json");
+            body.as_array()
+                .expect("an array")
+                .iter()
+                .map(|record| record["record_id"].as_str().expect("an id").to_string())
+                .collect::<Vec<String>>()
+        })
+        .collect()
+}
+
+/// One Session row, the smallest `SessionInfo` `record_session` accepts.
+fn session_info(id: &str) -> SessionInfo {
+    SessionInfo {
+        session_id: id.to_string(),
+        cwd: SPACE.into(),
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    }
+}
+
+/// Mark `record` dirty through the ORDINARY producer path — [`LeverMarker`] and
+/// `mark_dirty` — rather than by inserting into `lever_dirty` by hand.
+fn mark(db: &Db, record: &str, kind: RecordKind) {
+    let marker = LeverMarker::of(record, kind);
+    db.mark_dirty(&marker)
+        .expect("the marker writes, which is the ordinary local-write path");
+}
+
+/// ⚠ **THE PREMISE EVERY CASE BELOW RESTS ON: the row it is about is NOT FIRST in its
+/// table's ordering.**
+///
+/// `session`, `message`, `native_message` and `task` are keyed reads over a table with
+/// PREDECESSORS, so a caller that used the row's own key as the read's `after` value got a
+/// neighbour back and never the row. A fixture with one row per table proves nothing at
+/// all — it is the fixture that let the defect ship. So each premise is MEASURED against
+/// the same reader the engine reads through, and a fixture that quietly stops having a
+/// predecessor reddens HERE rather than making the case below vacuous.
+fn fixture(db: &Db) -> FixtureIds {
+    // (1) TWO SESSIONS AND THE **SECOND** ONE IS THE DIRTY ONE.
+    db.record_session(&session_info("arch_dirty_first"))
+        .expect("the first session writes");
+    db.record_session(&session_info("arch_dirty_second"))
+        .expect("the second session writes");
+    let sessions = db
+        .sessions_page_for_sync(None, 100)
+        .expect("the session read-all pages");
+    assert_eq!(
+        sessions.len(),
+        2,
+        "the premise: `sessions` holds BOTH rows, so the dirty one is not first"
+    );
+    assert_eq!(
+        sessions[0].0, "arch_dirty_first",
+        "and the first row in the table's own ordering is NOT the one the marker names"
+    );
+
+    // (2) TWO MESSAGES UNDER ONE SESSION, and the second is keyed — so its record id's
+    // subject is a session id rather than the empty string the `message` marker would
+    // otherwise be given.
+    //
+    // ⚠ THE FIXTURE'S ROWS ARE MARKED DIRTY BY THE PRODUCERS THAT MADE THEM
+    // (`record_message` and `record_session` both write a marker), and the test CLEARS the
+    // queue before it drives anything: the claim is about the SIX MARKERS THIS TEST NAMES,
+    // and a fixture whose rows arrived dirty on their own would leave the cycle pushing
+    // rows nobody asserted about — which is how a count stops being a witness.
+    db.record_message("arch_dirty_second", "agent-text", Some("k1"), "{}")
+        .expect("the first message writes");
+    db.record_message(
+        "arch_dirty_second",
+        "agent-text",
+        Some("k2"),
+        "{\"text\":\"second\"}",
+    )
+    .expect("the second message writes");
+    let messages = db
+        .messages_page_for_sync(0, 100)
+        .expect("the message read-all pages");
+    assert_eq!(messages.len(), 2, "the premise: `messages` holds both rows");
+    assert!(
+        messages[1].0 > messages[0].0,
+        "and the keyed row the marker names is the LATER of the two"
+    );
+
+    // (3) A NATIVE MESSAGE AT SEQ 7 — `native_messages` is the one kind whose `after`
+    // value a marker cannot derive, so its predecessor is named by hand.
+    db.insert_native_message("arch_dirty_second", 7, "assistant", "{}")
+        .expect("the native message writes");
+
+    // (4) TWO CARDS IN ONE SPACE, and the SECOND card is the dirty one. A card's id is a
+    // `tsk_<uuid>`, so which of the two sorts first is not knowable in advance — which is
+    // exactly why the premise is measured and not assumed.
+    let first = db
+        .create_task(SPACE, "First card", None, None)
+        .expect("the first card writes");
+    let second = db
+        .create_task(SPACE, "Second card", None, None)
+        .expect("the second card writes");
+    let tasks = db
+        .tasks_page_for_sync("", 100)
+        .expect("the task read-all pages");
+    assert_eq!(tasks.len(), 2, "the premise: `tasks` holds both cards");
+    let (earlier, later) = if tasks[0].0 == first.id {
+        (first.id.clone(), second.id.clone())
+    } else {
+        (second.id.clone(), first.id.clone())
+    };
+
+    // (5) AND A STAGE THE CARD'S OWN SEED DOES NOT PROVIDE, whose slug sorts LAST in the
+    // fixture's Space — the default set is backlog, research, approved, doing, done, plus
+    // an `archive` fixture column, and `triage` is after all of them.
+    db.create_stage(SPACE, "triage", "Triage", None)
+        .expect("the stage writes");
+    let stages = db
+        .stages_page_for_sync("", "", 100)
+        .expect("the stage read-all pages");
+    assert!(
+        stages
+            .last()
+            .is_some_and(|((space, slug), _)| space == SPACE && slug == "triage"),
+        "the premise: `triage` sorts AFTER the seeded stage set, so it is not first in its \
+         table — the ordering this case drives is {stages:?}"
+    );
+
+    FixtureIds {
+        session: "arch_dirty_second".to_string(),
+        task_earlier: earlier,
+        task_later: later,
+        task_id: second.id.clone(),
+    }
+}
+
+/// The fixture's four identifiers, as one value rather than a four-tuple.
+#[derive(Clone)]
+struct FixtureIds {
+    session: String,
+    task_earlier: String,
+    task_later: String,
+    task_id: String,
+}
+
+/// The SIX MARKERS, each built by the producer that would have built it, and each naming a
+/// row that is NOT FIRST in its own table's ordering — the fixture both cycle cases share,
+/// and the reason it is one function is that the second case needs the same six rows with
+/// one of them made unpushable.
+///
+/// THE EMPTY KEY AND THE DERIVED PREDECESSOR, per kind, because they are the whole subject:
+/// `session`, `task`, `task_artifact` and `stage` are marked with an EMPTY subject, so the
+/// read's `after` value is the empty string and its page starts at the head of the table;
+/// `message` and `native_message` carry a session, so their `after` value is whatever the
+/// marker's own key implies — and for `native_message` that is `seq`, the row's OWN seq,
+/// which is the value the read used to subtract one from.
+fn mark_six_rows_past_the_head_of_their_tables(db: &Db, ids: &FixtureIds) -> Vec<String> {
+    let mut wanted: Vec<String> = Vec::with_capacity(6);
+    let mut push = |record: String, kind: RecordKind| {
+        mark(db, &record, kind);
+        wanted.push(record);
+    };
+    // (1) `session`: subject EMPTY, id as the sole component — and the id sorts AFTER the
+    // row the table already held.
+    let record = session_record_id(&ids.session).expect("a session id yields a record id");
+    push(record, RecordKind::Session);
+    // (2) `message`, KEYED: subject is the session, then `kind`, then the key.
+    let record = ids::record_id(RecordKind::Message, &[&ids.session, "agent-text", "k2"])
+        .expect("the keyed message's id builds");
+    push(record, RecordKind::Message);
+    // (3) `native_message`: ⚠ THE ONE KIND WHOSE PREDECESSOR A MARKER CANNOT DERIVE. Its
+    // read-all takes `(session, seq)` and its marker carries the row's OWN `seq`, so the
+    // only key a marker hands a caller is `seq` itself.
+    let record =
+        native_message_record_id(&ids.session, 7).expect("a native message id yields a record id");
+    push(record, RecordKind::NativeMessage);
+    // (4) `task`: subject is the SPACE and the id is a `tsk_<uuid>`, whose position in the
+    // table's ordering is not knowable in advance — the measurement in [`fixture`] is what
+    // says this one has a predecessor.
+    let record = task_record_id(SPACE, &ids.task_later).expect("a task id yields a record id");
+    push(record, RecordKind::Task);
+    // (5) `task_artifact`: an artifact row on the later card, marked by `(task_id, key)`.
+    db.write_artifact(&ids.task_id, "notes", "# Notes")
+        .expect("the artifact writes");
+    let record =
+        artifact_record_id(&ids.task_id, "notes").expect("an artifact id yields a record id");
+    push(record, RecordKind::TaskArtifact);
+    // (6) `stage`: `triage`, the slug that sorts LAST in this Space.
+    let record = stage_record_id(SPACE, "triage").expect("a stage id yields a record id");
+    push(record, RecordKind::Stage);
+
+    // ⚠ THE PREMISE, as figures rather than as prose: the row the markers name is past the
+    // head of its table's ordering, so a read that started AT the marker's key could not
+    // answer it by accident.
+    assert!(
+        ids.session.as_str() > "arch_dirty_first",
+        "the `session` premise: its id sorts after the row the table already held"
+    );
+    assert!(
+        ids.task_later > ids.task_earlier,
+        "the `task` premise: the marked card is the LATER of the two in the table's own \
+         ordering"
+    );
+    wanted
+}
+
+/// Empty the queue, so a cycle drives the markers a test NAMES and nothing the fixture's
+/// own producers left behind.
+fn drain_queue(db: &Db) {
+    let held = db.take_dirty(1_000).expect("the queue reads");
+    let ids: Vec<&str> = held.iter().map(|(record, _)| record.as_str()).collect();
+    db.clear_dirty(&ids).expect("the fixture's markers clear");
+    assert!(
+        db.take_dirty(1_000).expect("the queue reads").is_empty(),
+        "the queue is empty, so every row a cycle pushes is a row this test named"
+    );
+}
+
+/// ⚠ **A DIRTY ROW THAT SITS PAST THE HEAD OF ITS TABLE IS FOUND AND PUSHED — for all six
+/// kinds**, and the witness is THE WIRE rather than the cycle's own count.
+///
+/// THE COUNT IS NOT THE CLAIM, and this test says so out loud because the count is exactly
+/// what let the defect ship: `cycle.pushed` counted rows the engine SEALED OR DROPPED
+/// alike, so a cycle that pushed nothing at all still reported a push for every row it had
+/// dropped. The ids read off `server.received_requests()` are the only honest witness, and
+/// they are compared for
+/// EQUALITY against the six markers' own ids — so a dropped row, a duplicated row or a
+/// phantom id all redden.
+///
+/// EACH PRECONDITION IS ALSO MEASURED, so "not first in its table" is a figure in this
+/// file rather than a claim about it.
+#[tokio::test]
+async fn a_dirty_row_that_is_not_first_in_its_table_is_still_found_and_pushed() {
+    let server = sync_server().await;
+    let dir = tempfile::TempDir::new().expect("a temp dir");
+    let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+    let fixture_ids = fixture(&db);
+    // ⚠ THE FIXTURE'S OWN PRODUCERS ALREADY MARKED THEIR ROWS, so the queue is emptied
+    // first and the cycle drives exactly the six markers this test names.
+    drain_queue(&db);
+    let wanted = mark_six_rows_past_the_head_of_their_tables(&db, &fixture_ids);
+
+    let lever = client(&server);
+    let key = test_key();
+    let engine = SyncEngine::new(&db, &lever, USER, key);
+    let cycle: SyncCycle = engine.sync_once().await.expect("the cycle ran");
+    let sent = pushed_ids(&server.received_requests().await.expect("requests"));
+    assert_eq!(
+        sent.len(),
+        wanted.len(),
+        "⚠ THE WIRE CARRIED EXACTLY THE SIX MARKED ROWS, no more and no fewer. The \
+         cycle's own counts are NOT the witness here: `pushed: {}` counts what the engine \
+         decided, and a row it could not find is no longer on the queue, so a count alone \
+         cannot say whether anything was SENT. Sent {sent:?} wanted {wanted:?}",
+        cycle.pushed
+    );
+    let mut sent_sorted = sent.clone();
+    sent_sorted.sort();
+    let mut wanted_sorted = wanted.clone();
+    wanted_sorted.sort();
+    assert_eq!(
+        sent_sorted, wanted_sorted,
+        "every marked row went out under its OWN id — a row the read could not find \
+         is an edit that never leaves this device, and lever has no other route to it"
+    );
+    assert_eq!(
+        cycle.pushed,
+        wanted.len(),
+        "`pushed` is the number of records the cycle SENT: {}",
+        cycle.pushed
+    );
+    let queue = db.take_dirty(10).expect("the queue reads");
+    assert!(
+        queue.is_empty(),
+        "the six rows were ACKNOWLEDGED, so none goes out twice: {queue:?}"
+    );
+}
+
+/// ⚠ **A ROW WHOSE RECORD ID IS OVER LEVER'S BOUND CANNOT BE SEALED, and a marker that
+/// names it STAYS ON THE QUEUE — while a marker whose row is GONE is cleared.**
+///
+/// THE TWO ARMS ARE ONE CLAIM AND BOTH ARE ABOUT PERMANENT LOSS. `lever_dirty` has no
+/// re-entry path but a cycle's push, and lever has no delete verb and no GC — so a marker
+/// cleared for a row that was merely NOT PUSHABLE is an edit that is gone forever, with no
+/// server-side repair either. Only a marker whose local row is GONE is spent.
+///
+/// THE UNPUSHABLE ARM IS A PRODUCER STATE THIS TREE REALLY HAS, and the reason is worth
+/// reading before this fixture is "simplified": a `space_path` is an ABSOLUTE PATH, so a
+/// deep one plus a key is ordinary data against `RECORD_ID_MAX_BYTES`. `lever_row_id`
+/// refuses such an id and the writer answers `MissingRecordId` — it cannot mark a row it
+/// cannot name (`LeverMarker::parked` is the door for the blob, and its key is a record id,
+/// so two unaddressable rows UPSERT onto the one empty-keyed row). **THE HOLE THIS CASE
+/// PINS IS THAT A MARKER IN THE QUEUE CAN STILL NAME AN UNSEALABLE ROW** — a row written by
+/// a build that did mark it, which is the state a real queue holds after an upgrade — and
+/// the engine's answer for it must be "keep it", not "it is gone".
+#[tokio::test]
+async fn a_row_that_cannot_be_sealed_stays_dirty_and_a_row_that_is_gone_is_cleared() {
+    let server = sync_server().await;
+    let dir = tempfile::TempDir::new().expect("a temp dir");
+    let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+
+    // (1) ⚠ THE UNPUSHABLE MARKER, and the reason is a record id over the bound: a
+    // `stage` in a Space whose path is over `RECORD_ID_MAX_BYTES`. The row's cells are
+    // readable and the read-all finds it; what cannot be built is the id, and the id IS the
+    // AAD's second half — so nothing can seal it. A failure with NOTHING to do with the
+    // row's absence, which is the whole distinction this case is about.
+    let deep = format!("/{}", "deep".repeat(80));
+    db.upsert_space(&deep, true).expect("the deep space writes");
+    // —  THE PRODUCER'S OWN ANSWER IS THE PREMISE, measured rather than assumed: the write
+    // cannot mark a row whose id will not build, so it answers `MissingRecordId`.
+    let write = db.create_stage(&deep, "triage", "Triage", None);
+    assert!(
+        write.is_err(),
+        "the producer refuses a stage whose record id is over the bound, so no marker from it \
+         can name the row: {write:?}"
+    );
+    // —  TWO COMPONENTS AND AN EMPTY SUBJECT, because a `stage` record id is
+    // `stage ␁ <EMPTY subject> ␁ <space_path> ␁ <slug>` (ADR 0147 §2).
+    let unpushable = format!("stage{d}{d}{deep}{d}triage", d = ids::RECORD_ID_DELIMITER);
+    // —  **AND THE PREMISE IS PROVED BY THE ID'S OWN BUILDER** rather than by a
+    // hand-assembled string that might not be the one a marker would carry: `stage_record_id`
+    // is the producer `stages.rs`'s marker calls, and it refuses this path.
+    assert!(
+        stage_record_id(&deep, "triage").is_err(),
+        "the producer refuses this Space's stage id, so the row really is unpushable: the path \
+         is {} bytes and the bound is {}",
+        deep.len(),
+        ids::RECORD_ID_MAX_BYTES
+    );
+    assert!(
+        unpushable.len() > ids::RECORD_ID_MAX_BYTES,
+        "the fixture's premise: the id really is over lever's {}-byte bound ({} bytes)",
+        ids::RECORD_ID_MAX_BYTES,
+        unpushable.len()
+    );
+    // ⚠ AND THE PREMISE THAT MATTERS: the row's cells ARE readable through the read-all the
+    // engine reads through, so the failure is a SEAL failure and not an absent row. The page
+    // is drained rather than read once, because a 405-byte space path sorts AFTER
+    // `/home/...` and the row is therefore at the END of the table's ordering.
+    let deep_stages: Vec<String> = {
+        let mut after = (String::new(), String::new());
+        let mut found = Vec::new();
+        loop {
+            let page = db
+                .stages_page_for_sync(&after.0, &after.1, 10)
+                .expect("the stage read-all pages");
+            for ((space, slug), _) in &page {
+                if space == &deep {
+                    found.push(slug.clone());
+                }
+            }
+            let short = page.len() < 10;
+            if let Some(((space, slug), _)) = page.last() {
+                after = (space.clone(), slug.clone());
+            }
+            if short {
+                break;
+            }
+        }
+        found
+    };
+    assert!(
+        deep_stages.iter().any(|slug| slug == "triage"),
+        "the premise: the unpushable row's cells are readable, so its failure is a SEAL \
+         failure and not an absent row — the deep Space's stages are {deep_stages:?}"
+    );
+    mark(&db, &unpushable, RecordKind::Stage);
+
+    // (2) ⚠ THE GONE MARKER: a `stage` whose local row no longer exists. The marker is
+    // written by hand, because a delete that clears a marker is the producer this case is
+    // about and no writer in this tree does that yet.
+    let gone = stage_record_id("/home/tester/Coding/a-space-that-is-not-there", "absent")
+        .expect("the gone row's id builds");
+    drain_queue(&db);
+    mark(&db, &unpushable, RecordKind::Stage);
+    mark(&db, &gone, RecordKind::Stage);
+
+    let lever = client(&server);
+    let key = test_key();
+    let engine = SyncEngine::new(&db, &lever, USER, key);
+    let cycle: SyncCycle = engine.sync_once().await.expect("the cycle ran");
+
+    // ⚠ THE UNPUSHABLE ROW IS STILL ON THE QUEUE. This is the assertion the old code
+    // failed: it pushed the id into `landed`, cleared it and counted it as pushed, so the
+    // row left the durable queue with no record ever sent and no way back.
+    let held = db.take_dirty(1_000).expect("the queue reads");
+    let held_ids: Vec<&str> = held.iter().map(|(record, _)| record.as_str()).collect();
+    assert!(
+        held_ids.iter().any(|held| *held == unpushable),
+        "⚠ THE UNPUSHABLE ROW STAYS DIRTY, so its edit is not lost: the queue holds {held_ids:?} and the unpushable marker is {unpushable:?}"
+    );
+    assert_eq!(
+        cycle.pushed, 0,
+        "and NOTHING was counted as pushed — a row that was never sent is not a push"
+    );
+    assert_eq!(
+        cycle.failed, 1,
+        "counted as FAILED and neither as gone nor as pushed, so a row that keeps failing is visible rather than silent"
+    );
+
+    // ⚠ THE GONE ROW IS CLEARED, and it is counted DISTINCTLY from both `pushed` and
+    // `failed`: its edit is spent, because the row it named no longer exists.
+    assert!(
+        !held_ids.iter().any(|held| *held == gone),
+        "the gone row was acknowledged, so it does not come back every cycle: {held_ids:?}"
+    );
+    assert_eq!(
+        cycle.gone, 1,
+        "counted as gone and not as pushed, so a cycle that drops rows shows it"
+    );
+
+    // ⚠ AND THE UNPUSHABLE ROW IS RETRIED, which is the other half of "never let a
+    // failure clear a row": a second cycle reaches it again rather than having moved on.
+    let again: SyncCycle = engine.sync_once().await.expect("the second cycle ran");
+    assert_eq!(again.pushed, 0, "and it is retried, not retired");
+    assert_eq!(
+        again.failed, 1,
+        "and counted failed again, so the count is per cycle"
+    );
+    assert!(
+        db.take_dirty(1_000)
+            .expect("the queue reads")
+            .iter()
+            .any(|(record, _)| *record == unpushable),
+        "the row is still there on the second cycle too"
+    );
+    assert!(
+        !server
+            .received_requests()
+            .await
+            .expect("requests")
+            .iter()
+            .any(|request| request.method.as_str() == "POST"),
+        "and no request was ever made for a row that could not be sealed"
+    );
+}
+
+/// ⚠ **THE `native_message` SEQ-0 HOLE, pinned from the side of the fix rather than
+/// from the side of a guess.**
+///
+/// `native_messages` is the one kind whose read-all cannot be asked for a row whose `seq`
+/// is zero: its keyset is `(session_id > ?1) OR (session_id = ?1 AND seq > ?2)`, its marker
+/// carries the row's own `seq`, and the predecessor a caller can derive from that is
+/// `seq - 1` — at seq 0 that is `-1`, and the session disjunct is what the row has to
+/// satisfy to be seen at all. So the answer for this kind is not "compute a predecessor" but
+/// "start from the head of the subject and match the row inside the page".
+///
+/// THE MEASUREMENT IS THE ONE THAT MAKES THAT SPELLING NECESSARY: the seq-0 row is
+/// reachable from an empty keyset, it is NOT reachable from its own seq, and a read that
+/// starts after it answers empty.
+#[test]
+fn a_native_message_at_seq_zero_is_reachable_only_from_a_keyset_before_it() {
+    let dir = tempfile::TempDir::new().expect("a temp dir");
+    let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+    db.record_session(&session_info("arch_seq_zero"))
+        .expect("the session writes");
+    db.insert_native_message("arch_seq_zero", 0, "assistant", "{\"role\":\"assistant\"}")
+        .expect("the seq-0 native message writes");
+
+    let found = |after_seq: i64| {
+        db.native_messages_page_for_sync("arch_seq_zero", after_seq, 10)
+            .expect("the read-all pages")
+            .into_iter()
+            .filter(|((session, seq), _)| session == "arch_seq_zero" && *seq == 0)
+            .count()
+    };
+    assert_eq!(
+        found(-1),
+        1,
+        "the row is reachable from the keyset `seq > -1`, which is what a seq-0 row's \
+         predecessor spells as"
+    );
+    assert_eq!(
+        found(0),
+        0,
+        "⚠ AND IT IS NOT REACHABLE FROM ITS OWN SEQ, which is the shape the old code \
+         built: `seq > 0` excludes the row `seq = 0`, so the page answered with a neighbour \
+         and the post-filter rejected it"
+    );
+    assert!(
+        db.native_messages_page_for_sync("arch_seq_zero", 1, 10)
+            .expect("the read-all pages")
+            .is_empty(),
+        "and from seq 1 the table is exhausted — which is what the seq-0 row looks \
+         like to a read that starts AFTER it"
+    );
+}

@@ -51,8 +51,22 @@ const PUSH_DIRTY_PAGE_ROWS: i64 = 2_000;
 pub struct SyncCycle {
     /// How many records the park drain APPLIED — the records whose parent arrived.
     pub parked_drained: usize,
-    /// How many records the push sent.
+    /// How many records the push SENT. ⚠ **A RECORD THAT WAS NOT SEALED IS NEVER COUNTED
+    /// HERE**: `pushed` is the number of ids that went out over the wire, and a row the
+    /// engine could not seal was never sent — counting it here is what made a cycle that
+    /// pushed nothing report a push.
     pub pushed: usize,
+    /// ⚠ **HOW MANY DIRTY MARKERS WERE DROPPED BECAUSE THEIR LOCAL ROW IS GONE** — the only
+    /// failure a cycle may acknowledge. Their edit is SPENT (the row they named no longer
+    /// exists locally, and nothing can push a row that is not there), so the marker is
+    /// cleared and the loss is COUNTED HERE rather than folded into [`Self::pushed`], which
+    /// would report a loss as a success.
+    pub gone: usize,
+    /// ⚠ **HOW MANY DIRTY ROWS WERE LEFT ON THE QUEUE BECAUSE THEY COULD NOT BE SEALED** —
+    /// an unparseable record id, or a row whose read answered a page the row may sit past.
+    /// The marker STAYS, so the local edit is not lost, and this count is what makes a row
+    /// that keeps failing visible instead of silent.
+    pub failed: usize,
     /// How many records the pull APPLIED.
     pub applied: usize,
     /// How many records the pull skipped: a tombstone, a record parked for a missing
@@ -69,6 +83,57 @@ pub struct SyncCycle {
     pub cursor: i64,
     /// How many pull requests the cycle spent.
     pub pages: usize,
+}
+
+/// What sealing ONE dirty row for the push answered — and THE REASON IS THE POINT, because
+/// the two failures are different facts and a caller that cannot tell them apart destroys a
+/// local edit.
+///
+/// ⚠ **THE OLD SHAPE WAS A BARE `Option<SealedRecord>`, and its `None` meant two things at
+/// once**: "the local row is gone" and "this build could not read or seal the row". The
+/// caller cleared the marker on BOTH, so a row the corpus read failed to reach left the
+/// durable queue with no record ever sent — and `lever_dirty` has no re-entry path, lever
+/// has no delete verb and no GC, so the edit was gone with no server-side repair either.
+#[derive(Debug)]
+pub(super) enum SealOutcome {
+    /// The row was read and sealed; the record is ready to push.
+    Sealed(SealedRecord),
+    /// ⚠ **THE LOCAL ROW DOES NOT EXIST**, so the marker names a row nothing can push and
+    /// its edit is spent. The ONLY answer a cycle may acknowledge, counted as
+    /// [`SyncCycle::gone`] rather than as a push so the loss is visible.
+    RowGone(String),
+    /// ⚠ **THE ROW COULD NOT BE SEALED OR COULD NOT BE REACHED, and the marker STAYS.**
+    /// Carries its reason, because "could not be sealed" with no reason is the sentence this
+    /// defect hid behind.
+    SealFailed(String),
+}
+
+/// THE REFUSAL FOR "THE ROW MAY SIT PAST THIS PAGE", spelled once so all six arms say it
+/// the same way.
+///
+/// ⚠ **WHY THIS IS AN ERROR AND NOT AN ABSENCE.** A dirty row is read through a KEYSET read
+/// (`WHERE <key> > ? … ORDER BY <key> ASC LIMIT ?`), and a page that came back FULL means
+/// the table has more rows behind it. Answering "not found" there would be the old defect
+/// with a bigger threshold: a transcript recorded behind 85,816 earlier messages is ordinary
+/// data at these sizes — `storage::db`'s own page-bound doc measures the corpus at exactly
+/// that — and `RowGone` CLEARS the marker, which on a queue with no re-entry path, against a
+/// lever with no delete verb and no GC, is the edit gone forever.
+///
+/// So the arm refuses, the caller's [`SealOutcome::SealFailed`] keeps the marker, and the row
+/// is retried on a later cycle. The cost is a retry against a row that might never resolve;
+/// that is the cheaper of the two, and it is why [`SyncCycle::failed`] is a count a caller
+/// can see rather than a debuglog line nobody reads.
+///
+/// The carrier is [`SealError::Json`] because [`SyncError::Seal`] is the arm this module
+/// already raises for "the record could not be read", and a new variant for one refusal
+/// would be a wider change than the refusal deserves. The sentence carries the KIND and the
+/// row count and NOTHING else: no path, no key, no payload.
+fn past_the_page(kind: &str, rows: usize) -> SyncError {
+    SyncError::Seal(SealError::Json(serde::de::Error::custom(format!(
+        "a `{kind}` dirty row's read answered a FULL page ({rows} rows), so the row the record \
+         id names may sit past it — the marker is kept rather than dropped, because clearing it \
+         would lose a local edit with no route to send it later"
+    ))))
 }
 
 /// The engine: one install's corpus, one device credential, one vault key.
@@ -292,6 +357,14 @@ impl<'a> SyncEngine<'a> {
         cycle.parked_drained += self.drain_park().await?;
         // (2) THE DIRTY SET. A page is sealed and pushed; the ids that landed are
         // cleared, and a push that failed leaves them dirty for the next cycle.
+        //
+        // ⚠ **THE ONE ROW A CYCLE MAY DROP IS A ROW WHOSE LOCAL ROW IS GONE.** `lever_dirty`
+        // is a durable queue whose ONLY re-entry path is this loop, and lever has no delete
+        // verb and no GC — so a marker cleared for a row that was merely NOT PUSHABLE is a
+        // local edit that is gone forever, with no server-side repair either. The old shape
+        // pushed every unsealable id into `landed`, cleared it and counted it as `pushed`,
+        // which is why a row the corpus read could not find left this device silently and
+        // why a cycle that sent nothing could still report a push.
         let mut limit = PUSH_DIRTY_PAGE_ROWS;
         loop {
             let dirty = self.db.take_dirty(limit)?;
@@ -300,9 +373,11 @@ impl<'a> SyncEngine<'a> {
             }
             let mut batch = PushBatch::with_budget(DEFAULT_PUSH_BUDGET);
             let mut landed: Vec<String> = Vec::with_capacity(dirty.len());
+            let mut failed = 0usize;
+            let mut gone = 0usize;
             for (record_id, kind) in &dirty {
                 match self.seal_row_for_push(record_id, *kind) {
-                    Some(sealed) => {
+                    SealOutcome::Sealed(sealed) => {
                         if let Some((flushed, _kept)) = batch.push(sealed) {
                             self.client
                                 .push_records(&into_push_records(flushed))
@@ -310,16 +385,32 @@ impl<'a> SyncEngine<'a> {
                         }
                         landed.push(record_id.clone());
                     }
-                    // A row this build cannot seal (its record id will not build, or its
-                    // row is gone) is cleared rather than retried forever: the queue's
-                    // job is to carry rows that CAN be pushed, and a row that cannot is
-                    // a row that would starve the ones behind it.
-                    None => {
+                    // ⚠ THE ROW IS GONE: its edit is spent, so the marker is acknowledged and
+                    // the loss is COUNTED rather than reported as a push.
+                    SealOutcome::RowGone(reason) => {
                         crate::agent::debuglog::log(&format!(
-                            "lever: dirty row `{record_id}` could not be sealed and was dropped \
-                             from the queue"
+                            "lever: dirty row `{record_id}` names no local row ({reason}) — the \
+                             edit is spent, so the marker is cleared and counted as gone"
                         ));
                         landed.push(record_id.clone());
+                        gone += 1;
+                    }
+                    // ⚠ THE ROW STAYS DIRTY: not cleared, not counted as pushed, and its
+                    // marker is left exactly as it is, so the local edit is still on this
+                    // device and the next cycle retries it.
+                    //
+                    // ⚠ AND IT CANNOT STARVE THE ROWS BEHIND IT, which is the concern the old
+                    // comment had and the old remedy got wrong. `take_dirty` reads
+                    // `ORDER BY marked_at ASC, record_id ASC`, so a marker left alone is
+                    // retried on the NEXT cycle rather than again inside THIS one: the rows
+                    // behind it are reached by this cycle's own page, and a row that fails is
+                    // deferred by one cycle rather than dropped.
+                    SealOutcome::SealFailed(reason) => {
+                        crate::agent::debuglog::log(&format!(
+                            "lever: dirty row `{record_id}` could not be sealed ({reason}) — it \
+                             stays dirty and is retried on the next cycle"
+                        ));
+                        failed += 1;
                     }
                 }
             }
@@ -330,7 +421,11 @@ impl<'a> SyncEngine<'a> {
             }
             let ids: Vec<&str> = landed.iter().map(String::as_str).collect();
             self.db.clear_dirty(&ids)?;
-            cycle.pushed += landed.len();
+            // ⚠ THE COUNTS ARE PER FACT, and `pushed` counts ONLY what was SENT — a row
+            // acknowledged because its local row is gone is `gone`, not a push.
+            cycle.pushed += landed.len() - gone;
+            cycle.gone += gone;
+            cycle.failed += failed;
             if (dirty.len() as i64) < limit {
                 break;
             }
@@ -353,7 +448,7 @@ impl<'a> SyncEngine<'a> {
         Ok(cycle)
     }
 
-    /// Seal ONE dirty row for the push, or `None` when it cannot be sealed.
+    /// Seal ONE dirty row for the push, or say WHY it could not be.
     ///
     /// THE ROW IS READ THROUGH THE SAME SIX READ-ALLS THE WALK PAGES ON, so a dirty row
     /// and a seeded row seal IDENTICALLY — and that identity is the whole claim, because
@@ -361,35 +456,83 @@ impl<'a> SyncEngine<'a> {
     /// disagrees with the one the walk pushes, which on lever's `(user_id, record_id)`
     /// primary key is two records for one row.
     ///
-    /// `None` is the answer for a row that is GONE (a local delete that never pushed) or
-    /// whose id will not parse; the caller drops it from the queue rather than retrying
-    /// it forever, because a row that cannot be pushed would starve the rows behind it.
-    fn seal_row_for_push(&self, record_id: &str, kind: RecordKind) -> Option<SealedRecord> {
-        let parts = ids::split_record_id(record_id).ok()?;
-        let cells = self.cells_for(kind, &parts)?;
+    /// ⚠ **AND THE FAILURE CARRIES ITS REASON, because the two failures are not the same
+    /// fact and the caller treats them differently.** [`SealOutcome::RowGone`] is a row that
+    /// no longer exists locally, whose edit is therefore spent and whose marker may be
+    /// cleared; [`SealOutcome::SealFailed`] is a row that exists — or whose existence this
+    /// build could not establish — and whose marker MUST NOT be cleared, because
+    /// `lever_dirty` has no re-entry path and lever has no delete verb and no GC. A bare
+    /// `Option` could not say which of the two it was answering, and the caller cleared
+    /// both.
+    fn seal_row_for_push(&self, record_id: &str, kind: RecordKind) -> SealOutcome {
+        let parts = match ids::split_record_id(record_id) {
+            Ok(parts) => parts,
+            Err(error) => {
+                return SealOutcome::SealFailed(format!("the record id is malformed ({error})"));
+            }
+        };
+        let cells = match self.cells_for(kind, &parts) {
+            Ok(cells) => cells,
+            // ⚠ THE READ FAILED, AND THAT IS NOT THE ROW BEING GONE: a read that could not
+            // run leaves the marker alone, because "the read failed" and "the row was
+            // deleted" are the two facts this distinction exists to keep apart.
+            Err(error) => {
+                return SealOutcome::SealFailed(format!("the corpus read failed ({error})"));
+            }
+        };
+        let Some(cells) = cells else {
+            return SealOutcome::RowGone(
+                "the corpus read answered no row for the record id's key".to_string(),
+            );
+        };
         let row = super::seal::CorpusRow::of(kind, parts.components.clone(), cells);
         match self.seal_row(&row) {
-            Ok(sealed) => Some(sealed),
-            Err(error) => {
-                crate::agent::debuglog::log(&format!(
-                    "lever: dirty row `{record_id}` could not be sealed — {error}"
-                ));
-                None
-            }
+            Ok(sealed) => SealOutcome::Sealed(sealed),
+            Err(error) => SealOutcome::SealFailed(format!("the row would not seal ({error})")),
         }
     }
 
     /// One dirty row's cells, read by its primary key through the reader for its kind.
     ///
-    /// THE SIX ARMS ARE THE SIX READ-ALLS, each filtered to the one row the record id
-    /// names. A page bound of ONE is enough: every arm is a primary-key lookup, and the
-    /// filter is what makes it one — the reader pages, the filter picks.
+    /// ⚠ **THE PAGE STARTS BEFORE THE ROW AND THE ROW IS MATCHED INSIDE IT, and the reason is
+    /// that these six reads are KEYSET reads and not lookups.** Every one of them is
+    /// `WHERE <key> > ? … ORDER BY <key> ASC LIMIT ?`, so a caller that passed the row's OWN
+    /// key as the `after` value asked for the rows that sort AFTER it, and a one-row page
+    /// answered with a NEIGHBOUR that a post-filter then rejected. Four of the six kinds were
+    /// marked with a key that is not the empty string — `session`, `message`,
+    /// `native_message` and `task` — so for those the row a dirty marker named could
+    /// essentially never be found; that read as "the row is gone", which cleared the marker,
+    /// and the local edit was lost with no server-side repair.
+    ///
+    /// ⚠ **AND A MARKER'S SUBJECT IS NOT ALWAYS THE ROW'S KEY**, which is the second half of
+    /// the same defect and the one a page-size fix would not have caught: a `session` marker
+    /// is `parts = ["", id]`, a `stage` marker is `["", space_path, slug]` and a
+    /// `task_artifact` marker is `["", task_id, key]` (ADR 0147 §2), so for those three the
+    /// SUBJECT is the EMPTY STRING and the key is in the COMPONENTS. The old code compared
+    /// the read's key against `subject` for `session` and `stage` and against `first`/`second`
+    /// for the rest — four different rules, three of them wrong.
+    ///
+    /// THE SPELLINGS NOW, each the read's own surface and no new verb in `storage/db`:
+    ///
+    ///   * **`sessions`, `messages`, `tasks`** are paged from the head of the table —
+    ///     `None`, `0`, `""` — because a marker for `session` carries no position at all, and
+    ///     a `task`'s id is a `tsk_<uuid>` whose place in the ordering is not derivable from
+    ///     the marker;
+    ///   * **the three composite-key kinds** are paged from the smallest key their own kind
+    ///     can name — `(task_id, "")` for an artifact and `(space_path, "")` for a stage, both
+    ///     read off the COMPONENTS — and for `native_messages` from `(subject, i64::MIN)`,
+    ///     which is before every seq the table holds, `seq = 0` included;
+    ///   * **`messages` matches on the row's own cells**, because its record id carries
+    ///     `(session, kind, message_key)` and, for the NULL-key majority, the row's own rowid.
+    ///
+    /// `Ok(None)` IS "THE READ REACHED ITS OWN END AND THE ROW IS NOT IN IT" — the one answer
+    /// that may be read as the row being gone. `Err` IS "THE ROW MAY SIT PAST A FULL PAGE" or
+    /// "THE READ COULD NOT RUN", and the caller keeps the marker on that arm.
     fn cells_for(
         &self,
         kind: RecordKind,
         parts: &ids::RecordIdParts,
-    ) -> Option<Vec<(String, serde_json::Value)>> {
-        let page = 1i64;
+    ) -> Result<Option<Vec<(String, serde_json::Value)>>, SyncError> {
         let subject = parts.subject.as_str();
         let first = parts.components.first().map(String::as_str).unwrap_or("");
         let second = parts.components.get(1).map(String::as_str).unwrap_or("");
@@ -397,28 +540,32 @@ impl<'a> SyncEngine<'a> {
             rows.into_iter().next().map(|(_, cells)| cells)
         };
         match kind {
-            RecordKind::Session => cells_of(
-                self.db
-                    .sessions_page_for_sync(Some(subject), page)
-                    .ok()?
-                    .into_iter()
-                    .filter(|(id, _)| id == subject)
-                    .collect(),
-            ),
+            // ⚠ PAGED FROM THE HEAD OF THE TABLE AND MATCHED ON `first`: a `session` marker's
+            // subject is the EMPTY STRING and its id is the sole COMPONENT.
+            RecordKind::Session => {
+                let rows = self.db.sessions_page_for_sync(None, self.page_rows)?;
+                if rows.len() >= self.page_rows as usize {
+                    return Err(past_the_page("session", rows.len()));
+                }
+                Ok(cells_of(
+                    rows.into_iter().filter(|(id, _)| id == first).collect(),
+                ))
+            }
             RecordKind::Message => {
-                // `message_key` is NULLABLE, so the pair is compared as OPTIONS: a row
-                // whose key is absent is the row `walk.rs` names with its own rowid, and
-                // comparing `""` against `None` would miss it.
+                // `message_key` is NULLABLE, so the pair is compared as OPTIONS: a row whose
+                // key is absent is the row `walk.rs` names with its own rowid, and comparing
+                // `""` against `None` would miss it.
                 let wanted_key: Option<&str> = if second.is_empty() {
                     None
                 } else {
                     Some(second)
                 };
-                cells_of(
-                    self.db
-                        .messages_page_for_sync(0, page)
-                        .ok()?
-                        .into_iter()
+                let rows = self.db.messages_page_for_sync(0, self.page_rows)?;
+                if rows.len() >= self.page_rows as usize {
+                    return Err(past_the_page("message", rows.len()));
+                }
+                Ok(cells_of(
+                    rows.into_iter()
                         .map(|(id, cells)| (id.to_string(), cells))
                         .filter(|(_, cells)| {
                             let session = cells
@@ -446,46 +593,87 @@ impl<'a> SyncEngine<'a> {
                                         == parts.components.get(2).map(String::as_str))
                         })
                         .collect(),
-                )
+                ))
             }
+            // ⚠ PAGED FROM `(subject, i64::MIN)` AND NOT FROM `seq - 1`, which is the one
+            // spelling that CANNOT reach a row at seq 0: the read's second disjunct is
+            // `session_id = ?1 AND seq > ?2`, so at seq 0 the derived keyset is `seq > -1`
+            // over a column whose values start at zero, and no page size makes the row
+            // reachable. `i64::MIN` is at or before every seq a marker can name, so the page
+            // starts before the row at EVERY seq — which is what "fetch exactly this row" has
+            // to mean over a keyset read whose equality the read cannot express.
             RecordKind::NativeMessage => {
-                let wanted_seq = first.parse::<i64>().ok()?;
-                cells_of(
+                let Some(wanted_seq) = first.parse::<i64>().ok() else {
+                    // ⚠ A SEQ THAT IS NOT A NUMBER IS A MALFORMED ID, and the answer may NOT
+                    // be `Ok(None)`: that reads as "the row is gone", which clears a marker
+                    // whose row may well exist. The refusal is the caller's `SealFailed`, and
+                    // the sentence names the part that would not parse rather than the id.
+                    return Err(SyncError::Seal(SealError::Json(serde::de::Error::custom(
+                        "a `native_message` record id's seq component is not a number",
+                    ))));
+                };
+                let rows =
                     self.db
-                        .native_messages_page_for_sync(subject, wanted_seq - 1, page)
-                        .ok()?
-                        .into_iter()
+                        .native_messages_page_for_sync(subject, i64::MIN, self.page_rows)?;
+                // ⚠ A SHORT PAGE IS THE SUBJECT'S RUN ENDING INSIDE IT, and that is what
+                // makes `Ok(None)` an honest "the row is not here" rather than "this build
+                // did not look far enough".
+                if rows.len() >= self.page_rows as usize {
+                    return Err(past_the_page("native_message", rows.len()));
+                }
+                Ok(cells_of(
+                    rows.into_iter()
                         .filter(|((session, seq), _)| session == subject && *seq == wanted_seq)
                         .map(|((_, _), cells)| (String::new(), cells))
                         .collect(),
-                )
+                ))
             }
-            RecordKind::Task => cells_of(
-                self.db
-                    .tasks_page_for_sync("", page)
-                    .ok()?
-                    .into_iter()
-                    .filter(|(id, _)| id == first)
-                    .collect(),
-            ),
-            RecordKind::TaskArtifact => cells_of(
-                self.db
-                    .task_artifacts_page_for_sync(first, second, page)
-                    .ok()?
-                    .into_iter()
-                    .filter(|((task, key), _)| task == first && key == second)
-                    .map(|((_, _), cells)| (String::new(), cells))
-                    .collect(),
-            ),
-            RecordKind::Stage => cells_of(
-                self.db
-                    .stages_page_for_sync(subject, first, page)
-                    .ok()?
-                    .into_iter()
-                    .filter(|((space, slug), _)| space == subject && slug == first)
-                    .map(|((_, _), cells)| (String::new(), cells))
-                    .collect(),
-            ),
+            // ⚠ PAGED FROM THE HEAD OF THE TABLE: a `task` marker's subject is the Space's
+            // path and its id is a `tsk_<uuid>`, whose place in the ordering is not derivable
+            // from the marker at all.
+            RecordKind::Task => {
+                let rows = self.db.tasks_page_for_sync("", self.page_rows)?;
+                if rows.len() >= self.page_rows as usize {
+                    return Err(past_the_page("task", rows.len()));
+                }
+                Ok(cells_of(
+                    rows.into_iter().filter(|(id, _)| id == first).collect(),
+                ))
+            }
+            // ⚠ `(first, "")`: the predecessor of `(task_id, key)` on that composite key is
+            // the same card with the EMPTY key — before every real key of this card, and
+            // after every other card's.
+            RecordKind::TaskArtifact => {
+                let rows = self
+                    .db
+                    .task_artifacts_page_for_sync(first, "", self.page_rows)?;
+                if rows.len() >= self.page_rows as usize {
+                    return Err(past_the_page("task_artifact", rows.len()));
+                }
+                Ok(cells_of(
+                    rows.into_iter()
+                        .filter(|((task, key), _)| task == first && key == second)
+                        .map(|((_, _), cells)| (String::new(), cells))
+                        .collect(),
+                ))
+            }
+            // ⚠ `(first, "")` AND NOT `(subject, first)`: a `stage` marker's subject is the
+            // EMPTY STRING and BOTH key columns are components, so the predecessor of
+            // `(space_path, slug)` is `(space_path, "")` — before every real slug of this
+            // Space. The old call passed `(subject, slug)`, which is the row ITSELF as an
+            // exclusive bound, so the read answered the next stage in the table.
+            RecordKind::Stage => {
+                let rows = self.db.stages_page_for_sync(first, "", self.page_rows)?;
+                if rows.len() >= self.page_rows as usize {
+                    return Err(past_the_page("stage", rows.len()));
+                }
+                Ok(cells_of(
+                    rows.into_iter()
+                        .filter(|((space, slug), _)| space == first && slug == second)
+                        .map(|((_, _), cells)| (String::new(), cells))
+                        .collect(),
+                ))
+            }
         }
     }
 
@@ -713,6 +901,13 @@ impl<'a> SyncEngine<'a> {
                 }
                 Ok(ApplyWrite::Conflict { .. }) => {
                     // The local row won; the parked copy is spent.
+                    self.db.clear_parked(&[record_id.as_str()])?;
+                }
+                // ⚠ THE ROW THE PARKED RECORD NAMED IS GONE LOCALLY, so the parked copy is
+                // SPENT rather than parked: there is no row to write into and waiting for a
+                // parent again can never succeed. Cleared, which is what a `RowGone` answer
+                // means everywhere else in this file.
+                Ok(ApplyWrite::Deleted { .. }) => {
                     self.db.clear_parked(&[record_id.as_str()])?;
                 }
                 Ok(ApplyWrite::Parked) => {
@@ -1072,6 +1267,17 @@ mod tests {
         );
     }
 }
+
+// THE DIRTY ROW'S JOURNEY'S TESTS LIVE IN `tests/dirty_push.rs`, attached by the `#[path]`
+// below — the same shape `tombstone.rs` uses and for the same measured reason: this file is
+// at its production gate with its inline tests counted in.
+//
+// ⚠ THE SUBJECT IS THE ONE THIS FILE DECIDES: a dirty row is found by its PRIMARY KEY
+// through six keyset read-alls, and a marker whose row cannot be sealed stays on the queue.
+// Both halves are claims about `cells_for` and `sync_once` and nothing else.
+#[cfg(test)]
+#[path = "tests/dirty_push.rs"]
+mod dirty_push_tests;
 
 // THE TOMBSTONE GRAMMAR'S TESTS (ADR 0150) LIVE IN `tests/tombstone.rs`, attached by the
 // `#[path]` below — the shape `seal.rs` and `apply.rs` use for the same reason. `engine.rs`

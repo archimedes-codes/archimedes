@@ -332,7 +332,6 @@ fn record_outcome(
             cursor: answering.cursor,
             pages: answering.pages,
             applied: answering.applied,
-            key_recovered: answering.key_recovered,
         }),
         Err(error) => Err(match error {
             LeverSyncError::NotEnrolled => LeverSyncError::NotEnrolled,
@@ -401,7 +400,6 @@ impl ProductionDriver {
             cursor: outcome.cursor,
             pages: outcome.pages,
             applied: outcome.applied,
-            key_recovered: false,
         })
     }
 }
@@ -422,7 +420,6 @@ fn a_seed_on_an_unenrolled_user_is_refused_with_its_own_kind() {
         cursor: 0,
         pages: 0,
         applied: 0,
-        key_recovered: false,
     }));
     let fixture = Fixture::paired();
     // ⚠ THE ROW IS INSTALLED FOR THE CALL: the body reads it, and a test that left the
@@ -466,7 +463,6 @@ fn a_session_with_no_held_key_refuses_even_when_the_row_says_enrolled() {
         cursor: 0,
         pages: 0,
         applied: 0,
-        key_recovered: false,
     }));
     let miss = RecordingDriver::new(Ok(LeverSyncOutcome {
         mode: "seed".to_string(),
@@ -474,7 +470,6 @@ fn a_session_with_no_held_key_refuses_even_when_the_row_says_enrolled() {
         cursor: 0,
         pages: 0,
         applied: 0,
-        key_recovered: false,
     }));
     let fixture = Fixture::paired();
 
@@ -553,7 +548,6 @@ fn no_password_key_or_blob_is_written_to_disk() {
         cursor: 3,
         pages: 1,
         applied: 0,
-        key_recovered: false,
     }));
     let before = fixture.files();
     // ⚠ THE ROW IS INSTALLED FOR THE CALL, because the body reads it and a test that left
@@ -600,7 +594,6 @@ fn every_local_refusal_costs_no_request_and_has_its_own_kind() {
         cursor: 0,
         pages: 0,
         applied: 0,
-        key_recovered: false,
     }));
     let fixture = Fixture::paired();
 
@@ -740,7 +733,6 @@ fn the_outcome_serializes_in_camel_case_and_carries_no_key() {
         cursor: 11,
         pages: 2,
         applied: 3,
-        key_recovered: false,
     })
     .expect("the outcome serialises");
     assert_eq!(json["mode"], serde_json::json!("seed"));
@@ -748,7 +740,10 @@ fn the_outcome_serializes_in_camel_case_and_carries_no_key() {
     assert_eq!(json["cursor"], serde_json::json!(11));
     assert_eq!(json["pages"], serde_json::json!(2));
     assert_eq!(json["applied"], serde_json::json!(3));
-    assert_eq!(json["keyRecovered"], serde_json::json!(false));
+    // ⚠ **`keyRecovered` IS GONE FROM THE WIRE, and the absence is the pin.** It was
+    // documented as "whether this pass recovered the key", a state no pass can reach, and
+    // it travelled as a hard-coded `false` — which a caller reads as a fact about the pass.
+    assert!(json.get("keyRecovered").is_none());
     assert!(json.get("vaultKey").is_none());
     assert!(json.get("key").is_none());
 }
@@ -948,15 +943,9 @@ fn a_paired_device_seeds_and_then_a_second_device_s_row_arrives() {
     keys.sort();
     assert_eq!(
         keys,
-        vec![
-            "applied",
-            "cursor",
-            "keyRecovered",
-            "mode",
-            "pages",
-            "pushed"
-        ],
-        "six keys and none of them a secret"
+        vec!["applied", "cursor", "mode", "pages", "pushed"],
+        "FIVE keys and none of them a secret — and `keyRecovered` is NOT among them, because \
+         a field that is always `false` reads as a feature"
     );
 }
 

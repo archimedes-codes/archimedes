@@ -260,15 +260,14 @@ export interface LeverSyncOutcome {
    * watching a second device's changes arrive is watching.
    */
   applied: number;
-  /**
-   * Whether this pass RECOVERED the key by opening the sealed blob, as opposed to finding
-   * one already held in the session.
-   *
-   * ⚠ **IT IS A BOOL AND NEVER THE KEY.** A command that answered with the `WK` would put
-   * 32 raw key bytes on the IPC wire and into whatever this module does with the resolved
-   * value — the same leak the Rust side's hand-written `Debug` refuses.
-   */
-  keyRecovered: boolean;
+  // ⚠ **`keyRecovered` WAS DELETED FROM THIS MIRROR, and the deletion mirrors Rust's.**
+  // It was documented as "whether this pass recovered the key by opening the sealed blob",
+  // a state no pass can reach (`seal::vault_unwrap` has no non-test caller), so it travelled
+  // as a hard-coded `false` on every single call. An always-`false` bool reads as a feature
+  // a caller can branch on, which is worse than no field at all.
+  //
+  // Recovery needs lever's delivery route (card #37). When it lands, the field comes back
+  // WITH a writer — and if it does not, this comment is the record of why it is not here.
 }
 
 /**

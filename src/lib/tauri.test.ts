@@ -1327,7 +1327,6 @@ describe("leverSyncNow (the total-sync trigger)", () => {
       cursor: 77,
       pages: 1,
       applied: 3,
-      keyRecovered: false,
     });
     await expect(leverSyncNow("cycle")).resolves.toEqual({
       mode: "cycle",
@@ -1335,7 +1334,6 @@ describe("leverSyncNow (the total-sync trigger)", () => {
       cursor: 77,
       pages: 1,
       applied: 3,
-      keyRecovered: false,
     });
     expect(mockedInvoke).toHaveBeenCalledWith("lever_sync_now", { mode: "cycle" });
     expect(mockedInvoke).toHaveBeenCalledTimes(1);
@@ -1353,7 +1351,6 @@ describe("leverSyncNow (the total-sync trigger)", () => {
       cursor: 0,
       pages: 0,
       applied: 0,
-      keyRecovered: false,
     });
     await leverSyncNow("seed");
     expect(mockedInvoke).toHaveBeenCalledWith("lever_sync_now", { mode: "seed" });
@@ -1376,28 +1373,26 @@ describe("leverSyncNow (the total-sync trigger)", () => {
 
   it("NEVER carries a key, a blob or a password in the resolved payload", async () => {
     // ⚠ THE ABSENCE IS THE DESIGN. `LeverSyncOutcome` is `Serialize` on the Rust side, so
-    // its JSON is the whole claim a reviewer can check: five keys and none of them a key,
-    // a blob or a password. A command that answered with the `WK` would put 32 raw key
+    // its JSON is the whole claim a reviewer can check: **FIVE** keys and none of them a
+    // key, a blob or a password. A command that answered with the `WK` would put 32 raw key
     // bytes on the IPC wire, which is the same leak the Rust side's hand-written `Debug`
     // refuses.
+    //
+    // ⚠ **THE FIGURE IS RE-MEASURED, NOT INCREMENTED.** It read SIX while `keyRecovered` was
+    // on the type, and that field is GONE: it was documented as "whether this pass recovered
+    // the key", a state no pass can reach, and it travelled as a hard-coded `false`. Five is
+    // what this payload carries now — `mode`, `pushed`, `cursor`, `pages`, `applied`.
     mockedInvoke.mockResolvedValue({
       mode: "cycle",
       pushed: 1,
       cursor: 7,
       pages: 1,
       applied: 1,
-      keyRecovered: true,
     });
     const outcome = await leverSyncNow("cycle");
     const keys = Object.keys(outcome).sort();
-    expect(keys).toEqual([
-      "applied",
-      "cursor",
-      "keyRecovered",
-      "mode",
-      "pages",
-      "pushed",
-    ]);
+    expect(keys).toEqual(["applied", "cursor", "mode", "pages", "pushed"]);
+    expect(keys).not.toContain("keyRecovered");
     expect(JSON.stringify(outcome)).not.toMatch(/[A-Za-z0-9+/]{44,}/);
   });
 });

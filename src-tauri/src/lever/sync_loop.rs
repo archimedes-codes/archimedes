@@ -500,7 +500,9 @@ impl SyncLoop {
         client: &crate::lever::client::http::LeverClient,
     ) -> Option<crate::lever::sync::SyncOutcome> {
         let owner_hint = stored.owner_hint.as_str();
-        if owner_hint.is_empty() {
+        // ⚠ THE INVARIANT IS READ FROM ITS ONE HOME (`commands::lever::has_owner`) rather
+        // than re-spelled here as a bare `is_empty()`.
+        if !crate::commands::lever::has_owner(owner_hint) {
             debuglog::log(
                 "lever sync: the corpus cycle did not run — this device's credential has no \
                  owner, so the AAD's user half would be empty (re-pair it)",
