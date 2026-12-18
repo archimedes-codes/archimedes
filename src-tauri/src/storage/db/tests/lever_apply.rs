@@ -974,3 +974,94 @@ fn task_cells(id: &str, updated_at: i64) -> Vec<(String, serde_json::Value)> {
         ("tags".to_string(), serde_json::Value::Null),
     ]
 }
+
+// ── the re-park of a row that is ALREADY parked, when a DIFFERENT payload lands ──
+
+/// ⚠ A RE-PARK WITH A DIFFERENT PAYLOAD IS A LEARNING EVENT and it RESETS the attempt
+/// count; a re-park with the IDENTICAL payload is the no-op the constant's rule names and
+/// moves nothing.
+///
+/// THE DEFECT: `park_on`'s UPSERT updated `kind`, `payload` and `parked_at` on conflict
+/// but never `attempts`, and `lever_parked` has no revision column. `PARK_ATTEMPT_CAP`'s
+/// own doc states the rule that shape breaks — "re-parking a row that is already parked
+/// adds nothing (the parent is still missing and nothing was learned)" — but here a
+/// DIFFERENT payload landed, so something WAS learned: the pull handed over a newer
+/// revision of the same record id. A row that had already worked its way up to the cap
+/// then kept that count against the fresh payload, and the drain's cap arm threw the
+/// replacement away unread on its first re-open — the one payload worth trying again was
+/// discarded before it was ever tried.
+///
+/// The fix is client-side only (no DDL, and a migration on a shipped database is out of
+/// scope): the UPSERT resets `attempts` to 1 exactly when the incoming payload DIFFERS
+/// from the stored one. Identical payload — the same-revision replay — keeps the count,
+/// which is what keeps the constant's no-op rule true.
+#[test]
+fn a_re_park_with_a_different_payload_gets_a_fresh_attempt_budget() {
+    let (_dir, db) = fresh();
+    let record = task_record_id(SPACE, "tsk_revised").expect("an id");
+    db.park(
+        &record,
+        RecordKind::Task,
+        "cGfzdGhs",
+        "the first pull parked it",
+    )
+    .expect("the park writes");
+    assert_eq!(
+        db.parked_attempts(&record).expect("reads"),
+        Some(1),
+        "a park counts as its first attempt"
+    );
+
+    // Work the row up to the cap, the way a drain's retries would — the state a capped
+    // row is in when the newer payload arrives.
+    while db.parked_attempts(&record).expect("reads").unwrap_or(0) < PARK_ATTEMPT_CAP {
+        db.bump_parked_attempts(&record).expect("the bump writes");
+    }
+    assert!(
+        db.parked_at_cap(&record).expect("reads"),
+        "the row is AT the cap — a capped row's replacement is the payload this fix exists \
+         to keep tryable"
+    );
+
+    // THE SAME-REVISION REPLAY IS STILL A NO-OP: identical payload, nothing learned, so
+    // the count does not move. This half pins the constant's own rule against an
+    // over-eager reset.
+    db.park(&record, RecordKind::Task, "cGfzdGhs", "replayed")
+        .expect("the identical re-park writes");
+    assert_eq!(
+        db.parked_attempts(&record).expect("reads"),
+        Some(PARK_ATTEMPT_CAP),
+        "⚠ AN IDENTICAL PAYLOAD LEARNED NOTHING, so the count does not move — the \
+         constant's rule holds for the replay"
+    );
+    assert!(
+        db.parked_at_cap(&record).expect("reads"),
+        "and the row is still at the cap after the replay"
+    );
+
+    // THE DIFFERENT PAYLOAD IS THE LEARNING EVENT, and it gets a fresh budget: one
+    // attempt, which is a park's own first attempt, so the drain re-opens the new payload
+    // instead of discarding it unread at the stale cap.
+    db.park(
+        &record,
+        RecordKind::Task,
+        "cGfzdGhsIHdoYXQ",
+        "a newer revision landed",
+    )
+    .expect("the revised re-park writes");
+    assert_eq!(
+        db.parked_attempts(&record).expect("reads"),
+        Some(1),
+        "⚠ A DIFFERENT PAYLOAD IS SOMETHING LEARNED, so the attempt budget RESETS — the \
+         replacement must get its retries or the cap arm discards it unread"
+    );
+    assert!(
+        !db.parked_at_cap(&record).expect("reads"),
+        "and the row is no longer at the cap, so the next drain RE-OPENS the new payload"
+    );
+    assert_eq!(
+        db.take_parked().expect("the park reads").len(),
+        1,
+        "the row is still the park's, holding exactly one row"
+    );
+}

@@ -535,7 +535,18 @@ impl Db {
              ON CONFLICT(record_id) DO UPDATE SET
                kind = excluded.kind,
                payload = excluded.payload,
-               parked_at = excluded.parked_at",
+               parked_at = excluded.parked_at,
+               -- ⚠ A DIFFERENT PAYLOAD IS SOMETHING LEARNED AND GETS A FRESH BUDGET. A
+               -- same-revision replay writes the IDENTICAL payload back, and that stays
+               -- the no-op the constant's rule names: `attempts` does not move. But a
+               -- pull can also hand over a NEWER revision of the same record id, and
+               -- keeping the stale count then meant a row already at the cap discarded
+               -- its replacement unread on the next re-open. Reset to 1 — a park's own
+               -- first attempt — exactly where the payload differs.
+               attempts = CASE
+                 WHEN lever_parked.payload = excluded.payload THEN lever_parked.attempts
+                 ELSE 1
+               END",
             params![record_id, spelled_kind, payload, now_ms()],
         )?;
         Ok(())
