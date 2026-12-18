@@ -2607,24 +2607,37 @@ async fn a_claimed_tool_calls_turn_with_a_spent_budget_announces_the_retry_and_p
 }
 
 /// (issue #190 follow-up, F3) A `Length` turn must RETIRE the retry report the
-/// turn's own abandoned attempt left pending — otherwise the NEXT ordinary
-/// successful prompt announces `auto_retry_end { success: true }` for the
-/// truncated turn, i.e. a "Retry succeeded" banner for a turn that did not
-/// succeed.
+/// turn's own abandoned attempt left pending — a peer that opened a retry card
+/// on `auto_retry_start` must see it CLOSE, not hang until the next prompt.
 ///
-/// The mechanism is `RetryPolicy::reported` (`retry.rs:40`): set ONLY by
-/// `note_success()` and cleared ONLY by `next_retry_delay()`. Turn 1 here retries
-/// (the empty turn consumes an attempt, so `attempt == 2`, `reported == false`)
-/// and its next response ends `Done(Length)`. The truncation gate sits BEFORE
-/// `note_success()`, so the pending report survives the settle — and turn 2, a
-/// clean stop, walks into `note_success()`, gets `Some(2)`, and emits the
-/// success frame for turn 1.
+/// WHAT THIS TEST PINS IS THE CLOSE FRAME, NOT THE CROSS-PROMPT SUPPRESSION.
+/// The truncation route still retires its own pending report (the pending
+/// `RetryPolicy::reported` state — set by `note_success()`, cleared by
+/// `next_retry_delay()` or `reset_for_prompt()`) and emits the
+/// `auto_retry_end { success: false }` close within the prompt: one close,
+/// naming the truncation, emitted before the settle. The other half of the old
+/// failure — the NEXT ordinary successful prompt announcing
+/// `auto_retry_end { success: true }` for the truncated turn, i.e. a "Retry
+/// succeeded" banner for a turn that did not succeed — is now prevented
+/// INDEPENDENTLY by `RetryPolicy::reset_for_prompt()` at `begin_turn`, which
+/// keeps prompt 2 from inheriting the retry state at all; it is pinned by
+/// `retry_budget.rs`'s `a_clean_prompt_does_not_report_a_previous_prompts_pending_retry`.
 ///
-/// The fix closes the pending report on the truncation route the way
-/// `retry_abandoned_attempt`'s budget-exhausted arm closes it (`turn.rs:530`):
+/// The mechanism, as it was: turn 1 here retries (the empty turn consumes an
+/// attempt, so `attempt == 2`, `reported == false`) and its next response ends
+/// `Done(Length)`. The truncation gate sits BEFORE `note_success()`, so the
+/// pending report survives the settle — and it is the truncation route's job
+/// to retire it.
+///
+/// The close is what `retry_abandoned_attempt`'s budget-exhausted arm emits:
 /// one `auto_retry_end { success: false }` whose `final_error` names the
-/// truncation, emitted before the settle, and the report retired so no later
-/// turn can report it as a success.
+/// truncation, emitted before the settle.
+///
+/// The assertions below — ONE `success: false` close on turn 1, `attempt == 2`,
+/// `final_error` containing `"truncat"`, emitted before `agent_settled` — are
+/// the pin on that CLOSE and must keep passing unchanged. As a two-prompt test
+/// this is a regression pin for the per-prompt reset (turn 2's silence would
+/// regress if `reset_for_prompt` were removed), not a test OF it.
 #[tokio::test]
 async fn a_truncated_turn_does_not_leave_a_retry_report_for_the_next_prompt_to_call_success() {
     let (events_tx, mut events_rx) = mpsc::unbounded_channel();
