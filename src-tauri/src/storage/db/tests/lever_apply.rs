@@ -493,17 +493,26 @@ fn the_park_holds_the_sealed_blob_and_an_uncleared_row_stays() {
     assert_eq!(db.parked_count().expect("reads"), 0, "and a clear drops it");
 }
 
-/// ⚠ A PARKED ROW PAST ITS ATTEMPT CAP IS DROPPED, and the drop is the loud kind: the
-/// row goes and the reason is logged, because a silent give-up is the shape this repo
-/// refuses and `lever_sync_state` has no retry column and lever has no GC.
+/// ⚠ A PARKED ROW PAST ITS ATTEMPT CAP IS **NOT** DROPPED, and the row's retirement is a
+/// logged sentence and a counter that stops the re-open — never a `DELETE`.
+///
+/// THE DEFECT THIS REPLACES: `drain_park` called `drop_parked` at the cap, and `drop_parked`
+/// DELETES the parked row. The parked row is the only local trace of a record whose parent
+/// never arrived, and deleting it destroyed a record over a fact about the SERVER's corpus —
+/// a `task` whose `stage_slug` names no row in `stages` is ORDINARY data (`tasks.stage_slug`
+/// is `NOT NULL` with no foreign key), so the countdown ended in data loss on the fifth cycle.
+///
+/// `drop_parked` still exists and is still for the three arms where the PARKED ROW is what
+/// cannot stand — a payload that is not base64, a blob that will not open, a shape its own
+/// writer refuses. What it is not for is a cap.
 #[test]
-fn a_parked_row_past_its_attempt_cap_is_dropped() {
+fn a_parked_row_past_its_cap_is_retired_and_not_deleted() {
     let (_dir, db) = fresh();
-    let record = task_record_id(SPACE, "tsk_cap").expect("an id");
+    let record = task_record_id(SPACE, "tsk_retired").expect("an id");
     db.park(&record, RecordKind::Task, "cGfzdGhs", "a fixture")
         .expect("the park writes");
 
-    // Retry until the cap is reached, exactly as `SyncEngine::drain_park` does.
+    // Retry until the cap is reached, exactly as a drain's retries would.
     let mut attempts = db.parked_attempts(&record).expect("reads").unwrap_or(0);
     while attempts < PARK_ATTEMPT_CAP {
         db.bump_parked_attempts(&record).expect("the bump writes");
@@ -513,17 +522,357 @@ fn a_parked_row_past_its_attempt_cap_is_dropped() {
         attempts, PARK_ATTEMPT_CAP,
         "the count reached the cap — past it the row is a permanent re-open cost per cycle"
     );
+    assert!(
+        db.parked_at_cap(&record).expect("reads"),
+        "and the table answers the drain's question"
+    );
+
+    // THE RETIREMENT, and the assertion is that the row SURVIVES it.
+    db.retire_parked_row(&record, attempts)
+        .expect("the retirement writes");
     assert_eq!(
         db.parked_count().expect("reads"),
         1,
-        "… and it is STILL parked at the cap: the drop is the caller's decision, and the \\
-         engine is the caller that makes it"
+        "⚠ THE ROW IS STILL THERE — the cap gates the RE-OPEN cost and never the row's \
+         existence, and a parked row is the only local trace of a record whose parent never \
+         arrived"
+    );
+    assert_eq!(
+        db.take_parked().expect("the park reads").len(),
+        1,
+        "and the drain can still SEE it, which is what makes a late parent applicable"
     );
 
+    // AND `drop_parked` IS STILL A DELETE, for the arms where the row itself is broken — the
+    // claim is about WHICH verb a cap calls, not about the verb's own behaviour.
     db.drop_parked(&record, attempts).expect("the drop writes");
     assert_eq!(
         db.parked_count().expect("reads"),
         0,
-        "past the cap the row is DROPPED, and `drop_parked` logged the id and the count"
+        "`drop_parked` deletes, and it logged the id and the count when it did"
     );
+}
+
+// ── the conflict's record id, the park's cap, and the Space remap ─────────────
+//
+// THREE CLAIMS ABOUT ROWS THIS UNIT MUST NOT LOSE, and each is a defect this task closes:
+//
+// 1. a CONFLICT's record id is the row's OWN record id, built by the same helper the row's
+//    writers mark with — the bare `tsk_<uuid>` reads back through `split_record_id` as an
+//    UNKNOWN KIND and is refused, so the local version was never marked dirty and never went
+//    back out, which is the opposite of what `mark_local_dirty`'s doc promises;
+// 2. a row at `PARK_ATTEMPT_CAP` is STILL PRESENT — the cap gates the RE-OPEN cost and never
+//    the row's existence, and the old shape deleted it, which destroyed a local row over a
+//    fact about the server's corpus;
+// 3. a pulled `task` whose `space_path` differs from the local row's is REFUSED, because a
+//    Space remap is a RECORD-ID CHANGE per `task_record_id`'s own doc and accepting it as an
+//    update moves a card into another Space's numbering while keeping the number it had in
+//    the old one — two cards in one Space sharing the label a person says out loud.
+
+/// ⚠ A CONFLICT'S RECORD ID ROUND-TRIPS THROUGH `split_record_id` AND IS A
+/// [`RecordKind::Task`] — the claim `mark_local_dirty` depends on and the one the bare
+/// `tsk_<uuid>` broke.
+///
+/// THE DEFECT, in the shape it arrived: `apply_task` answered `Conflict { record_id:
+/// id.to_string() }`, the BARE task id. A task's record id is `task ␁ <space_path> ␁ <id>`,
+/// so the marker the engine wrote under that bare id named an id `split_record_id` reads as
+/// an UNKNOWN KIND and refuses — the local version was never marked dirty, never went back
+/// out, and the conflict was reported as a recovery that could not happen.
+///
+/// ⚠ NON-VACUOUS: the assertion is an EQUALITY against the id the row's own writer marks
+/// with (`task_record_id`), computed here rather than copied. Mutating `apply_task` back to
+/// the bare id reddens it, because the two differ.
+#[test]
+fn a_task_conflict_reports_the_record_id_the_writers_mark_under() {
+    let (_dir, db) = fresh();
+    db.create_stage(SPACE, "todo", "To do", None)
+        .expect("a stage writes");
+    let card = db
+        .create_task(SPACE, "Local card", None, Some("todo"))
+        .expect("a task writes");
+    // THE LOCAL CLOCK, moved forward past anything a pulled record could carry, so the
+    // conflict arm is the one under test and not the insert arm.
+    let future = 1_900_000_000_000i64;
+    {
+        let writer = rusqlite::Connection::open(db.path()).expect("an independent connection");
+        writer
+            .execute(
+                "UPDATE tasks SET updated_at = ?2 WHERE id = ?1",
+                rusqlite::params![card.id, future],
+            )
+            .expect("the local clock moves");
+    }
+    let pulled = task_cells(&card.id, 1_700_000_000_000);
+    let write = db
+        .apply_task(&pulled, 1_700_000_000_000)
+        .expect("the writer runs");
+    let ApplyWrite::Conflict {
+        record_id,
+        local_updated_at,
+    } = write
+    else {
+        panic!("the local row is newer, so this is a conflict — got {write:?}")
+    };
+    assert_eq!(
+        local_updated_at, future,
+        "and the LOCAL clock is the one that won"
+    );
+
+    // (1) THE ID IS THE ROW'S OWN, and the comparison is against the helper rather than
+    // against a literal, so a change to either side reddens.
+    let expected = task_record_id(SPACE, &card.id).expect("the row has a record id");
+    assert_eq!(
+        record_id, expected,
+        "the conflict names the row's OWN record id, which is the id the writers mark under"
+    );
+
+    // (2) AND IT ROUND-TRIPS: `split_record_id` reads it back as a `task` whose subject is
+    // the Space and whose components are the card's id. The bare `tsk_<uuid>` answered
+    // `UnknownKind`, which is why the marker was refused and the local version never went
+    // back out.
+    let split = crate::lever::ids::split_record_id(&record_id)
+        .expect("a task's record id splits into the convention's parts");
+    assert_eq!(
+        split.kind,
+        RecordKind::Task,
+        "the id names its kind, which is the half the bare id could not do"
+    );
+    assert_eq!(split.subject, SPACE, "and its subject is the Space");
+    assert_eq!(
+        split.components,
+        vec![card.id.as_str()],
+        "and its components are the card's own id"
+    );
+
+    // (3) THE MARK ITSELF LANDS, which is the recovery the whole claim is about: a marker
+    // under an id the queue refuses is no recovery at all.
+    db.mark_dirty(&LeverMarker::of(&record_id, RecordKind::Task))
+        .expect("the marker writes");
+    let taken = db.take_dirty(10).expect("the queue reads");
+    assert!(
+        taken
+            .iter()
+            .any(|(id, kind)| id == &record_id && *kind == RecordKind::Task),
+        "the conflict's own id is in the dirty set, so the local version goes back out: \
+         {taken:?}"
+    );
+}
+
+/// ⚠ A CONFLICTING `task_artifact` NAMES THE ARTIFACT'S OWN RECORD ID, and not
+/// `<task_id>/<key>` — the slashed form reads back as an UNKNOWN KIND too.
+#[test]
+fn an_artifact_conflict_reports_the_record_id_the_writers_mark_under() {
+    let (_dir, db) = fresh();
+    db.create_stage(SPACE, "todo", "To do", None)
+        .expect("a stage writes");
+    let card = db
+        .create_task(SPACE, "Local card", None, Some("todo"))
+        .expect("a task writes");
+    db.write_artifact(&card.id, "plan", "# Local plan")
+        .expect("an artifact writes");
+    let future = 1_900_000_000_000i64;
+    {
+        let writer = rusqlite::Connection::open(db.path()).expect("an independent connection");
+        writer
+            .execute(
+                "UPDATE task_artifacts SET updated_at = ?3 WHERE task_id = ?1 AND key = ?2",
+                rusqlite::params![card.id, "plan", future],
+            )
+            .expect("the local clock moves");
+    }
+    let pulled: Vec<(String, serde_json::Value)> = vec![
+        ("task_id".to_string(), serde_json::json!(card.id)),
+        ("key".to_string(), serde_json::json!("plan")),
+        ("markdown".to_string(), serde_json::json!("# Pulled plan")),
+        (
+            "created_at".to_string(),
+            serde_json::json!(1_700_000_000_000i64),
+        ),
+        (
+            "updated_at".to_string(),
+            serde_json::json!(1_700_000_000_000i64),
+        ),
+    ];
+    let write = db
+        .apply_task_artifact(&pulled, 1_700_000_000_000)
+        .expect("the writer runs");
+    let ApplyWrite::Conflict { record_id, .. } = write else {
+        panic!("the local row is newer, so this is a conflict — got {write:?}")
+    };
+    let expected = artifact_record_id(&card.id, "plan").expect("the artifact has an id");
+    assert_eq!(
+        record_id, expected,
+        "the artifact's conflict names its OWN record id, which is the one `write_artifact` \
+         marks under"
+    );
+    let split = crate::lever::ids::split_record_id(&record_id)
+        .expect("an artifact's record id splits into the convention's parts");
+    assert_eq!(split.kind, RecordKind::TaskArtifact);
+    assert_eq!(
+        split.components,
+        vec![card.id.as_str(), "plan"],
+        "and its components are the task and the key, per ADR 0147 §2's amendment"
+    );
+}
+
+/// ⚠ A ROW AT [`PARK_ATTEMPT_CAP`] IS STILL PRESENT. The cap gates the RE-OPEN cost and
+/// NEVER the row's existence, and the old shape deleted it — which destroyed a local row
+/// over a fact about the server's corpus.
+///
+/// THE FIVE-CYCLE COUNTDOWN, and why it was data loss rather than housekeeping: `park_on`
+/// added an attempt on every UPSERT, so a `task` whose `stage_slug` names no row in `stages`
+/// was parked (cycle 1), re-parked (cycles 2–4) and DROPPED at the cap (cycle 5). And
+/// `tasks.stage_slug` is `NOT NULL` with no foreign key, so an absent stage is ORDINARY data:
+/// the row this deleted was a card a person can see.
+///
+/// ⚠ NON-VACUOUS: the assertion is that the row is STILL THERE at and past the cap, and the
+/// mutation that reddens it is `park_on`'s `attempts = lever_parked.attempts + 1` coming back
+/// (a re-park would reach the cap in five cycles) or a cap arm that calls `drop_parked`.
+#[test]
+fn a_parked_row_past_its_cap_is_still_present_and_only_the_re_open_stops() {
+    let (_dir, db) = fresh();
+    let record = task_record_id(SPACE, "tsk_stays").expect("an id");
+    db.park(&record, RecordKind::Task, "cGfzdGhs", "a fixture")
+        .expect("the park writes");
+    assert_eq!(
+        db.parked_attempts(&record).expect("reads"),
+        Some(1),
+        "a park counts as its first attempt"
+    );
+
+    // A RE-PARK OF A ROW THAT IS ALREADY PARKED ADDS NOTHING: the parent is still missing
+    // and nothing was learned, so moving the counter there would let a record whose parent
+    // arrives in ten cycles be silently retired at five.
+    db.park(&record, RecordKind::Task, "cGfzdGhs", "re-parked")
+        .expect("the re-park writes");
+    assert_eq!(
+        db.parked_attempts(&record).expect("reads"),
+        Some(1),
+        "⚠ A RE-PARK DOES NOT ADD AN ATTEMPT — the count is a RETRIEVAL count and the drain \
+         is the only thing that moves it"
+    );
+
+    // TO THE CAP, the way a drain's retries would.
+    while db.parked_attempts(&record).expect("reads").unwrap_or(0) < PARK_ATTEMPT_CAP {
+        db.bump_parked_attempts(&record).expect("the bump writes");
+    }
+    assert!(
+        db.parked_at_cap(&record).expect("reads"),
+        "the row is AT the cap, which is the drain's question"
+    );
+    assert_eq!(
+        db.parked_count().expect("reads"),
+        1,
+        "⚠ AND IT IS STILL PARKED at the cap: the cap gates the RE-OPEN cost and never the \
+         row's existence"
+    );
+    db.retire_parked_row(&record, PARK_ATTEMPT_CAP)
+        .expect("the retirement writes");
+    assert_eq!(
+        db.parked_count().expect("reads"),
+        1,
+        "and retiring it does NOT delete it — a retired row is a row a human can see and a \
+         later cycle can still apply"
+    );
+    // AND THE ROW IT NAMED WAS NEVER IN `tasks`, which is the point: this fixture parks a
+    // record id with no row behind it, and the old shape would have deleted the parked row
+    // and left that gap invisible.
+    let board = db.tasks_page_for_sync("", 10).expect("the board reads");
+    assert!(
+        board.iter().all(|(id, _)| id != "tsk_stays"),
+        "the fixture parked a record with no card behind it, so the parked row is the only \
+         trace either way: {board:?}"
+    );
+}
+
+/// ⚠ A PULLED `task` WHOSE `space_path` DIFFERS FROM THE LOCAL ROW'S IS REFUSED, and the
+/// card does not move.
+///
+/// THE DEFECT: `apply_task`'s `ON CONFLICT(id) DO UPDATE SET` wrote `space_path =
+/// excluded.space_path` and never touched `number`, which is only floored per-space on the
+/// INSERT arm. A card that changed Space therefore kept the number it had in the old one and
+/// collided with an existing number in the new one — two cards in one Space sharing the label
+/// a person says out loud ("move T3 to doing"), which is exactly the failure the never-write
+/// list at this file's head exists to prevent.
+///
+/// THE FIX IS A REFUSAL AND NOT A RE-DERIVATION, because a Space remap is a RECORD-ID CHANGE
+/// per [`task_record_id`]'s own doc: the subject of a `task` row IS its `space_path`, so the
+/// remap should never arrive as an update at all.
+#[test]
+fn a_pulled_task_that_changes_space_is_refused_and_the_card_does_not_move() {
+    let (_dir, db) = fresh();
+    const OTHER: &str = "/home/tester/Coding/lever-apply-other-space";
+    db.create_stage(SPACE, "todo", "To do", None)
+        .expect("a stage writes");
+    let card = db
+        .create_task(SPACE, "Local card", None, Some("todo"))
+        .expect("a task writes");
+    let before = cells_of(&db, "tasks", &card.id);
+    let (space_before, number_before) = (
+        before
+            .iter()
+            .find(|(name, _)| name == "space_path")
+            .and_then(|(_, value)| value.as_str().map(str::to_string))
+            .expect("the card has a Space"),
+        int(&before, "number").expect("a number"),
+    );
+
+    // ⚠ THE REMAP IS A NEW CELL AND NOT AN OVERWRITE, and the reason is a measurement rather
+    // than a preference: `cell()` reads the FIRST cell of a name, so a `push`ed duplicate of
+    // `space_path` would have been invisible to the writer and this test would have asserted
+    // against the OLD value — a green test that never exercised the refusal.
+    let mut pulled: Vec<(String, serde_json::Value)> = task_cells(&card.id, 1_800_000_000_000)
+        .into_iter()
+        .filter(|(name, _)| name != "space_path")
+        .collect();
+    pulled.push(("space_path".to_string(), serde_json::json!(OTHER)));
+    let write = db
+        .apply_task(&pulled, 1_800_000_000_000)
+        .expect("the writer runs");
+    let ApplyWrite::Rejected(reason) = write else {
+        panic!("a Space remap is refused, not written and not parked — got {write:?}")
+    };
+    assert!(
+        reason.contains("Space remap"),
+        "and the refusal SAYS WHY, because a reader has to be able to tell this apart from a \
+         shape refusal: {reason}"
+    );
+
+    let after = cells_of(&db, "tasks", &card.id);
+    assert_eq!(
+        after
+            .iter()
+            .find(|(name, _)| name == "space_path")
+            .and_then(|(_, value)| value.as_str()),
+        Some(space_before.as_str()),
+        "⚠ THE CARD DID NOT MOVE — a pulled record cannot put a card into another Space's \
+         numbering"
+    );
+    assert_eq!(
+        int(&after, "number"),
+        Some(number_before),
+        "and its NUMBER is the one this board minted, which is the collision the never-write \
+         list exists to prevent"
+    );
+}
+
+/// A `task` row's cells, as 6a's reader hands them over — the fixture the three tests above
+/// pull with, and the shape `walk.rs` reads.
+fn task_cells(id: &str, updated_at: i64) -> Vec<(String, serde_json::Value)> {
+    vec![
+        ("id".to_string(), serde_json::json!(id)),
+        ("space_path".to_string(), serde_json::json!(SPACE)),
+        ("number".to_string(), serde_json::json!(42)),
+        ("title".to_string(), serde_json::json!("Pulled card")),
+        ("body".to_string(), serde_json::Value::Null),
+        ("spec_path".to_string(), serde_json::Value::Null),
+        ("stage_slug".to_string(), serde_json::json!("todo")),
+        ("sort_order".to_string(), serde_json::json!(99)),
+        (
+            "created_at".to_string(),
+            serde_json::json!(1_700_000_000_000i64),
+        ),
+        ("updated_at".to_string(), serde_json::json!(updated_at)),
+        ("tags".to_string(), serde_json::Value::Null),
+    ]
 }

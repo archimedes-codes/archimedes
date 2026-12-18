@@ -52,9 +52,27 @@ use super::SyncError;
 pub struct ApplyOutcome {
     /// Records that reached a corpus table.
     pub applied: usize,
-    /// Records with nothing to do: a tombstone (lever has no delete verb, so a delete
-    /// travels as a record whose payload says so), or a row whose parent is not here
-    /// yet and is therefore PARKED rather than refused.
+    /// TOMBSTONES WHOSE DELETE LANDED, their ids listed in [`Self::deleted_records`].
+    ///
+    /// ⚠ A SEPARATE COUNTER AND NOT A SECOND `applied`, because the two are different
+    /// facts and a caller reports them differently: a delete writes no row, and its id
+    /// has to be kept out of the set that landed (see `apply_pulled`'s `landed` block).
+    ///
+    /// AND A TOMBSTONE IS NEVER "NOTHING TO DO" — the difference is a resurrection.
+    /// lever has no delete verb, so a delete travels as a record whose payload says so
+    /// (ADR 0147 §4), and a pull that only OBSERVED one left the row here, in the dirty
+    /// queue, to be pushed back under its original `record_id` on the next cycle. A
+    /// tombstone that acted on NOTHING is `refused`, so the residue is visible rather
+    /// than silently undone.
+    pub deleted: usize,
+    /// The record ids whose local row a tombstone DELETED.
+    ///
+    /// Kept apart from the counts for one reason: `apply_pulled` clears `lever_dirty` for
+    /// everything it LANDED, and a delete's row is already GONE — there is no local
+    /// version to push and nothing to acknowledge.
+    pub deleted_records: Vec<String>,
+    /// Records that are not new rows and not deletes: a row whose parent is not here
+    /// yet, which is therefore PARKED rather than refused.
     pub skipped: usize,
     /// Records this build could not read: an unknown `envelope.v` (ADR 0147 §3 —
     /// refused, never guessed), a blob that will not open, or a row whose shape is not
@@ -92,7 +110,41 @@ pub fn apply_pulled(
     for record in records {
         match open_sealed(user_id, vault_key, record) {
             Ok(Opened::Record(row)) => opened.push(*row),
-            Ok(Opened::Tombstone) => outcome.skipped += 1,
+            Ok(Opened::Tombstone) => {
+                // ⚠ THE DELETE HAPPENS HERE AND NOT IN A LATER PASS, and the reason is
+                // the one this whole function exists for: the row this tombstone names is
+                // a LIVE LOCAL ROW on this device, it is in the dirty queue, and a pull
+                // that only observed the delete left it there to be pushed back under its
+                // original `record_id` — resurrecting the record for every device.
+                //
+                // THE RESIDUE IS `refused` AND NOT `skipped`, because a tombstone whose
+                // row was already gone, or whose id names no row this build can key, has
+                // done nothing: counting it as a landed delete would clear a dirty row
+                // for a record the pull merely watched.
+                match db.apply_tombstone(&record.record_id) {
+                    Ok(ApplyWrite::Deleted { record_id }) => {
+                        outcome.deleted += 1;
+                        outcome.deleted_records.push(record_id);
+                    }
+                    Ok(other) => {
+                        crate::agent::debuglog::log(&format!(
+                            "lever: tombstone {} acted on nothing — {other:?} — THE RESIDUE \
+                             IS HERE ON PURPOSE: a delete that landed nowhere is a refusal, not \
+                             a skip",
+                            record.record_id
+                        ));
+                        outcome.refused += 1;
+                    }
+                    Err(error) => {
+                        crate::agent::debuglog::log(&format!(
+                            "lever: tombstone {} could not be applied — {error} — the row it \
+                             names is STILL HERE and its queue row is untouched",
+                            record.record_id
+                        ));
+                        outcome.refused += 1;
+                    }
+                }
+            }
             Err(reason) => {
                 crate::agent::debuglog::log(&format!(
                     "lever: record {} was refused on the way in — {reason}",
@@ -112,6 +164,14 @@ pub fn apply_pulled(
         for row in batch {
             match land(db, row) {
                 Ok(ApplyWrite::Written { .. }) => outcome.applied += 1,
+                // UNREACHABLE TODAY — a tombstone carries no cells and is deleted in the
+                // OPEN loop above — and answered rather than ignored, because the writer
+                // that returns it is the same verb the open loop calls and a new arm that
+                // silently counted as "written" would be the resurrection again.
+                Ok(ApplyWrite::Deleted { record_id }) => {
+                    outcome.deleted += 1;
+                    outcome.deleted_records.push(record_id);
+                }
                 Ok(ApplyWrite::Conflict { record_id, .. }) => {
                     // THE LOCAL ROW WON, and the recovery is a MARK: the local version
                     // goes back out on the next push, so the conflict resolves by
@@ -124,7 +184,8 @@ pub fn apply_pulled(
                     // The writer refused the row's own shape — a key column absent or of
                     // the wrong type. Loud, and the pull continues.
                     crate::agent::debuglog::log(&format!(
-                        "lever: record {} was refused by its own writer — {reason}",
+                        "lever: record {} was refused by its own writer — {reason} — the row \
+                         is untouched and its queue row is untouched",
                         row.record_id
                     ));
                     outcome.refused += 1;
@@ -176,6 +237,12 @@ pub fn apply_pulled(
     //   the other side of the queue.
     // - a CONFLICT is cleared, because the local row won and the pulled copy is spent;
     //   the LOCAL version was marked dirty above, so it goes back out.
+    //
+    // ⚠ AND A TOMBSTONE IS NOT IN THIS SET AT ALL, because it never reaches `opened`: a
+    // delete is handled in the OPEN loop above the kind pass, and its row is GONE — there
+    // is no local version to push and nothing to acknowledge. That absence is the
+    // difference between a delete that landed and one that was observed: a tombstone
+    // that acted on nothing is `refused`, stays dirty, and leaves the residue visible.
     let landed: Vec<&str> = opened
         .iter()
         .filter(|row| {
@@ -208,9 +275,10 @@ struct OpenedRecord {
     record_id: String,
     kind: RecordKind,
     cells: Vec<(String, serde_json::Value)>,
-    /// lever's `updated_at`, parsed into epoch millis — [`i64::MIN`] when it did not
-    /// parse, which reads as "not older than anything" (see
-    /// [`rfc3339_to_epoch_millis`]'s failure arm).
+    /// lever's `updated_at`, parsed into epoch millis — `i64::MAX` when it did not
+    /// parse, which reads as "newer than anything" so the record APPLIES (see
+    /// [`rfc3339_to_epoch_millis`]'s failure arm, which states why the other direction
+    /// is the one that loses).
     updated_at: i64,
     /// THE SEALED BLOB AS THE WIRE SENT IT, base64 and verbatim, kept only so a
     /// record whose parent is missing can be PARKED without re-sealing it.
@@ -285,24 +353,37 @@ fn land(db: &Db, row: &OpenedRecord) -> Result<ApplyWrite, SyncError> {
 }
 
 /// Mark the LOCAL version of a conflicting row dirty, so it goes back out.
+///
+/// ⚠ THE MARKER IS BUILT BY [`crate::storage::LeverMarker::of`] AND NOT BY A STRUCT
+/// LITERAL, for the reason the marker's own doc gives: a literal here is a SECOND
+/// spelling of what a marker means, and every field added to it is a field this site
+/// silently gets wrong (it would not compile once, and that is the only reason this
+/// sentence is worth reading). The record id is the WRITER's, which is why
+/// `apply_task` / `apply_task_artifact` now build it through `task_record_id` /
+/// `artifact_record_id`: a marker under an id `split_record_id` reads as an unknown
+/// kind is refused, and the local version never goes back out — the opposite of what
+/// this function's name promises.
 fn mark_local_dirty(db: &Db, row: &OpenedRecord, record_id: &str) {
-    let _ = db.mark_dirty(&crate::storage::LeverMarker {
-        record: record_id,
-        kind: row.kind,
-        sealed: "",
-        reason: "the local row was newer than the pulled one",
-    });
+    let _ = db.mark_dirty(&crate::storage::LeverMarker::of(record_id, row.kind));
 }
 
 /// Parse lever's RFC 3339 `updated_at` into EPOCH MILLIS, the unit every `*_at`
 /// column in `archimedes.db` uses.
 ///
-/// ⚠ THE FAILURE ARM IS "NO CONFLICT", and it is the other direction that would be a
-/// disaster. An unparseable stamp yields [`i64::MIN`], and every comparison in
-/// `apply_task` / `apply_task_artifact` is `pulled < local`, so `i64::MIN` reads as
-/// "not older than anything" and the record APPLIES. Reading it as "infinitely old"
-/// would make EVERY local edit of that record a permanent conflict — the queue would
-/// never drain and the user would never learn why.
+/// ⚠ THE FAILURE ARM IS `i64::MAX` — "NO CONFLICT" — and it is the other
+/// direction that would be a disaster. Every comparison in `apply_task` /
+/// `apply_task_artifact` is `pulled < local`, so a stamp this build cannot read has to
+/// land on the side that APPLIES: `i64::MAX` reads as "newer than anything", the record
+/// applies and the local row is overwritten — one wrong write, recoverable by the next
+/// pull.
+///
+/// ⚠ AND THE SYMMETRY THIS PARAGRAPH USED TO CLAIM **DOES NOT EXIST**. It read
+/// "`i64::MIN` reads as not older than anything and the record applies", which is the
+/// opposite of what `i64::MIN` means to `pulled < local`: it reads as INFINITELY OLD, so
+/// every local edit of that record becomes a permanent conflict, the record is marked
+/// dirty forever, and the queue never drains. A future reader following that sentence
+/// would reintroduce exactly the stuck-queue outcome this plan forbids, which is why the
+/// sentinel is named here as `i64::MAX` and the reason is spelled out at both ends.
 ///
 /// THE PARSE IS HAND-ROLLED AND NOT A DEPENDENCY, because this repo adds no new
 /// dependency and `chrono`/`time` are not direct ones. It accepts the shape lever
@@ -445,3 +526,13 @@ fn seal_reason(error: SealError) -> String {
 #[cfg(test)]
 #[path = "tests/apply.rs"]
 mod apply_tests;
+
+// THE READ SIDE OF THE TOMBSTONE IS ITS OWN CHILD, on ADR 0113's subject rule and for the
+// same reason `tests/seal.rs` and `tests/apply.rs` are: the DELETE arm is six kinds, both
+// `message` spellings and a full cycle that proves a deleted row does not come back, which
+// is a fixture and not an assertion beside the write-back's. `tests/tombstone.rs` (attached
+// by `engine.rs`) pins the WRITE side's grammar; this one pins what the read side DOES with
+// the id it receives.
+#[cfg(test)]
+#[path = "tests/tombstone_read.rs"]
+mod tombstone_read_tests;

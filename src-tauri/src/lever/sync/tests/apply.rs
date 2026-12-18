@@ -375,10 +375,26 @@ fn a_local_row_newer_than_the_pulled_one_wins_and_is_marked_dirty() {
         "2026-12-16T00:00:00Z",
     );
     let outcome = apply_pulled(&db, USER, &key, &[record]).expect("the apply runs");
+    // ⚠ THE REPORTED ID IS THE ROW'S OWN RECORD ID AND NOT THE BARE `tsk_<uuid>`, and the
+    // difference is the whole of Finding 2's first half: a task's record id is
+    // `task ␁ <space_path> ␁ <id>` (ADR 0147 §2), so the bare id reads back through
+    // `split_record_id` as an UNKNOWN KIND and is refused — the marker the engine wrote under
+    // it named an id the queue could not read, and the local version never went back out. The
+    // comparison is against the HELPER rather than a literal, so a change to either side
+    // reddens.
+    let expected =
+        crate::storage::task_record_id(SPACE, &card.id).expect("the card has a record id");
     assert_eq!(
         outcome.conflicts,
-        vec![card.id.clone()],
-        "the local row won and the record id is reported"
+        vec![expected.clone()],
+        "the local row won and the record id reported is the one the writers mark under"
+    );
+    // THE NON-VACUITY WITNESS, and it is the reason this assertion is worth its two lines:
+    // the two spellings really do differ, so a writer that went back to the bare `tsk_<uuid>`
+    // reddens HERE rather than passing quietly.
+    assert_ne!(
+        expected, card.id,
+        "the record id and the bare task id differ, which is the whole of the claim"
     );
     assert_eq!(outcome.applied, 0, "… and nothing was written over it");
 
@@ -398,13 +414,27 @@ fn a_local_row_newer_than_the_pulled_one_wins_and_is_marked_dirty() {
     );
 
     // THE RECOVERY: the local version is marked dirty, so the next push carries it.
+    //
+    // ⚠ AND THE MARK IS UNDER THE **RECORD ID**, because that is the id the engine writes the
+    // marker under and the id `split_record_id` can read back: the bare `tsk_<uuid>` is an
+    // UNKNOWN KIND to that function, so a marker under it is a marker nothing can act on and
+    // the "recovery is a MARK" the doc promises would not happen.
     let taken = db.take_dirty(10).expect("the queue reads");
     assert!(
         taken
             .iter()
-            .any(|(id, kind)| id == &card.id && *kind == RecordKind::Task),
-        "the local version is back in the dirty set — a conflict costs a round trip, \
-         not an edit: {taken:?}"
+            .any(|(id, kind)| id == &expected && *kind == RecordKind::Task),
+        "the local version is back in the dirty set under its RECORD id — a conflict costs a \
+         round trip, not an edit: {taken:?}"
+    );
+    assert_eq!(
+        taken
+            .iter()
+            .filter(|(_, kind)| *kind == RecordKind::Task)
+            .count(),
+        1,
+        "… and there is exactly ONE task row in the queue, because the conflict's mark and \
+         `create_task`'s UPSERT onto the SAME record id: {taken:?}"
     );
 }
 
