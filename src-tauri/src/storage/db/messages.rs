@@ -35,7 +35,8 @@ impl Db {
         message_key: Option<&str>,
         payload_json: &str,
     ) -> Result<(), DbError> {
-        self.conn.lock().expect("db mutex poisoned").execute(
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let changed = guard.execute(
             "INSERT INTO messages (session_id, kind, message_key, payload_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(session_id, kind, message_key) DO UPDATE SET
@@ -47,15 +48,41 @@ impl Db {
         // under its own lock, because the batch door below marks under ITS transaction
         // and a marker that took a second lock here would be a second critical section
         // around one fact.
+        //
+        // ⚠ A NULL `message_key` IS MARKED WITH THE ROW'S OWN `id`, and the row id is
+        // read back with a `SELECT` and NOT with `last_insert_rowid()`: this is an
+        // UPSERT, so on the `DO UPDATE` branch NOTHING was inserted and
+        // `last_insert_rowid()` still holds whatever a PREVIOUS statement on this
+        // shared connection last inserted — a stale id that would stamp the WRONG
+        // row onto the queue, which is worse than no marker at all. The keyed arm needs
+        // no read-back (the key IS the name) and the replayed-keyless arm re-marks the
+        // one row it updated, whose id the `SELECT` answers either way.
+        //
         // THE CARRIER, and it is `advise.rs:499`'s precedent: `record_message` answers
         // with `DbError`, `BoardError` has no variant that holds one, so `ToSqlConversionFailure`
         // carries it — the one `rusqlite::Error` variant that holds an arbitrary boxed
         // error. Both `From` impls downstream preserve `Display`, so the sentence a
         // caller reads is the marker's own.
+        let row_id: Option<i64> = if message_key.is_some() || changed == 0 {
+            None
+        } else {
+            guard
+                .query_row(
+                    "SELECT id FROM messages WHERE session_id = ?1 AND kind = ?2 \
+                     AND message_key IS NULL ORDER BY id DESC LIMIT 1",
+                    params![session_id, kind],
+                    |row| row.get(0),
+                )
+                .ok()
+        };
+        // THE SYNC MARKER. `record_message` is the single-message door and it marks
+        // under its own lock, because the batch door below marks under ITS transaction
+        // and a marker that took a second lock here would be a second critical section
+        // around one fact.
         let record =
-            message_record_id(session_id, kind, message_key, None).map_err(lever_marker_error)?;
+            message_record_id(session_id, kind, message_key, row_id).map_err(lever_marker_error)?;
         if let Some(record) = record {
-            self.mark_dirty(&LeverMarker::of(&record, RecordKind::Message))
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Message))
                 .map_err(lever_marker_error)?;
         }
         Ok(())

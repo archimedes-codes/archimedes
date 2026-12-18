@@ -254,3 +254,138 @@ fn an_uncleared_row_stays_and_an_empty_clear_is_a_no_op() {
          record_id is lever's primary key and a re-push replaces the record"
     );
 }
+
+/// A KEYLESS `record_message` — a user prompt, the `None`-key callers in
+/// `agent/session/mod.rs` and `agent/session/external/mod.rs` — IS MARKED, under the
+/// row's OWN id, the tiebreak `walk.rs`'s message arm and `record_messages_batch`
+/// already spell.
+///
+/// THE DEFECT THIS PINS: `record_message` used to hand `message_record_id` a hardcoded
+/// `None` for the row id, and `message_record_id` answers `Ok(None)` for a keyless row
+/// with no rowid — so the `if let Some(record)` guard was false and NO marker was
+/// written. Keyless rows are the majority of the corpus on the wire
+/// (`lever/sync/walk.rs`), so every user prompt a second device never hears about was
+/// an edit the push never knew existed, and no rescan path exists to find it.
+#[test]
+fn a_keyless_single_message_is_marked_under_the_rows_own_id() {
+    let (_dir, db) = fresh();
+    // `messages.session_id` carries a live FK, so the prompt's session exists first —
+    // the same shape every transcript fixture in this tree records in.
+    db.record_session(&crate::types::SessionInfo {
+        session_id: "s_keyless".to_string(),
+        cwd: std::path::PathBuf::from("/tmp/proj"),
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("record_session");
+    db.record_message("s_keyless", "user", None, "first prompt")
+        .expect("record_message");
+    // The second keyless prompt of the same session: a marker that mapped NULL to `""`
+    // would collide here — one record id, two prompts, the second overwriting the
+    // first on lever's primary key.
+    db.record_message("s_keyless", "user", None, "second prompt")
+        .expect("record_message");
+    // THE KEYED CONTROL: a keyed row must still mark under the keyed spelling, or the
+    // fix could be "mark nothing for messages" wearing a green test.
+    db.record_message("s_keyless", "agent-text", Some("k1"), "a reply")
+        .expect("record_message");
+
+    let taken = db.take_dirty(10).expect("the queue reads");
+    // The two keyless ids, spelled the way `message_record_id`'s `None`-key arm and
+    // `walk.rs` spell them: kind, session, EMPTY key, the row's own id — 1 and 2, the
+    // table's own INTEGER PRIMARY KEY assigned in insert order.
+    let first = crate::storage::db::message_record_id("s_keyless", "user", None, Some(1))
+        .expect("the id builds")
+        .expect("a keyless row with its id HAS an id");
+    let second = crate::storage::db::message_record_id("s_keyless", "user", None, Some(2))
+        .expect("the id builds")
+        .expect("a keyless row with its id HAS an id");
+    let keyed = crate::storage::db::message_record_id("s_keyless", "agent-text", Some("k1"), None)
+        .expect("the id builds")
+        .expect("a keyed row is named by its key");
+    let held = taken.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+    assert!(
+        held.contains(&first.as_str()),
+        "the first keyless prompt is in the queue under its own row id — queue held: {held:?}"
+    );
+    assert!(
+        held.contains(&second.as_str()),
+        "the second keyless prompt is a SEPARATE queue row — a NULL mapped to `\"\"` \
+         would collide the two onto one record id"
+    );
+    assert!(
+        held.contains(&keyed.as_str()),
+        "the keyed control still marks under the keyed spelling"
+    );
+}
+
+/// THE UPSERT ARM: a keyless row that ALREADY EXISTS is re-stamped under the id of the
+/// row that was actually INSERTED — a re-sent prompt updates in place, and a marker
+/// built from a stale `last_insert_rowid()` would name a DIFFERENT row's id, which is
+/// worse than no marker at all. The fixture proves it by inserting an UNRELATED row
+/// between the prompt and its replay: on the `DO UPDATE` branch nothing was inserted,
+/// so `last_insert_rowid()` would answer with the unrelated row's id and the replay's
+/// marker would stamp the wrong record onto the queue.
+#[test]
+fn a_replayed_keyless_message_keeps_the_inserted_rows_id() {
+    let (_dir, db) = fresh();
+    db.record_session(&crate::types::SessionInfo {
+        session_id: "s_replay".to_string(),
+        cwd: std::path::PathBuf::from("/tmp/proj"),
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("record_session");
+    db.record_session(&crate::types::SessionInfo {
+        session_id: "s_other".to_string(),
+        cwd: std::path::PathBuf::from("/tmp/proj"),
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("record_session");
+    let inserted = crate::storage::db::message_record_id("s_replay", "user", None, Some(1))
+        .expect("the id builds")
+        .expect("an id");
+    db.record_message("s_replay", "user", None, "the prompt")
+        .expect("record_message");
+    // THE DECOY: a keyed message in ANOTHER session, inserted between the prompt and
+    // its replay. It takes the next rowid (2), so a fix spelled with
+    // `last_insert_rowid()` would answer 2 here and stamp the replay's marker under
+    // `s_other`'s row — the wrong record, which the assertion below reddens on.
+    db.record_message("s_other", "agent-text", Some("decoy"), "an unrelated reply")
+        .expect("record_message");
+    // THE REPLAY: the same `(session, kind, NULL)` triple collapses onto the ONE row
+    // already there — the UPSERT's `DO UPDATE` branch, which inserts nothing.
+    db.record_message("s_replay", "user", None, "the re-sent prompt")
+        .expect("record_message");
+
+    let taken = db.take_dirty(10).expect("the queue reads");
+    let held = taken.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+    assert!(
+        held.contains(&inserted.as_str()),
+        "the queue names the row that was actually INSERTED — queue held: {held:?}"
+    );
+    let stale = crate::storage::db::message_record_id("s_other", "agent-text", None, Some(2))
+        .expect("the id builds")
+        .expect("an id");
+    assert!(
+        !held.contains(&stale.as_str()),
+        "the replay did NOT stamp a stale `last_insert_rowid` — the decoy's id would \
+         be {stale:?}"
+    );
+}
