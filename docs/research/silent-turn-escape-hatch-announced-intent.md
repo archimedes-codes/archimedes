@@ -91,6 +91,7 @@ is a **system-prompt guard**, and claude-code #83713 reports it **ignored**.
 provider-supplied enum. Neither bounds a text detector, because neither has one. They are evidence that
 *continuation* is safe to cap; they are **not** evidence that a *detector* is cheap.
 
+**[CORRECTED 2026-12-18 — see the note at the end of this doc]**
 **7. A fuse already exists, and it is the wrong shape.** `DEFAULT_MAX_ATTEMPTS = 5`,
 `RetryPolicy::new()` in production. `attempt` is mutated only by `+= 1` and `.max(1)` and is **never
 reset at a turn boundary** — so it is a budget of **four retries for the lifetime of the Worker**,
@@ -320,6 +321,7 @@ display-row blanking + "Discarded an incomplete reply"; `settle_error` for the e
 `RpcEvent` deserialises **permissively** (unknown `type`s are debug-logged, never an error), so a new
 variant is additive and safe.
 
+**[CORRECTED 2026-12-18 — see the note at the end of this doc]**
 **The fuse — and why it is the wrong shape.** `DEFAULT_MAX_ATTEMPTS: u64 = 5`, `RetryPolicy::new()` at
 `worker/core.rs:350` (the only non-test production construction). `attempt` is mutated in exactly three
 places: `+= 1` in `next_retry_delay`, and `.max(1)` in `note_success` and in `call_with_retry`. **There
@@ -330,6 +332,12 @@ crate's own `retry.rs` docblock says *"The attempt budget is shared per TURN"*, 
 *reset* that does not happen; `docs/features/abandoned-tool-rows.md` states the operative fact correctly
 (*"`attempt` is per-turn-but-never-reset-to-zero"*). **That docblock is a live trap and worth
 correcting regardless of what is decided here.**
+*(Citation note, 2026-12-18: `docs/features/abandoned-tool-rows.md` does not exist in THIS repo — it lives
+only inside the published `fulcrum-harness-*` crate tarballs, e.g.
+`~/.cargo/registry/src/*/fulcrum-harness-0.6.0/docs/features/abandoned-tool-rows.md`. It is cited here as
+a sibling-crate / engine document, i.e. provenance for the measurement above, and is kept for that reason
+rather than deleted. The claim it carries — "per-turn but never reset to zero" — is the FALSIFIED one; see
+the correction at the end of this doc.)*
 
 **No injection path exists — exhaustive.** Every push into `self.messages` is: the user prompt
 (`begin_turn`), assistant text (`handle_truncated_turn`, the clean-stop path), a `Tool`-role result
@@ -510,9 +518,16 @@ reasoned from verified facts, labelled as such.
    build, and one researcher read it as self-reporting `0.16.2` while this repo is `0.14.0` — which is
    impossible for a build of this tree, so the AppImage may come from a different checkout. The `disposition`
    absence is VERIFIED; the version attribution is not.
-3. **`retry.rs`'s own docblock vs its own behaviour.** *"The attempt budget is shared per TURN"* reads as a
+3. **[CORRECTED 2026-12-18 — see the note at the end of this doc]**
+   **`retry.rs`'s own docblock vs its own behaviour.** *"The attempt budget is shared per TURN"* reads as a
    per-turn reset; no reset exists. `docs/features/abandoned-tool-rows.md` has it right. One of the two is
    wrong and the wrong one is the one a future reader will find first.
+   *(Citation note, 2026-12-18: `docs/features/abandoned-tool-rows.md` is not a file in THIS repo — it
+   ships only inside the published `fulcrum-harness-*` crate tarballs (e.g.
+   `~/.cargo/registry/src/*/fulcrum-harness-0.6.0/docs/features/abandoned-tool-rows.md`), so it is cited
+   here as a sibling-crate / engine document and kept as provenance for this preserved item. The claim it
+   carries — "per-turn but never reset to zero" — is the FALSIFIED one; see the correction at the end of
+   this doc.)*
 
 ---
 
@@ -563,8 +578,14 @@ Ranked by cost-to-coverage, and **the detector is last**:
    so it matters to any future shape logic and to #193.
 6. **Use the free orphan census as a sampling funnel**, not a rate: 3,117 all-time, 3 post-build, all three
    the reported shape. Read them before writing code.
-7. **Correct `retry.rs`'s "shared per TURN" docblock** — it asserts a per-turn reset that does not exist,
+7. **[CORRECTED 2026-12-18 — see the note at the end of this doc]**
+   **Correct `retry.rs`'s "shared per TURN" docblock** — it asserts a per-turn reset that does not exist,
    and `docs/features/abandoned-tool-rows.md` already states the truth.
+   *(Citation note, 2026-12-18: that path is not in THIS repo — `abandoned-tool-rows.md` ships only inside
+   the published `fulcrum-harness-*` crate tarballs (e.g.
+   `~/.cargo/registry/src/*/fulcrum-harness-0.6.0/docs/features/abandoned-tool-rows.md`), so it is a
+   sibling-crate / engine document cited as provenance and is kept rather than deleted. Its claim —
+   "per-turn but never reset to zero" — is the FALSIFIED one; see the correction at the end of this doc.)*
 8. **Re-measure after `070f542` ships.** The pinned crate still sends `max_tokens = 41,024` at `xhigh`; until
    the ceiling releases, any count of this shape is partly a sizing artefact.
 

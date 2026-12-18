@@ -93,8 +93,14 @@ prevented by the per-prompt reset. What remains open is narrower: the cap route 
 `retire_pending_report`, so the pending report is never closed by the cap route's own settle. Any
 same-prompt dangling-notice concern stays a separate accepted gap.
 
-Left deliberately: `retire_pending_report`'s own docblock declares its scope narrow ("the cancel settles and
-the mid-stream-error settle reach the same pending-report state and are NOT changed here"). The fix is one
+Left deliberately, and RECORDED HERE rather than in the code: `retire_pending_report()` still has exactly
+**one** production call site, and this branch deliberately did not widen it. The cancel settles and the
+mid-stream-error settle reach the same pending-report state and are deliberately out of scope. That used to
+be declared in `retire_pending_report`'s own docblock as a "SCOPE, deliberately narrow" paragraph; the
+branch DELETED that paragraph, and its corrected docblock now reads close to the opposite of a
+narrow-scope claim — it argues the retire is still load-bearing precisely for the CLOSE FRAME its caller
+emits. Restoring the deleted paragraph would put the accepted-gap text back into a docblock that is arguing
+for the fix, so this file is the single home for the gap. The fix is one
 `if let Some(attempt) = …` in the cap guard, but it changes an event stream existing tests
 pin. **Note the severity moved:** since §1, that stale success line lands on its own `{stamp}:notice:N` id,
 so it is now a separate visible bubble rather than text welded onto a neighbour — the unwelding made it
@@ -110,8 +116,21 @@ mid-stream-error route, the emptiness route — keeps sharing the ONE counter, w
 with `attempt = 0` and `reported = false` (the configured `max_attempts` and `base_delay` are untouched).
 The per-prompt contract is pinned by `a_later_prompt_retries_with_a_fresh_budget_after_an_exhausted_one`
 (`crates/archimedes-codes-harness-core/tests/retry_budget.rs`, through the public builder + direct
-`handle_prompt` calls) and `reset_for_prompt_clears_attempt_and_reported` in `retry.rs`; this section's
+`handle_prompt` calls), by `reset_for_prompt_clears_attempt_and_reported` in `retry.rs`, and by the two
+WORKER tests that pin the loop's own hook — `an_exhausted_budget_in_one_prompt_does_not_starve_the_next_prompt`
+and `a_clean_prompt_does_not_report_a_previous_prompts_pending_retry` (both in
+`crates/archimedes-codes-harness-worker/src/harness/loop/tests/retry_budget.rs`); this section's
 earlier claim — four retries for the **Worker's** life, shared with the transport-error ladder — is stale.
+- **Which test catches which half — a measured coverage asymmetry, and the part a future editor needs.**
+  The `attempt` half and the `reported` half are pinned by DIFFERENT tests:
+  - `attempt`: only the CORE integration test discriminates it. Measured: mutating `reset_for_prompt` to
+    clear `attempt` but NOT `reported` leaves `cargo test -p archimedes-codes-harness-core --test retry_budget`
+    **GREEN**.
+  - `reported`: the behavioural pin lives in the inline `reset_for_prompt_clears_attempt_and_reported`
+    — which calls the METHOD directly, so it pins the method but **cannot see a missing CALL SITE** — and
+    in the worker pair, whose "prompt 2 emits no `auto_retry_end` at all" assertion FAILS when the worker
+    hook is deleted. So nothing in the core integration suite notices the hook going missing from
+    `begin_turn`; the worker tests do.
 
 - **The per-prompt CEILING is still pinned separately:** `an_empty_turn_shares_the_retry_budget_with_the_ladder`
   calls `handle_prompt` **once**, so it pins the per-prompt ceiling and cannot distinguish that from a

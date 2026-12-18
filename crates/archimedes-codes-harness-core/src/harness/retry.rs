@@ -157,9 +157,10 @@ impl RetryPolicy {
     /// CONSUMED so no later call can report it — the caller emits the closing
     /// `auto_retry_end { success: false }` for the reason it knows.
     ///
-    /// WHY THIS EXISTS: `reported` has THREE clearing paths —
-    /// `next_retry_delay()` (a later retry re-arms it), `reset_for_prompt()` at
-    /// `begin_turn` (a later prompt starts clean), and the retirement below —
+    /// WHY THIS EXISTS: `reported` is CLEARED by exactly two paths —
+    /// `next_retry_delay()` (a later retry re-arms it) and `reset_for_prompt()`
+    /// at `begin_turn` (a later prompt starts clean; it is a RESET, since it
+    /// clears `attempt` too) — and SET by the retirement below —
     /// and a turn that retried and then settled on a route that returns BEFORE
     /// `note_success()` leaves the report pending within that prompt. What
     /// remains load-bearing after `reset_for_prompt` landed is NOT the next

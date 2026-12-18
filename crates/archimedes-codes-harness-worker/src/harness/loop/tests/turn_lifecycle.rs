@@ -2636,8 +2636,14 @@ async fn a_claimed_tool_calls_turn_with_a_spent_budget_announces_the_retry_and_p
 /// The assertions below — ONE `success: false` close on turn 1, `attempt == 2`,
 /// `final_error` containing `"truncat"`, emitted before `agent_settled` — are
 /// the pin on that CLOSE and must keep passing unchanged. As a two-prompt test
-/// this is a regression pin for the per-prompt reset (turn 2's silence would
-/// regress if `reset_for_prompt` were removed), not a test OF it.
+/// this is a regression pin for the TRUNCATION ROUTE'S OWN CLOSE FRAME, and it
+/// does NOT discriminate the per-prompt reset: turn 1's `handle_truncated_turn`
+/// calls `retire_pending_report()` (worker `turn.rs`), which SETS
+/// `reported = true`, and that flag persists into turn 2 with no reset, so
+/// turn 2's `note_success()` still returns `None` and emits nothing. Measured,
+/// not inferred — deleting the worker's `begin_turn` reset leaves this test
+/// GREEN. The per-prompt reset is pinned by
+/// `crates/archimedes-codes-harness-worker/src/harness/loop/tests/retry_budget.rs`.
 #[tokio::test]
 async fn a_truncated_turn_does_not_leave_a_retry_report_for_the_next_prompt_to_call_success() {
     let (events_tx, mut events_rx) = mpsc::unbounded_channel();
