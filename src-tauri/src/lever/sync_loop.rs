@@ -421,44 +421,57 @@ impl SyncLoop {
         // settings push keeps its own and the cycle gets the second — one pool, two
         // owners, no second TLS handshake.
         let sync = SettingsSync::new(client.clone());
-        match sync.push(&lever).await {
-            Ok(outcome) => {
-                {
-                    // ⚠ **THE GUARD IS IN ITS OWN BLOCK, and the reason is that the
-                    // corpus cycle below AWAITS.** `std::sync::MutexGuard` is not `Send`,
-                    // so a guard held across an `await` makes this whole future un-`Send`
-                    // — and `spawn_on_runtime` hands it to `Handle::spawn`, which requires
-                    // it. MEASURED: E0277, "future cannot be sent between threads safely …
-                    // not `Send` as this value is used across an await". The critical
-                    // section is one field write, so the block costs nothing.
-                    let mut watcher = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
-                    watcher.note_success();
-                }
-                debuglog::log(&format!("lever sync: pushed ({outcome:?})"));
-                // ⚠ **AND NOW THE CORPUS CYCLE, which is what this file's header has been
-                // advertising since Task 5 landed.** The settings document is not the
-                // user's data: a tick that pushed the document and stopped left a second
-                // device's edits to arrive on nothing but the next device's own writes.
-                //
-                // ⚠ **THE CYCLE RUNS ON A FAILURE-BLIND PATH, and the reason is the
-                // asymmetry the backoff exists for.** A corpus failure is counted by the
-                // ENGINE's own caller (the panel's `lever_sync_now`, which answers a
-                // `Result`), not here: this loop's `Tick::Failed` is about the SETTINGS
-                // push, and folding a corpus blip into it would engage a delay ladder
-                // against a deployment that is answering fine. So a cycle that cannot run
-                // is a log line and the ordinary cadence, exactly like a disabled device.
-                match self.corpus_cycle(&stored, &client).await {
-                    Some(cycle) => Tick::Corpus {
-                        pushed: if changed { Some(outcome) } else { None },
-                        records_pushed: cycle.pushed,
-                        records_applied: cycle.applied,
-                        cursor: cycle.cursor,
-                    },
-                    None => Tick::Synced {
-                        pushed: if changed { Some(outcome) } else { None },
-                    },
-                }
-            }
+        let pushed = sync.push(&lever).await;
+        // ⚠ **THE GUARD IS IN ITS OWN BLOCK, and the reason is that the
+        // corpus cycle below AWAITS.** `std::sync::MutexGuard` is not `Send`,
+        // so a guard held across an `await` makes this whole future un-`Send`
+        // — and `spawn_on_runtime` hands it to `Handle::spawn`, which requires
+        // it. MEASURED: E0277, "future cannot be sent between threads safely …
+        // not `Send` as this value is used across an await". The critical
+        // section is one field write, so the block costs nothing.
+        if pushed.is_ok() {
+            let mut watcher = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
+            watcher.note_success();
+        }
+        if let Ok(outcome) = &pushed {
+            debuglog::log(&format!("lever sync: pushed ({outcome:?})"));
+        }
+        // ⚠ **AND NOW THE CORPUS CYCLE, which is what this file's header has been
+        // advertising since Task 5 landed.** The settings document is not the
+        // user's data: a tick that pushed the document and stopped left a second
+        // device's edits to arrive on nothing but the next device's own writes.
+        //
+        // ⚠ **THE CYCLE RUNS ON A FAILURE-BLIND PATH, and the reason is the
+        // asymmetry the backoff exists for.** A corpus failure is counted by the
+        // ENGINE's own caller (the panel's `lever_sync_now`, which answers a
+        // `Result`), not here: this loop's `Tick::Failed` is about the SETTINGS
+        // push, and folding a corpus blip into it would engage a delay ladder
+        // against a deployment that is answering fine. So a cycle that cannot run
+        // is a log line and the ordinary cadence, exactly like a disabled device.
+        //
+        // ⚠ **AND THE CYCLE RUNS ON BOTH ARMS OF THE SETTINGS PUSH, which is the
+        // same sentence read from the other side.** The cycle used to live inside
+        // the `Ok` arm only, so a SETTINGS-ONLY failure — a `GET /v1/settings` that
+        // answers 200 with no `ETag` header, a settings 5xx — skipped it entirely
+        // AND counted into the shared ladder whose backoff sleeps the WHOLE loop.
+        // One broken settings route therefore left a perfectly healthy records
+        // route unsynced for the entire ladder, which is the delay ladder this
+        // file's header says the corpus side must not engage. The failure count and
+        // the opt-in / credential gating above are unchanged: this is about what
+        // runs, not about what is counted.
+        let cycle = self.corpus_cycle(&stored, &client).await;
+        match pushed {
+            Ok(outcome) => match cycle {
+                Some(cycle) => Tick::Corpus {
+                    pushed: if changed { Some(outcome) } else { None },
+                    records_pushed: cycle.pushed,
+                    records_applied: cycle.applied,
+                    cursor: cycle.cursor,
+                },
+                None => Tick::Synced {
+                    pushed: if changed { Some(outcome) } else { None },
+                },
+            },
             Err(error) => {
                 let (failures, crossed) = {
                     let mut watcher = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
@@ -473,6 +486,20 @@ impl SyncLoop {
                 if backed_off {
                     let mut watcher = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
                     watcher.mark_backed_off();
+                }
+                // ⚠ **AND THE CYCLE'S OWN RESULT IS FOLDED INTO THE REPORT RATHER THAN
+                // DROPPED**, because the counts are the one thing a reader of this arm can
+                // act on. `Tick::Failed` stays the arm — the failure count, the backoff and
+                // the "no modal" rule are about the settings push and none of them move —
+                // and a cycle that ran anyway is the log line `corpus_cycle` already writes.
+                // Inventing a sixth arm for it would put the corpus's health on a type whose
+                // every other arm answers a SETTINGS question.
+                if let Some(cycle) = cycle {
+                    debuglog::log(&format!(
+                        "lever sync: the corpus cycle ran anyway ({} pushed, {} applied, \
+                         cursor {})",
+                        cycle.pushed, cycle.applied, cycle.cursor
+                    ));
                 }
                 Tick::Failed {
                     failures,
@@ -716,7 +743,10 @@ async fn run(sync_loop: SyncLoop) {
 mod tests {
     use super::*;
     use crate::config::{LeverSettings, Settings};
+    use crate::lever::crypto::VAULT_KEY_SIZE;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     /// A live `Arc<Db>` for the loop's `corpus_cycle` to be handed, in the dir the
     /// tempdir fixture owns.
@@ -1222,6 +1252,157 @@ mod tests {
             keyless.is_none(),
             "the restart state is real: a key lives in memory only, so an unknown user \
              holds nothing"
+        );
+    }
+
+    /// ⚠ **A SETTINGS-ROUTE FAILURE DOES NOT STOP THE CORPUS CYCLE**, which is this file's
+    /// OWN stated design and not a redesign: the header says `Tick::Failed` and the backoff
+    /// are about the SETTINGS push, and the corpus arm's comment says a corpus blip must not
+    /// "engage a delay ladder against a deployment that is answering fine".
+    ///
+    /// THE DEFECT THIS PINS: the cycle ran ONLY on the `Ok` arm of the settings push, so a
+    /// SETTINGS failure skipped `corpus_cycle` entirely AND counted into a shared ladder whose
+    /// backoff sleeps the whole loop. `GET /v1/settings` answering 200 with no `ETag` header
+    /// (`settings.rs`'s contract disagreement) is enough to reach it, so one broken settings
+    /// route left a perfectly healthy records route unsynced for the entire ladder — three
+    /// failures, then the delay grows.
+    ///
+    /// THE FIXTURE IS A PAIRED + KEYED DEVICE over a wiremock server whose settings route
+    /// answers 200 with no `ETag` and whose records routes are healthy. The key is held under
+    /// the credential's owner and put back afterwards, because the vault-key slot is a
+    /// process-global and `cargo test` runs cases concurrently.
+    #[tokio::test]
+    async fn a_settings_route_failure_still_runs_the_corpus_cycle() {
+        let server = MockServer::start().await;
+
+        // (1) THE SETTINGS ROUTE, answering 200 WITH NO `ETag` HEADER — the one shape
+        // `settings.rs` names as a contract disagreement rather than a validator to guess.
+        Mock::given(method("GET"))
+            .and(path("/v1/settings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "settings": { "lever": { "enabled": true, "notify_questions": true,
+                                           "notify_finished": false } },
+                "version": 1,
+                "updated_at": "2026-12-16T00:00:00Z",
+            })))
+            .mount(&server)
+            .await;
+
+        // (2) THE RECORDS ROUTES, HEALTHY: one page in (empty — nothing for this device to
+        // apply) and the push answered with no records.
+        Mock::given(method("GET"))
+            .and(path("/v1/sync/records"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "records": [], "next_cursor": 0, "truncated": false,
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/sync/records"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "records": [],
+            })))
+            .mount(&server)
+            .await;
+
+        // (3) THE PAIRED DEVICE, in a dir this test owns and NOT in `store::credential_path()`
+        // — the rule this file's header states.
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let credential_dir = dir.path().join("archimedes");
+        std::fs::create_dir_all(&credential_dir).expect("the credential dir exists");
+        let owner = "usr_settings_route_fixture";
+        store::save(
+            &store::credential_path_in(&credential_dir),
+            &store::LeverCredential {
+                base_url: server.uri(),
+                token: "lever_dev_test-device-token-not-a-real-credential-00".to_string(),
+                owner_hint: owner.to_string(),
+                paired_at: 0,
+            },
+        )
+        .expect("the credential writes");
+
+        // ⚠ **AND THE CREDENTIAL HAS TO BE WHERE THE LOOP READS IT FROM, which is
+        // `store::credential_path()` — a path built from `dirs::data_dir()`.** The data dir is
+        // redirected for the duration of ONE tick and put back before a single assertion runs,
+        // because a panicking assertion must not leave the process's environment pointing
+        // somewhere else for every case that follows. ⚠ `TMPDIR` IS NEVER TOUCHED:
+        // `std::env::temp_dir()` never consults it on Linux, and this suite's temp-dir-sensitive
+        // fixtures would move under a test that did.
+        //
+        // ⚠ **NO `env_lock` IS TAKEN, and `clippy::await_holding_lock` IS THE REASON IT COULD
+        // NOT BE.** The tick AWAITS, and holding a `std::sync::MutexGuard` across an await
+        // makes the future un-`Send` (the same E0277 the watcher guard's own block records).
+        // The window is therefore bounded by the case rather than by a lock: one credential
+        // write, one tick, one restore, and the owner id is unique to this fixture, so no
+        // sibling reads a key under it.
+        let saved_data_dir = std::env::var_os("XDG_DATA_HOME");
+        std::env::set_var("XDG_DATA_HOME", dir.path());
+
+        // (4) THE KEY, held under the credential's owner — `corpus_cycle` reads it out of
+        // `commands::lever::take_vault_key` and a cycle that cannot seal is the `None` arm.
+        let key = {
+            let mut key = [0u8; VAULT_KEY_SIZE];
+            rand::Rng::fill(&mut rand::rng(), &mut key);
+            key
+        };
+        let live = crate::commands::lever::enrol::set_vault_key(std::sync::Arc::new(
+            crate::commands::lever::enrol::VaultKeyStore::new(),
+        ));
+        live.put(owner, key);
+
+        // (5) THE ENABLED DOCUMENT, and the settings file the loop reads is inside the dir it
+        // was built from — the same tempdir, so the redirect does not move it.
+        let lever = on();
+        std::fs::write(
+            dir.path().join("settings.json"),
+            serde_json::to_string_pretty(&Settings {
+                lever: lever.clone(),
+                ..Settings::default()
+            })
+            .expect("the document serialises"),
+        )
+        .expect("the settings document writes");
+
+        let sync_loop = SyncLoop::new(dir.path().to_path_buf(), test_db(dir.path()));
+        let tick = sync_loop.tick().await;
+
+        // THE RESTORE, before any assertion can panic out of the window.
+        match saved_data_dir {
+            Some(value) => std::env::set_var("XDG_DATA_HOME", value),
+            None => std::env::remove_var("XDG_DATA_HOME"),
+        }
+        live.forget(owner);
+
+        // ⚠ THE SETTINGS PUSH FAILED — the fixture's own premise, asserted rather than
+        // assumed, because a tick that answered `Corpus` off a healthy settings push would
+        // prove nothing about this claim.
+        let Tick::Failed { failures, .. } = tick else {
+            panic!("the settings route is broken, so the tick reports the failure arm: {tick:?}")
+        };
+        assert_eq!(
+            failures, 1,
+            "and it is counted on the shared ladder — the gating and the counting are what \
+             the failure arm is FOR"
+        );
+
+        // ⚠ AND THE RECORDS ROUTES WERE REACHED ANYWAY. `wiremock` counts what it served, and
+        // a tick that skipped the cycle leaves both mounts untouched.
+        let pull = server
+            .received_requests()
+            .await
+            .expect("the server's log reads");
+        let record_calls = pull
+            .iter()
+            .filter(|request| request.url.path() == "/v1/sync/records")
+            .count();
+        assert!(
+            record_calls > 0,
+            "the corpus cycle ran on the settings FAILURE path too, so a healthy records \
+             route is not left unsynced for the whole delay ladder — served: {:?}",
+            pull.iter()
+                .map(|request| request.url.path())
+                .collect::<Vec<_>>()
         );
     }
 
