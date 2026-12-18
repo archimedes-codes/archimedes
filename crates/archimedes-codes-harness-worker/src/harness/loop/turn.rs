@@ -29,6 +29,10 @@ use archimedes_codes_harness_core::events::RpcEvent;
 impl AgentLoop {
     /// Prepare the transcript and bookkeeping for a new turn.
     pub(super) fn begin_turn(&mut self, text: &str, images: &[ImageRef]) {
+        // A fresh retry budget + report state for THIS prompt: both loops reset
+        // here (once per real prompt, before any provider call), while every
+        // model round inside the prompt keeps sharing one counter.
+        self.retry.reset_for_prompt();
         // (finding 6) A queued compaction belongs to the turn that queued it,
         // and this turn has queued none: `enter_turn()` is the ONE clear of the
         // latch (see [`TurnControl`]) — calling it HERE is what makes the
@@ -37,10 +41,6 @@ impl AgentLoop {
         // `overflow` trigger, compacts for a reason it never hit, and —
         // `run_compaction` having shrunk nothing — settles as an error without
         // a model call.
-        // A fresh retry budget + report state for THIS prompt: both loops reset
-        // here (once per real prompt, before any provider call), while every
-        // model round inside the prompt keeps sharing one counter.
-        self.retry.reset_for_prompt();
         self.turn_control.enter_turn();
         let content = if images.is_empty() {
             MessageContent::Text(text.to_string())
