@@ -118,10 +118,15 @@ impl VaultKeyStore {
     /// so a `MutexGuard` (not `Send`) cannot be held across an `await`. The critical
     /// section is one `HashMap` insert, which is why a plain mutex is enough and an
     /// `RwLock` would only add a type.
+    ///
+    /// ⚠ **AND A POISONED LOCK IS A PANIC, NOT A SILENTLY-DROPPED WRITE.** The old shape
+    /// was `if let Ok(mut keys) = self.keys.lock() { insert }`, so a poisoned map made
+    /// this return with the key NOT stored and the enrolment answered `Ok` — the one
+    /// place in the process that could still read the key would hold nothing, and the
+    /// caller would seal records under no key at all. [`Self::keys_locked`] carries the
+    /// rule and its rationale.
     pub fn put(&self, user_id: &str, key: [u8; VAULT_KEY_SIZE]) {
-        if let Ok(mut keys) = self.keys.lock() {
-            keys.insert(user_id.to_string(), key);
-        }
+        self.keys_locked().insert(user_id.to_string(), key);
     }
 
     /// The key held for `user_id`, if this process still has one.
@@ -129,22 +134,82 @@ impl VaultKeyStore {
     /// THE CLONE IS THE POINT: a caller that sealed a corpus under the returned
     /// array must not hold the store's copy hostage, and a caller that dropped it
     /// must not take the store's only copy with it.
+    ///
+    /// ⚠ **AND A POISONED LOCK IS A PANIC AND NEVER A `None`** — the same rule as
+    /// [`Self::put`] and for a sharper reason. `None` is this store's "this process
+    /// never held a key" answer, the one `commands/lever::sync` reads to decide the
+    /// device is at a restart and the enrolment form has to run again; a poisoned map
+    /// says something else happened, and answering `None` for it would send the caller
+    /// down a path whose remedy is to re-enrol forever.
     pub fn get(&self, user_id: &str) -> Option<[u8; VAULT_KEY_SIZE]> {
-        self.keys
-            .lock()
-            .ok()
-            .and_then(|keys| keys.get(user_id).copied())
+        self.keys_locked().get(user_id).copied()
     }
 
     /// Forget `user_id`'s key.
     ///
-    /// ⚠ **THE ONLY CALLERS ARE TESTS.** Production never clears a key: the process
-    /// exiting is the clear, and a production path that dropped one would drop the
-    /// only readable copy of it (see the module header).
+    /// ⚠ **THE ONLY CALLERS ARE TESTS, and the verb is now `#[cfg(test)]` BECAUSE OF
+    /// THAT — a production verb with no production caller is the write-only shape this
+    /// repo's findings keep turning up.** Production never clears a key: the process
+    /// exiting is the clear, and a production path that dropped one would drop the only
+    /// readable copy of it (see the module header).
+    ///
+    /// The door that reaches it THROUGH THE SLOT is [`forget_vault_key`], and it is
+    /// `#[cfg(test)]` for the same reason.
+    ///
+    /// ⚠ A POISONED LOCK IS TOLERATED HERE AND NOT A PANIC, and the asymmetry with
+    /// [`Self::put`] is deliberate rather than an oversight: a reader that failed here
+    /// leaves a key HELD, which is the safe direction (the process keeps a copy it can
+    /// still read), while a writer that failed leaves a key MISSING. The test that clears
+    /// a key is a restart-state fixture, and a poisoned map is not a state a test drive
+    /// should be allowed to make unrecoverable.
+    #[cfg(test)]
     pub fn forget(&self, user_id: &str) {
         if let Ok(mut keys) = self.keys.lock() {
             keys.remove(user_id);
         }
+    }
+
+    /// ⚠ **THE POISON RULE, spelled once because it is a rule about this type and not
+    /// about four call sites.**
+    ///
+    /// AGENTS.md's discriminator is a fact about the DATA rather than a preference:
+    /// recover with `unwrap_or_else(|p| p.into_inner())` when the lock guards INDEPENDENT
+    /// PER-KEY rows, and `.expect(…)`/panic when it guards a SINGLE shared resource a
+    /// panic may have left genuinely unusable. The session registry recovers;
+    /// `storage/db/` panics on `Db`'s one `rusqlite::Connection`
+    /// (`expect("db mutex poisoned")`, with its `WHY THIS FILE PANICS` header); this store
+    /// is on the PANICKING side, for the reason its own header gives — it holds the ONLY
+    /// readable copy of the vault key for the process, and there is no per-key
+    /// independence to preserve here even though the data is keyed: one panicked writer
+    /// under owner `X` leaves `X`'s entry exactly as a panic mid-`HashMap::insert` left it,
+    /// and the map is the process's whole copy.
+    ///
+    /// ⚠ **AND THE RECOVERING SHAPE IS NOT MERELY QUIET, it is WRONG HERE.** `get`'s old
+    /// `if let Ok(…)` answered `None` on a poisoned lock, and `None` is this store's
+    /// "never enrolled in this process" answer — the one `commands/lever::sync` branches
+    /// on to say "this is a restart, run the enrolment form again". A poisoned map is a
+    /// DIFFERENT fact, and answering `None` for it sends the caller down a path whose
+    /// remedy is to re-enrol forever. `put`'s old shape was worse: it returned `Ok` with
+    /// the key NOT stored, so an enrolment reported success and the caller sealed records
+    /// under no key at all.
+    ///
+    /// `len`, `Debug` and the test-only `forget` deliberately stay poison-TOLERANT, and
+    /// the reason is stated rather than left to a reader to infer: `len` reads
+    /// `map(|keys| keys.len()).unwrap_or(0)`, which is `PoisonError::map`'s ERROR arm, so
+    /// on a poisoned lock it answers `0` — a sentinel, not a count — and it is a
+    /// diagnostic that must not be the thing that fails. `forget` is `#[cfg(test)]` for
+    /// the same reason, spelled at its own doc.
+    ///
+    /// ⚠ AND THIS IS A PRIVATE HELPER, not a second panic site: the rationale this repo's
+    /// rule asks for lives HERE, once, and the message carries it so the sentence a
+    /// supporter reads names the resource rather than just "poisoned".
+    fn keys_locked(&self) -> std::sync::MutexGuard<'_, HashMap<String, [u8; VAULT_KEY_SIZE]>> {
+        self.keys.lock().expect(
+            "vault key store mutex poisoned — the map holds this process's ONLY readable copy \
+             of the vault key (the sealed row on lever's server is the only other one), and a \
+             panic mid-write can leave it half-mutated, so this one shared resource is refused \
+             rather than read: AGENTS.md's poisoned-mutex rule, `storage/db`'s precedent",
+        )
     }
 
     /// How many users' keys this process holds. Never the keys themselves.
@@ -155,6 +220,24 @@ impl VaultKeyStore {
     /// Whether no user's key is held.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// ⚠ **THE LOCK THIS STORE'S KEYS ARE UNDER — and it is a TEST DOOR AND NOT A
+    /// PRODUCTION ONE.**
+    ///
+    /// A poisoned-lock arm cannot be driven through any of the verbs above: `put` and `get`
+    /// now refuse a poisoned map, and `len` answers `0` through the poison. So the one test
+    /// that has to MAKE the lock unusable needs the lock itself, and the guard it needs is
+    /// not `Send` — the door returns the field so the test can take the guard, move it into
+    /// a caught scope and let the panic drop it there, which is the only route that actually
+    /// poisons (the two that do not work are recorded in that test).
+    ///
+    /// It carries no behaviour, and its callers are
+    /// `a_poisoned_key_store_refuses_to_drop_a_key_or_answer_as_if_none_held_one`, which
+    /// asserts the premise through `is_poisoned()` before it reads either arm.
+    #[cfg(test)]
+    pub(crate) fn keys(&self) -> &Mutex<HashMap<String, [u8; VAULT_KEY_SIZE]>> {
+        &self.keys
     }
 }
 
@@ -805,6 +888,10 @@ pub fn install_vaulter() {
 /// slot needs: `commands::lever::tests::sync` drives
 /// `a_session_with_no_held_key_refuses_even_when_the_row_says_enrolled`, and the state it
 /// needs is "the row says enrolled and this process holds nothing", which is every restart.
+///
+/// `#[cfg(test)]` AND NOT PRODUCTION, on the reason [`VaultKeyStore::forget`] gives: a door
+/// with no production caller is the write-only shape, and this one's only callers are the
+/// two restart-state fixtures.
 #[cfg(test)]
 pub fn forget_vault_key(user_id: &str) {
     vault_keys().forget(user_id);

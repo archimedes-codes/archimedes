@@ -1023,6 +1023,101 @@ fn the_store_is_keyed_on_the_owner_and_its_debug_cannot_print_a_key() {
     assert_eq!(store.len(), 1);
 }
 
+/// ⚠ **THE POISON RULE, on the one store whose dropped write is the finding this pin is
+/// about: a POISONED LOCK IS A PANIC, never a silently-`Ok` write and never a
+/// silently-`None` read.**
+///
+/// THE DISCRIMINATOR IS AGENTS.md's, and it is a fact about the data rather than a
+/// preference: recover with `unwrap_or_else(|p| p.into_inner())` when the lock guards
+/// INDEPENDENT PER-KEY rows, panic when it guards a SINGLE shared resource a panic may
+/// have left unusable. The session registry recovers; `storage/db/` panics; this store is
+/// on the panicking side for the reason its own header gives — it holds the ONLY
+/// readable copy of the vault key for the process, keyed on the owner, and there is no
+/// per-key independence to preserve: one panicked writer under owner `X` and the map's
+/// contents for `X` are exactly the state a panic mid-`HashMap::insert` leaves behind.
+///
+/// THE TWO HALVES ARE ONE CLAIM, and `get`'s half is the quieter one: answering `None` on
+/// a poisoned lock sends the caller down the "never enrolled" path — `commands/lever::sync`
+/// reads it exactly that way and answers `NotEnrolled` — which is the same
+/// silent-wrong-answer class as the `Ok` that dropped the write, and worse than it,
+/// because a `None` here is indistinguishable from a restart.
+///
+/// EACH HALF'S `catch_unwind` IS ALSO THE PROOF THAT THE ARM RUNS: a `put` that ignored
+/// the poison and a `get` that ignored it would both pass the `is_err()` half of their
+/// assertion vacuously, so the `Err` is asserted before the sentence is read.
+#[test]
+fn a_poisoned_key_store_refuses_to_drop_a_key_or_answer_as_if_none_held_one() {
+    // ── THE PREMISE, and reaching it is the expensive half of this pin. Two routes were
+    // tried first and BOTH lie, measured rather than assumed:
+    //
+    //   * MOVING THE GUARD TO ANOTHER THREAD cannot work at all — a `MutexGuard` is not
+    //     `Send`, which is the same fact this type's `put` doc gives for why the lock is
+    //     taken on a `&self`.
+    //   * A DOUBLE acquisition does not poison either: `Guard::drop` runs `Flag::done` with
+    //     `panicking = false`, so it is a no-op. Measured.
+    //
+    // What DOES poison, and this was measured too: a `panic!` caught by `catch_unwind` on
+    // the SAME thread, with the guard MOVED INTO the caught scope. `std` poisons when the
+    // unwinding guard drops while `thread::panicking()` is true, and libtest's own hook does
+    // not suppress it — a value that outlives the caught panic is NOT dropped by it, which is
+    // the shape `agent/harness/store.rs` and `agent/session/naming.rs` use for the same
+    // reason. A plain local guard would have left the lock clean.
+    let store = VaultKeyStore::new();
+    store.put(OWNER, fixture_key());
+    {
+        let taken = store.keys().lock().expect("a clean guard");
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _held = taken;
+            panic!("an assertion fails while the key map is held");
+        }));
+        assert!(
+            panicked.is_err(),
+            "the caught scope really panicked while it held the guard"
+        );
+    }
+    assert!(
+        store.keys().is_poisoned(),
+        "the premise: a real panic left the key map poisoned, which is the state the two arms \
+         below read"
+    );
+
+    // ── THE WRITE. The old shape was `if let Ok(mut keys) = … { insert }`, so the
+    // enrolment returned `Ok` with the key NOT stored — the store then held no readable
+    // copy and the caller sealed records under no key at all.
+    let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        store.put("usr_poison_probe", fixture_key());
+    }));
+    assert!(
+        written.is_err(),
+        "⚠ A POISONED LOCK IS A PANIC ON THE WRITE, and never an `Ok` that dropped the key: \
+         the key map holds this process's only readable copy, so an enrolment that answered \
+         success without storing it left the caller to seal under no key at all"
+    );
+
+    // ── THE READ. `None` is the "never enrolled" answer and it must not be reachable
+    // from a lock state that says something else happened.
+    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| store.get(OWNER)));
+    assert!(
+        read.is_err(),
+        "⚠ AND A POISONED LOCK IS A PANIC ON THE READ TOO, never a `None`: `None` answers \
+         \"this process never held a key\", which is the restart path, and a poisoned map is \
+         a DIFFERENT fact — one a caller that read it as a restart would retry forever"
+    );
+
+    // ── THE COUNT, spelled out rather than left to a reader to infer, because it is the
+    // reason `len` and `Debug` stay poison-TOLERANT while `get` does not: `len` reads
+    // `map(|keys| keys.len()).unwrap_or(0)`, which is `PoisonError::map`'s ERROR arm, so on
+    // a poisoned lock it answers `0` and NOT the real count. A caller that read `len()` as a
+    // count would be reading a sentinel; `get` answers a question about a KEY and has no
+    // sentinel to fall back on, which is why it panics instead.
+    assert_eq!(
+        store.len(),
+        0,
+        "`len` reads the ERROR arm of `map`, so a poisoned map answers `0` and not the count \
+         — stated here so a reader does not \"fix\" it into a panic on a diagnostic path"
+    );
+}
+
 /// [`set_vault_key`] HANDS BACK THE STORE THAT WON, so a caller never holds a losing
 /// `Arc` and reads a store nobody writes — the vacuous-green shape a test of the seam
 /// must not be able to land in.

@@ -577,3 +577,314 @@ fn a_hand_written_message_parts_list_is_a_different_record_and_the_equality_does
         "and it is SHORTER, which is what makes it a different string rather than a longer one"
     );
 }
+
+// ── the PARK DRAIN'S TWO RULES ───────────────────────────────────────────────
+//
+// ⚠ THESE TWO LIVE HERE AND NOT IN `tests/apply.rs`, and the reason is that `drain_park` is
+// an ENGINE method and this file is the engine's test child: its header already names
+// `SyncEngine::drain_park`, `engine.rs` is at 758 code lines against the 800 production
+// gate, and the two rules below are the two the drain gets wrong SILENTLY. The fixture
+// above already builds the sealed rows a drain re-opens, so the drain's pins sit beside
+// the grammar they were written for rather than in a file whose subject is `apply_pulled`.
+//
+// 1. **THE PARKED ROW'S `kind` COLUMN IS LOAD-BEARING.** `take_parked` reads it and a test
+//    pins its round-trip, so it is no longer write-only at the table — but the drain used to
+//    compute `let _ = kind;` and dispatch on the OPENED payload's kind instead, which is the
+//    trap: a future reader would conclude the column is decoration. It is not. A row whose
+//    stored kind disagrees with its payload is REFUSED rather than applied under the other
+//    kind, because applying it writes cells into a table they were never meant for.
+// 2. **THE PARK CARRIES NO WIRE `updated_at`, so the drain's conflict sentinel is `i64::MAX`
+//    — "newer than anything", which APPLIES — AND NOT `i64::MIN`, which reads as INFINITELY
+//    OLD and makes every local edit of that card a permanent conflict.**
+
+/// A `tasks` row's cells over `space_path`, as 6a's reader hands them over.
+///
+/// ⚠ `stage_slug` IS `"todo"`, which is NOT one of the five default stage slugs
+/// (`backlog`, `research`, `approved`, `doing`, `done`) — `tasks.stage_slug` is `NOT NULL`
+/// with NO foreign key, so a card whose stage names no row is ordinary data at these sizes
+/// and the fixture does not have to seed a stage to park one. That is a property of the
+/// SCHEMA rather than a convenience, and it is why both pins below can park a card without
+/// first arranging a board.
+fn drain_task_cells(
+    id: &str,
+    space_path: &str,
+    updated_at: i64,
+) -> Vec<(String, serde_json::Value)> {
+    vec![
+        ("id".to_string(), serde_json::json!(id)),
+        ("space_path".to_string(), serde_json::json!(space_path)),
+        ("number".to_string(), serde_json::json!(42)),
+        ("title".to_string(), serde_json::json!("Parked card")),
+        ("body".to_string(), serde_json::Value::Null),
+        ("spec_path".to_string(), serde_json::Value::Null),
+        ("stage_slug".to_string(), serde_json::json!("todo")),
+        ("sort_order".to_string(), serde_json::json!(99)),
+        (
+            "created_at".to_string(),
+            serde_json::json!(1_700_000_000_000i64),
+        ),
+        ("updated_at".to_string(), serde_json::json!(updated_at)),
+        ("tags".to_string(), serde_json::Value::Null),
+    ]
+}
+
+/// Seal `components`/`cells` as a wire record under `kind`, and PARK the SEALED blob under
+/// `stored_kind` — which is the disagreement the first pin below is about.
+///
+/// `CorpusRow`'s own kind is the one the ENVELOPE carries and the one `open_payload` reads
+/// back, so a record sealed as `RecordKind::Task` and parked under `RecordKind::Session` is a
+/// row whose two kinds disagree: the column says one table and the payload says another.
+///
+/// THE WRITE GOES THROUGH `Db::park_on` AND AN INDEPENDENT CONNECTION, and both halves are
+/// forced rather than chosen: `Db::park` takes the kind and SPELLS it itself, so it cannot
+/// write a disagreeing row, and the connection mutex is NOT reentrant, so a writer that took
+/// `Db`'s own connection while a drain held it would deadlock rather than double-write. An
+/// independent connection is the shape `an_unparseable_updated_at_is_no_conflict_and_never_
+/// infinitely_old` uses to move a local clock, and it adds no production verb for a test.
+fn park_under(
+    db: &Db,
+    key: &[u8; crypto::VAULT_KEY_SIZE],
+    kind: RecordKind,
+    stored_kind: RecordKind,
+    components: &[String],
+    cells: Vec<(String, serde_json::Value)>,
+) -> String {
+    let row = crate::lever::sync::seal::CorpusRow::of(kind, components.to_vec(), cells);
+    let record_id = row.record_id().expect("the fixture row yields an id");
+    let payload = row
+        .seal_under(USER, key, &record_id)
+        .expect("the fixture row seals");
+    let spelled = serde_json::to_string(&stored_kind).expect("a kind spells");
+    let conn = rusqlite::Connection::open(db.path()).expect("an independent connection");
+    Db::park_on(
+        &conn,
+        &record_id,
+        &spelled,
+        &base64::engine::general_purpose::STANDARD.encode(payload),
+    )
+    .expect("the park writes");
+    record_id
+}
+
+/// ⚠ **A PARKED ROW WHOSE STORED `kind` DISAGREES WITH ITS PAYLOAD IS REFUSED — so the
+/// column is LOAD-BEARING and not decoration.**
+///
+/// THE DEFECT IT PINS: `drain_park` computed `let _ = kind;` and dispatched on `opened.kind`.
+/// The column was read by `take_parked` and round-trip-pinned, so it was no longer write-only
+/// at the table — but the drain ignored it, and the trap is that a future reader would
+/// conclude the column is decoration and stop maintaining it. It is not: a row whose kind
+/// disagrees with its opened payload is a row this build cannot say what it IS, and applying
+/// it under the other kind writes cells into a table they were never meant for.
+///
+/// THE REFUSAL IS A `drop_parked`, and the reason is bounded rather than permanent: the row
+/// can never become applicable, because the disagreement is in the row and not in a parent
+/// that might arrive. That is exactly the arm `drop_parked`'s doc names — "a shape its own
+/// writer refuses".
+#[tokio::test]
+async fn a_parked_row_whose_stored_kind_disagrees_with_its_payload_is_refused() {
+    let server = tombstone_server().await;
+    let dir = tempfile::TempDir::new().expect("a temp dir");
+    let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+    let key = test_key();
+
+    // (1) THE PREMISE: a row sealed as a `task` but PARKED under `session`'s kind.
+    let space = "/home/tester/Coding/park-kind-fixture";
+    let record_id = park_under(
+        &db,
+        &key,
+        RecordKind::Task,
+        RecordKind::Session,
+        &[space.to_string(), "tsk_parked_kind".to_string()],
+        drain_task_cells("tsk_parked_kind", space, 1_700_000_000_000),
+    );
+    let parked = db.take_parked().expect("the park reads");
+    assert_eq!(
+        parked.len(),
+        1,
+        "the premise: one row is parked, under `session`'s spelling"
+    );
+    assert_eq!(
+        parked[0].0, record_id,
+        "… under the id the record was sealed under"
+    );
+    assert_eq!(
+        parked[0].1,
+        RecordKind::Session,
+        "… and the COLUMN says `session` while the payload says `task`, which is the \
+         disagreement the drain has to refuse"
+    );
+
+    // (2) THE DRAIN. The lever server is never reached: a refusal is a local fact.
+    let lever = client(&server);
+    let engine = SyncEngine::new(&db, &lever, USER, key);
+    let drained = engine.drain_park().await.expect("the drain runs");
+
+    assert_eq!(
+        drained, 0,
+        "nothing was applied — a row whose two kinds disagree is not a row this build can say \
+         what it is"
+    );
+    assert!(
+        db.take_parked().expect("the park reads").is_empty(),
+        "the row was REFUSED and cleared rather than parked forever: the disagreement is in the \
+         row and no parent can ever arrive to fix it"
+    );
+    let tasks = db
+        .tasks_page_for_sync("", 100)
+        .expect("the board reads")
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect::<Vec<String>>();
+    assert!(
+        !tasks.iter().any(|id| id == "tsk_parked_kind"),
+        "and NO CARD WAS WRITTEN: applying a `task` payload because the PAYLOAD said so, while \
+         the column said `session`, is the silent-wrong-table write this pin refuses. Board: \
+         {tasks:?}"
+    );
+    assert!(
+        !server
+            .received_requests()
+            .await
+            .expect("requests")
+            .iter()
+            .any(|request| request.method.as_str() == "POST"),
+        "and the refusal spent no request — it is a fact about a local row"
+    );
+}
+
+/// ⚠ **THE PARK CARRIES NO WIRE `updated_at`, so the drain's conflict sentinel is `i64::MAX`
+/// AND NOT `i64::MIN` — and the difference is a queue that never drains.**
+///
+/// THE SENTINEL IS THE ONLY CLOCK THE DRAIN HAS. `apply_task` compares `pulled < local`, so
+/// the sentinel decides whether a local edit wins: `i64::MIN` loses to every local stamp ever
+/// written, the record is reported as a CONFLICT, the local row is marked dirty and pushed
+/// back out, and the queue never drains — the stuck-queue outcome the plan forbids. `i64::MAX`
+/// beats every local stamp, the record applies, and the outcome is bounded (one wrong write,
+/// recoverable by the next pull) rather than permanent.
+///
+/// THE LOCAL CLOCK IS PUSHED INTO THE FUTURE SO THE TWO SENTINELS DISAGREE MEASURABLY: a
+/// stamp of `1_900_000_000_000` beats a record stamped `1_700_000_000_000`, so `i64::MIN`
+/// conflicts and `i64::MAX` applies. A fixture whose local clock were behind the record would
+/// pass under BOTH sentinels and pin nothing.
+///
+/// THIS IS THE SAME SENTINEL `rfc3339_to_epoch_millis`'s FAILURE ARM uses. The comment at the
+/// drain used to claim the two were symmetric; they are not, and the reason is spelled at
+/// both ends so the next reader does not "fix" it back.
+#[tokio::test]
+async fn a_parked_task_with_no_wire_stamp_applies_over_a_local_edit_the_min_sentinel_would_lose() {
+    let server = tombstone_server().await;
+    let dir = tempfile::TempDir::new().expect("a temp dir");
+    let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+    let key = test_key();
+
+    // (1) THE LOCAL CARD, and its clock is pushed FAR AHEAD of the record's.
+    //
+    // ⚠ THE CARD IS MADE BY INSERTING IT DIRECTLY, and not through `create_task`, because
+    // `create_task` MARKS ITS ROW DIRTY — and a cycle that pushes the card back out would
+    // empty the queue and make "no conflict marked anything" a claim this fixture could not
+    // keep. A hand-written row is the honest shape here: `apply_task` needs a row in `tasks`
+    // with a clock, and nothing else.
+    let space = "/home/tester/Coding/park-sentinel-fixture";
+    let card_id = "tsk_parked_sentinel";
+    {
+        let conn = rusqlite::Connection::open(db.path()).expect("an independent connection");
+        let written = conn
+            .execute(
+                "INSERT INTO tasks (id, space_path, number, title, stage_slug, sort_order, \
+                 created_at, updated_at)
+                 VALUES (?1, ?2, 1, 'Local card', 'todo', 0, 1_700_000_000_000, \
+                 1_900_000_000_000)",
+                rusqlite::params![card_id, space],
+            )
+            .expect("the local card writes");
+        assert_eq!(written, 1, "the local card really landed");
+    }
+
+    // (2) THE PARKED RECORD, sealed as a `task` and parked under its OWN kind — the agreement
+    // case, so this pin is about the sentinel and not about the refusal above.
+    let _parked_id = park_under(
+        &db,
+        &key,
+        RecordKind::Task,
+        RecordKind::Task,
+        &[space.to_string(), card_id.to_string()],
+        drain_task_cells(card_id, space, 1_700_000_000_000),
+    );
+
+    // (3) THE DRAIN.
+    let lever = client(&server);
+    let engine = SyncEngine::new(&db, &lever, USER, key);
+    let drained = engine.drain_park().await.expect("the drain runs");
+
+    // ⚠ THE FIRST ASSERTION IS THE ONE THIS PIN IS ABOUT, and the three after it are the
+    // witnesses that make a `0` diagnosable rather than mysterious: a row still PARKED means
+    // the drain refused it, a board whose title is still `Local card` means the write ran and
+    // reported `Conflict` — the `i64::MIN` outcome — and a NON-EMPTY queue means a conflict
+    // marked the local row dirty, which is the stuck-queue outcome either way.
+    //
+    // ⚠ AND THE WITNESSES ARE READ **BEFORE** THE FIRST ASSERTION RUNS, which is the only
+    // reason this failure is diagnosable at all: `drain_park` returns `still_missing.len()`
+    // and not "how many rows it wrote", so a `Conflict` arm clears the row and reports nothing.
+    // An assertion that read the park AFTER a failing `assert_eq!` would have printed an empty
+    // park and a written card — the exact opposite of the state that failed.
+    let still_parked = db.take_parked().expect("the park reads");
+    let board = db.tasks_page_for_sync("", 100).expect("the board reads");
+    let titles = board
+        .iter()
+        .map(|(id, cells)| {
+            let title = cells
+                .iter()
+                .find(|(name, _)| name == "title")
+                .and_then(|(_, value)| value.as_str())
+                .unwrap_or("?");
+            format!("{id}={title}")
+        })
+        .collect::<Vec<String>>();
+    let queue = db.take_dirty(100).expect("the queue reads");
+
+    assert_eq!(
+        drained, 1,
+        "⚠ THE PARKED RECORD APPLIED even though the local row's clock is ahead of every real \
+         stamp. The park carries no wire `updated_at`, so the sentinel has to land on the side \
+         that APPLIES, and `i64::MIN` reads as INFINITELY OLD — it loses to \
+         1_900_000_000_000, reports a CONFLICT, marks the local row dirty and pushes it back \
+         out every cycle, and the queue never drains. park={still_parked:?} board={titles:?} \
+         queue={queue:?}"
+    );
+    assert!(
+        still_parked.is_empty(),
+        "and the parked row is cleared, because it was applied: {still_parked:?}"
+    );
+    assert!(
+        !queue.iter().any(|(id, _)| id.starts_with("task")),
+        "⚠ AND NO `task` ROW WAS MARKED DIRTY: a conflict marks the local row under its RECORD \
+         id and it goes back out on every cycle, which is the stuck-queue outcome `i64::MIN` \
+         would produce. Queue: {queue:?}"
+    );
+    let title = board
+        .iter()
+        .find(|(id, _)| *id == card_id)
+        .and_then(|(_, cells)| {
+            cells
+                .iter()
+                .find(|(name, _)| name == "title")
+                .and_then(|(_, value)| value.as_str())
+                .map(str::to_string)
+        });
+
+    assert_eq!(
+        title.as_deref(),
+        Some("Parked card"),
+        "the record's own title is what landed, which is the `applied` this pin counted — the \
+         board after the drain is {titles:?}"
+    );
+    assert!(
+        !server
+            .received_requests()
+            .await
+            .expect("requests")
+            .iter()
+            .any(|request| request.method.as_str() == "POST"),
+        "and the drain spent no request — applying a parked row is a local write"
+    );
+}

@@ -227,6 +227,56 @@ impl<'a> SyncEngine<'a> {
         self.push_tombstone_for_parts(kind, &["", session_id]).await
     }
 
+    /// ⚠ **THIS METHOD HAS ZERO PRODUCTION CALLERS, AND THE REASON IS A DDL DECISION THIS
+    /// BRANCH HAS NOT BEEN GIVEN.** It is recorded here rather than "fixed" with a half-wired
+    /// marker, because a `LeverMarker::deleted` field nothing reads is the write-only shape the
+    /// findings on this branch keep turning up.
+    ///
+    /// THE SHAPE OF THE GAP. A delete made on THIS device has to leave as a tombstone, and the
+    /// engine's push half reads its queue from `lever_dirty` — a table whose columns are
+    /// `(record_id, kind, marked_at)`. There is no column that says "this row is GONE", so a
+    /// delete cannot be queued: the row it names is already deleted, `cells_for` answers no row
+    /// for it, and the cycle counts it as [`SyncCycle::gone`] and clears the marker — which is
+    /// the right answer for a spent EDIT and the wrong one for a delete nobody has sent. So
+    /// device B keeps the row and its next cycle pushes it back.
+    ///
+    /// WHAT THAT COSTS TODAY, measured rather than assumed: **a resurrection on the far side,
+    /// not corruption.** `68ea3b35` fixed the PULL half — a tombstone that arrives now deletes
+    /// the local row, is counted in [`ApplyOutcome::deleted`], stays out of `landed`, and a
+    /// tombstone that acted on nothing is `refused` rather than `skipped` — and a row that is
+    /// pushed back is a normal UPSERT, not a bad write. So this is a MISSING FEATURE rather than
+    /// data loss, and the honest interim is that the panel says deletes do not propagate.
+    ///
+    /// WHY NOT THE THREE OBVIOUS REMEDIES:
+    ///
+    ///   * **A `lever_dirty` column for the deletion.** `kind` already stores a serde spelling
+    ///     and `RecordKind` is a closed enum, so a deletion would need a SENTINEL SPELLING — the
+    ///     fragile-string trap `lever_dirty.rs`'s header exists to refuse, and the round-trip
+    ///     test at `storage/db/tests/lever_dirty.rs` is the pin on it. Rejected.
+    ///   * **A separate small table.** Legitimate, and it needs a ledger bump
+    ///     (`scripts/file-size-baseline.txt` carries `storage/db/mod.rs` at 832 code lines with
+    ///     zero headroom) plus a justification. That is a DDL decision on a database an
+    ///     installed user already has, and it is a PRODUCT call about which deletes propagate,
+    ///     not an implementation one — see the triage below.
+    ///   * **Marking every DELETE site.** The nine sites are not nine user deletes. Of them,
+    ///     the ones that ARE "the user deleted this" are `sessions.rs::delete_session` (the
+    ///     panel's delete), `stages.rs::delete_stage` (a column delete),
+    ///     `messages.rs::rewind_session_messages` (a rewind the user asked for) and
+    ///     `scratchpad.rs::claim_scratchpad_session` (an eviction — a delete the user did not ask
+    ///     for, though it is a delete of a row the user never asked to keep). The rest are NOT:
+    ///     `messages.rs::clear_native_messages` is a RESUME-PATH rewrite whose rows are
+    ///     immediately re-inserted, `retention.rs`'s two prunes are an AGE/SWEEP trim that keeps
+    ///     each child's newest row, `scratchpad.rs::promote_scratchpad_session` deletes a LINK
+    ///     row, and `mod.rs`'s migration `DELETE FROM sessions` reclaims rows from a dropped
+    ///     column. Marking those would push tombstones the user never asked for — a delete the
+    ///     far side cannot undo, because lever has no delete verb and no GC.
+    ///
+    /// SO THE SMALLEST HONEST THING IS THIS RECORD: the wire grammar is finished, tested and
+    /// ready (ADR 0150, `sync/tests/tombstone.rs`), the PULL half is finished, and the
+    /// LOCAL-DELETE half is a feature that needs a DDL decision and a product triage before it
+    /// can be built. Building half of it would put an unconsumed field in `LeverMarker` and a
+    /// dead verb behind it, which is the trap rather than the fix.
+    ///
     /// ⚠ THE DELETE'S RECORD ID IS THE DELETED ROW'S OWN, built from the row's OWN parts —
     /// **and this method normalises NOTHING**.
     ///
@@ -824,7 +874,7 @@ impl<'a> SyncEngine<'a> {
         // THE RE-OPENED ROWS GO BACK THROUGH `apply_pulled`, which is the same path a
         // fresh page takes — so a drained record lands with the same kind order, the same
         // never-write columns and the same conflict rule as one that arrived today.
-        let mut still_missing: Vec<String> = Vec::new();
+        let mut applied = 0usize;
         for (record_id, kind, payload) in parked {
             let attempts = self.db.parked_attempts(&record_id)?.unwrap_or(0);
             if attempts >= crate::storage::PARK_ATTEMPT_CAP {
@@ -874,20 +924,65 @@ impl<'a> SyncEngine<'a> {
                     continue;
                 }
             };
-            let _ = kind;
+            // ⚠ THE STORED `kind` IS **LOAD-BEARING** AND NOT DECORATION, and this is the
+            // line that makes that a fact rather than a comment. `take_parked` reads the
+            // column and `storage/db/tests/lever_dirty.rs` pins its round-trip, so it was
+            // never write-only at the table — but this drain used to compute `let _ = kind;`
+            // and dispatch on `opened.kind`, which is the trap the finding was about: a
+            // future reader would conclude the column is decoration and stop maintaining it.
+            //
+            // THE TWO KINDS ARE THE SAME VALUE ON EVERY ROW THIS TREE WRITES — `park` takes
+            // the kind and spells it into the column, and `CorpusRow`'s kind is the one the
+            // envelope carries — so the check costs nothing today. What it buys is the row a
+            // FUTURE writer produces by misspelling one of the two: a `task` payload parked
+            // under `session`'s kind would otherwise be applied as a `task` because the
+            // payload said so, writing a card into `tasks` from a row whose own table said
+            // `sessions`.
+            //
+            // THE REFUSAL IS A `drop_parked`, and the reason is bounded rather than
+            // permanent: the disagreement is IN the row, so no parent can ever arrive to fix
+            // it and retrying every cycle is a permanent cost with no path to success. That
+            // is the arm `drop_parked`'s doc already names — "a shape its own writer
+            // refuses" — and the log carries the id and both spellings, never the blob.
+            let stored = serde_json::to_string(&kind).unwrap_or_else(|_| "?".to_string());
+            let opened_kind =
+                serde_json::to_string(&opened.kind).unwrap_or_else(|_| "?".to_string());
+            if stored != opened_kind {
+                crate::agent::debuglog::log(&format!(
+                    "lever: parked record `{record_id}` was REFUSED — its `kind` column says \
+                     `{stored}` and the payload it opens says `{opened_kind}`, so this build \
+                     cannot say which table the row belongs to; dropped rather than applied \
+                     under the other kind"
+                ));
+                self.db.drop_parked(&record_id, attempts)?;
+                continue;
+            }
             let write = match opened.kind {
                 RecordKind::Session => self.db.apply_session(&cells),
                 RecordKind::Message => self.db.apply_message(&cells),
                 RecordKind::NativeMessage => self.db.apply_native_message(&cells),
                 RecordKind::Stage => self.db.apply_stage(&cells),
                 RecordKind::Task | RecordKind::TaskArtifact => {
-                    // THE PARK CARRIES NO WIRE `updated_at`, so the conflict comparison
-                    // has no clock to compare against and the arm is "no conflict" —
-                    // [`crate::lever::sync::apply::rfc3339_to_epoch_millis`]'s own
-                    // failure arm, reached by not having a stamp at all. The local row
-                    // wins on its own clock only, and a park that outlives a local edit
-                    // is a record the user edited twice.
-                    let conflict_clock = i64::MIN;
+                    // THE PARK CARRIES NO WIRE `updated_at`, so the conflict comparison has no
+                    // clock to compare against and the sentinel is the arm
+                    // [`crate::lever::sync::apply::rfc3339_to_epoch_millis`]'s OWN failure arm
+                    // reaches: **`i64::MAX`, "newer than anything", which APPLIES.**
+                    //
+                    // ⚠ AND THE SYMMETRY A COMMENT HERE USED TO CLAIM **DOES NOT EXIST**. It
+                    // read "`i64::MIN` … reached by not having a stamp at all", which is the
+                    // opposite of what `i64::MIN` means to the comparison every writer in this
+                    // file makes — `pulled < local` (`storage/db/lever_apply.rs`, both the
+                    // `task` and the `task_artifact` arm). `i64::MIN` reads as INFINITELY OLD,
+                    // so it loses to EVERY local stamp ever written: the record is reported as
+                    // a CONFLICT, the local row is marked dirty and pushed back out, and the
+                    // queue never drains. A reader following that sentence would reintroduce
+                    // exactly the stuck-queue outcome this repo's plan forbids, which is why
+                    // the sentinel is named here and the reason is spelled at both ends.
+                    //
+                    // `i64::MAX` is bounded in a way `i64::MIN` is not: it applies the record,
+                    // which is one wrong write the next pull can repair, rather than a record
+                    // that conflicts forever.
+                    let conflict_clock = i64::MAX;
                     if opened.kind == RecordKind::Task {
                         self.db.apply_task(&cells, conflict_clock)
                     } else {
@@ -897,6 +992,7 @@ impl<'a> SyncEngine<'a> {
             };
             match write {
                 Ok(ApplyWrite::Written { .. }) => {
+                    applied += 1;
                     self.db.clear_parked(&[record_id.as_str()])?;
                 }
                 Ok(ApplyWrite::Conflict { .. }) => {
@@ -912,8 +1008,14 @@ impl<'a> SyncEngine<'a> {
                 }
                 Ok(ApplyWrite::Parked) => {
                     // STILL no parent. One more attempt, and the row stays.
+                    //
+                    // ⚠ THE ID IS NO LONGER COLLECTED, and the reason is that the count below
+                    // is "how many rows APPLIED" rather than "how many are still waiting", so a
+                    // vector of the waiting ones had no reader. `bump_parked_attempts` is the
+                    // whole of this arm: the row stays parked, its attempt count moves, and the
+                    // cap retires it from the re-open set once it reaches
+                    // [`crate::storage::PARK_ATTEMPT_CAP`].
                     self.db.bump_parked_attempts(&record_id)?;
-                    still_missing.push(record_id);
                 }
                 Ok(ApplyWrite::Rejected(reason)) => {
                     crate::agent::debuglog::log(&format!(
@@ -930,7 +1032,22 @@ impl<'a> SyncEngine<'a> {
                 }
             }
         }
-        Ok(still_missing.len())
+        // ⚠ **THE COUNT IS THE ROWS THAT APPLIED, AND NOT THE ROWS STILL WAITING FOR A
+        // PARENT** — and the difference is a finding of its own, because the old shape
+        // returned `still_missing.len()`, which is the OPPOSITE number: it reported every
+        // record the drain LANDED as nothing and every record still parked as progress.
+        //
+        // The two are different facts and a caller reports them differently: a row whose
+        // parent ARRIVED is a record this cycle LANDED, and a row whose parent has NOT is a
+        // record still waiting. A `0` here with a full park means the drain did nothing; a
+        // `1` with an empty park and a written row means it did — which is the only pair of
+        // figures that says which.
+        //
+        // `parked_drained` on [`SyncCycle`] is documented as "how many records the park drain
+        // APPLIED", so this is the count that word means. A row that was REFUSED, DROPPED or
+        // cleared because its local row is gone is not an application either, and it is not
+        // counted here: the count is the `Written` arm and nothing else.
+        Ok(applied)
     }
 
     /// Walk the six corpus tables, keyset-paged, ONE PAGE AT A TIME — see [`walk`].
