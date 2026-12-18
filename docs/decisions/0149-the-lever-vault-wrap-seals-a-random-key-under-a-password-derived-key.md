@@ -44,7 +44,7 @@ becomes the blob's own first twelve bytes.
 **The AAD is `build_record_aad(user_id, "vault")`.** This REUSES the layout lever and the browser
 already implement — `0x01 ‖ uint32-be(len(user)) ‖ user ‖ uint32-be(len(record)) ‖ record`, both
 prefixes in BYTES (`crypto.rs::build_record_aad`, `internal/sync/vault.go:511-519`,
-`internal/web/static/sync.js:205-221`) — with the record slot carrying a FIXED MARKER instead of a
+`internal/web/static/sync.js:205-220`) — with the record slot carrying a FIXED MARKER instead of a
 record id. One builder, `build_vault_aad(user_id)`, so the two cannot drift; a drift is not a
 readable diagnostic, it is an authentication failure on every wrap this install has ever written.
 
@@ -107,10 +107,13 @@ change later.
 | **Re-derive `WK` from the password instead of generating it** | REJECTED | It is the derived-key shape by another name, and it additionally makes `WK`'s lifetime equal to the password's: a password change would silently orphan every sealed record, and there is no delete verb on the server to clean up after. |
 | **Rotate `kdf_salt` when a wrap is first written** | REJECTED | A first write has a salt already (`GET /v1/sync/vault` returns it, and `kdf_salt` is NOT NULL from the row's creation). Regenerating it here would orphan every derivation keyed on the old one, which is exactly what `0007` forbids. |
 
-## The two limits, stated plainly
+## The three limits, stated plainly
 
-Both are true of this build, neither is a defect of the shape, and both are the kind of sentence
-that gets forgotten by the next reader:
+All three are true of this build, none is a defect of the shape, and all three are the kind of sentence
+that gets forgotten by the next reader. The count was **two** until a re-enrolment was refused
+after this ADR's first implementation; the third item arrived with that decision and the heading
+was never moved, so it read "two" over a list numbered 1, 3, 2. Corrected here, no other file
+cites these by number.
 
 1. **The wrapped key is UNREADABLE BY ANY CLIENT TODAY.** `VaultRead` has four fields —
    `kdf_params`, `kdf_version`, `kdf_salt`, `has_vault_key` — and **none of them is the blob**. lever
@@ -119,6 +122,17 @@ that gets forgotten by the next reader:
    back to it from this client. A **delivery route is a follow-up card**, not part of this one:
    until it exists, `vault_unwrap` is exercised by this repo's own tests and by whatever the follow-up
    wires up, and a second device cannot restore the vault key from lever.
+2. **THE SHIPPED BROWSER PAGE STILL CANNOT OPEN A WRAP.** `internal/web/static/sync.js` never reads
+   `wrapped_key` — verified at lever `577e911`: `grep -c wrapped_key internal/web/static/sync.js`
+   returns **0**, so the file contains the identifier *nowhere*, not even in a comment (an earlier
+   draft of this paragraph claimed the matches "match only comments", which is a weaker claim that
+   happens to be true of a file which has none at all).
+   `unlock()` (`:279-419`) derives the record key from the password and goes straight to opening
+   records. The file's own prose at `:276` says what it is — "so what this derives is the key a
+   DEVICE already wrapped, from the password the" — and a human with no wrapped key has nothing to
+   unlock. The browser half of this needs its own card; this ADR specifies the PROCEDURE, not the
+   browser's ability to perform it.
+
 3. **A RE-ENROLMENT IS REFUSED, NOT A PASSWORD CHANGE** — decided after this ADR's first
    implementation, and recorded here because it is a fact about the PROCEDURE rather than about the
    code that performs it. Sealing is one-way and `kdf_salt` is never rotated, so minting a fresh
@@ -130,13 +144,6 @@ that gets forgotten by the next reader:
    password CHANGE needs the OLD password to unwrap the existing blob and re-seal the SAME key under
    the new one, and it needs limit 1's delivery route before any OTHER device could read either wrap.
    Until both exist, refusing keeps the corpus.
-
-2. **THE SHIPPED BROWSER PAGE STILL CANNOT OPEN A WRAP.** `internal/web/static/sync.js` never reads
-   `wrapped_key` — `grep wrapped_key internal/web/static/sync.js` matches only comments, and
-   `unlock()` (`:275-402`) derives the record key from the password and goes straight to opening
-   records. Its own header says what it is: "what this derives is the key a DEVICE ALREADY WRAPPED",
-   and a human with no wrapped key has nothing to unlock. The browser half of this needs its own
-   card; this ADR specifies the PROCEDURE, not the browser's ability to perform it.
 
 ## Consequences
 
