@@ -410,9 +410,18 @@ macro_rules! enrol_key_slot {
         // TUPLE, so a case that needs the outcome AND the key gets both from one window —
         // which is what `the_wrap_seals_the_random_key_at_the_rows_own_salt_and_count`
         // needs, and what a `Option`-returning door could not express.
+        //
+        // ⚠ **AND THE PARENT'S RE-EXPORT IS READ INSIDE THE SAME WINDOW**, as the tuple's
+        // third element, and the reason is the same race a second time: `take_key_from_parent`
+        // is the PARENT module's door onto the SAME process-global store, so a case that
+        // called it after the macro returned compared against a key a SIBLING test could
+        // have installed in between — the comparison would then prove nothing about THIS
+        // enrolment. Both reads must come from one window to mean "the store holds one
+        // key and both doors see it".
         let outcome = enrol_through(&fixture.credential_dir, $password, vaulter);
         let held = take_vault_key(OWNER);
-        (outcome, held)
+        let held_in_parent = take_key_from_parent(OWNER);
+        (outcome, held, held_in_parent)
     }};
 }
 
@@ -468,8 +477,13 @@ fn the_key_the_command_seals_is_the_key_the_session_store_holds() {
     let vaulter = RecordingVaulter::new(vault_miss());
 
     // The key is read through the PARENT's re-export as well as the declaring module's,
-    // because `lib.rs` and Task 5 both name the re-exported path.
-    let (outcome, held_in_window) = enrol_key_slot!(&fixture, PASSWORD, vaulter.clone());
+    // because `lib.rs` and Task 5 both name the re-exported path. ⚠ **BOTH READS COME
+    // OUT OF ONE WINDOW** — the macro's third element is the parent's read, taken
+    // INSIDE the guard, and the comparison below runs afterwards on the two values: a
+    // `take_key_from_parent` call HERE would run after the guard dropped, against a
+    // key a sibling test could have installed in between.
+    let (outcome, held_in_window, held_in_parent) =
+        enrol_key_slot!(&fixture, PASSWORD, vaulter.clone());
     let outcome = outcome.expect("the enrolment works");
 
     assert!(outcome.enrolled, "a wrap was stored");
@@ -487,7 +501,7 @@ fn the_key_the_command_seals_is_the_key_the_session_store_holds() {
     // door returned, on the race the macro's doc records.
     let held = held_in_window.expect("the key reached the session store");
     assert_eq!(
-        take_key_from_parent(OWNER),
+        held_in_parent,
         Some(held),
         "and the parent's re-export is the same key"
     );
@@ -593,7 +607,8 @@ fn the_wrap_seals_the_random_key_at_the_rows_own_salt_and_count() {
     fixture.pair(OWNER);
     let vaulter = RecordingVaulter::new(vault_miss());
 
-    let (outcome, held_in_window) = enrol_key_slot!(&fixture, PASSWORD, vaulter.clone());
+    let (outcome, held_in_window, _held_in_parent) =
+        enrol_key_slot!(&fixture, PASSWORD, vaulter.clone());
     outcome.expect("the enrolment works");
     // ⚠ THE KEY COMES OUT OF THE WINDOW, not out of a read taken afterwards — which is the
     // race this macro exists to close, and it reddened THIS case first: the ciphertext-slot
@@ -811,7 +826,7 @@ fn a_first_enrolment_against_a_miss_still_seals_and_stores() {
     fixture.pair(OWNER);
     let vaulter = RecordingVaulter::new(vault_miss());
 
-    let (outcome, held) = enrol_key_slot!(&fixture, PASSWORD, vaulter.clone());
+    let (outcome, held, _held_in_parent) = enrol_key_slot!(&fixture, PASSWORD, vaulter.clone());
     let outcome = outcome.expect("a first enrolment works");
     assert!(outcome.enrolled);
     let key = held.expect("and the key is held for the session");
