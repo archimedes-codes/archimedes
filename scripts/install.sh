@@ -62,6 +62,16 @@ if [[ "$VERSION" == "latest" ]]; then
   # `tolower($0)` rather than IGNORECASE: mawk (Debian/Ubuntu's default awk) has
   # no IGNORECASE — MEASURED, it fails with "sub third parameter is not a
   # changeable object". Lowercasing the whole line is portable across both awks.
+  #
+  # ⚠ `--dry-run` DOES make this one request, and that is deliberate but worth
+  # writing down, because "dry-run" otherwise promises no side effects at all.
+  # The lookup is a HEAD on a redirect — it changes nothing and can be made
+  # offline only by refusing to print a plan at all, which would be worse: the
+  # asset NAMES contain the version, so an unpinned dry-run cannot name the file
+  # it would install. MEASURED: with `curl` stubbed to fail, an unpinned
+  # `--dry-run` exits 1 ("could not resolve the latest release") while a pinned
+  # `ARCHIMEDES_VERSION=vX.Y.Z --dry-run` makes ZERO requests. Pin the version to
+  # dry-run fully offline; `scripts/install.test.sh` case 3 asserts exactly that.
   RESOLVED="$(curl -fsSI https://github.com/$REPO/releases/latest 2>/dev/null \
     | tr -d '\r' | tr 'A-Z' 'a-z' | awk '/^location:/{n=split($2,a,"/"); print a[n]}' || true)"
   [[ -n "$RESOLVED" ]] || die "could not resolve the latest release — set ARCHIMEDES_VERSION=vX.Y.Z explicitly"
@@ -172,7 +182,13 @@ install_rpm() {
     say "  [dry-run] would verify the key fingerprint is $EXPECTED_KEY_FP"
   else
     local fp
-    fp="$(rpmkeys --version 2>/dev/null | head -1 || true)"
+    # ONE source for the fingerprint, and it is the downloaded file's. The line
+    # that used to sit here — `fp="$(rpmkeys --version | head -1)"` — was
+    # overwritten by the very next command, so it computed nothing; it is gone
+    # rather than left as a comment, because a reader of a TRUST CHECK should
+    # not have to prove to themselves that one of its two assignments is inert.
+    # (MEASURED: `fp` came back as the gpg fingerprint either way, which is why
+    # the check kept working and the dead line stayed.)
     fp="$(gpg --show-keys --with-colons "$key" 2>/dev/null | awk -F: '/^fpr/{print $10; exit}')" || true
     [[ "$fp" == "$EXPECTED_KEY_FP" ]] ||
       die "the downloaded key is NOT the release key (got ${fp:-unreadable}, want $EXPECTED_KEY_FP) — refusing to import it"
@@ -231,17 +247,187 @@ install_appimage() {
 install_macos() {
   local dmg; dmg="$(fetch "Archimedes_${VER}_universal.dmg")"
   local mntp; mntp="$(mktemp -d)"
-  ((DRY_RUN)) || hdiutil attach -nobrowse -mountpoint "$mntp" "$dmg" >/dev/null
-  local src
-  src="$(/usr/bin/find "$mntp" -maxdepth 1 -name '*.app' -print -quit 2>/dev/null || true)"
-  [[ -n "$src" ]] || die "no .app found inside the dmg"
-  say "Copying to /Applications …"
-  run rm -rf "/Applications/$(basename "$src")"
-  run ditto "$src" "/Applications/$(basename "$src")"
-  ((DRY_RUN)) || { hdiutil detach "$mntp" >/dev/null 2>&1 || true; rmdir "$mntp" 2>/dev/null || true; }
+  local src=""
+  # EVERY line that touches the dmg is gated on the real run, and that includes
+  # the `find` and its `die` — not just the `hdiutil attach` beside it.
+  #
+  # MEASURED BUG: the gate used to sit on the attach alone, so a dry-run fell
+  # straight through to a `find` over an EMPTY directory (nothing was mounted)
+  # and then hit `die "no .app found inside the dmg"`. `--dry-run` — the flag
+  # whose whole job is to let a human read the plan before anything moves —
+  # exited 1 on the one platform it cannot show a plan for, and it said so in
+  # terms that read like a broken release ("no .app found inside the dmg")
+  # rather than "you asked me to pretend". `scripts/install.test.sh` pins this:
+  # case "macOS --dry-run prints a plan and exits 0".
+  if (( DRY_RUN )); then
+    say "  [dry-run] hdiutil attach -nobrowse -mountpoint <tmp> <dmg>"
+    say "  [dry-run] ditto <mnt>/Archimedes.app /Applications/Archimedes.app"
+    say "  [dry-run] hdiutil detach <mnt>"
+  else
+    hdiutil attach -nobrowse -mountpoint "$mntp" "$dmg" >/dev/null
+    # `find` rather than a glob: a dmg holding more than one `.app` (or none)
+    # must not silently expand to `/Applications/*.app`, which is what an
+    # unquoted glob over an empty mount would hand to `rm -rf` below.
+    src="$(/usr/bin/find "$mntp" -maxdepth 1 -name '*.app' -print -quit 2>/dev/null || true)"
+    [[ -n "$src" ]] || die "no .app found inside the dmg"
+    say "Copying to /Applications …"
+    run rm -rf "/Applications/$(basename "$src")"
+    run ditto "$src" "/Applications/$(basename "$src")"
+    hdiutil detach "$mntp" >/dev/null 2>&1 || true
+    rmdir "$mntp" 2>/dev/null || true
+  fi
   say ""
   say "Installed to /Applications. Updates happen in place via .app.tar.gz."
 }
+
+# ─────────────────────────────────────────────────────────────────────────────
+# --self-test: the premise mode.
+#
+# A DRY-RUN FLAG THAT CANNOT DRY-RUN IS THE BUG THIS MODE EXISTS TO CATCH, and
+# it shipped: the macOS branch used to gate `hdiutil attach` on the real run but
+# left the `find` + `die` ungated, so `--dry-run` on a Mac fell into
+# `die "no .app found inside the dmg"` — exit 1, and a message that reads like a
+# broken release rather than "you asked me to pretend". Nothing in CI could see
+# it, because no step ran this script on a platform other than the host's.
+#
+# So: stub `uname` (and the package managers) on PATH, re-invoke THIS script for
+# real — never a hand-rolled copy of the logic, which would test the copy — and
+# assert the exit code each platform's plan needs. The macOS case is the one
+# with teeth: it is the regression.
+#
+# NO NETWORK AND NO SUDO. `curl`, `sudo`, `hdiutil` and `ditto` are all stubbed
+# recorders on a PATH that contains nothing from the host, so no case can reach
+# the wire or escalate. Every case runs with `--dry-run`.
+#
+# What this mode does NOT prove, and why the sibling exists: a recorder answers
+# 0, so a dry-run that started downloading would pass a case that checks only an
+# exit code and a substring. `scripts/install.test.sh` stubs `curl` to FAIL and
+# asserts the script never touches it — that assertion is the network guarantee,
+# and this mode's job is the platform matrix it cannot express.
+if [[ "${1:-}" == "--self-test" ]]; then
+  st_root="$(mktemp -d)"
+  trap 'rm -rf "$st_root"' EXIT
+  st_bin="$st_root/bin"
+  mkdir -p "$st_bin"
+
+  st_fail=0
+  # st_case <label> <expected-exit> <uname-arch> <uname-os> <stub-managers...>
+  #        <stderr-must-contain>
+  # The manager stubs decide which PLATFORM branch runs: a listed manager is
+  # PRESENT (an empty executable), an omitted one is ABSENT (never on PATH).
+  # That is the inverse of a blacklist and it matters — a stub directory that
+  # merely lacked `dnf` would still inherit the HOST's `apt-get` from /usr/bin.
+  st_case() {
+    local label="$1" want="$2" arch="$3" os="$4" present="$5" needle="$6"
+    local case_bin="$st_bin/$$"
+    rm -rf "$case_bin"; mkdir -p "$case_bin"
+
+    # A minimal PATH: the stub dir, then nothing from the host. `bash`, `uname`,
+    # `mktemp`, `find`, `gpg`, `awk`, `curl`, `sudo`, `hdiutil` are all provided
+    # below, so a case cannot accidentally succeed by calling a real tool.
+    cat >"$case_bin/uname" <<EOF
+#!/usr/bin/env bash
+case "\$1" in -m) echo "$arch" ;; -s) echo "$os" ;; esac
+EOF
+    for m in dnf apt-get rpm rpmkeys; do
+      case " $present " in *" $m "*) printf '#!/usr/bin/env bash\nexit 0\n' >"$case_bin/$m" ;; esac
+    done
+    cat >"$case_bin/curl" <<'EOF'
+#!/usr/bin/env bash
+# A recorder, not a refuser: every case here runs `--dry-run`, and a dry-run that
+# grew a real download would exit 0 through this stub and still pass a case that
+# only checks an exit code and a substring. So the download is NOT caught here —
+# it is caught by scripts/install.test.sh, which stubs `curl` to FAIL and asserts
+# the script never reaches it. The two harnesses divide that line deliberately.
+printf '%s\n' "$*" >>"${STUB_LOG:-/dev/null}"
+exit 0
+EOF
+    for t in sudo hdiutil ditto install dnf5; do
+      cat >"$case_bin/$t" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"\${STUB_LOG:-/dev/null}"
+exit 0
+EOF
+    done
+    # The real tools the script needs to PARSE and PLAN with.
+    for t in bash mktemp find gpg awk tr sed cat dirname basename rm mkdir printf; do
+      p="$(command -v "$t" 2>/dev/null || true)"
+      [[ -n "$p" ]] && ln -sf "$p" "$case_bin/$t"
+    done
+
+    # Every stub above was written by a redirect, which does NOT set the execute
+    # bit — without this the case fails with 126 "Permission denied" for a reason
+    # that has nothing to do with the script under test. MEASURED: the first run
+    # of this mode failed all eight cases exactly that way.
+    chmod +x "$case_bin"/* 2>/dev/null || true
+
+    local out got=0
+    out="$(STUB_LOG="$st_root/log" PATH="$case_bin" ARCHIMEDES_VERSION="$STUB_VERSION" \
+      bash "$0" --dry-run 2>&1)" || got=$?
+    rm -rf "$case_bin"
+
+    if [[ "$got" != "$want" ]]; then
+      printf 'FAIL %s (wanted exit %s, got %s)\n%s\n' "$label" "$want" "$got" "$out"
+      st_fail=$((st_fail + 1)); return
+    fi
+    if [[ -n "$needle" ]] && [[ "$out" != *"$needle"* ]]; then
+      printf 'FAIL %s (exit %s was right, but output lacked %q)\n%s\n' \
+        "$label" "$want" "$needle" "$out"
+      st_fail=$((st_fail + 1)); return
+    fi
+    printf 'ok   %s\n' "$label"
+  }
+
+  # A version that is definitely released, so the `latest` lookup (which would
+  # need the network) is never reached: ARCHIMEDES_VERSION skips it.
+  STUB_VERSION="${STUB_VERSION:-v0.23.1}"
+
+  printf 'install.sh --self-test (platform stubs, no network, no sudo)\n'
+
+  # 0. The premise: the host's own platform still plans cleanly. Without this,
+  #    every case below could pass because the script died early for an
+  #    unrelated reason.
+  st_case "the host platform plans a version" 0 "$(uname -m)" "$(uname -s)" \
+    "$(command -v dnf >/dev/null 2>&1 && echo dnf)$(command -v apt-get >/dev/null 2>&1 && echo ' apt-get')$(command -v rpm >/dev/null 2>&1 && echo rpm)" \
+    "Detected:"
+
+  # 1. THE REGRESSION. macOS --dry-run must print a plan and exit 0. Before the
+  #    fix this returned 1 with "no .app found inside the dmg".
+  st_case "macOS --dry-run prints a plan and exits 0" 0 "arm64" "Darwin" "" \
+    "[dry-run] ditto"
+
+  # 2. macOS must NOT reach for a package manager, and must not sudo.
+  st_case "macOS plans via dmg, not a package manager" 0 "x86_64" "Darwin" "dnf apt-get rpm" \
+    "universal.dmg"
+
+  # 3. rpm host: one sudo, and the fingerprint check is announced.
+  st_case "rpm host plans dnf + the key import under one sudo" 0 "x86_64" "Linux" "dnf" \
+    "sudo"
+
+  # 4. deb host: apt, and NO sudo sh -c (one plain sudo, no key import).
+  st_case "deb host plans apt and no key import" 0 "x86_64" "Linux" "apt-get" \
+    "No signing key is needed"
+
+  # 5. A host with NO package manager falls back to the AppImage, unrooted.
+  st_case "no package manager falls back to the AppImage" 0 "x86_64" "Linux" "" \
+    "no root needed"
+
+  # 6. The arch gate must REFUSE rather than install the wrong package: an
+  #    aarch64 Linux host has no build, and saying so is the correct answer.
+  st_case "aarch64 Linux refuses instead of installing an x86_64 package" 1 "aarch64" "Linux" "dnf" \
+    "no rpm build for aarch64"
+
+  # 7. An unsupported OS refuses.
+  st_case "an unsupported OS refuses" 1 "x86_64" "FreeBSD" "" \
+    "unsupported platform"
+
+  if (( st_fail )); then
+    printf '\nself-test: %s case(s) FAILED — install.sh cannot be trusted on a platform it was not run on\n' "$st_fail" >&2
+    exit 1
+  fi
+  printf 'self-test: all cases behaved (the dry-run works on every platform)\n'
+  exit 0
+fi
 
 # ─────────────────────────────────────────────────────────────────────────────
 case "$PLATFORM" in

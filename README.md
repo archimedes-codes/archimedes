@@ -296,6 +296,22 @@ The engine is developed here and published from here — see [`docs/agents/publi
 
 ## Download & Install
 
+**One command, macOS and Linux** — it detects your platform, downloads the right
+asset, and on rpm hosts imports the release signing key so the in-app updater
+works afterwards:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/archimedes-codes/archimedes/main/scripts/install.sh | bash
+```
+
+Read it before you run it — [`scripts/install.sh`](scripts/install.sh) is the whole
+script, and it is deliberately *not* `curl | sudo sh`: root is requested once, for
+a named command, after the download. To see the plan without touching the system,
+add `--dry-run` (pin a version with `ARCHIMEDES_VERSION=vX.Y.Z` to stay fully
+offline; unpinned, it makes one request to resolve `latest`).
+
+Prefer to install by hand? The assets are below.
+
 Grab the latest installer from [**GitHub Releases**](https://github.com/archimedes-codes/archimedes/releases/latest):
 
 | Platform | Available Installers | Notes |
@@ -313,6 +329,9 @@ Open **Settings → Updates** and click **Check for updates** whenever you want 
 Turn the automatic check off in **Settings → Updates** (the row reads *Check for updates automatically*); it is stored locally, and no telemetry, analytics or crash reporting is bundled or sent anywhere.
 
 #### Fedora / other rpm hosts: import the signing key once
+
+`install.sh` above does this for you, verifying the fingerprint as it goes. This
+section is for installing by hand.
 
 The `.rpm` carries a second, **OpenPGP** signature of its own — distinct from the minisign `.sig` above, which signs the *download*. Fedora 45 and later set `%_pkgverify_level all`, so `rpm -U` — the exact command the in-app updater runs — refuses a package whose key it does not already trust, and the update fails with:
 
