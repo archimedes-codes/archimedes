@@ -533,7 +533,7 @@ reasoned from verified facts, labelled as such.
    ships only inside the published `fulcrum-harness-*` crate tarballs (e.g.
    `~/.cargo/registry/src/*/fulcrum-harness-0.4.2/docs/features/abandoned-tool-rows.md`) — an earlier
    version of this note named 0.6.0, which does NOT carry the quoted wording: measured by `grep -rn` across
-   `~/.cargo/registry/src/*/fulcrum-harness-*/docs/features/abandoned-tool-rows.md`, "per-turn-but-never-reset-to-zero" is in 0.3.3 and 0.4.2 and absent from 0.5.0 onward, which rewords it to "NEVER reset at a turn boundary". So it is cited
+   `~/.cargo/registry/src/*/fulcrum-harness-*/docs/features/abandoned-tool-rows.md`, "per-turn-but-never-reset-to-zero" is in 0.3.3, 0.4.1 and 0.4.2 and absent from 0.5.0 onward, which rewords it to "NEVER reset at a turn boundary". So it is cited
    here as a sibling-crate / engine document and kept as provenance for this preserved item. The claim it
    carries — "per-turn but never reset to zero" — is the FALSIFIED one; see the correction at the end of
    this doc.)*
@@ -594,7 +594,7 @@ Ranked by cost-to-coverage, and **the detector is last**:
    the published `fulcrum-harness-*` crate tarballs (e.g.
    `~/.cargo/registry/src/*/fulcrum-harness-0.4.2/docs/features/abandoned-tool-rows.md`) — an earlier
    version of this note named 0.6.0, which does NOT carry the quoted wording: measured by `grep -rn` across
-   `~/.cargo/registry/src/*/fulcrum-harness-*/docs/features/abandoned-tool-rows.md`, "per-turn-but-never-reset-to-zero" is in 0.3.3 and 0.4.2 and absent from 0.5.0 onward, which rewords it to "NEVER reset at a turn boundary". So it is a
+   `~/.cargo/registry/src/*/fulcrum-harness-*/docs/features/abandoned-tool-rows.md`, "per-turn-but-never-reset-to-zero" is in 0.3.3, 0.4.1 and 0.4.2 and absent from 0.5.0 onward, which rewords it to "NEVER reset at a turn boundary". So it is a
    sibling-crate / engine document cited as provenance and is kept rather than deleted. Its claim —
    "per-turn but never reset to zero" — is the FALSIFIED one; see the correction at the end of this doc.)*
 8. **Re-measure after `070f542` ships.** The pinned crate still sends `max_tokens = 41,024` at `xhigh`; until

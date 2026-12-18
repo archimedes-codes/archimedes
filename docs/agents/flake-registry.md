@@ -540,11 +540,11 @@ Two rules apply to every entry here:
   `origin/main` today — **PR #158** (`eb8ac18b`) moved the engine out — while the module split that
   created it, `24b8e06a`, and every rev between that and the move still carry it, so a reader who wants
   the pre-extraction text checks it out at any rev in that window; both bounds are `main`-reachable, so
-  neither is an orphaned citation. The text itself now lives in
-  the `fulcrum-harness` crate as `src/harness/provider/transport.rs` (crate-rooted; read at the version
-  `src-tauri/Cargo.toml` pins rather than at a remembered number). The measurement stands:
-  **0 differing lines**, only its
-  path moved (`agent/harness/` → `crates/fulcrum-core/src/harness/`). Same advice as the two above:
+  neither is an orphaned citation. The text itself now lives in this repo, at
+  `crates/archimedes-codes-harness-core/src/harness/provider/transport.rs`
+  (the test `a_slow_stream_completes_but_a_silent_stream_errors` runs from this checkout). The
+  measurement stands: **0 differing lines**, only its
+  path moved (in-tree, the engine now lives under `crates/archimedes-codes-harness-core/`). Same advice as the two above:
   re-run before investigating, and do not touch the 50/200 ms thresholds, which only moves the flake.
 - **`scripts/check-temp-dir-census.test.sh` case 13 (`--self-test leaves the real
   census base unchanged`) reddens on a loaded Linux box, and the assertion is

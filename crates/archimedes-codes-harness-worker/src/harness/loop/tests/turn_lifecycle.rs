@@ -2612,8 +2612,9 @@ async fn a_claimed_tool_calls_turn_with_a_spent_budget_announces_the_retry_and_p
 ///
 /// WHAT THIS TEST PINS IS THE CLOSE FRAME, NOT THE CROSS-PROMPT SUPPRESSION.
 /// The truncation route still retires its own pending report (the pending
-/// `RetryPolicy::reported` state — set by `note_success()`, cleared by
-/// `next_retry_delay()` or `reset_for_prompt()`) and emits the
+/// `RetryPolicy::reported` state — set by `note_success()` or by
+/// `retire_pending_report()`, cleared by `next_retry_delay()` or
+/// `reset_for_prompt()`) and emits the
 /// `auto_retry_end { success: false }` close within the prompt: one close,
 /// naming the truncation, emitted before the settle. The other half of the old
 /// failure — the NEXT ordinary successful prompt announcing

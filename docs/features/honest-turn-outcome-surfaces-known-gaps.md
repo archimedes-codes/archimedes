@@ -86,10 +86,13 @@ has built one.
 `retire_pending_report()` has exactly **TWO** production call sites at HEAD — both named
 `handle_truncated_turn`, one per loop: `crates/archimedes-codes-harness-core/src/harness/agent_loop.rs`
 (the CORE `CoreAgentLoop`) and `crates/archimedes-codes-harness-worker/src/harness/loop/turn.rs` (the
-Worker's). Measured with `grep -rn retire_pending_report --include=*.rs crates/`: **9 hits**, of which
+Worker's). Measured with `grep -rn retire_pending_report --include=*.rs crates/`: **11 hits**, of which
 exactly TWO are calls — `agent_loop.rs` and `turn.rs`, both `self.retry.retire_pending_report()` inside
-`handle_truncated_turn` — and the other seven are the `pub fn` definition, `retry.rs`'s inline
-`#[cfg(test)]` test's three calls, and two doc comments. Nothing else calls it.
+`handle_truncated_turn` — and the other NINE are the `pub fn` definition; `retry.rs`'s inline
+`#[cfg(test)]` test (ONE test fn, THREE calls); TWO doc comments (`retry.rs`'s `pub fn` docblock and the
+test fn's docblock); and FOUR comment mentions in `turn_lifecycle.rs` / `turn.rs`. The seventh call is the one
+`retry.rs`'s inline test makes at the START of its body (the "no retry, nothing to retire" arm); the
+other six are its two positive assertions and the second, retired-once assertion. Nothing else calls it.
 (The earlier "exactly one production call site" was FALSE — it counted one loop.) **The turn-cap route has
 no such call in EITHER loop**, not just the one this section used to name: the CORE cap guard in
 `agent_loop.rs`'s `handle_turn` (`state.identical_refusal_runs >= MAX_IDENTICAL_REFUSAL_RUNS` →
@@ -147,7 +150,15 @@ earlier claim — four retries for the **Worker's** life, shared with the transp
     and no reset, prompt 2 enters at `attempt == 2`, `next_retry_delay()` returns `None`, and the worker
     test's `calls == 4` assert fails with `left: 3` and its event list already carrying
     `auto_retry_end` / `turn_failed` before any retry frame.
-  - **The `reported` half — the inverse, and it is the sharper fact.** Deleting ONLY `self.reported = false;`
+  - **The `reported` half — the inverse, and it is the sharper fact, and NON-blocking:** deleting the
+    `self.reported = false;` clear is behaviourally SUBSUMED by the `self.attempt = 0;` reset sitting
+    next to it in the same method — walk the three post-reset paths and no loop-level test can observe
+    the missing clear: prompt 2 succeeding first reaches `note_success`, whose `attempt.max(1)` yields
+    `1` (not `> 1`), so it returns `None` and emits nothing whether or not `reported` was cleared;
+    prompt 2 erroring retryably goes through `next_retry_delay`, which sets `reported = false` itself
+    before `attempt` can reach 2 (and `note_success` / `retire_pending_report` both gate on
+    `attempt > 1`, which no stale `reported` can matter to); and the exhausted arm emits
+    `success: false` regardless of the flag. Deleting ONLY `self.reported = false;`
     reddens EXACTLY ONE test: `reset_for_prompt_clears_attempt_and_reported`. Both `retry_budget` suites stay
     **GREEN** (CORE 1 passed; WORKER 4 passed) and WORKER `turn_lifecycle` stays green at 49 passed. So no
     behavioural test in either repo observes the `reported` clear — the only thing watching it is an inline
@@ -156,7 +167,9 @@ earlier claim — four retries for the **Worker's** life, shared with the transp
     `self.retry.reset_for_prompt();` line from the WORKER's `begin_turn` leaves
     `cargo test -p archimedes-codes-harness-core --test retry_budget` GREEN (1 passed) — that suite drives
     the CORE loop and so cannot see the worker's hook at all — while both WORKER `retry_budget` tests go RED.
-    The core loop's OWN hook is pinned by the CORE integration test (MUT1 above reddens it). So the right
+    The core loop's OWN hook is pinned by the CORE integration test: deleting the
+    `self.retry.reset_for_prompt();` line from the CORE `begin_turn` (in
+    `agent_loop.rs`) reddens it. So the right
     sentence runs the other way from the one this section used to carry: it is the CORE integration suite
     that does NOT notice the **worker's** hook going missing, and the worker tests do notice their own.
 

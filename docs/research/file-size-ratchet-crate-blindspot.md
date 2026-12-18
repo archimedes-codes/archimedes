@@ -215,7 +215,9 @@ independent forms:
    … its walk never sees fulcrum's `src/`"* — true when the
    engine was an external repo, false as a description of this tree. *(Dated note, 2026-12-18: this entry
    used to cite `…known-gaps.md:148-155`. That anchor was already stale before the retry-budget branch —
-   the item sat at 153 on `main` — and the branch pushed it to 178, so chasing the number is a treadmill.
+   the item sat at line 153 on `main` — and the branch kept moving the anchor, so even the figure the
+   note first recorded for where it moved was stale by the time this sentence was written; chasing the
+   number is a treadmill, and this fix deliberately re-cites no line.
    The repo forbids `file:line` citations for exactly this reason, so the anchor is replaced by the
    section + item name, which moves with content rather than with line count.)*
 

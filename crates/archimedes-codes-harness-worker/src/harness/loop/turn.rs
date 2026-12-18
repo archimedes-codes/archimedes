@@ -493,9 +493,11 @@ impl AgentLoop {
             self.persist_transcript_message();
         }
         // (issue #190 follow-up, F3) Retire a retry report this turn left
-        // pending, and CLOSE it honestly. `RetryPolicy::reported` is set only by
-        // `note_success()` and cleared by `next_retry_delay()` or by
-        // `reset_for_prompt()` at `begin_turn`, and this route returns before
+        // pending, and CLOSE it honestly. `RetryPolicy::reported` is SET by
+        // `note_success()` (the success frame's owner) and by
+        // `retire_pending_report()` below (which retires it WITHOUT reporting
+        // a success), and cleared by `next_retry_delay()` or by
+        // `reset_for_prompt()` at `begin_turn`; this route returns before
         // `note_success()` is ever reached (deliberately — a truncated attempt
         // is not a success), so a turn that retried to get here leaves the
         // report pending. What this retire feeds is the `success: false` CLOSE
