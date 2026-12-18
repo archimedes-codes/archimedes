@@ -74,7 +74,7 @@ const PAIRING_KINDS: ReadonlySet<LeverPairErrorKind> = new Set<LeverPairErrorKin
 ]);
 
 /**
- * The eight enrolment refusals, in the wire's own spelling.
+ * The ten enrolment refusals, in the wire's own spelling.
  *
  * A local copy rather than an import of `LeverEnrolErrorKind`, because a `Set` of a
  * type union is a runtime VALUE and the union is only a compile-time one — the set is
@@ -91,6 +91,7 @@ const ENROLMENT_KINDS: ReadonlySet<string> = new Set<string>([
   "lever_enrol_unauthenticated",
   "lever_enrol_forbidden",
   "lever_already_enrolled",
+  "lever_enrol_write_unknown",
   "lever_unreachable",
 ]);
 
@@ -511,7 +512,7 @@ function EnrolmentRefusal({
   );
 }
 
-/** The eight enrolment states, each with the advice that kind needs. */
+/** The enrolment states, each with the advice that kind needs. */
 const ENROLMENT_HEADINGS: Record<string, string> = {
   lever_bad_password: "That password is too short — at least 8 characters.",
   // ⚠ **THE TRIGGER'S OWN KIND, RENDERED HERE AND NOT IN A SECOND TABLE, and the reason is
@@ -541,6 +542,14 @@ const ENROLMENT_HEADINGS: Record<string, string> = {
   // — their data — rather than only that the button did not work.
   lever_already_enrolled:
     "This account already has an encryption password, so this build cannot replace it without losing access to what is already sealed under it.",
+  // ⚠ **THE UNKNOWN OUTCOME IS NOT "the deployment could not be reached"**: the server
+  // may have COMMITTED the wrap after the request left, and Rust has RETAINED the
+  // freshly minted vault key for this session. The advice is therefore "retry to
+  // finish" — the retry reads the row back and the retained key opens the wrap that
+  // (possibly) landed — rather than a check-the-network sentence that would send the
+  // user into a retry the panel cannot distinguish from a fresh enrolment.
+  lever_enrol_write_unknown:
+    "The upload's outcome is unknown — the server may have stored your encryption password. Retrying finishes the enrolment.",
   lever_unreachable: "The deployment could not be reached.",
 };
 

@@ -483,7 +483,7 @@ describe("SyncSection — the enrolment form", () => {
     expect(mockedEnrol.mock.calls[1]).toEqual([""]);
   });
 
-  it("renders each of the nine enrolment refusals as its own sentence", async () => {
+  it("renders each of the ten enrolment refusals as its own sentence", async () => {
     const cases: Array<[string, string]> = [
       ["lever_bad_password", "That password is too short — at least 8 characters."],
       ["lever_not_paired", "This device is not paired with a lever deployment, so pair it first."],
@@ -498,6 +498,10 @@ describe("SyncSection — the enrolment form", () => {
       [
         "lever_already_enrolled",
         "This account already has an encryption password, so this build cannot replace it without losing access to what is already sealed under it.",
+      ],
+      [
+        "lever_enrol_write_unknown",
+        "The upload's outcome is unknown — the server may have stored your encryption password. Retrying finishes the enrolment.",
       ],
       ["lever_unreachable", "The deployment could not be reached."],
     ];

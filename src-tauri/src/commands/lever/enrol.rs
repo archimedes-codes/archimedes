@@ -612,6 +612,31 @@ pub enum LeverEnrolError {
     /// kinds that mean one thing are the collapse this family exists to avoid.
     #[error("lever_enrol: the vault request did not complete: {0}")]
     Unreachable(String),
+
+    /// ⚠ **THE WRITE'S OUTCOME IS UNKNOWN, and the key is RETAINED with it.**
+    ///
+    /// A transport failure (or any failure that is not a definitive refusal) on
+    /// `PUT /v1/sync/vault` leaves the one state this build cannot resolve from the
+    /// client alone: the server may have COMMITTED the wrap after the request left. The
+    /// body therefore does NOT discard the freshly minted key on this arm — it keeps it
+    /// in the session store under its owner and answers this kind, so the UI can offer
+    /// "finish enrolment" instead of the retry's `lever_already_enrolled`, which cannot
+    /// tell "someone else's wrap" from "my own PUT that landed" and used to block
+    /// first-time setup until the process restarted.
+    ///
+    /// ⚠ **THE FULL FIX NEEDS THE LEVER SERVER**: a truly idempotent create, or a
+    /// reconcile that compares the landed row against the EXACT wrap, needs a server
+    /// capability (the row would have to identify WHICH wrap it holds) this client
+    /// cannot get alone. This variant is the client half — retain + a distinct kind.
+    ///
+    /// A DEFINITIVE server refusal (400/401/403/409/413 — the variants
+    /// [`remote`] names) still means the wrap was NOT stored, and those arms keep
+    /// dropping the key.
+    #[error(
+        "lever_enrol: the write's outcome is unknown (the server may have committed the wrap), \
+         so the fresh vault key is retained for this session — retry to finish enrolment"
+    )]
+    WriteUnknownOutcome(String),
 }
 
 impl LeverEnrolError {
@@ -640,6 +665,7 @@ impl LeverEnrolError {
             LeverEnrolError::Forbidden => "lever_enrol_forbidden",
             LeverEnrolError::AlreadyEnrolled => "lever_already_enrolled",
             LeverEnrolError::Unreachable(_) => "lever_unreachable",
+            LeverEnrolError::WriteUnknownOutcome(_) => "lever_enrol_write_unknown",
         }
     }
 }
@@ -669,8 +695,32 @@ fn remote(err: LeverError) -> LeverEnrolError {
     match err {
         LeverError::Unauthenticated { .. } => LeverEnrolError::Unauthenticated,
         LeverError::Forbidden { .. } => LeverEnrolError::Forbidden,
+        // ⚠ `Transport` IS THE ONE ARM WHOSE OUTCOME IS UNKNOWN: the request may have
+        // reached the server and committed before the connection failed, so on the
+        // WRITE route it is not the same fact as "lever refused" and the caller
+        // re-maps it to `WriteUnknownOutcome` (which retains the key). A malformed
+        // body or a refused status still means the wrap was NOT stored.
         other => LeverEnrolError::Unreachable(other.to_string()),
     }
+}
+
+/// Whether an error from `write_vault` is a DEFINITIVE refusal — lever answered, and
+/// the answer says the wrap was NOT stored. Everything else (a transport failure, a
+/// thread that could not be spawned, a refusal that never named itself) leaves the
+/// outcome UNKNOWN: the server may have committed the PUT after the request left.
+///
+/// ⚠ THE LIST IS DELIBERATELY SMALL. The four variants are the ones the family's own
+/// [`remote`] and its own arms name as lever's ANSWERS; adding one here without a
+/// status behind it would turn an unknown outcome into a dropped key, which is the
+/// defect this pair exists to prevent.
+fn is_definitive_write_refusal(error: &LeverEnrolError) -> bool {
+    matches!(
+        error,
+        LeverEnrolError::Unauthenticated
+            | LeverEnrolError::Forbidden
+            | LeverEnrolError::AlreadyEnrolled
+            | LeverEnrolError::NotPaired
+    )
 }
 
 // ── the command ──────────────────────────────────────────────────────────────
@@ -770,35 +820,64 @@ pub fn enrol_with_vaulter(
     // (3)-(6) THE TWO ROUTES AND THE SEAL, through whatever seam is installed. ⚠ THE
     // CREDENTIAL READ IN STEP (2) IS THREADED THROUGH AND NOT RE-READ PER ROUTE, so the
     // seal's AAD and the PUT's token can never name two different accounts — see
-    // `seal_and_store_wrap`'s doc.
-    let (mut outcome, vault_key) = match installed {
-        Some(vaulter) => {
-            seal_and_store_wrap(vaulter.as_ref(), credential_dir, &credential, password)?
-        }
-        None => {
-            debuglog::log(
-                "lever: enrolment REFUSED — no vaulter is registered (this build's setup() did \
-                 not install one)",
-            );
-            return Err(LeverEnrolError::NotPaired);
-        }
+    // `seal_and_store_wrap`'s doc. ⚠ AND THE KEY'S JOURNEY IS INSIDE THE MATCH AT
+    // (6b)-(7), not after it: the unknown-outcome arm must answer BEFORE the store
+    // write, because the key was retained under its owner inside
+    // `seal_and_store_wrap` already.
+    let Some(vaulter) = installed else {
+        debuglog::log(
+            "lever: enrolment REFUSED — no vaulter is registered (this build's setup() did \
+             not install one)",
+        );
+        return Err(LeverEnrolError::NotPaired);
     };
 
-    // (7) ⚠ THE KEY LEAVES HERE — see `lever_enrol`'s doc for why this line is the
-    // whole reason this file exists. Under the user id the wrap was sealed under, so
-    // Task 5's reader finds it by the same key `lever_sync_now` is keyed on.
-    vault_keys().put(&credential.owner_hint, vault_key);
-    outcome.key_held_in_session = vault_keys().get(&credential.owner_hint).is_some();
+    // (6b)-(7) ⚠ THE KEY LEAVES HERE on the success arm, and the UNKNOWN-OUTCOME arm
+    // answers BEFORE the store write — see `lever_enrol`'s doc for why the success
+    // line is the whole reason this file exists, and `seal_and_store_wrap`'s doc for
+    // why the retained key is ALREADY IN THE STORE on the unknown arm (so the store
+    // write below would be a no-op replace at best, and the panel branches on
+    // `lever_enrol_write_unknown` to offer "finish enrolment" instead of the retry's
+    // unanswerable `lever_already_enrolled`).
+    //
+    // ⚠ THE FULL FIX — an idempotent create or a server-side reconcile against the
+    // exact wrap — needs a lever capability this client cannot get alone and is NOT
+    // done here; the retain + distinct kind IS the client half.
+    match seal_and_store_wrap(vaulter.as_ref(), credential_dir, &credential, password) {
+        Ok((mut outcome, vault_key, _key_retained)) => {
+            // (7) Under the user id the wrap was sealed under, so Task 5's reader
+            // finds it by the same key `lever_sync_now` is keyed on.
+            vault_keys().put(&credential.owner_hint, vault_key);
+            outcome.key_held_in_session = vault_keys().get(&credential.owner_hint).is_some();
 
-    // THE ONE LINE THIS COMMAND WRITES ABOUT THE OUTCOME. It carries the OWNER
-    // (identity — `auth.Device.UserID`'s own doc says it is safe to log) and NOT the
-    // password, NOT the key and NOT the blob.
-    debuglog::log(&format!(
-        "lever: enrolled — a fresh vault key was sealed under owner {} and is held in this \
-         process for the session (the sealed row is the only durable copy; a restart re-prompts)",
-        credential.owner_hint
-    ));
-    Ok(outcome)
+            // THE ONE LINE THIS COMMAND WRITES ABOUT THE OUTCOME. It carries the OWNER
+            // (identity — `auth.Device.UserID`'s own doc says it is safe to log) and
+            // NOT the password, NOT the key and NOT the blob.
+            debuglog::log(&format!(
+                "lever: enrolled — a fresh vault key was sealed under owner {} and is held in \
+                 this process for the session (the sealed row is the only durable copy; a \
+                 restart re-prompts)",
+                credential.owner_hint
+            ));
+            Ok(outcome)
+        }
+        Err(LeverEnrolError::WriteUnknownOutcome(_)) => {
+            // The key was RETAINED under its owner inside `seal_and_store_wrap`
+            // before this error was built; nothing here drops it. The log line naming
+            // the unknown outcome was written there.
+            Err(LeverEnrolError::WriteUnknownOutcome(
+                "the write's outcome is unknown; the fresh vault key is retained for this \
+                 session — finish enrolment by retrying"
+                    .into(),
+            ))
+        }
+        Err(error) => {
+            // A definitive refusal (or any earlier step's failure): the wrap was not
+            // stored (or never attempted), so no key was minted-and-orphaned and the
+            // error travels as-is.
+            Err(error)
+        }
+    }
 }
 
 /// (3)-(6): read the row, generate `WK`, seal it, store the body — all against ONE
@@ -816,12 +895,26 @@ pub fn enrol_with_vaulter(
 /// would be committed permanently, unreadable by anyone. The credential is therefore
 /// read ONCE (step (2), in the caller) and threaded through here; before the PUT, the
 /// disk is re-read and a DIFFERENT credential is a REFUSAL rather than a proceed.**
+///
+/// ⚠ **THE KEY LEAVES HERE TOO, but not unconditionally.** An `Ok` arm and a
+/// DEFINITIVE write refusal answer the key normally; a write whose outcome is UNKNOWN
+/// (`WriteUnknownOutcome` — a transport failure the server may have committed past)
+/// answers the key ALREADY STORED under its owner, so the caller's single store write
+/// is a no-op replace and the panel can offer "finish enrolment". See
+/// [`enrol_with_vaulter`] step (7).
 fn seal_and_store_wrap(
     vaulter: &dyn Vaulter,
     credential_dir: &std::path::Path,
     credential: &store::LeverCredential,
     password: &str,
-) -> Result<(LeverEnrolOutcome, [u8; VAULT_KEY_SIZE]), LeverEnrolError> {
+) -> Result<
+    (
+        LeverEnrolOutcome,
+        [u8; VAULT_KEY_SIZE],
+        bool, /* whether the key was already stored under an unknown outcome */
+    ),
+    LeverEnrolError,
+> {
     // (3) THE ROW'S OWN DERIVATION INPUTS. A vault miss is a 200 with
     // `has_vault_key: false`, and no salt is ever generated here — `kdf_salt` is NOT
     // NULL from the row's creation and is never rotated (lever ADR 0007 §11), and
@@ -874,9 +967,33 @@ fn seal_and_store_wrap(
         return Err(LeverEnrolError::NotPaired);
     }
 
-    // (6) THE WRITE. 204 → `Ok(())`; every other status is a named refusal above.
+    // (6) THE WRITE. 204 → `Ok(())`; a definitive refusal is a named refusal above.
     // THE BODY IS NEVER LOGGED — it carries the blob.
-    vaulter.write_vault(credential_dir, credential, &body)?;
+    //
+    // ⚠ AN UNKNOWN OUTCOME IS NOT A DROPPED KEY. A transport failure after the request
+    // left may mean the server COMMITTED the wrap, so the key is RETAINED under its
+    // owner and the caller answers `WriteUnknownOutcome` — the panel offers "finish
+    // enrolment" rather than the retry's unanswerable `lever_already_enrolled`. A
+    // DEFINITIVE refusal means the wrap was not stored and the key is dropped, as it
+    // always was.
+    if let Err(error) = vaulter.write_vault(credential_dir, credential, &body) {
+        if is_definitive_write_refusal(&error) {
+            return Err(error);
+        }
+        // RETAIN: the key goes into the session store HERE, under the owner it was
+        // sealed for, so the caller's single step-(7) write is a no-op replace and
+        // the key survives the refusal. A pending key under this owner can only be
+        // THIS enrolment's — the row was a miss when the body read it, and a key
+        // already in the store under an owner means a wrap was already landed for
+        // that owner, which step (3b) would have refused.
+        vault_keys().put(&credential.owner_hint, vault_key);
+        debuglog::log(
+            "lever: enrolment — the write's outcome is UNKNOWN (the server may have committed \
+             the wrap), so the fresh vault key is RETAINED in this session under its owner and \
+             the refusal names the unknown rather than dropping a key no route can re-mint",
+        );
+        return Err(LeverEnrolError::WriteUnknownOutcome(error.to_string()));
+    }
 
     Ok((
         LeverEnrolOutcome {
@@ -885,6 +1002,7 @@ fn seal_and_store_wrap(
             key_held_in_session: false,
         },
         vault_key,
+        false,
     ))
 }
 

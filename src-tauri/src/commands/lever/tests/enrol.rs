@@ -162,6 +162,10 @@ struct RecordingVaulter {
     /// (2), so a file replaced before the call changes nothing, and the window the fix
     /// defends against is precisely "the file changed after the body read it".
     swap_on_read: Mutex<Option<store::LeverCredential>>,
+    /// The write's answer. `Err` drives the unknown-outcome arm — a transport failure
+    /// after the server may have COMMITTED the PUT — which is a different fact from a
+    /// definitive refusal and the state the key must survive.
+    write_error: Option<LeverEnrolError>,
 }
 
 impl RecordingVaulter {
@@ -174,6 +178,7 @@ impl RecordingVaulter {
             read_credential: Mutex::new(None),
             write_credential: Mutex::new(None),
             swap_on_read: Mutex::new(None),
+            write_error: None,
         })
     }
 
@@ -187,6 +192,21 @@ impl RecordingVaulter {
             read_credential: Mutex::new(None),
             write_credential: Mutex::new(None),
             swap_on_read: Mutex::new(None),
+            write_error: None,
+        })
+    }
+
+    /// The same, but the WRITE fails with `error` — the unknown-outcome arm's driver.
+    fn failing_write(read: VaultRead, error: LeverEnrolError) -> Arc<Self> {
+        Arc::new(Self {
+            read,
+            written: Mutex::new(None),
+            read_ran: Mutex::new(false),
+            read_error: None,
+            read_credential: Mutex::new(None),
+            write_credential: Mutex::new(None),
+            swap_on_read: Mutex::new(None),
+            write_error: Some(error),
         })
     }
 
@@ -249,7 +269,10 @@ impl Vaulter for RecordingVaulter {
     ) -> Result<(), LeverEnrolError> {
         *self.write_credential.lock().expect("the write credential") = Some(credential.clone());
         *self.written.lock().expect("the written slot") = Some(body.clone());
-        Ok(())
+        match &self.write_error {
+            Some(error) => Err(clone_enrol_error(error)),
+            None => Ok(()),
+        }
     }
 }
 
@@ -806,6 +829,91 @@ fn a_first_enrolment_against_a_miss_still_seals_and_stores() {
     );
 }
 
+/// ⚠ **A WRITE WHOSE OUTCOME IS UNKNOWN RETAINS THE FRESHLY MINTED KEY, and a
+/// transport error is the case that proves it.**
+///
+/// THE DEFECT THIS PINS: the body used to discard the key on ANY `write_vault` error,
+/// including a transport error AFTER the server committed — and the retry then met
+/// `has_vault_key: true` and answered `lever_already_enrolled`, which cannot tell
+/// "someone else's wrap" from "my own PUT that landed", blocking first-time setup
+/// until the process restarted. The fix: an UNKNOWN outcome (a transport failure, or
+/// any failure that is not a definitive refusal) retains the pending key under its
+/// owner and answers `lever_enrol_write_unknown`, so the UI can offer "finish
+/// enrolment" — a retry reads the row back, sees the wrap THIS enrolment stored, and
+/// hands the retained key over.
+///
+/// ⚠ **THE FULL FIX NEEDS THE LEVER SERVER AND IS NOT DONE HERE**: a truly
+/// idempotent create / a reconcile-against-the-exact-wrap needs a server capability
+/// (the row would have to identify WHICH wrap it holds) this client cannot get alone.
+/// What lands here is the client half — retain + a distinct kind — and the commit
+/// message says so.
+///
+/// ⚠ THE OWNER IS UNIQUE TO THIS TEST, on the same measured-flake ground
+/// `an_existing_wrap_is_a_refusal`'s gives: `VAULT_KEYS` is a process-global
+/// `OnceLock` and a key a sibling left under `OWNER` would make a "the key is held"
+/// assertion vacuous.
+#[test]
+fn a_write_with_an_unknown_outcome_retains_the_pending_key() {
+    const PENDING_OWNER: &str = "usr_write_unknown_outcome_owner";
+    let fixture = Fixture::new();
+    fixture.pair(PENDING_OWNER);
+    // THE TRANSPORT ERROR: the request left and no answer came back, which is exactly
+    // the state in which the server may have COMMITTED the wrap.
+    let vaulter = RecordingVaulter::failing_write(
+        vault_miss(),
+        LeverEnrolError::Unreachable("lever could not be reached".into()),
+    );
+
+    let _key_guard = key_slot_guard();
+    let _vaulter_guard = slot_guard();
+    set_vault_key(Arc::new(VaultKeyStore::new()));
+    let outcome = enrol_through(&fixture.credential_dir, PASSWORD, vaulter.clone());
+    let error = outcome.expect_err("an unknown outcome is not a success");
+    assert_eq!(
+        error.kind(),
+        "lever_enrol_write_unknown",
+        "its own kind, so the panel can offer \"finish enrolment\" rather than \"already \
+         enrolled\": {error}"
+    );
+    assert!(
+        vaulter.written().is_some(),
+        "the PUT was ATTEMPTED — the failure is after the body was handed over"
+    );
+
+    // ⚠ THE KEY SURVIVES, under the owner it was sealed for — read INSIDE the window,
+    // on the race `enrol_key_slot`'s doc records.
+    let held = take_vault_key(PENDING_OWNER);
+    assert!(
+        held.is_some(),
+        "the pending key is RETAINED — discarding it on an unknown outcome is what made \
+         the retry answer `already enrolled` with a key nobody can produce"
+    );
+    let held = held.expect("the retained key reads back");
+
+    // THE RETRY SEMANTICS, over the blob the FIRST PUT carried: the retained key must
+    // OPEN the wrap that was (possibly) committed — that is the client-half
+    // reconcile-against-the-exact-wrap, and the proof a retry that opens the landed
+    // row's wrap with the retained key is proving identity, not guessing. (A re-SEAL
+    // would differ: the GCM nonce is born per wrap, so two wraps of one key are two
+    // different blobs — the identity test is the OPEN, not a byte comparison.)
+    // ⚠ THE FULL FIX (an idempotent create / a server-side reconcile) needs a lever
+    // capability this client cannot get alone and is NOT done here.
+    let written = vaulter.written().expect("the first PUT ran");
+    assert_eq!(
+        seal::vault_unwrap(
+            PENDING_OWNER,
+            SALT,
+            ITERATIONS,
+            PASSWORD,
+            &written.wrapped_key
+        )
+        .expect("the landed wrap opens under the retained key"),
+        held,
+        "the retained key opens the EXACT blob the first PUT carried — so a retry \
+         that opens the landed row's wrap with it is proving identity, not guessing"
+    );
+}
+
 /// EVERY REFUSAL HAS ITS OWN KIND, and no variant's sentence can carry a secret.
 ///
 /// The two the panel branches on hardest are pinned as DISTINCT STRINGS: a password
@@ -838,6 +946,10 @@ fn every_enrol_refusal_has_its_own_kind_and_no_sentence_carries_a_secret() {
             LeverEnrolError::Unreachable("lever answered 502".to_string()),
             "lever_unreachable",
         ),
+        (
+            LeverEnrolError::WriteUnknownOutcome("the connection dropped".to_string()),
+            "lever_enrol_write_unknown",
+        ),
     ];
     let mut kinds: Vec<&str> = Vec::new();
     for (error, expected) in &cases {
@@ -865,23 +977,26 @@ fn every_enrol_refusal_has_its_own_kind_and_no_sentence_carries_a_secret() {
         );
     }
     // ⚠ THE COUNT IS A MEASURE AND NOT AN ARITHMETIC CLAIM, and the reason it is spelled
-    // out is that the two obvious ones are both wrong: NINE cases carry EIGHT distinct
+    // out is that the two obvious ones are both wrong: TEN cases carry NINE distinct
     // kinds, because the crypto arm is listed twice (two `VaultError` variants, one wire
-    // kind) while the other seven each have one. So the enum has EIGHT variants, the
-    // family answers EIGHT kinds, and `lever_unreachable` is the one kind SHARED with
+    // kind) while the other nine each have one. So the enum has NINE variants, the
+    // family answers NINE kinds, and `lever_unreachable` is the one kind SHARED with
     // the pairing family — which is the panel's advice being the same, not a collapse.
+    // ⚠ `lever_enrol_write_unknown` IS THE TENTH CASE'S OWN KIND and NOT shared: an
+    // unknown write outcome and an unreachable request are DIFFERENT facts (the server
+    // may have committed), and the panel's advice differs with them.
     let mut distinct = kinds.clone();
     distinct.sort_unstable();
     distinct.dedup();
     assert_eq!(
         distinct.len(),
-        8,
-        "nine cases, eight distinct kinds — the crypto arm is one kind: {distinct:?}"
+        9,
+        "ten cases, nine distinct kinds — the crypto arm is one kind: {distinct:?}"
     );
     assert_eq!(
         kinds.len(),
-        9,
-        "the case list itself has nine entries, or this count proves nothing"
+        10,
+        "the case list itself has ten entries, or this count proves nothing"
     );
     assert_ne!(
         LeverEnrolError::ShortPassword.kind(),

@@ -171,7 +171,7 @@ export interface LeverEnrolOutcome {
 }
 
 /**
- * The eight enrolment refusals, each with the `kind` Rust puts on the wire.
+ * The nine enrolment refusals, each with the `kind` Rust puts on the wire.
  *
  * A union and not a bare `string`, because the panel renders each state distinctly and
  * collapsing them was a review finding on the notifier: "your password is too short"
@@ -181,6 +181,13 @@ export interface LeverEnrolOutcome {
  * ⚠ `lever_unreachable` is SHARED with {@link LeverPairErrorKind} on purpose — the
  * advice for a claim that did not complete and a vault request that did not complete is
  * the same sentence. Everything else here is enrolment's own.
+ *
+ * ⚠ `lever_enrol_write_unknown` is NOT the same fact as `lever_unreachable`, even
+ * though a transport failure raises both: on the WRITE route the server may have
+ * COMMITTED the wrap after the request left, so Rust retains the freshly minted vault
+ * key and the panel must offer "finish enrolment" (retry) rather than letting the
+ * retry meet `lever_already_enrolled`, which cannot tell "someone else's wrap" from
+ * "my own PUT that landed".
  */
 export type LeverEnrolErrorKind =
   | "lever_bad_password"
@@ -190,6 +197,7 @@ export type LeverEnrolErrorKind =
   | "lever_enrol_seal"
   | "lever_enrol_unauthenticated"
   | "lever_enrol_forbidden"
+  | "lever_enrol_write_unknown"
   | "lever_unreachable";
 
 /**
