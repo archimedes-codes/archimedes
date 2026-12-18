@@ -743,6 +743,10 @@ impl CoreAgentLoop {
     }
 
     fn begin_turn(&mut self, text: &str, images: &[ImageRef]) {
+        // A fresh retry budget + report state for THIS prompt: reset once per
+        // real prompt, before any provider call; every model round inside the
+        // prompt keeps sharing one counter.
+        self.retry.reset_for_prompt();
         self.turn_control.enter_turn();
         let content = if images.is_empty() {
             MessageContent::Text(text.to_string())

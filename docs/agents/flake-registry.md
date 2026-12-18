@@ -23,19 +23,28 @@ defect it was proposed for — see the corrected reason at the instrument paragr
 **Four entries were closed on 2026-12-10** —
 three this repo plus `tool_child_reads_eof_on_closed_stdin` in the engine, and the
 engine's `a_slow_stream_completes_but_a_silent_stream_errors` alongside it (named
-below because its entry is still here, but its test does not run from this
-checkout) — after a claim that they "need an owner" turned out to be a scheduling
+below because its entry is still here, and its test has SINCE moved into this checkout — see the
+`a_slow_stream_completes_but_a_silent_stream_errors` entry) — after a claim that they "need an owner"
+turned out to be a scheduling
 gap rather than a technical wall. **Count them from the `— FIXED` / `— DELETED`
 markers rather than from this sentence**, and note the two pre-existing `**FIXED**`
 entries further down (`WebSearchSection`, `MessageBubble`) are not from this
-pass.
+pass. That counting rule is the reason the fourth fixed entry —
+`lever::notify::tests::a_disabled_device_installs_nothing_and_sends_nothing` — carries no such marker
+(it belongs to neither the two-entries list below nor the product-bug one, so it sits below both as a named, evidenced block rather than a bulleted marker that
+would inflate the count this sentence tells you to take from the markers.
 
 **Check the entry's own status
 before re-running anything** — a fixed flake that reddens again is a NEW incident,
 not the old one, and the fix is in the commit named in the entry.
 
-The three that are fixed and still live HERE (the two engine-side ones are in
-`archimedes-codes/fulcrum`, whose tests do not run from this checkout at all):
+The two test-side flakes fixed on the 2026-12-10 pass and still live HERE, plus the one product-bug
+entry immediately below them. (The engine-side ones are engine-side no longer in the sense that used to
+be claimed: the engine MOVED INTO this repo, so the parenthetical that used to sit here — "in
+`archimedes-codes/fulcrum`, whose tests do not run from this checkout at all" — is stale, and the honest
+split is in the `a_slow_stream_completes_but_a_silent_stream_errors` entry: its test now lives at
+`crates/archimedes-codes-harness-core/src/harness/provider/transport.rs` and DOES run here, while
+`tool_child_reads_eof_on_closed_stdin` is deleted rather than relocated.)
 
 - **`update_release_notes::a_slow_response_times_out_to_no_body_within_the_bound`
   — FIXED, and the fix is an injected bound rather than a wider ceiling.** It ran
@@ -65,6 +74,41 @@ The one that is fixed but is a PRODUCT bug rather than a test bug:
   out ephemeral ports from a wide non-repeating range (20 consecutive probes
   returned 20 distinct numbers), so the pin dooms an ATTEMPT INDEX instead.
   Mutation-verified against the pre-fix shape.
+
+**A fourth entry, `src-tauri/src/lever/notify.rs`'s
+`lever::notify::tests::a_disabled_device_installs_nothing_and_sends_nothing`, is also FIXED** — a
+`src-tauri` in-crate fix rather than part of the test-side pass above, which is why it is neither in this
+top list nor under the product-bug one. It is kept out of the OPEN entries section below, and its evidence
+is preserved here in full rather than duplicated:
+**"deterministic" appearance was a small-sample coincidence — 1 reddened run in 4 full
+`cargo test --lib -p archimedes` runs on the branch tree before the fix.** It is an IN-CRATE
+`src-tauri` test, so the command that surfaces it is `cargo test --lib -p archimedes` and not a
+`--test <file>` run — which is also why it reads as a load flake rather than a logic bug: the
+same test passed in isolation every time. Quoted because line numbers move and this does not
+(`notify.rs:1291` is dated provenance, not a match key):
+`a notifier pointed at the same deployment sends: Send("lever answered 404 ")`. **The mechanism
+is wiremock's POOL, and it is proven in the vendored crate rather than argued.** `wiremock`
+0.6.5's `MockServer::start()` does not bind a dedicated port — it borrows a `BareMockServer` from
+a process-global pool (`wiremock-0.6.5/src/mock_server/pool.rs`) and the `MockServer` value is
+only a HANDLE. The test returned only `server.uri()` out of its async `drive` block, dropping
+that handle at the block's end; the drop recycles the server into the pool, where `recycle()`
+calls `reset()` (`mock_set.rs::reset`, which is `self.mocks = vec![]`) and so ERASES the mounted
+mocks — while the port stays listening, because `BareServer::start` spawns the listener on
+wiremock's OWN dedicated thread (`mock_server/bare_server.rs`, a `std::thread::spawn`), not the
+dropper's. Phase two's `POST` could therefore land on the recycled port, find no mock, and
+receive wiremock's default answer: `handle_request`'s no-match branch returns a `404` built with
+`Full::default()`, i.e. an EMPTY body — exactly `Send("lever answered 404 ")`. **The old test
+comment DESCRIBED the drop** ("the server it belongs to is dropped when phase one's block ends")
+**but reasoned wrongly from it** — it claimed the request could not land on a server whose block
+had ended; the request lands regardless, on wiremock's own thread. **The fix is
+`5c2bc66c`** ("test(lever): keep the notify mock server alive across the send"): the handle now
+stays alive across the phase boundary, and the mock carries an `.expect(1)` count proving the
+request reached THIS server rather than a recycled impostor. **After it: 6 consecutive full runs
+at `1515 passed; 0 failed; 1 ignored`.** So the opening rule "re-run before investigating" does
+NOT apply to this entry — per this file's own convention a fixed flake that reddens again is a
+NEW incident, and the fix is the commit named here. The transferable rule, since the trap is in
+the dependency and not in this test: **a pooled handle is a live connection — keeping its URI is
+not keeping its server.**
 
 Read this file when a test goes red and the diff does not plausibly reach it. The
 discriminator for most entries is the same: **a failure at a commit whose diff
@@ -496,11 +540,11 @@ Two rules apply to every entry here:
   `origin/main` today — **PR #158** (`eb8ac18b`) moved the engine out — while the module split that
   created it, `24b8e06a`, and every rev between that and the move still carry it, so a reader who wants
   the pre-extraction text checks it out at any rev in that window; both bounds are `main`-reachable, so
-  neither is an orphaned citation. The text itself now lives in
-  the `fulcrum-harness` crate as `src/harness/provider/transport.rs` (crate-rooted; read at the version
-  `src-tauri/Cargo.toml` pins rather than at a remembered number). The measurement stands:
-  **0 differing lines**, only its
-  path moved (`agent/harness/` → `crates/fulcrum-core/src/harness/`). Same advice as the two above:
+  neither is an orphaned citation. The text itself now lives in this repo, at
+  `crates/archimedes-codes-harness-core/src/harness/provider/transport.rs`
+  (the test `a_slow_stream_completes_but_a_silent_stream_errors` runs from this checkout). The
+  measurement stands: **0 differing lines**, only its
+  path moved (in-tree, the engine now lives under `crates/archimedes-codes-harness-core/`). Same advice as the two above:
   re-run before investigating, and do not touch the 50/200 ms thresholds, which only moves the flake.
 - **`scripts/check-temp-dir-census.test.sh` case 13 (`--self-test leaves the real
   census base unchanged`) reddens on a loaded Linux box, and the assertion is

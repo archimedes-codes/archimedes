@@ -29,6 +29,10 @@ use archimedes_codes_harness_core::events::RpcEvent;
 impl AgentLoop {
     /// Prepare the transcript and bookkeeping for a new turn.
     pub(super) fn begin_turn(&mut self, text: &str, images: &[ImageRef]) {
+        // A fresh retry budget + report state for THIS prompt: both loops reset
+        // here (once per real prompt, before any provider call), while every
+        // model round inside the prompt keeps sharing one counter.
+        self.retry.reset_for_prompt();
         // (finding 6) A queued compaction belongs to the turn that queued it,
         // and this turn has queued none: `enter_turn()` is the ONE clear of the
         // latch (see [`TurnControl`]) — calling it HERE is what makes the
@@ -489,12 +493,18 @@ impl AgentLoop {
             self.persist_transcript_message();
         }
         // (issue #190 follow-up, F3) Retire a retry report this turn left
-        // pending, and CLOSE it honestly. `RetryPolicy::reported` is set only by
-        // `note_success()` and cleared only by `next_retry_delay()`, and this
-        // route returns before `note_success()` is ever reached (deliberately — a
-        // truncated attempt is not a success), so a turn that retried to get here
-        // would leave the report outstanding for the NEXT prompt to call a
-        // success.
+        // pending, and CLOSE it honestly. `RetryPolicy::reported` is SET by
+        // `note_success()` (the success frame's owner) and by
+        // `retire_pending_report()` below (which retires it WITHOUT reporting
+        // a success), and cleared by `next_retry_delay()` or by
+        // `reset_for_prompt()` at `begin_turn`; this route returns before
+        // `note_success()` is ever reached (deliberately — a truncated attempt
+        // is not a success), so a turn that retried to get here leaves the
+        // report pending. What this retire feeds is the `success: false` CLOSE
+        // FRAME the caller emits below — a peer that opened a retry card on the
+        // `auto_retry_start` must see it close. The NEXT prompt not inheriting
+        // the flag is `begin_turn`'s `reset_for_prompt()` doing that
+        // independently; this close is the remaining half of the contract.
         //
         // THE SHAPE CHOSEN: one `auto_retry_end { success: false }` whose
         // `final_error` names the truncation — the same close

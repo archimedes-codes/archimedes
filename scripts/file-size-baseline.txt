@@ -19,7 +19,7 @@
 1533	crates/archimedes-codes-harness-worker/src/worker/manager/subagent_flow.rs
 1508	src-tauri/src/agent/session/mod.rs
 1504	crates/archimedes-codes-harness-mcp/src/oauth.rs
-1446	crates/archimedes-codes-harness-core/src/harness/agent_loop.rs
+1447	crates/archimedes-codes-harness-core/src/harness/agent_loop.rs
 1385	crates/archimedes-codes-harness-coding/src/harness/tool_specs.rs
 1370	src/store/sessions.ts
 1359	crates/archimedes-codes-harness-codemode/src/bridge.rs
