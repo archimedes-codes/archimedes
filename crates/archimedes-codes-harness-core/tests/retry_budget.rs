@@ -74,7 +74,7 @@ fn fake_model() -> Model {
     }
 }
 
-fn drain(events_rx: &tokio::sync::mpsc::UnboundedReceiver<RpcEvent>) -> Vec<RpcEvent> {
+fn drain(events_rx: &mut tokio::sync::mpsc::UnboundedReceiver<RpcEvent>) -> Vec<RpcEvent> {
     let mut out = Vec::new();
     while let Ok(ev) = events_rx.try_recv() {
         out.push(ev);
@@ -117,14 +117,10 @@ async fn a_later_prompt_retries_with_a_fresh_budget_after_an_exhausted_one() {
         compaction: CompactionConfig::default(),
     };
 
-    let (mut loop_, mut handles) = AgentLoop::builder(
-        "retry-budget",
-        fake_model(),
-        Box::new(provider),
-        catalog,
-    )
-    .retry(RetryPolicy::new_with(2, Duration::from_millis(1)))
-    .build();
+    let (mut loop_, mut handles) =
+        AgentLoop::builder("retry-budget", fake_model(), Box::new(provider), catalog)
+            .retry(RetryPolicy::new_with(2, Duration::from_millis(1)))
+            .build();
 
     // ── Prompt 1: exhaust the budget on empty replies ──
     loop_
@@ -141,17 +137,14 @@ async fn a_later_prompt_retries_with_a_fresh_budget_after_an_exhausted_one() {
         "prompt 1 spends exactly max_attempts calls (the counter is per prompt)"
     );
     assert!(
-        events.iter().any(|e| matches!(
-            e,
-            RpcEvent::auto_retry_end { success: false, .. }
-        )),
+        events
+            .iter()
+            .any(|e| matches!(e, RpcEvent::auto_retry_end { success: false, .. })),
         "the exhausted budget closes the turn loudly, got {:?}",
         kinds(&events)
     );
     assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, RpcEvent::agent_settled)),
+        events.iter().any(|e| matches!(e, RpcEvent::agent_settled)),
         "the failed turn still settles, got {:?}",
         kinds(&events)
     );
@@ -172,10 +165,9 @@ async fn a_later_prompt_retries_with_a_fresh_budget_after_an_exhausted_one() {
          the 200 000-token window cannot trip should_compact with a usage_base of 0)"
     );
     assert!(
-        events.iter().any(|e| matches!(
-            e,
-            RpcEvent::auto_retry_start { attempt: 2, .. }
-        )),
+        events
+            .iter()
+            .any(|e| matches!(e, RpcEvent::auto_retry_start { attempt: 2, .. })),
         "prompt 2 announced its retry, got {:?}",
         kinds(&events)
     );
@@ -192,9 +184,7 @@ async fn a_later_prompt_retries_with_a_fresh_budget_after_an_exhausted_one() {
         kinds(&events)
     );
     assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, RpcEvent::agent_settled)),
+        events.iter().any(|e| matches!(e, RpcEvent::agent_settled)),
         "the recovered turn settles, got {:?}",
         kinds(&events)
     );
