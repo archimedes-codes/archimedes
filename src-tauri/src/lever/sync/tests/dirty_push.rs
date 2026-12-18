@@ -678,7 +678,12 @@ fn a_native_message_at_seq_zero_is_reachable_only_from_a_keyset_before_it() {
 /// inside it: there is no value to assert on, only the absence of completion. The cycle
 /// is handed to a timeout; if it does not finish in time the case fails, and the GET
 /// count proves the pull ran when it does.
-#[tokio::test(flavor = "current_thread")]
+///
+/// ⚠ THE RUNTIME IS THE MULTI-THREAD ONE AND THAT IS LOAD-BEARING: a spin with no await
+/// point BLOCKS its worker, so a `current_thread` runtime would never poll the timeout
+/// and the case would hang instead of failing. On a multi-thread runtime the timer
+/// thread fires and the watchdog's message is the failure.
+#[tokio::test]
 async fn a_full_page_with_a_retained_head_still_reaches_the_pull() {
     let server = sync_server().await;
     let dir = tempfile::TempDir::new().expect("a temp dir");
