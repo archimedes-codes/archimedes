@@ -1,0 +1,792 @@
+//! THE VAULT ENROLMENT COMMAND — the one caller of
+//! [`seal::vault_wrap_request`], and the place the vault key it seals has to LEAVE.
+//!
+//! WHY THIS IS A FILE OF ITS OWN AND NOT MORE LINES IN `commands/lever.rs`:
+//! `commands/lever.rs` measured **582** code lines when this task landed against
+//! it, against a production gate of 800 — so the room left was under 220 lines, and
+//! an enrolment command with its eight-variant error family, its IPC envelope, its
+//! seam and the doc comments this repo writes could not fit in that without
+//! starving the next feature. AGENTS.md's rule for that situation is to SPLIT
+//! rather than append, on ADR 0113's "split on a subject boundary": enrolment
+//! (`PUT /v1/sync/vault` + the vault key's one journey) is a subject, pairing
+//! (`claim` + the credential) is another, and the notifier is a third.
+//! `commands/lever.rs` carries the `pub use` below so `commands::lever::lever_enrol`
+//! is still the path `lib.rs`'s `generate_handler!` names, and its `tests/` tree
+//! keeps gaining children the same way `commands/tasks/tests/` does.
+//!
+//! ⚠ **THE REQUIREMENT THIS FILE EXISTS TO SATISFY** (ADR 0149, restated verbatim
+//! in `crypto::new_vault_key`'s and `seal::vault_wrap_request`'s own docs):
+//! *"`new_vault_key()`'s output must reach the session store in the SAME command
+//! that seals it."* `new_vault_key` runs EXACTLY ONCE per install and its output is
+//! NEVER re-derived: the sealed row is the only durable copy, no lever route
+//! returns a wrapped key (`VaultRead`'s four fields are `kdf_params`, `kdf_version`,
+//! `kdf_salt`, `has_vault_key`), and [`seal::vault_unwrap`] needs the very password
+//! whose whole point is that this machine did not keep it. An enrolment that sealed
+//! `WK`, returned, and kept no local copy would leave the enrol-then-enable path
+//! deadlocked on a password prompt it cannot satisfy.
+//!
+//! ⚠ **AND THE STORE TASK 5 READS IS TASK 5'S, NOT THIS FILE'S.** What lands here is
+//! the SEAM — [`VaultKeyStore`], [`set_vault_key`] and [`take_vault_key`] — in the
+//! shape `commands/lever.rs`'s `set_pairer` / pairer-slot pair uses, plus the ONE
+//! write at the end of the command. Building the reader Task 5 wires into
+//! `lever_sync_now` and `sync_loop`'s corpus cycle is that task's; half-doing it
+//! here would leave two writers for one key, which is the failure the ADR sentence
+//! exists to prevent. [`take_vault_key`] names its consumer for that reason.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use serde::Serialize;
+
+use crate::agent::debuglog;
+use crate::commands::lever::LeverCredentialDir;
+use crate::lever::client::http::LeverClient;
+use crate::lever::client::types::{LeverError, VaultPut, VaultRead};
+use crate::lever::crypto::{self, MIN_PASSWORD_RUNES, VAULT_KEY_SIZE};
+use crate::lever::store;
+use crate::lever::sync::{seal, VaultInputs, SUPPORTED_KDF_VERSION};
+
+// ── the session-scoped vault-key store (the seam Task 5 reads) ───────────────
+
+/// The unwrapped vault keys this process is willing to hold, keyed on the lever
+/// **user id**.
+///
+/// ⚠ **KEYED ON `credential.owner_hint`'s VALUE, which is the lever `users.id`.**
+/// `lever_pair` writes that id into the field (it is the AAD's user half) and ADR
+/// 0149 names that field as the seam's key. It is NOT the base URL and NOT the
+/// device, because a user with two Archimedes installs is ONE vault: two devices
+/// sealed under one `WK` must read the same key, and keying on the device would
+/// make the second enrolment mint a SECOND `WK` for the same corpus.
+///
+/// WHY A MAP AND NOT ONE SLOT. The `NOTIFIER` and `PAIRER` slots in the parent
+/// module are single-valued because a process holds one client and one credential.
+/// This one is keyed because a process can hold SEVERAL vault keys at once —
+/// `lever_sync_now` is keyed on `user_key` the same way (`lever/mod.rs`'s per-user
+/// state), and a second user enrolling on a shared install must not evict the first
+/// user's only copy. The cost is a `HashMap` where a `Mutex<Option<…>>` would do for
+/// one user; that is the honest price of not silently losing the other user's key.
+///
+/// ⚠ **IN MEMORY ONLY, FOR THE LIFE OF THE PROCESS, AND NEVER ON DISK.**
+/// `SyncEngine::new`'s doc states the rule this obeys — "a type with a field is a
+/// thing a logger can render, and there is no logger in this tree that may hold a
+/// password or a key" — and ADR 0149 rejects a clear-text local copy outright
+/// ("somebody reads this machine's disk" is the boundary E2EE moved in the first
+/// place). So this type has NO `Serialize`, and its `Debug` is hand-written below
+/// rather than derived, because a derived one would print 32 raw key bytes into any
+/// log that rendered it.
+///
+/// A PROCESS RESTART LOSES EVERY KEY AND THE PANEL PROMPTS AGAIN. That is the honest
+/// cost of the shape, it is stated in [`lever_enrol`]'s doc, and it is why Task 5's
+/// reader answers `Option` rather than blocking: a restart is a re-enrol, not a
+/// silent hang.
+#[derive(Default)]
+pub struct VaultKeyStore {
+    keys: Mutex<HashMap<String, [u8; VAULT_KEY_SIZE]>>,
+}
+
+/// ⚠ **HAND-WRITTEN, AND A `#[derive(Debug)]` HERE WOULD BE A LEAK.** A derived
+/// `Debug` would print every key's 32 bytes. What a debugging session actually needs
+/// is WHICH USERS have a key in this process and how many there are — both of which
+/// this prints, and neither of which is a secret.
+impl std::fmt::Debug for VaultKeyStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let held = self.keys.lock().map(|keys| keys.len()).unwrap_or(0);
+        f.debug_struct("VaultKeyStore")
+            .field("users_holding_a_key", &held)
+            .field("key_length", &VAULT_KEY_SIZE)
+            .finish_non_exhaustive()
+    }
+}
+
+impl VaultKeyStore {
+    /// An empty store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// ⚠ **PUT THE KEY THIS COMMAND JUST SEALED, under the user it sealed it for.**
+    ///
+    /// This is the write ADR 0149 requires and the reason this file exists: the key's
+    /// ONLY other copy is ciphertext on lever's server, and this process is the one
+    /// that can still read it. Replaces any key already held for `user_id`, because
+    /// a re-enrol at a new password seals a NEW `WK` and the old one is then the
+    /// wrong key for every record this install seals from now on.
+    ///
+    /// ⚠ THE LOCK IS TAKEN ON A `&self` AND NOT A `&mut self`, and that is the shape
+    /// the parent module's `NOTIFIER` / `PAIRER` slots use rather than decoration:
+    /// the store is shared through an `Arc` and a `#[tauri::command]` body is async,
+    /// so a `MutexGuard` (not `Send`) cannot be held across an `await`. The critical
+    /// section is one `HashMap` insert, which is why a plain mutex is enough and an
+    /// `RwLock` would only add a type.
+    pub fn put(&self, user_id: &str, key: [u8; VAULT_KEY_SIZE]) {
+        if let Ok(mut keys) = self.keys.lock() {
+            keys.insert(user_id.to_string(), key);
+        }
+    }
+
+    /// The key held for `user_id`, if this process still has one.
+    ///
+    /// THE CLONE IS THE POINT: a caller that sealed a corpus under the returned
+    /// array must not hold the store's copy hostage, and a caller that dropped it
+    /// must not take the store's only copy with it.
+    pub fn get(&self, user_id: &str) -> Option<[u8; VAULT_KEY_SIZE]> {
+        self.keys
+            .lock()
+            .ok()
+            .and_then(|keys| keys.get(user_id).copied())
+    }
+
+    /// Forget `user_id`'s key.
+    ///
+    /// ⚠ **THE ONLY CALLERS ARE TESTS.** Production never clears a key: the process
+    /// exiting is the clear, and a production path that dropped one would drop the
+    /// only readable copy of it (see the module header).
+    pub fn forget(&self, user_id: &str) {
+        if let Ok(mut keys) = self.keys.lock() {
+            keys.remove(user_id);
+        }
+    }
+
+    /// How many users' keys this process holds. Never the keys themselves.
+    pub fn len(&self) -> usize {
+        self.keys.lock().map(|keys| keys.len()).unwrap_or(0)
+    }
+
+    /// Whether no user's key is held.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+type SharedVaultKeyStore = Arc<VaultKeyStore>;
+
+/// THE SLOT. A process-global for the same reason the parent module's `PAIRER` and
+/// `NOTIFIER` are: a `#[tauri::command]` is called by the webview with no
+/// `AppHandle` of its own, and taking a second managed state would mean that state
+/// being managed in every harness that builds an app.
+///
+/// `OnceLock` and not `Mutex<Option<…>>`: unlike the pairer slot this one has ONE
+/// writer for the whole process — the command installs it on first use and every
+/// later enrolment reads the same `Arc` — so there is no per-test install/restore
+/// window to defend against, and the lock is on the `HashMap` inside, held only for
+/// the length of one insert or read.
+static VAULT_KEYS: OnceLock<SharedVaultKeyStore> = OnceLock::new();
+
+/// THE store this process holds its keys in, installing an empty one on first call.
+fn vault_keys() -> SharedVaultKeyStore {
+    VAULT_KEYS
+        .get_or_init(|| Arc::new(VaultKeyStore::new()))
+        .clone()
+}
+
+/// ⚠ **THE SEAM TASK 5 READS.** The vault key this process holds for `user_id`, or
+/// `None` when it holds none — which is every key before an enrolment in this
+/// session, and every key after a restart.
+///
+/// THE CONSUMER IS TASK 5, named here so its implementer finds it: `lever_sync_now`
+/// and `sync_loop`'s corpus cycle both need the `WK` a `SyncEngine` seals records
+/// under, and this is the only place in the tree that has one without re-deriving
+/// it. A `None` is not an error and must not block — Task 5 refuses a cycle whose
+/// key is missing rather than guessing one.
+pub fn take_vault_key(user_id: &str) -> Option<[u8; VAULT_KEY_SIZE]> {
+    vault_keys().get(user_id)
+}
+
+/// Install a store as THE session store, and hand back the one that WON.
+///
+/// ⚠ **`OnceLock` REFUSES A SECOND INSTALL, and the refusal is the reason this returns
+/// anything at all.** A caller that kept the `Arc` it passed in would be holding a store
+/// nobody writes the moment it lost the race, and reading THAT would answer `None` for a
+/// key it had just written — silently, which is the shape a seam test must not be able to
+/// land in. So the winner is read back out of the `OnceLock` either way and handed back.
+pub fn set_vault_key(store: SharedVaultKeyStore) -> SharedVaultKeyStore {
+    let _ = VAULT_KEYS.set(store);
+    vault_keys()
+}
+
+// ── the seam the two routes go through ───────────────────────────────────────
+
+/// The two vault routes, as a seam — the parent module's `Pairer` shape, for the two
+/// reasons it gives there: a test must not spend a request against a real
+/// deployment, and a test must never write a real vault row.
+///
+/// SYNC and the routes are ASYNC, and the cost of that pairing is spelled out at
+/// [`HttpVaulter`] rather than hidden, exactly as the parent module does for
+/// `Pairer::claim`.
+pub trait Vaulter: Send + Sync + 'static {
+    /// Read `GET /v1/sync/vault` — the row's own salt and round count, plus whether
+    /// a wrap is already stored.
+    fn read_vault(&self) -> Result<VaultRead, LeverEnrolError>;
+
+    /// Write `PUT /v1/sync/vault` with `body`. Answers `Ok(())` on lever's **204**.
+    ///
+    /// ⚠ `body` carries the sealed blob. It is an ARGUMENT and never logged: the one
+    /// thing a caller may log about this call is the status it answered.
+    fn write_vault(&self, body: &VaultPut) -> Result<(), LeverEnrolError>;
+}
+
+type SharedVaulter = Arc<dyn Vaulter>;
+
+/// The installed vaulter, `None` until a wiring installs one.
+///
+/// NOT a `OnceLock`, for the reason the parent module's `PAIRER` gives: a test
+/// replaces the registration to drive the command, and a second registration is what
+/// a re-entrant `setup()` would do on a mock runtime.
+static VAULTER: Mutex<Option<SharedVaulter>> = Mutex::new(None);
+
+/// Install the vaulter.
+pub fn set_vaulter(vaulter: SharedVaulter) {
+    if let Ok(mut slot) = VAULTER.lock() {
+        *slot = Some(vaulter);
+    }
+}
+
+/// The installed vaulter, if one is installed.
+fn vaulter() -> Option<SharedVaulter> {
+    VAULTER.lock().ok().and_then(|slot| slot.clone())
+}
+
+/// THE PRODUCTION [`Vaulter`]: the real HTTP client over the real two routes.
+///
+/// ⚠ **THE SEAM IS SYNC AND THE TWO ROUTES ARE ASYNC, so this drives them on a
+/// thread IT spawns** — the `HttpPairer` precedent in the parent module, and for its
+/// reason: `block_on` inside a Tauri async command panics ("Cannot start a runtime
+/// from within a runtime"), and building a current-thread runtime and blocking on
+/// the caller's own thread panics the same way. The cost is that the command task's
+/// worker is occupied for the length of the round trip while the work happens
+/// elsewhere; enrolment is a human-scale, once-per-install event, so that is the
+/// right trade, and the repair is widening [`Vaulter`] to `async fn`.
+///
+/// ⚠ AND A THREAD THAT CANNOT BE SPAWNED IS A REFUSED ENROLMENT, never a panic.
+struct HttpVaulter;
+
+impl Vaulter for HttpVaulter {
+    fn read_vault(&self) -> Result<VaultRead, LeverEnrolError> {
+        spawn_on(|client| Box::pin(async move { client.get_vault().await }))
+    }
+
+    fn write_vault(&self, body: &VaultPut) -> Result<(), LeverEnrolError> {
+        // OWNED, because the thread takes them by move: a `&VaultPut` cannot cross a
+        // `spawn`, and the body is one base64 blob on a once-per-install call.
+        let body = body.clone();
+        spawn_on(move |client| Box::pin(async move { client.put_vault(&body).await }))
+    }
+}
+
+/// Drive one async vault route call on a thread this spawns, with a client built
+/// from the stored credential.
+///
+/// `T` is `LeverEnrolError` on every call site: the route's own
+/// `Result<_, LeverError>` is mapped by [`remote`] INSIDE the spawned thread, so a
+/// `LeverError` never crosses the join and no caller has to remember to map one.
+///
+/// THE CREDENTIAL IS READ HERE, ON THE CALLING THREAD, and the TOKEN crosses the
+/// `spawn` inside the client rather than as a captured `String`: a token in a
+/// closure's environment is one more copy of it in memory, and the client already
+/// owns one.
+fn spawn_on<T, F>(run: F) -> Result<T, LeverEnrolError>
+where
+    T: Send + 'static,
+    F: FnOnce(
+            LeverClient,
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, LeverError>> + Send>>
+        + Send
+        + 'static,
+{
+    let credential = require_credential(&credential_dir_for_routes()?)?;
+    let url = url::Url::parse(&credential.base_url).map_err(|e| {
+        LeverEnrolError::Unreachable(format!("the stored base URL is not a URL: {e}"))
+    })?;
+    let client = LeverClient::new(url, credential.token);
+
+    let handle = std::thread::Builder::new()
+        .name("lever-enrol".into())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(e) => {
+                    return Err(LeverEnrolError::Unreachable(format!(
+                        "no runtime could be built to enrol on: {e}"
+                    )))
+                }
+            };
+            // ⚠ THE MAP IS HERE AND NOT AT THE CALL SITE, which is what makes `T`
+            // unambiguous: the closure's future answers `Result<T, LeverError>`, and
+            // a `LeverError` that escaped the thread would be a second error
+            // vocabulary on this command's wire.
+            runtime
+                .block_on(run(client))
+                .map_err(|e: LeverError| remote(e))
+        })
+        .map_err(|e| {
+            LeverEnrolError::Unreachable(format!("no thread could be spawned to enrol on: {e}"))
+        })?;
+    match handle.join() {
+        Ok(result) => result,
+        // `{:?}` and not `{}`: a `JoinError`'s payload is `Box<dyn Any + Send>`,
+        // which implements `Debug` and not `Display`.
+        Err(e) => Err(LeverEnrolError::Unreachable(format!(
+            "the enrolment thread failed: {e:?}"
+        ))),
+    }
+}
+
+/// The dir the stored credential lives in, from the ONE resolution `setup()` made.
+fn credential_dir_for_routes() -> Result<std::path::PathBuf, LeverEnrolError> {
+    LeverCredentialDir::production()
+        .map(|dir| dir.0)
+        .ok_or_else(|| {
+            LeverEnrolError::Unreachable("the platform data dir is undeterminable".into())
+        })
+}
+
+// ── the outcome and the error family ─────────────────────────────────────────
+
+/// What a successful enrolment answers.
+///
+/// ⚠ **THE VAULT KEY IS NOT ONE OF THESE FIELDS, and that absence is the point.** A
+/// command that returned the `WK` would put 32 raw key bytes on the IPC wire and
+/// into whatever the renderer does with the resolved value — the same class of leak
+/// the in-memory store's hand-written `Debug` refuses. The key went to
+/// [`take_vault_key`]; see [`lever_enrol`]'s doc for exactly where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeverEnrolOutcome {
+    /// `true` — the wrap is stored and this process holds the key it sealed.
+    pub enrolled: bool,
+    /// Whether a wrap was ALREADY stored before this call. `false` is the
+    /// first-enrolment state; `true` means this call REPLACED one — a different fact
+    /// for a user to be told, because the old password no longer opens the new wrap
+    /// and `kdf_salt` was never rotated, so the old wrap is gone.
+    pub replaced: bool,
+    /// The lever user id the wrap was sealed under — the AAD's user half, and the
+    /// key Task 5's store is keyed on. Identity, so it is safe to show and to log.
+    pub owner_hint: String,
+    /// Whether this process now holds the key it sealed. `true` on every `Ok` arm;
+    /// it exists so a test can prove the store write is not vacuous rather than
+    /// trusting that it ran.
+    pub key_held_in_session: bool,
+}
+
+/// The eight ways an enrolment is refused, each with its own `kind()` on the wire.
+///
+/// ⚠ **NO PAYLOAD CAN CARRY THE PASSWORD, THE KEY OR THE BLOB, and that is a property
+/// of the VARIANTS rather than of the `Display` impls.** Nothing here can even be
+/// constructed with one: the short-password arm is payload-free (the floor is the
+/// constant `MIN_PASSWORD_RUNES`), the crypto arm carries a [`crypto::VaultError`]
+/// whose four variants carry no payload at all, the seal arm carries a
+/// [`seal::SealError`] whose four variants are an id error, a JSON error, a
+/// [`crypto::VaultError`] and a version number, and the two remote arms carry lever's
+/// own sentences, which are drawn from a fixed set and never echo a request body.
+///
+/// ⚠ THIS FAMILY SITS IN `commands/` AND NOT IN `agent/errors.rs`, on the MEASURED
+/// collision both sibling families in the parent module record: that file is
+/// baselined with zero headroom and `src-tauri/tests/error_wire_gate.rs` asserts
+/// counts over it, so a third `impl From<…> for InvokeError` there reddens three
+/// assertions in a file this task does not own.
+/// ⚠ **NO `Clone` AND NO `PartialEq` ON THIS FAMILY, and it is the two payloads'
+/// fault rather than a preference.** [`crypto::VaultError`] derives
+/// `Debug, thiserror::Error, PartialEq, Eq` and NOT `Clone`, and [`seal::SealError`]
+/// derives only `Debug, thiserror::Error` — so the `#[from]` arms cannot forward
+/// either trait. Both live in `lever/` and are baselined-free, but neither's derive is
+/// this task's to widen, and a `Clone` on an error family is a convenience no caller
+/// of this one needs: the IPC envelope below takes it BY VALUE and answers once.
+/// `LeverNotifyError` and `LeverPairError` in the parent module carry both derives
+/// because their payloads are all `String`; that is the difference.
+#[derive(Debug, thiserror::Error)]
+pub enum LeverEnrolError {
+    /// The password is under [`MIN_PASSWORD_RUNES`] runes. Refused BEFORE any
+    /// request is spent and before the KDF runs, so a typo fails cheaply and
+    /// identically everywhere rather than at the row's round count.
+    #[error(
+        "lever_enrol: the password is too short to derive a vault key (at least 8 characters)"
+    )]
+    ShortPassword,
+
+    /// This install holds no `lever-device.json`, so there is no server to enrol
+    /// with and no owner to seal under.
+    #[error("lever_enrol: this device is not paired with a lever deployment, so pair it first")]
+    NotPaired,
+
+    /// The stored credential's `owner_hint` is EMPTY — an OWNERLESS device, which
+    /// `lever_pair` refuses to write from this build on.
+    ///
+    /// ⚠ REFUSED HERE TOO, and not only at pair time: the AAD's user half is this
+    /// string, so an empty one would seal a wrap no device could ever open
+    /// (fail-closed) — and `kdf_salt` is never rotated, so the wrap could not be
+    /// re-written either. The pairing's refusal and this one share a wire kind,
+    /// because both mean "pair this device" and the panel's advice is identical.
+    #[error("lever_enrol: this device has no owner on the lever deployment, so it cannot enrol (re-pair it)")]
+    Ownerless,
+
+    /// The KDF or the seal refused: an empty salt, a zero round count, or the AES-GCM
+    /// call itself. [`crypto::VaultError`]'s four variants carry no payload, so none
+    /// can carry a secret.
+    #[error("lever_enrol: the vault key could not be derived or sealed: {0}")]
+    Crypto(#[from] crypto::VaultError),
+
+    /// The reader cannot open the row's shape: a `kdf_params` with no usable count, a
+    /// KDF generation this build does not know, or a body it could not serialise.
+    #[error("lever_enrol: the stored vault row is not one this build can read: {0}")]
+    Seal(#[from] seal::SealError),
+
+    /// Lever rejected the device credential (**401**) — the token is gone, revoked,
+    /// or malformed. The recovery is to pair again.
+    #[error("lever_enrol: lever rejected this device's credential, so it must pair again")]
+    Unauthenticated,
+
+    /// Lever answered **403**: the device is authenticated and correctly scoped but
+    /// has NO OWNER, so the vault does not exist for this caller.
+    #[error(
+        "lever_enrol: this device has no user on the lever deployment, so it cannot enrol (403)"
+    )]
+    Forbidden,
+
+    /// The read or the write never completed: DNS, TLS, the 30 s bound, a 5xx, a
+    /// 413, a malformed body, or a thread that could not be spawned. Lever's own
+    /// sentence rides inside and it NEVER carries the password, the key or the blob —
+    /// lever's vault errors are drawn from its fixed message set, and its 400 body
+    /// for a malformed vault row says nothing readable by design.
+    ///
+    /// ⚠ THE SAME WIRE KIND AS THE PAIRING'S transport arm, on purpose: the panel's
+    /// advice for "the claim did not complete" and "the vault request did not
+    /// complete" is the same sentence (check the deployment, try again), and two
+    /// kinds that mean one thing are the collapse this family exists to avoid.
+    #[error("lever_enrol: the vault request did not complete: {0}")]
+    Unreachable(String),
+}
+
+impl LeverEnrolError {
+    /// The wire discriminator (the ADR 0063 shape both sibling families set, and the
+    /// words the panel's union is written against).
+    ///
+    /// ⚠ `lever_bad_password` AND `lever_not_paired` ARE DIFFERENT STRINGS ON
+    /// PURPOSE. The panel renders each state distinctly — collapsing them was a review
+    /// finding on the notifier — and "your password is too short" and "pair this
+    /// device first" have different fixes.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            LeverEnrolError::ShortPassword => "lever_bad_password",
+            LeverEnrolError::NotPaired => "lever_not_paired",
+            LeverEnrolError::Ownerless => "lever_ownerless",
+            LeverEnrolError::Crypto(_) => "lever_enrol_crypto",
+            LeverEnrolError::Seal(_) => "lever_enrol_seal",
+            LeverEnrolError::Unauthenticated => "lever_enrol_unauthenticated",
+            LeverEnrolError::Forbidden => "lever_enrol_forbidden",
+            LeverEnrolError::Unreachable(_) => "lever_unreachable",
+        }
+    }
+}
+
+/// ⚠ NO SERDE DERIVE on [`LeverEnrolError`], and it is load-bearing rather than
+/// conventional (both sibling families in the parent module record the same): Tauri's
+/// blanket `From` impl for every serde-encodable error would win over this one and
+/// replace the sentence with whatever serde could encode. `#[from]` on two variants
+/// does NOT make the enum serde-encodable — that needs `#[derive(Serialize)]` — so
+/// the hand-written envelope below is what reaches the webview.
+impl From<LeverEnrolError> for tauri::ipc::InvokeError {
+    fn from(err: LeverEnrolError) -> Self {
+        // Exhaustive on purpose: no catch-all arm, so a new variant has to be named
+        // HERE and in `kind()`, and neither can be added without the other.
+        let mut body = serde_json::Map::new();
+        body.insert(
+            "kind".into(),
+            serde_json::Value::String(err.kind().to_string()),
+        );
+        body.insert("message".into(), serde_json::Value::String(err.to_string()));
+        tauri::ipc::InvokeError(serde_json::Value::Object(body))
+    }
+}
+
+/// Map a `LeverError` from one of the two vault routes onto this family.
+fn remote(err: LeverError) -> LeverEnrolError {
+    match err {
+        LeverError::Unauthenticated { .. } => LeverEnrolError::Unauthenticated,
+        LeverError::Forbidden { .. } => LeverEnrolError::Forbidden,
+        other => LeverEnrolError::Unreachable(other.to_string()),
+    }
+}
+
+// ── the command ──────────────────────────────────────────────────────────────
+
+/// Enrol an encryption password for this install: generate a random vault key, seal
+/// it under the password, `PUT /v1/sync/vault`, and KEEP THE KEY.
+///
+/// ⚠ **WHERE THE KEY WENT — read this before changing anything below.**
+/// [`crypto::new_vault_key`] runs EXACTLY ONCE per install and its output is never
+/// re-derived, so the sealed row on lever is the ONLY durable copy of it: no lever
+/// route returns a wrapped key, and [`seal::vault_unwrap`] needs the password whose
+/// whole point is that this machine did not keep it. So the fresh key is written
+/// into this process's [`VaultKeyStore`] by [`enrol_with_vaulter`], under the
+/// credential's `owner_hint` — the lever `users.id`, which is also the AAD's user
+/// half — BEFORE this command returns, and Task 5's reader [`take_vault_key`] is
+/// what hands it to `lever_sync_now` and to `sync_loop`'s corpus cycle.
+///
+/// **It is in memory for the life of the process and nowhere else**: not on disk,
+/// not in the settings document, not in a log line, and NOT in this command's return
+/// value. A process restart loses it and the panel prompts again; that is the honest
+/// cost of never writing a key down.
+///
+/// THE FLOW, and every step's refusal is named on the wire:
+///
+/// 1. The password is at least [`MIN_PASSWORD_RUNES`] RUNES → else
+///    [`LeverEnrolError::ShortPassword`]. Checked HERE, before any request is spent,
+///    because 600 000 rounds to answer a typo is a bad trade and lever's own client
+///    refuses the same way.
+/// 2. The credential is read from the managed dir → else
+///    [`LeverEnrolError::NotPaired`]; its `owner_hint` is non-empty → else
+///    [`LeverEnrolError::Ownerless`].
+/// 3. `GET /v1/sync/vault` reads the row's OWN salt and round count
+///    ([`vault_inputs_from`]). **A MISS IS A 200 WITH `has_vault_key: false`, never a
+///    404**, so a first enrolment needs no branch — the salt exists from the row's
+///    creation and `kdf_salt` is never rotated (lever ADR 0007 §11).
+/// 4. [`crypto::new_vault_key`] — the CSPRNG, once, and NOT derived from anything.
+/// 5. [`seal::vault_wrap_request`] seals it: PBKDF2 at the row's own count, a fresh
+///    nonce, the AAD `crypto::build_vault_aad(user_id)`, and the plaintext is the
+///    random `WK` — never the derived key (ADR 0149's whole decision).
+/// 6. `PUT /v1/sync/vault` stores the body. **204 is the success.**
+/// 7. ⚠ **THE KEY GOES INTO THE SESSION STORE**, then the outcome. A key that was
+///    sealed but not stored is the deadlock ADR 0149 names, so step 7 is not
+///    optional and a test pins it.
+///
+/// THE PASSWORD IS AN ARGUMENT TO A DERIVATION AND NOTHING ELSE: it reaches step 1's
+/// rune count and step 5's KDF, no `debuglog` line carries it, no error variant can
+/// hold it, and it is not a field of anything this module declares.
+#[tauri::command]
+pub async fn lever_enrol(
+    state: tauri::State<'_, Arc<LeverCredentialDir>>,
+    password: String,
+) -> Result<LeverEnrolOutcome, LeverEnrolError> {
+    // THE DIR FROM MANAGED STATE, on `lib.rs`'s rule that the on-disk dirs are
+    // resolved ONCE in `setup()`; a command that re-resolved is a second source of
+    // truth for where the credential lives, which is the disagreement that made a
+    // doubled `archimedes/` component ship once.
+    let credential_dir = state.0.clone();
+    // ⚠ THE CLONE IS FOR `Send`, NOT FOR CARELESSNESS. `tauri::State` is not `Send`
+    // across an `await` point and the call below is one, so the `PathBuf` — a few bytes
+    // of directory name, no secret — is what crosses it. The PASSWORD is only ever
+    // BORROWED from here down: it reaches the KDF and nothing else, and no log line, no
+    // error variant and no field of the outcome can hold it.
+    enrol_with_vaulter(&credential_dir, &password, vaulter())
+}
+
+/// THE BODY, with the credential dir, the password and the seam taken directly.
+///
+/// Split out of the `#[tauri::command]` wrapper for the ONE reason the parent
+/// module's `pair_with_credential_dir` is split out: `tauri::State` cannot be
+/// constructed outside a running Tauri app, so a wrapper taking it could only be
+/// driven through `src-tauri/tests/ipc.rs`'s harness — which declares its OWN handler
+/// list and so cannot prove `lib.rs` registers the command either.
+pub fn enrol_with_vaulter(
+    credential_dir: &std::path::Path,
+    password: &str,
+    installed: Option<SharedVaulter>,
+) -> Result<LeverEnrolOutcome, LeverEnrolError> {
+    // (1) THE RUNE COUNT, BEFORE ANYTHING ELSE. A `String` is not a rune count, so
+    // the floor is counted in `chars()` — `derive_vault_key`'s own rule, and the
+    // reason a multi-byte password is the interesting test case for this arm.
+    let runes = password.chars().count();
+    if runes < MIN_PASSWORD_RUNES {
+        // THE LOG NAMES THE COUNT AND NOT THE PASSWORD. A short password's LENGTH is
+        // not a secret and is the only half of this failure a supporter needs.
+        debuglog::log(&format!(
+            "lever: enrolment REFUSED — the password is {runes} runes, under the \
+             {MIN_PASSWORD_RUNES}-rune floor"
+        ));
+        return Err(LeverEnrolError::ShortPassword);
+    }
+
+    // (2) THE CREDENTIAL AND ITS OWNER.
+    let credential = require_credential(credential_dir)?;
+
+    // (3)-(6) THE TWO ROUTES AND THE SEAL, through whatever seam is installed.
+    let (mut outcome, vault_key) = match installed {
+        Some(vaulter) => seal_and_store_wrap(vaulter.as_ref(), &credential.owner_hint, password)?,
+        None => {
+            debuglog::log(
+                "lever: enrolment REFUSED — no vaulter is registered (this build's setup() did \
+                 not install one)",
+            );
+            return Err(LeverEnrolError::NotPaired);
+        }
+    };
+
+    // (7) ⚠ THE KEY LEAVES HERE — see `lever_enrol`'s doc for why this line is the
+    // whole reason this file exists. Under the user id the wrap was sealed under, so
+    // Task 5's reader finds it by the same key `lever_sync_now` is keyed on.
+    vault_keys().put(&credential.owner_hint, vault_key);
+    outcome.key_held_in_session = vault_keys().get(&credential.owner_hint).is_some();
+
+    // THE ONE LINE THIS COMMAND WRITES ABOUT THE OUTCOME. It carries the OWNER
+    // (identity — `auth.Device.UserID`'s own doc says it is safe to log) and NOT the
+    // password, NOT the key and NOT the blob.
+    debuglog::log(&format!(
+        "lever: enrolled — a fresh vault key was sealed under owner {}{} and is held in this \
+         process for the session (the sealed row is the only durable copy; a restart re-prompts)",
+        credential.owner_hint,
+        if outcome.replaced {
+            " (replacing an existing wrap)"
+        } else {
+            ""
+        }
+    ));
+    Ok(outcome)
+}
+
+/// (3)-(6): read the row, generate `WK`, seal it, store the body.
+///
+/// Returns the outcome AND the key rather than writing the store itself, so a reader
+/// of [`enrol_with_vaulter`] can see exactly ONE place the key leaves — and so a test
+/// can assert the store write happened by reading the key back out of it.
+fn seal_and_store_wrap(
+    vaulter: &dyn Vaulter,
+    owner_hint: &str,
+    password: &str,
+) -> Result<(LeverEnrolOutcome, [u8; VAULT_KEY_SIZE]), LeverEnrolError> {
+    // (3) THE ROW'S OWN DERIVATION INPUTS. A vault miss is a 200 with
+    // `has_vault_key: false`, so a first enrolment needs no branch and no salt is
+    // ever generated here — `kdf_salt` is NOT NULL from the row's creation and is
+    // never rotated (lever ADR 0007 §11), and regenerating it would orphan every
+    // derivation keyed on the old one.
+    let read = vaulter.read_vault()?;
+    let inputs = vault_inputs_from(&read).map_err(LeverEnrolError::Seal)?;
+
+    // (4) THE KEY — RANDOM, from the OS CSPRNG, and NEVER derived (ADR 0149).
+    let vault_key = crypto::new_vault_key().map_err(LeverEnrolError::Crypto)?;
+
+    // (5) THE SEAL. The count is the row's own and the plaintext is `vault_key`, not
+    // the derived key; `vault_wrap_request`'s doc carries both warnings.
+    let body = seal::vault_wrap_request(owner_hint, password, &vault_key, &inputs)
+        .map_err(LeverEnrolError::Seal)?;
+
+    // (6) THE WRITE. 204 → `Ok(())`; every other status is a named refusal above.
+    // THE BODY IS NEVER LOGGED — it carries the blob.
+    vaulter.write_vault(&body)?;
+
+    Ok((
+        LeverEnrolOutcome {
+            enrolled: true,
+            replaced: read.has_vault_key,
+            owner_hint: owner_hint.to_string(),
+            key_held_in_session: false,
+        },
+        vault_key,
+    ))
+}
+
+/// The derivation inputs of a `GET /v1/sync/vault` row, refusing a KDF generation this
+/// build does not know.
+///
+/// ⚠ **WHY NOT [`seal::vault_inputs`]**: that one takes a `&LeverClient` and does its
+/// OWN `GET`, which would spend the request this function has already spent — and the
+/// row it would fetch is the row the argument carries. So the two lines it is made of
+/// are spelled here, over the row in hand, and its two refusals are honoured:
+/// [`SUPPORTED_KDF_VERSION`] is checked BEFORE a round is spent (`seal.rs`'s own
+/// instruction on `VaultInputs::kdf_version`), and the count comes out of the row's
+/// OWN `kdf_params` via [`seal::iterations_of`] rather than from
+/// `crypto::DEFAULT_ITERATIONS` — `docs/api-v1.md:764-770` forbids the constant, and a
+/// wrap is recoverable ONLY at the count it was wrapped at.
+///
+/// A `pub` because the barrel `lever::sync` re-exports [`seal::vault_inputs`] and not
+/// this: the row-reading half of that pair is the async client call, and this is the
+/// synchronous one, which is the half a caller holding a `VaultRead` needs.
+pub fn vault_inputs_from(read: &VaultRead) -> Result<VaultInputs, seal::SealError> {
+    if read.kdf_version != SUPPORTED_KDF_VERSION {
+        // ⚠ `UnknownSchemaVersion` IS THE ARM THIS ENUM ALREADY USES for "the shape is
+        // not the shape it claims" (`iterations_of`, `text_cell`'s missing column),
+        // and the figure carried is the version the reader saw.
+        return Err(seal::SealError::UnknownSchemaVersion(
+            read.kdf_version as u8,
+        ));
+    }
+    Ok(VaultInputs {
+        iterations: seal::iterations_of(&read.kdf_params)?,
+        kdf_version: read.kdf_version,
+        salt: crypto::b64_decode(&read.kdf_salt)?,
+        has_wrapped_key: read.has_vault_key,
+    })
+}
+
+/// (2) The stored credential, and the two refusals the empty states need.
+///
+/// ⚠ **THE DIR IS THE DIRECTORY THE CREDENTIAL LIVES IN** —
+/// `LeverCredentialDir::production()`'s `dirs::data_dir()/archimedes` — with
+/// [`store::credential_path_in`] appending ONLY the filename. A doubled `archimedes/`
+/// component made a paired device answer `NotPaired` and shipped once, so this is the
+/// pairing that pairing's own doc warns about.
+pub fn require_credential(
+    credential_dir: &std::path::Path,
+) -> Result<store::LeverCredential, LeverEnrolError> {
+    let credential = store::load(&store::credential_path_in(credential_dir))
+        .ok_or(LeverEnrolError::NotPaired)?;
+    if credential.owner_hint.is_empty() {
+        debuglog::log(
+            "lever: enrolment REFUSED — the stored credential has no owner, so the wrap would be \
+             sealed under an empty AAD (fail-closed) and `kdf_salt` is never rotated, so it could \
+             not be re-written either",
+        );
+        return Err(LeverEnrolError::Ownerless);
+    }
+    Ok(credential)
+}
+
+/// Install the production [`Vaulter`] — the ONE line `lib.rs`'s `setup()` calls,
+/// beside `commands::lever::install_pairer`.
+///
+/// ⚠ **IT IS IDEMPOTENT AND IT CANNOT FAIL**, which is why `setup()` calls it
+/// unconditionally: the slot is a `Mutex<Option<…>>` and a second registration
+/// overwrites the first, so a re-entrant `setup()` on a mock runtime does not panic
+/// the way a `OnceLock` would.
+///
+/// THE ORDER OF THE TWO INSTALLS DOES NOT MATTER and the two are not coupled: a
+/// vaulter reads the credential from the managed dir at the point of use, so an
+/// unpaired device answers [`LeverEnrolError::NotPaired`] from the command's own step
+/// (2) long before the slot is reached.
+pub fn install_vaulter() {
+    set_vaulter(Arc::new(HttpVaulter));
+}
+
+// ── the test doors ───────────────────────────────────────────────────────────
+//
+// `commands/lever/tests/enrol.rs` drives the command's BODY rather than its
+// `#[tauri::command]` wrapper, because `tauri::State` cannot be constructed outside a
+// running app, and it drives the vaulter slot through [`with_vaulter`] rather than
+// through a `set`/`clear` pair — the parent module's `with_pairer` reasoning, which
+// MEASURED two cross-test reads in that file's own development.
+
+/// Install `vaulter` for the duration of `body`, then restore whatever was there.
+///
+/// ⚠ THE RESTORE IS THE POINT: a test that installed a fake and left it would make
+/// every test that ran after it drive the FAKE. The window is one synchronous
+/// callback, which is what a test can actually hold — a `MutexGuard` is not `Send` and
+/// the command's body is async, so a lock held across an `await` is not expressible.
+#[cfg(test)]
+pub(super) fn with_vaulter<T>(
+    vaulter: SharedVaulter,
+    body: impl FnOnce() -> Result<T, LeverEnrolError>,
+) -> Result<T, LeverEnrolError> {
+    let previous = {
+        let mut slot = match VAULTER.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let previous = slot.clone();
+        *slot = Some(vaulter);
+        previous
+    };
+    let outcome = body();
+    if let Ok(mut slot) = VAULTER.lock() {
+        *slot = previous;
+    }
+    outcome
+}
+
+/// The installed vaulter, for a test that asserts the slot is filled.
+#[cfg(test)]
+pub(super) fn installed_vaulter() -> Option<SharedVaulter> {
+    vaulter()
+}

@@ -7,6 +7,12 @@
 //!     credential written), the `owner_hint`-is-the-owner-id claim, the
 //!     doubled-component regression, the write-failure arm, the unregistered-pairer
 //!     arm, and the production pairer's two dead-code statuses over a real socket.
+//!   * [`enrol`] — the total-sync VAULT ENROLMENT command's tests: the ADR 0149 claim
+//!     that **the key the command seals is the key the session store holds**, that no
+//!     password / key / blob reaches disk, that the wrap seals the RANDOM key at the
+//!     row's own salt and count, and the eight refusals' kinds. The command itself
+//!     lives in `commands/lever/enrol.rs`, split out of the parent on ADR 0113's
+//!     subject-boundary rule because the parent was at 582 of 800 code lines.
 //!
 //! The NOTIFIER's tests are NOT here: they are still the inline
 //! `commands/lever.rs::notify_tests` block, and moving them is a size decision that
@@ -16,4 +22,5 @@
 //! child spells the parent's items `crate::commands::lever::…` (the
 //! `commands/tasks/tests/board.rs` precedent states the same rule).
 
+mod enrol;
 mod pair;

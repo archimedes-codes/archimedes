@@ -71,6 +71,37 @@ use crate::lever::client::http::LeverClient;
 use crate::lever::client::types::{LeverError, PAIRING_CODE_LEN, PAIRING_CODE_PREFIX};
 use crate::lever::store;
 
+// THE VAULT ENROLMENT COMMAND, and it is a SUBJECT SPLIT rather than a refactor of
+// this file (ADR 0113's rule, and AGENTS.md's "split rather than append"): this file
+// measured 582 code lines against a production gate of 800 when the enrolment
+// command landed, so the ~220 lines left could not hold an eight-variant error
+// family, an IPC envelope, a seam and the doc comments this repo writes. The split
+// is on a subject boundary — pairing is `claim` + the credential, enrolment is
+// `PUT /v1/sync/vault` + the vault key's one journey — and the re-export below keeps
+// `commands::lever::lever_enrol` the path `lib.rs`'s `generate_handler!` names, which
+// is what `scripts/check-commands.sh` extracts on.
+pub mod enrol;
+
+// THE ENROLMENT COMMAND'S SEAM, re-exported so a caller names
+// `commands::lever::take_vault_key` and not the path that happens to declare it.
+//
+// ⚠ **THE COMMAND'S OWN FUNCTION IS *NOT* RE-EXPORTED HERE, and the re-export
+// attempt left a comment explaining why rather than being quietly dropped:
+// `generate_handler!` looks for `__cmd__<name>` / `__tauri_command_name_<name>` IN THE
+// MODULE THE PATH NAMES, and a `pub use` does not carry either — measured, E0433
+// twice. So `lib.rs` names `commands::lever::enrol::lever_enrol` directly, and
+// `scripts/check-commands.sh`'s extraction still reads the name off the end of that
+// path (`awk -F'::' '{print $NF}'`), which is why the guard's count moved by one and
+// not by two.**
+//
+// The four names below are the ones with a caller OUTSIDE this module: the three that
+// are the SEAM TASK 5 reads (the key store type, its installer and its reader) and
+// the outcome type the renderer's wrapper answers.
+pub use enrol::{
+    install_vaulter, set_vault_key, take_vault_key, LeverEnrolError, LeverEnrolOutcome,
+    VaultKeyStore,
+};
+
 /// The two notification kinds lever emits, and nothing else.
 ///
 /// The vocabulary is lever's own (`internal/notify/notifier.go`:

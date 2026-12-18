@@ -213,19 +213,22 @@ const domainModules = (): string[] =>
  * expectation from the file under test makes the guard green on any change. A
  * name may only enter or leave this list on purpose, in a commit that says so.
  *
- * It measures **226** names, re-measured by COUNTING the array below at this commit
- * — 223 at the previous stamp plus THREE that the total-sync pairing entry point
- * adds: `leverPair` (the runtime wrapper) and the two TYPE names `LeverPairOutcome`
- * and `LeverPairErrorKind`. It is a RE-MEASURE and not "223 plus three", which is
- * what this comment has asked of every commit that moves either list: the figures
- * "are not maintained, and the next commit that moves either list should re-measure
- * rather than increment". (The previous stamp's own five were ADR 0148's — the four
- * `chat*Memor*` wrappers plus the `ChatMemoryRow` type.)
+ * It measures **229** names, re-measured by COUNTING the array below at this commit
+ * — 226 at the previous stamp plus THREE that the total-sync vault enrolment adds:
+ * `leverEnrol` (the runtime wrapper) and the two TYPE names `LeverEnrolOutcome` and
+ * `LeverEnrolErrorKind`. It is a RE-MEASURE and not "226 plus three", which is what
+ * this comment has asked of every commit that moves either list: the figures "are not
+ * maintained, and the next commit that moves either list should re-measure rather than
+ * increment". The re-measure was run against `src/lib/tauri.ts`'s own export set as
+ * well as the array — 229 on both sides, with no name pinned that the barrel does not
+ * export and none exported that is not pinned. (The previous stamp's own three were the
+ * pairing entry point's; the three before that were ADR 0148's — the four `chat*Memor*`
+ * wrappers plus the `ChatMemoryRow` type.)
  *
  * It was re-measured by RUNNING the sweep at the email strip, before that: 215 then,
  * once the mail half left — 36 wire types and 42 `mail*`/`listenMail*` wrappers left
  * `TAURI_PUBLIC_API`, and the 42 wrappers left `TAURI_RUNTIME_API` too (which
- * measured **110** on the same tree, and now measures **116**), because a TYPE is not
+ * measured **110** on the same tree, and now measures **117**), because a TYPE is not
  * a runtime value and none of the 36 enters it.
  *
  * An earlier version of this sentence said "178 names", one before that "133 names as
@@ -489,6 +492,13 @@ const TAURI_PUBLIC_API = [
   "LeverPairOutcome",
   "LeverNotifyKind",
   "LeverNotifyOutcome",
+  // (total sync — the vault enrolment) The TWO type names `leverEnrol` traffics in.
+  // TYPE-ONLY, so both enter THIS list ALONE and not `TAURI_RUNTIME_API`: a type has no
+  // runtime key, and adding either there would fail that list's `Object.keys(mod)`
+  // assertion. Declared in `tauri/commands/lever.ts` and NOT in
+  // `src/lib/tauri/types.ts`, on the same zero-headroom deviation the two above record.
+  "LeverEnrolErrorKind",
+  "LeverEnrolOutcome",
   "listAgentDefinitionReports",
   "listAgentDefinitionsForSpace",
   "listCompletionEntries",
@@ -526,6 +536,12 @@ const TAURI_PUBLIC_API = [
   // lists, and the TWO type names above are the only names that enter
   // `TAURI_PUBLIC_API` alone. The literal `invoke("lever_pair")` inside it is what
   // `scripts/check-commands.sh` counts as that command's consumer.
+  // (total sync — the vault enrolment) The RUNTIME wrapper for `lever_enrol`, so it
+  // enters this list AND `TAURI_RUNTIME_API`. Its TWO type names
+  // (`LeverEnrolOutcome`, `LeverEnrolErrorKind`) are TYPE-ONLY and live in
+  // `TAURI_PUBLIC_API` alone. The literal `invoke("lever_enrol")` inside it is what
+  // `scripts/check-commands.sh` counts as that command's consumer.
+  "leverEnrol",
   "leverPair",
   "leverNotify",
   "listKnownProviders",
@@ -747,16 +763,20 @@ const TAURI_PUBLIC_API = [
 
 /** The RUNTIME values of the surface above (the rest are type-only and vanish
  *  at runtime — `Object.keys` of the real module equals this list). It measures
- *  **116** names, re-measured by COUNTING this array at this commit: 115 at the
- *  previous stamp plus ONE, `leverPair`, the total-sync pairing entry point's runtime
- *  wrapper. Its two type names (`LeverPairOutcome`, `LeverPairErrorKind`) never enter
- *  here — a TYPE is not a runtime value — so the public list grew by three and this
- *  one by one. (ADR 0148's four `chat*Memor*` wrappers were the previous feature's;
- *  the fifth name that feature adds, `ChatMemoryRow`, is a TYPE and never enters
- *  here either.) NO STANDING COUNT IS CARRIED HERE, on purpose, per
- *  this file's own header: the numbers this comment used to carry ("pinned 49", then
- *  "58 as of issue #126/#127/#132", then "66 today") were all prose no assertion
- *  read, and the last was already wrong at the commit that wrote it.
+ *  **117** names, re-measured by COUNTING this array at this commit: 116 at the
+ *  previous stamp plus ONE, `leverEnrol`, the total-sync vault enrolment's runtime
+ *  wrapper. Its two type names (`LeverEnrolOutcome`, `LeverEnrolErrorKind`) never
+ *  enter here — a TYPE is not a runtime value — so the public list grew by three and
+ *  this one by one. ⚠ **AND THE PAIR'S OWN TYPE NAMES ARE THE REASON THE TWO FIGURES
+ *  MOVED BY DIFFERENT AMOUNTS LAST COMMIT TOO** (116 then, from the pairing entry
+ *  point's `leverPair`): a wrapper enters BOTH lists and each type it traffics in
+ *  enters the public one ALONE, so a feature that adds one wrapper and two types moves
+ *  the public list by three and this one by one. (ADR 0148's four `chat*Memor*`
+ *  wrappers were two features back; the fifth name that feature adds, `ChatMemoryRow`,
+ *  is a TYPE and never enters here either.) NO STANDING COUNT IS CARRIED HERE, on
+ *  purpose, per this file's own header: the numbers this comment used to carry ("pinned
+ *  49", then "58 as of issue #126/#127/#132", then "66 today") were all prose no
+ *  assertion read, and the last was already wrong at the commit that wrote it.
  *  The array IS the expectation.
  *
  *  The 114 -> 115 is NOT a new wrapper: `closeSession` has been a runtime export of
@@ -853,6 +873,11 @@ const TAURI_RUNTIME_API = [
   // with it: `LeverPairOutcome` and `LeverPairErrorKind` are TYPE-ONLY and live in
   // `TAURI_PUBLIC_API` alone (the `leverNotify`/`LeverNotifyOutcome` precedent two
   // blocks above).
+  // (total sync — the vault enrolment) The RUNTIME wrapper for `lever_enrol`, so it
+  // enters this list AND `TAURI_PUBLIC_API`. No type name enters this list with it:
+  // `LeverEnrolOutcome` and `LeverEnrolErrorKind` are TYPE-ONLY and live in
+  // `TAURI_PUBLIC_API` alone.
+  "leverEnrol",
   "leverPair",
   "leverNotify",
   "linkSession",
@@ -1678,12 +1703,36 @@ describe("the scanner actually reads the tree", () => {
     //     every other store test does.
     // Both are mockers of the barrel BY PATH, which is the seam this whole file exists
     // to protect, so the count moves and the guard keeps its meaning.
-    expect(mockers).toHaveLength(95);
+    //
+    // And 95 -> 96 (spread 93 -> 94) for the TOTAL-SYNC SETTINGS PANEL (Task 4), which is
+    // the addition this pin exists to record: ONE new test file,
+    // `src/components/settings/SyncSection.test.tsx`, mocking the barrel the documented
+    // way and spreading `vi.importActual`. Its subject is a component that calls TWO
+    // wrappers — `leverPair` and `leverEnrol` — and the whole of what it asserts is
+    // WHICH ARGUMENTS REACHED THEM and what happened to the password afterwards, which
+    // needs a spy rather than a real `invoke`: an un-mocked wrapper rejects in jsdom and
+    // every case in the file would land on the refusal instead of on the behaviour.
+    // It is a NEW FILE rather than cases in `SettingsPage.test.tsx` because that file is
+    // BASELINED at its exact code-line count with ZERO headroom
+    // (`scripts/file-size-baseline-test.txt`), and the size ratchet refuses a baselined
+    // file growing by one line — the route `tasks.workflows.test.ts` and
+    // `App.workflows.test.tsx` took above, for the same reason.
+    // ⚠ THE CENSUS IS THE MEASUREMENT AND NOT THE ARITHMETIC: the walk above was run
+    // after this file landed and 96/94 is what it reported.
+    //
+    // ⚠ AND THE BARREL'S OWN SURFACE MOVES IN THIS COMMIT TOO — `leverEnrol` enters
+    // `TAURI_RUNTIME_API` AND `TAURI_PUBLIC_API`, and `LeverEnrolOutcome` /
+    // `LeverEnrolErrorKind` enter `TAURI_PUBLIC_API` alone — which is a SEPARATE fact
+    // from this census and is pinned by the two API lists above rather than here. Two
+    // entries above say "the barrel's OWN surface is UNCHANGED"; those were true of the
+    // commits that wrote them and are not true of this one, so the two facts are kept
+    // apart deliberately rather than folded into one sentence that goes stale.
+    expect(mockers).toHaveLength(96);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(93);
+    ).toBe(94);
   });
 });
 

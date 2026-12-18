@@ -138,3 +138,95 @@ export async function leverPair(baseUrl: string, code: string): Promise<LeverPai
   // command's consumer, and `src/lib/tauri.test.ts` pins the command NAME.
   return invoke<LeverPairOutcome>("lever_pair", { baseUrl, code });
 }
+
+// ---------------------------------------------------------------------------
+// Vault enrolment (total sync — the password that wraps the vault key)
+// ---------------------------------------------------------------------------
+
+/**
+ * ⚠ **DECLARED HERE AND NOT IN `src/lib/tauri/types.ts`**, on the same MEASURED
+ * collision the pairing types above record: `types.ts` is baselined at its ledger row
+ * with ZERO headroom and the size ratchet refuses `measured_count > baseline_count`, so
+ * an interface added there would redden `check-file-size.sh` and the repair would be a
+ * ledger edit outside this feature's ownership. Declaring the type beside its one
+ * wrapper is also where a reader looks for it: the type and the command that answers it
+ * are one subject.
+ */
+export interface LeverEnrolOutcome {
+  /** `true` on every resolved enrolment — the wrap is stored. */
+  enrolled: boolean;
+  /**
+   * Whether a wrap was ALREADY stored before this call. `false` is the first-enrolment
+   * state; `true` means this call REPLACED one — a different fact to tell the user,
+   * because the old password no longer opens the new wrap and `kdf_salt` was never
+   * rotated, so the old wrap is gone.
+   */
+  replaced: boolean;
+  /**
+   * The lever **user id** the wrap was sealed under — the AAD's user half, and the key
+   * the session's vault-key store is keyed on. Identity, so it is safe to show.
+   */
+  ownerHint: string;
+  /**
+   * Whether this process now holds the key it sealed. `true` on every resolved
+   * enrolment: `new_vault_key()` runs exactly once per install and its output is never
+   * re-derived, so the sealed row is the only durable copy and no lever route returns a
+   * wrapped key (ADR 0149). ⚠ **THE KEY IS NEVER IN THIS PAYLOAD** — it lives in the
+   * process's memory only, and a restart means the panel prompts again.
+   */
+  keyHeldInSession: boolean;
+}
+
+/**
+ * The eight enrolment refusals, each with the `kind` Rust puts on the wire.
+ *
+ * A union and not a bare `string`, because the panel renders each state distinctly and
+ * collapsing them was a review finding on the notifier: "your password is too short"
+ * and "pair this device first" have different fixes, and `lever_ownerless` needs the
+ * user told rather than left staring at a silent failure.
+ *
+ * ⚠ `lever_unreachable` is SHARED with {@link LeverPairErrorKind} on purpose — the
+ * advice for a claim that did not complete and a vault request that did not complete is
+ * the same sentence. Everything else here is enrolment's own.
+ */
+export type LeverEnrolErrorKind =
+  | "lever_bad_password"
+  | "lever_not_paired"
+  | "lever_ownerless"
+  | "lever_enrol_crypto"
+  | "lever_enrol_seal"
+  | "lever_enrol_unauthenticated"
+  | "lever_enrol_forbidden"
+  | "lever_unreachable";
+
+/**
+ * Enrol an encryption password: Rust generates a random 32-byte vault key, seals it
+ * under a PBKDF2 key derived from `password`, and `PUT`s the wrap to
+ * `GET /v1/sync/vault` (the landed `lever_enrol`, specified by ADR 0149).
+ *
+ * ⚠ **THE PASSWORD IS AN ARGUMENT TO A DERIVATION AND NOTHING ELSE.** It crosses the
+ * wire once, reaches the KDF, and is dropped: no log line, no error sentence and no
+ * field of {@link LeverEnrolOutcome} carries it, and a caller must not hold it past this
+ * call — no `useState`, no store, no `localStorage`, no URL. A caller that did would
+ * have written the one secret this whole feature exists to never write down.
+ *
+ * ⚠ **THE VAULT KEY IS NOT IN THE ANSWER, and that absence is the design.** Rust holds
+ * it in the process's memory for the session, keyed on `ownerHint`, because
+ * `new_vault_key()` runs exactly once per install and its output is never re-derived:
+ * the sealed row is the only durable copy, no lever route returns a wrapped key, and
+ * unwrapping needs the very password this machine did not keep. An enrolment that
+ * returned the key instead would put 32 raw key bytes on the IPC wire, which is the same
+ * leak the Rust side's hand-written `Debug` refuses.
+ *
+ * A REJECTION IS NOT RETRIED HERE. A 401 means pair again; a 403 means this device has
+ * no user; `lever_bad_password` is a typo and costs nothing to retype.
+ */
+export async function leverEnrol(password: string): Promise<LeverEnrolOutcome> {
+  // ⚠ THE ARG KEY IS `password`, matching the Rust parameter's name, and the value is
+  // forwarded VERBATIM — no trimming. The floor is counted in RUNES by Rust
+  // (`MIN_PASSWORD_RUNES`, 8), so a wrapper that trimmed would turn a password with a
+  // meaningful trailing space into a DIFFERENT password rather than into a refusal.
+  // The literal `invoke("lever_enrol")` is what `scripts/check-commands.sh` counts as
+  // this command's consumer.
+  return invoke<LeverEnrolOutcome>("lever_enrol", { password });
+}

@@ -809,6 +809,30 @@ pub fn run() {
             // contract, and `scripts/check-commands.sh` counts its literal
             // `invoke("lever_pair")` as this command's consumer.
             commands::lever::lever_pair,
+            // ⚠ THE VAULT ENROLMENT COMMAND, and the reason a paired device can turn
+            // sync ON: it generates a random 32-byte vault key, seals it under a
+            // PBKDF2 key derived from the password the user typed (ADR 0149), and
+            // `PUT`s the wrap to `GET /v1/sync/vault`.
+            //
+            // ⚠ **THE KEY IT SEALED LEAVES THIS COMMAND, and that is a REQUIREMENT
+            // rather than an implementation detail.** `new_vault_key()` runs exactly
+            // ONCE per install and its output is never re-derived: the sealed row is
+            // the only durable copy, no lever route returns a wrapped key, and
+            // `vault_unwrap` needs the password whose whole point is that this
+            // machine did not keep it. So the command writes the fresh key into the
+            // process's session store under `credential.owner_hint` BEFORE returning,
+            // and Task 5's reader `commands::lever::take_vault_key` is what hands it
+            // to `lever_sync_now` and to the sync loop's corpus cycle. See
+            // `commands/lever/enrol.rs`'s header for the whole sentence and ADR 0149
+            // for why an enrolment that skipped it deadlocks the enrol-then-enable
+            // path on a password prompt it cannot satisfy.
+            //
+            // ⚠ THE STATE ARGUMENT IS SYNTHETIC AND NOT A WIRE ARGUMENT: Tauri
+            // resolves `State<…>` from the registry — the SAME
+            // `Arc<LeverCredentialDir>` `lever_pair` takes, managed once above — and
+            // the renderer sends only `{password}`. The password reaches the KDF and
+            // nothing else: no log line, no error variant, no field of the outcome.
+            commands::lever::enrol::lever_enrol,
             commands::open::external_open,
             commands::window_state::get_window_state,
             commands::window_state::raise_attention_window,
@@ -875,6 +899,16 @@ pub fn run() {
             // credential, the base URL arrives as the user's argument, and the
             // credential dir arrives as the managed state above.
             commands::lever::install_pairer();
+            // THE LEVER VAULTER, and its ONLY construction site — the seam
+            // `commands::lever::enrol::lever_enrol` reads the vault row through and
+            // writes the wrap to. Beside the pairer because the two are the same shape
+            // of install and the same reason: a vaulter needs no dirs and no credential
+            // either, because `commands/lever/enrol.rs`'s `HttpVaulter` reads the
+            // credential from the managed dir at the point of use and never takes a
+            // path. An install is IDEMPOTENT and cannot fail: the slot is a
+            // `Mutex<Option<…>>` and the second registration overwrites the first, so
+            // a re-entrant `setup()` on a mock runtime does not panic.
+            commands::lever::install_vaulter();
 
             #[cfg(target_os = "linux")]
             commands::window_state::install_gtk_bridge(app);

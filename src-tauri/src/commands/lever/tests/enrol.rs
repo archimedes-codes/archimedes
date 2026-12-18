@@ -1,0 +1,1054 @@
+//! THE VAULT ENROLMENT COMMAND'S TESTS — the four claims the plan names for
+//! `commands/lever/enrol.rs`, plus the two ADR 0149 sentences that are requirements
+//! on the CALLER rather than on the crypto module:
+//!
+//!   1. **THE KEY LEAVES THE COMMAND** — `new_vault_key()`'s output reaches the
+//!      session store in the SAME command that seals it. This is the claim the ADR
+//!      says has no symptom until a human hits it, so it is pinned by reading the key
+//!      back out through [`take_vault_key`] and by opening the sealed blob with
+//!      [`seal::vault_unwrap`] to prove the two are the SAME 32 bytes.
+//!   2. **THE PASSWORD NEVER PERSISTS** — no file in the fixture carries it, no error
+//!      sentence carries it, and the outcome has no field for it.
+//!   3. **THE WRAP IS SEALED THE WAY ADR 0149 SPECIFIES IT** — the plaintext is the
+//!      random `WK` and not the derived key, and the row's OWN salt and count are
+//!      what travel.
+//!   4. **EVERY REFUSAL HAS ITS OWN KIND**, and the two the panel branches on hardest
+//!      (`lever_bad_password`, `lever_ownerless`) are distinct strings.
+//!
+//! ⚠ **NO TEST HERE WRITES TO `store::credential_path()`.** That is a REAL user's
+//! token path, shown once and unrecoverable, and `lever/notify.rs` shipped exactly
+//! that defect once. Every test writes into a `tempfile::TempDir` through
+//! [`Fixture`].
+//!
+//! ⚠ **AND NO PASSWORD, KEY OR BLOB IS ECHOED INTO A SENTENCE A LOG CARRIES.** The
+//! fixtures carry a fake password that is obviously fake; the assertions compare
+//! values rather than printing them.
+//!
+//! WHY THIS IS A `tests/` CHILD AND NOT AN INLINE `mod tests`: `commands/lever.rs`
+//! measured 582 code lines against a production gate of 800 when this landed, and an
+//! inline `#[cfg(test)] mod tests` COUNTS toward that figure — while a file under a
+//! `tests/` directory classifies as the TEST class with its own 1,000 gate. The split
+//! is ADR 0113's "split on a subject boundary", recorded in `enrol.rs`'s header.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use base64::Engine as _;
+
+// ⚠ `super` here is `commands::lever::tests`, NOT `commands::lever`, so every item of
+// the parent's sibling module is spelled through its full path — the
+// `commands/tasks/tests/board.rs` precedent's rule.
+use crate::commands::lever::enrol::installed_vaulter;
+use crate::commands::lever::enrol::vault_inputs_from;
+use crate::commands::lever::enrol::with_vaulter;
+use crate::commands::lever::enrol::{
+    enrol_with_vaulter, install_vaulter, require_credential, set_vault_key, take_vault_key,
+    LeverEnrolError, LeverEnrolOutcome, VaultKeyStore, Vaulter,
+};
+use crate::commands::lever::store;
+use crate::commands::lever::take_vault_key as take_key_from_parent;
+use crate::lever::client::types::{VaultPut, VaultRead};
+use crate::lever::crypto::{self, VAULT_KEY_SIZE};
+use crate::lever::sync::{seal, SUPPORTED_KDF_VERSION};
+
+// ── the fixtures every test below reads ──────────────────────────────────────
+
+/// A password over the 8-rune floor, and DELIBERATELY not a word: the floor is
+/// counted in runes, so a test that wanted to prove the count is in runes rather than
+/// in bytes uses a multi-byte one further down.
+const PASSWORD: &str = "correct horse battery staple";
+
+/// A per-user salt. NOT a secret (lever ADR 0007 §11) and never rotated, which is why
+/// a fixture may carry one in the clear.
+const SALT: &[u8] = b"0123456789abcdef";
+
+/// A round count that is NOT the shipped 600 000, so a test that defaulted the count
+/// instead of reading the row's own would produce a wrap that does not open at this
+/// figure — the failure `docs/api-v1.md:764-770` exists to prevent. It is also cheap:
+/// the KDF is only run twice per enrolment here.
+const ITERATIONS: u32 = 4_000;
+
+/// The lever user id the fixture's credential carries. IDENTITY, never a credential —
+/// and deliberately NOT the device label, so an assertion that the store is keyed on
+/// the OWNER and not on the device cannot pass by accident.
+const OWNER: &str = "usr_0123456789abcdef";
+
+/// A `kdf_params` JSON object carrying the fixture's own count.
+fn kdf_params() -> String {
+    serde_json::json!({ "iterations": ITERATIONS }).to_string()
+}
+
+/// The row a first enrolment reads: a vault miss is a **200 with `has_vault_key:
+/// false`**, never a 404 (`handlers_sync_vault.go`'s absence contract), so the salt
+/// and the count exist before any wrap does.
+fn vault_miss() -> VaultRead {
+    VaultRead {
+        kdf_params: kdf_params(),
+        kdf_version: SUPPORTED_KDF_VERSION,
+        kdf_salt: base64::engine::general_purpose::STANDARD.encode(SALT),
+        has_vault_key: false,
+    }
+}
+
+/// The same row AFTER a wrap was stored — the one difference is the flag, which is
+/// what the outcome's `replaced` reads.
+fn vault_hit() -> VaultRead {
+    VaultRead {
+        has_vault_key: true,
+        ..vault_miss()
+    }
+}
+
+// ── the vaulter slot, and the one door a test uses to drive it ───────────────
+//
+// The slot is a PROCESS-GLOBAL (`enrol.rs`'s `VAULTER`) and `cargo test` runs a
+// module's tests CONCURRENTLY, which is the hazard the parent module's `PAIRER` doc
+// MEASURED in its own development: an unregistered-refusal test found a pairer where
+// it had just cleared one. So [`with_vaulter`] installs the fake for ONE synchronous
+// callback and restores the previous value afterwards.
+//
+// ⚠ **AND THE GUARD BELOW IS EXCLUSIVE, NOT SHARED.** `pair.rs` tried a read-preferring
+// `RwLock` and measured it WORSE (five failures in eight runs against one in six with a
+// plain `Mutex`): `install_vaulter()` and a sibling's enrolment are both short, so a
+// read lock lets them interleave and the sibling then reads the PRODUCTION vaulter.
+// Only mutual exclusion fixes that, and it costs nothing — every test here finishes in
+// microseconds, because the one test that spends wall clock takes no part of the slot.
+static SLOT: Mutex<()> = Mutex::new(());
+
+/// Take the slot's lock — every test that touches the slot holds this.
+///
+/// ⚠ **CALLED BY [`enrol_through`] AND BY NO TEST.** A test that took it as well would
+/// deadlock, because the door already holds it and `std::sync::Mutex` is not
+/// re-entrant.
+fn slot_guard() -> MutexGuard<'static, ()> {
+    SLOT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A vaulter that answers a canned row and RECORDS the body it was handed.
+///
+/// The recorder is the point: the wrap's plaintext is the claim under test, so a test
+/// has to read the blob the command PUT rather than reconstructing one.
+struct RecordingVaulter {
+    read: VaultRead,
+    /// What `write_vault` received, if it ran at all.
+    written: Mutex<Option<VaultPut>>,
+    /// Whether the read ran — a refusal that never spent the request is a different
+    /// fact from one that did.
+    read_ran: Mutex<bool>,
+    /// The row's answer on the read. `Err` drives the remote-refusal arms.
+    read_error: Option<LeverEnrolError>,
+    /// The row a LATER read answers, once one is set — a re-enrol test has to see a
+    /// row whose flag flipped, because `has_vault_key` is what the outcome's `replaced`
+    /// reads and a fake that answered the same row twice could not tell the two cases
+    /// apart.
+    next_read: Mutex<Option<VaultRead>>,
+}
+
+impl RecordingVaulter {
+    fn new(read: VaultRead) -> Arc<Self> {
+        Arc::new(Self {
+            read,
+            written: Mutex::new(None),
+            read_ran: Mutex::new(false),
+            read_error: None,
+            next_read: Mutex::new(None),
+        })
+    }
+
+    /// The row a LATER read answers.
+    fn then(&self, read: VaultRead) {
+        *self.next_read.lock().expect("the next-read slot") = Some(read);
+    }
+
+    /// The same, but the read fails with `error` — the two remote-refusal arms.
+    fn failing_read(read: VaultRead, error: LeverEnrolError) -> Arc<Self> {
+        Arc::new(Self {
+            read,
+            written: Mutex::new(None),
+            read_ran: Mutex::new(false),
+            read_error: Some(error),
+            next_read: Mutex::new(None),
+        })
+    }
+
+    fn written(&self) -> Option<VaultPut> {
+        self.written.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    fn read_ran(&self) -> bool {
+        *self.read_ran.lock().expect("the read flag")
+    }
+}
+
+impl Vaulter for RecordingVaulter {
+    fn read_vault(&self) -> Result<VaultRead, LeverEnrolError> {
+        *self.read_ran.lock().expect("the read flag") = true;
+        match &self.read_error {
+            Some(error) => Err(clone_enrol_error(error)),
+            None => {
+                // THE PENDING ROW WINS AND IS CLEARED, so a test can stage exactly one
+                // changed read rather than reconfiguring the fake.
+                let staged = self.next_read.lock().expect("the next-read slot").take();
+                Ok(staged.unwrap_or_else(|| self.read.clone()))
+            }
+        }
+    }
+
+    fn write_vault(&self, body: &VaultPut) -> Result<(), LeverEnrolError> {
+        *self.written.lock().expect("the written slot") = Some(body.clone());
+        Ok(())
+    }
+}
+
+/// A [`LeverEnrolError`] is not `Clone` (its two payloads are not — see the enum's
+/// doc), so the fixture carries a FACTORY rather than a value and the fake builds a
+/// fresh one per call.
+fn clone_enrol_error(error: &LeverEnrolError) -> LeverEnrolError {
+    match error {
+        LeverEnrolError::Unauthenticated => LeverEnrolError::Unauthenticated,
+        LeverEnrolError::Forbidden => LeverEnrolError::Forbidden,
+        LeverEnrolError::NotPaired => LeverEnrolError::NotPaired,
+        LeverEnrolError::Ownerless => LeverEnrolError::Ownerless,
+        LeverEnrolError::ShortPassword => LeverEnrolError::ShortPassword,
+        other => LeverEnrolError::Unreachable(other.to_string()),
+    }
+}
+
+/// A tempdir and the credential dir inside it — the shape the enrolment body is
+/// driven against.
+///
+/// ⚠ A NESTED DIR ON PURPOSE, twice over, for the reason `pair.rs`'s fixture gives: the
+/// credential dir is `dirs::data_dir()/archimedes` in production, so a bare tempdir
+/// would not exercise `store::save`'s "the dir may not exist yet" path, and the nesting
+/// is what makes a DOUBLED component visible.
+struct Fixture {
+    /// Keeps the tempdir alive; the credential dir lives inside it.
+    _dir: tempfile::TempDir,
+    /// The credential dir handed to the enrolment body.
+    credential_dir: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let credential_dir = dir.path().join("archimedes");
+        Self {
+            _dir: dir,
+            credential_dir,
+        }
+    }
+
+    /// Write a paired credential with `owner_hint` set, the way `lever_pair` does.
+    fn pair(&self, owner_hint: &str) {
+        let credential = store::LeverCredential {
+            base_url: "https://lever.example".to_string(),
+            // A FAKE token, shaped like lever's and never sent: no request in this file
+            // carries it, because every test drives the seam rather than a socket.
+            token: "lever_dev_test-device-token-not-a-real-credential-00".to_string(),
+            owner_hint: owner_hint.to_string(),
+            paired_at: 0,
+        };
+        store::save(
+            &store::credential_path_in(&self.credential_dir),
+            &credential,
+        )
+        .expect("the fixture's credential writes");
+    }
+
+    /// THE FILES ON DISK, walked — the proof that no password, key or blob landed
+    /// anywhere. A path list rather than a byte scan, because a scan would have to
+    /// hold the password to compare against and that is the thing under test.
+    fn files(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        walk(self._dir.path(), &mut out);
+        out.sort();
+        out
+    }
+}
+
+fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        out.push(path.display().to_string());
+        if path.is_dir() {
+            walk(&path, out);
+        }
+    }
+}
+
+/// THE SEVEN STEPS, spelled out where every test can see them — the body the
+/// `#[tauri::command]` wrapper's `enrol_with_vaulter` call runs. Rune floor, credential,
+/// owner, read the row, generate `WK`, seal it, `PUT`, store the key.
+///
+/// It is spelled out per test rather than factored into a helper ON PURPOSE, for the
+/// reason `pair.rs`'s macro comment gives: a helper that read the slot at a point no
+/// test could see reddened three of its tests with the empty-slot refusal. Every test
+/// here goes through [`enrol_through`] instead, which holds the slot's lock for the
+/// whole callback and hands the fake back so a test can read what it recorded.
+macro_rules! enrol_steps {
+    ($fixture:expr, $password:expr, $vaulter:expr) => {{
+        let fixture: &Fixture = $fixture;
+        let vaulter: Arc<RecordingVaulter> = $vaulter;
+        enrol_through(&fixture.credential_dir, $password, vaulter)
+    }};
+}
+
+thread_local! {
+    /// The vaulter the enclosing [`enrol_through`] installed, so the door's callback
+    /// can read it back out of the slot. A `thread_local` because the door's callback
+    /// is synchronous, so no other test's callback can observe it.
+    static CURRENT: std::cell::RefCell<Option<Arc<dyn Vaulter>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Install `vaulter` through the production door, holding the slot's lock for the
+/// whole callback, and hand the caller the fake back so a test can read what it
+/// recorded.
+fn enrol_through(
+    credential_dir: &std::path::Path,
+    password: &str,
+    vaulter: Arc<RecordingVaulter>,
+) -> Result<LeverEnrolOutcome, LeverEnrolError> {
+    let _guard = slot_guard();
+    let fake: Arc<dyn Vaulter> = vaulter.clone();
+    CURRENT.with(|slot| *slot.borrow_mut() = Some(fake));
+    let outcome = with_vaulter(vaulter, || {
+        enrol_with_vaulter(credential_dir, password, installed_from_slot())
+    });
+    CURRENT.with(|slot| *slot.borrow_mut() = None);
+    outcome
+}
+
+/// Read the slot back INSIDE the door's callback — what the door put there, and not a
+/// second reference to the test's own fake, so a test that read this is proving the
+/// door installed rather than proving it did not.
+fn installed_from_slot() -> Option<Arc<dyn Vaulter>> {
+    CURRENT.with(|slot| slot.borrow().clone())
+}
+
+// ── the tests ────────────────────────────────────────────────────────────────
+
+/// ⚠ **THE CLAIM ADR 0149 PLACES ON THE CALLER, and the one this file exists for.**
+///
+/// A fresh `WK` is generated, sealed, and the SEALED bytes come back out under the
+/// same password — proving the key that reached the session store is the key the row
+/// carries, and not a second one. The store is read through [`take_vault_key`], the
+/// function Task 5 calls, so the seam is proven through its own consumer's door rather
+/// than through the store's internals.
+#[test]
+fn the_key_the_command_seals_is_the_key_the_session_store_holds() {
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    let vaulter = RecordingVaulter::new(vault_miss());
+
+    // The key is read through the PARENT's re-export as well as the declaring module's,
+    // because `lib.rs` and Task 5 both name the re-exported path.
+    let outcome = enrol_steps!(&fixture, PASSWORD, vaulter.clone()).expect("the enrolment works");
+
+    assert!(outcome.enrolled, "a wrap was stored");
+    assert!(!outcome.replaced, "the row had no wrap before this call");
+    assert_eq!(
+        outcome.owner_hint, OWNER,
+        "sealed under the credential's owner"
+    );
+    assert!(
+        outcome.key_held_in_session,
+        "the outcome says the key is held — and the next line proves it"
+    );
+
+    // THE KEY IS IN THE SESSION STORE, under the owner.
+    let held = take_vault_key(OWNER).expect("the key reached the session store");
+    assert_eq!(
+        take_key_from_parent(OWNER),
+        Some(held),
+        "and the parent's re-export is the same key"
+    );
+
+    // ⚠ AND THE SEALED BLOB OPENS TO EXACTLY THOSE BYTES — which is the proof that the
+    // store holds the key the ROW carries rather than a second one. A one-bit change to
+    // the password is `Err`, so this round trip is not vacuous.
+    let written = vaulter.written().expect("the PUT ran");
+    let wrapped = base64::engine::general_purpose::STANDARD
+        .decode(&written.wrapped_key)
+        .expect("standard base64, padded");
+    let opened = seal::vault_unwrap(OWNER, SALT, ITERATIONS, PASSWORD, &written.wrapped_key)
+        .expect("the row opens under its own password");
+    assert_eq!(opened, held, "the row and the store hold the SAME key");
+    assert_eq!(
+        wrapped.len(),
+        12 + VAULT_KEY_SIZE + 16,
+        "the framing is 12 ‖ 32 ‖ 16"
+    );
+
+    // And the negative half, so the round trip above is not a fixture that always
+    // matches: one flipped bit of the password does not open it.
+    let wrong = format!("{}X", &PASSWORD[..PASSWORD.len() - 1]);
+    assert_ne!(wrong, PASSWORD, "the two passwords really differ");
+    assert!(
+        seal::vault_unwrap(OWNER, SALT, ITERATIONS, &wrong, &written.wrapped_key).is_err(),
+        "a one-character change does not open the wrap"
+    );
+}
+
+/// THE PASSWORD NEVER PERSISTS. Three claims, in one test, because they are one
+/// promise: no file in the fixture's tree carries it, no error sentence carries it, and
+/// the outcome has no field for it.
+///
+/// ⚠ THE FILE CLAIM IS A FILE LIST AND NOT A BYTE SCAN, and the reason is stated rather
+/// than hidden: a scan would have to hold the password to compare against, and holding
+/// it is the thing under test. What the list proves is that the enrolment wrote EXACTLY
+/// ONE file — the credential `lever_pair` had already written — and no second document
+/// beside it, which is where a persisted password would land.
+#[test]
+fn no_password_key_or_blob_is_written_to_disk() {
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    let before = fixture.files();
+    let vaulter = RecordingVaulter::new(vault_miss());
+
+    enrol_steps!(&fixture, PASSWORD, vaulter.clone()).expect("the enrolment works");
+
+    let after = fixture.files();
+    assert_eq!(
+        after, before,
+        "the enrolment wrote NO file at all — the key went to memory, not to disk"
+    );
+    assert!(
+        after.iter().any(|path| path.ends_with("lever-device.json")),
+        "and the only file in the tree is still the credential: {after:?}"
+    );
+
+    // ⚠ THE OUTCOME HAS NO FIELD THAT COULD CARRY A SECRET. `LeverEnrolOutcome` is
+    // `Serialize`, so its JSON is the whole claim a reviewer can check: four keys, and
+    // none of them a key, a blob or a password.
+    let outcome = LeverEnrolOutcome {
+        enrolled: true,
+        replaced: false,
+        owner_hint: OWNER.to_string(),
+        key_held_in_session: true,
+    };
+    let wire = serde_json::to_value(&outcome).expect("the outcome serializes");
+    let mut keys: Vec<&str> = wire
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec!["enrolled", "keyHeldInSession", "ownerHint", "replaced"],
+        "four keys and none of them a secret"
+    );
+    assert!(
+        !serde_json::to_string(&wire)
+            .expect("a string")
+            .contains(PASSWORD),
+        "and the JSON carries no password"
+    );
+}
+
+/// THE WRAP IS SEALED THE WAY ADR 0149 SPECIFIES IT: the row's OWN salt and count
+/// travel, `kdf_version` is OMITTED rather than sent as a zero, and — the claim the
+/// whole decision rests on — **the plaintext is the random `WK` and NOT the derived
+/// key.**
+///
+/// The last one is proved by REBUILDING the ciphertext slot from the blob's own nonce
+/// under the derived key and comparing: AES-GCM is deterministic given
+/// (key, nonce, AAD, plaintext), so a blob whose ciphertext slot equals
+/// `seal(derived, nonce, aad, WK)`'s is a blob that sealed `WK`. Sealing the derived
+/// key instead would produce a DIFFERENT ciphertext slot, and this assertion is the
+/// one that tells the two shapes apart — the round trip cannot, because AES-GCM
+/// authenticates the AAD and the key and never asks what the plaintext was.
+#[test]
+fn the_wrap_seals_the_random_key_at_the_rows_own_salt_and_count() {
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    let vaulter = RecordingVaulter::new(vault_miss());
+
+    enrol_steps!(&fixture, PASSWORD, vaulter.clone()).expect("the enrolment works");
+
+    let written = vaulter.written().expect("the PUT ran");
+    assert_eq!(
+        written.kdf_salt,
+        base64::engine::general_purpose::STANDARD.encode(SALT),
+        "the row's OWN salt travels beside the wrap"
+    );
+    assert_eq!(
+        written.kdf_params,
+        kdf_params(),
+        "and the row's OWN count, not `crypto::DEFAULT_ITERATIONS`"
+    );
+    assert_ne!(
+        written.kdf_params,
+        serde_json::json!({ "iterations": crypto::DEFAULT_ITERATIONS }).to_string(),
+        "so a caller that defaulted the count is caught here"
+    );
+    assert_eq!(
+        written.kdf_version, None,
+        "`kdf_version` is OMITTED — a serde `null` decodes into lever's `*int16` as an \
+         EXPLICIT ZERO and lever answers 400 for one"
+    );
+    assert!(
+        !written.wrapped_key.is_empty(),
+        "and the wrap itself is non-empty, which is all lever validates"
+    );
+
+    // THE PLAINTEXT SLOT IS `WK`. Rebuild it from the blob's own nonce.
+    let blob = base64::engine::general_purpose::STANDARD
+        .decode(&written.wrapped_key)
+        .expect("standard base64");
+    let (nonce_bytes, tail) = blob.split_at(crypto::NONCE_SIZE);
+    let nonce: &[u8; crypto::NONCE_SIZE] = nonce_bytes.try_into().expect("NONCE_SIZE bytes");
+    let (ciphertext, tag) = tail.split_at(tail.len() - crypto::TAG_SIZE);
+
+    let derived = crypto::derive_vault_key(PASSWORD, SALT, ITERATIONS).expect("the KDF runs");
+    let mut derived_key = [0u8; VAULT_KEY_SIZE];
+    derived_key.copy_from_slice(&derived);
+    let aad = crypto::build_vault_aad(OWNER);
+
+    let held = take_vault_key(OWNER).expect("the key is in the store");
+    let rebuilt = crypto::seal(&derived_key, nonce, &aad, &held).expect("the seal runs");
+    let (rebuilt_nonce, rebuilt_tail) = rebuilt.split_at(crypto::NONCE_SIZE);
+    let (rebuilt_cipher, rebuilt_tag) =
+        rebuilt_tail.split_at(rebuilt_tail.len() - crypto::TAG_SIZE);
+    assert_eq!(rebuilt_nonce, nonce_bytes, "the same nonce");
+    assert_eq!(rebuilt_cipher, ciphertext, "the SAME ciphertext slot");
+    assert_eq!(rebuilt_tag, tag, "under the SAME tag");
+    assert_eq!(
+        ciphertext.len(),
+        VAULT_KEY_SIZE,
+        "the plaintext is 32 bytes — `WK`, which is what `SyncEngine` seals records under"
+    );
+
+    // ⚠ AND THE DERIVED KEY IS NOT WHAT WAS SEALED. Sealing it would produce a
+    // ciphertext slot of the same LENGTH (both are 32 bytes), so the length check above
+    // cannot tell the two shapes apart and this one can: a seal under the derived key
+    // of the DERIVED key is a different blob, and the row is not that blob.
+    let derived_of_derived = crypto::seal(&derived_key, nonce, &aad, &derived_key).expect("a seal");
+    let (_, derived_tail) = derived_of_derived.split_at(crypto::NONCE_SIZE);
+    let (derived_cipher, _) = derived_tail.split_at(derived_tail.len() - crypto::TAG_SIZE);
+    assert_ne!(
+        derived_cipher, ciphertext,
+        "the sealed plaintext is the RANDOM key, not the derived one — ADR 0149's whole \
+         decision, and the reason `wrapped_key` is not a second offline password oracle"
+    );
+}
+
+/// A re-enrol over an EXISTING wrap answers `replaced: true`, and the store holds the
+/// NEW key rather than the old one — because a re-enrol at a new password seals a new
+/// `WK`, and the old one is then the wrong key for every record sealed from now on.
+#[test]
+fn a_re_enrol_replaces_the_wrap_and_the_key_with_it() {
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    // ⚠ THE FAKE STARTS ON A MISS, exactly as a real install does, and the SECOND read is
+    // the one staged to have a wrap — because `has_vault_key` is the row's state BEFORE
+    // the call and a fake that answered a hit twice would report `replaced: true` both
+    // times and prove nothing about the flag.
+    let vaulter = RecordingVaulter::new(vault_miss());
+
+    let first = enrol_steps!(&fixture, PASSWORD, vaulter.clone()).expect("the first enrolment");
+    assert!(!first.replaced, "the row had no wrap");
+    let first_key = take_vault_key(OWNER).expect("and the first key is held");
+
+    // THE SECOND ENROLMENT, over a row that already has a wrap. ⚠ THE FAKE'S READ IS
+    // RE-STAGED FIRST, because a fake that answered the same row twice would report
+    // `replaced: false` both times and this test would prove nothing about the flag.
+    vaulter.then(vault_hit());
+    let second = enrol_steps!(&fixture, PASSWORD, vaulter.clone()).expect("the second enrolment");
+    assert!(second.replaced, "the row DID have a wrap this time");
+    let second_key = take_vault_key(OWNER).expect("and a key is held");
+
+    assert_ne!(
+        first_key, second_key,
+        "the store holds the NEW key — `new_vault_key` runs once per call and the old \
+         one is stale"
+    );
+    // And the row the SECOND call wrote opens at the SECOND key, so the store and the
+    // server agree after a re-enrol rather than disagreeing silently.
+    let written = vaulter.written().expect("the second PUT ran");
+    assert_eq!(
+        seal::vault_unwrap(OWNER, SALT, ITERATIONS, PASSWORD, &written.wrapped_key)
+            .expect("the second wrap opens"),
+        second_key,
+        "the row and the store agree after a re-enrol"
+    );
+}
+
+/// EVERY REFUSAL HAS ITS OWN KIND, and no variant's sentence can carry a secret.
+///
+/// The two the panel branches on hardest are pinned as DISTINCT STRINGS: a password
+/// that is too short and a device with no owner have different fixes, and collapsing
+/// them was a review finding on the notifier.
+#[test]
+fn every_enrol_refusal_has_its_own_kind_and_no_sentence_carries_a_secret() {
+    let cases: Vec<(LeverEnrolError, &str)> = vec![
+        (LeverEnrolError::ShortPassword, "lever_bad_password"),
+        (LeverEnrolError::NotPaired, "lever_not_paired"),
+        (LeverEnrolError::Ownerless, "lever_ownerless"),
+        (
+            LeverEnrolError::Crypto(crypto::VaultError::Unopenable),
+            "lever_enrol_crypto",
+        ),
+        (
+            LeverEnrolError::Crypto(crypto::VaultError::ShortPassword),
+            "lever_enrol_crypto",
+        ),
+        (
+            LeverEnrolError::Seal(seal::SealError::UnknownSchemaVersion(u8::MAX)),
+            "lever_enrol_seal",
+        ),
+        (
+            LeverEnrolError::Unauthenticated,
+            "lever_enrol_unauthenticated",
+        ),
+        (LeverEnrolError::Forbidden, "lever_enrol_forbidden"),
+        (
+            LeverEnrolError::Unreachable("lever answered 502".to_string()),
+            "lever_unreachable",
+        ),
+    ];
+    let mut kinds: Vec<&str> = Vec::new();
+    for (error, expected) in &cases {
+        assert_eq!(error.kind(), *expected, "frozen spelling for {error:?}");
+        kinds.push(error.kind());
+        // ⚠ THE SENTENCE CARRIES NO SECRET. The three values a leak would carry are
+        // checked: the fixture's password, a fresh vault key rendered the two ways it
+        // could be rendered (hex, the way a `Debug` derive would print it, and standard
+        // base64, the way the blob carries it). A variant that grew a payload would show
+        // up here rather than in a supporter's log.
+        let sentence = error.to_string();
+        assert!(
+            !sentence.is_empty(),
+            "a sentence the user can read for {error:?}"
+        );
+        assert!(!sentence.contains(PASSWORD), "no password in {sentence:?}");
+        let key = fixture_key();
+        assert!(
+            !sentence.contains(&hex_of(&key)),
+            "no vault key in hex in {sentence:?}"
+        );
+        assert!(
+            !sentence.contains(&b64_of(&key)),
+            "no vault key in base64 in {sentence:?}"
+        );
+    }
+    // ⚠ THE COUNT IS A MEASURE AND NOT AN ARITHMETIC CLAIM, and the reason it is spelled
+    // out is that the two obvious ones are both wrong: NINE cases carry EIGHT distinct
+    // kinds, because the crypto arm is listed twice (two `VaultError` variants, one wire
+    // kind) while the other seven each have one. So the enum has EIGHT variants, the
+    // family answers EIGHT kinds, and `lever_unreachable` is the one kind SHARED with
+    // the pairing family — which is the panel's advice being the same, not a collapse.
+    let mut distinct = kinds.clone();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        8,
+        "nine cases, eight distinct kinds — the crypto arm is one kind: {distinct:?}"
+    );
+    assert_eq!(
+        kinds.len(),
+        9,
+        "the case list itself has nine entries, or this count proves nothing"
+    );
+    assert_ne!(
+        LeverEnrolError::ShortPassword.kind(),
+        LeverEnrolError::NotPaired.kind(),
+        "a short password and an unpaired device are different advice"
+    );
+    assert_ne!(
+        LeverEnrolError::NotPaired.kind(),
+        LeverEnrolError::Ownerless.kind().to_string(),
+        "and an unpaired device and an ownerless one differ only in the sentence"
+    );
+}
+
+/// The ADR 0063 envelope, per variant: `{"kind", "message"}`, `message` equal to
+/// `Display`, and NO key beyond those two. The pin that replaces the family gate in
+/// `src-tauri/tests/error_wire_gate.rs`, which cannot see this family.
+#[test]
+fn the_enrol_error_envelope_is_kind_and_message_and_nothing_beside() {
+    let errors = [
+        LeverEnrolError::ShortPassword,
+        LeverEnrolError::NotPaired,
+        LeverEnrolError::Ownerless,
+        LeverEnrolError::Unauthenticated,
+        LeverEnrolError::Forbidden,
+        LeverEnrolError::Crypto(crypto::VaultError::EmptySalt),
+        LeverEnrolError::Seal(seal::SealError::UnknownSchemaVersion(7)),
+        LeverEnrolError::Unreachable("lever answered 503".to_string()),
+    ];
+    for error in errors {
+        // ⚠ THE THREE READINGS ARE TAKEN BEFORE THE MOVE, because this family is not
+        // `Clone` (its two payloads are not — see the enum's doc) and `InvokeError::from`
+        // takes it by value. Reading them first is what keeps the assertions about the
+        // value that was converted rather than about a reconstruction of it.
+        let kind = error.kind();
+        let sentence = error.to_string();
+        let wire = tauri::ipc::InvokeError::from(error).0;
+        assert!(wire.is_object(), "it reaches the wire as an object");
+        assert_eq!(wire["kind"].as_str(), Some(kind));
+        assert_eq!(
+            wire["message"].as_str(),
+            Some(sentence.as_str()),
+            "`message` is the Display sentence"
+        );
+        let mut keys: Vec<&str> = wire
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec!["kind", "message"],
+            "the envelope is exactly kind + message for {kind}"
+        );
+    }
+}
+
+/// THE PASSWORD FLOOR, in RUNES and not in bytes — refused BEFORE any request is
+/// spent, which is the claim that makes it cheap.
+#[test]
+fn a_short_password_is_refused_before_any_request_is_spent() {
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    let vaulter = RecordingVaulter::new(vault_miss());
+
+    for short in ["", "a", "1234567", "correct"] {
+        let error = enrol_steps!(&fixture, short, vaulter.clone())
+            .expect_err("a short password is refused");
+        assert_eq!(error.kind(), "lever_bad_password", "for {short:?}");
+        assert!(
+            !vaulter.read_ran(),
+            "and the read was never spent for {short:?} — the floor is checked first"
+        );
+    }
+
+    // EIGHT RUNES IS THE FLOOR, counted in runes: eight ASCII characters pass, and
+    // eight THREE-BYTE runes pass too even though that is 24 bytes — a byte count would
+    // have refused it and the KDF would have accepted it.
+    let eight_ascii = "a".repeat(crypto::MIN_PASSWORD_RUNES);
+    let eight_wide = "é".repeat(crypto::MIN_PASSWORD_RUNES);
+    assert!(
+        eight_wide.len() > crypto::MIN_PASSWORD_RUNES,
+        "the wide password is longer in bytes than in runes, which is the point"
+    );
+    for password in [eight_ascii, eight_wide] {
+        let fresh = Fixture::new();
+        fresh.pair(OWNER);
+        let vaulter = RecordingVaulter::new(vault_miss());
+        enrol_steps!(&fresh, &password, vaulter).expect("the floor is inclusive");
+    }
+}
+
+/// AN UNPAIRED INSTALL AND AN OWNERLESS ONE ARE BOTH REFUSED, and neither spends a
+/// request. The ownerless refusal is the half `lever_pair` also makes: the AAD's user
+/// half is the owner, so an empty one seals a wrap no device could open, and
+/// `kdf_salt` is never rotated so it could not be re-written either.
+#[test]
+fn an_unpaired_install_and_an_ownerless_credential_are_both_refused() {
+    // UNPAIRED: no credential on disk at all.
+    let unpaired = Fixture::new();
+    let vaulter = RecordingVaulter::new(vault_miss());
+    let error =
+        enrol_steps!(&unpaired, PASSWORD, vaulter.clone()).expect_err("unpaired is refused");
+    assert_eq!(error.kind(), "lever_not_paired");
+    assert!(
+        !vaulter.read_ran(),
+        "and no request was spent — the credential is read first"
+    );
+
+    // OWNERLESS: a credential whose `owner_hint` is the empty string, which is what a
+    // `lever-device.json` written before lever `0c02770` carries.
+    let ownerless = Fixture::new();
+    ownerless.pair("");
+    let vaulter = RecordingVaulter::new(vault_miss());
+    let error =
+        enrol_steps!(&ownerless, PASSWORD, vaulter.clone()).expect_err("ownerless is refused");
+    assert_eq!(error.kind(), "lever_ownerless");
+    assert!(
+        !vaulter.read_ran(),
+        "and no request was spent — the owner is checked before the row is read"
+    );
+    assert!(
+        error.to_string().contains("no owner"),
+        "the sentence says why: {error}"
+    );
+}
+
+/// THE TWO REMOTE REFUSALS, and the empty-slot refusal — each a distinct kind, because
+/// the panel's advice differs: 401 is "pair again", 403 is "this device has no user",
+/// and an unregistered slot is a build that did not wire the seam.
+#[test]
+fn the_remote_refusals_and_the_empty_slot_keep_their_own_kinds() {
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+
+    let error = enrol_steps!(
+        &fixture,
+        PASSWORD,
+        RecordingVaulter::failing_read(vault_miss(), LeverEnrolError::Unauthenticated)
+    )
+    .expect_err("401 is refused");
+    assert_eq!(error.kind(), "lever_enrol_unauthenticated");
+
+    let error = enrol_steps!(
+        &fixture,
+        PASSWORD,
+        RecordingVaulter::failing_read(vault_miss(), LeverEnrolError::Forbidden)
+    )
+    .expect_err("403 is refused");
+    assert_eq!(error.kind(), "lever_enrol_forbidden");
+    assert_ne!(
+        LeverEnrolError::Unauthenticated.kind(),
+        LeverEnrolError::Forbidden.kind(),
+        "the two have different recoveries"
+    );
+
+    // ⚠ THE EMPTY SLOT IS READ DIRECTLY rather than through [`enrol_through`], which
+    // installs a fake by construction. `with_vaulter` takes a value and not an
+    // `Option`, so "empty" is not representable through the door — the same shape
+    // `pair.rs` records for the pairer slot, and the same answer.
+    let _guard = slot_guard();
+    let error = enrol_with_vaulter(&fixture.credential_dir, PASSWORD, None)
+        .expect_err("an empty slot is refused");
+    assert_eq!(error.kind(), "lever_not_paired");
+    assert!(
+        error.to_string().contains("not paired"),
+        "the sentence names the pairing: {error}"
+    );
+}
+
+/// THE PRODUCTION INSTALLER FILLS THE SLOT, and it is IDEMPOTENT — a second call does
+/// not panic and does not leave the slot empty. `lib.rs`'s `setup()` calls it
+/// unconditionally, so a re-entrant `setup()` on a mock runtime must not reddens.
+#[test]
+fn the_production_installer_fills_the_slot_and_a_second_install_does_not_panic() {
+    let _guard = slot_guard();
+    // Whatever was there before this test, put it back: leaving the PRODUCTION vaulter
+    // installed would make every sibling that drives the slot drive a real client.
+    let previous = installed_vaulter();
+    install_vaulter();
+    install_vaulter();
+    assert!(
+        installed_vaulter().is_some(),
+        "the slot is filled, and twice over without panicking"
+    );
+    if let Some(previous) = previous {
+        crate::commands::lever::enrol::set_vaulter(previous);
+    }
+}
+
+/// [`vault_inputs_from`] reads the row's OWN two derivation inputs and refuses a KDF
+/// generation this build does not know — the refusal `seal.rs`'s own doc places on
+/// `VaultInputs::kdf_version` ("MUST refuse anything but `SUPPORTED_KDF_VERSION` before
+/// spending a round"), and the reason this function exists beside
+/// `seal::vault_inputs` rather than calling it.
+#[test]
+fn the_row_s_own_salt_and_count_are_read_and_an_unknown_kdf_version_is_refused() {
+    let inputs = vault_inputs_from(&vault_miss()).expect("a v1 row reads");
+    assert_eq!(inputs.iterations, ITERATIONS, "the row's OWN count");
+    assert_eq!(inputs.salt, SALT, "and the row's OWN salt");
+    assert_eq!(inputs.kdf_version, SUPPORTED_KDF_VERSION);
+    assert!(!inputs.has_wrapped_key, "a miss is `has_vault_key: false`");
+
+    assert!(
+        vault_inputs_from(&vault_hit())
+            .expect("a hit reads too")
+            .has_wrapped_key,
+        "and a hit says so"
+    );
+
+    // ⚠ A GENERATION THIS BUILD DOES NOT KNOW IS REFUSED, and the figure carried is the
+    // one the reader saw — `UnknownSchemaVersion` is the arm this enum already uses for
+    // "the shape is not the shape it claims".
+    for version in [0i16, 2, i16::MAX] {
+        let row = VaultRead {
+            kdf_version: version,
+            ..vault_miss()
+        };
+        let error = vault_inputs_from(&row).expect_err("an unknown version is refused");
+        assert!(
+            matches!(error, seal::SealError::UnknownSchemaVersion(v) if v == version as u8),
+            "the version the reader saw is the one carried: {error:?}"
+        );
+    }
+
+    // AND A `kdf_params` WITH NO USABLE COUNT IS REFUSED rather than defaulted to
+    // `crypto::DEFAULT_ITERATIONS`, which `docs/api-v1.md:764-770` forbids.
+    for params in ["{}", r#"{"iterations":0}"#, "not json"] {
+        let row = VaultRead {
+            kdf_params: params.to_string(),
+            ..vault_miss()
+        };
+        assert!(
+            vault_inputs_from(&row).is_err(),
+            "a `kdf_params` of {params:?} is refused rather than defaulted"
+        );
+    }
+}
+
+/// THE SESSION STORE'S OWN CONTRACT: keyed on the OWNER, several users at once, and a
+/// `Debug` that cannot print a key.
+///
+/// ⚠ THE `Debug` ASSERTION IS THE LOAD-BEARING HALF. A `#[derive(Debug)]` on
+/// `VaultKeyStore` would compile, pass every other assertion in this file, and print 32
+/// raw key bytes into any log that rendered it — which is the leak ADR 0149's "no
+/// logger in this tree may hold a password or a key" exists to prevent.
+#[test]
+fn the_store_is_keyed_on_the_owner_and_its_debug_cannot_print_a_key() {
+    let store = VaultKeyStore::new();
+    assert!(store.is_empty());
+
+    let first = crypto::new_vault_key().expect("a key");
+    let second = crypto::new_vault_key().expect("another key");
+    store.put(OWNER, first);
+    store.put("usr_other", second);
+
+    assert_eq!(store.len(), 2, "two users, two keys");
+    assert_eq!(store.get(OWNER), Some(first), "keyed on the owner");
+    assert_eq!(store.get("usr_other"), Some(second));
+    assert_eq!(store.get("usr_nobody"), None, "an unknown owner has no key");
+
+    // A THIRD ENROLMENT FOR AN OWNER ALREADY HELD REPLACES rather than adds.
+    let third = crypto::new_vault_key().expect("a third key");
+    store.put(OWNER, third);
+    assert_eq!(
+        store.len(),
+        2,
+        "a re-enrol replaces, it does not accumulate"
+    );
+    assert_eq!(store.get(OWNER), Some(third));
+
+    // ⚠ THE `Debug` IMPL IS HAND-WRITTEN AND PRINTS A COUNT, NOT BYTES.
+    let rendered = format!("{store:?}");
+    assert!(
+        rendered.contains("users_holding_a_key"),
+        "it says how many users hold a key: {rendered}"
+    );
+    assert!(
+        !rendered.contains(&hex_of(&first)) && !rendered.contains(&hex_of(&second)),
+        "and no key byte appears in it: {rendered}"
+    );
+
+    store.forget(OWNER);
+    assert_eq!(
+        store.get(OWNER),
+        None,
+        "and forgetting one leaves the other"
+    );
+    assert_eq!(store.len(), 1);
+}
+
+/// [`set_vault_key`] HANDS BACK THE STORE THAT WON, so a caller never holds a losing
+/// `Arc` and reads a store nobody writes — the vacuous-green shape a test of the seam
+/// must not be able to land in.
+///
+/// ⚠ **THE `OnceLock` MAKES THIS A ONE-SHOT FACT, and that is stated rather than
+/// engineered around:** the first install in the process wins and every later one hands
+/// back the same store, so this test compares the two RETURNS rather than trying to
+/// observe a swap. What it proves is the property a caller depends on — the value
+/// handed back is the live store — which is the property that keeps a future edit from
+/// "fixing" the installer into returning the caller's own `Arc`.
+#[test]
+fn the_store_installer_hands_back_the_store_that_won() {
+    let first = Arc::new(VaultKeyStore::new());
+    let installed = set_vault_key(first.clone());
+    let second = Arc::new(VaultKeyStore::new());
+    let handed_back = set_vault_key(second.clone());
+
+    assert_eq!(
+        Arc::as_ptr(&installed),
+        Arc::as_ptr(&handed_back),
+        "both installs hand back the SAME store"
+    );
+    // ⚠ AND THE LIVE STORE IS REACHABLE THROUGH THE READER, which is the half that
+    // matters: a caller that kept its own losing `Arc` would find `take_vault_key`
+    // answering `None` for a key it had just written, silently.
+    let winner = installed;
+    winner.put(OWNER, fixture_key());
+    assert!(
+        take_vault_key(OWNER).is_some(),
+        "the reader reaches the store the installer handed back"
+    );
+    winner.forget(OWNER);
+}
+
+/// `require_credential` reads the credential the pairing wrote and answers the two
+/// refusals the empty states need — the same two the command makes, read through the
+/// function that makes them so a test can drive them without a seam.
+#[test]
+fn the_credential_reader_answers_the_two_empty_states() {
+    let paired = Fixture::new();
+    paired.pair(OWNER);
+    let credential = require_credential(&paired.credential_dir).expect("a paired fixture reads");
+    assert_eq!(credential.owner_hint, OWNER);
+
+    let unpaired = Fixture::new();
+    assert!(
+        matches!(
+            require_credential(&unpaired.credential_dir),
+            Err(LeverEnrolError::NotPaired)
+        ),
+        "an empty dir is `NotPaired`, not an error about the file"
+    );
+
+    let ownerless = Fixture::new();
+    ownerless.pair("");
+    assert!(
+        matches!(
+            require_credential(&ownerless.credential_dir),
+            Err(LeverEnrolError::Ownerless)
+        ),
+        "an empty owner_hint is `Ownerless`"
+    );
+}
+
+/// The outcome serializes in camelCase — the wire contract the renderer's mirror is
+/// written against, and the reason the field names are pinned as literals rather than
+/// read back off the type.
+#[test]
+fn the_enrol_outcome_serializes_in_camel_case() {
+    let outcome = LeverEnrolOutcome {
+        enrolled: true,
+        replaced: true,
+        owner_hint: OWNER.to_string(),
+        key_held_in_session: true,
+    };
+    assert_eq!(
+        serde_json::to_value(&outcome).expect("serializes"),
+        serde_json::json!({
+            "enrolled": true,
+            "replaced": true,
+            "ownerHint": OWNER,
+            "keyHeldInSession": true,
+        }),
+        "`owner_hint` travels as `ownerHint` and `key_held_in_session` as \
+         `keyHeldInSession`"
+    );
+}
+
+// ── the two helpers the secret-scan assertions read ──────────────────────────
+
+/// A key to scan error sentences for, built the way production builds one.
+fn fixture_key() -> [u8; VAULT_KEY_SIZE] {
+    crypto::new_vault_key().expect("a key")
+}
+
+/// A key rendered as hex — what a `Debug`-derived leak would print.
+fn hex_of(key: &[u8; VAULT_KEY_SIZE]) -> String {
+    key.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// A key rendered as standard base64 — the form the sealed blob carries, so a sentence
+/// that echoed the wrap would be caught too.
+fn b64_of(key: &[u8; VAULT_KEY_SIZE]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(key)
+}

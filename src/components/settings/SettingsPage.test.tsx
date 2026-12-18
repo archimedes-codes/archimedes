@@ -1390,9 +1390,11 @@ describe("SettingsPage (the Updates section — ADR 0053)", () => {
       (b) => b.getAttribute("aria-label") ?? "",
     );
     // The section list, in sidebar order (the render chain's order is this).
+    // ⚠ `Sync` IS LAST, AFTER `Updates`, which is where `SettingsSidebar.tsx`'s
+    // `SIDEBAR_GROUPS` puts it in the "System" group — the total-sync panel's row.
     expect(buttons).toEqual([
       "General", "Appearance", "Models", "Agents", "Skills", "MCP", "Web search",
-      "Modes", "Spaces", "Chat", "Detached sessions", "Updates",
+      "Modes", "Spaces", "Chat", "Detached sessions", "Updates", "Sync",
     ]);
   });
 

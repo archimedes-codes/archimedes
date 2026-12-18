@@ -1,0 +1,587 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { leverEnrol, leverPair, type AppSettings } from "@/lib/tauri";
+import { makeSettings } from "@/test/fixtures/settings";
+import SyncSection from "./SyncSection";
+
+/**
+ * Settings → Sync, the three things the panel is for:
+ *
+ *  1. the enable switch round-trips through `onSave` as a WHOLE-`lever` patch, so the
+ *     two notification flags survive a toggle;
+ *  2. every pairing refusal renders DISTINCTLY, `lever_ownerless` included — collapsing
+ *     them was a review finding on the notifier, and a user whose device is unowned
+ *     needs to be told rather than left staring at a silent failure;
+ *  3. ⚠ **the password never persists** — not in the DOM past the call, not in the
+ *     settings document, not in a console call, and not in `leverPair`'s arguments.
+ *
+ * The Rust half's claims (that the sealed key is the key the session store holds, that
+ * no blob reaches disk) are in `src-tauri/src/commands/lever/tests/enrol.rs`; this file
+ * is the renderer's half and proves nothing about the KDF.
+ */
+
+vi.mock("@/lib/tauri", async () => {
+  const actual = await vi.importActual<typeof import("@/lib/tauri")>("@/lib/tauri");
+  return {
+    ...actual,
+    // BOTH wrappers are mocked, and the reason is the same one
+    // `WebSearchSection.test.tsx`'s factory gives: it spreads `importActual`, so an
+    // un-mocked export resolves to the REAL wrapper, calls `invoke`, and REJECTS in
+    // jsdom — which would print an unhandled rejection into every case in this file.
+    leverPair: vi.fn(),
+    leverEnrol: vi.fn(),
+  };
+});
+
+const mockedPair = vi.mocked(leverPair);
+const mockedEnrol = vi.mocked(leverEnrol);
+
+/** A settings document with `lever` present — the shape a paired install has. */
+function settingsWith(lever: Partial<NonNullable<AppSettings["lever"]>> = {}) {
+  return makeSettings({
+    lever: {
+      enabled: false,
+      notifyQuestions: false,
+      notifyFinished: false,
+      ...lever,
+    },
+  });
+}
+
+function renderSection(overrides: Parameters<typeof settingsWith>[0] = {}) {
+  const onSave = vi.fn();
+  render(<SyncSection settings={settingsWith(overrides)} onSave={onSave} />);
+  return onSave;
+}
+
+/** A rejection shaped the way Rust's hand-written `impl From<…> for InvokeError` is. */
+function refusal(kind: string, message: string) {
+  return Object.assign(new Error(message), { kind });
+}
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+// ---------------------------------------------------------------------------
+// 1. the enable switch
+// ---------------------------------------------------------------------------
+
+describe("SyncSection — the enable switch", () => {
+  it("renders off on a fresh install and says so", () => {
+    renderSection();
+
+    expect(screen.getByTestId("sync-enable-card")).toBeTruthy();
+    const toggle = screen.getByRole("switch", { name: "Sync this device" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    // The badge is the visible half of "opt-in": a fresh install must not look like it
+    // is already sending anything.
+    expect(screen.getByText("Off")).toBeTruthy();
+  });
+
+  it("saves `{ lever: { …, enabled: true } }` and CARRIES the other two flags through", () => {
+    const onSave = renderSection({
+      enabled: false,
+      notifyQuestions: true,
+      notifyFinished: true,
+    });
+
+    fireEvent.click(screen.getByRole("switch", { name: "Sync this device" }));
+
+    // ⚠ THE SPREAD IS THE CLAIM. `saveSettings` writes the WHOLE document, so a patch
+    // that named only `enabled` would silently turn the two notification flags OFF on
+    // every toggle — the bug the plan's "the only write path needed" sentence is
+    // written against.
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenCalledWith({
+      lever: {
+        enabled: true,
+        notifyQuestions: true,
+        notifyFinished: true,
+      },
+    });
+  });
+
+  it("turns it back off without touching the notification flags", () => {
+    const onSave = renderSection({ enabled: true, notifyFinished: true });
+
+    fireEvent.click(screen.getByRole("switch", { name: "Sync this device" }));
+
+    expect(onSave).toHaveBeenCalledWith({
+      lever: {
+        enabled: false,
+        notifyQuestions: false,
+        notifyFinished: true,
+      },
+    });
+  });
+
+  it("reads a MISSING `lever` sub-document as all-off rather than crashing", () => {
+    // `AppSettings.lever` is OPTIONAL on the TS side (`lever?: LeverSettings`), and the
+    // fixture does not carry it — so a fresh install's document really can have no
+    // `lever` key. The section reads it as the shipped default rather than throwing.
+    const onSave = vi.fn();
+    render(<SyncSection settings={makeSettings()} onSave={onSave} />);
+
+    const toggle = screen.getByRole("switch", { name: "Sync this device" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    expect(onSave).toHaveBeenCalledWith({
+      lever: { enabled: true, notifyQuestions: false, notifyFinished: false },
+    });
+  });
+
+  it("renders NOTHING on a null document — the page owns the loading column", () => {
+    const onSave = vi.fn();
+    const { container } = render(
+      <SyncSection settings={null} onSave={onSave} />,
+    );
+    expect(container.innerHTML).toBe("");
+    expect(onSave).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 2. the pairing form
+// ---------------------------------------------------------------------------
+
+describe("SyncSection — the pairing form", () => {
+  it("calls `leverPair` with the base URL and the code, verbatim", async () => {
+    mockedPair.mockResolvedValue({
+      paired: true,
+      ownerHint: "usr_0123456789abcdef",
+      deviceName: "laptop",
+    });
+    renderSection();
+
+    fireEvent.change(screen.getByLabelText("Deployment URL"), {
+      target: { value: "https://lever.example" },
+    });
+    // ⚠ A TRAILING SPACE AND NOT A TRIM: the value reaches Rust exactly as typed, and
+    // Rust's shape check is what refuses it with `lever_bad_code` before the claim
+    // limiter is spent. A wrapper that trimmed would turn a bad paste into a DIFFERENT
+    // code rather than into a refusal.
+    const code = "lever_pair_0123456789ABC ";
+    fireEvent.change(screen.getByLabelText("Pairing code"), { target: { value: code } });
+    fireEvent.click(screen.getByRole("button", { name: "Pair this device" }));
+
+    await waitFor(() => {
+      expect(mockedPair).toHaveBeenCalledWith("https://lever.example", code);
+    });
+    expect(screen.getByTestId("sync-paired").textContent).toContain(
+      "usr_0123456789abcdef",
+    );
+  });
+
+  it("clears the code on success — it is single-use and must not stay on screen", async () => {
+    mockedPair.mockResolvedValue({ paired: true, ownerHint: "usr_1", deviceName: null });
+    renderSection();
+
+    const codeField = screen.getByLabelText("Pairing code") as HTMLInputElement;
+    fireEvent.change(screen.getByLabelText("Deployment URL"), {
+      target: { value: "https://lever.example" },
+    });
+    fireEvent.change(codeField, { target: { value: "lever_pair_abc" } });
+    fireEvent.click(screen.getByRole("button", { name: "Pair this device" }));
+
+    await waitFor(() => expect(mockedPair).toHaveBeenCalled());
+    expect(codeField.value).toBe("");
+  });
+
+  it("disables the button until BOTH fields have something in them", () => {
+    renderSection();
+    const button = screen.getByRole("button", { name: "Pair this device" });
+    expect((button as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText("Deployment URL"), {
+      target: { value: "https://lever.example" },
+    });
+    // A URL ALONE IS NOT A PAIRING: the code is what gets claimed, and the button's
+    // guard is what stops a click that would spend one.
+    expect(
+      (screen.getByRole("button", { name: "Pair this device" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+
+    fireEvent.change(screen.getByLabelText("Pairing code"), {
+      target: { value: "lever_pair_abc" },
+    });
+    expect((screen.getByRole("button", { name: "Pair this device" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+  });
+
+  /**
+   * ⚠ THE CASE THE PLAN NAMES BY NAME: all seven pairing kinds render DISTINCTLY, and
+   * `lever_ownerless` is among them. The assertion is on the `data-kind` attribute and
+   * on the heading TEXT, because the heading is the advice — "ask its owner to claim
+   * it" is a different instruction from "mint another code", and a test that only
+   * checked "an error appeared" would pass with all seven collapsed into one string.
+   */
+  it.each([
+    ["lever_bad_url", "That is not a URL."],
+    ["lever_bad_code", "That is not shaped like a pairing code."],
+    ["lever_pairing_consumed", "That code has already been claimed."],
+    ["lever_pairing_gone", "That code is not valid any more."],
+    ["lever_unreachable", "The deployment could not be reached."],
+    [
+      "lever_write_failed",
+      "The credential could not be saved — that code is now spent, so mint a new one.",
+    ],
+    [
+      "lever_ownerless",
+      "This device has no owner on the deployment, so it cannot sync. Ask its owner to claim it.",
+    ],
+  ])(
+    "renders `%s` as its own sentence, with Rust's message under it",
+    async (kind, heading) => {
+      mockedPair.mockRejectedValue(refusal(kind, `rust sentence for ${kind}`));
+      renderSection();
+
+      fireEvent.change(screen.getByLabelText("Deployment URL"), {
+        target: { value: "https://lever.example" },
+      });
+      fireEvent.change(screen.getByLabelText("Pairing code"), {
+        target: { value: "lever_pair_abc" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Pair this device" }));
+
+      const line = await screen.findByTestId("sync-pairing-error");
+      expect(line.getAttribute("data-kind")).toBe(kind);
+      expect(line.textContent).toContain(heading);
+      expect(line.textContent).toContain(`rust sentence for ${kind}`);
+      // ⚠ `role="alert"` IS THE ANNOUNCEMENT HALF: a sighted user sees red text, and
+      // without the live region a screen-reader user sees nothing at all.
+      expect(line.getAttribute("role")).toBe("alert");
+    },
+  );
+
+  it("renders SEVEN DISTINCT headings — the collapse this test exists to prevent", async () => {
+    const kinds = [
+      "lever_bad_url",
+      "lever_bad_code",
+      "lever_pairing_consumed",
+      "lever_pairing_gone",
+      "lever_unreachable",
+      "lever_write_failed",
+      "lever_ownerless",
+    ];
+    const headings = new Set<string>();
+    for (const kind of kinds) {
+      mockedPair.mockRejectedValue(refusal(kind, "m"));
+      cleanup();
+      renderSection();
+      fireEvent.change(screen.getByLabelText("Deployment URL"), {
+        target: { value: "https://lever.example" },
+      });
+      fireEvent.change(screen.getByLabelText("Pairing code"), {
+        target: { value: "lever_pair_abc" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Pair this device" }));
+      const line = await screen.findByTestId("sync-pairing-error");
+      // The heading is the FIRST child paragraph; the message is the second.
+      headings.add(line.firstElementChild?.textContent ?? "");
+    }
+    expect(headings.size).toBe(kinds.length);
+  });
+
+  it("still shows Rust's sentence for a kind this file does not know", async () => {
+    // ⚠ A BACKEND THAT GREW A KIND MUST NOT RENDER AN EMPTY LINE. The set is a runtime
+    // check, so an unknown kind falls through to the message rather than to nothing.
+    mockedPair.mockRejectedValue(refusal("lever_something_new", "a sentence from Rust"));
+    renderSection();
+
+    fireEvent.change(screen.getByLabelText("Deployment URL"), {
+      target: { value: "https://lever.example" },
+    });
+    fireEvent.change(screen.getByLabelText("Pairing code"), {
+      target: { value: "lever_pair_abc" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Pair this device" }));
+
+    const line = await screen.findByTestId("sync-pairing-error");
+    expect(line.getAttribute("data-kind")).toBeNull();
+    expect(line.textContent).toContain("a sentence from Rust");
+  });
+
+  it("replaces a previous refusal rather than stacking a second one", async () => {
+    mockedPair.mockRejectedValueOnce(refusal("lever_bad_code", "first"));
+    renderSection();
+
+    fireEvent.change(screen.getByLabelText("Deployment URL"), {
+      target: { value: "https://lever.example" },
+    });
+    fireEvent.change(screen.getByLabelText("Pairing code"), {
+      target: { value: "lever_pair_abc" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Pair this device" }));
+    await screen.findByTestId("sync-pairing-error");
+    expect(screen.getAllByTestId("sync-pairing-error")).toHaveLength(1);
+
+    mockedPair.mockRejectedValueOnce(refusal("lever_pairing_gone", "second"));
+    fireEvent.click(screen.getByRole("button", { name: "Pair this device" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("sync-pairing-error").getAttribute("data-kind")).toBe(
+        "lever_pairing_gone",
+      ),
+    );
+    expect(screen.getAllByTestId("sync-pairing-error")).toHaveLength(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 3. the enrolment form — and the password's lifetime
+// ---------------------------------------------------------------------------
+
+describe("SyncSection — the enrolment form", () => {
+  it("calls `leverEnrol` with the typed password and reports the outcome", async () => {
+    mockedEnrol.mockResolvedValue({
+      enrolled: true,
+      replaced: false,
+      ownerHint: "usr_0123456789abcdef",
+      keyHeldInSession: true,
+    });
+    renderSection();
+
+    const field = screen.getByTestId("sync-enrol-password") as HTMLInputElement;
+    // THE FIELD IS A PASSWORD FIELD, NOT A TEXT ONE — the browser's half of the
+    // never-persist rule (it keeps the value out of shoulder-surfing and autofill).
+    expect(field.type).toBe("password");
+    fireEvent.change(field, { target: { value: "correct horse battery staple" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enrol password" }));
+
+    await waitFor(() => expect(mockedEnrol).toHaveBeenCalledTimes(1));
+    expect(mockedEnrol).toHaveBeenCalledWith("correct horse battery staple");
+    expect(screen.getByTestId("sync-enrolled").textContent).toContain(
+      "held for this session",
+    );
+  });
+
+  it("says the previous wrap was REPLACED when the row already had one", async () => {
+    mockedEnrol.mockResolvedValue({
+      enrolled: true,
+      replaced: true,
+      ownerHint: "usr_1",
+      keyHeldInSession: true,
+    });
+    renderSection();
+
+    fireEvent.change(screen.getByTestId("sync-enrol-password"), {
+      target: { value: "a different password" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Enrol password" }));
+
+    await screen.findByTestId("sync-enrolled");
+    // ⚠ THE USER HAS TO BE TOLD: `kdf_salt` is never rotated, so the old wrap is gone
+    // and the old password no longer opens it.
+    expect(screen.getByTestId("sync-enrolled").textContent).toContain("replaced");
+  });
+
+  /**
+   * ⚠ **THE CASE THE PLAN'S ACCEPTANCE CRITERION NAMES: no password is written to disk,
+   * logged, or held in component state past the call.**
+   *
+   * Four claims, in one test, because they are one promise and a test that checked only
+   * one of them would let the other three drift:
+   *
+   *   1. the field is EMPTY after the call — the value did not survive into a re-render;
+   *   2. the password is not in the settings document `onSave` was handed;
+   *   3. it is not in any `console.*` call the render made;
+   *   4. it is not in `leverPair`'s arguments — the two commands are independent.
+   */
+  it("holds the password for exactly one call and nowhere else", async () => {
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    mockedEnrol.mockResolvedValue({
+      enrolled: true,
+      replaced: false,
+      ownerHint: "usr_1",
+      keyHeldInSession: true,
+    });
+    const onSave = vi.fn();
+    const PASSWORD = "correct horse battery staple";
+    render(<SyncSection settings={settingsWith()} onSave={onSave} />);
+
+    const field = screen.getByTestId("sync-enrol-password") as HTMLInputElement;
+    fireEvent.change(field, { target: { value: PASSWORD } });
+    fireEvent.click(screen.getByRole("button", { name: "Enrol password" }));
+    await waitFor(() => expect(mockedEnrol).toHaveBeenCalled());
+
+    // (1) THE FIELD IS EMPTY. A `useState` would still hold it; the ref-and-clear shape
+    // empties it in the same synchronous block as the call.
+    expect(field.value).toBe("");
+    expect(field.defaultValue).toBe("");
+
+    // (2) NOT IN THE SETTINGS DOCUMENT. Nothing in this section writes the document at
+    // all — the enrolment is not a preference — so `onSave` was never called.
+    expect(onSave).not.toHaveBeenCalled();
+    const saved = JSON.stringify(onSave.mock.calls);
+    expect(saved).not.toContain(PASSWORD);
+
+    // (3) NOT LOGGED.
+    const logged = JSON.stringify([
+      ...consoleSpy.mock.calls,
+      ...logSpy.mock.calls,
+    ]);
+    expect(logged).not.toContain(PASSWORD);
+
+    // (4) NOT IN THE PAIRING COMMAND'S ARGUMENTS.
+    expect(mockedPair).not.toHaveBeenCalled();
+
+    // (5) ⚠ AND THE ENROLLED OUTCOME CARRIES NO KEY. `new_vault_key()` runs once per
+    // install and its output is never re-derived, so a payload field for it would put 32
+    // raw key bytes on the IPC wire; Rust holds it in the process's memory instead
+    // (ADR 0149). The renderer must not ask for it, and this pins that it did not get
+    // one: the four keys are the whole payload.
+    //
+    // ⚠ `await` THE RESULT FIRST. `mock.results[0].value` is the mock's RETURN, which for
+    // an `async` function is a PROMISE — measured: reading `.value` without awaiting gives
+    // a Promise whose own keys are `[]`, and the assertion below would have compared an
+    // empty list against four names.
+    const payload = await mockedEnrol.mock.results[0]!.value;
+    expect(Object.keys(payload).sort()).toEqual([
+      "enrolled",
+      "keyHeldInSession",
+      "ownerHint",
+      "replaced",
+    ]);
+    consoleSpy.mockRestore();
+    logSpy.mockRestore();
+  });
+
+  it("does NOT re-send the password on a second enrol — the field was emptied", async () => {
+    mockedEnrol.mockResolvedValue({
+      enrolled: true,
+      replaced: false,
+      ownerHint: "usr_1",
+      keyHeldInSession: true,
+    });
+    renderSection();
+
+    const field = screen.getByTestId("sync-enrol-password") as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "first password" } });
+    fireEvent.click(screen.getByRole("button", { name: "Enrol password" }));
+    await waitFor(() => expect(mockedEnrol).toHaveBeenCalledTimes(1));
+
+    // ⚠ THE SECOND CLICK SENDS THE EMPTY STRING, NOT THE FIRST PASSWORD. That is the
+    // proof the ref was cleared rather than merely blanked on screen: a controlled
+    // `useState` would still hold "first password" and re-send it.
+    fireEvent.click(screen.getByRole("button", { name: "Enrol password" }));
+    await waitFor(() => expect(mockedEnrol).toHaveBeenCalledTimes(2));
+    expect(mockedEnrol.mock.calls[1]).toEqual([""]);
+  });
+
+  it("renders each of the eight enrolment refusals as its own sentence", async () => {
+    const cases: Array<[string, string]> = [
+      ["lever_bad_password", "That password is too short — at least 8 characters."],
+      ["lever_not_paired", "This device is not paired with a lever deployment, so pair it first."],
+      ["lever_ownerless", "This device has no owner on the deployment, so it cannot enrol. Re-pair it."],
+      ["lever_enrol_crypto", "The vault key could not be derived or sealed."],
+      ["lever_enrol_seal", "The stored vault row is not one this build can read."],
+      [
+        "lever_enrol_unauthenticated",
+        "Lever rejected this device's credential, so it must pair again.",
+      ],
+      ["lever_enrol_forbidden", "This device has no user on the deployment, so it cannot enrol."],
+      ["lever_unreachable", "The deployment could not be reached."],
+    ];
+    for (const [kind, heading] of cases) {
+      // ⚠ `cleanup()` RUNS FIRST, and the order is the fix for a measured failure:
+      // rendering into a tree the previous iteration left behind makes
+      // `findByTestId("sync-enrol-error")` match TWO nodes and throw.
+      cleanup();
+      mockedEnrol.mockRejectedValueOnce(refusal(kind, `rust sentence for ${kind}`));
+      renderSection();
+      fireEvent.change(screen.getByTestId("sync-enrol-password"), {
+        target: { value: "a password" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Enrol password" }));
+
+      const line = await screen.findByTestId("sync-enrol-error");
+      expect(line.getAttribute("data-kind")).toBe(kind);
+      expect(line.textContent).toContain(heading);
+      expect(line.textContent).toContain(`rust sentence for ${kind}`);
+      expect(line.getAttribute("role")).toBe("alert");
+    }
+  });
+
+  it("⚠ NO ENROLMENT HEADING NAMES THE PASSWORD'S VALUE — only its length", async () => {
+    // ⚠ `lever_bad_password` says the password is too SHORT, which is a fact about its
+    // LENGTH and not about its value. A heading that echoed the password would be the
+    // one leak this feature cannot afford, so the case is pinned with a password whose
+    // first characters would show up in any heading that read it.
+    const PASSWORD = "zz-secret-not-a-real-password";
+    mockedEnrol.mockRejectedValueOnce(
+      refusal("lever_bad_password", "the password is too short to derive a vault key"),
+    );
+    renderSection();
+    fireEvent.change(screen.getByTestId("sync-enrol-password"), {
+      target: { value: PASSWORD },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Enrol password" }));
+
+    const line = await screen.findByTestId("sync-enrol-error");
+    expect(line.textContent).not.toContain("zz-secret");
+    expect(line.textContent).not.toContain(PASSWORD);
+    expect(line.textContent).toContain("too short");
+  });
+
+  it("renders NOTHING on a null document, enrolment form included", () => {
+    const { container } = render(<SyncSection settings={null} onSave={vi.fn()} />);
+    expect(container.innerHTML).toBe("");
+    expect(mockedEnrol).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// the seam the panel sits on
+// ---------------------------------------------------------------------------
+
+describe("SyncSection — the shape the page wires it into", () => {
+  it("renders all three cards, in order: enable, pairing, enrolment", () => {
+    const { container } = render(
+      <SyncSection settings={settingsWith()} onSave={vi.fn()} />,
+    );
+    // ⚠ THE ORDER IS READ OFF THE DOM AND NOT off a map of `queryByTestId`, because a map
+    // of lookups cannot express order at all — it would pass with the three cards in any
+    // arrangement. Measured: the first version of this case was that map.
+    const ids = [...container.querySelectorAll("[data-testid]")]
+      .map((el) => el.getAttribute("data-testid"))
+      .filter((id) =>
+        id === "sync-enable-card" ||
+        id === "sync-pairing-card" ||
+        id === "sync-enrolment-card",
+      );
+    expect(ids).toEqual(["sync-enable-card", "sync-pairing-card", "sync-enrolment-card"]);
+  });
+
+  it("is INLINE — no dialog, because it has exactly one caller", () => {
+    renderSection();
+    // ⚠ A dialog for one caller is a second place to look for the same button, so the
+    // form is a row of the same `SettingsGroupCard` the other sections use. Pinned as an
+    // ABSENCE: no `role="dialog"` anywhere in the tree, and BOTH submit buttons sit
+    // inside the section's own document rather than in a portal.
+    //
+    // ⚠ `getAllByRole` AND NOT `getByRole`: there are TWO submit buttons ("Pair this
+    // device" and "Enrol password") and a singular query would throw on the match count
+    // — measured — which would make this case fail for a reason that has nothing to do
+    // with dialogs.
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    const buttons = screen.getAllByRole("button", { name: /pair|enrol/i });
+    expect(buttons).toHaveLength(2);
+    for (const button of buttons) {
+      expect(button.closest("[role='dialog']")).toBeNull();
+      expect(document.body.contains(button)).toBe(true);
+    }
+  });
+
+  it("uses the settings primitives, so the row seams match every other section", () => {
+    const { container } = render(
+      <SyncSection settings={settingsWith()} onSave={vi.fn()} />,
+    );
+    // `SettingsDataRow` draws its own top border; three rows means three of them and no
+    // hand-written `border-t` beside it.
+    const rows = container.querySelectorAll('[class*="border-t"]');
+    expect(rows.length).toBeGreaterThanOrEqual(3);
+  });
+});

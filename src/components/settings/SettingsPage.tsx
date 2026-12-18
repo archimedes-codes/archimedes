@@ -40,6 +40,7 @@ import WebSearchSection from "./WebSearchSection";
 import SessionsSection from "./SessionsSection";
 import ChatSection from "./ChatSection";
 import ModesSection from "./ModesSection";
+import SyncSection from "./SyncSection";
 import SettingsSidebar, {
   isSettingsSection,
   type SettingsSection,
@@ -96,6 +97,16 @@ const SECTION_HEADERS: Record<
   updates: {
     title: "Updates",
     subtitle: "Application version and release update checks.",
+  },
+  // (total sync — Settings → Sync) `SECTION_HEADERS` is a `Record<SettingsSection, …>`,
+  // so this entry is a COMPILE ERROR rather than a missing header: widening the union in
+  // `SettingsSidebar.tsx` without widening this map reddens `tsc` here. ⚠ And it is one
+  // of the four page edits that must move with the sidebar's three — the fourth is the
+  // nested-ternary arm below, which ends in a bare `: updatesSection` and would
+  // silently render Updates for `sync` if the arm were appended after it.
+  sync: {
+    title: "Sync",
+    subtitle: "Pair a lever deployment, enrol an encryption password, and turn sync on.",
   },
 };
 
@@ -462,6 +473,12 @@ export default function SettingsPage({
   // involved — an update is not a preference).
   const updatesSection = <UpdateSection />;
 
+  // (total sync — Settings → Sync) The SAME two props every settings section takes: the
+  // document and the patch writer. The section's own writes go through `onSave`, which
+  // is `useSettingsDocument`'s `patch` — it writes the COMPLETE document, so the enable
+  // switch needs no Rust command of its own.
+  const syncSection = <SyncSection settings={settings} onSave={update} />;
+
   return (
     <div className="flex h-full min-w-0 flex-1">
       {!embedded && (
@@ -510,7 +527,13 @@ export default function SettingsPage({
                                 ? webSearchSection
                                 : section === "chat"
                                   ? chatSection
-                                  : updatesSection}
+                                  : // ⚠ THE `sync` ARM SITS BEFORE THE BARE `: updatesSection`
+                                    // FALLTHROUGH, and that position is the whole edit: an arm
+                                    // appended AFTER it would be dead code that `tsc` accepts,
+                                    // and Settings → Sync would silently render Updates.
+                                    section === "sync"
+                                    ? syncSection
+                                    : updatesSection}
           </div>
         </div>
       </section>

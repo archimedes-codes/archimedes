@@ -1,0 +1,479 @@
+import { useCallback, useRef, useState } from "react";
+import type { ReactElement } from "react";
+import { CloudUpload, KeyRound, Link2 } from "lucide-react";
+import {
+  leverEnrol,
+  leverPair,
+  type AppSettings,
+  type LeverPairErrorKind,
+} from "@/lib/tauri";
+import { describeIpcError } from "@/lib/ipcError";
+import { MutedCaption } from "@/components/MutedCaption";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import {
+  SettingsBadge,
+  SettingsDataRow,
+  SettingsGroupCard,
+} from "./primitives";
+
+/**
+ * Settings → Sync: the one screen that makes total sync reachable from a stock
+ * install. Three things and no more —
+ *
+ *  1. **the enable switch** (`AppSettings.lever.enabled`), which is the whole write
+ *     path: `saveSettings` writes the COMPLETE document, so turning sync on needs no
+ *     new Rust command and this section adds none.
+ *  2. **the pairing form** — a base URL and a code the user minted on lever's `/mint`,
+ *     calling `leverPair`. INLINE, not a dialog, because it has exactly one caller and
+ *     a dialog for one caller is a second place to look for the same button.
+ *  3. **the enrolment form** — a password field calling `leverEnrol`, which generates a
+ *     random vault key, seals it under the password and stores the wrap (ADR 0149).
+ *
+ * ⚠ **THE PASSWORD NEVER LEAVES THE DOM NODE IT WAS TYPED INTO, and that is the one rule
+ * this file exists to keep.** It is an argument to a PBKDF2 derivation and nothing else:
+ * it is NOT written to disk, NOT logged, NOT put in the settings document, NOT sent
+ * anywhere but the one `invoke`, and NOT held in component state past the call. The
+ * enrolment field is therefore UNCONTROLLED with a `ref`, and its value is blanked in the
+ * same synchronous block that hands it to Rust — see `EnrolmentCard` for the measured
+ * failure of the `useState` and controlled-field shapes this replaces. A password in the
+ * React tree for as long as the panel is mounted would be a different secret lifetime from
+ * the one ADR 0149 settled on ("typed once, at enrolment, and it never leaves the command
+ * that seals").
+ *
+ * ⚠ **AND THE ERROR STATES ARE RENDERED DISTINCTLY, each with Rust's own `kind()`
+ * verbatim.** Collapsing them was a review finding on the notifier: "already claimed"
+ * and "expired" both mean mint another code, but "ownerless" means the device's OWNER
+ * has to claim it, "write failed" means the code is spent and a NEW one is needed, and
+ * "bad password" is a typo that costs nothing to retype. A user whose device is
+ * unowned needs to be TOLD, not left staring at a silent failure.
+ */
+
+/** The pairing refusals this section renders a distinct sentence for. */
+const PAIRING_KINDS: ReadonlySet<LeverPairErrorKind> = new Set<LeverPairErrorKind>([
+  "lever_bad_url",
+  "lever_bad_code",
+  "lever_pairing_consumed",
+  "lever_pairing_gone",
+  "lever_unreachable",
+  "lever_write_failed",
+  "lever_ownerless",
+]);
+
+/**
+ * The eight enrolment refusals, in the wire's own spelling.
+ *
+ * A local copy rather than an import of `LeverEnrolErrorKind`, because a `Set` of a
+ * type union is a runtime VALUE and the union is only a compile-time one — the set is
+ * what makes the panel's "this kind is one I know" branch a check rather than an
+ * assertion, and an unknown kind falls through to Rust's own sentence instead of
+ * rendering nothing.
+ */
+const ENROLMENT_KINDS: ReadonlySet<string> = new Set<string>([
+  "lever_bad_password",
+  "lever_not_paired",
+  "lever_ownerless",
+  "lever_enrol_crypto",
+  "lever_enrol_seal",
+  "lever_enrol_unauthenticated",
+  "lever_enrol_forbidden",
+  "lever_unreachable",
+]);
+
+/**
+ * What a failed call produced, already read off the wire.
+ *
+ * `kind` is Rust's discriminator and `message` is its sentence; BOTH come from the
+ * rejection, and `describeIpcError` reads the `message` out of the `{kind, message}`
+ * envelope the hand-written `impl From<…> for InvokeError` builds (ADR 0063).
+ */
+interface IpcRefusal {
+  /** Rust's `kind()`, verbatim — the panel's branch key. */
+  kind: string | null;
+  /** The sentence to render when `kind` is not one this file knows. */
+  message: string;
+}
+
+/** Read `{kind, message}` off an `unknown` rejection, defensively. */
+function readRefusal(error: unknown): IpcRefusal {
+  if (error !== null && typeof error === "object") {
+    const record = error as Record<string, unknown>;
+    const kind = record["kind"];
+    const message = record["message"];
+    return {
+      kind: typeof kind === "string" ? kind : null,
+      message:
+        typeof message === "string" && message.length > 0
+          ? message
+          : describeIpcError(error),
+    };
+  }
+  return { kind: null, message: describeIpcError(error) };
+}
+
+export interface SyncSectionProps {
+  settings: AppSettings | null;
+  onSave: (patch: Partial<AppSettings>) => void;
+}
+
+/**
+ * Settings → Sync. Returns `null` on a `null` document, the way every other section
+ * that takes `settings` does — the page's own loading state owns the empty column.
+ */
+export default function SyncSection({
+  settings,
+  onSave,
+}: SyncSectionProps): ReactElement | null {
+  if (settings === null) return null;
+
+  const lever = settings.lever ?? {
+    enabled: false,
+    notifyQuestions: false,
+    notifyFinished: false,
+  };
+
+  return (
+    <div className="space-y-3">
+      <EnableCard lever={lever} onSave={onSave} />
+      <PairingCard />
+      <EnrolmentCard />
+    </div>
+  );
+}
+
+/** The enable switch — the only write path this section needs. */
+function EnableCard({
+  lever,
+  onSave,
+}: {
+  lever: NonNullable<AppSettings["lever"]>;
+  onSave: (patch: Partial<AppSettings>) => void;
+}): ReactElement {
+  return (
+    <div data-testid="sync-enable-card">
+      <SettingsGroupCard>
+        <SettingsDataRow>
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 text-ui-base font-medium text-foreground">
+                <CloudUpload className="size-4 shrink-0 text-foreground-subtle" />
+                <span>Sync this device</span>
+                {!lever.enabled && <SettingsBadge>Off</SettingsBadge>}
+              </div>
+              <MutedCaption as="p" className="mt-1">
+                Sends this device&apos;s sessions, messages, spaces and tasks to the lever
+                deployment you pair below. Off by default: the integration is opt-in,
+                because it sends your state to a server you configured.
+              </MutedCaption>
+            </div>
+            <Switch
+              checked={lever.enabled}
+              aria-label="Sync this device"
+              onCheckedChange={(checked) =>
+                onSave({ lever: { ...lever, enabled: checked } })
+              }
+            />
+          </div>
+        </SettingsDataRow>
+      </SettingsGroupCard>
+    </div>
+  );
+}
+
+/**
+ * The pairing form: base URL, code, one button.
+ *
+ * ⚠ A REJECTION IS NOT RETRIED HERE AND THE CODE IS NOT REUSED. A 409 or a 410 is
+ * terminal — lever&apos;s claim budget is a token bucket with a real cost to spending,
+ * and the code is single-use — so the sentence says what to do (mint another) rather
+ * than offering a Retry that would spend a second code.
+ */
+function PairingCard(): ReactElement {
+  const [baseUrl, setBaseUrl] = useState("");
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<IpcRefusal | null>(null);
+  const [paired, setPaired] = useState<string | null>(null);
+
+  const pair = useCallback(async () => {
+    setBusy(true);
+    setRefusal(null);
+    try {
+      const outcome = await leverPair(baseUrl, code);
+      // ⚠ THE CODE IS CLEARED ON SUCCESS. It is single-use, and leaving it in the field
+      // is leaving a spent credential on screen for anybody who looks over the shoulder.
+      setCode("");
+      setPaired(outcome.ownerHint);
+    } catch (error) {
+      setRefusal(readRefusal(error));
+    } finally {
+      setBusy(false);
+    }
+  }, [baseUrl, code]);
+
+  return (
+    <div data-testid="sync-pairing-card">
+      <SettingsGroupCard>
+        <SettingsDataRow>
+          <div className="text-ui-base font-medium text-foreground">
+            <span className="inline-flex items-center gap-2">
+              <Link2 className="size-4 shrink-0 text-foreground-subtle" />
+              Pair this device
+            </span>
+          </div>
+          <MutedCaption as="p" className="mt-1">
+            Mint a pairing code on your lever deployment&apos;s <code>/mint</code> page,
+            then paste it below. The code is single-use: a 409 or a 410 means mint another
+            one.
+          </MutedCaption>
+          <div className="mt-3 flex flex-col gap-2">
+            <label className="flex flex-col gap-1">
+              <span className="text-ui-sm text-foreground-subtle">Deployment URL</span>
+              <Input
+                type="text"
+                value={baseUrl}
+                aria-label="Deployment URL"
+                placeholder="https://lever.example"
+                onChange={(event) => setBaseUrl(event.currentTarget.value)}
+              />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-ui-sm text-foreground-subtle">Pairing code</span>
+              <Input
+                type="text"
+                value={code}
+                aria-label="Pairing code"
+                placeholder="lever_pair_…"
+                // ⚠ NO TRIMMING, and the reason is Rust's: `commands/lever.rs` shape-
+                // checks the code and refuses an unshaped one with `lever_bad_code`
+                // BEFORE the claim limiter is spent. A paste with a trailing newline
+                // must become a refusal, not a silently different code.
+                onChange={(event) => setCode(event.currentTarget.value)}
+              />
+            </label>
+            <div>
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                disabled={busy || baseUrl.length === 0 || code.length === 0}
+                onClick={() => void pair()}
+              >
+                {busy ? "Pairing…" : "Pair this device"}
+              </Button>
+            </div>
+          </div>
+          {refusal !== null && <PairingRefusal refusal={refusal} />}
+          {paired !== null && (
+            <p
+              data-testid="sync-paired"
+              role="status"
+              className="mt-2 text-ui-sm text-foreground-subtle"
+            >
+              Paired as {paired}. You can enrol an encryption password and turn sync on.
+            </p>
+          )}
+        </SettingsDataRow>
+      </SettingsGroupCard>
+    </div>
+  );
+}
+
+/**
+ * A pairing refusal, rendered as its OWN sentence per kind.
+ *
+ * ⚠ THE SEVEN STRINGS BELOW ARE THE SEVEN `LeverPairError::kind()` VALUES, and they are
+ * here rather than collapsed because the ADVICE differs: `lever_ownerless` sends the
+ * user to their device's OWNER, `lever_write_failed` tells them the code is spent and a
+ * new one is needed, and `lever_bad_code` is a paste problem. Rust&apos;s own `message`
+ * rides under each heading, so nothing is lost by naming the state.
+ */
+function PairingRefusal({ refusal }: { refusal: IpcRefusal }): ReactElement | null {
+  const kind = refusal.kind;
+  if (kind === null || !PAIRING_KINDS.has(kind as LeverPairErrorKind)) {
+    // An unknown kind still gets Rust's sentence — a refusal is never silent, and a
+    // backend that grew a kind must not render an empty line.
+    return (
+      <p role="alert" data-testid="sync-pairing-error" className="mt-2 text-ui-sm text-destructive">
+        {refusal.message}
+      </p>
+    );
+  }
+  // ⚠ THE NARROWING IS AN `as` AND NOT A TYPE GUARD, and the reason is that `Set.has`
+  // does not narrow: `PAIRING_KINDS` is a `ReadonlySet<LeverPairErrorKind>` and
+  // `has` takes a `string`. The set is what makes the branch a RUNTIME check rather
+  // than an assertion, so the cast is over a value the check above has already proved.
+  const heading = PAIRING_HEADINGS[kind as LeverPairErrorKind];
+  return (
+    <div role="alert" data-testid="sync-pairing-error" data-kind={kind} className="mt-2">
+      <p className="text-ui-sm font-medium text-destructive">{heading}</p>
+      <p className="mt-0.5 text-ui-sm text-foreground-subtle">{refusal.message}</p>
+    </div>
+  );
+}
+
+/** The seven pairing states, each with the advice that kind needs. */
+const PAIRING_HEADINGS: Record<LeverPairErrorKind, string> = {
+  lever_bad_url: "That is not a URL.",
+  lever_bad_code: "That is not shaped like a pairing code.",
+  lever_pairing_consumed: "That code has already been claimed.",
+  lever_pairing_gone: "That code is not valid any more.",
+  lever_unreachable: "The deployment could not be reached.",
+  lever_write_failed:
+    "The credential could not be saved — that code is now spent, so mint a new one.",
+  lever_ownerless:
+    "This device has no owner on the deployment, so it cannot sync. Ask its owner to claim it.",
+};
+
+/**
+ * The enrolment form: one password field, one button.
+ *
+ * ⚠ **THE PASSWORD IS AN UNCONTROLLED FIELD, READ ON DEMAND AND BLANKED IN THE SAME
+ * SYNCHRONOUS BLOCK AS THE CALL — and the reason is a MEASURED failure of the obvious
+ * shape.** A `useState` holds the value in the React tree for as long as the panel is
+ * mounted, which is a different secret lifetime from the one ADR 0149 settled on ("typed
+ * once, at enrolment, and it never leaves the command that seals"). So the value lives in
+ * a `useRef` instead: not part of the render, so no re-render can capture it.
+ *
+ * ⚠ **AND THE FIELD IS UNCONTROLLED, which is the half that makes the ref's clearing
+ * visible.** A controlled field (`value={password}`) re-arms the DOM node on every
+ * render, so blanking the ref and re-rendering puts the OLD characters back on screen —
+ * measured, in this file's own development: the field still read the password after the
+ * call. `defaultValue=""` + a `ref` is the shape that does not: the ref's value is
+ * written on mount and nothing re-writes it, so `field.value = ""` is the last word.
+ */
+function EnrolmentCard(): ReactElement {
+  const password = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<IpcRefusal | null>(null);
+  const [enrolled, setEnrolled] = useState<{ replaced: boolean } | null>(null);
+
+  const enrol = useCallback(async () => {
+    // ⚠ READ, BLANK AND CLEAR THE NODE — all three BEFORE the first `await`, so there is
+    // no window in which a re-render, a React DevTools snapshot or an error boundary's
+    // tree holds it. `password.current` is null only if the field unmounted mid-click,
+    // and `?? ""` keeps that a no-op rather than a throw.
+    const typed = password.current?.value ?? "";
+    if (password.current) password.current.value = "";
+    setBusy(true);
+    setRefusal(null);
+    try {
+      const outcome = await leverEnrol(typed);
+      // ⚠ THE KEY IS NOT IN THIS OBJECT AND MUST NOT BE ASKED FOR. `new_vault_key()`
+      // runs once per install and Rust holds the fresh key in the process's memory for
+      // the session (ADR 0149); a restart means this form prompts again.
+      setEnrolled({ replaced: outcome.replaced });
+    } catch (error) {
+      setRefusal(readRefusal(error));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  return (
+    <div data-testid="sync-enrolment-card">
+      <SettingsGroupCard>
+        <SettingsDataRow>
+          <div className="text-ui-base font-medium text-foreground">
+            <span className="inline-flex items-center gap-2">
+              <KeyRound className="size-4 shrink-0 text-foreground-subtle" />
+              Enrol an encryption password
+            </span>
+          </div>
+          <MutedCaption as="p" className="mt-1">
+            Archimedes generates a random vault key and seals it under a key derived from
+            this password. <strong>The password is never saved</strong> — it is used once,
+            to unwrap the key, and Archimedes keeps the key in memory for this session
+            only. If you forget it, the sealed data cannot be recovered.
+          </MutedCaption>
+          <div className="mt-3 flex flex-col gap-2">
+            <label className="flex flex-col gap-1">
+              <span className="text-ui-sm text-foreground-subtle">
+                Encryption password (at least 8 characters)
+              </span>
+              <Input
+                // ⚠ `type="password"` IS THE BROWSER'S HALF OF THE SAME RULE: it keeps
+                // the value out of shoulder-surfing and out of autofill heuristics. It
+                // is NOT a security boundary — the DOM holds the characters — which is
+                // why the blanking above exists as well.
+                type="password"
+                ref={password}
+                defaultValue=""
+                autoComplete="new-password"
+                spellCheck={false}
+                aria-label="Encryption password"
+                data-testid="sync-enrol-password"
+              />
+            </label>
+            <div>
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                disabled={busy}
+                onClick={() => void enrol()}
+              >
+                {busy ? "Enrolling…" : "Enrol password"}
+              </Button>
+            </div>
+          </div>
+          {refusal !== null && <EnrolmentRefusal refusal={refusal} />}
+          {enrolled !== null && (
+            <p
+              data-testid="sync-enrolled"
+              role="status"
+              className="mt-2 text-ui-sm text-foreground-subtle"
+            >
+              {enrolled.replaced
+                ? "The stored wrap was replaced. The previous password no longer opens it."
+                : "Enrolled. Your vault key is sealed and held for this session."}
+            </p>
+          )}
+        </SettingsDataRow>
+      </SettingsGroupCard>
+    </div>
+  );
+}
+
+/**
+ * An enrolment refusal, rendered as its OWN sentence per kind.
+ *
+ * ⚠ **NO HEADING HERE MAY NAME THE PASSWORD, AND NONE DOES** — `lever_bad_password`
+ * says the password is too SHORT, which is a fact about its length and not about its
+ * value. Rust&apos;s own `message` rides under each heading and carries nothing else:
+ * `LeverEnrolError`'s variants cannot even be constructed with a secret in them.
+ */
+function EnrolmentRefusal({ refusal }: { refusal: IpcRefusal }): ReactElement | null {
+  const kind = refusal.kind;
+  if (kind === null || !ENROLMENT_KINDS.has(kind)) {
+    return (
+      <p role="alert" data-testid="sync-enrol-error" className="mt-2 text-ui-sm text-destructive">
+        {refusal.message}
+      </p>
+    );
+  }
+  const heading = ENROLMENT_HEADINGS[kind];
+  return (
+    <div role="alert" data-testid="sync-enrol-error" data-kind={kind} className="mt-2">
+      <p className="text-ui-sm font-medium text-destructive">{heading}</p>
+      <p className="mt-0.5 text-ui-sm text-foreground-subtle">{refusal.message}</p>
+    </div>
+  );
+}
+
+/** The eight enrolment states, each with the advice that kind needs. */
+const ENROLMENT_HEADINGS: Record<string, string> = {
+  lever_bad_password: "That password is too short — at least 8 characters.",
+  lever_not_paired:
+    "This device is not paired with a lever deployment, so pair it first.",
+  lever_ownerless:
+    "This device has no owner on the deployment, so it cannot enrol. Re-pair it.",
+  lever_enrol_crypto: "The vault key could not be derived or sealed.",
+  lever_enrol_seal: "The stored vault row is not one this build can read.",
+  lever_enrol_unauthenticated:
+    "Lever rejected this device's credential, so it must pair again.",
+  lever_enrol_forbidden:
+    "This device has no user on the deployment, so it cannot enrol.",
+  lever_unreachable: "The deployment could not be reached.",
+};
