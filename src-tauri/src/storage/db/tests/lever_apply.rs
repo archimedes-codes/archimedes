@@ -417,12 +417,12 @@ fn a_stage_delete_marks_the_relocated_cards_as_tasks_and_not_as_stages() {
         Some(RecordKind::Task),
         "the cascade marks the CARD as a task — {got:?}"
     );
-    // ⚠ THE MARKS ARE THE CASCADE'S AND NOT THE DELETE'S: the deleted stage's row is
-    // absent from `stages` and nothing marks it, because lever has no delete verb and
-    // ADR 0147 §4 puts a Board delete's tombstone out of this verb's reach. The row that
-    // IS marked for `temp` is the one `create_stage` marked when the column arrived, and
-    // that mark is correct — a column the other device never hears about is a column its
-    // cards then point at.
+    // ⚠ ADR 0147 §4 PUTS A BOARD DELETE'S TOMBSTONE OUT OF THIS VERB'S REACH, and the comment
+    // here used to cite that clause. ADR 0150 REVOKES it: a Board delete now pushes a record under
+    // the row's own id, so the reachability sentence no longer holds. What this test asserts is
+    // UNAFFECTED and is still true — `delete_stage` marks nothing, because the cascade's marking is
+    // a LOCAL-WRITE rule (`create_stage` marked `temp` when the column arrived) and not a tombstone
+    // rule. Nothing in this verb pushes anything either way.
     let deleted_stage = stage_record_id(SPACE, "temp").expect("an id");
     let surviving_stages: Vec<String> = {
         let writer = rusqlite::Connection::open(db.path()).expect("an independent connection");

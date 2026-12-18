@@ -134,27 +134,88 @@ impl<'a> SyncEngine<'a> {
         })
     }
 
-    /// Seal and push ONE record ALONE, bypassing the batcher.
+    /// Seal and push ONE record ALONE, bypassing the batcher — the SESSION-shaped call,
+    /// and now a thin caller of [`Self::push_tombstone_for_parts`].
     ///
     /// The write side of a tombstone: a delete is a record whose payload says it is
     /// deleted and lever has no delete verb ([`schema::tombstone`], ADR 0147 §4). It
     /// travels as its own request because a tombstone must not queue behind the
     /// corpus it deletes.
     ///
-    /// ⚠ [`schema::tombstone`] takes `(kind, session_id)` and so covers only the
-    /// three kinds whose subject IS a session id. A Board delete is local-only and
-    /// pushes nothing — ADR 0147 §4's stated limit, not a gap in this call.
+    /// ⚠ THE ID IS THE **SESSION'S** AND NOT THE DELETED ROW'S, so this is the door for
+    /// "the session is gone", not for "this row is gone". `&["", session_id]` is ADR 0147
+    /// §2's `session` row, which makes it the deleted row's own id for `session` ALONE and
+    /// a phantom for the other five: a Board delete called through here pushes a record no
+    /// row ever used, lever stores it, reports success, and the row stays. Such a delete
+    /// wants [`Self::push_tombstone_for_parts`] with the row's OWN parts, and ADR 0150
+    /// measures what the old shape cost — one kind of six deleted anything.
+    ///
+    /// Kept rather than removed because the two calls are not the same question: a session
+    /// delete has one id and no row to read parts from, and folding it into the parts form
+    /// would make every caller spell `["", session_id]` by hand — which is the hand-written
+    /// parts list `push_tombstone_for_parts`'s doc warns about.
     pub async fn push_tombstone(
         &self,
         kind: RecordKind,
         session_id: &str,
     ) -> Result<(), SyncError> {
-        // The tombstone's record id is the SESSION's, not the deleted row's: it
-        // replaces the session's record and nothing else, and `tombstone`'s signature
-        // has no parameter for a `space_path` subject.
-        let record_id = self.record_id_for(kind, &["", session_id])?;
+        self.push_tombstone_for_parts(kind, &["", session_id]).await
+    }
+
+    /// ⚠ THE DELETE'S RECORD ID IS THE DELETED ROW'S OWN, built from the row's OWN parts —
+    /// **and this method normalises NOTHING**.
+    ///
+    /// THE DEFECT IT REPLACES. A delete is a RECORD, because lever has no delete verb (ADR
+    /// 0007 Decision 7), so a tombstone that lands under a `record_id` no row ever used
+    /// deletes NOTHING and reports success: lever stores the blob and the row it was meant
+    /// to remove stays. `push_tombstone` built `&["", session_id]` for every kind, which is
+    /// ADR 0147 §2's `session` row and so the deleted row's own id for `session` ALONE —
+    /// for the other five kinds it was a phantom. ADR 0147 §4 accepted that for the three
+    /// Board kinds ("a Board delete pushes nothing"); ADR 0150 measures what the acceptance
+    /// cost and replaces it with this method.
+    ///
+    /// THE EQUALITY HOLDS BECAUSE OF THE CALL SITE. `parts` is joined by the same
+    /// [`crate::lever::ids::record_id`] the live id was joined by, over the same list, so
+    /// the tombstone lands on the row's id **when the caller passes the row's own parts** —
+    /// which means the row's cells, read the way `walk.rs` reads them, and NOT a list a
+    /// caller typed by hand:
+    ///
+    /// - `session` → `["", id]` — an empty subject and the id as the sole component;
+    /// - `message`, keyed → `[session_id, kind, message_key]`;
+    /// - `message`, NULL key → `[session_id, kind, "", row_id]` — FOUR components, the
+    ///   third EMPTY and the row's own `id` last, because `record_id` refuses no empty
+    ///   component and `walk.rs` appends that id as the tiebreak for exactly the majority
+    ///   of prompts that have no key;
+    /// - `native_message` → `[session_id, seq]`;
+    /// - `task` → `[space_path, id]`;
+    /// - `task_artifact` → `["", task_id, key]`, and `stage` → `["", space_path, slug]`.
+    ///
+    /// A caller that hand-writes a two-component `message` list reintroduces the phantom
+    /// row for precisely the NULL-key case above, and nothing here will notice: the refusal
+    /// [`crate::lever::ids::record_id`] makes is an EMPTY parts list and no more.
+    ///
+    /// The envelope's `session_id` is derived from `parts`, never passed in: it is the first
+    /// component for the three kinds whose subject IS a session id, the row's own `id` for
+    /// `session`, and the EMPTY STRING for the three Board kinds — which is
+    /// [`PayloadEnvelope::session_id`]'s rule, and the same answer
+    /// [`crate::lever::sync::seal::CorpusRow::session_id`] gives a corpus row of the same
+    /// kind. NEVER the user id, which is already the AAD's first half.
+    ///
+    /// `sync/tests/tombstone.rs` is the pin: a tombstone id equals its live row's id for
+    /// all six kinds, `message` under both spellings, read off the wire and opened under
+    /// its own AAD.
+    pub async fn push_tombstone_for_parts(
+        &self,
+        kind: RecordKind,
+        parts: &[&str],
+    ) -> Result<(), SyncError> {
+        // ONE id, built once, used as the wire key AND as the AAD's second half — the same
+        // discipline `seal_row` follows, and for the same reason: building it twice is two
+        // chances to disagree, and the disagreement is a blob authenticated under an id the
+        // server never stored.
+        let record_id = self.record_id_for(kind, parts)?;
         let plaintext =
-            serde_json::to_vec(&schema::tombstone(kind, session_id)).map_err(SealError::Json)?;
+            serde_json::to_vec(&schema::tombstone(kind, parts)).map_err(SealError::Json)?;
         let nonce = fresh_nonce();
         let aad = crypto::build_record_aad(self.user_id, &record_id);
         let payload =
@@ -1011,3 +1072,18 @@ mod tests {
         );
     }
 }
+
+// THE TOMBSTONE GRAMMAR'S TESTS (ADR 0150) LIVE IN `tests/tombstone.rs`, attached by the
+// `#[path]` below — the shape `seal.rs` and `apply.rs` use for the same reason. `engine.rs`
+// is 698 code lines against a production gate of 800 with its inline tests counted in (it
+// was 688 before this task), and a six-kind fixture that drives `CorpusWalk` plus its
+// per-kind assertions is not a small addition; ADR 0113's subject rule puts a separate
+// subject in a separate file, and the in-unit precedent is this same `#[path]` shape.
+//
+// ⚠ THE SUBJECT IS THE ONE THIS FILE'S `push_tombstone_for_parts` DECIDES: a delete's
+// record id is the DELETED ROW'S OWN id, for all six kinds and under BOTH `message`
+// spellings. `push_tombstone` above is the thin session-shaped caller and its doc points at
+// the file that pins what the widened form has to keep holding.
+#[cfg(test)]
+#[path = "tests/tombstone.rs"]
+mod tombstone_tests;

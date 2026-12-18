@@ -118,6 +118,37 @@ impl CorpusRow {
         self.kind
     }
 
+    /// The row's key components, IN ORDER, as [`walk`](super::walk) computed them.
+    ///
+    /// ⚠ THESE ARE THE COMPONENTS AND NOT THE PARTS: `parts[0]` is the SUBJECT and it is a
+    /// property of the kind read off the row's cells by [`CorpusRow::subject`], so the list
+    /// [`CorpusRow::record_id`] joins is `[subject] ++ this`. Widened to `pub` by ADR 0150
+    /// for the same reason `subject` was — a delete call site that has to pass a row's OWN
+    /// parts cannot do it from the row alone, and a hand-written list is a phantom row.
+    ///
+    /// ⚠ AND THE LIST IS NOT ALWAYS THE LENGTH ADR 0147 §2's TABLE SAYS: `walk.rs` appends
+    /// the row's own `id` when `message_key` is NULL, so a NULL-keyed `message` answers
+    /// with THREE components here and FOUR parts overall, the third of them EMPTY. ADR 0150
+    /// §3 records that tiebreak, which the authority table omits.
+    pub fn components(&self) -> &[String] {
+        &self.components
+    }
+
+    /// One of the row's cells as TEXT, by column name — `None` when the column is absent
+    /// or is not a string.
+    ///
+    /// ⚠ THE SAME CAUTION [`crate::lever::sync::walk`]'s `text_of` carries applies here and
+    /// is NOT lifted: a MISSING cell and a cell holding the empty string are different facts
+    /// about a row, and collapsing them to `""` is how a NULL `message_key` became one record
+    /// id for every keyless prompt. This accessor answers `None` for both so a caller can
+    /// tell them apart; it is for naming a row in an assertion, not for building an id.
+    pub fn cell_text(&self, column: &str) -> Option<&str> {
+        self.cells
+            .iter()
+            .find(|(name, _)| name == column)
+            .and_then(|(_, value)| value.as_str())
+    }
+
     /// The row's subject, per ADR 0147 §2's table — a property OF THE KIND rather
     /// than a value a caller supplies.
     ///
@@ -149,7 +180,15 @@ impl CorpusRow {
     /// ~1000 lines BELOW this comment, not next to it, which is worth saying because this
     /// file uses cross-references as its documentation strategy and a wrong direction
     /// here sends a reader the long way.
-    fn subject(&self) -> Result<&str, SealError> {
+    ///
+    /// ⚠ `pub` AND NOT PRIVATE, widened by ADR 0150 for ONE reason worth stating rather
+    /// than leaving implicit: the rule is a property OF THE KIND, so a delete call site
+    /// that holds a row and has to pass that row's OWN parts to
+    /// [`crate::lever::sync::engine::SyncEngine::push_tombstone_for_parts`] needs it — and
+    /// a tombstone whose parts are hand-written instead is a phantom row, which is the
+    /// defect ADR 0150 lands. Nothing can be mutated through it: it answers a `&str`
+    /// borrowed from the row's own cells.
+    pub fn subject(&self) -> Result<&str, SealError> {
         match self.kind {
             RecordKind::Session | RecordKind::TaskArtifact | RecordKind::Stage => Ok(""),
             RecordKind::Message | RecordKind::NativeMessage => {

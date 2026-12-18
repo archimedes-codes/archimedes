@@ -25,6 +25,16 @@ amendment this one strands no blob; it is free now and expensive later for the s
 nothing has been pushed, and a reader that learns the field means one thing cannot be told which of
 the two it was written as.
 
+**Amended a third time, by ADR 0150, in §2, §4 and the Consequences.** §2's `message` row omitted a
+FOURTH component: `messages.message_key` is NULLABLE, both production writers that store a user
+prompt pass `None`, and `walk.rs` appends the row's own `id` when it is NULL — so a NULL-keyed
+message id has four parts with an EMPTY third and the authority table named two. §4 and the
+Consequences said a Board delete pushes NOTHING; that clause is REVOKED, because a delete that pushes
+nothing does not delete and lever learns a row is gone only by receiving a record that says so. The
+measured per-kind table is in ADR 0150 and reproduced in §4. Both corrections are free for the reason
+this file was written when it was — nothing has been pushed, and `push_tombstone` has had zero
+callers — and expensive after a first push for the same reason ADR 0149 names.
+
 ## Scope
 
 This ADR covers the lever client's record **identity** (what string goes in lever's `record_id`
@@ -171,6 +181,44 @@ longer be trusted either.
 
 The `session` row's `id` is also what §3's payload reads for the `session_id` field: a `session`
 row's own id IS its session id, whether or not §2's table happens to put it in the subject slot.
+
+#### ⚠ Amendment — the `message` row's FOURTH component, which `walk.rs` ships and this table omits
+
+**What was missing.** This table gives `message` two components — `kind`, `message_key` — and that is
+the KEYED spelling only. `messages.message_key` is **NULLABLE**, and both production writers that
+store a user prompt pass `None`: `agent/acp/manager.rs:442` and `agent/session/external/mod.rs:415`.
+So the majority of a real corpus's `message` rows have no key at all, and for those the row's id has
+a FOURTH component this table does not name.
+
+**What the code does.** `walk.rs` appends the row's own `id` when the column is NULL:
+
+```
+keyed    → parts = [session_id, kind, message_key]   →  message ␁ <session> ␁ <kind> ␁ <key>
+NULL key → parts = [session_id, kind, "", row_id]    →  message ␁ <session> ␁ <kind> ␁ ␁ <id>
+```
+
+The third component is the EMPTY STRING, not an absent one: `text_of` maps a missing or non-text cell
+to `""`, and `ids::record_id` refuses no empty component — it refuses `parts.is_empty()` and nothing
+else (`ids.rs`). So the NULL-keyed id has FOUR parts and the keyed one has THREE, and both are legal.
+
+**Why the row's own `id` is the right tiebreak, and why it is appended only where the key is
+absent.** `id` is already this table's primary key, so a message is identified by
+`(session, kind, message_key)` WHEN a key exists and by its row id when it does not. Appending it
+unconditionally would change every keyed message's id too, and keyed ids are the majority — so it is
+appended ONLY where the key is absent, which is the case that was broken.
+
+**Why this is recorded rather than left in the code.** It is a live doc/code divergence in an
+AAD-bound path: the record id is bound into the AAD (`§1`), lever has no delete verb and no GC, and
+this table is the row a caller reads to know what a `message` id looks like. A caller that trusted
+the table alone would build a three-component id for a NULL-keyed row — a record no row has — and
+would not find out until the delete missed. ADR 0150 §3 records the same tiebreak from the delete
+side, where it decides which row a tombstone lands on.
+
+**The row is preserved as it was, not quietly rewritten.** It read, verbatim:
+
+```
+| `message` | `messages` | `session_id` | `kind`, `message_key` | the table's own `UNIQUE(session_id, kind, message_key)` |
+```
 
 #### The rule the six rows reduce to, and the one row that had to be fixed to make it one rule
 
@@ -386,19 +434,72 @@ id into it — and pinned for all six kinds by
 `every_sealed_envelope_carries_its_own_session_id_and_never_the_user`. `envelope()` takes NO
 `user_id` parameter any more: a caller cannot put a value in a field it cannot reach.
 
+**And the tombstone writer now derives the SAME field the SAME way**, which is why §4's signature
+widened to `(kind, parts)` instead of growing a session-id parameter: `tasks`, `task_artifacts` and
+`stages` have no session id to pass, so a writer that took one as an argument could only be filled
+by a caller inventing a value. `schema::tombstone(kind, parts)` reads the field off the parts list —
+the subject for `message` / `native_message`, the sole component for `session`, `""` for the three
+Board kinds — so the two writers of one struct cannot disagree about what the field means. Pinned by
+`a_tombstone_envelope_derives_its_session_id_from_the_parts_for_every_kind` in `schema.rs` and by
+`a_board_tombstone_envelope_carries_the_empty_session_id_and_the_row_kind` in
+`sync/tests/tombstone.rs`, the latter reading the value off an OPENED blob rather than off the
+struct.
+
 ## 4. Deletion is a tombstone, and the JSON spelling below is NOT authority
 
 lever has no delete verb — ADR 0007 Decision 7 (`docs/decisions/0007-total-sync-e2ee.md:119-124`)
 says so and gives the reason: *"lever has no delete verb, because a delete lever could see would be
 a delete lever could run."* A delete therefore travels as a RECORD whose payload says it is deleted,
-and `schema::tombstone(kind, session_id)` builds it: `row` is the single-key object
+and `schema::tombstone(kind, parts)` builds it: `row` is the single-key object
 `{"deleted": true}`.
 
 **A tombstone's `session_id` is the deleted row's real session id, which is the third of the three
-reasons §3's amendment was needed.** It takes `(kind, session_id)` and so reaches only the three
-kinds whose subject IS a session id, and it serialises through the SAME `PayloadEnvelope` a corpus
-row does — so before the amendment one struct was being filled with a session id by this writer and
-a user id by the other. The tombstone needed no change to be consistent; the corpus row did.
+reasons §3's amendment was needed.** It serialises through the SAME `PayloadEnvelope` a corpus row
+does — so before the amendment one struct was being filled with a session id by this writer and a
+user id by the other. The tombstone needed no change to be consistent; the corpus row did.
+
+#### ⚠ Amendment — the signature is `(kind, parts)`, and the "a Board delete pushes nothing" clause is REVOKED
+
+**What this section used to say.** That `schema::tombstone` "takes `(kind, session_id)` and so
+reaches only the three kinds whose subject IS a session id", and that a Board delete is therefore
+local-only. The Consequences carried the same clause.
+
+**What was measured.** The grammar was settled by compiling and running `ids::record_id`'s join,
+because two grounding passes disagreed about what `&["", session_id]` builds. The run's output is
+the table below, reproduced in full in ADR 0150:
+
+| kind | live id | tombstone id (`&["", session_id]`) | equal? |
+|---|---|---|---|
+| `session` | `session␁␁<id>` | `session␁␁<id>` | **YES** |
+| `message` | `message␁<session>␁<kind>␁<key>` | `message␁␁<session>` | no |
+| `native_message` | `native_message␁<session>␁<seq>` | `native_message␁␁<session>` | no |
+| `task` | `task␁<space_path>␁<id>` | `task␁␁<session>` | no |
+| `task_artifact` | `task_artifact␁␁<task_id>␁<key>` | `task_artifact␁␁<session>` | no |
+| `stage` | `stage␁␁<space_path>␁<slug>` | `stage␁␁<session>` | no |
+
+(`␁` is U+0001; a doubled `␁␁` is the EMPTY SUBJECT §2's `session`, `task_artifact` and `stage` rows
+name.) **One kind of six deletes anything; five write a phantom row that reports success** — lever
+stores a blob under a `record_id` no row ever had, answers 200, and the row stays on both devices.
+Nothing errors and nothing is logged.
+
+**Why "pushes nothing" was not an acceptable resolution.** The clause treated the missing parameter
+as a limit to be recorded. But lever learns a row is gone only by RECEIVING a record that says so —
+that is ADR 0007 Decision 7's own reason for having no delete verb — so a delete that pushes nothing
+does not delete, it declines to. The clause was a gap with a sentence over it.
+
+**What replaced it.** `schema::tombstone(kind, parts)` takes the row's own parts — the same list
+`ids::record_id` joins for the live id — and `SyncEngine::push_tombstone_for_parts(kind, parts)` is
+the call that pushes it. `session_id` is derived from those parts rather than passed in: the subject
+for `message` / `native_message`, the sole component for `session`, and `""` for the three Board
+kinds, which is §3's rule applied to a delete. `SyncEngine::push_tombstone(kind, session_id)` is kept
+as the session-shaped caller and its doc says what it builds.
+
+**The equality holds because the CALL SITE passes the row's own parts, and neither function
+normalises anything.** A caller that hand-writes a two-component `message` list — or a one-component
+`session` list, `["", id]` missing its empty subject — builds a legal id for a row that does not
+exist. `ids::record_id`'s only refusal is an empty parts list. ADR 0150 records that limit, and
+`lever/sync/tests/tombstone.rs` pins the equality for all six kinds with `message` under both of its
+spellings.
 
 ⚠ **That spelling is a client-side convention and NOT authority.** It comes from
 `lever:docs/research/total-sync-design.md` (~line 186): *"`_createTombstone(id)` sets
@@ -463,14 +564,18 @@ says so.
 - **The byte/character discrepancy is accepted, not harmonised.** lever's docs say "characters" and
   its code says bytes. The client counts bytes, and the ADR records the gap so a future reader
   reconciling the two docs knows which side this code follows and why.
-- **A tombstone never reaches lever's `record_id` namespace.** `schema::tombstone` takes
-  `(kind, session_id)` and carries NO task, artifact or stage kind, so a delete of a Board row is
-  local-only and pushes nothing — which is the one honest consequence of §2's table, since
-  `task_artifact` and `stage` carry BOTH of their composite-PK columns in `components` and leave
-  their `subject` empty, so a delete would need those two columns and the function has no parameter
-  for either. (This row said `space_path` for both kinds before the `task_artifact` correction
-  above; the conclusion is unchanged and now rests on a truer premise — the Board kinds' missing
-  scoping key is what puts them outside `tombstone`'s signature, and a delete still cannot be
-  expressed by `(kind, session_id)` either way.) Extending it means widening its signature, and
-  that is a decision for the task that needs a Board delete, not an accident to be discovered from
-  a missing row.
+- **⚠ A tombstone's `record_id` IS a deleted row's `record_id` — and the old clause below is
+  REVOKED.** It read, verbatim: *"A tombstone never reaches lever's `record_id` namespace.
+  `schema::tombstone` takes `(kind, session_id)` and carries NO task, artifact or stage kind, so a
+  delete of a Board row is local-only and pushes nothing."* The premise was right — `(kind,
+  session_id)` cannot express a Board row's scoping key — and the conclusion was a gap with a
+  sentence over it, because lever learns a row is gone only by RECEIVING a record that says so.
+  ADR 0150 measures the shape (`&["", session_id]` is the deleted row's own id for `session` and a
+  phantom for the other five — one kind of six deletes anything), widens the signature to
+  `(kind, parts)`, and pins the equality for all six kinds with `message` under both spellings.
+  `SyncEngine::push_tombstone_for_parts` is the call; `push_tombstone` remains as the session-shaped
+  caller and builds `&["", session_id]`, which is §2's `session` row.
+- **`CorpusRow::subject()` and `CorpusRow::components()` are `pub`, for that same reason.** A delete
+  call site that holds a row has to be able to pass that row's OWN parts, and a hand-written parts
+  list is a phantom row: neither function normalises anything, and `record_id`'s only refusal is an
+  empty parts list.
