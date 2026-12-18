@@ -9,10 +9,17 @@
 //! that honoured a 0 would rewind to 0 on every caught-up poll and re-pull its entire
 //! corpus forever with no error anywhere. [`is_caught_up_echo`] is the one comparison in
 //! this unit, and it refuses to move a stored cursor BACKWARDS on a page that carried no
-//! records. The LOOP that calls it is [`super::engine::SyncEngine::pull_all`], which lives
-//! beside the engine rather than here: a `pub(super)` method is not reachable from a
-//! sibling module, and splitting a type's `impl` across two files to satisfy a subject
+//! records. The LOOP that calls it is [`super::engine::SyncEngine::pull_pages`], which
+//! lives beside the engine rather than here: a `pub(super)` method is not reachable from
+//! a sibling module, and splitting a type's `impl` across two files to satisfy a subject
 //! boundary would be the worse of the two costs.
+//!
+//! ⚠ THE LOOP HANDS EACH PAGE TO ITS CALLER AS IT LANDS, and that is the whole reason
+//! [`PullOutcome`]'s `records` field is gone. The old `pull_all` persisted each page's
+//! cursor as it arrived and returned the records only at the END, so an error on page 3
+//! lost pages 1–2 permanently — their cursor had already moved, and the pull is
+//! forward-only, so they were never re-fetched. [`Page`] is the shape that closes it:
+//! the records leave while their cursor is still the one being written.
 //!
 //! ⚠ `limit_bytes` IS A CEILING, NOT A PROMISE — "a single record whose payload is larger
 //! than the bound is still returned" — so a page may exceed it and that is not a bug to
@@ -30,16 +37,43 @@ pub const DEFAULT_PULL_LIMIT_BYTES: i64 = 1024 * 1024;
 /// validates one: the client sends what it is given and lever folds it into `[1, 8 MiB]`.
 pub const PULL_MAX_LIMIT_BYTES: i64 = 8 * 1024 * 1024;
 
-/// What one [`SyncEngine::pull_all`] answered with.
+/// ONE PAGE AS IT ARRIVES, handed to the caller's callback BEFORE its cursor is
+/// persisted.
+///
+/// ⚠ THE LIFETIME IS THE POINT. `records` borrows the page the loop is holding, so the
+/// callback can read the records and NOTHING can outlive the page — which is what makes
+/// the ordering rule below enforceable rather than a comment: the caller cannot hold the
+/// records past the page's own cursor write, so it cannot accidentally apply them after
+/// the position has moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Page<'p> {
+    /// The records lever returned on this page, in the order it returned them.
+    pub records: &'p [PulledRecord],
+    /// The `next_cursor` this page carried — the value the loop is ABOUT TO persist, and
+    /// the one the echo rule compares against the STORED cursor.
+    pub next_cursor: i64,
+    /// Whether more records sit behind [`Self::next_cursor`].
+    pub truncated: bool,
+}
+
+/// What one [`SyncEngine::pull_pages`] cycle answered with.
+///
+/// ⚠ NO `records` FIELD, and that is the fix rather than an omission: a summary that
+/// carried the corpus would put the whole pull back into "accumulate, then act", which
+/// is the defect this type replaced. What a caller needs after a pull is the POSITION
+/// and the counts — and the records themselves reached the caller's callback page by
+/// page, applied as they landed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PullOutcome {
+pub struct PullSummary {
     /// The cursor the LAST page named — the one now stored and the one the next cycle
     /// will be given. Echoed, never computed.
     pub cursor: i64,
     /// How many requests the loop spent.
     pub pages: usize,
-    /// Every record that arrived, in the order lever returned it.
-    pub records: Vec<PulledRecord>,
+    /// How many records the callback APPLIED across every page. A page the callback
+    /// refused or parked is not counted here, and the counts a caller reports come from
+    /// [`super::apply::ApplyOutcome`], which the callback owns.
+    pub applied: usize,
 }
 
 /// The echo rule, and it is a FREE FUNCTION rather than a method so that a caller — and
@@ -131,12 +165,12 @@ mod tests {
 
         let lever = client(&server);
         let engine = SyncEngine::new(&db, &lever, USER, test_key());
-        let outcome = engine
-            .pull_all(DEFAULT_PULL_LIMIT_BYTES)
+        let summary = engine
+            .pull_pages(DEFAULT_PULL_LIMIT_BYTES, |_| Ok(0))
             .await
             .expect("two pages, then caught up");
-        assert_eq!(outcome.pages, 2, "the loop stopped on `truncated: false`");
-        assert_eq!(outcome.cursor, 107, "… and answered the last cursor it saw");
+        assert_eq!(summary.pages, 2, "the loop stopped on `truncated: false`");
+        assert_eq!(summary.cursor, 107, "… and answered the last cursor it saw");
         let (stored, _) = db
             .lever_sync_state(USER)
             .expect("the cursor reads")
@@ -165,11 +199,11 @@ mod tests {
 
         let lever = client(&server);
         let engine = SyncEngine::new(&db, &lever, USER, test_key());
-        let outcome = engine
-            .pull_all(DEFAULT_PULL_LIMIT_BYTES)
+        let summary = engine
+            .pull_pages(DEFAULT_PULL_LIMIT_BYTES, |_| Ok(0))
             .await
             .expect("one caught-up page");
-        assert_eq!(outcome.pages, 1);
+        assert_eq!(summary.pages, 1);
         let (stored, _) = db
             .lever_sync_state(USER)
             .expect("the cursor reads")
@@ -205,12 +239,26 @@ mod tests {
 
         let lever = client(&server);
         let engine = SyncEngine::new(&db, &lever, USER, test_key());
-        let outcome = engine
-            .pull_all(DEFAULT_PULL_LIMIT_BYTES)
+        // THE RECORDS LEAVE THROUGH THE CALLBACK, and that is the shape change this test
+        // exists to carry: `PullSummary` has no `records` field, so a caller that wants
+        // them takes them page by page while the cursor is still the one before it.
+        let mut seen = 0usize;
+        let summary = engine
+            .pull_pages(DEFAULT_PULL_LIMIT_BYTES, |page| {
+                seen += page.records.len();
+                Ok(page.records.len())
+            })
             .await
             .expect("a first pull");
-        assert_eq!(outcome.records.len(), 1, "the page carried a record");
-        assert_eq!(outcome.cursor, 9);
+        assert_eq!(
+            seen, 1,
+            "the page carried a record, and the callback saw it"
+        );
+        assert_eq!(
+            summary.applied, 1,
+            "… and the callback's count is the summary's"
+        );
+        assert_eq!(summary.cursor, 9);
         assert_eq!(
             db.lever_sync_state(USER)
                 .expect("reads")

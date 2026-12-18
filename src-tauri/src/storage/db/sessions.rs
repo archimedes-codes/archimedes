@@ -19,6 +19,10 @@ use archimedes_codes_harness::clock::now_ms;
 
 use crate::types::SessionInfo;
 
+use crate::lever::schema::RecordKind;
+
+use super::lever_dirty::{session_record_id, LeverMarker};
+use super::messages::lever_marker_error;
 use super::rows::{session_row_from, SESSION_COLUMNS};
 use super::{Db, DbError, SessionRecency, SessionRow, LAST_ACTIVITY};
 
@@ -49,6 +53,13 @@ impl Db {
                 info.is_subagent,
             ],
         )?;
+        // THE SYNC MARKER — one of the two the plan's table left unenumerated ("the
+        // session + transcript writers"), and it belongs here for the same reason the
+        // nine do: a Session a second device never hears about has no transcript to
+        // receive, because `messages.session_id` carries `REFERENCES sessions(id)`.
+        let record = session_record_id(&info.session_id).map_err(lever_marker_error)?;
+        self.mark_dirty(&LeverMarker::of(&record, RecordKind::Session))
+            .map_err(lever_marker_error)?;
         Ok(())
     }
 

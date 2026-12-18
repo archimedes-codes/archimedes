@@ -7,13 +7,16 @@ mod db;
 pub use batching::{BatchingPersistence, DEFAULT_FLUSH_INTERVAL};
 
 pub use db::{
-    apply_tenant_exclusions, apply_tenant_exclusions_by_cwd, fold_cwd_exclusions, AdvanceAdvice,
-    AdvanceVerdict, Artifact, ArtifactMeta, AutoGuards, BoardError, BoardRow, CardOfSession,
-    ChainStop, ChatMemoryRow, ChatSessionRecord, Db, DbError, FieldPatch, HostToolError,
-    MessageRow, MoveAuthor, MoveOutcome, MoveToolOutcome, PrunedCounts, SessionRecency, SessionRow,
-    SpaceRow, StageRow, StageWithTasks, TaskAssistantSessionRecord, TaskCardView, TaskDetail,
-    TaskNumberRow, TaskRow, TaskSessionRow, TenantFilter, WorkflowRunRow, DEFAULT_AUTO_CEILING_USD,
-    DEFAULT_AUTO_MAX_STEPS, MAX_CLOSED_SUBAGENT_TRANSCRIPT_AGE, VACUUM_FREELIST_THRESHOLD_BYTES,
+    apply_tenant_exclusions, apply_tenant_exclusions_by_cwd, artifact_record_id,
+    fold_cwd_exclusions, lever_row_id, message_record_id, native_message_record_id,
+    session_record_id, stage_record_id, task_record_id, AdvanceAdvice, AdvanceVerdict, ApplyWrite,
+    Artifact, ArtifactMeta, AutoGuards, BoardError, BoardRow, CardOfSession, ChainStop,
+    ChatMemoryRow, ChatSessionRecord, Db, DbError, FieldPatch, HostToolError, LeverMarker,
+    LeverRow, MessageRow, MoveAuthor, MoveOutcome, MoveToolOutcome, ParkedRow, PrunedCounts,
+    RecordKindError, SessionRecency, SessionRow, SpaceRow, StageRow, StageWithTasks,
+    TaskAssistantSessionRecord, TaskCardView, TaskDetail, TaskNumberRow, TaskRow, TaskSessionRow,
+    TenantFilter, WorkflowRunRow, DEFAULT_AUTO_CEILING_USD, DEFAULT_AUTO_MAX_STEPS,
+    MAX_CLOSED_SUBAGENT_TRANSCRIPT_AGE, PARK_ATTEMPT_CAP, VACUUM_FREELIST_THRESHOLD_BYTES,
 };
 
 // The `reason` spellings, one hop closer to the one file outside `storage/` that needs

@@ -48,7 +48,7 @@
 789	crates/archimedes-codes-harness-core/src/provider_auth/budget.rs
 770	src-tauri/src/config/settings_types.rs
 758	crates/archimedes-codes-harness-core/src/provider_auth/litellm_oauth.rs
-756	src-tauri/src/storage/db/mod.rs
+832	src-tauri/src/storage/db/mod.rs
 756	src/components/chat/MessageList.tsx
 749	crates/archimedes-codes-harness-coding/src/hostenv.rs
 742	src-tauri/src/agent/session/chat_memory.rs

@@ -113,6 +113,13 @@ pub enum BoardError {
         available: String,
     },
 
+    /// A `delete_stage` cascade rewrote every card in the column being deleted, and
+    /// the record id the cascade built is over lever's 256-byte bound — so the row
+    /// has no address the push can use, and the writer parks it rather than dropping
+    /// an edit. Ordinary data at these sizes: `space_path` is an absolute path.
+    #[error("a lever record id could not be built for this row (over lever's 256-byte bound)")]
+    MissingRecordId,
+
     /// `delete_stage` refuses while another Stage's `next_slugs` names this one.
     #[error(
         "stage {slug} cannot be deleted — another stage's transitions lead here ({referrers})"
@@ -220,7 +227,11 @@ impl From<BoardError> for HostToolError {
             | BoardError::EmptyStageSlug
             | BoardError::SelfLoop { .. }
             | BoardError::EdgeOutcomeCount { .. }
-            | BoardError::BadTaskTag { .. } => HostToolError::Invalid { message: sentence },
+            | BoardError::BadTaskTag { .. }
+            // The sync marker's own refusal: a row whose record id could not be built
+            // is a POLICY answer ("this row has no address"), not an I/O one, so it
+            // rides `Invalid` beside the other refusals rather than `Io`.
+            | BoardError::MissingRecordId => HostToolError::Invalid { message: sentence },
         }
     }
 }

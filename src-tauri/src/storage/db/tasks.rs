@@ -16,7 +16,10 @@
 
 use rusqlite::params;
 
+use crate::lever::schema::RecordKind;
 use archimedes_codes_harness::clock::now_ms;
+
+use super::lever_dirty::{task_record_id, LeverMarker};
 
 use super::archive::is_archive_slug;
 use super::rows::{task_row_from, TaskRow, TASK_COLUMNS};
@@ -199,6 +202,14 @@ impl Db {
              VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, ?8)",
             params![id, space_path, number, &title, body, stage, sort_order, now],
         )?;
+        // THE SYNC MARKER, and it is NOT a cache: `lever_dirty` is the queue the push
+        // drains, so a card created here and never marked is a card no second device
+        // ever hears about. Marked under the SAME guard as the insert, which is what
+        // makes "the write landed and the marker did not" a state this verb cannot
+        // leave behind — one connection, one lock, and a marker that failed fails the
+        // write with it.
+        let record = task_record_id(space_path, &id)?;
+        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Task))?;
         drop(guard);
         // Re-read rather than rebuild the struct from the arguments: the row
         // that comes back IS the row that is stored, so a DDL default can never
@@ -306,6 +317,26 @@ impl Db {
                 now_ms(),
             ],
         )?;
+        // THE SYNC MARKER (`updated_at` moved above, so the row is dirty whether or
+        // not a column changed — an all-`Keep` patch still stamps the clock, and a
+        // marker that waited for a changed column would miss exactly the edits a
+        // caller makes to "touch" a card). Under the same guard, for the reason
+        // `create_task`'s marker states.
+        // ⚠ THE MARK IS TAKEN ONLY WHEN A ROW MATCHED, and the reason is this verb's own
+        // single-reading argument one paragraph below: a marker read BEFORE the `touched`
+        // check would answer `QueryReturnedNoRows` on a missing card and REPLACE
+        // `BoardError::MissingTask` with a sqlite error — the discriminator the frontend
+        // drops a card on. The check is after the write precisely because nothing the
+        // statement binds can make the write fail, so the mark can be after it too.
+        if touched > 0 {
+            let space_path: String = guard.query_row(
+                "SELECT space_path FROM tasks WHERE id = ?1",
+                params![task_id],
+                |row| row.get(0),
+            )?;
+            let record = task_record_id(&space_path, task_id)?;
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Task))?;
+        }
         drop(guard);
         // The ONLY board write that refuses AFTER the write, and the reason is the
         // shape of the statement above: one fixed-arity UPDATE whose `CASE` arms
@@ -531,6 +562,11 @@ impl Db {
         if touched == 0 {
             return Err(missing_stage(&guard, space_path, to_stage));
         }
+        // THE SYNC MARKER. A move is the edit a user notices most, and `updated_at`
+        // moved with it — so the row is dirty and the queue has to know. Under the
+        // same guard as the `UPDATE`, for the reason `create_task`'s marker states.
+        let record = task_record_id(space_path, task_id)?;
+        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Task))?;
         let on_enter: String = guard.query_row(
             "SELECT on_enter FROM stages WHERE space_path = ?1 AND slug = ?2",
             params![space_path, to_stage],

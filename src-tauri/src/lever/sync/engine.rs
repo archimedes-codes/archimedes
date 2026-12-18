@@ -19,17 +19,57 @@
 //! nobody asked for.
 
 use crate::lever::client::http::LeverClient;
-use crate::lever::client::types::{PullPage, PulledRecord, PushRecord};
+use crate::lever::client::types::{PullPage, PushRecord};
+use base64::Engine as _;
+
 use crate::lever::crypto::{self, VAULT_KEY_SIZE};
 use crate::lever::ids;
 use crate::lever::schema::{self, RecordKind};
-use crate::storage::Db;
+use crate::storage::{ApplyWrite, Db};
 
+use super::apply::apply_pulled;
 use super::batch::{PushBatch, SealedRecord, DEFAULT_PUSH_BUDGET};
-use super::cursor::{PullOutcome, DEFAULT_PULL_LIMIT_BYTES};
-use super::seal::{fresh_nonce, CorpusRow, SealError};
+use super::cursor::{Page, PullSummary, DEFAULT_PULL_LIMIT_BYTES};
+use super::seal::{fresh_nonce, open_payload, CorpusRow, SealError};
 use super::walk;
 use super::{into_push_records, now_millis, SyncError, CORPUS_PAGE_ROWS};
+
+/// How many dirty rows one cycle pushes.
+///
+/// The same 6a figure the corpus walk pages at, for the same reason: the bound exists so
+/// one call cannot allocate the queue, and a cycle that reads the whole dirty set would
+/// be the read `LEVER_SYNC_PAGE_ROWS` exists to prevent.
+const PUSH_DIRTY_PAGE_ROWS: i64 = 2_000;
+
+/// What ONE [`SyncEngine::sync_once`] cycle did.
+///
+/// A cycle is four passes and the counts are per pass, because a caller reporting on a
+/// sync has to be able to say which of them moved: a cycle that pushed nothing and
+/// applied nothing is a different fact from one that pushed nothing and applied a
+/// hundred parked records.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncCycle {
+    /// How many records the park drain APPLIED — the records whose parent arrived.
+    pub parked_drained: usize,
+    /// How many records the push sent.
+    pub pushed: usize,
+    /// How many records the pull APPLIED.
+    pub applied: usize,
+    /// How many records the pull skipped: a tombstone, a record parked for a missing
+    /// parent, or a local row that won a conflict.
+    pub skipped: usize,
+    /// How many records the pull REFUSED — an unknown `envelope.v`, a blob that will
+    /// not open, a row whose shape is not the shape it claims.
+    pub refused: usize,
+    /// The `record_id`s whose LOCAL row was newer than the pulled one. The local row was
+    /// kept and marked dirty, so it goes back out on the next push.
+    pub conflicts: Vec<String>,
+    /// The cursor the last page named — now stored, and the position the next cycle
+    /// starts from.
+    pub cursor: i64,
+    /// How many pull requests the cycle spent.
+    pub pages: usize,
+}
 
 /// The engine: one install's corpus, one device credential, one vault key.
 pub struct SyncEngine<'a> {
@@ -171,14 +211,229 @@ impl<'a> SyncEngine<'a> {
         Ok(pushed)
     }
 
+    /// One sync cycle: drain the park, push what is dirty, then pull every page and
+    /// APPLY each one as it lands.
+    ///
+    /// ⚠ THE PARK DRAINS FIRST AND `lever_dirty` IS READ HERE, and both halves are the
+    /// reason this method exists rather than a caller composing them. The park is
+    /// forward-only-unblocked: a record parked in cycle N is never re-requested by the
+    /// server, so the ONLY thing that will ever apply it is this drain — and it runs
+    /// before the push so a parent that landed on the previous cycle unblocks its
+    /// children before anything new arrives. `take_dirty` is the queue's other end and
+    /// `clear_dirty` is its acknowledgement, so a cycle that pushed nothing still
+    /// acknowledges what it pushed.
+    ///
+    /// A cycle that pushed nothing and pulled nothing is still one that persisted the
+    /// cursor it was given: the cursor is what makes a re-run cheap.
+    pub async fn sync_once(&self) -> Result<SyncCycle, SyncError> {
+        // (1) THE PARK, FIRST. Every cycle, before anything else.
+        let mut cycle = SyncCycle::default();
+        cycle.parked_drained += self.drain_park().await?;
+        // (2) THE DIRTY SET. A page is sealed and pushed; the ids that landed are
+        // cleared, and a push that failed leaves them dirty for the next cycle.
+        let mut limit = PUSH_DIRTY_PAGE_ROWS;
+        loop {
+            let dirty = self.db.take_dirty(limit)?;
+            if dirty.is_empty() {
+                break;
+            }
+            let mut batch = PushBatch::with_budget(DEFAULT_PUSH_BUDGET);
+            let mut landed: Vec<String> = Vec::with_capacity(dirty.len());
+            for (record_id, kind) in &dirty {
+                match self.seal_row_for_push(record_id, *kind) {
+                    Some(sealed) => {
+                        if let Some((flushed, _kept)) = batch.push(sealed) {
+                            self.client
+                                .push_records(&into_push_records(flushed))
+                                .await?;
+                        }
+                        landed.push(record_id.clone());
+                    }
+                    // A row this build cannot seal (its record id will not build, or its
+                    // row is gone) is cleared rather than retried forever: the queue's
+                    // job is to carry rows that CAN be pushed, and a row that cannot is
+                    // a row that would starve the ones behind it.
+                    None => {
+                        crate::agent::debuglog::log(&format!(
+                            "lever: dirty row `{record_id}` could not be sealed and was dropped \
+                             from the queue"
+                        ));
+                        landed.push(record_id.clone());
+                    }
+                }
+            }
+            if let Some(flushed) = batch.take() {
+                self.client
+                    .push_records(&into_push_records(flushed))
+                    .await?;
+            }
+            let ids: Vec<&str> = landed.iter().map(String::as_str).collect();
+            self.db.clear_dirty(&ids)?;
+            cycle.pushed += landed.len();
+            if (dirty.len() as i64) < limit {
+                break;
+            }
+            limit = 0;
+        }
+        // (3) THE PULL, and every page is APPLIED inside the callback — see
+        // `pull_pages` for why the records leave there and not in a summary.
+        let summary = self
+            .pull_pages(DEFAULT_PULL_LIMIT_BYTES, |page| {
+                let outcome = apply_pulled(self.db, self.user_id, &self.vault_key, page.records)?;
+                cycle.applied += outcome.applied;
+                cycle.skipped += outcome.skipped;
+                cycle.refused += outcome.refused;
+                cycle.conflicts.extend(outcome.conflicts);
+                Ok(outcome.applied)
+            })
+            .await?;
+        cycle.cursor = summary.cursor;
+        cycle.pages = summary.pages;
+        Ok(cycle)
+    }
+
+    /// Seal ONE dirty row for the push, or `None` when it cannot be sealed.
+    ///
+    /// THE ROW IS READ THROUGH THE SAME SIX READ-ALLS THE WALK PAGES ON, so a dirty row
+    /// and a seeded row seal IDENTICALLY — and that identity is the whole claim, because
+    /// a second spelling of the row→record conversion here would be a record id that
+    /// disagrees with the one the walk pushes, which on lever's `(user_id, record_id)`
+    /// primary key is two records for one row.
+    ///
+    /// `None` is the answer for a row that is GONE (a local delete that never pushed) or
+    /// whose id will not parse; the caller drops it from the queue rather than retrying
+    /// it forever, because a row that cannot be pushed would starve the rows behind it.
+    fn seal_row_for_push(&self, record_id: &str, kind: RecordKind) -> Option<SealedRecord> {
+        let parts = ids::split_record_id(record_id).ok()?;
+        let cells = self.cells_for(kind, &parts)?;
+        let row = super::seal::CorpusRow::of(kind, parts.components.clone(), cells);
+        match self.seal_row(&row) {
+            Ok(sealed) => Some(sealed),
+            Err(error) => {
+                crate::agent::debuglog::log(&format!(
+                    "lever: dirty row `{record_id}` could not be sealed — {error}"
+                ));
+                None
+            }
+        }
+    }
+
+    /// One dirty row's cells, read by its primary key through the reader for its kind.
+    ///
+    /// THE SIX ARMS ARE THE SIX READ-ALLS, each filtered to the one row the record id
+    /// names. A page bound of ONE is enough: every arm is a primary-key lookup, and the
+    /// filter is what makes it one — the reader pages, the filter picks.
+    fn cells_for(
+        &self,
+        kind: RecordKind,
+        parts: &ids::RecordIdParts,
+    ) -> Option<Vec<(String, serde_json::Value)>> {
+        let page = 1i64;
+        let subject = parts.subject.as_str();
+        let first = parts.components.first().map(String::as_str).unwrap_or("");
+        let second = parts.components.get(1).map(String::as_str).unwrap_or("");
+        let cells_of = |rows: Vec<(String, Vec<(String, serde_json::Value)>)>| {
+            rows.into_iter().next().map(|(_, cells)| cells)
+        };
+        match kind {
+            RecordKind::Session => cells_of(
+                self.db
+                    .sessions_page_for_sync(Some(subject), page)
+                    .ok()?
+                    .into_iter()
+                    .filter(|(id, _)| id == subject)
+                    .collect(),
+            ),
+            RecordKind::Message => {
+                // `message_key` is NULLABLE, so the pair is compared as OPTIONS: a row
+                // whose key is absent is the row `walk.rs` names with its own rowid, and
+                // comparing `""` against `None` would miss it.
+                let wanted_key: Option<&str> = if second.is_empty() {
+                    None
+                } else {
+                    Some(second)
+                };
+                cells_of(
+                    self.db
+                        .messages_page_for_sync(0, page)
+                        .ok()?
+                        .into_iter()
+                        .map(|(id, cells)| (id.to_string(), cells))
+                        .filter(|(_, cells)| {
+                            let session = cells
+                                .iter()
+                                .find(|(name, _)| name == "session_id")
+                                .and_then(|(_, value)| value.as_str());
+                            let message_kind = cells
+                                .iter()
+                                .find(|(name, _)| name == "kind")
+                                .and_then(|(_, value)| value.as_str());
+                            let message_key = cells
+                                .iter()
+                                .find(|(name, _)| name == "message_key")
+                                .and_then(|(_, value)| value.as_str());
+                            session == Some(subject)
+                                && message_kind == Some(first)
+                                && message_key == wanted_key
+                                && (wanted_key.is_some()
+                                    || cells
+                                        .iter()
+                                        .find(|(name, _)| name == "id")
+                                        .and_then(|(_, value)| value.as_i64())
+                                        .map(|row_id| row_id.to_string())
+                                        .as_deref()
+                                        == parts.components.get(2).map(String::as_str))
+                        })
+                        .collect(),
+                )
+            }
+            RecordKind::NativeMessage => {
+                let wanted_seq = first.parse::<i64>().ok()?;
+                cells_of(
+                    self.db
+                        .native_messages_page_for_sync(subject, wanted_seq - 1, page)
+                        .ok()?
+                        .into_iter()
+                        .filter(|((session, seq), _)| session == subject && *seq == wanted_seq)
+                        .map(|((_, _), cells)| (String::new(), cells))
+                        .collect(),
+                )
+            }
+            RecordKind::Task => cells_of(
+                self.db
+                    .tasks_page_for_sync("", page)
+                    .ok()?
+                    .into_iter()
+                    .filter(|(id, _)| id == first)
+                    .collect(),
+            ),
+            RecordKind::TaskArtifact => cells_of(
+                self.db
+                    .task_artifacts_page_for_sync(first, second, page)
+                    .ok()?
+                    .into_iter()
+                    .filter(|((task, key), _)| task == first && key == second)
+                    .map(|((_, _), cells)| (String::new(), cells))
+                    .collect(),
+            ),
+            RecordKind::Stage => cells_of(
+                self.db
+                    .stages_page_for_sync(subject, first, page)
+                    .ok()?
+                    .into_iter()
+                    .filter(|((space, slug), _)| space == subject && slug == first)
+                    .map(|((_, _), cells)| (String::new(), cells))
+                    .collect(),
+            ),
+        }
+    }
+
     /// One sync cycle: push what the caller names as dirty, then pull every page.
     ///
-    /// `dirty` is empty on a first cycle — the engine holds no dirty set, because 6a
-    /// shipped no dirt table and this task owns no `SCHEMA` change. PULLING is the
-    /// half that runs unconditionally: the cursor is what makes a re-run cheap, and a
-    /// cycle that pushed nothing and pulled nothing is still one that persisted the
-    /// cursor it was given.
-    pub async fn sync_once(&self, dirty: &[SealedRecord]) -> Result<PullOutcome, SyncError> {
+    /// `dirty` is what the CALLER names, and it is the shape the batcher's own test
+    /// drives — a caller that has already sealed its own records. The production cycle
+    /// is [`Self::sync_once`], which reads the dirty set itself.
+    pub async fn sync_once_with(&self, dirty: &[SealedRecord]) -> Result<PullSummary, SyncError> {
         let mut batch = PushBatch::with_budget(DEFAULT_PUSH_BUDGET);
         for record in dirty {
             // ⚠ THE SAME RULE AS `seed`'s SITE: the crossing record stays in the batch
@@ -195,30 +450,61 @@ impl<'a> SyncEngine<'a> {
                 .push_records(&into_push_records(flushed))
                 .await?;
         }
-        self.pull_all(DEFAULT_PULL_LIMIT_BYTES).await
+        self.pull_pages(DEFAULT_PULL_LIMIT_BYTES, |_| Ok(0)).await
     }
 
-    /// Pull every page from the stored cursor, persisting each page's `next_cursor`
-    /// VERBATIM as it arrives.
+    /// Pull every page from the stored cursor, HANDING EACH PAGE OVER AS IT LANDS.
+    ///
+    /// ⚠ THE ORDER OF THE THREE OPERATIONS IS THE WHOLE POINT, and it is
+    /// hand-over → persist-on-`Ok` → advance-the-local-cursor, in that order:
+    ///
+    /// 1. **Hand the page to `on_page` FIRST.** The caller applies it while the stored
+    ///    cursor is still the one BEFORE this page. That is what makes an error on
+    ///    page 3 lose nothing: pages 1–2 were applied AND their cursors were stored,
+    ///    so the next cycle resumes behind page 3 and re-fetches it. The old
+    ///    accumulate-then-return shape lost pages 1–2 permanently, because their
+    ///    cursor had moved and the pull is forward-only.
+    /// 2. **Persist only on `Ok`.** A page the callback refused is not acknowledged, so
+    ///    its records come back on the next cycle rather than being skipped.
+    /// 3. **Only then advance the local `cursor`.** The echo guard compares the received
+    ///    value against the STORED one ([`super::cursor::is_caught_up_echo`]), so
+    ///    advancing before the write would have it compare against a value it just
+    ///    wrote — the guard would pass on a rewind and lever's `4fe8eb0` would be
+    ///    reproduced on the client.
+    ///
+    /// ⚠ `on_page` IS **NOT ASYNC** AND CANNOT BE. It runs SQLite writes, which are
+    /// synchronous, and the bound is `FnMut`, not a future: a callback that needed to
+    /// await would have to hold the page's borrow across an await point, and the page
+    /// borrows the loop's own local `PullPage`.
     ///
     /// ⚠ THE PERSISTED VALUE IS THE RECEIVED VALUE AND NOTHING ELSE. There is no `+ 1`,
     /// no clamp, no floor and no `max`. The one exception is
     /// [`super::cursor::is_caught_up_echo`], and it is not arithmetic: it refuses to move
-    /// a stored cursor BACKWARDS on a page that carried no records, which is lever's
-    /// `4fe8eb0` bug guarded on the client side.
+    /// a stored cursor BACKWARDS on a page that carried no records.
     ///
     /// `limit_bytes` is a CEILING, NOT A PROMISE — "a single record whose payload is
     /// larger than the bound is still returned" — so a page may exceed it and that is not
     /// a bug to retry. An out-of-range value is clamped by LEVER and not refused, so this
     /// module neither clamps nor validates one.
-    pub async fn pull_all(&self, limit_bytes: i64) -> Result<PullOutcome, SyncError> {
+    pub async fn pull_pages<F>(
+        &self,
+        limit_bytes: i64,
+        mut on_page: F,
+    ) -> Result<PullSummary, SyncError>
+    where
+        // THE BOUND IS SPELLED OUT RATHER THAN INFERRED, for the reason the plan names:
+        // the higher-ranked `for<'p> FnMut(Page<'p>) -> Result<usize, SyncError>` is what
+        // makes a callback that borrows NOTHING from the page legal, and letting inference
+        // pick the spelling produces an error whose fix is to write it this way anyway.
+        F: FnMut(Page<'_>) -> Result<usize, SyncError>,
+    {
         // THE STARTING POSITION IS THE STORED CURSOR, AND `None` IS ZERO: a first
         // pairing "starts from the beginning and is never an error". Zero here is the
         // absence of a position, not an interpretation of one.
         let stored = self.db.lever_sync_state(self.user_id)?;
         let mut cursor = stored.as_ref().map_or(0, |(version, _)| *version);
         let mut pages = 0usize;
-        let mut records: Vec<PulledRecord> = Vec::new();
+        let mut applied = 0usize;
 
         loop {
             let page: PullPage = self.client.pull_records(cursor, limit_bytes).await?;
@@ -226,9 +512,18 @@ impl<'a> SyncEngine<'a> {
             // and is the value the next request is given.
             let received = page.next_cursor;
             let carried = !page.records.is_empty();
+            // (1) HAND THE PAGE OVER, while the stored cursor is still the old one.
+            let landed = on_page(Page {
+                records: &page.records,
+                next_cursor: received,
+                truncated: page.truncated,
+            })?;
+            applied += landed;
+            // (2) PERSIST, and only because the callback said `Ok`.
             if carried || !super::cursor::is_caught_up_echo(received, cursor) {
                 self.db
                     .set_lever_sync_state(self.user_id, received, now_millis())?;
+                // (3) … and only now does the local position move.
                 cursor = received;
             } else {
                 // Caught up, and the server named a cursor behind the stored one.
@@ -239,18 +534,147 @@ impl<'a> SyncEngine<'a> {
                      the rewind is refused (lever 4fe8eb0)"
                 ));
             }
-            records.extend(page.records);
             pages += 1;
             if !page.truncated {
                 break;
             }
         }
 
-        Ok(PullOutcome {
+        Ok(PullSummary {
             cursor,
             pages,
-            records,
+            applied,
         })
+    }
+
+    /// Drain the park: re-open every parked row and apply the ones whose parent has
+    /// arrived, bounding the retries and dropping past the cap.
+    ///
+    /// THE FOUR RULES, in the order they run, because each is a way this fails silently:
+    ///
+    /// 1. **The blob is re-opened, never re-sealed.** A parked row holds the SEALED
+    ///    bytes verbatim; re-sealing would rebuild the AAD from a different `record_id`
+    ///    and store a row that authenticates under an id the server never saw.
+    /// 2. **The drain runs FIRST, every cycle, before `take_dirty`.** The pull is
+    ///    forward-only, so nothing else will ever hand these rows back.
+    /// 3. **`attempts` bounds it.** A parent that never arrives is a permanent row and a
+    ///    permanent re-open cost per cycle without a cap, so a row past
+    ///    [`crate::storage::PARK_ATTEMPT_CAP`] is DROPPED and the drop is LOGGED.
+    /// 4. **A row is cleared only after it is APPLIED**, and a clear failure keeps the
+    ///    row — the same discipline as `clear_dirty`, because every writer is an UPSERT
+    ///    on its table's own key, so a re-apply is idempotent.
+    ///
+    /// An UNOPENABLE blob is dropped and logged: it is not a record with a missing
+    /// parent, it is a record this build cannot read at all, and retrying it every cycle
+    /// would be a permanent cost with no path to success.
+    pub async fn drain_park(&self) -> Result<usize, SyncError> {
+        let parked = self.db.take_parked()?;
+        if parked.is_empty() {
+            return Ok(0);
+        }
+        // THE RE-OPENED ROWS GO BACK THROUGH `apply_pulled`, which is the same path a
+        // fresh page takes — so a drained record lands with the same kind order, the same
+        // never-write columns and the same conflict rule as one that arrived today.
+        let mut still_missing: Vec<String> = Vec::new();
+        for (record_id, kind, payload) in parked {
+            let attempts = self.db.parked_attempts(&record_id)?.unwrap_or(0);
+            if attempts >= crate::storage::PARK_ATTEMPT_CAP {
+                self.db.drop_parked(&record_id, attempts)?;
+                continue;
+            }
+            let blob = match base64::engine::general_purpose::STANDARD.decode(payload.as_str()) {
+                Ok(blob) => blob,
+                Err(error) => {
+                    crate::agent::debuglog::log(&format!(
+                        "lever: parked record `{record_id}` held a payload that is not base64 \
+                         ({error}) — dropped rather than retried forever"
+                    ));
+                    self.db.drop_parked(&record_id, attempts)?;
+                    continue;
+                }
+            };
+            let opened = match open_payload(self.user_id, &record_id, &self.vault_key, &blob) {
+                Ok(opened) => opened,
+                Err(error) => {
+                    crate::agent::debuglog::log(&format!(
+                        "lever: parked record `{record_id}` could not be opened ({error}) — \
+                         dropped rather than retried forever"
+                    ));
+                    self.db.drop_parked(&record_id, attempts)?;
+                    continue;
+                }
+            };
+            let deleted = opened
+                .row
+                .get("deleted")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            if deleted {
+                // A tombstone that was parked has nothing to wait for: it is skipped and
+                // cleared, and it never comes back.
+                self.db.clear_parked(&[record_id.as_str()])?;
+                continue;
+            }
+            let cells: Vec<(String, serde_json::Value)> = match opened.row.as_object() {
+                Some(map) => map
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect(),
+                None => {
+                    self.db.drop_parked(&record_id, attempts)?;
+                    continue;
+                }
+            };
+            let _ = kind;
+            let write = match opened.kind {
+                RecordKind::Session => self.db.apply_session(&cells),
+                RecordKind::Message => self.db.apply_message(&cells),
+                RecordKind::NativeMessage => self.db.apply_native_message(&cells),
+                RecordKind::Stage => self.db.apply_stage(&cells),
+                RecordKind::Task | RecordKind::TaskArtifact => {
+                    // THE PARK CARRIES NO WIRE `updated_at`, so the conflict comparison
+                    // has no clock to compare against and the arm is "no conflict" —
+                    // [`crate::lever::sync::apply::rfc3339_to_epoch_millis`]'s own
+                    // failure arm, reached by not having a stamp at all. The local row
+                    // wins on its own clock only, and a park that outlives a local edit
+                    // is a record the user edited twice.
+                    let conflict_clock = i64::MIN;
+                    if opened.kind == RecordKind::Task {
+                        self.db.apply_task(&cells, conflict_clock)
+                    } else {
+                        self.db.apply_task_artifact(&cells, conflict_clock)
+                    }
+                }
+            };
+            match write {
+                Ok(ApplyWrite::Written { .. }) => {
+                    self.db.clear_parked(&[record_id.as_str()])?;
+                }
+                Ok(ApplyWrite::Conflict { .. }) => {
+                    // The local row won; the parked copy is spent.
+                    self.db.clear_parked(&[record_id.as_str()])?;
+                }
+                Ok(ApplyWrite::Parked) => {
+                    // STILL no parent. One more attempt, and the row stays.
+                    self.db.bump_parked_attempts(&record_id)?;
+                    still_missing.push(record_id);
+                }
+                Ok(ApplyWrite::Rejected(reason)) => {
+                    crate::agent::debuglog::log(&format!(
+                        "lever: parked record `{record_id}` was refused ({reason}) — dropped"
+                    ));
+                    self.db.drop_parked(&record_id, attempts)?;
+                }
+                Err(error) => {
+                    crate::agent::debuglog::log(&format!(
+                        "lever: parked record `{record_id}` could not be written ({error}) — \
+                         dropped"
+                    ));
+                    self.db.drop_parked(&record_id, attempts)?;
+                }
+            }
+        }
+        Ok(still_missing.len())
     }
 
     /// Walk the six corpus tables, keyset-paged, ONE PAGE AT A TIME — see [`walk`].
@@ -416,7 +840,10 @@ mod tests {
             .collect();
         let before = server.received_requests().await.expect("requests").len();
         let engine2 = SyncEngine::new(&db, &lever, USER, test_key()).with_page_rows(page);
-        engine2.sync_once(&dirty).await.expect("the cycle pushes");
+        engine2
+            .sync_once_with(&dirty)
+            .await
+            .expect("the cycle pushes");
         let cycle_ids = pushed_ids(&server.received_requests().await.expect("requests")[before..]);
         assert!(
             cycle_ids.len() >= 2,

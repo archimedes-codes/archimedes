@@ -26,6 +26,9 @@ use rusqlite::params;
 
 use archimedes_codes_harness::clock::now_ms;
 
+use crate::lever::schema::RecordKind;
+
+use super::lever_dirty::{task_record_id, LeverMarker};
 use super::{BoardError, Db};
 
 impl Db {
@@ -169,6 +172,19 @@ impl Db {
             "UPDATE tasks SET tags = ?2, updated_at = ?3 WHERE id = ?1",
             params![task_id, Self::encode_tags(&tags), now_ms(),],
         )?;
+        // THE SYNC MARKER, and this is one of the two the plan's first draft MISSED.
+        // `set_task_tags` moves `updated_at` without a dirty row, which is worse than
+        // merely unsynced: this task's own conflict comparison reads `updated_at`, so a
+        // tag edit that never pushed lets a pulled OLDER row win a comparison against a
+        // stamp nothing ever sent. Marked under the same guard, for the reason
+        // `create_task`'s marker states.
+        let space_path: String = guard.query_row(
+            "SELECT space_path FROM tasks WHERE id = ?1",
+            params![task_id],
+            |row| row.get(0),
+        )?;
+        let record = task_record_id(&space_path, task_id)?;
+        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Task))?;
         drop(guard);
         if touched == 0 {
             return Err(BoardError::MissingTask(task_id.to_string()));

@@ -14,7 +14,10 @@
 
 use rusqlite::{params, Connection};
 
+use crate::lever::schema::RecordKind;
+
 use super::archive::{is_archive_slug, seed_archive_stage};
+use super::lever_dirty::{stage_record_id, task_record_id, LeverMarker};
 use super::rows::{stage_row_from, StageRow, STAGE_COLUMNS};
 use super::{BoardError, Db, DbError};
 
@@ -72,6 +75,12 @@ impl Db {
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![space_path, slug, label, next, skill],
         )?;
+        // THE SYNC MARKER, under the same guard as the INSERT. A column a second device
+        // never hears about is a column its cards then point at a stage that is not
+        // there — and `create_task` ERRORS on an absent `stage_slug`, so the failure
+        // would land on the OTHER device as a refusal.
+        let record = stage_record_id(space_path, slug)?;
+        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
         stage_row_by_slug(&guard, space_path, slug)
     }
 
@@ -96,6 +105,11 @@ impl Db {
             "UPDATE stages SET label = ?3 WHERE space_path = ?1 AND slug = ?2",
             params![space_path, slug, label],
         )?;
+        // THE SYNC MARKER. The slug is FROZEN (the doc above), so the record id is
+        // stable across a rename — which is what makes a rename a MARK and not a delete
+        // plus an insert.
+        let record = stage_record_id(space_path, slug)?;
+        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
         stage_row_by_slug(&guard, space_path, slug)
     }
 
@@ -494,6 +508,25 @@ impl Db {
         // Archive has a consumer today (ADR 0124's cascade), so only that arm pays for the read —
         // every other relocation hands back an empty list rather than a set nobody asked for.
         let mut relocated: Vec<String> = Vec::new();
+        // ⚠ THE CASCADE IS A `tasks` EDIT WEARING A `stages` COSTUME, and the markers
+        // below are marked as [`RecordKind::Task`] for every card the bulk `UPDATE`
+        // rewrites — NOT as `RecordKind::Stage`. The stage row being deleted has no
+        // record to push (lever has no delete verb and ADR 0147 §4 makes a Board delete
+        // local-only), but the CARDS do: their `stage_slug` changed, and a card whose
+        // new slug the other device never hears about points at a column that device
+        // still has.
+        //
+        // READ BEFORE the `UPDATE` that erases the evidence, for the same reason
+        // `relocated` is: after the statement no row names the column it came from.
+        let mut touched_tasks: Vec<String> = Vec::new();
+        if relocate_to.is_some() {
+            let mut stmt = tx.prepare(
+                "SELECT id FROM tasks WHERE space_path = ?1 AND stage_slug = ?2 ORDER BY rowid ASC",
+            )?;
+            touched_tasks = stmt
+                .query_map(params![space_path, slug], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+        }
         if let Some(destination) = relocate_to {
             if is_archive_slug(destination) {
                 let mut stmt = tx.prepare(
@@ -522,6 +555,18 @@ impl Db {
             "DELETE FROM stages WHERE space_path = ?1 AND slug = ?2",
             params![space_path, slug],
         )?;
+        // THE MARKERS, inside the same transaction as the cascade: a delete that
+        // committed and markers that did not would leave every relocated card silently
+        // unsynced, which is the loss this whole marker set exists to prevent.
+        let task_records: Vec<String> = touched_tasks
+            .iter()
+            .map(|task_id| task_record_id(space_path, task_id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let markers: Vec<LeverMarker<'_>> = task_records
+            .iter()
+            .map(|record| LeverMarker::of(record, RecordKind::Task))
+            .collect();
+        Db::mark_dirty_many_on(&tx, &markers)?;
         tx.commit()?;
         Ok(relocated)
     }

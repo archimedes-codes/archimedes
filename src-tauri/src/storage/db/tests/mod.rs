@@ -109,6 +109,8 @@ mod edges;
 // The Lever sync cursor's marker table is its own production sibling
 // (`db/lever_sync.rs`), so it gets its own same-named child — ADR 0113's mirror
 // rule names the file, not the verb.
+mod lever_apply;
+mod lever_dirty;
 mod lever_sync;
 mod messages;
 mod migrations;

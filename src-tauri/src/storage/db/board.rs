@@ -15,6 +15,9 @@
 
 use rusqlite::params;
 
+use crate::lever::schema::RecordKind;
+
+use super::lever_dirty::{task_record_id, LeverMarker};
 use super::rows::{
     stage_row_from, task_number_row_from, task_row_from, task_session_row_from, StageWithTasks,
     TaskCardView, STAGE_COLUMNS, TASK_COLUMNS, TASK_SESSION_COLUMNS,
@@ -331,6 +334,22 @@ impl Db {
             return Err(missing_stage(&guard, space_path, stage_slug));
         }
         let tx = guard.transaction()?;
+        // THE SYNC MARKERS, ONE PER ROW AND INSIDE THE SAME TRANSACTION.
+        //
+        // ⚠ THIS IS THE HUMAN DRAG VERB, and a reorder that never syncs is exactly the
+        // edit a user would notice going missing: `sort_order` is the column this verb
+        // writes and NOTHING else, so a row it touched without marking is a row whose
+        // only change is invisible to the push.
+        //
+        // ⚠ EVERY ROW IS MARKED, not the first and not the set as a whole: the verb
+        // writes MANY rows in ONE statement, and a marker per call would mark one row
+        // the reorder never touched while leaving the other n-1 unmarked.
+        //
+        // ⚠ AND `updated_at` IS DELIBERATELY NOT STAMPED HERE (the doc above says why:
+        // a card whose position changed did not change), which is exactly why the marker
+        // cannot be derived from a clock — it is an explicit mark, and it is the only
+        // evidence this edit happened.
+        let mut records: Vec<String> = Vec::with_capacity(task_ids.len());
         for (index, task_id) in task_ids.iter().enumerate() {
             let touched = tx.execute(
                 "UPDATE tasks SET sort_order = ?3 \
@@ -341,10 +360,16 @@ impl Db {
                 // Either no row with this id, or a row the scope rejected. The
                 // message is the same for both and the id is the useful half of
                 // it; the early return drops the transaction without committing,
-                // which rolls the whole call back.
+                // which rolls the whole call back — markers included.
                 return Err(BoardError::MissingTask(task_id.to_string()));
             }
+            records.push(task_record_id(space_path, task_id)?);
         }
+        let markers: Vec<LeverMarker<'_>> = records
+            .iter()
+            .map(|record| LeverMarker::of(record, RecordKind::Task))
+            .collect();
+        Db::mark_dirty_many_on(&tx, &markers)?;
         tx.commit()?;
         Ok(())
     }

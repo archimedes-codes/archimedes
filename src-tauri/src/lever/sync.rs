@@ -1,7 +1,10 @@
 //! The TOTAL-SYNC ENGINE: one install's corpus, one device credential, one vault key.
 //!
-//! This file is the BARREL; the five subjects it is split over are [`seal`], [`batch`],
-//! [`cursor`], [`walk`] and [`engine`], each named after the thing it decides.
+//! This file is the BARREL; the SIX subjects it is split over are [`seal`], [`batch`],
+//! [`cursor`], [`walk`], [`apply`] and [`engine`], each named after the thing it decides.
+//! [`apply`] is the newest and the one that closes the unit's largest hole: a pull used
+//! to download the corpus, advance the cursor and discard every record, because
+//! `open_payload` had zero non-test callers.
 //! The split is the one ADR 0147's Consequences name for this layer and the in-repo
 //! worked example is `storage/db/` — and it happened because a single file holding all
 //! five broke the 800-code-line ratchet with its tests counted in, which
@@ -31,6 +34,11 @@
 //! 3. **The cursor is echoed and never computed**, and the one comparison in the unit —
 //!    [`is_caught_up_echo`] — refuses a rewind rather than performing one. See
 //!    [`cursor`]'s doc for lever's `4fe8eb0`.
+//! 4. **A pull hands each page to its caller AS IT LANDS**, and the caller applies it
+//!    before the page's cursor is persisted — [`SyncEngine::pull_pages`]'s ordering rule,
+//!    and the reason [`PullSummary`] carries no records. [`apply::apply_pulled`] is the
+//!    write-back: kind order (parents before children), the park for a missing parent,
+//!    and the never-write column list that keeps a pull from moving a local board.
 //!
 //! ⚠ THE TEST TREE IS INLINE AND NOT A `sync/tests/` MIRROR, and the reason is ADR
 //! 0147's own Consequences: this feature has no `tests/` tree by decision, because a
@@ -39,6 +47,7 @@
 //! code inside one module, so each subject's tests live in that subject's file and the
 //! barrel carries none.
 
+pub mod apply;
 pub mod batch;
 pub mod cursor;
 pub mod engine;
@@ -50,9 +59,12 @@ use crate::storage::{BoardError, DbError};
 
 // The unit's public face is the siblings', re-exported so a caller names
 // `lever::sync::PushBatch` and not the path that happens to declare it.
+pub use apply::{apply_pulled, rfc3339_to_epoch_millis, ApplyOutcome};
 pub use batch::{PushBatch, SealedRecord, DEFAULT_PUSH_BUDGET, PUSH_MAX_BYTES, PUSH_MAX_RECORDS};
-pub use cursor::{is_caught_up_echo, PullOutcome, DEFAULT_PULL_LIMIT_BYTES, PULL_MAX_LIMIT_BYTES};
-pub use engine::SyncEngine;
+pub use cursor::{
+    is_caught_up_echo, Page, PullSummary, DEFAULT_PULL_LIMIT_BYTES, PULL_MAX_LIMIT_BYTES,
+};
+pub use engine::{SyncCycle, SyncEngine};
 pub use seal::{
     fresh_nonce, iterations_of, open_payload, vault_inputs, vault_put_request, vault_unwrap,
     vault_unwrap_inputs, vault_wrap_request, CorpusRow, OpenedRecord, SealError, VaultInputs,
