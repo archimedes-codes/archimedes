@@ -461,12 +461,13 @@ describe("the command is reached only through the barrel", () => {
     // in `tauri.ts`": `Object.keys` is in insertion order, so a later export in that
     // file would otherwise make this assertion order-dependent — measured, `leverEnrol`
     // is re-exported AFTER `leverPair` and an unsorted expectation reddened on that
-    // alone. The list is still CLOSED: it holds `leverPair` and `leverEnrol` and
-    // nothing beyond them.
+    // alone. The list is still CLOSED: it holds `leverPair`, `leverEnrol` and
+    // `leverSyncNow`, and nothing beyond them.
     expect(Object.keys(barrel).filter((k) => /lever/i.test(k)).sort()).toEqual([
       "leverEnrol",
       "leverNotify",
       "leverPair",
+      "leverSyncNow",
     ]);
     // …and the name this file imported at the top IS that runtime value, so the
     // import is the barrel's and not a second path to the same function.

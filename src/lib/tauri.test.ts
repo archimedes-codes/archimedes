@@ -31,6 +31,7 @@ import {
   getSearchProviderKeys,
   getWindowState,
   leverPair,
+  leverSyncNow,
   listenAttentionAlertClicked,
   listenWindowState,
   listAgentDefinitionReports,
@@ -1307,5 +1308,96 @@ describe("leverPair (the total-sync pairing entry point)", () => {
     await expect(leverPair("https://lever.example", "lever_pair_x")).rejects.toMatchObject({
       kind: "lever_ownerless",
     });
+  });
+});
+
+describe("leverSyncNow (the total-sync trigger)", () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset();
+  });
+
+  it("invokes `lever_sync_now` with the `mode` argument key", async () => {
+    // The command name and the ONE argument key are the whole wire contract, and no Rust
+    // test registers `commands::lever::sync::lever_sync_now` over IPC — so a drift
+    // (`mode` vs Rust's `mode` parameter, or a renamed command) would pass every test on
+    // BOTH sides and fail only at runtime, in the desktop app.
+    mockedInvoke.mockResolvedValue({
+      mode: "cycle",
+      pushed: 12,
+      cursor: 77,
+      pages: 1,
+      applied: 3,
+      keyRecovered: false,
+    });
+    await expect(leverSyncNow("cycle")).resolves.toEqual({
+      mode: "cycle",
+      pushed: 12,
+      cursor: 77,
+      pages: 1,
+      applied: 3,
+      keyRecovered: false,
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("lever_sync_now", { mode: "cycle" });
+    expect(mockedInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("forwards the mode VERBATIM — no trimming, no case folding", async () => {
+    // ⚠ THE VOCABULARY CHECK IS RUST'S AND RUST'S ALONE. `commands/lever/sync.rs` refuses a
+    // third word with `lever_unknown_mode` BEFORE anything is spent, and a wrapper that
+    // trimmed or lower-cased the mode would turn a malformed argument into a DIFFERENT
+    // argument rather than into a refusal — the same rule `leverPair`'s code and
+    // `leverEnrol`'s password are forwarded under.
+    mockedInvoke.mockResolvedValue({
+      mode: "seed",
+      pushed: 0,
+      cursor: 0,
+      pages: 0,
+      applied: 0,
+      keyRecovered: false,
+    });
+    await leverSyncNow("seed");
+    expect(mockedInvoke).toHaveBeenCalledWith("lever_sync_now", { mode: "seed" });
+  });
+
+  it("returns the payload UNCHANGED — an unenrolled refusal is a REJECTION, not a payload", async () => {
+    // ⚠ `lever_not_enrolled` arrives as a REJECTION carrying `{kind, message}`, never as an
+    // `Ok` with `pushed: 0`: Rust refuses the pass BEFORE any request, and the residue
+    // report's "worst UX shape available" is a device pushing a corpus nobody can recover.
+    // The panel renders the `kind` verbatim (see `SyncSection`), which is why the states
+    // stay distinct.
+    mockedInvoke.mockRejectedValue({
+      kind: "lever_not_enrolled",
+      message: "this install has not enrolled an encryption password",
+    });
+    await expect(leverSyncNow("seed")).rejects.toMatchObject({
+      kind: "lever_not_enrolled",
+    });
+  });
+
+  it("NEVER carries a key, a blob or a password in the resolved payload", async () => {
+    // ⚠ THE ABSENCE IS THE DESIGN. `LeverSyncOutcome` is `Serialize` on the Rust side, so
+    // its JSON is the whole claim a reviewer can check: five keys and none of them a key,
+    // a blob or a password. A command that answered with the `WK` would put 32 raw key
+    // bytes on the IPC wire, which is the same leak the Rust side's hand-written `Debug`
+    // refuses.
+    mockedInvoke.mockResolvedValue({
+      mode: "cycle",
+      pushed: 1,
+      cursor: 7,
+      pages: 1,
+      applied: 1,
+      keyRecovered: true,
+    });
+    const outcome = await leverSyncNow("cycle");
+    const keys = Object.keys(outcome).sort();
+    expect(keys).toEqual([
+      "applied",
+      "cursor",
+      "keyRecovered",
+      "mode",
+      "pages",
+      "pushed",
+    ]);
+    expect(JSON.stringify(outcome)).not.toMatch(/[A-Za-z0-9+/]{44,}/);
   });
 });

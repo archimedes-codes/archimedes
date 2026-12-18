@@ -833,6 +833,38 @@ pub fn run() {
             // the renderer sends only `{password}`. The password reaches the KDF and
             // nothing else: no log line, no error variant, no field of the outcome.
             commands::lever::enrol::lever_enrol,
+            // ⚠ THE TRIGGER (Task 5), and the reason a paired device ever syncs at all:
+            // `"seed"` pushes the whole corpus and does NOT move the cursor, `"cycle"`
+            // drains the park, pushes the dirty set and applies every page that comes
+            // back. It is the LAST of the four lever commands and the one that makes the
+            // other three mean something.
+            //
+            // ⚠ **IT REFUSES AN UNENROLLED USER, and the refusal is the reason this
+            // command's first check exists.** `GET /v1/sync/vault` answers **200** with
+            // `has_vault_key: false` for every user who never wrapped a key, and NEITHER
+            // push route is vault-gated — so without the check a device can push a whole
+            // corpus having never wrapped one, with no warning that recovery will not
+            // work, and lever has no delete verb and no GC. The residue report calls that
+            // "the worst UX shape available"; `lever_not_enrolled` is what the panel
+            // renders instead.
+            //
+            // ⚠ **THE UNWRAPPED KEY IS IN THIS PROCESS'S MEMORY AND NOWHERE ELSE**, read
+            // through `commands::lever::take_vault_key` — the same store `lever_enrol`
+            // writes — so a process restart re-prompts. It is NEVER written to disk, which
+            // is the honest cost ADR 0149 buys, and `SyncEngine::new`'s doc says why a key
+            // is not a field of any store.
+            //
+            // ⚠ THE STATE ARGUMENTS ARE SYNTHETIC AND NOT WIRE ARGUMENTS: Tauri resolves
+            // `State<…>` from the registry — the SAME `Arc<LeverCredentialDir>` and
+            // `Arc<Db>` every other command here takes, managed once above — and the
+            // renderer sends only `{mode}`. See `commands/lever/sync.rs` for the body, the
+            // driver seam and the four refusals the panel branches on.
+            // ⚠ **THE PATH NAMES `sync` AND NOT THE PARENT'S RE-EXPORT, and the reason is
+            // the E0433 the enrolment entry above records: `generate_handler!` looks for
+            // `__cmd__<name>` / `__tauri_command_name_<name>` IN THE MODULE THE PATH NAMES,
+            // and a `pub use` does not carry either. `commands/lever.rs` re-exports the
+            // command for CALLERS; this line has to name the declaring module.
+            commands::lever::sync::lever_sync_now,
             commands::open::external_open,
             commands::window_state::get_window_state,
             commands::window_state::raise_attention_window,

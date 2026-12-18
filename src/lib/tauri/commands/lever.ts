@@ -230,3 +230,96 @@ export async function leverEnrol(password: string): Promise<LeverEnrolOutcome> {
   // this command's consumer.
   return invoke<LeverEnrolOutcome>("lever_enrol", { password });
 }
+// ---------------------------------------------------------------------------
+// The trigger (total sync — seed once, then a cycle on the loop's timer)
+// ---------------------------------------------------------------------------
+
+/**
+ * ⚠ **DECLARED HERE AND NOT IN `src/lib/tauri/types.ts`**, on the same MEASURED
+ * collision the pairing and enrolment types above record: `types.ts` is baselined at its
+ * ledger row with ZERO headroom and the size ratchet refuses `measured_count >
+ * baseline_count`, so an interface added there would redden `check-file-size.sh` and the
+ * repair would be a ledger edit outside this feature's ownership. Declaring the type beside
+ * its one wrapper is also where a reader looks for it.
+ */
+export interface LeverSyncOutcome {
+  /** Which pass ran — `"seed"` or `"cycle"`, Rust's own spelling. */
+  mode: "seed" | "cycle";
+  /** How many records the push sent. */
+  pushed: number;
+  /**
+   * The cursor the last page named — and on a SEED, the cursor the pass was LEFT AT,
+   * because a seed does not move it. A seed pushes and does not pull, so there is no page
+   * to name a cursor from and `0` is the honest answer rather than the stored one.
+   */
+  cursor: number;
+  /** How many pull requests the pass spent. */
+  pages: number;
+  /**
+   * How many records the pull APPLIED — the far side's edits, which is the number a user
+   * watching a second device's changes arrive is watching.
+   */
+  applied: number;
+  /**
+   * Whether this pass RECOVERED the key by opening the sealed blob, as opposed to finding
+   * one already held in the session.
+   *
+   * ⚠ **IT IS A BOOL AND NEVER THE KEY.** A command that answered with the `WK` would put
+   * 32 raw key bytes on the IPC wire and into whatever this module does with the resolved
+   * value — the same leak the Rust side's hand-written `Debug` refuses.
+   */
+  keyRecovered: boolean;
+}
+
+/**
+ * The seven ways a sync pass is refused, each with the `kind` Rust puts on the wire.
+ *
+ * ⚠ **FIVE ARE THE ENROLMENT FAMILY'S, VERBATIM, and that is deliberate rather than
+ * lazy.** `lever_not_paired`, `lever_ownerless`, `lever_enrol_unauthenticated`,
+ * `lever_enrol_forbidden` and `lever_enrol_seal` are the same five facts a pass can hit
+ * that an enrolment can, and the panel's advice for each is identical. The TWO that are
+ * this command's OWN are `lever_not_enrolled` and `lever_unknown_mode`.
+ *
+ * ⚠ **`lever_not_enrolled` IS THE ONE THE PANEL BRANCHES ON HARDEST.** It is the
+ * difference between "seed your corpus" and "seed a corpus nobody can ever recover":
+ * `GET /v1/sync/vault` answers **200** with `has_vault_key: false` for every user who
+ * never wrapped a key and NEITHER push route is vault-gated, so without the refusal a
+ * device can push a whole corpus having never wrapped one — and lever has no delete verb
+ * and no GC, so those rows are permanent.
+ */
+export type LeverSyncErrorKind =
+  | "lever_not_enrolled"
+  | "lever_not_paired"
+  | "lever_ownerless"
+  | "lever_enrol_unauthenticated"
+  | "lever_enrol_forbidden"
+  | "lever_enrol_seal"
+  | "lever_unreachable"
+  | "lever_unknown_mode";
+
+/**
+ * Run ONE sync pass now: `"seed"` pushes the whole corpus, `"cycle"` drains the park,
+ * pushes the dirty set and applies every page that comes back (the landed
+ * `lever_sync_now`).
+ *
+ * ⚠ **THE UNWRAPPED KEY IS IN RUST'S PROCESS MEMORY AND NOWHERE ELSE, so a restart
+ * re-prompts.** Rust holds it for the life of the process, keyed on the lever user id, and
+ * NEVER writes it to disk; a process restart loses it and the enrolment form runs again. A
+ * caller must not hold a password or a key past a call — no `useState`, no store, no
+ * `localStorage` — and there is nothing in this payload to hold.
+ *
+ * ⚠ **A SEED ON AN UNENROLLED USER IS REFUSED WITH `lever_not_enrolled`, and the reason is
+ * worth reading before changing the branch.** Neither push route is vault-gated, so the
+ * refusal is the only thing between "seeded" and "seeded, unrecoverably".
+ *
+ * A REJECTION IS NOT RETRIED HERE. A 401 means pair again; a 403 means this device has no
+ * user; `lever_unknown_mode` is a caller bug and costs nothing to fix at the call site.
+ */
+export async function leverSyncNow(mode: "seed" | "cycle"): Promise<LeverSyncOutcome> {
+  // The arg key is `mode`, matching the Rust parameter's name, and the value is forwarded
+  // VERBATIM — no trimming and no case folding, because Rust refuses a third word with
+  // `lever_unknown_mode` rather than normalising it into a different argument. The literal
+  // `invoke("lever_sync_now")` is what `scripts/check-commands.sh` counts as this command's
+  // consumer.
+  return invoke<LeverSyncOutcome>("lever_sync_now", { mode });
+}

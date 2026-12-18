@@ -82,6 +82,16 @@ use crate::lever::store;
 // is what `scripts/check-commands.sh` extracts on.
 pub mod enrol;
 
+// THE TRIGGER COMMAND (Task 5), and it is the SAME KIND OF SPLIT the enrolment command
+// above is: this file measured 587 code lines against a production gate of 800 when it
+// landed, so the room left could not hold a command, a seven-variant error family, an IPC
+// envelope, a driver seam and the doc comments this repo writes. ADR 0113's rule is to
+// split on a subject boundary — pairing is `claim` + the credential, enrolment is
+// `PUT /v1/sync/vault` + the vault key's one journey, and the TRIGGER is "run a pass now"
+// — and the re-export below keeps `commands::lever::lever_sync_now` the path `lib.rs`'s
+// `generate_handler!` names, which is what `scripts/check-commands.sh` extracts on.
+pub mod sync;
+
 // THE ENROLMENT COMMAND'S SEAM, re-exported so a caller names
 // `commands::lever::take_vault_key` and not the path that happens to declare it.
 //
@@ -101,6 +111,9 @@ pub use enrol::{
     install_vaulter, set_vault_key, take_vault_key, LeverEnrolError, LeverEnrolOutcome,
     VaultKeyStore,
 };
+// THE TRIGGER'S FACE, on the same rule: a caller names `commands::lever::lever_sync_now`
+// and not the path that happens to declare it.
+pub use sync::{lever_sync_now, LeverSyncError, LeverSyncMode, LeverSyncOutcome, SyncDriver};
 
 /// The two notification kinds lever emits, and nothing else.
 ///

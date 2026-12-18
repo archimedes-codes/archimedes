@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { leverEnrol, leverPair, type AppSettings } from "@/lib/tauri";
+import {
+  leverEnrol,
+  leverPair,
+  leverSyncNow,
+  type AppSettings,
+} from "@/lib/tauri";
 import { makeSettings } from "@/test/fixtures/settings";
 import SyncSection from "./SyncSection";
 
@@ -30,11 +35,17 @@ vi.mock("@/lib/tauri", async () => {
     // jsdom — which would print an unhandled rejection into every case in this file.
     leverPair: vi.fn(),
     leverEnrol: vi.fn(),
+    // ⚠ THE TRIGGER'S WRAPPER TOO, and the reason is the one the factory's own comment
+    // gives: it spreads `importActual`, so an un-mocked export resolves to the REAL
+    // wrapper, calls `invoke`, and REJECTS in jsdom. `SyncCard` calls it on a click, so
+    // leaving it real would print an unhandled rejection into every case in this file.
+    leverSyncNow: vi.fn(),
   };
 });
 
 const mockedPair = vi.mocked(leverPair);
 const mockedEnrol = vi.mocked(leverEnrol);
+const mockedSync = vi.mocked(leverSyncNow);
 
 /** A settings document with `lever` present — the shape a paired install has. */
 function settingsWith(lever: Partial<NonNullable<AppSettings["lever"]>> = {}) {
@@ -562,13 +573,17 @@ describe("SyncSection — the shape the page wires it into", () => {
     // ABSENCE: no `role="dialog"` anywhere in the tree, and BOTH submit buttons sit
     // inside the section's own document rather than in a portal.
     //
-    // ⚠ `getAllByRole` AND NOT `getByRole`: there are TWO submit buttons ("Pair this
-    // device" and "Enrol password") and a singular query would throw on the match count
-    // — measured — which would make this case fail for a reason that has nothing to do
-    // with dialogs.
+    // ⚠ `getAllByRole` AND NOT `getByRole`: there are MORE THAN ONE submit button ("Pair
+    // this device", "Enrol password", and since the trigger landed "Seed this device" /
+    // "Run a cycle") and a singular query would throw on the match count — measured — which
+    // would make this case fail for a reason that has nothing to do with dialogs.
+    // ⚠ **THE COUNT IS THE FORMS' TWO PLUS THE TRIGGER CARD'S TWO**, and the reason the
+    // number moved rather than the assertion being loosened is that the trigger added a
+    // fourth row to the section: pinning `2` would have been pinning a section that no
+    // longer exists.
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    const buttons = screen.getAllByRole("button", { name: /pair|enrol/i });
-    expect(buttons).toHaveLength(2);
+    const buttons = screen.getAllByRole("button", { name: /pair|enrol|seed|cycle/i });
+    expect(buttons).toHaveLength(4);
     for (const button of buttons) {
       expect(button.closest("[role='dialog']")).toBeNull();
       expect(document.body.contains(button)).toBe(true);
@@ -583,5 +598,80 @@ describe("SyncSection — the shape the page wires it into", () => {
     // hand-written `border-t` beside it.
     const rows = container.querySelectorAll('[class*="border-t"]');
     expect(rows.length).toBeGreaterThanOrEqual(3);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 4. the trigger (Task 5) — `leverSyncNow`, and the refusal it renders
+// ---------------------------------------------------------------------------
+
+describe("the trigger card", () => {
+  it("calls `leverSyncNow` with the mode, and reports the counts it answered", async () => {
+    mockedSync.mockResolvedValue({
+      mode: "cycle",
+      pushed: 12,
+      cursor: 77,
+      pages: 1,
+      applied: 3,
+      keyRecovered: false,
+    });
+    renderSection();
+    fireEvent.click(screen.getByRole("button", { name: /run a cycle/i }));
+    await waitFor(() => expect(mockedSync).toHaveBeenCalled());
+    expect(mockedSync).toHaveBeenCalledWith("cycle");
+    expect(screen.getByTestId("sync-now-done").textContent).toContain("12 pushed");
+    expect(screen.getByTestId("sync-now-done").textContent).toContain("3 applied");
+  });
+
+  it("the seed button asks for `seed`, which is the mode that does NOT move the cursor", async () => {
+    mockedSync.mockResolvedValue({
+      mode: "seed",
+      pushed: 40,
+      cursor: 0,
+      pages: 0,
+      applied: 0,
+      keyRecovered: false,
+    });
+    renderSection();
+    fireEvent.click(screen.getByRole("button", { name: /seed this device/i }));
+    await waitFor(() => expect(mockedSync).toHaveBeenCalledWith("seed"));
+    expect(screen.getByTestId("sync-now-done").textContent).toContain("40 record(s) pushed");
+  });
+
+  // ⚠ **THE REFUSAL IS RENDERED DISTINCTLY, and this is the case the residue report exists
+  // for.** `lever_not_enrolled` arrives as a REJECTION carrying `{kind, message}`, and the
+  // panel's job is to turn it into "enrol one above" rather than into Rust's generic
+  // sentence — because the alternative is a device pushing a corpus nobody can recover,
+  // with no warning on screen.
+  it("renders `lever_not_enrolled` as its own sentence, pointing at the enrolment form", async () => {
+    mockedSync.mockRejectedValue(
+      refusal("lever_not_enrolled", "this install has not enrolled an encryption password"),
+    );
+    renderSection();
+    fireEvent.click(screen.getByRole("button", { name: /seed this device/i }));
+    const alert = await waitFor(() => screen.getByTestId("sync-now-error"));
+    expect(alert.getAttribute("data-kind")).toBe("lever_not_enrolled");
+    expect(alert.textContent).toMatch(/enrol one above/i);
+  });
+
+  it("an UNKNOWN kind still gets Rust's sentence — a refusal is never silent", async () => {
+    mockedSync.mockRejectedValue(refusal("lever_something_new", "a sentence from a future build"));
+    renderSection();
+    fireEvent.click(screen.getByRole("button", { name: /run a cycle/i }));
+    const alert = await waitFor(() => screen.getByTestId("sync-now-error"));
+    expect(alert.getAttribute("data-kind")).toBeNull();
+    expect(alert.textContent).toContain("a sentence from a future build");
+  });
+
+  // ⚠ **NO PASSWORD AND NO KEY IS ASKED FOR BY THE TRIGGER, and the claim is an ABSENCE:**
+  // the card holds no input at all, so there is no field a secret could be typed into and
+  // no state one could be held in. The enrolment form's own uncontrolled-field rule is
+  // pinned above; this is the other half of the same rule.
+  it("asks for no credential of any kind", () => {
+    renderSection();
+    const card = screen.getByTestId("sync-now-card");
+    expect(card.querySelector("input")).toBeNull();
+    expect(card.querySelector("textarea")).toBeNull();
+    expect(card.querySelector('[type="password"]')).toBeNull();
   });
 });

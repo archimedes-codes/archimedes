@@ -214,15 +214,31 @@ pub fn set_vault_key(store: SharedVaultKeyStore) -> SharedVaultKeyStore {
 /// [`HttpVaulter`] rather than hidden, exactly as the parent module does for
 /// `Pairer::claim`.
 pub trait Vaulter: Send + Sync + 'static {
-    /// Read `GET /v1/sync/vault` — the row's own salt and round count, plus whether
-    /// a wrap is already stored.
-    fn read_vault(&self) -> Result<VaultRead, LeverEnrolError>;
+    /// Read `GET /v1/sync/vault` from the deployment `credential_dir`'s credential
+    /// names, answering the row's own salt and round count plus whether a wrap is
+    /// already stored.
+    ///
+    /// ⚠ **THE DIR IS AN ARGUMENT AND NOT RESOLVED INSIDE, and the reason is Task 5's.**
+    /// `commands/lever::sync`'s seed refusal reads this same route and has to read it
+    /// from the dir `lib.rs` MANAGED, on the rule that a command that re-resolved is a
+    /// second source of truth for where the credential lives. An implementation that
+    /// resolved its own dir would answer the PRODUCTION credential from a test's
+    /// fixture-driven call — which is exactly the shape `commands/lever/tests/enrol.rs`'s
+    /// header warns has already shipped once (`lever/notify.rs` wrote a real user's token
+    /// path). The production implementation passes it straight to the reader it already
+    /// had; a test's fake ignores it.
+    fn read_vault(&self, credential_dir: &std::path::Path) -> Result<VaultRead, LeverEnrolError>;
 
-    /// Write `PUT /v1/sync/vault` with `body`. Answers `Ok(())` on lever's **204**.
+    /// Write `PUT /v1/sync/vault` with `body`, against the deployment
+    /// `credential_dir` names. Answers `Ok(())` on lever's **204**.
     ///
     /// ⚠ `body` carries the sealed blob. It is an ARGUMENT and never logged: the one
     /// thing a caller may log about this call is the status it answered.
-    fn write_vault(&self, body: &VaultPut) -> Result<(), LeverEnrolError>;
+    fn write_vault(
+        &self,
+        credential_dir: &std::path::Path,
+        body: &VaultPut,
+    ) -> Result<(), LeverEnrolError>;
 }
 
 type SharedVaulter = Arc<dyn Vaulter>;
@@ -261,20 +277,35 @@ fn vaulter() -> Option<SharedVaulter> {
 struct HttpVaulter;
 
 impl Vaulter for HttpVaulter {
-    fn read_vault(&self) -> Result<VaultRead, LeverEnrolError> {
-        spawn_on(|client| Box::pin(async move { client.get_vault().await }))
+    fn read_vault(&self, credential_dir: &std::path::Path) -> Result<VaultRead, LeverEnrolError> {
+        let dir = credential_dir.to_path_buf();
+        spawn_on_in(&dir, |client| {
+            Box::pin(async move { client.get_vault().await })
+        })
     }
 
-    fn write_vault(&self, body: &VaultPut) -> Result<(), LeverEnrolError> {
+    fn write_vault(
+        &self,
+        credential_dir: &std::path::Path,
+        body: &VaultPut,
+    ) -> Result<(), LeverEnrolError> {
+        let dir = credential_dir.to_path_buf();
         // OWNED, because the thread takes them by move: a `&VaultPut` cannot cross a
         // `spawn`, and the body is one base64 blob on a once-per-install call.
         let body = body.clone();
-        spawn_on(move |client| Box::pin(async move { client.put_vault(&body).await }))
+        spawn_on_in(&dir, move |client| {
+            Box::pin(async move { client.put_vault(&body).await })
+        })
     }
 }
 
 /// Drive one async vault route call on a thread this spawns, with a client built
-/// from the stored credential.
+/// from the credential in `credential_dir`.
+///
+/// ⚠ **THE DIR IS THE ARGUMENT AND NOT A RESOLUTION, on the reason [`Vaulter`]'s own doc
+/// gives**: a command that resolved its own dir is a second source of truth for where the
+/// credential lives, and `commands/lever::sync` reads the same route from the dir
+/// `lib.rs` managed.
 ///
 /// `T` is `LeverEnrolError` on every call site: the route's own
 /// `Result<_, LeverError>` is mapped by [`remote`] INSIDE the spawned thread, so a
@@ -284,7 +315,7 @@ impl Vaulter for HttpVaulter {
 /// `spawn` inside the client rather than as a captured `String`: a token in a
 /// closure's environment is one more copy of it in memory, and the client already
 /// owns one.
-fn spawn_on<T, F>(run: F) -> Result<T, LeverEnrolError>
+fn spawn_on_in<T, F>(credential_dir: &std::path::Path, run: F) -> Result<T, LeverEnrolError>
 where
     T: Send + 'static,
     F: FnOnce(
@@ -294,7 +325,7 @@ where
         + Send
         + 'static,
 {
-    let credential = require_credential(&credential_dir_for_routes()?)?;
+    let credential = require_credential(credential_dir)?;
     let url = url::Url::parse(&credential.base_url).map_err(|e| {
         LeverEnrolError::Unreachable(format!("the stored base URL is not a URL: {e}"))
     })?;
@@ -333,15 +364,6 @@ where
             "the enrolment thread failed: {e:?}"
         ))),
     }
-}
-
-/// The dir the stored credential lives in, from the ONE resolution `setup()` made.
-fn credential_dir_for_routes() -> Result<std::path::PathBuf, LeverEnrolError> {
-    LeverCredentialDir::production()
-        .map(|dir| dir.0)
-        .ok_or_else(|| {
-            LeverEnrolError::Unreachable("the platform data dir is undeterminable".into())
-        })
 }
 
 // ── the outcome and the error family ─────────────────────────────────────────
@@ -468,6 +490,13 @@ impl LeverEnrolError {
     /// PURPOSE. The panel renders each state distinctly — collapsing them was a review
     /// finding on the notifier — and "your password is too short" and "pair this
     /// device first" have different fixes.
+    ///
+    /// ⚠ **THE THREE REMOTE-FAMILY KINDS ARE SHARED WITH `commands::lever::sync`'s own
+    /// family, VERBATIM, and that is deliberate rather than lazy.** `lever_not_paired`,
+    /// `lever_ownerless` and `lever_enrol_seal` are the same three facts a sync pass can
+    /// hit that an enrolment can, and the panel's advice for each is identical — which is
+    /// why `LeverSyncError` names all three with the same strings rather than inventing
+    /// sync-spelled copies. A reader changing one of these strings changes both panels.
     pub fn kind(&self) -> &'static str {
         match self {
             LeverEnrolError::ShortPassword => "lever_bad_password",
@@ -605,7 +634,12 @@ pub fn enrol_with_vaulter(
 
     // (3)-(6) THE TWO ROUTES AND THE SEAL, through whatever seam is installed.
     let (mut outcome, vault_key) = match installed {
-        Some(vaulter) => seal_and_store_wrap(vaulter.as_ref(), &credential.owner_hint, password)?,
+        Some(vaulter) => seal_and_store_wrap(
+            vaulter.as_ref(),
+            credential_dir,
+            &credential.owner_hint,
+            password,
+        )?,
         None => {
             debuglog::log(
                 "lever: enrolment REFUSED — no vaulter is registered (this build's setup() did \
@@ -644,6 +678,7 @@ pub fn enrol_with_vaulter(
 /// can assert the store write happened by reading the key back out of it.
 fn seal_and_store_wrap(
     vaulter: &dyn Vaulter,
+    credential_dir: &std::path::Path,
     owner_hint: &str,
     password: &str,
 ) -> Result<(LeverEnrolOutcome, [u8; VAULT_KEY_SIZE]), LeverEnrolError> {
@@ -652,7 +687,7 @@ fn seal_and_store_wrap(
     // ever generated here — `kdf_salt` is NOT NULL from the row's creation and is
     // never rotated (lever ADR 0007 §11), and regenerating it would orphan every
     // derivation keyed on the old one.
-    let read = vaulter.read_vault()?;
+    let read = vaulter.read_vault(credential_dir)?;
     let inputs = vault_inputs_from(&read).map_err(LeverEnrolError::Seal)?;
 
     // (4) THE KEY — RANDOM, from the OS CSPRNG, and NEVER derived (ADR 0149).
@@ -665,7 +700,7 @@ fn seal_and_store_wrap(
 
     // (6) THE WRITE. 204 → `Ok(())`; every other status is a named refusal above.
     // THE BODY IS NEVER LOGGED — it carries the blob.
-    vaulter.write_vault(&body)?;
+    vaulter.write_vault(credential_dir, &body)?;
 
     Ok((
         LeverEnrolOutcome {
@@ -758,6 +793,20 @@ pub fn install_vaulter() {
 // through a `set`/`clear` pair — the parent module's `with_pairer` reasoning, which
 // MEASURED two cross-test reads in that file's own development.
 
+/// ⚠ **THE TEST DOOR: forget `user_id`'s key — the RESTART state, made reachable.**
+///
+/// [`VaultKeyStore::forget`] is the store's own door and its doc says the only callers are
+/// tests, because production never clears a key (dropping one would drop the only readable
+/// copy). What was missing is a way to reach that state THROUGH THE SLOT rather than by
+/// building a store and installing it, which is what a test of a command that READS the
+/// slot needs: `commands::lever::tests::sync` drives
+/// `a_session_with_no_held_key_refuses_even_when_the_row_says_enrolled`, and the state it
+/// needs is "the row says enrolled and this process holds nothing", which is every restart.
+#[cfg(test)]
+pub fn forget_vault_key(user_id: &str) {
+    vault_keys().forget(user_id);
+}
+
 /// Install `vaulter` for the duration of `body`, then restore whatever was there.
 ///
 /// ⚠ THE RESTORE IS THE POINT: a test that installed a fake and left it would make
@@ -765,10 +814,10 @@ pub fn install_vaulter() {
 /// callback, which is what a test can actually hold — a `MutexGuard` is not `Send` and
 /// the command's body is async, so a lock held across an `await` is not expressible.
 #[cfg(test)]
-pub(super) fn with_vaulter<T>(
+pub fn with_vaulter<T, E>(
     vaulter: SharedVaulter,
-    body: impl FnOnce() -> Result<T, LeverEnrolError>,
-) -> Result<T, LeverEnrolError> {
+    body: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
     let previous = {
         let mut slot = match VAULTER.lock() {
             Ok(slot) => slot,
@@ -785,8 +834,17 @@ pub(super) fn with_vaulter<T>(
     outcome
 }
 
-/// The installed vaulter, for a test that asserts the slot is filled.
-#[cfg(test)]
-pub(super) fn installed_vaulter() -> Option<SharedVaulter> {
+/// THE INSTALLED VAULTER — the route slot, read.
+///
+/// ⚠ **IT WAS `#[cfg(test)]` AND NOW IT IS NOT, and the reason is that Task 5's command
+/// is a SIBLING MODULE rather than a test.** `commands::lever::sync` has to reach
+/// `GET /v1/sync/vault` to decide whether a wrap is stored before it seeds, and the whole
+/// point of the [`Vaulter`] seam is that the route is spelled ONCE: a second reader would
+/// be a second thing to keep in step with lever's absence contract ("a miss is a 200 with
+/// `has_vault_key: false`, never a 404").
+///
+/// A test that asserts the slot is filled uses the same door, which is why the item lost
+/// its `cfg(test)` rather than gaining a second copy.
+pub fn installed_vaulter() -> Option<SharedVaulter> {
     vaulter()
 }

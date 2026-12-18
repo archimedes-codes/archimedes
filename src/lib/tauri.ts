@@ -527,6 +527,17 @@ export type { LeverPairOutcome, LeverPairErrorKind } from "./tauri/commands/leve
 // as that command's consumer.
 export { leverEnrol } from "./tauri/commands/lever";
 export type { LeverEnrolOutcome, LeverEnrolErrorKind } from "./tauri/commands/lever";
+// (total sync — THE TRIGGER) `leverSyncNow` enters `TAURI_RUNTIME_API` AND
+// `TAURI_PUBLIC_API`; the TWO type names it traffics in, `LeverSyncOutcome` and
+// `LeverSyncErrorKind`, enter `TAURI_PUBLIC_API` ALONE, because a type has no runtime key
+// and adding either to the runtime list would fail that list's `Object.keys(mod)`
+// assertion. Both are declared in `tauri/commands/lever.ts` and NOT in
+// `src/lib/tauri/types.ts`, which is at its ledger row with zero headroom — the same
+// deviation recorded at the `leverPair` declaration above. The literal
+// `invoke("lever_sync_now")` inside the wrapper is what `scripts/check-commands.sh` counts
+// as that command's consumer.
+export { leverSyncNow } from "./tauri/commands/lever";
+export type { LeverSyncOutcome, LeverSyncErrorKind } from "./tauri/commands/lever";
 
 export {
   externalOpen,

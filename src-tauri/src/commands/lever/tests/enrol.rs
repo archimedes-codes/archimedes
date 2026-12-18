@@ -120,8 +120,21 @@ static SLOT: Mutex<()> = Mutex::new(());
 /// ⚠ **CALLED BY [`enrol_through`] AND BY NO TEST.** A test that took it as well would
 /// deadlock, because the door already holds it and `std::sync::Mutex` is not
 /// re-entrant.
-fn slot_guard() -> MutexGuard<'static, ()> {
+pub(crate) fn slot_guard() -> MutexGuard<'static, ()> {
     SLOT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// THE KEY SLOT'S GUARD, shared with `commands::lever::tests::sync` — the two files both
+/// read and write the process-global `VAULT_KEYS`, so they have to hold ONE mutex rather
+/// than each having their own. `commands::lever::enrol` owns the slot and this is the
+/// door beside it, for the reason its own `SLOT` doc gives.
+pub(crate) fn key_slot_guard() -> MutexGuard<'static, ()> {
+    use std::sync::{Mutex, OnceLock};
+    static KEYS_SLOT: OnceLock<Mutex<()>> = OnceLock::new();
+    KEYS_SLOT
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// A vaulter that answers a canned row and RECORDS the body it was handed.
@@ -181,7 +194,7 @@ impl RecordingVaulter {
 }
 
 impl Vaulter for RecordingVaulter {
-    fn read_vault(&self) -> Result<VaultRead, LeverEnrolError> {
+    fn read_vault(&self, _credential_dir: &std::path::Path) -> Result<VaultRead, LeverEnrolError> {
         *self.read_ran.lock().expect("the read flag") = true;
         match &self.read_error {
             Some(error) => Err(clone_enrol_error(error)),
@@ -194,7 +207,11 @@ impl Vaulter for RecordingVaulter {
         }
     }
 
-    fn write_vault(&self, body: &VaultPut) -> Result<(), LeverEnrolError> {
+    fn write_vault(
+        &self,
+        _credential_dir: &std::path::Path,
+        body: &VaultPut,
+    ) -> Result<(), LeverEnrolError> {
         *self.written.lock().expect("the written slot") = Some(body.clone());
         Ok(())
     }
@@ -288,11 +305,55 @@ fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
 /// test could see reddened three of its tests with the empty-slot refusal. Every test
 /// here goes through [`enrol_through`] instead, which holds the slot's lock for the
 /// whole callback and hands the fake back so a test can read what it recorded.
+/// ⚠ **ONE WINDOW PER ENROLMENT, TAKING BOTH SLOTS — and it is the MACRO that takes it,
+/// not the door, and the reason is a MEASURED DEADLOCK plus a MEASURED race.**
+///
+/// THE RACE: `VAULT_KEYS` is a process-global `OnceLock` and `cargo test` runs a module's
+/// tests concurrently, so a test that read `take_vault_key(OWNER)` AFTER its enrolment
+/// returned sometimes got ANOTHER TEST'S key — which reddened
+/// `the_wrap_seals_the_random_key_at_the_rows_own_salt_and_count`, whose ciphertext-slot
+/// assertion compares two 32-byte arrays.
+///
+/// THE DEADLOCK: `std::sync::Mutex` is not re-entrant. A first attempt put the key guard
+/// in a door of this file and had it call [`enrol_through`], which takes the vaulter slot —
+/// and a test that held the key window and then called a door that took BOTH hung the whole
+/// suite until it was killed. ⚠ **THE RULE, stated once here because
+/// a reader of either file needs it: ONE WINDOW PER TEST, taken in the order KEY THEN
+/// VAULTER, and the two doors are never nested.** [`enrol_through`] takes NO lock at all;
+/// the macro does, and every case in this file goes through the macro.
 macro_rules! enrol_steps {
     ($fixture:expr, $password:expr, $vaulter:expr) => {{
         let fixture: &Fixture = $fixture;
         let vaulter: Arc<RecordingVaulter> = $vaulter;
+        let _key_guard = key_slot_guard();
+        let _vaulter_guard = slot_guard();
+        // A FRESH STORE, so the body starts from "this process holds no key" whatever an
+        // earlier test left behind.
+        set_vault_key(Arc::new(VaultKeyStore::new()));
         enrol_through(&fixture.credential_dir, $password, vaulter)
+    }};
+}
+
+/// [`enrol_steps!`], for the cases that read the KEY SLOT after the enrolment.
+///
+/// ⚠ **THE READ GOES INSIDE THE WINDOW, and the reason is the race above: a read taken
+/// after the door returned is a read taken outside the window, and no amount of clearing
+/// fixes that.** So the door takes a callback and the read goes inside it.
+macro_rules! enrol_key_slot {
+    ($fixture:expr, $password:expr, $vaulter:expr) => {{
+        let fixture: &Fixture = $fixture;
+        let vaulter: Arc<RecordingVaulter> = $vaulter;
+        let _key_guard = key_slot_guard();
+        let _vaulter_guard = slot_guard();
+        set_vault_key(Arc::new(VaultKeyStore::new()));
+        // ⚠ THE KEY IS READ INSIDE THIS BLOCK, on the reason the macro exists: a read taken
+        // after the door returned is a read taken outside the window. The block answers a
+        // TUPLE, so a case that needs the outcome AND the key gets both from one window —
+        // which is what `the_wrap_seals_the_random_key_at_the_rows_own_salt_and_count`
+        // needs, and what a `Option`-returning door could not express.
+        let outcome = enrol_through(&fixture.credential_dir, $password, vaulter);
+        let held = take_vault_key(OWNER);
+        (outcome, held)
     }};
 }
 
@@ -312,7 +373,10 @@ fn enrol_through(
     password: &str,
     vaulter: Arc<RecordingVaulter>,
 ) -> Result<LeverEnrolOutcome, LeverEnrolError> {
-    let _guard = slot_guard();
+    // ⚠ NO LOCK IN HERE, and the reason is on [`enrol_steps`]: the window is taken by the
+    // macro, and a second door taking the same mutex would deadlock rather than race. What
+    // IS still done here is the `CURRENT` hand-off, so the callback reads the fake out of
+    // the slot rather than holding a second reference to it.
     let fake: Arc<dyn Vaulter> = vaulter.clone();
     CURRENT.with(|slot| *slot.borrow_mut() = Some(fake));
     let outcome = with_vaulter(vaulter, || {
@@ -346,7 +410,8 @@ fn the_key_the_command_seals_is_the_key_the_session_store_holds() {
 
     // The key is read through the PARENT's re-export as well as the declaring module's,
     // because `lib.rs` and Task 5 both name the re-exported path.
-    let outcome = enrol_steps!(&fixture, PASSWORD, vaulter.clone()).expect("the enrolment works");
+    let (outcome, held_in_window) = enrol_key_slot!(&fixture, PASSWORD, vaulter.clone());
+    let outcome = outcome.expect("the enrolment works");
 
     assert!(outcome.enrolled, "a wrap was stored");
     assert!(!outcome.replaced, "the row had no wrap before this call");
@@ -359,8 +424,10 @@ fn the_key_the_command_seals_is_the_key_the_session_store_holds() {
         "the outcome says the key is held — and the next line proves it"
     );
 
-    // THE KEY IS IN THE SESSION STORE, under the owner.
-    let held = take_vault_key(OWNER).expect("the key reached the session store");
+    // THE KEY IS IN THE SESSION STORE, under the owner. ⚠ **READ INSIDE THE WINDOW** —
+    // [`enrol_key_slot`] hands it back rather than leaving the case to read it after the
+    // door returned, on the race the macro's doc records.
+    let held = held_in_window.expect("the key reached the session store");
     assert_eq!(
         take_key_from_parent(OWNER),
         Some(held),
@@ -469,7 +536,12 @@ fn the_wrap_seals_the_random_key_at_the_rows_own_salt_and_count() {
     fixture.pair(OWNER);
     let vaulter = RecordingVaulter::new(vault_miss());
 
-    enrol_steps!(&fixture, PASSWORD, vaulter.clone()).expect("the enrolment works");
+    let (outcome, held_in_window) = enrol_key_slot!(&fixture, PASSWORD, vaulter.clone());
+    outcome.expect("the enrolment works");
+    // ⚠ THE KEY COMES OUT OF THE WINDOW, not out of a read taken afterwards — which is the
+    // race this macro exists to close, and it reddened THIS case first: the ciphertext-slot
+    // assertion compared this enrolment's blob against a sibling test's key.
+    let held = held_in_window.expect("the key is in the store");
 
     let written = vaulter.written().expect("the PUT ran");
     assert_eq!(
@@ -510,7 +582,6 @@ fn the_wrap_seals_the_random_key_at_the_rows_own_salt_and_count() {
     derived_key.copy_from_slice(&derived);
     let aad = crypto::build_vault_aad(OWNER);
 
-    let held = take_vault_key(OWNER).expect("the key is in the store");
     let rebuilt = crypto::seal(&derived_key, nonce, &aad, &held).expect("the seal runs");
     let (rebuilt_nonce, rebuilt_tail) = rebuilt.split_at(crypto::NONCE_SIZE);
     let (rebuilt_cipher, rebuilt_tag) =
@@ -551,17 +622,22 @@ fn a_re_enrol_replaces_the_wrap_and_the_key_with_it() {
     // times and prove nothing about the flag.
     let vaulter = RecordingVaulter::new(vault_miss());
 
-    let first = enrol_steps!(&fixture, PASSWORD, vaulter.clone()).expect("the first enrolment");
+    let (first_outcome, first_held) = enrol_key_slot!(&fixture, PASSWORD, vaulter.clone());
+    let first = first_outcome.expect("the first enrolment");
     assert!(!first.replaced, "the row had no wrap");
-    let first_key = take_vault_key(OWNER).expect("and the first key is held");
+    // ⚠ THE FIRST KEY IS READ INSIDE ITS OWN WINDOW, on the reason [`enrol_key_slot`] gives:
+    // the slot is a process-global and the tests run concurrently, so a read taken outside
+    // the window can land on another test's key.
+    let first_key = first_held.expect("and the first key is held");
 
     // THE SECOND ENROLMENT, over a row that already has a wrap. ⚠ THE FAKE'S READ IS
     // RE-STAGED FIRST, because a fake that answered the same row twice would report
     // `replaced: false` both times and this test would prove nothing about the flag.
     vaulter.then(vault_hit());
-    let second = enrol_steps!(&fixture, PASSWORD, vaulter.clone()).expect("the second enrolment");
+    let (second_outcome, second_held) = enrol_key_slot!(&fixture, PASSWORD, vaulter.clone());
+    let second = second_outcome.expect("the second enrolment");
     assert!(second.replaced, "the row DID have a wrap this time");
-    let second_key = take_vault_key(OWNER).expect("and a key is held");
+    let second_key = second_held.expect("and a key is held");
 
     assert_ne!(
         first_key, second_key,
@@ -973,6 +1049,9 @@ fn the_store_installer_hands_back_the_store_that_won() {
     // matters: a caller that kept its own losing `Arc` would find `take_vault_key`
     // answering `None` for a key it had just written, silently.
     let winner = installed;
+    // ⚠ THE KEY SLOT'S GUARD ONLY, and not the macro: this test's subject IS the installer,
+    // and a window would install a store of its own and prove nothing about it.
+    let _key_guard = key_slot_guard();
     winner.put(OWNER, fixture_key());
     assert!(
         take_vault_key(OWNER).is_some(),

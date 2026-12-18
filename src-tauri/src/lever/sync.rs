@@ -51,6 +51,10 @@ pub mod apply;
 pub mod batch;
 pub mod cursor;
 pub mod engine;
+// THE TRIGGER (Task 5): which pass runs, in what order, and with which key. A sibling
+// rather than more lines in this barrel, on the size rule this file's own header states
+// for the other six subjects.
+pub mod run;
 pub mod seal;
 pub mod walk;
 
@@ -65,6 +69,10 @@ pub use cursor::{
     is_caught_up_echo, Page, PullSummary, DEFAULT_PULL_LIMIT_BYTES, PULL_MAX_LIMIT_BYTES,
 };
 pub use engine::{SyncCycle, SyncEngine};
+// THE TRIGGER'S OWN FACE, re-exported so a caller names `lever::sync::run_once` and not
+// the path that happens to declare it — the rule this barrel already states for its six
+// subjects.
+pub use run::{client_for, run_once, SyncOutcome, Trigger};
 pub use seal::{
     fresh_nonce, iterations_of, open_payload, vault_inputs, vault_put_request, vault_unwrap,
     vault_unwrap_inputs, vault_wrap_request, CorpusRow, OpenedRecord, SealError, VaultInputs,
@@ -114,3 +122,7 @@ pub(super) fn now_millis() -> i64 {
             i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
         })
 }
+
+#[cfg(test)]
+#[path = "sync_trigger_tests.rs"]
+mod sync_trigger_tests;

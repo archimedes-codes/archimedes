@@ -1,11 +1,13 @@
 import { useCallback, useRef, useState } from "react";
 import type { ReactElement } from "react";
-import { CloudUpload, KeyRound, Link2 } from "lucide-react";
+import { CloudUpload, KeyRound, Link2, RefreshCw } from "lucide-react";
 import {
   leverEnrol,
   leverPair,
+  leverSyncNow,
   type AppSettings,
   type LeverPairErrorKind,
+  type LeverSyncOutcome,
 } from "@/lib/tauri";
 import { describeIpcError } from "@/lib/ipcError";
 import { MutedCaption } from "@/components/MutedCaption";
@@ -29,7 +31,17 @@ import {
  *     calling `leverPair`. INLINE, not a dialog, because it has exactly one caller and
  *     a dialog for one caller is a second place to look for the same button.
  *  3. **the enrolment form** — a password field calling `leverEnrol`, which generates a
- *     random vault key, seals it under the password and stores the wrap (ADR 0149).
+ *     random vault key, seals it under the password and stores the wrap (ADR 0149);
+ *  4. **the trigger's refusal** — `leverSyncNow`'s `lever_not_enrolled`, rendered as its own
+ *     sentence beside the enrolment card it sends the user to.
+ *
+ * ⚠ **WHY THE FOURTH IS HERE AND NOT BEHIND A BUTTON.** The trigger has no button in this
+ * section: the corpus cycle runs on the sync loop's own timer (`lever/sync_loop.rs`'s
+ * `Tick::Corpus`), so the only way a user meets the trigger from the panel is through the
+ * REFUSAL it produces — an unenrolled install whose tick cannot seal. Rendering that kind
+ * as a distinct sentence is what turns "sync is on and nothing happens" into "enrol a
+ * password first", and collapsing it into Rust's generic sentence would put the residue
+ * report's "worst UX shape available" back on screen.
  *
  * ⚠ **THE PASSWORD NEVER LEAVES THE DOM NODE IT WAS TYPED INTO, and that is the one rule
  * this file exists to keep.** It is an argument to a PBKDF2 derivation and nothing else:
@@ -79,6 +91,22 @@ const ENROLMENT_KINDS: ReadonlySet<string> = new Set<string>([
   "lever_enrol_unauthenticated",
   "lever_enrol_forbidden",
   "lever_unreachable",
+]);
+
+/**
+ * The trigger's own refusals, in the wire's own spelling — and only the TWO that are the
+ * command's OWN.
+ *
+ * ⚠ **FIVE OF THE EIGHT KINDS `leverSyncNow` CAN ANSWER ARE THE ENROLMENT FAMILY'S,
+ * VERBATIM, and they are rendered by {@link EnrolmentRefusal} rather than repeated here**:
+ * `lever_not_paired`, `lever_ownerless`, `lever_enrol_unauthenticated`,
+ * `lever_enrol_forbidden` and `lever_enrol_seal` are the same five facts a pass can hit
+ * that an enrolment can, and the advice is identical. A second copy of their headings would
+ * be a second thing to keep in step.
+ */
+const SYNC_KINDS: ReadonlySet<string> = new Set<string>([
+  "lever_not_enrolled",
+  "lever_unknown_mode",
 ]);
 
 /**
@@ -138,6 +166,7 @@ export default function SyncSection({
       <EnableCard lever={lever} onSave={onSave} />
       <PairingCard />
       <EnrolmentCard />
+      <SyncCard />
     </div>
   );
 }
@@ -444,18 +473,39 @@ function EnrolmentCard(): ReactElement {
  * value. Rust&apos;s own `message` rides under each heading and carries nothing else:
  * `LeverEnrolError`'s variants cannot even be constructed with a secret in them.
  */
-function EnrolmentRefusal({ refusal }: { refusal: IpcRefusal }): ReactElement | null {
+function EnrolmentRefusal({
+  refusal,
+  testId = "sync-enrol-error",
+}: {
+  refusal: IpcRefusal;
+  /** The `data-testid` the caller's own card renders under. */
+  testId?: string;
+}): ReactElement | null {
   const kind = refusal.kind;
-  if (kind === null || !ENROLMENT_KINDS.has(kind)) {
+  // ⚠ **THE SET IS `ENROLMENT_KINDS` OR `SYNC_KINDS`, and the reason is that the trigger
+  // answers two kinds this file renders through the SAME table: `lever_not_enrolled` (the
+  // advice is the enrolment form's, above) and `lever_unknown_mode` (a caller bug, with its
+  // own sentence below). An unknown kind still falls through to Rust's own sentence — a
+  // refusal is never silent, and a backend that grew a kind must not render an empty line.
+  if (kind === null || !(ENROLMENT_KINDS.has(kind) || SYNC_KINDS.has(kind))) {
     return (
-      <p role="alert" data-testid="sync-enrol-error" className="mt-2 text-ui-sm text-destructive">
+      <p
+        role="alert"
+        data-testid={testId}
+        className="mt-2 text-ui-sm text-destructive"
+      >
         {refusal.message}
       </p>
     );
   }
   const heading = ENROLMENT_HEADINGS[kind];
   return (
-    <div role="alert" data-testid="sync-enrol-error" data-kind={kind} className="mt-2">
+    <div
+      role="alert"
+      data-testid={testId}
+      data-kind={kind}
+      className="mt-2"
+    >
       <p className="text-ui-sm font-medium text-destructive">{heading}</p>
       <p className="mt-0.5 text-ui-sm text-foreground-subtle">{refusal.message}</p>
     </div>
@@ -465,6 +515,17 @@ function EnrolmentRefusal({ refusal }: { refusal: IpcRefusal }): ReactElement | 
 /** The eight enrolment states, each with the advice that kind needs. */
 const ENROLMENT_HEADINGS: Record<string, string> = {
   lever_bad_password: "That password is too short — at least 8 characters.",
+  // ⚠ **THE TRIGGER'S OWN KIND, RENDERED HERE AND NOT IN A SECOND TABLE, and the reason is
+  // that the advice is IDENTICAL: "enrol a password".** `leverSyncNow` answers
+  // `lever_not_enrolled` for an install that never wrapped a key AND for a process that
+  // restarted and holds nothing, and both are answered by the form directly above this
+  // table.
+  lever_not_enrolled:
+    "This install has not enrolled an encryption password, so it cannot sync yet — enrol one above.",
+  // ⚠ AND THE TRIGGER'S SECOND OWN KIND: a `mode` that is neither `seed` nor `cycle`. It is
+  // a caller bug rather than a user state, so the sentence names the two words rather than
+  // advising an action.
+  lever_unknown_mode: "That is not a sync mode — the two are `seed` and `cycle`.",
   lever_not_paired:
     "This device is not paired with a lever deployment, so pair it first.",
   lever_ownerless:
@@ -477,3 +538,93 @@ const ENROLMENT_HEADINGS: Record<string, string> = {
     "This device has no user on the deployment, so it cannot enrol.",
   lever_unreachable: "The deployment could not be reached.",
 };
+
+/**
+ * The trigger: one button that runs a corpus pass now, and the refusal it renders when the
+ * install is not ready.
+ *
+ * ⚠ **THE CYCLE ALSO RUNS ON THE LOOP'S OWN TIMER, and this button is the EXPLICIT half
+ * rather than the only half.** `lever/sync_loop.rs`'s `Tick::Corpus` runs a cycle after
+ * every settings push, so a paired device syncs without anyone clicking; what this card
+ * adds is the ability to ask NOW rather than on the next tick, and — more importantly — the
+ * place a user MEETS the refusal. An unenrolled install's tick cannot seal, and without a
+ * surface that says so the symptom is "sync is on and nothing happens".
+ *
+ * ⚠ **NO PASSWORD AND NO KEY IS ASKED FOR HERE, and that is the whole point of the card's
+ * shape.** The vault key lives in Rust's process memory for the session (ADR 0149), so a
+ * device that has not enrolled IN THIS SESSION cannot sync until the enrolment form above
+ * runs again — and this card says exactly that rather than offering a field that would
+ * write a secret down.
+ */
+function SyncCard(): ReactElement {
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<IpcRefusal | null>(null);
+  const [ran, setRan] = useState<LeverSyncOutcome | null>(null);
+
+  const run = useCallback(async (mode: "seed" | "cycle") => {
+    setBusy(true);
+    setRefusal(null);
+    try {
+      setRan(await leverSyncNow(mode));
+    } catch (error) {
+      setRefusal(readRefusal(error));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  return (
+    <div data-testid="sync-now-card">
+      <SettingsGroupCard>
+        <SettingsDataRow>
+          <div className="text-ui-base font-medium text-foreground">
+            <span className="inline-flex items-center gap-2">
+              <RefreshCw className="size-4 shrink-0 text-foreground-subtle" />
+              Sync now
+            </span>
+          </div>
+          <MutedCaption as="p" className="mt-1">
+            Sync also runs on its own every two minutes once this device is paired and
+            enrolled. <strong>Seed</strong> pushes this device&apos;s whole corpus and does
+            not disturb the pull position; <strong>Cycle</strong> pushes what changed and
+            brings back what other devices sent.
+          </MutedCaption>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              disabled={busy}
+              onClick={() => void run("seed")}
+            >
+              {busy ? "Working…" : "Seed this device"}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => void run("cycle")}
+            >
+              Run a cycle
+            </Button>
+          </div>
+          {refusal !== null && (
+            <EnrolmentRefusal refusal={refusal} testId="sync-now-error" />
+          )}
+          {ran !== null && (
+            <p
+              data-testid="sync-now-done"
+              role="status"
+              className="mt-2 text-ui-sm text-foreground-subtle"
+            >
+              {ran.mode === "seed"
+                ? `Seeded — ${ran.pushed} record(s) pushed.`
+                : `Cycle ran — ${ran.pushed} pushed, ${ran.applied} applied.`}
+            </p>
+          )}
+        </SettingsDataRow>
+      </SettingsGroupCard>
+    </div>
+  );
+}

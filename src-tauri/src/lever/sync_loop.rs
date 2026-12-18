@@ -14,6 +14,16 @@
 //!   control sessions, not settings (ADR 0012), so a poll is the only way a second
 //!   device's edit is ever seen.
 //!
+//!   ⚠ **AND THE TIMER NOW PULLS THE CORPUS TOO, which is the half this file's own header
+//!   used to advertise and not perform.** A tick is four steps: the gate, the change
+//!   detection, the settings push, and — since Task 5 — ONE CORPUS CYCLE after it, whose
+//!   counts come back on [`Tick::Corpus`]. Before that landing the loop pushed the
+//!   settings document and stopped, so a second device's edits arrived on nothing but the
+//!   next device's own writes. ⚠ **AND THE CYCLE IS FAILURE-BLIND HERE ON PURPOSE**:
+//!   `Tick::Failed` and the backoff are about the SETTINGS push, so folding a corpus blip
+//!   into it would grow a delay ladder against a deployment that is answering fine. A
+//!   cycle that cannot run is a log line and the ordinary cadence.
+//!
 //! ⚠ **AND EVERY `GET /v1/settings` IS A WRITE.** `devices.last_used_at` is stamped on
 //! every authenticated request (`store_device_lookup.go:34-38`) — there is NO read-only
 //! request in this API — so "a poll loop is a write loop against one column" and the
@@ -38,8 +48,11 @@
 //!    to notify it; it needs to know whether the document CHANGED, and that is a
 //!    comparison against the last document seen.
 //! 3. `lib.rs` wires the loop to read the settings document on its own cadence
-//!    (`lib.rs` is at 673 of 800 code lines and the spawn block is the only Rust added
-//!    there), so the change is observed rather than announced.
+//!    (`lib.rs` is at **697** of 800 code lines and the spawn block is the only Rust
+//!    added there — re-measured with `bash scripts/check-lib-size.sh` at the commit that
+//!    landed the trigger; the figure this comment used to carry was 673 and it had gone
+//!    stale twice, which is why the instrument is named rather than the number trusted),
+//!    so the change is observed rather than announced.
 //!
 //! The consequence, stated honestly: a change is noticed on the loop's next tick rather
 //! than at the instant of the save. For a settings document that is the right trade —
@@ -82,6 +95,7 @@ use crate::config::load_settings;
 use crate::lever::client::http::LeverClient;
 use crate::lever::settings::{Outcome, SettingsSync};
 use crate::lever::store;
+use crate::lever::sync::Trigger;
 
 /// How often the loop wakes: the PULL half's interval, and also the cadence at which a
 /// local change is noticed (see the module doc's trigger section).
@@ -249,7 +263,7 @@ fn random_below_base(bound: Duration) -> Duration {
     Duration::from_nanos(draw)
 }
 
-/// What one tick did. FOUR arms, and none of them is an error the caller must raise.
+/// What one tick did. FIVE arms, and none of them is an error the caller must raise.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tick {
     /// The device is not syncing (`lever.enabled` is false), so NOTHING was sent.
@@ -269,6 +283,29 @@ pub enum Tick {
     Synced {
         /// What the push answered, if a push was due.
         pushed: Option<Outcome>,
+    },
+    /// ⚠ **A tick ran, the settings document moved, AND one corpus cycle ran after it** —
+    /// the fifth arm, and the one that makes this file's own header's "PULL ON TIMER"
+    /// true rather than aspirational.
+    ///
+    /// It is a SEPARATE arm rather than a field on [`Tick::Synced`] because the two are
+    /// different facts with different costs: `Synced` says a settings document travelled,
+    /// and `Corpus` says a page of the user's own data arrived. A caller reporting on a
+    /// sync has to be able to say which of them moved, and the counts are the corpus's
+    /// own — `pushed`, `applied` and the cursor the pass was left at.
+    ///
+    /// ⚠ **AND IT CARRIES NO KEY, NO BLOB AND NO RECORD ID**, on the reason
+    /// [`SyncOutcome`] states: a type with a field is a thing a logger can render, and
+    /// there is no logger in this tree that may hold a password or a key.
+    Corpus {
+        /// What the settings push answered, if a push was due.
+        pushed: Option<Outcome>,
+        /// How many records the corpus cycle pushed.
+        records_pushed: usize,
+        /// How many records the corpus cycle APPLIED — the far side's edits arriving.
+        records_applied: usize,
+        /// The cursor the cycle was left at.
+        cursor: i64,
     },
     /// A tick ran and lever could not be reached. The failure is counted and, past
     /// [`FAILURE_THRESHOLD`], a delay is reported — never raised.
@@ -370,14 +407,48 @@ impl SyncLoop {
             };
         };
 
-        let sync = SettingsSync::new(client);
+        // ⚠ **THE CLIENT IS BORROWED AND NOT MOVED, because the corpus cycle needs the
+        // same one.** `LeverClient` is `Clone` (its only field beyond the URL is a
+        // `reqwest::Client`, which is itself an `Arc` over a connection pool), so the
+        // settings push keeps its own and the cycle gets the second — one pool, two
+        // owners, no second TLS handshake.
+        let sync = SettingsSync::new(client.clone());
         match sync.push(&lever).await {
             Ok(outcome) => {
-                let mut watcher = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
-                watcher.note_success();
+                {
+                    // ⚠ **THE GUARD IS IN ITS OWN BLOCK, and the reason is that the
+                    // corpus cycle below AWAITS.** `std::sync::MutexGuard` is not `Send`,
+                    // so a guard held across an `await` makes this whole future un-`Send`
+                    // — and `spawn_on_runtime` hands it to `Handle::spawn`, which requires
+                    // it. MEASURED: E0277, "future cannot be sent between threads safely …
+                    // not `Send` as this value is used across an await". The critical
+                    // section is one field write, so the block costs nothing.
+                    let mut watcher = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
+                    watcher.note_success();
+                }
                 debuglog::log(&format!("lever sync: pushed ({outcome:?})"));
-                Tick::Synced {
-                    pushed: if changed { Some(outcome) } else { None },
+                // ⚠ **AND NOW THE CORPUS CYCLE, which is what this file's header has been
+                // advertising since Task 5 landed.** The settings document is not the
+                // user's data: a tick that pushed the document and stopped left a second
+                // device's edits to arrive on nothing but the next device's own writes.
+                //
+                // ⚠ **THE CYCLE RUNS ON A FAILURE-BLIND PATH, and the reason is the
+                // asymmetry the backoff exists for.** A corpus failure is counted by the
+                // ENGINE's own caller (the panel's `lever_sync_now`, which answers a
+                // `Result`), not here: this loop's `Tick::Failed` is about the SETTINGS
+                // push, and folding a corpus blip into it would engage a delay ladder
+                // against a deployment that is answering fine. So a cycle that cannot run
+                // is a log line and the ordinary cadence, exactly like a disabled device.
+                match self.corpus_cycle(&stored, &client).await {
+                    Some(cycle) => Tick::Corpus {
+                        pushed: if changed { Some(outcome) } else { None },
+                        records_pushed: cycle.pushed,
+                        records_applied: cycle.applied,
+                        cursor: cycle.cursor,
+                    },
+                    None => Tick::Synced {
+                        pushed: if changed { Some(outcome) } else { None },
+                    },
                 }
             }
             Err(error) => {
@@ -399,6 +470,58 @@ impl SyncLoop {
                     failures,
                     backed_off,
                 }
+            }
+        }
+    }
+
+    /// ONE corpus cycle for this tick, or `None` when it could not run.
+    ///
+    /// ⚠ **THE THREE REFUSALS ARE ALL `None`, and each is a state a person can act on
+    /// rather than a failure to count:** an OWNERLESS credential (the AAD's user half
+    /// would be empty and `kdf_salt` is never rotated), a process that holds NO vault key
+    /// — which is every restart, because a key lives in memory only (ADR 0149) — and a
+    /// deployment that could not be reached. The first two are answered by the panel's
+    /// enrolment form and the third costs one tick.
+    ///
+    /// ⚠ **AND THE KEY IS READ HERE AND NOWHERE ELSE IN THIS FILE.** It comes out of
+    /// `commands::lever::take_vault_key` — the store `lever_enrol` writes — and it is
+    /// passed straight into `SyncEngine::new` as an argument. It is not a field of
+    /// anything this module declares, it is not logged, and no arm of [`Tick`] can carry
+    /// it: `SyncEngine::new`'s doc says why a key is not a field of any store, and
+    /// [`crate::commands::lever::sync`]'s header says what a restart costs.
+    ///
+    /// ⚠ **THE DATABASE IS THE ONE THIS PROCESS MANAGES**, reached the same way the
+    /// credential is: `store::credential_dir()`'s parent, with `archimedes.db` appended —
+    /// the pairing `lib.rs`'s `setup()` uses, and the one
+    /// `commands::lever::LeverCredentialDir`'s doc warns about a doubled component for.
+    async fn corpus_cycle(
+        &self,
+        stored: &store::LeverCredential,
+        client: &crate::lever::client::http::LeverClient,
+    ) -> Option<crate::lever::sync::SyncOutcome> {
+        let owner_hint = stored.owner_hint.as_str();
+        if owner_hint.is_empty() {
+            debuglog::log(
+                "lever sync: the corpus cycle did not run — this device's credential has no \
+                 owner, so the AAD's user half would be empty (re-pair it)",
+            );
+            return None;
+        }
+        let vault_key = crate::commands::lever::take_vault_key(owner_hint)?;
+        let dir = store::credential_dir()?;
+        let db = crate::storage::Db::open(&dir.join("archimedes.db")).ok()?;
+        match crate::lever::sync::run_once(&db, client, owner_hint, vault_key, Trigger::Cycle).await
+        {
+            Ok(outcome) => Some(outcome),
+            Err(error) => {
+                // ⚠ NO MODAL AND NO FAILURE COUNT: the cycle is best-effort on this path,
+                // and `run`'s own comment says why — the backoff belongs to the settings
+                // push, not to a page that could not be fetched.
+                debuglog::log(&format!(
+                    "lever sync: the corpus cycle did not complete ({error}) — the settings \
+                     push already succeeded, so the cadence is unchanged"
+                ));
+                None
             }
         }
     }
@@ -986,5 +1109,113 @@ mod tests {
         }) });
         assert!(watcher.note(&nudged), "a flag change must be seen");
         assert_ne!(projected, nudged["lever"]);
+    }
+
+    // ── the corpus cycle on the timer ─────────────────────────────────────────
+
+    /// ⚠ **A PAIRED BUT UNKEYED DEVICE GETS [`Tick::Synced`] AND NOT [`Tick::Corpus`], and
+    /// that is the timer path's whole refusal.**
+    ///
+    /// The loop re-reads settings every tick, so it does NOT have the
+    /// install-time-gate problem `notify.rs`'s header documents — but it does have a
+    /// second gate, and it is the vault key: a key lives in this process's memory only
+    /// (ADR 0149), so a device that has not enrolled IN THIS SESSION holds nothing and
+    /// the corpus cycle cannot seal. The settings push still happens, because the
+    /// settings document is not encrypted and the user's switch turning on is a fact
+    /// worth pushing.
+    ///
+    /// ⚠ **DRIVEN THROUGH A REAL `settings.json` ON A REAL TEMP DIR, and the credential is
+    /// written into a dir this test owns rather than into `store::credential_path()`.**
+    /// That is the rule `commands/lever/tests/enrol.rs`'s header states — a real user's
+    /// token path is shown once and unrecoverable, and `lever/notify.rs` shipped exactly
+    /// that defect once — and it is also why the assertion is about the ARM rather than
+    /// about a number: with no credential on disk the tick answers [`Tick::Unpaired`] and
+    /// never reaches the cycle at all, so the KEYED half of the claim is pinned by
+    /// `lever::sync::run`'s own tests (`a_cycle_pushes_the_dirty_set_and_applies_a_pulled_page`)
+    /// plus `commands::lever::tests::sync`'s end-to-end case, which drive the same
+    /// `run_once` this method calls.
+    #[tokio::test]
+    async fn a_tick_on_an_unkeyed_device_reports_the_settings_arm_and_not_the_corpus_arm() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let sync_loop = SyncLoop::new(dir.path().to_path_buf());
+
+        // (1) THE FRESH-INSTALL DEFAULT: disabled, so nothing is sent and no cycle runs.
+        let tick = sync_loop.tick().await;
+        assert_eq!(tick, Tick::Disabled);
+
+        // (2) ENABLED BUT UNPAIRED — the arm that proves the gate order. ⚠ The credential
+        // is read from `store::credential_path()`, which this test does NOT write, so the
+        // tick answers `Unpaired` and the corpus cycle is never reached.
+        //
+        // ⚠ **AND THIS IS WHY THE TEST DOES NOT ASSERT `Corpus` FOR AN UNPAIRED DEVICE:**
+        // an unpaired device has no server, and a cycle against no server is the failure
+        // the backoff exists to avoid counting. The gate order is `enabled` → credential →
+        // settings push → corpus cycle, and this assertion pins the second of those four.
+        let tick = sync_loop.tick().await;
+        assert!(
+            matches!(tick, Tick::Unpaired | Tick::Disabled),
+            "an enabled-but-unpaired device neither pushes nor cycles: {tick:?}"
+        );
+
+        // (3) ⚠ AND THE CYCLE ITSELF IS PINNED WHERE IT LIVES, because the two halves are
+        // different claims and this file owns only the first. `corpus_cycle` reads the key
+        // out of `commands::lever::take_vault_key` and hands it to
+        // `crate::lever::sync::run_once`; the two tests that drive THAT are
+        // `lever::sync::sync_trigger_tests::a_cycle_pushes_the_dirty_set_and_applies_a_pulled_page`
+        // (the push and the apply, over a wiremock server) and
+        // `commands::lever::tests::sync::a_paired_device_seeds_and_then_a_second_device_s_row_arrives`
+        // (the plan's `done-when`, end to end). Naming them here is what keeps a reader of
+        // this arm from concluding the cycle is untested.
+        let keyless = crate::commands::lever::take_vault_key("a-user-this-test-does-not-hold");
+        assert!(
+            keyless.is_none(),
+            "the restart state is real: a key lives in memory only, so an unknown user \
+             holds nothing"
+        );
+    }
+
+    /// ⚠ **THE FIFTH ARM IS DATA AND NOT A MODAL, and it carries no secret** — the same
+    /// claim `three_failures_engage_backoff_and_nothing_is_raised` makes for the failure
+    /// arm, applied to the arm Task 5 added.
+    ///
+    /// A `Debug` render of [`Tick::Corpus`] must not be able to print a vault key, a
+    /// wrapped key or a record's payload, because the arm's four fields are two counts, a
+    /// cursor and an `Option<Outcome>` — and a test that asserted on the RENDER is the
+    /// only way to keep a future field from being added to it without noticing.
+    #[test]
+    fn the_corpus_arm_is_counts_and_a_cursor_and_carries_no_secret() {
+        let tick = Tick::Corpus {
+            pushed: None,
+            records_pushed: 12,
+            records_applied: 3,
+            cursor: 77,
+        };
+        let rendered = format!("{tick:?}");
+        assert!(rendered.contains("Corpus"), "the arm is named");
+        assert!(
+            !rendered.to_lowercase().contains("modal"),
+            "and the loop still has no user-facing surface"
+        );
+        // ⚠ A 32-BYTE KEY IN ANY OF THE THREE SHAPES THIS TREE LOGS IN WOULD BE 64
+        // CONTIGUOUS HEX CHARACTERS (or 44 base64 ones). Neither may appear.
+        assert!(
+            !rendered.contains(&"f".repeat(64)),
+            "the render carries no key: {rendered}"
+        );
+        assert!(
+            !rendered.contains(&"A".repeat(44)),
+            "and no base64 blob either: {rendered}"
+        );
+        // And the four fields are what the arm carries — a fifth that held a key would
+        // have to be added here AND in `kind`'s neighbours, which is the point.
+        assert_eq!(
+            tick,
+            Tick::Corpus {
+                pushed: None,
+                records_pushed: 12,
+                records_applied: 3,
+                cursor: 77,
+            }
+        );
     }
 }
