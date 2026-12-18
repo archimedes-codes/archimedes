@@ -85,31 +85,37 @@ has built one.
 
 `retire_pending_report()` has exactly **one** production call site — `handle_truncated_turn`. The turn-cap
 route (`loop.rs`, `self.emit(RpcEvent::turn_capped)` then `settle_error`) has no such call, so a turn that
-retried and then hit its own turn bound leaves the report outstanding, and the **next** prompt's
-`note_success()` emits `auto_retry_end { success: true }` — a "Retry succeeded" line for a turn that never
-retried. Same bug class #190 closed for the `Length` route.
+retried and then hit its own turn bound leaves the report outstanding **within that prompt**. What that used
+to mean for the **next** prompt no longer holds: `RetryPolicy::reset_for_prompt` runs at the top of
+`begin_turn` in both loops (§4), so the next prompt's `note_success()` can no longer inherit the
+outstanding report and emit a stale `auto_retry_end { success: true }` — the cross-prompt success is
+prevented by the per-prompt reset. What remains open is narrower: the cap route itself still does not call
+`retire_pending_report`, so the pending report is never closed by the cap route's own settle. Any
+same-prompt dangling-notice concern stays a separate accepted gap.
 
 Left deliberately: `retire_pending_report`'s own docblock declares its scope narrow ("the cancel settles and
-the mid-stream-error settle reach the same pending-report state and are NOT changed here"), and
-`docs/features/abandoned-tool-rows.md` §11 row 10 records the cap route as "mechanism, **NOT measured**".
-The fix is one `if let Some(attempt) = …` in the cap guard, but it changes an event stream existing tests
+the mid-stream-error settle reach the same pending-report state and are NOT changed here"). The fix is one
+`if let Some(attempt) = …` in the cap guard, but it changes an event stream existing tests
 pin. **Note the severity moved:** since §1, that stale success line lands on its own `{stamp}:notice:N` id,
 so it is now a separate visible bubble rather than text welded onto a neighbour — the unwelding made it
 more visible, not more common.
 
-## 4. The retry budget is the Worker's, and the exhaustion is untested
+## 4. The retry budget is per prompt (fixed); the ceiling is pinned
 
-`attempt` moves only by `+= 1` in `next_retry_delay` and `.max(1)` in `note_success` and at the top of
-`call_with_retry`. There is **no reset at any turn boundary**, and `RetryPolicy` is built once per
-`AgentLoop` (`worker/core.rs`), so the budget is four retries for the **Worker's** life, shared with the
-transport-error ladder. After four unrelated retries, a later turn whose reply comes back empty gets no
-retry at all.
+`attempt` still moves only by `+= 1` in `next_retry_delay` and `.max(1)` in `note_success` and at the top of
+`call_with_retry`, but there is now a reset at the turn boundary: `RetryPolicy::reset_for_prompt()` is
+called at the top of `begin_turn` in **both** loops (the worker's and the core `CoreAgentLoop`'s), so the
+budget's lifetime is ONE PROMPT. Every model round INSIDE a prompt — the transport-error ladder, the
+mid-stream-error route, the emptiness route — keeps sharing the ONE counter, while each new prompt starts
+with `attempt = 0` and `reported = false` (the configured `max_attempts` and `base_delay` are untouched).
+The per-prompt contract is pinned by `a_later_prompt_retries_with_a_fresh_budget_after_an_exhausted_one`
+(`crates/archimedes-codes-harness-core/tests/retry_budget.rs`, through the public builder + direct
+`handle_prompt` calls) and `reset_for_prompt_clears_attempt_and_reported` in `retry.rs`; this section's
+earlier claim — four retries for the **Worker's** life, shared with the transport-error ladder — is stale.
 
-- **Untested**, and the reason is named in the docblock:
-  `an_empty_turn_shares_the_retry_budget_with_the_ladder` calls `handle_prompt` **once**, so it pins the
-  per-turn *ceiling* and cannot distinguish that from a per-turn reset.
-- The docblock states the behaviour and **declines to call it a defect or intended** — that question belongs
-  on the engine's tracker.
+- **The per-prompt CEILING is still pinned separately:** `an_empty_turn_shares_the_retry_budget_with_the_ladder`
+  calls `handle_prompt` **once**, so it pins the per-prompt ceiling and cannot distinguish that from a
+  per-prompt reset — the reset itself is what the new integration test pins.
 - **A truncated turn is never re-issued either, but for an unrelated reason**: `handle_truncated_turn`
   returns `TurnFlow::Return` unconditionally and never reaches `next_retry_delay` (ADR 0108 Decision 1).
   Do not attribute that to budget exhaustion.
