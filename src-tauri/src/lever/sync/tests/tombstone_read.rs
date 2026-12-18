@@ -25,7 +25,7 @@ use crate::lever::sync::apply::apply_pulled;
 use crate::lever::sync::seal::CorpusRow;
 use crate::lever::sync::walk::CorpusWalk;
 use crate::lever::sync::SyncEngine;
-use crate::storage::Db;
+use crate::storage::{ApplyWrite, Db};
 use base64::Engine as _;
 use rand::Rng as _;
 use url::Url;
@@ -708,5 +708,232 @@ async fn a_deleted_row_is_not_pushed_back_on_the_next_cycle() {
          deleted id `{deleted_id}` is not among it. Before the fix the tombstone was counted \
          as `skipped`, the row stayed, and this cycle sent the card back to lever under its \
          original record_id, resurrecting it for every device."
+    );
+}
+
+/// ⚠ A `message` TOMBSTONE DELETES ITS ROW UNDER BOTH SPELLINGS — keyed and NULL-keyed —
+/// and the predicate is built from the id's OWN halves in the right order.
+///
+/// `CorpusRow::subject` reads `session_id` for this kind, so `parts[0]` IS the session and
+/// the predicate's three values are `parts[0]`, `parts[1]`, `parts[2]`. The first spelling
+/// bound `named(1)`, `named(2)` and the tiebreak, which put the message's KIND in the
+/// `session_id` slot and its KEY in the `kind` slot — a predicate no row can satisfy, because
+/// `messages.session_id` holds a session id and `messages.kind` holds `'user'` /
+/// `'agent-text'`. Every `message` delete answered "the row this tombstone names is already
+/// gone", which reads as an honest refusal and is in fact a delete that landed nowhere: the
+/// far side deleted a message and this device kept it, then pushed it back.
+///
+/// ⚠ THE EXISTING SIX-KIND TEST DOES NOT CATCH THIS AND CANNOT, and the reason is worth
+/// stating because it is the reason this test exists: its fixture's session id is
+/// `arch_tombstone_read_side` while the row it asserts on reaches the table through
+/// `row_present`, whose probe builds its OWN predicate from `parts.subject`. A wrong index in
+/// the production arm and a right one in the test's probe agree on nothing — but the
+/// production arm's delete is what the test measures, and the two rows it measures for
+/// `message` were BOTH already gone by the time their turn came, because the SESSION's delete
+/// cascaded. The file says so in its own words ("their own turns answer \'already gone\'")
+/// and reads that as expected. It is expected for a CASCADE and not for a keyed message whose
+/// session is still there — which is exactly the row this test isolates.
+#[test]
+fn a_message_tombstone_deletes_its_row_under_both_spellings() {
+    let dir = tempfile::TempDir::new().expect("a temp dir");
+    let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+    // ⚠ A SESSION ID THAT IS NOT A MESSAGE KIND, and that is the whole point: with a session
+    // id that happened to equal a `kind` value, the off-by-one predicate could match by
+    // accident. `arch_message_spellings` is not one of the six kinds' kind spellings.
+    const SESSION: &str = "arch_message_spellings";
+    db.record_session(&crate::types::SessionInfo {
+        session_id: SESSION.to_string(),
+        cwd: "/home/tester/Coding/message-tombstone-fixture".into(),
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("a session writes");
+    db.record_message(SESSION, "agent-text", Some("k1"), "{}")
+        .expect("a keyed message writes");
+    db.record_message(SESSION, "user", None, "{}")
+        .expect("a NULL-keyed message writes");
+    // THE KEY HAS TO BE ABSENT AS A COLUMN: `record_message(.., None, ..)` writes the row, and
+    // `walk.rs` reads the COLUMN's presence to pick the spelling. Same probe the six-kind
+    // fixture uses, for the same reason.
+    assert_eq!(
+        {
+            let writer = rusqlite::Connection::open(db.path()).expect("an independent connection");
+            writer
+                .execute(
+                    "UPDATE messages SET message_key = NULL WHERE session_id = ?1 AND kind = \
+                     'user'",
+                    rusqlite::params![SESSION],
+                )
+                .expect("the key goes away")
+        },
+        1,
+        "exactly one row lost its key"
+    );
+    let null_keyed_rowid: i64 = {
+        let writer = rusqlite::Connection::open(db.path()).expect("an independent connection");
+        writer
+            .query_row(
+                "SELECT id FROM messages WHERE session_id = ?1 AND kind = 'user'",
+                rusqlite::params![SESSION],
+                |row| row.get(0),
+            )
+            .expect("the row reads")
+    };
+    assert_eq!(
+        db.messages_for(SESSION).expect("reads").len(),
+        2,
+        "THE PREMISE: both rows are in the table before either tombstone arrives"
+    );
+
+    let sep = ids::RECORD_ID_DELIMITER.to_string();
+    // THE KEYED SPELLING: subject, kind, key — THREE parts, and the session is still here.
+    let keyed = format!("message{sep}{SESSION}{sep}agent-text{sep}k1");
+    assert!(
+        matches!(
+            db.apply_tombstone(&keyed),
+            Ok(ApplyWrite::Deleted { record_id }) if record_id == keyed
+        ),
+        "the keyed `message` tombstone deletes its row and says which one"
+    );
+    assert_eq!(
+        db.messages_for(SESSION).expect("reads").len(),
+        1,
+        "… and exactly ONE row is gone: the keyed one. If the count is still 2 the predicate \
+         matched nothing and answered \'already gone\', which is the defect"
+    );
+
+    // THE NULL-KEYED SPELLING: subject, kind, EMPTY, the row's own id — FOUR parts.
+    let null_keyed = format!("message{sep}{SESSION}{sep}user{sep}{sep}{null_keyed_rowid}");
+    assert!(
+        matches!(
+            db.apply_tombstone(&null_keyed),
+            Ok(ApplyWrite::Deleted { record_id }) if record_id == null_keyed
+        ),
+        "the NULL-keyed `message` tombstone deletes its row too"
+    );
+    assert_eq!(
+        db.messages_for(SESSION).expect("reads").len(),
+        0,
+        "… and the transcript is empty, so BOTH spellings landed"
+    );
+}
+
+/// ⚠ A TOMBSTONE WHOSE ID CARRIES PARTS ITS KIND DOES NOT HAVE IS REFUSED, and the row it
+/// would have deleted SURVIVES.
+///
+/// `split_record_id` enforces no per-kind arity rule — its own doc calls that "a deliberate
+/// limit", because `RecordIdParts` carries no field naming the row's table — so an over-long
+/// `message` id parses and reaches `tombstone_key`. The old `parts.len() == 3` test sent every
+/// other length down the NULL-keyed branch, and a two-row guard now refuses instead: a key
+/// this function cannot build completely is a refusal, and `Rejected` keeps the residue
+/// visible in `refused`.
+///
+/// The damage before the guard was bounded by SQL and not by judgement — `messages.id` is an
+/// INTEGER primary key, so binding text to it matched nothing — which is exactly why the guard
+/// matters: the same accident against a TEXT-affinity column would have deleted a row nobody
+/// named.
+#[test]
+fn a_tombstone_id_carrying_parts_its_kind_does_not_have_is_refused_and_the_row_survives() {
+    let dir = tempfile::TempDir::new().expect("a temp dir");
+    let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+    const SESSION: &str = "arch_tombstone_arity";
+    // THE SESSION ROW IS REQUIRED AND NOT DECORATION: `messages.session_id` carries a live
+    // FK, so a message with no session cannot be written at all.
+    db.record_session(&crate::types::SessionInfo {
+        session_id: SESSION.to_string(),
+        cwd: "/home/tester/Coding/tombstone-arity-fixture".into(),
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("a session writes");
+    db.record_message(SESSION, "agent-text", Some("k1"), "{}")
+        .expect("a keyed message writes");
+    assert_eq!(
+        db.messages_for(SESSION).expect("reads").len(),
+        1,
+        "THE PREMISE: one keyed message is in the table before any tombstone arrives"
+    );
+
+    let sep = ids::RECORD_ID_DELIMITER.to_string();
+    // ⚠ THE ARITY IS COUNTED WITHOUT THE KIND PREFIX: `parts` is `[subject, kind, key]` —
+    // THREE — for a keyed row. A FIFTH part describes no `message` row under either spelling.
+    let overlong = format!("message{sep}{SESSION}{sep}agent-text{sep}k1{sep}junk{sep}extra");
+    let answer = db.apply_tombstone(&overlong);
+    assert!(
+        matches!(answer, Ok(ApplyWrite::Rejected(_))),
+        "a six-part `message` id is REFUSED rather than deleted under, and the writer \
+         answered: {answer:?}"
+    );
+    // The refusal NAMES THE ARITY, which is what separates it from the other two `Rejected`
+    // arms a tombstone can reach (an id that is not one of the six spellings, and a row
+    // already gone). A reader debugging a sync has to be able to tell the three apart.
+    match answer {
+        Ok(ApplyWrite::Rejected(reason)) => assert!(
+            reason.contains("part(s)") && reason.contains("THREE"),
+            "the refusal says the id's arity is wrong AND what it should be, and said: \
+             {reason:?}"
+        ),
+        other => panic!("unreachable: the assertion above pins Rejected, got {other:?}"),
+    }
+    assert_eq!(
+        db.messages_for(SESSION).expect("reads").len(),
+        1,
+        "the row SURVIVED the refusal — a half-built predicate must not decide what a delete \
+         removes"
+    );
+
+    // THE TWO ROW-SHAPE GUARDS, on a fixture whose row is NULL-keyed: that is the shape the
+    // four-part branch exists for, and both accidents are one part away from it.
+    let dir2 = tempfile::TempDir::new().expect("a second temp dir");
+    let db2 = Db::open(&dir2.path().join("t.db")).expect("a fresh db opens");
+    db2.record_session(&crate::types::SessionInfo {
+        session_id: SESSION.to_string(),
+        cwd: "/home/tester/Coding/tombstone-arity-fixture".into(),
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("a session writes");
+    db2.record_message(SESSION, "user", None, "{}")
+        .expect("a NULL-keyed message writes");
+    assert_eq!(
+        db2.messages_for(SESSION).expect("reads").len(),
+        1,
+        "THE PREMISE of the second fixture"
+    );
+    // A NON-EMPTY key slot on a four-part id: neither spelling.
+    assert!(
+        matches!(
+            db2.apply_tombstone(&format!("message{sep}{SESSION}{sep}user{sep}k1")),
+            Ok(ApplyWrite::Rejected(_))
+        ),
+        "a four-part id with a NON-EMPTY key slot is neither spelling and is refused"
+    );
+    // A non-integer tiebreak: `messages.id` is an INTEGER primary key.
+    assert!(
+        matches!(
+            db2.apply_tombstone(&format!("message{sep}{SESSION}{sep}user{sep}not-an-id")),
+            Ok(ApplyWrite::Rejected(_))
+        ),
+        "a tiebreak that is not an integer is refused rather than bound to an INTEGER column"
+    );
+    assert_eq!(
+        db2.messages_for(SESSION).expect("reads").len(),
+        1,
+        "and the NULL-keyed row survived both refusals"
     );
 }

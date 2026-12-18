@@ -876,14 +876,64 @@ fn tombstone_key(
     let (where_sql, values) = match kind {
         RecordKind::Session => ("id = ?1".to_string(), vec![named(1)?]),
         RecordKind::Message => {
-            // ⚠ THE TIEBREAK IS THE LAST PART AND THE TEST THAT PICKS IT IS ON THE PARTS'
-            // LENGTH: `parts` is `[subject, kind, key]` — THREE — for a KEYED row and
-            // `[subject, kind, "", row_id]` — FOUR — for a NULL-KEYED one. The first spelling
-            // of this arm asked for index 3 on BOTH, which bound the row's own id to the KEY
-            // slot and turned every keyed `message` delete into a refusal that read like "the
-            // row is already gone" — a delete that landed nowhere and reported success.
+            // ⚠ `parts[0]` IS THE SUBJECT AND THE SUBJECT OF A `message` IS ITS SESSION —
+            // `CorpusRow::subject` reads `session_id` for this kind — so the predicate's
+            // three values are `parts[0]`, `parts[1]` and `parts[2]`, and NOT indices 1..3.
+            // The first spelling of this arm bound `named(1)`, `named(2)` and the tiebreak,
+            // which put the message's KIND in the `session_id` slot and its KEY in the `kind`
+            // slot: a predicate no row in the table can satisfy, because `messages.session_id`
+            // holds a session id and `messages.kind` holds `'user'` / `'agent-text'`. Every
+            // `message` delete therefore answered "the row is already gone" — a delete that
+            // landed nowhere and reported the honest-looking refusal rather than a success,
+            // which is precisely the failure mode this function's own doc warns about, seen
+            // from the other side.
+            //
+            // ⚠ AND THE ARITY IS CHECKED RATHER THAN ASSUMED, because `split_record_id`
+            // enforces no per-kind rule (its doc calls that a deliberate limit — the parts
+            // carry no field naming the table). `parts.len() == 3` sent EVERY other length
+            // down the NULL-keyed branch, so a five-part id built
+            // `message_key IS NULL AND id = ?3` out of parts describing no such row. It
+            // deleted nothing — `messages.id` is an INTEGER primary key, so binding text to
+            // it matches no row — but that safety came from SQL's type affinity and not from
+            // this function, and the same accident against a TEXT-affinity column would have
+            // deleted a row nobody named. A key that cannot be built completely is a refusal.
+            if !matches!(parts.len(), 3 | 4) {
+                return Err(format!(
+                    "the tombstone's record id `{record_id:?}` carries {} part(s), and a \
+                     `message` id is THREE for a keyed row or FOUR for a NULL-keyed one — \
+                     subject={subject:?}, components={components:?}",
+                    parts.len(),
+                    subject = subject,
+                    components = components,
+                ));
+            }
             let keyed = parts.len() == 3;
-            let built = vec![named(1)?, named(2)?, named(if keyed { 2 } else { 3 })?];
+            // A FOUR-part id's key slot is EMPTY BY DEFINITION — that empty part is what says
+            // "this row has no key" — and its last part is the row's own INTEGER id. Binding
+            // either to the wrong column is the phantom-row shape ADR 0150 exists to prevent,
+            // so both are checked here rather than trusted.
+            if !keyed && !parts[2].is_empty() {
+                return Err(format!(
+                    "the tombstone's record id `{record_id:?}` is FOUR parts with a NON-EMPTY \
+                     key slot ({:?}), which is neither spelling a `message` id has — a keyed \
+                     row carries its key in part 2 and a NULL-keyed one carries an empty part \
+                     there",
+                    parts[2],
+                ));
+            }
+            if !keyed && parts[3].parse::<i64>().is_err() {
+                return Err(format!(
+                    "the tombstone's record id `{record_id:?}` names a NULL-keyed `message` \
+                     whose tiebreak ({:?}) is not an integer, and `messages.id` is an INTEGER \
+                     primary key",
+                    parts[3],
+                ));
+            }
+            let built = vec![
+                named(0)?, // the subject IS the session id
+                named(1)?, // the message's own kind
+                named(if keyed { 2 } else { 3 })?,
+            ];
 
             let where_sql = if keyed {
                 "session_id = ?1 AND kind = ?2 AND message_key = ?3"
@@ -988,14 +1038,28 @@ fn optional_f64(cells: &[(String, serde_json::Value)], name: &str) -> Option<f64
     cell(cells, name).ok().and_then(|value| value.as_f64())
 }
 
-/// One cell, as JSON — `serde_json::Value::Null` for a NULL and for an absent column,
-/// which is the same cell to a writer that stores JSON text.
+/// One cell, as the TEXT its column stores.
+///
+/// ⚠ A `serde_json::Value::String` IS A SQL TEXT VALUE, and it lands as its own text —
+/// NOT as `value.to_string()`, which is the JSON encoding of that text and therefore a
+/// second layer of quoting: `"gamma,delta"` for a cell whose content is `gamma,delta`.
+/// Every column this reads is TEXT on the local side (`tasks.tags` is comma-joined by
+/// `Db::encode_tags`; `stages.next_slugs` / `next_outcomes`, `sessions.capabilities_json`
+/// / `context_usage_json` / `todos_json` are JSON text whose readers parse the string), so
+/// the wrapped form corrupts each of them: `parse_tags` splits `"gamma` and `delta"` and
+/// puts quote marks in the user's tags, and `lenient_next_slugs` answers `None` for a JSON
+/// string of a JSON array because that decoder shortens what it cannot parse.
+///
+/// Every OTHER JSON value keeps `to_string()`, and that is not an oversight: for a Number
+/// or a Real it is the storage form, and for an Object or an Array it is the JSON text a
+/// TEXT column would hold. `String` is the one variant whose JSON encoding is not its
+/// content, which is why the rule is per-variant and not "encode everything".
 fn raw(cells: &[(String, serde_json::Value)], name: &str) -> Option<String> {
     let value = cell(cells, name).ok()?;
-    if value.is_null() {
-        None
-    } else {
-        Some(value.to_string())
+    match value {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(text) => Some(text.clone()),
+        other => Some(other.to_string()),
     }
 }
 

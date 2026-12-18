@@ -128,6 +128,104 @@ fn a_pulled_task_writes_its_content_and_neither_number_nor_sort_order() {
     );
 }
 
+/// ⚠ A TEXT CELL LANDS AS ITS OWN TEXT, not as the JSON encoding of that text.
+///
+/// Every one of these six columns is a TEXT cell on the local side: `tasks.tags` is
+/// comma-joined (`Db::encode_tags`), and `stages.next_slugs` / `next_outcomes`,
+/// `sessions.capabilities_json` / `context_usage_json` / `todos_json` are JSON *text*
+/// columns whose readers parse the string (`Db::lenient_next_slugs`, the session
+/// readers). The wire carries each of them as a `serde_json::Value::String` — the JSON
+/// representation of a SQL TEXT value — so a writer that stores `value.to_string()`
+/// stores `"\"a,b\""` for `a,b`: a second layer of quoting that `parse_tags` then splits
+/// into a tag with literal quote marks in it, and that `lenient_next_slugs` answers
+/// `None` for because what it was handed is a JSON string of a JSON array.
+#[test]
+fn a_pulled_text_cell_writes_the_text_and_not_its_json_encoding() {
+    let (_dir, db) = fresh();
+    db.create_stage(SPACE, "todo", "To do", None)
+        .expect("a stage writes");
+    db.create_stage(SPACE, "doing", "Doing", None)
+        .expect("a second stage writes");
+    let card = db
+        .create_task(SPACE, "Tagged card", None, Some("todo"))
+        .expect("a task writes");
+    db.set_task_tags(&card.id, "alpha,beta")
+        .expect("the local tag write");
+
+    // `tags` as the wire carries it: a JSON string holding the comma-joined cell.
+    let pulled: Vec<(String, serde_json::Value)> = vec![
+        ("id".to_string(), serde_json::json!(card.id)),
+        ("space_path".to_string(), serde_json::json!(SPACE)),
+        ("title".to_string(), serde_json::json!("Pulled")),
+        ("stage_slug".to_string(), serde_json::json!("todo")),
+        (
+            "created_at".to_string(),
+            serde_json::json!(1_700_000_000_000i64),
+        ),
+        (
+            "updated_at".to_string(),
+            serde_json::json!(1_800_000_000_000i64),
+        ),
+        ("tags".to_string(), serde_json::json!("gamma,delta")),
+    ];
+    db.apply_task(&pulled, 1_800_000_000_000)
+        .expect("the task writer runs");
+
+    let after = cells_of(&db, "tasks", &card.id);
+    let tags_cell = after
+        .iter()
+        .find(|(name, _)| name == "tags")
+        .and_then(|(_, value)| value.as_str().map(str::to_string));
+    assert_eq!(
+        tags_cell.as_deref(),
+        Some("gamma,delta"),
+        "the cell is the text itself — a JSON-string wrapper would make `parse_tags` split \\
+         `\"gamma` and `delta\"` and put quote marks in the user's tags"
+    );
+    assert_eq!(
+        Db::parse_tags(tags_cell.as_deref()),
+        vec!["gamma".to_string(), "delta".to_string()],
+        "and the column's own reader still parses it"
+    );
+
+    // The same claim on the two `stages` JSON-text columns, through `lenient_next_slugs`
+    // — the reader that answers `None` for a value it cannot parse.
+    let stage_pulled: Vec<(String, serde_json::Value)> = vec![
+        ("space_path".to_string(), serde_json::json!(SPACE)),
+        ("slug".to_string(), serde_json::json!("todo")),
+        ("label".to_string(), serde_json::json!("To do")),
+        ("next_slugs".to_string(), serde_json::json!(r#"["doing"]"#)),
+        ("next_outcomes".to_string(), serde_json::json!(r#"[null]"#)),
+    ];
+    db.apply_stage(&stage_pulled)
+        .expect("the stage writer runs");
+    // `stages` is keyed on `(space_path, slug)` and has no `id` column, so this reads the
+    // stored cell directly rather than through `cells_of`.
+    let stored_next_slugs: Option<String> = {
+        let writer = rusqlite::Connection::open(db.path()).expect("an independent connection");
+        writer
+            .query_row(
+                "SELECT next_slugs FROM stages WHERE space_path = ?1 AND slug = 'todo'",
+                rusqlite::params![SPACE],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .expect("the stage reads")
+    };
+    assert_eq!(
+        stored_next_slugs.as_deref(),
+        Some(r#"["doing"]"#),
+        "the stored cell is the JSON text itself, not a JSON string holding it"
+    );
+    assert_eq!(
+        stored_next_slugs
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Vec<String>>(text).ok()),
+        Some(vec!["doing".to_string()]),
+        "and the cell still parses as the array it stands for — a JSON string OF a JSON array \\
+         is not an array, which is exactly what `lenient_next_slugs` shortens to nothing"
+    );
+}
+
 /// ⚠ A PULLED `stage` ROW NEVER WRITES `sort_order`, and a pulled `session` row never
 /// writes `sort_order` or `title_stage`.
 #[test]

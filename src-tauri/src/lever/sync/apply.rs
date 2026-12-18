@@ -418,27 +418,66 @@ fn parse(stamp: &str) -> Option<i64> {
     }
     let (date, rest) = stamp.split_once(['T', 't'])?;
     let (year, month, day) = split_three(date, '-')?;
-    let (time, offset) = match rest.split_once(['Z', 'z']) {
-        Some((time, "")) => (time, 0),
+    // ⚠ THE OFFSET'S SIGN IS CAPTURED AND NOT CONSUMED. `rsplit_once(['+', '-'])` returns
+    // the text AFTER the separator, so the sign that decided which half of the string it
+    // split on is gone by the time the offset is a number — and an unsigned offset can only
+    // be applied one way. The first version of this arm applied `- offset` to both signs,
+    // which put `-05:00` and `+05:00` at the SAME instant and moved both the wrong way.
+    let (time, offset_sign, offset_minutes) = match rest.split_once(['Z', 'z']) {
+        Some((time, "")) => (time, 0i64, 0i64),
         // A `Z` with anything behind it is not a UTC designator.
         Some(_) => return None,
         // No designator at all: treated as UTC rather than refused, because a naive
         // local stamp is still a stamp and the alternative is "no conflict" for a record
         // whose server wrote a local time.
-        None => match rest.rsplit_once(['+', '-']) {
-            Some((time, offset)) if offset.len() == 5 => (time, parse_offset(offset)?),
-            _ => (rest, 0),
+        //
+        // ⚠ THE SIGN IS FOUND BY POSITION AND NOT BY SPLITTING. `rsplit_once(['+', '-'])`
+        // returns the text AFTER the separator, so the character that decided which half of
+        // the string it split on is consumed and gone — an offset with its sign consumed can
+        // only be applied in one direction, which is the defect this replaces.
+        None => match rest.rfind(['+', '-']) {
+            Some(index) if rest[index + 1..].len() == 5 => {
+                let (sign, minutes) = parse_offset(&rest[index..])?;
+                (&rest[..index], sign, minutes)
+            }
+            _ => (rest, 0, 0),
         },
     };
-    let (hour, minute, second) = split_clock(time)?;
+    let (hour, minute, second, millis) = split_clock(time)?;
     let days = days_from_civil(year, month, day)?;
-    let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second;
-    Some(seconds * 1_000 - offset * 60_000)
+    // ⚠ NO `checked_*` HERE AND THAT IS A CLAIM, not an omission: `split_three` bounds the
+    // year to RFC 3339's own `4DIGIT`, so `days` is at most 2,932,897 and `seconds * 1_000`
+    // at most ~2.5e14 — three orders of magnitude inside `i64::MAX`. The bound is what makes
+    // the arithmetic safe; removing it would make these multiplications unchecked overflow.
+    let local = (days * 86_400 + hour * 3_600 + minute * 60 + second).saturating_mul(1_000);
+    // An offset is ADDED to the local wall clock to reach UTC when it is behind us
+    // (`-05:00`) and subtracted when it is ahead (`+05:00`), which is `sign * minutes`.
+    local
+        .checked_sub(offset_sign.saturating_mul(offset_minutes.saturating_mul(60_000)))
+        .and_then(|utc| utc.checked_add(millis))
 }
 
-/// `HH:MM:SS` plus an optional fractional part, as `(hour, minute, second)`.
-fn split_clock(time: &str) -> Option<(i64, i64, i64)> {
-    let head = time.split('.').next().unwrap_or(time);
+/// `HH:MM:SS` plus an optional fractional part, as `(hour, minute, second, millis)`.
+///
+/// ⚠ THE FRACTION IS KEPT, because the conflict comparison reads these stamps and a
+/// dropped millisecond makes two stamps in the same second compare EQUAL — so a stale pull
+/// and a fresh local edit made in the same second tie, and which one wins is decided by
+/// the tie-break rather than by the clock. `.900` is 900 ms, `.5` is 500 (a fraction of a
+/// SECOND, not "5"), and a six-digit fraction truncates to whole milliseconds: a server
+/// emitting microseconds still lands on the same instant to the precision every `*_at`
+/// column stores.
+fn split_clock(time: &str) -> Option<(i64, i64, i64, i64)> {
+    let (head, fraction) = match time.split_once('.') {
+        Some((head, fraction)) => (head, Some(fraction)),
+        None => (time, None),
+    };
+    // A second `.` is not a fractional part.
+    if fraction
+        .map(|fraction| fraction.contains('.'))
+        .unwrap_or(false)
+    {
+        return None;
+    }
     let mut parts = head.split(':');
     let hour = parts.next().and_then(|part| part.parse::<i64>().ok())?;
     let minute = parts.next().and_then(|part| part.parse::<i64>().ok())?;
@@ -446,30 +485,82 @@ fn split_clock(time: &str) -> Option<(i64, i64, i64)> {
     if parts.next().is_some() || hour > 23 || minute > 59 || second > 60 {
         return None;
     }
-    Some((hour, minute, second))
+    let millis = match fraction {
+        None => 0,
+        // RFC 3339's `time-secfrac` is `"." 1*DIGIT`, so an empty or non-digit fraction is
+        // a malformed stamp rather than a zero.
+        Some(fraction) if fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) => {
+            return None;
+        }
+        Some(fraction) => {
+            // Take at most three digits and right-pad a short one, so `.5` scales to 500
+            // and `.123456` truncates to 123 rather than rounding to 124.
+            let taken: String = fraction.chars().take(3).collect();
+            let mut padded = taken;
+            while padded.len() < 3 {
+                padded.push('0');
+            }
+            padded.parse::<i64>().ok()?
+        }
+    };
+    Some((hour, minute, second, millis))
 }
 
-/// `±HH:MM` as MINUTES behind UTC, or `None` for anything else.
-fn parse_offset(offset: &str) -> Option<i64> {
-    let (hours, minutes) = offset.split_once(':')?;
+/// `±HH:MM` as `(sign, minutes)` — the SIGN is returned alongside the magnitude, because
+/// an offset with its sign consumed cannot be applied in the right direction.
+fn parse_offset(offset: &str) -> Option<(i64, i64)> {
+    let (sign, rest) = match offset.as_bytes().first() {
+        Some(b'+') => (1i64, &offset[1..]),
+        Some(b'-') => (-1i64, &offset[1..]),
+        _ => return None,
+    };
+    let (hours, minutes) = rest.split_once(':')?;
     let hours = hours.parse::<i64>().ok()?;
     let minutes = minutes.parse::<i64>().ok()?;
     if hours > 23 || minutes > 59 {
         return None;
     }
-    Some(hours * 60 + minutes)
+    Some((sign, hours * 60 + minutes))
 }
 
 /// `YYYY-MM-DD` as three numbers, or `None`.
+///
+/// ⚠ THE CALENDAR IS CHECKED, and the year is BOUNDED — both for the same reason: a
+/// `1..=31` day bound let `2026-02-30` parse to a finite instant a day or two out, which
+/// in `pulled < local` is either harmless or a slightly-wrong ordering and never the
+/// documented refusal. An unbounded year was worse: `days_from_civil` multiplied it in
+/// unchecked `i64` arithmetic. RFC 3339's `full-date` is `4DIGIT`, so `0..=9999` is both
+/// the standard's own bound and the bound that makes that arithmetic safe.
 fn split_three(date: &str, separator: char) -> Option<(i64, i64, i64)> {
     let mut parts = date.split(separator);
     let year = parts.next().and_then(|part| part.parse::<i64>().ok())?;
     let month = parts.next().and_then(|part| part.parse::<i64>().ok())?;
     let day = parts.next().and_then(|part| part.parse::<i64>().ok())?;
-    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    if parts.next().is_some()
+        || !(0..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || day < 1
+        || day > days_in_month(year, month)
+    {
         return None;
     }
     Some((year, month, day))
+}
+
+/// The length of `year-month` in days, leap years included.
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        // The Gregorian rule, in full: divisible by 4, except centuries, unless 400ths.
+        _ => {
+            if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
+                29
+            } else {
+                28
+            }
+        }
+    }
 }
 
 /// Days from 1970-01-01 to `y-m-d` — Howard Hinnant's `days_from_civil`, the

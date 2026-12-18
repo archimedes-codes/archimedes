@@ -506,6 +506,120 @@ fn an_unparseable_updated_at_is_no_conflict_and_never_infinitely_old() {
     );
 }
 
+/// ⚠ A SIGNED OFFSET MOVES THE INSTANT IN THE DIRECTION ITS SIGN SAYS, and a fractional
+/// second is not dropped.
+///
+/// The parse split the offset with `rsplit_once(['+', '-'])`, which CONSUMES the sign and
+/// then applied `seconds * 1_000 - offset * 60_000` unconditionally — so `-05:00` and
+/// `+05:00` moved the instant the same way, and east of UTC got the same wrong-signed
+/// treatment through the `+` arm. `1970-01-02T00:00:00-05:00` is 05:00 UTC on 2 January
+/// (104,400,000 ms) and the old parse answered 19:00 on 1 January (68,400,000 ms): a
+/// ten-hour error, in the unit the conflict comparison reads. A wrong-signed pulled stamp
+/// flips `pulled < local` in BOTH directions, so a stale pull could clobber a newer local
+/// edit and a fresh one could be refused as a conflict.
+///
+/// The fraction was dropped by `time.split('.').next()`, which mis-orders sub-second ties:
+/// a stale pull carrying the same second as a local edit but a LATER millisecond read as
+/// equal-or-older and won the write.
+#[test]
+fn a_signed_offset_and_a_fraction_move_the_instant_the_way_their_sign_and_value_say() {
+    // `-05:00` at midnight on 2 Jan is 05:00 UTC: 86,400,000 + 5 × 3,600,000.
+    assert_eq!(
+        rfc3339_to_epoch_millis("1970-01-02T00:00:00-05:00"),
+        104_400_000,
+        "a NEGATIVE offset is BEHIND UTC, so the instant moves FORWARD — the old parse \
+         subtracted the offset for both signs and put this 19:00 on 1 January"
+    );
+    // `+05:00` at midnight on 2 Jan is 19:00 UTC on 1 January.
+    assert_eq!(
+        rfc3339_to_epoch_millis("1970-01-02T00:00:00+05:00"),
+        68_400_000,
+        "a POSITIVE offset is AHEAD of UTC, so the instant moves BACK — and it must not be \
+         the same number the `-05:00` case answers"
+    );
+    assert_ne!(
+        rfc3339_to_epoch_millis("1970-01-02T00:00:00-05:00"),
+        rfc3339_to_epoch_millis("1970-01-02T00:00:00+05:00"),
+        "the two signs are different instants, and one number for both is the defect"
+    );
+    // A zero offset stays exactly as it was, so the fix cannot be "flip the subtraction".
+    assert_eq!(
+        rfc3339_to_epoch_millis("1970-01-02T00:00:00+00:00"),
+        86_400_000,
+        "a zero offset is UTC either way"
+    );
+    assert_eq!(
+        rfc3339_to_epoch_millis("1970-01-02T00:00:00Z"),
+        86_400_000,
+        "and so is `Z`, which is the same instant as `+00:00`"
+    );
+
+    // The fraction, at the three precisions a server plausibly emits.
+    assert_eq!(
+        rfc3339_to_epoch_millis("1970-01-01T00:00:00.900Z"),
+        900,
+        "milliseconds survive"
+    );
+    assert_eq!(
+        rfc3339_to_epoch_millis("1970-01-01T00:00:00.5Z"),
+        500,
+        "a one-digit fraction is a fraction of a SECOND, not 500 ms by accident — `.5` is \
+         half a second"
+    );
+    assert_eq!(
+        rfc3339_to_epoch_millis("1970-01-01T00:00:00.123456Z"),
+        123,
+        "a six-digit fraction truncates to whole milliseconds rather than refusing"
+    );
+    // And the ordering claim the fraction exists for: same second, later millisecond.
+    assert!(
+        rfc3339_to_epoch_millis("1970-01-01T00:00:01.500Z")
+            > rfc3339_to_epoch_millis("1970-01-01T00:00:01.499Z"),
+        "two stamps in the same second but different milliseconds ORDER — that is the \
+         comparison a conflict rule makes"
+    );
+}
+
+/// ⚠ A DATE THIS CALENDAR DOES NOT HAVE IS A REFUSAL, and a refusal lands in the
+/// documented `i64::MAX` arm rather than producing a finite timestamp.
+///
+/// The day bound was `1..=31` for every month, so `2026-02-30` parsed to a finite instant
+/// a day or two out; the year was unbounded, so `days_from_civil`'s multiplications ran in
+/// unchecked `i64` arithmetic on an absurd one. Neither is reachable from a stamp lever
+/// emits, which is why this is a hardening fix and not a data-loss one — but the parse's
+/// own doc claims it "refuses everything else", and these two inputs were the two it did
+/// not refuse.
+#[test]
+fn a_date_the_calendar_does_not_have_is_refused_rather_than_finite() {
+    for stamp in [
+        "2026-02-30T00:00:00Z",
+        "2026-02-29T00:00:00Z", // 2026 is not a leap year
+        "2026-04-31T00:00:00Z", // April has 30 days
+        "2026-13-01T00:00:00Z",
+        "2026-00-10T00:00:00Z",
+        "2026-01-00T00:00:00Z",
+        "99999999999999999999-01-01T00:00:00Z", // does not even parse as i64
+        "292277022656-12-31T00:00:00Z",         // overflows the arithmetic below
+    ] {
+        assert_eq!(
+            rfc3339_to_epoch_millis(stamp),
+            i64::MAX,
+            "{stamp:?} is refused into the documented failure arm"
+        );
+    }
+    // The leap-year rules still ACCEPT the dates that are real.
+    assert_eq!(
+        rfc3339_to_epoch_millis("2024-02-29T00:00:00Z"),
+        1_709_164_800_000,
+        "2024 IS a leap year, so 29 February is a real date and must still parse"
+    );
+    assert_eq!(
+        rfc3339_to_epoch_millis("2026-12-31T23:59:59Z"),
+        1_798_761_599_000,
+        "the last second of the year still parses"
+    );
+}
+
 // ── the park ───────────────────────────────────────────────────────────────
 
 /// ⚠ A MISSING PARENT IS PARKED, and a LATER CYCLE APPLIES it once the parent lands. The
