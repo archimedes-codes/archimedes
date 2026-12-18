@@ -99,13 +99,9 @@ async fn an_exhausted_budget_in_one_prompt_does_not_starve_the_next_prompt() {
         "prompt 1's empty turn retried on attempt 2, got {first_kinds:?}"
     );
     assert!(
-        first.iter().any(|e| matches!(
-            e,
-            RpcEvent::auto_retry_end {
-                success: false,
-                ..
-            }
-        )),
+        first
+            .iter()
+            .any(|e| matches!(e, RpcEvent::auto_retry_end { success: false, .. })),
         "prompt 1's exhausted budget fails LOUDLY, got {first_kinds:?}"
     );
 
@@ -142,13 +138,9 @@ async fn an_exhausted_budget_in_one_prompt_does_not_starve_the_next_prompt() {
          {second_kinds:?}"
     );
     assert!(
-        !second.iter().any(|e| matches!(
-            e,
-            RpcEvent::auto_retry_end {
-                success: false,
-                ..
-            }
-        )),
+        !second
+            .iter()
+            .any(|e| matches!(e, RpcEvent::auto_retry_end { success: false, .. })),
         "prompt 2 emits no failure close of its own, got {second_kinds:?}"
     );
     assert!(
@@ -225,7 +217,9 @@ async fn a_clean_prompt_does_not_report_a_previous_prompts_pending_retry() {
          retried, got {second_kinds:?}"
     );
     assert!(
-        !second.iter().any(|e| matches!(e, RpcEvent::auto_retry_end { .. })),
+        !second
+            .iter()
+            .any(|e| matches!(e, RpcEvent::auto_retry_end { .. })),
         "prompt 2 emits NO `auto_retry_end` at all: prompt 1's pending report \
          must not ride into this prompt. A `success: true` here is the old \
          pending `reported` state announcing \"Retry succeeded\" for a retry \
