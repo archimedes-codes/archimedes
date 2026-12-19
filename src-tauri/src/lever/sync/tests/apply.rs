@@ -381,6 +381,19 @@ fn a_local_row_newer_than_the_pulled_one_wins_and_is_marked_dirty() {
     let card = db
         .create_task(SPACE, "Local card", None, Some("todo"))
         .expect("a task writes");
+    // THE LOCAL DIRTY MARKER for the very row this test conflicts on — the row a
+    // REAL local edit leaves in the queue. ⚠ THE MARKER'S PRESENCE IS THE POINT of
+    // the assertion below under the positive ack set: a conflict's id IS cleared
+    // (the pulled copy is spent, the local version was just re-marked), and the
+    // row that survives the clear is the conflict arm's OWN mark — an UPSERT onto
+    // the same record id, written inside the arm, read back after the call's last
+    // statement. Without a pre-seeded marker the old filter's clear and the new
+    // ack set's clear are indistinguishable here, and the pin would be vacuous.
+    let pre_record =
+        crate::storage::task_record_id(SPACE, &card.id).expect("the card has a record id");
+    let pre_marker = crate::storage::LeverMarker::of(&pre_record, RecordKind::Task);
+    db.mark_dirty(&pre_marker)
+        .expect("the pre-seeded marker writes");
     // THE LOCAL CLOCK, moved forward past anything a 2026 record could carry.
     let future = 1_900_000_000_000i64;
     {
@@ -445,6 +458,14 @@ fn a_local_row_newer_than_the_pulled_one_wins_and_is_marked_dirty() {
     // marker under and the id `split_record_id` can read back: the bare `tsk_<uuid>` is an
     // UNKNOWN KIND to that function, so a marker under it is a marker nothing can act on and
     // the "recovery is a MARK" the doc promises would not happen.
+    //
+    // ⚠ THE QUEUE IS READ **BEFORE** THE CALL'S OWN CLEAR, and the reason is the ack set's
+    // new shape: a conflict's id IS acknowledged (the pulled copy is spent, the local
+    // version was just re-marked inside the arm), so the call's last statement clears the
+    // row the mark just wrote — the mark's job is the NEXT cycle's push, and this read is
+    // the witness that the mark happened. The old `landed` filter cleared the same id and
+    // the read saw the same row for the same reason; what the pin below now proves is the
+    // MARK (the arm wrote it under the record id), not the clear.
     let taken = db.take_dirty(10).expect("the queue reads");
     assert!(
         taken
@@ -1173,5 +1194,140 @@ async fn a_storage_level_writer_failure_propagates_and_the_cursor_stays_behind_t
         "⚠ AND THE STORED CURSOR IS BEHIND THE PAGE: the next cycle re-fetches this \\
          record and re-applies the page — replay is safe because every writer is an \\
          idempotent UPSERT on its own key"
+    );
+}
+
+/// ⚠ A REFUSED RECORD STAYS DIRTY — `clear_dirty` acknowledges only the records the
+/// writer actually ACTED ON, and the function's own rule says so in as many words:
+/// "a record that was REFUSED stays dirty, so a later cycle tries it again."
+///
+/// THE ACK BUG this pin stands against: the `landed` filter was "not conflicted AND
+/// not parked" and NOTHING else, so a record that hit `Ok(ApplyWrite::Rejected)` —
+/// or a tombstone that acted on nothing — was STILL in `opened` and STILL cleared.
+/// Two loss mechanisms ride on that: a refused record that was ALSO a local dirty
+/// row loses its marker with no local version to push back out (a lost local
+/// edit); a refused TOMBSTONE loses its marker leaving the tombstoned row live
+/// locally to be pushed again — the resurrection this file exists to prevent.
+///
+/// ⚠ DISTINCT FROM THE PROPAGATION FIX (finding 25): that one stops the CURSOR when
+/// storage ERRS; this one fixes the ACK SET, which fails even on a clean `Ok` page
+/// — a `Rejected` record is a SUCCESSFUL call that did nothing, and no `Err` ever
+/// reaches `clear_dirty` for it. The fix is the positive set: acknowledged ids come
+/// only from arms that acted — `applied` (Written) — plus CONFLICT ids deliberately
+/// (the pulled copy is spent and the local version was marked dirty).
+#[test]
+fn a_refused_record_stays_dirty_and_only_the_acted_upon_records_are_cleared() {
+    let (_dir, db) = fresh();
+    let key = test_key();
+
+    // (1) THE REFUSAL: a `session` record whose payload is a TOMBSTONE that acted
+    // on nothing — the row it names was already gone. `apply_tombstone` ANSWERS
+    // `Ok(ApplyWrite::Rejected)` ("the row this tombstone names is already gone"),
+    // and `apply_pulled`'s open loop counts it `refused` and continues. This is the
+    // arm the loss mechanism is worst on: the residue is a tombstoned row's queue
+    // marker, and clearing it leaves the row live locally to be pushed again — the
+    // resurrection this file exists to prevent.
+    //
+    // ⚠ THE REACHABILITY NOTE THIS FIXTURE CARRIES: the six writers' own
+    // `Ok(ApplyWrite::Rejected)` arm ("a key column absent or of the wrong type")
+    // is NOT reachable through the corpus as it stands — every writer extracts its
+    // cells with `text(…)?`, which propagates the `DbError` (the finding-25 class,
+    // now fatal), and `apply_stage` UPSERTs without building the cells' record id.
+    // The tombstone-refusal is the reachable member of the same `refused` class,
+    // and the load-bearing assertion below is the QUEUE: under the old `landed`
+    // filter this record's marker was cleared even though nothing acted on it.
+    let refused_id =
+        crate::storage::session_record_id("arch_already_gone").expect("the tombstone's id builds");
+    let envelope = crate::lever::schema::tombstone(RecordKind::Session, &["", "arch_already_gone"]);
+    let plaintext = serde_json::to_vec(&envelope).expect("the envelope serialises");
+    let nonce = crate::lever::sync::fresh_nonce();
+    let aad = crate::lever::crypto::build_record_aad(USER, &refused_id);
+    let blob = crate::lever::crypto::seal(&key, &nonce, &aad, plaintext.as_slice())
+        .expect("the tombstone seals");
+    let refused = crate::lever::client::types::PulledRecord {
+        record_id: refused_id.clone(),
+        payload: base64::engine::general_purpose::STANDARD.encode(blob),
+        version: 1,
+        updated_at: "2026-12-16T00:00:00Z".to_string(),
+    };
+
+    // (2) A LOCAL DIRTY MARKER for the very same record — the shape the loss rides
+    // on: a record that is BOTH unappliable here and pending a local push.
+    let marker = crate::storage::LeverMarker::of(&refused_id, RecordKind::Session);
+    db.mark_dirty(&marker)
+        .expect("the pre-seeded marker writes");
+
+    // (3) AND ONE RECORD THAT DOES LAND, on the same page, so the assertion is
+    // about the SET and not about "everything stays dirty". ⚠ THE LANDER IS A
+    // TOMBSTONE WHOSE DELETE LANDS, and that is deliberate: a `Written` record's id
+    // was never in `opened`, so a Written-only fixture would pass the OLD filter
+    // vacuously (nothing to clear) — a delete that acted carries its id in
+    // `deleted_records` and is the one arm whose id IS in the queue's vocabulary.
+    // (The `applied` count therefore stays 0 here; the acted-upon set is proven by
+    // the delete clearing and the refusal not.)
+    db.record_session(&SessionInfo {
+        session_id: "arch_landing_row".to_string(),
+        cwd: SPACE.into(),
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("the landing row writes");
+    let landing_id =
+        crate::storage::session_record_id("arch_landing_row").expect("the landing row's id");
+    let landing_envelope =
+        crate::lever::schema::tombstone(RecordKind::Session, &["", "arch_landing_row"]);
+    let landing_plaintext = serde_json::to_vec(&landing_envelope).expect("it serialises");
+    let landing_nonce = crate::lever::sync::fresh_nonce();
+    let landing_aad = crate::lever::crypto::build_record_aad(USER, &landing_id);
+    let landing_blob = crate::lever::crypto::seal(
+        &key,
+        &landing_nonce,
+        &landing_aad,
+        landing_plaintext.as_slice(),
+    )
+    .expect("the landing tombstone seals");
+    let landing = crate::lever::client::types::PulledRecord {
+        record_id: landing_id.clone(),
+        payload: base64::engine::general_purpose::STANDARD.encode(landing_blob),
+        version: 1,
+        updated_at: "2026-12-16T00:00:00Z".to_string(),
+    };
+
+    let mut page = vec![refused, landing];
+    page.reverse(); // kind order re-sorts; the reversal proves the filter is a SET
+    let outcome = apply_pulled(&db, USER, &key, &page).expect("the page applies cleanly");
+
+    assert_eq!(
+        outcome.refused, 1,
+        "the tombstone that acted on nothing is refused — the residue is HERE on \
+         purpose: a delete that landed nowhere is a refusal, not a skip"
+    );
+    assert_eq!(
+        outcome.deleted, 1,
+        "… and the tombstone whose row WAS there deleted it on the SAME page"
+    );
+    assert_eq!(
+        outcome.deleted_records,
+        vec![landing_id.clone()],
+        "the landed delete names the row it deleted"
+    );
+
+    let queue = db.take_dirty(i64::MAX).expect("the queue reads");
+    let queue_ids: Vec<&str> = queue.iter().map(|(id, _)| id.as_str()).collect();
+    assert!(
+        queue_ids.contains(&refused_id.as_str()),
+        "⚠ THE REFUSED RECORD'S MARKER IS STILL THERE — a refusal is not an \
+         acknowledgement, and clearing it lost the local edit with no version to \
+         push back out. Queue: {queue_ids:?}"
+    );
+    assert!(
+        !queue_ids.contains(&landing_id.as_str()),
+        "… while the record whose DELETE LANDED was cleared — the ack set is the \
+         acted-upon set, not the whole page. Queue: {queue_ids:?}"
     );
 }

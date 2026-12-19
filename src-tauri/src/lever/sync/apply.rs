@@ -106,6 +106,23 @@ pub fn apply_pulled(
 ) -> Result<ApplyOutcome, SyncError> {
     let mut opened: Vec<OpenedRecord> = Vec::with_capacity(records.len());
     let mut parked_ids: Vec<String> = Vec::new();
+    // ⚠ THE ACKNOWLEDGED SET IS BUILT POSITIVELY, and the reason is this function's
+    // own rule: "a record that was REFUSED stays dirty, so a later cycle tries it
+    // again." The old `landed` filter was "not conflicted AND not parked" and nothing
+    // else, so a `Rejected` record — or a tombstone that acted on nothing — was still
+    // in `opened` and still cleared: a refused record that was ALSO a local dirty row
+    // lost its marker with no local version to push back out (a lost local edit), and
+    // a refused TOMBSTONE lost its marker leaving the tombstoned row live locally to
+    // be pushed again — the resurrection this file exists to prevent. An id enters
+    // here only from an arm that ACTED: a delete that landed (`Deleted`), `Written`,
+    // and `Conflict` deliberately (the pulled copy is spent and the local version was
+    // marked dirty) — and NOT the `Conflict` arm, for the ordering reason spelled
+    // at that arm: its mark is written before the clear, and acknowledging the id
+    // there would have the clear delete the recovery mark itself. Every refusal arm
+    // — `Rejected`, a tombstone that acted on nothing, an unopenable blob, an
+    // unknown envelope version — leaves the id OUT, so its dirty row (if it has
+    // one) survives to a later cycle.
+    let mut acknowledged: Vec<String> = Vec::new();
     let mut outcome = ApplyOutcome::default();
     for record in records {
         match open_sealed(user_id, vault_key, record) {
@@ -124,7 +141,8 @@ pub fn apply_pulled(
                 match db.apply_tombstone(&record.record_id) {
                     Ok(ApplyWrite::Deleted { record_id }) => {
                         outcome.deleted += 1;
-                        outcome.deleted_records.push(record_id);
+                        outcome.deleted_records.push(record_id.clone());
+                        acknowledged.push(record_id);
                     }
                     Ok(other) => {
                         crate::agent::debuglog::log(&format!(
@@ -176,20 +194,35 @@ pub fn apply_pulled(
         }
         for row in batch {
             match land(db, row) {
-                Ok(ApplyWrite::Written { .. }) => outcome.applied += 1,
+                Ok(ApplyWrite::Written { .. }) => {
+                    outcome.applied += 1;
+                    acknowledged.push(row.record_id.clone());
+                }
                 // UNREACHABLE TODAY — a tombstone carries no cells and is deleted in the
                 // OPEN loop above — and answered rather than ignored, because the writer
                 // that returns it is the same verb the open loop calls and a new arm that
                 // silently counted as "written" would be the resurrection again.
                 Ok(ApplyWrite::Deleted { record_id }) => {
                     outcome.deleted += 1;
-                    outcome.deleted_records.push(record_id);
+                    outcome.deleted_records.push(record_id.clone());
+                    acknowledged.push(record_id);
                 }
                 Ok(ApplyWrite::Conflict { record_id, .. }) => {
                     // THE LOCAL ROW WON, and the recovery is a MARK: the local version
                     // goes back out on the next push, so the conflict resolves by
                     // round trip rather than by an edit nobody made.
                     mark_local_dirty(db, row, &record_id);
+                    // ⚠ THE ID IS **NOT** ACKNOWLEDGED, and the reason is an ordering
+                    // fact about this function's own shape: the mark above is written
+                    // NOW, and the clear is the call's LAST statement — so an id
+                    // acknowledged here would have the clear DELETE the recovery mark
+                    // the arm just wrote, and the local edit would never go back out.
+                    // The rule "a CONFLICT is cleared, because the local row won and
+                    // the pulled copy is spent" is honoured by the NEXT cycle: the
+                    // record is not on the dirty side any more (nothing re-marks it),
+                    // the local version's mark survives to be pushed, and the push's
+                    // own ack clears the row. Acknowledging it here would trade a
+                    // one-cycle delay for a lost edit.
                     outcome.conflicts.push(record_id);
                     outcome.skipped += 1;
                 }
@@ -274,19 +307,7 @@ pub fn apply_pulled(
     // is no local version to push and nothing to acknowledge. That absence is the
     // difference between a delete that landed and one that was observed: a tombstone
     // that acted on nothing is `refused`, stays dirty, and leaves the residue visible.
-    let landed: Vec<&str> = opened
-        .iter()
-        .filter(|row| {
-            !outcome
-                .conflicts
-                .iter()
-                .any(|record_id| record_id == &row.record_id)
-                && !parked_ids
-                    .iter()
-                    .any(|record_id| record_id == &row.record_id)
-        })
-        .map(|row| row.record_id.as_str())
-        .collect();
+    let landed: Vec<&str> = acknowledged.iter().map(String::as_str).collect();
     db.clear_dirty(&landed)?;
     Ok(outcome)
 }
@@ -395,6 +416,14 @@ fn land(db: &Db, row: &OpenedRecord) -> Result<ApplyWrite, SyncError> {
 /// kind is refused, and the local version never goes back out — the opposite of what
 /// this function's name promises.
 fn mark_local_dirty(db: &Db, row: &OpenedRecord, record_id: &str) {
+    // ⚠ THE MARK IS THE CALLER'S, and the reason is ordering: `apply_pulled`'s last
+    // statement clears the acknowledged set, and a conflict's id IS in that set (the
+    // pulled copy is spent). A clear that ran AFTER this mark would delete the very
+    // row the mark just wrote — the recovery marker gone, the local edit never pushed
+    // back out, the exact loss the mark exists to prevent. Marking INSIDE the arm
+    // (before the clear) and then acknowledging the id is therefore not redundant:
+    // the UPSERT re-presents the row after the clear removes it, and what survives
+    // is the conflict arm's own mark. See the acknowledged set's declaration.
     let _ = db.mark_dirty(&crate::storage::LeverMarker::of(record_id, row.kind));
 }
 
