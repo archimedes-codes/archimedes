@@ -369,14 +369,19 @@ fn a_pulled_stage_and_session_write_their_content_and_not_their_layout() {
 
 // ── the producers: the nine writers ──────────────────────────────────────────
 
-/// ⚠ EVERY LOCAL WRITE ON EVERY ONE OF THE SIX TABLES PRODUCES A `lever_dirty` ROW —
-/// including the two the plan's first draft missed, `reorder_tasks` and `set_task_tags`.
+/// ⚠ EVERY LOCAL WRITE THAT OTHER DEVICES CAN USE PRODUCES A `lever_dirty` ROW —
+/// including the one the plan's first draft missed, `set_task_tags`, and EXCLUDING
+/// `reorder_tasks`, which used to mark too and was unmarked deliberately: a marker
+/// carries no ordering (the sealed payload has no `sort_order` cell and the pull
+/// never writes one), and the push-before-pull cycle would ship the reordered card's
+/// stale local body over another device's newer edit. Pinned negative-side by
+/// `a_sort_only_reorder_marks_nothing_dirty` in `tests/lever_dirty.rs`.
 ///
 /// ONE TEST AND NOT NINE, because the claim is a SET: a producer that was forgotten is a
 /// row missing from the set, and nine tests that each assert one id would each pass while
 /// the eighth writer stayed unmarked.
 #[test]
-fn every_local_write_produces_a_dirty_row_including_the_reorder_and_the_tags() {
+fn every_local_write_produces_a_dirty_row_and_the_reorder_deliberately_does_not() {
     let (_dir, db) = fresh();
     db.create_stage(SPACE, "todo", "To do", None)
         .expect("a stage writes");
@@ -420,8 +425,10 @@ fn every_local_write_produces_a_dirty_row_including_the_reorder_and_the_tags() {
     db.move_task(SPACE, &second.id, "doing", MoveAuthor::Person)
         .expect("the second move writes");
 
-    // (4) `reorder_tasks` — ⚠ MANY ROWS IN ONE STATEMENT, and EVERY one is marked. A
-    // marker per call would mark one row the reorder never touched.
+    // (4) `reorder_tasks` — ⚠ THE ONE WRITE HERE THAT MARKS NOTHING, ON PURPOSE: the
+    // reorder rewrites `sort_order` ONLY, and no marker can carry ordering, so the
+    // push would carry stale bodies. The call still runs (the fixture keeps covering
+    // that a reorder succeeds and the take below proves it added no marker).
     db.reorder_tasks(SPACE, "doing", &[second.id.clone(), first.id.clone()])
         .expect("a reorder writes");
 
@@ -492,11 +499,26 @@ fn every_local_write_produces_a_dirty_row_including_the_reorder_and_the_tags() {
     for (record_id, kind) in &expected {
         assert!(
             got.iter()
-                .any(|(id, got_kind)| id == record_id && got_kind == kind),
+                .any(|(id, got_kind)| id == record_id && *got_kind == *kind),
             "`{record_id}` as {kind:?} is missing from the dirty set — a writer that lands \
              and does not mark is an edit no second device ever hears about. Got: {got:?}"
         );
     }
+    // (4) the negative half, on the SAME queue: `a_sort_only_reorder_marks_nothing_dirty`
+    // in `tests/lever_dirty.rs` pins that a reorder marks nothing AT ALL, so the claim here is
+    // only that the queue holds no EXTRA task rows beyond the two creates — a marker
+    // re-added under the reorder would hide inside (1)'s expected ids.
+    let task_rows: Vec<_> = got
+        .iter()
+        .filter(|(_, kind)| *kind == RecordKind::Task)
+        .collect();
+    assert_eq!(
+        task_rows.len(),
+        2,
+        "exactly the two created cards are dirty — the reorder ran over both of them and \
+         must not have marked either (the marker carries no ordering and the \
+         push-before-pull cycle would clobber another device's newer edit). Got: {got:?}"
+    );
     assert!(
         got.len() >= expected.len(),
         "every marked row is in the queue — got {} rows for {} expected",
