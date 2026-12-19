@@ -215,6 +215,23 @@ fn sentence_for(
             .as_ref()
             .map(|d| format!("`{}`", d.slug))
             .unwrap_or_else(|| "the next column".to_string());
+        // THE DEFERRAL, and it is read AHEAD of the `reason` match because `deferred` is
+        // not a reason: a `keep` / `compact` CLAIM decides `advance: true` and carries
+        // the transition out at turn settle instead of here — `advise.rs`'s `is_claim`
+        // arm returns BEFORE the step, and `taskLaunch.ts`'s `consumeAdvanceAdvice`
+        // stands down on `advice?.deferred`. Falling through to the catch-all below would
+        // report a move that was explicitly deferred as one that happened, which is the
+        // failure this header exists to prevent: a model that does not know has been
+        // measured to try the move again through `move_task`, and the forward gate then
+        // refuses it. The mode is in the sentence because the two deferrals are different
+        // handoffs — `keep` reuses this Session, `compact` carries a summary across.
+        if advice.deferred {
+            return format!(
+                "this Session is marked done; its {} handoff to {label} is queued and \
+                 will be carried out when the turn settles",
+                advice.session_mode
+            );
+        }
         // Two reasons arrive with `advance: true`, and only the second earns the hedge.
         // The catch-all is deliberate: a reason this file has never seen on a verdict
         // that says the card MOVED still gets the true sentence — it moved to `label` —
@@ -308,6 +325,7 @@ mod tests {
     //! regions beside its children).
 
     use super::*;
+    use crate::storage::StageRow;
 
     /// A refusal-shaped advice carrying `reason` and nothing else interesting —
     /// every other field holds what a refusal carries anyway, so the table under
@@ -327,6 +345,8 @@ mod tests {
             // value every `advance: false` arm in `advise.rs` answers with.
             starts_nothing: false,
             session_mode: "new".to_string(),
+            // THE FIELD THE DEFERRED ARM BELOW FLIPS. A refusal is never deferred, so
+            // it stays `false` here and the arm under test is the only variable.
             deferred: false,
             follow_up_action_id: None,
         }
@@ -375,6 +395,77 @@ mod tests {
              Session is not linked to a card, so nothing moved on the board",
             "`unlinked` is the ONE arm that may say the Session has no card"
         );
+    }
+
+    /// THE DEFERRAL, and the reason this arm exists: on a `keep` / `compact` edge the
+    /// CLAIM door decides `advance: true` and `deferred: true` and carries the
+    /// transition out LATER, at turn settle — `advise.rs`'s `is_claim` arm returns
+    /// before the step, and `taskLaunch.ts`'s `consumeAdvanceAdvice` stands down on
+    /// `advice?.deferred`. The sentence used to read `advice.deferred` for nobody, so
+    /// this case fell to the `advance: true` catch-all and told the model its card had
+    /// advanced to `research` when nothing had moved yet — the exact claim this
+    /// function's header says a model acts on by trying the move again through
+    /// `move_task`, which the forward gate then refuses.
+    ///
+    /// Both deferred modes are pinned, because the mode is in the sentence: `keep`
+    /// reuses the Session and `compact` carries a summary across, and a sentence that
+    /// named neither would leave the model unable to tell which handoff is queued.
+    #[test]
+    fn a_deferred_handoff_is_reported_as_queued_and_not_as_a_card_that_moved() {
+        // The two DEFERRABLE modes, spelled here rather than imported: they are the
+        // strings `advise.rs`'s `is_claim` arm compares against, and a literal in a test
+        // is the right place for them — a test that resolved the mode through a const
+        // would keep passing if the const's value moved.
+        for mode in ["keep", "compact"] {
+            let mut deferred = refused("advanced");
+            deferred.advance = true;
+            deferred.deferred = true;
+            deferred.session_mode = mode.to_string();
+            deferred.destination = Some(stage_row("research"));
+
+            let text = sentence_for("sess-1", true, None, &deferred);
+
+            assert_ne!(
+                text, "this Session is marked done and its card advanced to `research`",
+                "`{mode}`: the deferred sentence must DIFFER from the one that says the \
+                 card advanced — the transition is queued for turn settle, not done"
+            );
+            assert!(
+                text.contains("queued"),
+                "`{mode}`: the sentence says the handoff is QUEUED; got {text}"
+            );
+            assert!(
+                text.contains(mode),
+                "`{mode}`: the sentence names the handoff mode it is carrying; got {text}"
+            );
+            assert!(
+                text.contains("research"),
+                "`{mode}`: and still names the column the handoff is headed to; got {text}"
+            );
+            assert!(
+                !text.contains("advanced to"),
+                "`{mode}`: and never claims the card moved; got {text}"
+            );
+        }
+    }
+
+    /// The one field of a `StageRow` this table reads: `sentence_for` names the
+    /// destination by `slug` and nothing else on the row.
+    fn stage_row(slug: &str) -> StageRow {
+        StageRow {
+            space_path: "/exec/session".to_string(),
+            slug: slug.to_string(),
+            label: "Research".to_string(),
+            sort_order: 1,
+            on_enter: "none".to_string(),
+            on_enter_skill: None,
+            next_slugs: None,
+            auto: false,
+            prompt_prefix: None,
+            position_x: None,
+            position_y: None,
+            next_outcomes: None,
+        }
     }
 
     /// A `None` bound is not a zero bound. The `ceiling_usd` arm already omits its

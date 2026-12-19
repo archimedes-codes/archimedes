@@ -190,6 +190,27 @@ fn validate_action_kind(kind: &str) -> Result<&str, BoardError> {
     }
 }
 
+/// Refuses a caller-supplied id repeated in one replace payload, BEFORE anything is
+/// written. `id` is the PRIMARY KEY on both graph tables and `replace_workflow_graph`
+/// takes it verbatim, so a repeat is the one failure a caller can produce on purpose —
+/// and the sentence names the id, which a `UNIQUE constraint failed` from the second
+/// INSERT does not.
+fn reject_duplicate_ids<'a>(
+    ids: impl Iterator<Item = &'a str>,
+    table: &str,
+) -> Result<(), BoardError> {
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    for id in ids {
+        if !seen.insert(id) {
+            return Err(BoardError::InvalidWorkflow(format!(
+                "duplicate {table} id `{id}` in one replace payload — every id must be \
+                 unique, or left unset so one is generated"
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn edge_row_from(row: &Row<'_>) -> rusqlite::Result<WorkflowEdgeRow> {
     Ok(WorkflowEdgeRow {
         id: row.get(0)?,
@@ -775,6 +796,29 @@ impl Db {
         Ok(())
     }
 
+    /// Replaces a Space's whole edge + action set with `actions` / `edges`.
+    ///
+    /// THE DELETES AND THE INSERTS ARE ONE TRANSACTION, and that is the whole
+    /// method's shape rather than a detail: this verb deletes a Space's graph BEFORE
+    /// it has written anything, so a payload that fails part-way through the insert
+    /// loops would leave the Space with zero edges and zero actions — the graph GONE,
+    /// not merely un-updated. `board.rs::reorder_tasks` states the same rule for the
+    /// same reason: a rejection inside the transaction is what makes the call atomic.
+    ///
+    /// Caller-supplied DUPLICATE ids are refused before the loop for a second reason.
+    /// `id` is the PRIMARY KEY and is taken verbatim, so a repeated id is the failure
+    /// mode a caller can actually produce, and it used to surface as a bare
+    /// `UNIQUE constraint failed` from the SECOND insert — after the deletes. Refusing
+    /// it here makes the common case a clean refusal that names the id, with nothing
+    /// rolled back; the transaction is what covers every OTHER mid-loop failure.
+    ///
+    /// The transaction half has NO test, and that is MEASURED rather than assumed: this
+    /// schema carries no CHECK constraint and no range rule (`mod.rs`'s `gate` comments
+    /// argue that per column), the two `NOT NULL` columns a payload can reach accept the
+    /// empty string, and a REAL column stores a NaN — so no payload the wire can spell
+    /// drives an INSERT between the deletes and the commit to fail. A `NOT NULL`, a
+    /// foreign key or a CHECK added above this method is what a rollback test would need,
+    /// and that test would have to add the rule first.
     pub fn replace_workflow_graph(
         &self,
         space_path: &str,
@@ -789,13 +833,16 @@ impl Db {
             validate_endpoint_kind(&e.target_kind)?;
             validate_session_mode(&e.session_mode)?;
         }
+        reject_duplicate_ids(actions.iter().filter_map(|a| a.id.as_deref()), "action")?;
+        reject_duplicate_ids(edges.iter().filter_map(|e| e.id.as_deref()), "edge")?;
 
-        let guard = self.conn.lock().expect("db mutex poisoned");
-        guard.execute(
+        let mut guard = self.conn.lock().expect("db mutex poisoned");
+        let tx = guard.transaction()?;
+        tx.execute(
             "DELETE FROM workflow_edges WHERE space_path = ?1",
             params![space_path],
         )?;
-        guard.execute(
+        tx.execute(
             "DELETE FROM workflow_actions WHERE space_path = ?1",
             params![space_path],
         )?;
@@ -804,7 +851,7 @@ impl Db {
             let id =
                 a.id.clone()
                     .unwrap_or_else(|| format!("act_{}", Uuid::new_v4()));
-            guard.execute(
+            tx.execute(
                 "INSERT INTO workflow_actions \
                  (id, space_path, kind, label, config_json, position_x, position_y) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -824,7 +871,7 @@ impl Db {
             let id =
                 e.id.clone()
                     .unwrap_or_else(|| format!("edg_{}", Uuid::new_v4()));
-            guard.execute(
+            tx.execute(
                 "INSERT INTO workflow_edges \
                  (id, space_path, source_kind, source_id, source_port, target_kind, target_id, \
                   sort_order, auto, outcome, session_mode) \
@@ -845,11 +892,16 @@ impl Db {
             )?;
         }
 
-        let stages = load_stages_on(&guard, space_path)?;
+        let stages = load_stages_on(&tx, space_path)?;
         for s in &stages {
-            sync_stage_mirror_on(&guard, space_path, &s.slug)?;
+            sync_stage_mirror_on(&tx, space_path, &s.slug)?;
         }
 
+        // COMMITTED BEFORE the guard is dropped, and the drop is not optional: the
+        // mutex is not reentrant, so `get_workflow_graph` below acquires it again. An
+        // uncommitted `tx` also rolls back on drop, which would answer the caller with
+        // a graph it never wrote.
+        tx.commit()?;
         drop(guard);
         self.get_workflow_graph(space_path)
     }
