@@ -153,3 +153,8 @@ mod workflow_v2;
 // The RULES and the loop RUN — the second subject child of `db/workflow_v2.rs`, split
 // when this child crossed the test class's 1,000-code-line gate. ADR 0113's mirror rule.
 mod workflow_v2_rules;
+// The THIRD subject child, mirroring `db/workflow_v2_loop.rs` by name: the loop run's
+// COST COUNTER. It exists as its own child because the path it pins — a step carrying a
+// card identity — is the one both siblings above left unexercised, which is how a read
+// that could not execute shipped green. See that file's header.
+mod workflow_v2_loop;

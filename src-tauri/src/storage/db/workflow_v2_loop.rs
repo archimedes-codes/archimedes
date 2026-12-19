@@ -187,12 +187,70 @@ pub(super) fn credit_workflow_loop_task_on(
     .map_err(BoardError::from)
 }
 
+/// The card's cumulative spend, folded from the Sessions LINKED to it — the same
+/// figure the board renders as a card's cost, read here as a bound.
+///
+/// WHY A FOLD AND NOT A COLUMN. The read that stood here selected
+/// `tasks.cost_usd`, a column `tasks` has never had: `SCHEMA`'s `CREATE TABLE
+/// IF NOT EXISTS tasks` ends at `tags`, and the only `cost_usd` migration in the
+/// tree is the probe-gated one on `sessions` (`db/mod.rs`, the gate that carries
+/// ADR 0082's `NULL` ≠ `0` no-default rule). The statement therefore failed to
+/// prepare, `.ok().flatten()` swallowed it, and `card_cost` was `None` on every
+/// call — the loop's ceiling silently saw only the settle path's per-turn delta,
+/// which is the exact defect the note at the call site says this read exists to
+/// remove.
+///
+/// WHAT A CARD'S COST IS, then, is whatever the board already answers: the sum of
+/// `sessions.cost_usd` over the card's `task_sessions` links. This reuses that
+/// DEFINITION rather than inventing a second one, and it matches
+/// `Db::get_board`'s cost fold (`db/board.rs`) on all three of its shapes:
+///
+///   - **`NULL` is not `0`.** SQLite's `SUM` is `NULL` over zero rows AND `NULL`
+///     over all-`NULL` inputs, so both arrive as `None` here and neither becomes
+///     a phantom `$0.00`: a card that has never reported money contributes
+///     nothing to the bound. That is the discipline `workflow_run_step` documents
+///     for `workflow_runs.cost_usd` and ADR 0082 states for `sessions.cost_usd`,
+///     and a reported `0.0` stays `Some(0.0)` — distinguishable from a `None`.
+///   - **SCOPED BY `task_id` ALONE, exactly as the board scopes it.** The scoping
+///     question is "whose card is this" and only `task_id` answers it — the same
+///     answer `board.rs` gives for the same question, and the same answer
+///     `record_workflow_loop_failure`'s attribution gives below. `task_id` is
+///     `tasks`' PRIMARY KEY, so it already names ONE card in ONE Space; a second
+///     `space_path` predicate here would add no safety and would only let this
+///     read disagree with the board's about a `task_id` no caller can be handed.
+///   - **THE COST FOLD IS NOT STAGE-SCOPED, and that is matched deliberately.**
+///     `get_board` scopes its READINESS fold to the card's current Stage but not
+///     its cost fold, and a spend is a spend wherever it was incurred: a link
+///     left behind by a `research` Session still bought the work the card now
+///     carries, so the ceiling must see it.
+///
+/// The `JOIN` rather than a left join is what `get_board` uses too, and it is
+/// sound because `task_sessions.session_id` carries `ON DELETE CASCADE`: a link to
+/// a missing Session cannot exist, so no row can contribute a phantom cost.
+///
+/// WHAT THIS DOES NOT CLAIM: it is a SECOND READER of the same definition, not a
+/// shared one. `board.rs` folds in Rust over rows it has already selected (its own
+/// comment: "done here rather than in SQL because the rule must stay visible and
+/// pinned to the type that carries it"), and this read folds in SQL because a
+/// bound wants one number and not a payload. The two agree on `NULL`-ness by
+/// construction — `SUM` over nullable inputs IS the fold `board.rs` writes by
+/// hand — and the pins in `tests/workflow_v2_loop.rs` hold this side to it.
+fn card_cost_on(conn: &Connection, task_id: &str) -> Result<Option<f64>, BoardError> {
+    conn.query_row(
+        "SELECT SUM(s.cost_usd) FROM task_sessions ts \
+         JOIN sessions s ON s.id = ts.session_id WHERE ts.task_id = ?1",
+        params![task_id],
+        |row| row.get::<_, Option<f64>>(0),
+    )
+    .map_err(BoardError::from)
+}
+
 impl Db {
     /// Evaluates loop bounds for a `pull_next` action, picks the top eligible
     /// Task in its source Stage, and opens/advances the Space's `workflow_loop_runs`
     /// record. Returns `pull: false` with a `stop_reason` when bounded or empty.
     /// `cost_delta_usd` is the SETTLE path's own figure and is optional. The CLAIM path
-    /// passes none, and that is not a gap: the card's own `tasks.cost_usd` row is read
+    /// passes none, and that is not a gap: the card's own accumulated spend is read
     /// below and transferred exactly once, which is what makes the loop's ceiling a
     /// cumulative bound over the whole task-run rather than over one Session's turns.
     pub fn step_workflow_loop(
@@ -223,7 +281,7 @@ impl Db {
         let cfg: PullNextConfig = serde_json::from_str(&action.config_json).map_err(|e| {
             BoardError::InvalidWorkflow(format!("invalid pull_next config JSON: {e}"))
         })?;
-        // THE CARD'S OWN SPEND, read from the row that owns it.
+        // THE CARD'S OWN SPEND, folded from the Sessions linked to it.
         //
         // WHY THE CEILING NEEDS THIS AND NOT ONLY THE CALLER'S FIGURE: a Ralph loop's
         // ceiling is a cumulative bound over the LOOP, and the loop's turns do not all
@@ -231,21 +289,20 @@ impl Db {
         // `new` handoff starts a fresh one per column. The settle path's per-turn delta
         // therefore reaches the counter for only SOME of its turns, and the earlier
         // research or implementation turns never arrive, so the loop can pass its ceiling
-        // while recording almost nothing. `tasks.cost_usd` is the figure the WHOLE
-        // task-run has accumulated, on the row that accumulates it.
+        // while recording almost nothing. The card's linked Sessions ARE the record of
+        // those turns, which is why the figure is their fold and not a column on `tasks`
+        // (`tasks` has never had one — see [`card_cost_on`]).
         //
         // `Some(_)` is ADDITIVE and `None` is "no figure", the same `NULL` ≠ `0`
         // discipline `workflow_run_step` documents for `workflow_runs.cost_usd` — a card
         // that has never reported money contributes nothing rather than a free $0.
-        let card_cost: Option<f64> = match origin_task_id {
-            Some(task_id) => guard
-                .query_row(
-                    "SELECT cost_usd FROM tasks WHERE space_path = ?1 AND id = ?2",
-                    params![space_path, task_id],
-                    |r| r.get::<_, Option<f64>>(0),
-                )
-                .ok()
-                .flatten(),
+        //
+        // THE READ IS PROPAGATED AND NOT SWALLOWED, and that is part of the fix rather
+        // than a style point: the statement that stood here could not even prepare, and
+        // `.ok().flatten()` turned that into `None` — a bound that silently never saw
+        // the work. A read that fails is an error the caller must see.
+        let card_cost = match origin_task_id {
+            Some(task_id) => card_cost_on(&guard, task_id)?,
             None => None,
         };
 
