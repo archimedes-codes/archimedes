@@ -1,6 +1,6 @@
 ---
 status: live
-last-verified: 2026-12-12
+last-verified: 2026-12-19
 verified-by: >-
   Written at `f70c8d7c` on card (#112)'s implementation branch, 2026-12-12. Two cheap claims were
   RE-MEASURED here rather than copied; the expensive ones are CITED and labelled as such in the
@@ -290,6 +290,30 @@ Card #112 removed the *decision* from behind the cfg. It did not, and cannot, re
   mergeable merged PRs, **9 merged with a red run on their head SHA** and **5 merged before their own
   CI finished**; PR #263 merged 25.7 minutes before its only run concluded. A documented rule is not
   an enforced one, and until the ruleset says otherwise the macOS leg can be merged past.
+
+- **⚠ A TEST-SIDE MIRROR OF THE SAME BLIND SPOT, measured on PR #325 (2026-12-19).** Everything
+  above is about a `#[cfg(target_os = "macos")]` arm being invisible to the host. This one needs no
+  `cfg` at all: a test that steers a PLATFORM RESOLVER with an environment variable reddens only on
+  the platforms whose resolver reads a different one. `a_settings_route_failure_still_runs_the_corpus_cycle`
+  set `XDG_DATA_HOME` so `dirs::data_dir()` would land in a tempdir; on macOS `dirs` resolves
+  `$HOME/Library/Application Support` (`dirs-6.0.0/src/mac.rs`) and on Windows
+  `SHGetKnownFolderPath`, which ignores `%APPDATA%` — so the steer was inert, `tick()` found no
+  credential and answered `Tick::Unpaired` where the test asserted `Tick::Failed`. CI run 50427895529,
+  job 155593868978: **the macOS leg only**, 1620 passed / 1 failed, green on Linux before and after.
+  Two things make this worth recording rather than just fixing. First, the repo had ALREADY learned
+  the lesson and written it down — `lever/notify.rs` records that the same approach "reddened all
+  three CI legs" and was fixed by removing the mutation ("**A path argument removes a race; a lock
+  only schedules it**"), so this is a re-introduction past a written rule, not an uninformed first
+  attempt. Second, `test_support.rs` forbids a `set_var` from any test precisely because the lib
+  binary reads env without holding `ENV_LOCK`, and its own `the_ci_data_dir_redirect_took_effect`
+  takes no lock — so the mutation also races a test that cannot see it coming. The fix took the
+  credential dir as an ARGUMENT on `SyncLoop` (defaulting to `store::credential_dir()`, so
+  `install`'s signature and the baselined `lib.rs` were untouched) and deleted the mutation.
+  **The generalisable rule: no test may steer a platform resolver through the environment, on any
+  platform.** What it does NOT prove is that the test would pass on macOS for the right reasons —
+  per §1 and §6 the local bar covers 2 of 3 arms, and the claim here is that the platform-dependent
+  code path is gone, which CI's `macos-latest` leg then confirmed (run 50429791036, all four legs
+  green).
 
 ## 7. The required check, its parameters, and its rollback
 
