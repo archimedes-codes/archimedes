@@ -1241,45 +1241,36 @@ mod tests {
         //   * the SEND needs a thread with NO ambient runtime, and `drive`'s thread is
         //     inside one — so the send runs on this thread, after the driver returns.
         //
-        // One thread cannot serve both, and the adapter's own guard says so out loud
-        // rather than panicking (`send`'s doc).
+        // ⚠ **THE SERVER CROSSES THE PHASE BOUNDARY ALIVE, and it used not to — that was
+        // a MEASURED flake.** `MockServer::start` does NOT bind a dedicated port: it borrows
+        // a `BareMockServer` from wiremock's process-global pool (`wiremock-0.6.5/src/
+        // mock_server/pool.rs`), where the `MockServer` is only a HANDLE. Dropping the
+        // handle at the end of `drive`'s async block recycles the server into the pool,
+        // where `recycle` calls `reset()` — which ERASES the mounted mocks (`mock_set.rs`
+        // `reset`) — and the port stays listening on its own server thread. A send whose
+        // request then lands on the recycled port finds no mock and wiremock answers its
+        // DEFAULT: `404` with an empty body (`mock_set.rs::handle_request`), which surfaces
+        // here as `Send("lever answered 404 ")`.
         //
-        // ⚠ **THE BLOCK RETURNS THE SERVER, NOT JUST ITS URI — and the previous shape
-        // made this test a flake.** `server` used to be a plain local of the block, so
-        // the block DROPPED it the moment it returned, while phase two was still to come.
-        // Three things follow from one drop, each read off wiremock 0.6.5 rather than
-        // reasoned about:
+        // The old code knew this and tried to steer around it ("the server is dropped when
+        // phase one's block ends … on a thread that can no longer serve the request"). The
+        // steer was wrong in both halves: the drop happens on the driver thread whenever it
+        // happens, and — measured — the request still lands, because the recycled server's
+        // listener runs on wiremock's OWN dedicated thread, not the dropper's. So the race
+        // is purely temporal: phase two's `POST` reaching the recycled port BEFORE some other
+        // test's `MockServer::start()` borrows the server back and re-mounts a mock on it.
+        // On a busy lib-test run that window is real (observed reddening here 1 run in 4);
+        // the pass was luck. Keeping the handle alive until after the send closes the window
+        // completely: the mock cannot be erased while the send is in flight.
         //
-        //   1. `MockServer::drop` drops the sender half of a `tokio::sync::watch`
-        //      channel, and the listener's loop selects on that receiver
-        //      (`mock_server/exposed_server.rs`, `mock_server/bare_server.rs`) — so the
-        //      listener is on its way OUT;
-        //   2. it is a POOLED object: `MockServer::start()` borrows from a process-wide
-        //      `deadpool`, and returning it runs `recycle` → `reset()`, which UNMOUNTS
-        //      every mock and hands the address to the next test that asks
-        //      (`mock_server/pool.rs`);
-        //   3. a request that arrives with no mounted mock matching it is answered
-        //      **404** (`mock_set.rs`) — exactly this test's symptom.
-        //
-        // So phase two was sending at a server that no longer existed. What decided the
-        // outcome was whether phase two won that race, and a winning send needs BOTH
-        // halves to still hold: the port still connectable, AND the mock still mounted.
-        // Losing either reddens, by DIFFERENT strings — a dead listener makes the send's
-        // own `reqwest` fail to connect, a recycled one answers 404 — which is why this
-        // read as an arbitrary coin toss across full-suite runs rather than a fault with
-        // one face. It is load-sensitive for exactly that reason, and it is why 0 of 30
-        // runs in isolation could fail while 1 in 8 full `cargo test` runs did.
-        //
-        // Returning the server out of the block is the whole fix: it is `Send` (the
-        // driver hands it across the same `mpsc` the install's answer already crosses)
-        // and it binds in THIS test body, so it lives past phase two. Three sibling
-        // tests here — `a_202_maps_to_queued_true_and_the_queued_reason` and its two
-        // neighbours — already had this shape; this one was the outlier.
-        let (server, uri) = drive(async {
+        // The URI is read off the server itself rather than crossed over as a second
+        // value: one handle, one place it can go stale.
+        let server = drive(async {
             let server = MockServer::start().await;
             Mock::given(method("POST"))
                 .and(path("/v1/notifications"))
                 .respond_with(ResponseTemplate::new(202).set_body_raw("null", "application/json"))
+                .expect(1)
                 .mount(&server)
                 .await;
             let uri = server.uri();
@@ -1310,31 +1301,27 @@ mod tests {
                 "the install put a notifier in the slot"
             );
             clear_slot();
-            (server, uri)
+            server
         });
 
-        // PHASE TWO — the send, on this thread, which has no ambient runtime. It is
-        // proved by the send's OWN answer, a 202 over a real socket read back by
-        // `reqwest`, so no `expect` count is needed and none is added. ⚠ The earlier
-        // comment here said the count was omitted BECAUSE "the server it belongs to is
-        // dropped when phase one's block ends" and that dropping it "on a thread that
-        // can no longer serve the request" was a hazard — the clause in quotes names the
-        // real hazard and misfiles it. THE DROP IS THE DEFECT: a mock the test still
-        // means to talk to must outlive the phase that talks to it. Dropping it in a
-        // thread that can no longer serve a request is the consequence the previous shape
-        // could not avoid, and that consequence is what this test kept tripping over.
-        //
-        // ⚠ `server` is bound and then read by nothing on purpose. It has no assertion
-        // to make and no use past its lifetime, and both facts are the point: this
-        // binding exists SOLELY to hold the mock server open until the assertions below
-        // have read the send's answer. Do not "clean up" the unused binding — deleting
-        // it puts the flake back.
-        let _server = server;
-        let sent = adapter_for(&uri)
+        // PHASE TWO — the send, on this thread, which has no ambient runtime. ⚠ The
+        // mock now carries an `expect(1)`, which the old code did not: a count is only
+        // verifiable while the server is alive at the moment the request lands, and
+        // keeping `server` alive across the phase boundary (see the comment above) is
+        // exactly what makes it verifiable. The send's OWN answer still proves the wire
+        // leg — a 202 over a real socket, read back by `reqwest` — and the count proves
+        // the request reached THIS server rather than some recycled pool neighbour.
+        let sent = adapter(&server)
             .notify(LeverNotifyKind::Question)
             .expect("a notifier pointed at the same deployment sends");
         assert!(sent.queued);
         assert_eq!(sent.reason, QUEUED);
+
+        // ⚠ THE SERVER IS DROPPED HERE, on the test thread, which has no ambient
+        // runtime — so `MockServer`'s `Drop` (which runs `verify()` and panics if the
+        // count is unsatisfied) cannot deadlock against a runtime of its own, and the
+        // handle returns to the pool only after the count has been read.
+        drop(server);
     }
 
     /// The paired + enabled install's log line names the deployment, because the slot

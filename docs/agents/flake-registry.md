@@ -23,67 +23,29 @@ defect it was proposed for — see the corrected reason at the instrument paragr
 **Four entries were closed on 2026-12-10** —
 three this repo plus `tool_child_reads_eof_on_closed_stdin` in the engine, and the
 engine's `a_slow_stream_completes_but_a_silent_stream_errors` alongside it (named
-below because its entry is still here, but its test does not run from this
-checkout) — after a claim that they "need an owner" turned out to be a scheduling
+below because its entry is still here, and its test has SINCE moved into this checkout — see the
+`a_slow_stream_completes_but_a_silent_stream_errors` entry) — after a claim that they "need an owner"
+turned out to be a scheduling
 gap rather than a technical wall. **Count them from the `— FIXED` / `— DELETED`
 markers rather than from this sentence**, and note the two pre-existing `**FIXED**`
 entries further down (`WebSearchSection`, `MessageBubble`) are not from this
-pass.
+pass. That counting rule is the reason the fourth fixed entry —
+`lever::notify::tests::a_disabled_device_installs_nothing_and_sends_nothing` — carries no such marker
+(it belongs to neither the two-entries list below nor the product-bug one, so it sits below both as a named, evidenced block rather than a bulleted marker that
+would inflate the count this sentence tells you to take from the markers.
 
 **Check the entry's own status
 before re-running anything** — a fixed flake that reddens again is a NEW incident,
 not the old one, and the fix is in the commit named in the entry.
 
-The three that are fixed and still live HERE (the two engine-side ones are in
-`archimedes-codes/fulcrum`, whose tests do not run from this checkout at all):
+The two test-side flakes fixed on the 2026-12-10 pass and still live HERE, plus the one product-bug
+entry immediately below them. (The engine-side ones are engine-side no longer in the sense that used to
+be claimed: the engine MOVED INTO this repo, so the parenthetical that used to sit here — "in
+`archimedes-codes/fulcrum`, whose tests do not run from this checkout at all" — is stale, and the honest
+split is in the `a_slow_stream_completes_but_a_silent_stream_errors` entry: its test now lives at
+`crates/archimedes-codes-harness-core/src/harness/provider/transport.rs` and DOES run here, while
+`tool_child_reads_eof_on_closed_stdin` is deleted rather than relocated.)
 
-- **`lever::notify::tests::a_disabled_device_installs_nothing_and_sends_nothing`
-  — FIXED AT THE CAUSE on 2026-12-18: the test outlived its own mock server. The
-  fix is a LIFETIME change and NOT a retry, a sleep or a loosened assertion.** It
-  failed intermittently with a panic carrying `Send("lever answered 404 ")`. Match
-  on the test NAME, never the line (`:1236` when filed — per rule #2 below, the line
-  is the part that moves).
-  **PRE-EXISTING, and proven so at the pristine baseline rather than argued:** 2 of
-  4 `cargo test --lib` runs failed on it at `4c61db42` — a commit that predates
-  every commit on the branch that filed this — while that same branch's HEAD
-  `186cb156` measured 1 failure in 8 FULL `cargo test` runs (its run 5 of 8) plus 1
-  of 2 full runs from a separate gate, and **0 of 30 runs in isolation**. It was
-  absent from this file until 2026-12-18, which is why it sat unnoticed across a
-  six-commit branch.
-  **THE CAUSE, read off wiremock 0.6.5 rather than reasoned about.** The test runs in
-  TWO PHASES — an install inside a `drive` helper (whose thread holds an ambient
-  runtime and the `!Send` env-lock guard) and a send after `drive` returns, on the
-  test thread, which has no ambient runtime. `MockServer` was a local of the phase-one
-  ASYNC BLOCK, so the block DROPPED it when it returned, one phase before the send that
-  needed it. Three consequences, each at a cited site: `MockServer::drop` drops the
-  sender half of a `tokio::sync::watch` channel the listener's loop selects on, so the
-  listener is on its way out (`mock_server/exposed_server.rs`,
-  `mock_server/bare_server.rs`); it is a POOLED object — `MockServer::start()` borrows
-  from a process-wide `deadpool` and returning it runs `recycle` → `reset()` →
-  `mock_set.reset()`, which UNMOUNTS every mock and hands the address to the next test
-  that asks (`mock_server/pool.rs`); and a request matching no mounted mock is answered
-  **404** (`mock_set.rs`) — which is the symptom verbatim, since
-  `LeverError::Unexpected(u16, String)` renders `"lever answered {0} {1}"` and hyper
-  sends an EMPTY reason phrase for 404, giving `404 ` with its trailing space.
-  **Why it read as an arbitrary coin toss: a phase-two send needs BOTH halves to still
-  hold — the port still connectable AND the mock still mounted — and losing either
-  reddens with a DIFFERENT string.** A dead listener reddens as
-  `LeverError::Transport` (`"lever could not be reached: …"`, wrapped in
-  `LeverNotifyError::Send`); a recycled one reddens as the `404` above. Only the second
-  was ever cited, so the entry could have been mis-triaged as "the mock vanished, the
-  listener is fine". Both faces are one defect.
-  **THE FIX:** phase one's `drive` block now RETURNS the server — `(MockServer, String)`
-  instead of `String` — bound in the test body so it lives past phase two, which is the
-  shape three sibling tests in that same module already had (`a_202_maps_to_queued_true…`
-  and its two neighbours); this one was the outlier. `MockServer` is `Send` (the driver
-  hands it across the same `mpsc` the install's answer already crosses), so nothing
-  else had to move. The two-phase split is KEPT — it is forced by the `!Send` env-lock
-  guard and the ambient-runtime constraint, not chosen. ⚠ Do NOT "fix" this with a
-  retry loop or a sleep: `assert!(sent.queued)` and the 202 stay strict, because a
-  retry would hide the next real regression the test exists to catch. And do NOT read
-  the test's older comment as the diagnosis — it blamed the missing `expect` COUNT and
-  misfiled the hazard it was describing; the count was never the issue, the mock's
-  LIFETIME was, and that comment is corrected in the same commit.
 - **`update_release_notes::a_slow_response_times_out_to_no_body_within_the_bound`
   — FIXED, and the fix is an injected bound rather than a wider ceiling.** It ran
   the 5 s production bound against a 10 s mock and asserted `elapsed < 9 s`, a
@@ -112,6 +74,41 @@ The one that is fixed but is a PRODUCT bug rather than a test bug:
   out ephemeral ports from a wide non-repeating range (20 consecutive probes
   returned 20 distinct numbers), so the pin dooms an ATTEMPT INDEX instead.
   Mutation-verified against the pre-fix shape.
+
+**A fourth entry, `src-tauri/src/lever/notify.rs`'s
+`lever::notify::tests::a_disabled_device_installs_nothing_and_sends_nothing`, is also FIXED** — a
+`src-tauri` in-crate fix rather than part of the test-side pass above, which is why it is neither in this
+top list nor under the product-bug one. It is kept out of the OPEN entries section below, and its evidence
+is preserved here in full rather than duplicated:
+**"deterministic" appearance was a small-sample coincidence — 1 reddened run in 4 full
+`cargo test --lib -p archimedes` runs on the branch tree before the fix.** It is an IN-CRATE
+`src-tauri` test, so the command that surfaces it is `cargo test --lib -p archimedes` and not a
+`--test <file>` run — which is also why it reads as a load flake rather than a logic bug: the
+same test passed in isolation every time. Quoted because line numbers move and this does not
+(`notify.rs:1291` is dated provenance, not a match key):
+`a notifier pointed at the same deployment sends: Send("lever answered 404 ")`. **The mechanism
+is wiremock's POOL, and it is proven in the vendored crate rather than argued.** `wiremock`
+0.6.5's `MockServer::start()` does not bind a dedicated port — it borrows a `BareMockServer` from
+a process-global pool (`wiremock-0.6.5/src/mock_server/pool.rs`) and the `MockServer` value is
+only a HANDLE. The test returned only `server.uri()` out of its async `drive` block, dropping
+that handle at the block's end; the drop recycles the server into the pool, where `recycle()`
+calls `reset()` (`mock_set.rs::reset`, which is `self.mocks = vec![]`) and so ERASES the mounted
+mocks — while the port stays listening, because `BareServer::start` spawns the listener on
+wiremock's OWN dedicated thread (`mock_server/bare_server.rs`, a `std::thread::spawn`), not the
+dropper's. Phase two's `POST` could therefore land on the recycled port, find no mock, and
+receive wiremock's default answer: `handle_request`'s no-match branch returns a `404` built with
+`Full::default()`, i.e. an EMPTY body — exactly `Send("lever answered 404 ")`. **The old test
+comment DESCRIBED the drop** ("the server it belongs to is dropped when phase one's block ends")
+**but reasoned wrongly from it** — it claimed the request could not land on a server whose block
+had ended; the request lands regardless, on wiremock's own thread. **The fix is
+`5c2bc66c`** ("test(lever): keep the notify mock server alive across the send"): the handle now
+stays alive across the phase boundary, and the mock carries an `.expect(1)` count proving the
+request reached THIS server rather than a recycled impostor. **After it: 6 consecutive full runs
+at `1515 passed; 0 failed; 1 ignored`.** So the opening rule "re-run before investigating" does
+NOT apply to this entry — per this file's own convention a fixed flake that reddens again is a
+NEW incident, and the fix is the commit named here. The transferable rule, since the trap is in
+the dependency and not in this test: **a pooled handle is a live connection — keeping its URI is
+not keeping its server.**
 
 Read this file when a test goes red and the diff does not plausibly reach it. The
 discriminator for most entries is the same: **a failure at a commit whose diff
@@ -543,11 +540,11 @@ Two rules apply to every entry here:
   `origin/main` today — **PR #158** (`eb8ac18b`) moved the engine out — while the module split that
   created it, `24b8e06a`, and every rev between that and the move still carry it, so a reader who wants
   the pre-extraction text checks it out at any rev in that window; both bounds are `main`-reachable, so
-  neither is an orphaned citation. The text itself now lives in
-  the `fulcrum-harness` crate as `src/harness/provider/transport.rs` (crate-rooted; read at the version
-  `src-tauri/Cargo.toml` pins rather than at a remembered number). The measurement stands:
-  **0 differing lines**, only its
-  path moved (`agent/harness/` → `crates/fulcrum-core/src/harness/`). Same advice as the two above:
+  neither is an orphaned citation. The text itself now lives in this repo, at
+  `crates/archimedes-codes-harness-core/src/harness/provider/transport.rs`
+  (the test `a_slow_stream_completes_but_a_silent_stream_errors` runs from this checkout). The
+  measurement stands: **0 differing lines**, only its
+  path moved (in-tree, the engine now lives under `crates/archimedes-codes-harness-core/`). Same advice as the two above:
   re-run before investigating, and do not touch the 50/200 ms thresholds, which only moves the flake.
 - **`scripts/check-temp-dir-census.test.sh` case 13 (`--self-test leaves the real
   census base unchanged`) reddens on a loaded Linux box, and the assertion is
