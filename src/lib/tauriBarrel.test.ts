@@ -1807,17 +1807,22 @@ describe("the scanner actually reads the tree", () => {
     // `TAURI_RUNTIME_API` AND `TAURI_PUBLIC_API`, and `LeverSyncOutcome` /
     // `LeverSyncErrorKind` enter `TAURI_PUBLIC_API` alone — the same separate fact as two
     // entries above, pinned by the two API lists rather than here.
-    // And 96 -> 97 for the Ralph loop's task reservation: ONE new test file,
-    // `src/store/workflowGraph.test.ts`, which mocks the barrel for the same reason every
-    // other store test does — `getWorkflowGraph` is the read under test and a real
-    // `invoke` rejects in jsdom for a reason unrelated to it. It spreads `vi.importActual`,
-    // so both halves move by one and the shape is unchanged.
-    expect(mockers).toHaveLength(97);
+    // And 96 -> 98 for the Ralph loop's reservation work: TWO new test files, both
+    // mocking the barrel the documented way and BOTH spreading `vi.importActual`, so
+    // both halves move by the same two and the shape is unchanged —
+    //   - `src/store/workflowGraph.test.ts`, whose subject is a store calling
+    //     `getWorkflowGraph` (the read under test) and a real `invoke` rejects in jsdom
+    //     for a reason unrelated to it;
+    //   - `src/components/workflows/workflowQuickAddActions.test.ts`, which exercises
+    //     the quick-add write path over the same wrappers.
+    // ⚠ THE CENSUS IS THE MEASUREMENT, not the arithmetic: the walk was run after the
+    // rebase onto the total-sync commit and 98/96 is what it reported.
+    expect(mockers).toHaveLength(98);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(95);
+    ).toBe(96);
   });
 });
 
