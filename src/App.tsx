@@ -1007,14 +1007,7 @@ function App() {
             // click reads as a visible nothing. The board is handed the SAME
             // `setView("workspace")` a Session row and the `Tasks` door already use; it
             // owns no view of its own (ADR 0095), so it is told rather than wired.
-            // `onOpenWorkflows` is the board's `Configure` door: the stage fields are
-            // edited in the canvas's settings panel now, so the door NAVIGATES here
-            // rather than mounting anything, and it is the same `setView("workflows")`
-            // the `Workflows` door in `SpacesList` is handed one arm above.
-            <TasksBoard
-              onReturnToWorkspace={() => setView("workspace")}
-              onOpenWorkflows={() => setView("workflows")}
-            />
+            <TasksBoard onReturnToWorkspace={() => setView("workspace")} />
           ) : view === "scratchpad" ? (
             <ScratchpadWorkspace onPromotedToSession={() => setView("workspace")} />
           ) : view === "workflows" ? (

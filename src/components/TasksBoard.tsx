@@ -125,20 +125,6 @@ export interface TasksBoardProps {
    *  passed. `App` hands it the same `setView("workspace")` the Session rows and the
    *  `Tasks` door already use; the board does not own a view and does not start here. */
   onReturnToWorkspace?: () => void;
-  /** Open the **Workflows** canvas (`App`'s `"workflows"` view) — which is where the
-   *  board's columns are now CONFIGURED, since the canvas's settings panel became the
-   *  one editor for the stage fields and the board's own dialog was deleted with it.
-   *
-   *  NAMED FOR ITS DESTINATION, not for the door that calls it, and that is the
-   *  convention rather than a whim: `SpacesList` declares the identical callback as
-   *  `onOpenWorkflows?` and `App` hands both call sites the same
-   *  `() => setView("workflows")`. Two names for one callback across two panes is how
-   *  a reader ends up wiring one of them.
-   *
-   *  OPTIONAL on the same rule as `onReturnToWorkspace` above (the bare-`<TasksBoard />`
-   *  render sites in the tests): absent means the `Configure` door is a NO-OP rather
-   *  than a crash. The board does not own a view and does not start here. */
-  onOpenWorkflows?: () => void;
 }
 
 export default function TasksBoard({

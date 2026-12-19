@@ -61,10 +61,17 @@ export function FloatingAssistantFab({
   onNewSession,
 }: FloatingAssistantFabProps) {
   const [hovered, setHovered] = useState(false);
+  // THE KEYBOARD PATH, which the hover-only gate did not have. The items are real
+  // `<button>`s, so they are already tabbable — but a menu that only a POINTER can
+  // open is a menu a keyboard user cannot reach, and tabbing from the FAB into an
+  // item would have closed it before the keypress landed. `focused` is focus-WITHIN
+  // (not focus), so moving focus between the FAB and an item keeps the menu up and
+  // only leaving the whole widget closes it.
+  const [focused, setFocused] = useState(false);
   const items = recentSessions?.slice(0, 3) ?? [];
   const showMenu =
     !disabled &&
-    hovered &&
+    (hovered || focused) &&
     Boolean(onResumeSession) &&
     (items.length > 0 || Boolean(onNewSession));
 
@@ -77,16 +84,32 @@ export function FloatingAssistantFab({
         onHoverOpen?.();
       }}
       onMouseLeave={() => setHovered(false)}
+      onFocus={() => {
+        if (disabled) return;
+        setFocused(true);
+        onHoverOpen?.();
+      }}
+      onBlur={(e) => {
+        // focus WITHIN: the widget closes only when focus leaves it entirely.
+        // `relatedTarget` is null when focus goes to the document, which is also
+        // a leave — both arms close it.
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setFocused(false);
+        }
+      }}
     >
       {showMenu && (
         <div
           data-testid={`${testId}-recent-menu`}
+          role="menu"
+          aria-label="Recent sessions"
           className="flex flex-col items-end gap-2 pb-3"
         >
           {items.map((item) => (
             <button
               key={item.id}
               type="button"
+              role="menuitem"
               data-testid={`${testId}-recent-item`}
               onClick={(e) => {
                 e.stopPropagation();
@@ -110,6 +133,7 @@ export function FloatingAssistantFab({
           {onNewSession && (
             <button
               type="button"
+              role="menuitem"
               onClick={(e) => {
                 e.stopPropagation();
                 setHovered(false);
@@ -131,6 +155,8 @@ export function FloatingAssistantFab({
         data-testid={testId}
         aria-label={label}
         title={title}
+        aria-expanded={showMenu}
+        aria-haspopup="menu"
         disabled={disabled}
         onClick={onClick}
         className={cn(

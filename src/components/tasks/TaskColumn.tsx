@@ -226,19 +226,6 @@ export function TaskColumn({
           {column.stage.label}
         </span>
         <span className={COUNT_PILL}>{column.tasks.length}</span>
-        {!isArchive && onAddTask && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={`New task in ${column.stage.label}`}
-            title={`New task in ${column.stage.label}`}
-            className="m3-morph-pill size-7 shrink-0 rounded-xl bg-m3-surface-high text-foreground-subtle hover:bg-m3-primary-container hover:text-m3-on-primary-container"
-            onClick={() => onAddTask(column.stage)}
-          >
-            <PlusIcon className="size-3.5" />
-          </Button>
-        )}
       </div>
     );
   }
