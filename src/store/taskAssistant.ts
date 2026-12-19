@@ -32,7 +32,7 @@ export interface TaskAssistantState {
   sendPrompt: (
     spacePath: string,
     text: string,
-    options?: { images?: ImageRef[]; displayText?: string },
+    options?: { images?: ImageRef[] },
   ) => Promise<void>;
   clearError: (spacePath: string) => void;
 }
@@ -142,11 +142,15 @@ export const useTaskAssistant = create<TaskAssistantState>((set, get) => {
       }
 
       const sessions = useSessions.getState();
-      sessions.addUserMessage(
-        sessionId,
-        options?.displayText ?? trimmed,
-        images,
-      );
+      // THE SENT TEXT IS THE MESSAGE'S IDENTITY, and `displayText` is a rendering
+      // preference. ADR 0031's dedupe key is CONTENT-based, so a bubble and a wire text
+      // that diverge re-import the turn on the next resume and `mergeTranscript` keeps
+      // BOTH rows — a duplicated user message every time the Session is reopened. For a
+      // recognized Mention the two genuinely differ (the caller hands over the raw text
+      // to display and the expanded text to send), and Rust persists the EXPANDED one,
+      // so the optimistic row had to hold that too. `taskLaunch.ts`'s
+      // `sendLaunchMessage` states the same contract for the launch path.
+      sessions.addUserMessage(sessionId, trimmed, images);
       sessions.beginTurn(sessionId);
 
       // Unawaited: Rust `send_prompt` resolves only when the turn settles, and

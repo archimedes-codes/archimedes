@@ -236,7 +236,7 @@ export function WorkflowFileActions({
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                className="size-6 opacity-0 text-foreground-subtle hover:text-foreground group-hover:opacity-100"
+                className="size-6 opacity-0 text-foreground-subtle transition-opacity hover:text-foreground group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
                 aria-label={`Export ${item.document.name}`}
                 title={`Export ${item.document.name}`}
                 onClick={(e) => {
@@ -253,7 +253,7 @@ export function WorkflowFileActions({
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                className="size-6 opacity-0 text-foreground-subtle hover:text-destructive group-hover:opacity-100"
+                className="size-6 opacity-0 text-foreground-subtle transition-opacity hover:text-destructive group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
                 aria-label={`Delete ${item.document.name}`}
                 title={`Delete ${item.path}`}
                 onClick={(e) => {

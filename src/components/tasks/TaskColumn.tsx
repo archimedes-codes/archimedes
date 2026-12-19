@@ -222,7 +222,17 @@ export function TaskColumn({
         >
           <ChevronsLeftRightIcon className="size-4" />
         </Button>
-        <span className="w-full text-center text-[11px] font-semibold tracking-tight text-foreground-subtle">
+        {/* TRUNCATED, and the label is the reason: Archive can be RENAMED through the
+            workflow Label field, and `ArchivedImplementationExperiments` overflows a
+            fixed `w-14` strip with no word break. `min-w-0` is what lets the flex item
+            shrink at all — without it `truncate` on the child has nothing to clip
+            against, which is the same pairing `WorkflowActionNode`'s sibling label uses.
+            The `title` carries the full label for the pointer, since a truncated name
+            in a 56px strip is otherwise unreadable. */}
+        <span
+          className="w-full min-w-0 truncate text-center text-[11px] font-semibold tracking-tight text-foreground-subtle"
+          title={column.stage.label}
+        >
           {column.stage.label}
         </span>
         <span className={COUNT_PILL}>{column.tasks.length}</span>

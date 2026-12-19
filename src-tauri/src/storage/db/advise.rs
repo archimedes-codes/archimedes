@@ -544,7 +544,22 @@ fn decide(
         });
     }
 
-    if is_claim && session_mode != SESSION_MODE_NEW {
+    // THE DEFERRAL, AND ITS GATE IS "NO DESTINATION" AND NOT "a keep/compact mode".
+    //
+    // The old gate deferred ONLY a `keep`/`compact` claim that HAD a destination to
+    // continue in, so a `new` claim whose edge points straight at Pull next — no
+    // destination, `follow_up_action_id: Some` — fell through to arm 6, spent a step and
+    // returned `advance: true` with `destination: None`. Two wrong things at once: the
+    // step was charged at a claim that cannot execute the transition (the Pull next runs
+    // later, from the settle, and arm 3's dedupe cannot see it because there is no
+    // destination row to compare), and the answer told the model the card had moved.
+    //
+    // Deferring on `destination.is_none()` covers both modes with one predicate: a
+    // handoff with no destination is carried out when the turn settles, exactly as a
+    // `keep`/`compact` one is, and a `new` handoff with no destination carries its Pull
+    // next the same way — which is the only place `runFollowUpPullNext` is reached from
+    // a claim anyway.
+    if is_claim && (destination.is_none() || session_mode != SESSION_MODE_NEW) {
         let starts_nothing = destination.is_some_and(|d| is_archive_slug(&d.slug));
         return Ok(AdvanceAdvice {
             advance: true,

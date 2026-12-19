@@ -18,6 +18,8 @@ import {
 } from "../../store/workflows";
 import { Button } from "../ui/button";
 import { MutedCaption } from "../MutedCaption";
+import { IpcErrorLine } from "../IpcErrorLine";
+import { describeIpcError } from "../../lib/ipcError";
 import { cn } from "../lib/utils";
 import { PANEL_SECTION } from "./settingsStyles";
 import { WorkflowConfirmApplyDialog } from "./WorkflowConfirmApplyDialog";
@@ -42,6 +44,26 @@ export function WorkflowLibrarySection({
   );
 
   const [pendingApply, setPendingApply] = useState<WorkflowDocument | null>(null);
+  // THE DISK-DELETION FAILURE, rendered here rather than discarded. This component's own
+  // handler `void`ed the promise, so a refused unlink (a permissions error, a file that
+  // moved) left the row on screen with no explanation — while the store had correctly
+  // KEPT it. `WorkflowFileActions.handleDeleteDiscovered` is the handler to copy and the
+  // one the reviewer named; the difference is that this section has no error line of its
+  // own, so it gets one.
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const handleDeleteDiscovered = async (item: DiscoveredWorkflowFile) => {
+    setActionError(null);
+    try {
+      await deleteWorkflowFromDisk({
+        spacePath,
+        scope: item.scope,
+        slug: item.slug,
+      });
+    } catch (err) {
+      setActionError(describeIpcError(err));
+    }
+  };
 
   useEffect(() => {
     void loadFileWorkflows(spacePath);
@@ -73,6 +95,10 @@ export function WorkflowLibrarySection({
         </span>
         {totalCount > 0 && <MutedCaption>{totalCount}</MutedCaption>}
       </div>
+
+      {actionError !== null && (
+        <IpcErrorLine error={actionError} className="text-ui-xs" />
+      )}
 
       {totalCount === 0 ? (
         <MutedCaption as="p">
@@ -155,13 +181,7 @@ export function WorkflowLibrarySection({
                     className="size-7 text-foreground-subtle hover:text-destructive"
                     aria-label={`Delete ${item.document.name}`}
                     title={`Delete ${item.path}`}
-                    onClick={() =>
-                      void deleteWorkflowFromDisk({
-                        spacePath,
-                        scope: item.scope,
-                        slug: item.slug,
-                      })
-                    }
+                    onClick={() => void handleDeleteDiscovered(item)}
                   >
                     <Trash2Icon className="size-3.5" />
                   </Button>

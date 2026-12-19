@@ -177,21 +177,38 @@ export function buildWorkflowDocument(params: {
       })
     : [];
 
-  if (hasV2 && params.v2Edges) {
-    edges.length = 0;
-    for (const edge of params.v2Edges) {
-      edges.push({
-        from: edge.sourceId,
-        to: edge.targetId,
-        outcome: edge.outcome ?? null,
-        fromPort: edge.sourcePort,
-        sourceKind: edge.sourceKind,
-        targetKind: edge.targetKind,
-        auto: Boolean(edge.auto),
-        sessionMode: edge.sessionMode,
-      });
-    }
+  // PER SOURCE, and NOT "clear the whole list once any v2 data exists".
+  //
+  // The old rule replaced every stage-derived edge as soon as `v2Edges` was present, so
+  // a transition configured through `setStageNext` on a column that has no v2 edge of
+  // its own was silently dropped from Save and Export. That column is not a leftover:
+  // `advise.rs` reads `workflow_edges` only for a stage that HAS them and reads
+  // `stages.next_slugs` for every other one, so a mixed Space is a legal state and its
+  // legacy links are live rules. `applyWorkflowToSpace` consumes exactly this list per
+  // source too (`edgesByFrom`, keyed on `from`), so merging here is what makes the
+  // round trip preserve both representations rather than keeping whichever one was
+  // written last — the same per-source rule `workflowGraphLayout.ts` uses for the
+  // canvas and for the board order.
+  const v2SourceStages = new Set(
+    (params.v2Edges ?? [])
+      .filter((e) => e.sourceKind === "stage")
+      .map((e) => e.sourceId),
+  );
+  const merged = edges.filter((e) => !v2SourceStages.has(e.from));
+  for (const edge of params.v2Edges ?? []) {
+    merged.push({
+      from: edge.sourceId,
+      to: edge.targetId,
+      outcome: edge.outcome ?? null,
+      fromPort: edge.sourcePort,
+      sourceKind: edge.sourceKind,
+      targetKind: edge.targetKind,
+      auto: Boolean(edge.auto),
+      sessionMode: edge.sessionMode,
+    });
   }
+  edges.length = 0;
+  edges.push(...merged);
 
   const trimmedName = params.name.trim() || "Untitled Workflow";
   const trimmedDesc = params.description?.trim();

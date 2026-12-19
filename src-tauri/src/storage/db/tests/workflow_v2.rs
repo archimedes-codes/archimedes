@@ -35,6 +35,7 @@ fn edge_rules_round_trip_and_sync_stage_mirror() {
             true,
             None,
             SESSION_MODE_COMPACT,
+            None,
         )
         .expect("upsert edge");
     assert_eq!(edge.session_mode, SESSION_MODE_COMPACT);
@@ -123,6 +124,7 @@ fn keep_and_compact_edges_defer_on_claim_and_step_once_on_settle() {
         true,
         None,
         SESSION_MODE_COMPACT,
+        None,
     )
     .expect("upsert compact edge");
 
@@ -191,6 +193,7 @@ fn sequence_action_resolves_archive_destination_and_pull_next_follow_up() {
         true,
         None,
         SESSION_MODE_NEW,
+        None,
     )
     .expect("wire done -> then");
     // Then port 1 -> Archive
@@ -205,6 +208,7 @@ fn sequence_action_resolves_archive_destination_and_pull_next_follow_up() {
         true,
         None,
         SESSION_MODE_NEW,
+        None,
     )
     .expect("wire port 1 -> archive");
     // Then port 2 -> Pull next
@@ -219,6 +223,7 @@ fn sequence_action_resolves_archive_destination_and_pull_next_follow_up() {
         true,
         None,
         SESSION_MODE_NEW,
+        None,
     )
     .expect("wire port 2 -> pull_next");
 
@@ -234,6 +239,7 @@ fn sequence_action_resolves_archive_destination_and_pull_next_follow_up() {
         true,
         None,
         SESSION_MODE_NEW,
+        None,
     );
     assert!(err.is_err());
 
@@ -275,7 +281,7 @@ fn step_workflow_loop_pulls_in_order_and_respects_bounds() {
     let t1 = db
         .create_task(&space, "First", None, Some("backlog"))
         .expect("t1");
-    let _t2 = db
+    let t2 = db
         .create_task(&space, "Second", None, Some("backlog"))
         .expect("t2");
 
@@ -291,13 +297,63 @@ fn step_workflow_loop_pulls_in_order_and_respects_bounds() {
         v1.target_stage.as_ref().map(|s| s.slug.as_str()),
         Some("research")
     );
+    // THE COUNTER DID NOT MOVE ON THE STEP. A step SELECTS a Task; it does not complete
+    // one, and the old `tasks_completed = 1` here is what let a `maxTasks: 1` loop close
+    // having pulled nothing — the trigger counted as the completed Task.
+    assert_eq!(
+        v1.loop_run.as_ref().map(|r| r.tasks_completed),
+        Some(0),
+        "a step must not credit itself: `tasks_completed` answers how much WORK finished"
+    );
 
-    // Second step hits maxTasks = 2 (tasks_completed becomes 2 >= 2) and closes loop.
+    // THE SECOND STEP PULLS THE SECOND TASK, and not `max_tasks`. This is the assertion
+    // the old test could not make: with the counter seeded at selection, `maxTasks: 2`
+    // "reached" its bound on the second step having completed nothing, so the bound fired
+    // one step early and the test's `maxTasks` expectation was really an expectation about
+    // the seed. Two Tasks in, one out, one still queued — the honest reading.
     let v2 = db
         .step_workflow_loop(&space, &pull.id, None, Some(0.5), &[])
         .expect("step 2");
-    assert!(!v2.pull);
-    assert_eq!(v2.stop_reason.as_deref(), Some("max_tasks"));
+    assert!(
+        v2.pull,
+        "maxTasks is 2 and one Task has completed, so the second must still pull — \
+         got {:?}",
+        v2.stop_reason
+    );
+    // WHICH Task, asserted as "not the first" rather than as `t2` by id: the pick is
+    // `sort_order ASC, number ASC` and BOTH cards are filed in `backlog` by the same
+    // call, so which of two equal-rank rows SQLite returns first is not a fact this test
+    // may rest on. The exclusion IS the fact — a reservation that did not hold would
+    // re-select the first Task.
+    assert_ne!(
+        v2.task.as_ref().map(|t| t.id.as_str()),
+        Some(t1.id.as_str()),
+        "the first Task is reserved, so the second step must not select it again"
+    );
+
+    // THE CREDIT, which is where `tasks_completed` is written now. It is keyed on the
+    // reserved Task rather than on the step, so this is the moment the bound can act on.
+    let credited = db
+        .credit_workflow_loop_task(&t1.id)
+        .expect("credit the first task");
+    assert_eq!(credited.map(|r| r.tasks_completed), Some(1));
+
+    // A third step now sees one completed Task of two, so it still pulls — and only the
+    // SECOND credit closes the bound. Asserted as the pair, because a bound that closed
+    // on the FIRST credit would pass a "some credit lands" assertion and still be wrong.
+    let v3 = db
+        .step_workflow_loop(&space, &pull.id, None, Some(0.5), &[])
+        .expect("step 3");
+    assert!(v3.pull, "one of two done, so the queue is not exhausted");
+    let credited2 = db
+        .credit_workflow_loop_task(&t2.id)
+        .expect("credit the second task");
+    assert_eq!(credited2.map(|r| r.tasks_completed), Some(2));
+    let v4 = db
+        .step_workflow_loop(&space, &pull.id, None, Some(0.5), &[])
+        .expect("step 4");
+    assert!(!v4.pull);
+    assert_eq!(v4.stop_reason.as_deref(), Some("max_tasks"));
 }
 
 /// THE STOP THAT STICKS. `close_workflow_loop` had only ever CLOSED the open row, and a
@@ -411,7 +467,12 @@ fn a_user_stop_blocks_the_next_step_and_a_bound_close_does_not() {
         "replacing the graph must clear the stop — got {:?}",
         pulled.stop_reason
     );
-    assert_eq!(pulled.loop_run.as_ref().map(|r| r.tasks_completed), Some(1));
+    // THE REBORN RUN OPENS AT ZERO, and that is the same fix the bounds test above
+    // carries: a step SELECTS a Task, it does not complete one, so the figure a fresh run
+    // reports is "nothing finished yet" and not "one done". Asserted here too because this
+    // arm is the one that proves the STOP was cleared — and a `1` would have made the
+    // assertion pass for the wrong reason, reading the old seed rather than a restart.
+    assert_eq!(pulled.loop_run.as_ref().map(|r| r.tasks_completed), Some(0));
 }
 
 // ── `replace_workflow_graph` ────────────────────────────────────────────────

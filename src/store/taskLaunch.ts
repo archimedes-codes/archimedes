@@ -633,6 +633,10 @@ export async function launchTaskSession(
       destination,
     );
     let note: string | null = null;
+    /** Did the predecessor's move get SKIPPED? See the `absent` arm: a skip still lets
+     *  the Session start (a pinned contract on three surfaces) but it does not authorize
+     *  the chain's next link. */
+    let moveSkipped = false;
     if (slug !== null) {
       // THE MOVE IS CHECKED, not assumed. `useTasks.moveTask` never rejects — a refusal
       // reverts the optimistic paint, lands the sentence in `error` and RESOLVES, because
@@ -662,6 +666,22 @@ export async function launchTaskSession(
       }
     } else if (absent) {
       note = missingColumnNote(task, destination.slug);
+      // THE CARD DID NOT MOVE, so the chain's next link is not authorized — and that is
+      // a narrower claim than "this launch failed".
+      //
+      // A SKIP is not a REFUSAL. The move above THROWS when `moveTask` reports the card
+      // landed somewhere else, because a refusal means the write was turned down; an
+      // ABSENT column means there was nowhere to write and the card is simply still
+      // where it was. Two pinned tests assert exactly that contract — the note survives,
+      // the Session still starts, and `TaskDetailDialog` renders the note in
+      // `text-foreground` as a success-with-a-caveat — so a throw here would have broken
+      // three surfaces to fix one.
+      //
+      // What IS fixed is the follow-up. This used to FALL THROUGH to
+      // `runFollowUpPullNext` at all three sites below, so a skipped move still pulled a
+      // card into a Stage this window cannot name, off a predecessor that never moved.
+      // `moveSkipped` is the flag that says so, and all three sites read it.
+      moveSkipped = true;
     }
     // ── THE DESTINATION SAID ARRIVING HERE STARTS NOTHING (ADR 0124).
     //
@@ -691,7 +711,7 @@ export async function launchTaskSession(
     // loaded slice lacks says both true things — nothing started, and the column this
     // Space does not have — rather than dropping the warning the caller already earned.
     if (supplied.launches === false) {
-      if (options?.followUpActionId) {
+      if (options?.followUpActionId && !moveSkipped) {
         void runFollowUpPullNext({
           spacePath,
           actionId: options.followUpActionId,
@@ -701,7 +721,16 @@ export async function launchTaskSession(
           originTaskId: task.id,
           costDeltaUsd: options.costDeltaUsd ?? null,
           launchPulledTask: (sp, pulledTask, dest, cats) =>
-            launchTaskSession(sp, pulledTask, dest, cats, { select: false }),
+            launchTaskSession(sp, pulledTask, dest, cats, {
+              select: false,
+              // THE PULL-NEXT CONTRACT IS A FRESH SESSION, and this is where it was
+              // being INFERRED instead of stated. All three callbacks passed only
+              // `select: false`, so `options.sessionMode` was `undefined` and the
+              // graph-edge inference below ran on the PULLED card's Stage: a `keep` or
+              // `compact` edge there resumed that card's OLD Session, which is a
+              // different card's context arriving in a loop that just selected it.
+              sessionMode: "new",
+            }),
         });
       }
       return { sessionId: null, note, startedNothing: true };
@@ -777,8 +806,20 @@ export async function launchTaskSession(
             useSessions.getState().setActiveSession(targetSessionId);
           }
           releaseGuard();
-          void sendLaunchMessage(liveInfo, movedTask, destination, catalogs);
-          if (options?.followUpActionId) {
+          // THE CARD'S ARTIFACT KEYS, which the fresh-Session path already passes
+          // (`artifactKeysFor(spacePath, task.id)`) and the reuse path did not. The
+          // parameter defaults to `[]`, so a reused Session launched a handoff with the
+          // `<artifacts>` line suppressed — the same card arriving with less context
+          // because of which door it came through, and session mode is not a fact about
+          // the card.
+          void sendLaunchMessage(
+            liveInfo,
+            movedTask,
+            destination,
+            catalogs,
+            artifactKeysFor(spacePath, task.id),
+          );
+          if (options?.followUpActionId && !moveSkipped) {
             void runFollowUpPullNext({
               spacePath,
               actionId: options.followUpActionId,
@@ -786,7 +827,10 @@ export async function launchTaskSession(
               originTaskId: task.id,
               costDeltaUsd: options.costDeltaUsd ?? null,
               launchPulledTask: (sp, pulledTask, dest, cats) =>
-                launchTaskSession(sp, pulledTask, dest, cats, { select: false }),
+                launchTaskSession(sp, pulledTask, dest, cats, {
+                  select: false,
+                  sessionMode: "new",
+                }),
             });
           }
           return { sessionId: targetSessionId, note };
@@ -802,7 +846,7 @@ export async function launchTaskSession(
       () => releaseGuard(),
       options,
     );
-    if (options?.followUpActionId) {
+    if (options?.followUpActionId && !moveSkipped) {
       void runFollowUpPullNext({
         spacePath,
         actionId: options.followUpActionId,
@@ -810,7 +854,10 @@ export async function launchTaskSession(
         originTaskId: task.id,
         costDeltaUsd: options.costDeltaUsd ?? null,
         launchPulledTask: (sp, pulledTask, dest, cats) =>
-          launchTaskSession(sp, pulledTask, dest, cats, { select: false }),
+          launchTaskSession(sp, pulledTask, dest, cats, {
+            select: false,
+            sessionMode: "new",
+          }),
       });
     }
     return { sessionId: launched.sessionId, note };
@@ -1508,4 +1555,46 @@ export async function createTaskFromDraft(
   } finally {
     inFlight.delete(guardKey);
   }
+}
+
+/**
+ * Launch a card that ALREADY EXISTS — the retry half of a create that got as far as
+ * writing the row and no further.
+ *
+ * WHY IT IS EXPORTED AND NOT RE-SPELLABLE. `createTaskFromDraft` creates and then
+ * launches, so a caller whose launch failed is holding a card and a dialog at the same
+ * time, and re-running the create produces a SECOND card for one submit. `NewTaskDialog`
+ * holds the outcome precisely so its next click can retry only the launch, and the only
+ * thing that can do that is the store's own `startAndSendLinked` — which is not
+ * reachable from outside this module.
+ *
+ * `taskId` rather than a `TaskRow`: the caller holds an id it got back, and re-reading the
+ * row here means the launch cannot act on a snapshot the board has since moved on from.
+ * A card the slice no longer holds is launched from what the caller has, which is the same
+ * degradation `createTaskFromDraft` already takes on its slice-free arm.
+ */
+export async function launchExistingTask(
+  spacePath: string,
+  taskId: string,
+  destination: TaskLaunchDestination,
+  catalogs: TaskLaunchCatalogs,
+): Promise<TaskCreateOutcome> {
+  const columns = useTasks.getState().boardsBySpace[spacePath];
+  const task =
+    columns
+      ?.flatMap((c) => c.tasks)
+      .find((t) => t.task.id === taskId)?.task ?? null;
+  if (task === null) {
+    throw new Error("That card is no longer in this Space.");
+  }
+  const refusal = missingSkill(destination, catalogs);
+  if (refusal !== null) throw refusal;
+  const launched = await startAndSendLinked(
+    spacePath,
+    task,
+    destination,
+    catalogs,
+    () => {},
+  );
+  return { task, sessionId: launched.sessionId, note: null };
 }

@@ -669,33 +669,59 @@ export function deriveWorkflowStageOrder(
     }
   };
 
-  if (v2 && v2.edges.length > 0) {
-    const sequenceIds = new Set(
-      v2.actions.filter((a) => a.kind === "sequence").map((a) => a.id),
-    );
-    const seqOut = new Map<string, string[]>();
-    for (const e of v2.edges) {
-      if (e.sourceKind === "action" && sequenceIds.has(e.sourceId) && e.targetKind === "stage") {
-        const list = seqOut.get(e.sourceId) ?? [];
-        list.push(e.targetId);
-        seqOut.set(e.sourceId, list);
-      }
+  // PER SOURCE, and the all-or-nothing gate this replaces is the defect.
+  //
+  // A Space can hold BOTH representations at once: `advise.rs` reads `workflow_edges`
+  // for a stage that has them and falls back to `stages.next_slugs` for one that does
+  // not, so a Space with a single v2 edge on one column and legacy destinations on the
+  // rest is a LEGAL state and not a half-migration. Gating the whole ordering on
+  // `v2.edges.length > 0` threw the legacy links away for every column that has no v2
+  // edge, so those columns lost their edges in the board order the quick-add sync
+  // writes back to `stages.sort_order` — while the canvas beside it still drew them,
+  // because `layoutWorkflowGraph` two hundred lines up already merges per source
+  // (`keptLegacyEdges = baseEdges.filter(e => !v2BySourceStage.has(e.source))`).
+  // That per-source rule is what this now uses, for the same reason: one rule, one
+  // owner, two readers.
+  const v2SourceStages = new Set(
+    (v2?.edges ?? []).filter((e) => e.sourceKind === "stage").map((e) => e.sourceId),
+  );
+  const sequenceIds = new Set(
+    (v2?.actions ?? []).filter((a) => a.kind === "sequence").map((a) => a.id),
+  );
+  const seqOut = new Map<string, string[]>();
+  for (const e of v2?.edges ?? []) {
+    if (
+      e.sourceKind === "action" &&
+      sequenceIds.has(e.sourceId) &&
+      e.targetKind === "stage"
+    ) {
+      const list = seqOut.get(e.sourceId) ?? [];
+      list.push(e.targetId);
+      seqOut.set(e.sourceId, list);
     }
-    for (const e of v2.edges) {
-      if (e.sourceKind === "stage" && e.targetKind === "stage") {
-        addDirected(e.sourceId, e.targetId);
-      } else if (e.sourceKind === "stage" && e.targetKind === "action" && sequenceIds.has(e.targetId)) {
-        for (const nextStage of seqOut.get(e.targetId) ?? []) {
-          addDirected(e.sourceId, nextStage);
+  }
+
+  for (const col of ordered) {
+    const from = col.stage.slug;
+    // v2 wins for a column that HAS v2 edges; the legacy list is the rule for every
+    // other one. Both arms contribute to the same adjacency, so a column with edges in
+    // both representations keeps the v2 route and never the stale mirror of it.
+    if (v2SourceStages.has(from)) {
+      for (const e of v2?.edges ?? []) {
+        if (e.sourceKind !== "stage" || e.sourceId !== from) continue;
+        if (e.targetKind === "stage") {
+          addDirected(from, e.targetId);
+        } else if (e.targetKind === "action" && sequenceIds.has(e.targetId)) {
+          for (const nextStage of seqOut.get(e.targetId) ?? []) {
+            addDirected(from, nextStage);
+          }
         }
       }
+      continue;
     }
-  } else {
-    for (const col of ordered) {
-      if (!Array.isArray(col.stage.nextSlugs)) continue;
-      for (const to of col.stage.nextSlugs) {
-        addDirected(col.stage.slug, to);
-      }
+    if (!Array.isArray(col.stage.nextSlugs)) continue;
+    for (const to of col.stage.nextSlugs) {
+      addDirected(from, to);
     }
   }
 

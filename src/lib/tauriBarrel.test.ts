@@ -639,6 +639,9 @@ const TAURI_PUBLIC_API = [
   "updateTaskSessionStage",
   "stepWorkflowLoop",
   "recordWorkflowLoopFailure",
+  "workflowLoopRunForSession",
+  "creditWorkflowLoopTaskForSession",
+  "releaseWorkflowLoopPick",
   "closeWorkflowLoop",
   "replaceWorkflowGraph",
   "listWorkflowFiles",
@@ -1000,6 +1003,9 @@ const TAURI_RUNTIME_API = [
   "updateTaskSessionStage",
   "stepWorkflowLoop",
   "recordWorkflowLoopFailure",
+  "workflowLoopRunForSession",
+  "creditWorkflowLoopTaskForSession",
+  "releaseWorkflowLoopPick",
   "closeWorkflowLoop",
   "replaceWorkflowGraph",
   "listWorkflowFiles",
@@ -1801,12 +1807,17 @@ describe("the scanner actually reads the tree", () => {
     // `TAURI_RUNTIME_API` AND `TAURI_PUBLIC_API`, and `LeverSyncOutcome` /
     // `LeverSyncErrorKind` enter `TAURI_PUBLIC_API` alone — the same separate fact as two
     // entries above, pinned by the two API lists rather than here.
-    expect(mockers).toHaveLength(96);
+    // And 96 -> 97 for the Ralph loop's task reservation: ONE new test file,
+    // `src/store/workflowGraph.test.ts`, which mocks the barrel for the same reason every
+    // other store test does — `getWorkflowGraph` is the read under test and a real
+    // `invoke` rejects in jsdom for a reason unrelated to it. It spreads `vi.importActual`,
+    // so both halves move by one and the shape is unchanged.
+    expect(mockers).toHaveLength(97);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(94);
+    ).toBe(95);
   });
 });
 

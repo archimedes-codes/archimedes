@@ -105,6 +105,12 @@ export async function upsertWorkflowEdge(params: {
   auto: boolean;
   outcome?: string | null;
   sessionMode: SessionHandoffMode;
+  /** The position of the edge being REPLACED, when this call is a splice. A fresh id
+   *  cannot be matched to the row it replaces, so storage would otherwise append at
+   *  `MAX(sort_order) + 1` and a named-outcome resolution (`advise.rs` picks
+   *  `v2_edges[0]`) would choose a different connection than the one the person split.
+   *  Omitted for an ordinary append, which takes the default. */
+  sortOrder?: number | null;
 }): Promise<WorkflowEdgeDto> {
   return invoke<WorkflowEdgeDto>("upsert_workflow_edge", {
     spacePath: params.spacePath,
@@ -117,6 +123,7 @@ export async function upsertWorkflowEdge(params: {
     auto: params.auto,
     outcome: params.outcome ?? null,
     sessionMode: params.sessionMode,
+    sortOrder: params.sortOrder ?? null,
   });
 }
 
@@ -230,13 +237,54 @@ export async function stepWorkflowLoop(params: {
   });
 }
 
+/** `loopActionId` and `originTaskId` are the FAILURE'S IDENTITY, and storage checks it.
+ *  The caller's graph cache can be cold — the canvas loads it fire-and-forget — and a
+ *  guard on that cache used to skip the report entirely, so a Task failing in the window
+ *  was never recorded and the loop's consecutive-failures bound never tripped. Submit
+ *  unconditionally and let the row decline a run that is not this action's, or whose loop
+ *  did not select this task. */
 export async function recordWorkflowLoopFailure(
   spacePath: string,
   maxConsecutiveFailures?: number | null,
+  loopActionId?: string | null,
+  originTaskId?: string | null,
 ): Promise<WorkflowLoopRunDto | null> {
   return invoke<WorkflowLoopRunDto | null>("record_workflow_loop_failure", {
     spacePath,
     maxConsecutiveFailures: maxConsecutiveFailures ?? null,
+    loopActionId: loopActionId ?? null,
+    originTaskId: originTaskId ?? null,
+  });
+}
+
+/** Which loop run a Task is reserved under, or `null`. The composer's settle path reads
+ *  it to credit the loop's task counter for a queue pull. */
+export async function workflowLoopRunForSession(
+  sessionId: string,
+): Promise<WorkflowLoopRunDto | null> {
+  return invoke<WorkflowLoopRunDto | null>("workflow_loop_run_for_session", {
+    sessionId,
+  });
+}
+
+/** Credit one completed loop Task — the Session a queue pull started has settled. */
+export async function creditWorkflowLoopTaskForSession(
+  sessionId: string,
+): Promise<WorkflowLoopRunDto | null> {
+  return invoke<WorkflowLoopRunDto | null>(
+    "credit_workflow_loop_task_for_session",
+    { sessionId },
+  );
+}
+
+/** Release a Task a loop selected but never started — the reservation's other half. */
+export async function releaseWorkflowLoopPick(
+  loopRunId: string,
+  taskId: string,
+): Promise<void> {
+  return invoke<void>("release_workflow_loop_pick", {
+    loopRunId,
+    taskId,
   });
 }
 

@@ -1579,6 +1579,11 @@ pub(crate) mod workflow_v2;
 // cross-task loop. `workflow_v2` keeps the edge/action graph and re-exports the
 // loop's three row types from here, so no consumer changes its import path.
 mod workflow_v2_loop;
+// The STAGE-MIRROR subject, its own sibling by SUBJECT (ADR 0113): the derivation that
+// writes `stages.next_slugs` / `next_outcomes` / `auto` FROM `workflow_edges`, and the
+// lazy stages→edges migration the first graph write retires. `workflow_v2` keeps the
+// graph and imports the four functions it calls, so no call site changed its spelling.
+mod workflow_v2_mirror;
 
 pub use errors::{BoardError, DbError, FieldPatch, HostToolError};
 pub use task_assistant::TaskAssistantSessionRecord;

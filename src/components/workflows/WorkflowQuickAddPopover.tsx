@@ -25,6 +25,12 @@ export interface WorkflowQuickAddPopoverProps {
   skills: SkillInfo[];
   /** Exclude this stage from "Connect existing" (no self-loop). */
   excludeStageSlug?: string | null;
+  /** Is there a SOURCE to connect from? `connectQuickAddStage` returns `null` when the
+   *  quick-add was opened with no `sourceId` / `sourceKind` (the dock's own entry point
+   *  does exactly that), and the caller's callback then closes the popover as though the
+   *  connect had succeeded. Offering the section on that state is a control that can
+   *  only do nothing, so the section is gated on this as well as on the candidate list. */
+  canConnect?: boolean;
   onCreateStage: (label: string, skill: string | null) => Promise<void>;
   onConnectStage: (targetSlug: string) => Promise<void>;
   onCreateAction: (kind: "sequence" | "pull_next") => Promise<void>;
@@ -38,6 +44,7 @@ export function WorkflowQuickAddPopover({
   stages,
   skills,
   excludeStageSlug = null,
+  canConnect = true,
   onCreateStage,
   onConnectStage,
   onCreateAction,
@@ -169,7 +176,7 @@ export function WorkflowQuickAddPopover({
         </button>
       </div>
 
-      {connectableStages.length > 0 && (
+      {canConnect && connectableStages.length > 0 && (
         <div className="mt-2.5 space-y-1">
           <div className="text-[11px] font-medium uppercase tracking-wide text-foreground-subtlest">
             Connect to existing Stage

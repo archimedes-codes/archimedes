@@ -210,6 +210,27 @@ fn sentence_for(
         );
     }
     if advice.advance {
+        // THE NO-DESTINATION ARM, and it exists because the catch-all below cannot say
+        // anything true about it. `advise.rs` returns `advance: true` with
+        // `destination: None` for TWO shapes: a deferred `keep`/`compact` handoff (the
+        // `advice.deferred` arm above) and an action-only transition — an edge straight
+        // at Pull next, where the card does not MOVE, a follow-up action runs at settle
+        // and the queue decides what to pull. Falling through named neither and printed
+        // "advanced to the next column", which is a Stage move the card never made.
+        //
+        // Read AFTER `deferred`, so the two arms stay distinct: the deferred sentence
+        // names the handoff mode, this one names the Pull next.
+        if advice.destination.is_none() {
+            return match advice.follow_up_action_id.as_deref() {
+                Some(action_id) => format!(
+                    "this Session is marked done; no column follows it, so a follow-up \
+                     action (`{action_id}`) is queued and runs when the turn settles"
+                ),
+                None => "this Session is marked done; no column follows it, so the card \
+                         stayed where it is"
+                    .to_string(),
+            };
+        }
         let label = advice
             .destination
             .as_ref()
@@ -518,9 +539,28 @@ mod tests {
 
         let mut fell_back = refused(REASON_ADVANCED_UNNAMED_EDGE);
         fell_back.advance = true;
+        // A destination, because the hedge is ABOUT the edge that resolved: the
+        // destination-less shape has its own arm above and never reaches this match.
+        fell_back.destination = Some(stage_row("review"));
 
         let mut advanced = refused("advanced");
         advanced.advance = true;
+        advanced.destination = Some(stage_row("review"));
+
+        // THE ACTION-ONLY SHAPE, which is the case the table used to get wrong: an edge
+        // straight at Pull next resolves NO destination, and the catch-all rendered
+        // "advanced to the next column" for it — a Stage move the card never made. This
+        // fixture is the one the OLD table pinned (`refused("advanced")` with
+        // `advance = true` and `destination: None`), and the old expectation asserted
+        // that false sentence. It is changed here rather than kept, because the test
+        // pins the DEFECT: its teeth were "the sentence is byte-for-byte this", and the
+        // string it named was wrong. The pair below keeps both arms — a destination
+        // still says where it went, and a destination-less verdict says what actually
+        // happens — so a regression to the catch-all reddens the second case only.
+        let mut action_only = refused("advanced");
+        action_only.advance = true;
+        action_only.destination = None;
+        action_only.follow_up_action_id = Some("act_pull_1".to_string());
 
         // The ceiling arm's `None` half: no figure exists to quote, and rendering
         // one would be ADR 0082's phantom zero in a sentence.
@@ -583,14 +623,22 @@ mod tests {
                     .to_string(),
             ),
             (
-                "advanced (no destination row)",
+                "advanced (a Stage destination)",
                 sentence_for("sess-1", true, None, &advanced),
-                "this Session is marked done and its card advanced to the next column".to_string(),
+                "this Session is marked done and its card advanced to `review`".to_string(),
+            ),
+            (
+                // The case this table used to assert as "advanced to the next column".
+                "advanced (action only, no destination row)",
+                sentence_for("sess-1", true, None, &action_only),
+                "this Session is marked done; no column follows it, so a follow-up \
+                 action (`act_pull_1`) is queued and runs when the turn settles"
+                    .to_string(),
             ),
             (
                 "advanced_unnamed_edge",
                 sentence_for("sess-1", true, Some("escalated"), &fell_back),
-                "this Session is marked done and its card advanced to the next column \
+                "this Session is marked done and its card advanced to `review` \
                  — this column has no transition named `escalated`, so the first one \
                  was taken"
                     .to_string(),

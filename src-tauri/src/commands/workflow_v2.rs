@@ -29,6 +29,11 @@ pub async fn get_workflow_graph(
     run_db(&db, move |db| db.get_workflow_graph(&space_path)).await
 }
 
+/// `sort_order` is the SPLICE's position and is `None` for an ordinary append. A fresh
+/// edge id cannot be matched to the row it replaces, so without it the replacement lands
+/// after the source's remaining edges (`MAX(sort_order) + 1`) and `advise.rs`'s
+/// head-is-the-default rule resolves a DIFFERENT connection than the one the person
+/// split.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn upsert_workflow_edge(
@@ -42,6 +47,7 @@ pub async fn upsert_workflow_edge(
     auto: bool,
     outcome: Option<String>,
     session_mode: String,
+    sort_order: Option<i64>,
     db: State<'_, Arc<Db>>,
 ) -> Result<WorkflowEdgeRow, String> {
     run_db(&db, move |db| {
@@ -56,6 +62,7 @@ pub async fn upsert_workflow_edge(
             auto,
             outcome.as_deref(),
             &session_mode,
+            sort_order,
         )
     })
     .await
@@ -210,14 +217,62 @@ pub async fn step_workflow_loop(
     .await
 }
 
+/// `loop_action_id` and `origin_task_id` are the FAILURE'S IDENTITY, and storage is the
+/// authority that checks it: a caller whose graph cache is cold still submits, and a run
+/// that is not this action's — or whose loop did not select this task — declines rather
+/// than being charged by a card that never joined the loop.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn record_workflow_loop_failure(
     space_path: String,
     max_consecutive_failures: Option<i64>,
+    loop_action_id: Option<String>,
+    origin_task_id: Option<String>,
     db: State<'_, Arc<Db>>,
 ) -> Result<Option<WorkflowLoopRunRow>, String> {
     run_db(&db, move |db| {
-        db.record_workflow_loop_failure(&space_path, max_consecutive_failures)
+        db.record_workflow_loop_failure(
+            &space_path,
+            max_consecutive_failures,
+            loop_action_id.as_deref(),
+            origin_task_id.as_deref(),
+        )
+    })
+    .await
+}
+
+/// Which loop run a Task is reserved under, or `null`. The composer's settle path reads
+/// it to credit the loop's task counter for a queue pull, which is the one place a
+/// `maxTasks` bound can otherwise never be reached.
+#[tauri::command]
+pub async fn workflow_loop_run_for_session(
+    session_id: String,
+    db: State<'_, Arc<Db>>,
+) -> Result<Option<WorkflowLoopRunRow>, String> {
+    run_db(&db, move |db| db.workflow_loop_run_for_session(&session_id)).await
+}
+
+/// Credit one completed loop Task, named by the SESSION whose turn just settled.
+#[tauri::command]
+pub async fn credit_workflow_loop_task_for_session(
+    session_id: String,
+    db: State<'_, Arc<Db>>,
+) -> Result<Option<WorkflowLoopRunRow>, String> {
+    run_db(&db, move |db| {
+        db.credit_workflow_loop_task_for_session(&session_id)
+    })
+    .await
+}
+
+/// Give a Task back that a loop selected but never started — the reservation's release.
+#[tauri::command]
+pub async fn release_workflow_loop_pick(
+    loop_run_id: String,
+    task_id: String,
+    db: State<'_, Arc<Db>>,
+) -> Result<(), String> {
+    run_db(&db, move |db| {
+        db.release_workflow_loop_pick(&loop_run_id, &task_id)
     })
     .await
 }

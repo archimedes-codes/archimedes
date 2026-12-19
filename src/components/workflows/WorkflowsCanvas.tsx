@@ -37,10 +37,11 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { workflowNodeTypes } from "./WorkflowNodes";
 import { NodeSettingsPanel } from "./NodeSettingsPanel";
-import { WorkflowQuickAddPopover } from "./WorkflowQuickAddPopover";
 import {
-  connectQuickAddStage,
-  createQuickAddStage,
+  makeQuickAddSelectHandler,
+  QuickAddPopoverHost,
+} from "./QuickAddPopoverHost";
+import {
   createWorkflowActionNode,
   syncStageOrderFromWorkflow,
   type QuickAddState,
@@ -369,7 +370,16 @@ export default function WorkflowsCanvas() {
     activeSpacePath ? s.boardsBySpace[activeSpacePath] : undefined,
   );
   const loading = useTasks((s) => s.loading);
-  const error = useTasks((s) => s.error);
+  const taskError = useTasks((s) => s.error);
+  // THE GRAPH'S OWN ERROR, read beside the board's and rendered by the SAME rule.
+  //
+  // `upsertEdge` / `replaceGraph` / `stopLoop` / `setWorkflowActionPosition` all write
+  // their failure into `useWorkflowGraph.error`, and `NodeSettingsPanel` renders it —
+  // so every one of those failures was INVISIBLE the moment the inspector was closed,
+  // which is most of the time. Several canvas handlers `void` their store call, so
+  // there is no rejection to catch either: the cell below was the only surface, and it
+  // was wired to the wrong store.
+  const graphError = useWorkflowGraph((s) => s.error);
   // The writes the picture makes, taken as ACTIONS and not as slices: zustand keeps
   // an action's identity for the life of the store, so subscribing to one re-renders the
   // canvas for nothing. Both own the optimistic paint, the whole-slice re-derivation and
@@ -383,6 +393,18 @@ export default function WorkflowsCanvas() {
   const { skills } = useMentionCatalogs(activeSpacePath);
 
   useEffect(() => {
+    // PENDING QUICK-ADD DOES NOT CROSS A SPACE, and that is the fix rather than a
+    // tidy-up. Switching tabs does not remount this canvas, so a popover opened in one
+    // Space stayed mounted with its `sourceId` / `sourcePort` / `spliceEdgeId` — all of
+    // which are ids in the OTHER Space's graph — while the three submission callbacks
+    // below combine them with the LIVE `activeSpacePath`. Two Spaces sharing a Stage
+    // slug (the common case: every Space has a `backlog`) let a popup opened in one
+    // write the other's graph, which is a write to a Space the person never pointed at.
+    // Cleared HERE, in the effect that already keys on the Space, rather than by
+    // recording an originating Space and rejecting a mismatch: the state has no reason
+    // to outlive the Space it was opened in, and a rejected submit is a worse answer
+    // than a closed popover.
+    setQuickAdd(null);
     if (activeSpacePath === null) return;
     void useTasks.getState().load(activeSpacePath);
     void useWorkflowGraph.getState().load(activeSpacePath);
@@ -404,6 +426,22 @@ export default function WorkflowsCanvas() {
   const [inspectorOpen, setInspectorOpen] = useState(false);
 
   const [quickAdd, setQuickAdd] = useState<QuickAddState | null>(null);
+  /** Point the selection at whatever a quick-add just wrote, and open the inspector. One
+   *  factory, so the three callbacks in `QuickAddPopoverHost` differ only in WHICH field
+   *  they set rather than each re-spelling the four-line reset. */
+  const quickAddSelect = useMemo(
+    () =>
+      makeQuickAddSelectHandler({
+        setSelectedEdgeId,
+        setSelectedSlug,
+        setSelectedActionId,
+        setInspectorOpen,
+      }),
+    // Setters are stable store/`useState` identities; listing them would only add
+    // re-renders. `makeQuickAddSelectHandler` closes over nothing else.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
   const graph = useMemo(
     () =>
@@ -946,7 +984,10 @@ export default function WorkflowsCanvas() {
             the one state where it is not. It stayed when the header around it went, and
             `WorkflowsCanvas.test.tsx` pins that it did. */}
         {(!inspectorOpen || activeSpacePath === null) && (
-          <IpcErrorLine error={error} className="shrink-0 px-3 pt-2" />
+          <IpcErrorLine
+            error={graphError ?? taskError}
+            className="shrink-0 px-3 pt-2"
+          />
         )}
 
         {activeSpacePath === null ? (
@@ -1107,70 +1148,14 @@ export default function WorkflowsCanvas() {
               />
             </ReactFlow>
             {quickAdd && activeSpacePath && (
-              <WorkflowQuickAddPopover
-                anchor={quickAdd.anchor}
-                stages={(columns ?? []).map((c) => c.stage)}
+              <QuickAddPopoverHost
+                spacePath={activeSpacePath}
+                quickAdd={quickAdd}
+                columns={columns}
                 skills={skills}
-                excludeStageSlug={quickAdd.sourceKind === "stage" ? quickAdd.sourceId : null}
+                v2Graph={v2Graph}
+                onSelectCreated={quickAddSelect}
                 onClose={() => setQuickAdd(null)}
-                onCreateStage={async (label, skill) => {
-                  const res = await createQuickAddStage({
-                    spacePath: activeSpacePath,
-                    quickAdd,
-                    v2Graph,
-                    label,
-                    skill,
-                  });
-                  if (!res) return;
-                  if (res.kind === "edge") {
-                    setSelectedEdgeId(res.edge.id);
-                    setSelectedSlug(null);
-                    setSelectedActionId(null);
-                  } else {
-                    setSelectedSlug(res.slug);
-                    setSelectedActionId(null);
-                    setSelectedEdgeId(null);
-                  }
-                  setInspectorOpen(true);
-                  void syncStageOrderFromWorkflow(activeSpacePath);
-                }}
-                onConnectStage={async (targetSlug) => {
-                  const newEdge = await connectQuickAddStage({
-                    spacePath: activeSpacePath,
-                    quickAdd,
-                    targetSlug,
-                  });
-                  if (!newEdge) return;
-                  setSelectedEdgeId(newEdge.id);
-                  setSelectedSlug(null);
-                  setSelectedActionId(null);
-                  setInspectorOpen(true);
-                }}
-                onCreateAction={async (kind) => {
-                  const spliced = quickAdd.spliceEdgeId
-                    ? v2Graph?.edges.find((e) => e.id === quickAdd.spliceEdgeId)
-                    : undefined;
-                  const action = await createWorkflowActionNode({
-                    spacePath: activeSpacePath,
-                    kind,
-                    columns,
-                    pos: quickAdd.flowPos,
-                    connectFrom:
-                      quickAdd.sourceId && quickAdd.sourceKind
-                        ? {
-                            sourceId: quickAdd.sourceId,
-                            sourceKind: quickAdd.sourceKind,
-                            sourcePort: quickAdd.sourcePort,
-                          }
-                        : undefined,
-                    spliceFrom: spliced,
-                  });
-                  setSelectedActionId(action.id);
-                  setSelectedSlug(null);
-                  setSelectedEdgeId(null);
-                  setInspectorOpen(true);
-                  void syncStageOrderFromWorkflow(activeSpacePath);
-                }}
               />
             )}
           </div>

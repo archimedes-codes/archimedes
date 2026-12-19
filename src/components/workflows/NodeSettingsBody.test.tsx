@@ -3,6 +3,8 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 
 import { NodeSettingsPanel } from "./NodeSettingsPanel";
 import { useTasks } from "../../store/tasks";
+import { useWorkflowGraph } from "../../store/workflowGraph";
+import type { WorkflowGraphDto } from "../../lib/tauri";
 import {
   canConnectStages,
   nextSlugsAfterConnect,
@@ -17,6 +19,7 @@ import {
   getAutoGuards,
   getBoard,
   getBoardStrict,
+  getWorkflowGraph,
   listAgentDefinitionsForSpace,
   listCompletionEntries,
   listSkills,
@@ -111,6 +114,7 @@ vi.mock("../../lib/tauri", async () => {
     getArtifact: vi.fn(),
     setStageAuto: vi.fn(),
     setStagePromptPrefix: vi.fn(),
+    getWorkflowGraph: vi.fn(),
     getAutoGuards: vi.fn(),
     setAutoGuards: vi.fn(),
     startTaskSession: vi.fn().mockResolvedValue({
@@ -270,6 +274,11 @@ function column(
 beforeEach(() => {
   resetStores();
   useTasks.getState().reset();
+  // THE GRAPH SLICE IS CLEARED HERE TOO. `hasV2Edges` reads it, so a case that seeds a v2
+  // edge and leaves it behind would put every LATER case on the v2 door — and two of them
+  // assert about the legacy one. A store reset does not reach a slice another test wrote
+  // by hand, which is the same caveat `resetStores` documents for `tasks.ts`.
+  useWorkflowGraph.setState({ graphBySpace: {}, loadingBySpace: {}, error: null });
   clearSkillCatalogCache();
   clearMentionCatalogsCache();
   for (const fn of [
@@ -291,6 +300,7 @@ beforeEach(() => {
     setStagePromptPrefix,
     getAutoGuards,
     setAutoGuards,
+    getWorkflowGraph,
   ]) {
     vi.mocked(fn).mockReset();
   }
@@ -561,6 +571,49 @@ describe("the node panel's Continue-when-finished switch (the auto flag)", () =>
       expect(errorLine()?.textContent).toContain("no such stage: doing"),
     );
     expect(checkedOf(switchOf("Continue when finished")).checked).toBe(false);
+  });
+
+  it("writes the flag through the EDGES when the column has v2 edges", async () => {
+    // THE RUNTIME READS `workflow_edges`, not `stages.auto`, whenever the stage has them —
+    // so a switch that only wrote the column moved a value nothing consults. The storage
+    // layer now carries the flag onto every outgoing edge (`set_stage_auto_mirrored_on`);
+    // this is the panel's half of that contract, and it is asserted as the CALL rather
+    // than as a picture because the picture is the same either way.
+    const { getWorkflowGraph } = await import("../../lib/tauri");
+    const graph: WorkflowGraphDto = {
+      edges: [
+        {
+          id: "e1",
+          spacePath: SPACE,
+          sourceKind: "stage" as const,
+          sourceId: "doing",
+          sourcePort: "out",
+          targetKind: "stage" as const,
+          targetId: "done",
+          auto: false,
+          outcome: null,
+          sessionMode: "new" as const,
+          sortOrder: 0,
+        },
+      ],
+      actions: [],
+      activeLoop: null,
+    };
+    vi.mocked(getWorkflowGraph).mockResolvedValue(graph);
+    // The slice is seeded the way the canvas's own mount leaves it: loaded, with the v2
+    // edge present. `hasV2Edges` reads the SLICE, so a test that left it empty would be
+    // exercising the LEGACY door while asserting about the v2 one.
+    useWorkflowGraph.setState({ graphBySpace: { [SPACE]: graph } });
+    renderNode("doing");
+    fireEvent.click(switchOf("Continue when finished"));
+    await waitFor(() =>
+      expect(setStageAuto).toHaveBeenCalledWith(SPACE, "doing", true),
+    );
+    // THE GRAPH IS RE-READ, and that read is the marker of the v2 door: the legacy path
+    // never touches `useWorkflowGraph` at all, so this assertion distinguishes the two.
+    // The EDGES themselves are written by `set_stage_auto` in storage, which is where the
+    // Rust pin `set_stage_auto_carries_the_flag_onto_every_v2_edge…` holds them.
+    await waitFor(() => expect(getWorkflowGraph).toHaveBeenCalledWith(SPACE));
   });
 
   it("is labelled in the owner's words, not the column's internal name", () => {

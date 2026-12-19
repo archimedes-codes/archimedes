@@ -206,11 +206,17 @@ export function NodeSettingsBody({
   const toggleAuto = async (next: boolean): Promise<void> => {
     try {
       await setStageAuto(spacePath, stage.slug, next);
-      // THE MIRROR, re-read AFTER the column write. `stages.auto` is the mirror of this
-      // stage's v2 edges' `auto` flags, so a plain column write and the mirror can
-      // disagree, and a stage WITH v2 edges is the case where the mirror is the authority
-      // the runtime reads. Re-reading it is what makes the switch show the value the next
-      // settle will act on rather than the one the last write left behind.
+      // THE MIRROR IS NOW DERIVED AT THE WRITE, not re-read here — see the `setStageAuto`
+      // action in `store/tasks.ts` and `set_stage_auto_mirrored_on` beside it: the
+      // column write carries every outgoing `workflow_edges` row's `auto` with it, and
+      // the mirror is recomputed from those edges in the same statement set. `advise.rs`
+      // reads the EDGES whenever the stage has them, so writing the column alone moved a
+      // value the runtime never reads and the switch left the card taking the transition
+      // it already had.
+      //
+      // The re-read stays, and its reason is unchanged: it is what makes the switch paint
+      // the value the next settle will act on rather than the one the last write left
+      // behind.
       if (hasV2Edges) await useWorkflowGraph.getState().load(spacePath);
     } catch {
       // Reverted; the store's line explains it. The card a person is looking at did not
@@ -573,6 +579,7 @@ export function NodeSettingsBody({
             labelOf={labelOf}
             headResolvable={headResolvable}
             impliedSlug={impliedSlug}
+            hasV2Edges={hasV2Edges}
             // BOTH arguments forwarded. A `(next) => …` lambda here compiles fine and
             // silently drops the positional name list on the floor, which paints a graph
             // whose edges all read unnamed while the person was naming one of them — the

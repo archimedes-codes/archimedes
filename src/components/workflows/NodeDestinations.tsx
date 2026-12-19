@@ -96,6 +96,7 @@ export function NodeDestinations({
   labelOf,
   headResolvable = true,
   impliedSlug = null,
+  hasV2Edges = true,
   onWrite,
   onAdd,
 }: {
@@ -149,6 +150,17 @@ export function NodeDestinations({
    *  a destination. An affordance whose verb is a lie is the dead-control shape this repo
    *  refuses. */
   impliedSlug?: string | null;
+  /** Does this column's route live in `workflow_edges` rather than in `stages`? The
+   *  caller answers it (`NodeSettingsBody`'s `hasV2Edges`, read off the loaded graph)
+   *  and it decides the caption below: with NO v2 edge out of this column,
+   *  `setStageNext` writes the LEGACY fields only, so the canvas draws the transition
+   *  with no `dbEdgeId` and clicking its arrow opens NOTHING. Telling a person to
+   *  "click any connection arrow … to configure" in that state is an affordance whose
+   *  verb is a lie, which is the dead-control shape this repo refuses.
+   *
+   *  Defaults to `true` — the migrated case, and the answer for every caller that has
+   *  not yet been told. */
+  hasV2Edges?: boolean;
   /** Told every time the name picked for the NEXT added edge changes, so the caller can
    *  re-derive `candidates` through `canConnectStages` WITH that name. Optional and
    *  one-directional BY DESIGN: the pick itself is owned HERE (see `pendingOutcome`), so a
@@ -172,6 +184,16 @@ export function NodeDestinations({
   // short array both mean "these edges name nothing" — the same reading `advise.rs`
   // applies, so the panel and the decider cannot disagree about which edge a name sits on.
   const names = list.map((_, index) => outcomes?.[index] ?? null);
+  // THE CAPTION'S TWO ARMS, and the split is a true statement about two different
+  // states rather than a hedge. With v2 edges out of this column the arrow IS a
+  // configurable connection and the sentence has always been right; without them
+  // `setStageNext` wrote the legacy fields only, the canvas draws the wire with no
+  // `dbEdgeId`, and `WorkflowsCanvas`'s edge click refuses to open an inspector for it
+  // — so the honest sentence names where the rule DOES live instead of pointing at an
+  // arrow that cannot open its own settings.
+  const arrowSentence = hasV2Edges
+    ? "Click any connection arrow on the canvas to configure auto-advance, session handoff, or branching conditions."
+    : "This column has no v2 connections yet, so its destinations are stored as plain next-column rules. Drag a connection from it on the canvas to make it configurable.";
   // Does ANY edge carry a name? This single boolean decides which fan-out sentence prints,
   // and therefore whether the sentence may claim the tail is unfollowed at all.
   const anyNamed = names.some((name) => name !== null);
@@ -349,7 +371,7 @@ export function NodeDestinations({
         </SelectContent>
       </Select>
       <MutedCaption as="p" className="min-w-0">
-        Click any connection arrow on the canvas to configure auto-advance, session handoff, or branching conditions.
+        {arrowSentence}
       </MutedCaption>
       {/* The chips wrap in the CALLER's stack: this fragment adds no element of its own,
           so the DOM stays the flat sibling list the dialog's block rendered. */}

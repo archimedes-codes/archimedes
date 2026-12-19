@@ -246,3 +246,66 @@ describe("workflowFile — n8n-style .workflow.json serialization & validation",
     expect(parsed).toEqual({ ok: true, document: doc });
   });
 });
+
+/**
+ * THE SNAPSHOT MERGES PER SOURCE, and "clear the whole list once any v2 data exists" is
+ * the defect it replaced.
+ *
+ * A column configured through `setStageNext` keeps its transition in `stages.next_slugs`
+ * as long as it has no v2 edge of its own — which is a legal state, not a half-migration,
+ * because `advise.rs` reads the two representations per stage. Dropping every
+ * stage-derived edge as soon as `v2Edges` was present therefore made Save write and Export
+ * download a document that silently omitted a live transition.
+ */
+describe("buildWorkflowDocument — a mixed v1/v2 Space keeps both representations", () => {
+  const guards = { maxSteps: null, ceilingUsd: null };
+
+  it("keeps the legacy transitions of every column with no v2 edge of its own", () => {
+    const doc = buildWorkflowDocument({
+      name: "Mixed",
+      stages: [
+        // `research` HAS a v2 edge, so its legacy mirror is stale and must not survive.
+        makeStage("research", { sortOrder: 0, nextSlugs: ["stale-mirror"] }),
+        // `todo` has NONE — its transition is a live legacy rule.
+        makeStage("todo", { sortOrder: 1, nextSlugs: ["review"] }),
+        makeStage("review", { sortOrder: 2 }),
+      ],
+      strict: false,
+      guards,
+      v2Actions: [],
+      v2Edges: [
+        {
+          id: "e1",
+          spacePath: "/w/alpha",
+          sourceKind: "stage",
+          sourceId: "research",
+          sourcePort: "out",
+          targetKind: "stage",
+          targetId: "done",
+          auto: true,
+          outcome: null,
+          sessionMode: "new",
+          sortOrder: 0,
+        },
+      ],
+    });
+    const pairs = doc.edges.map((e) => `${e.from}->${e.to}`).sort();
+    expect(pairs).toContain("research->done");
+    expect(pairs).toContain("todo->review");
+    expect(pairs).not.toContain("research->stale-mirror");
+  });
+
+  it("still replaces the WHOLE list when no v2 data exists at all", () => {
+    const doc = buildWorkflowDocument({
+      name: "Legacy",
+      stages: [
+        makeStage("research", { sortOrder: 0, nextSlugs: ["done"] }),
+        makeStage("done", { sortOrder: 1 }),
+      ],
+      strict: false,
+      guards,
+    });
+    expect(doc.edges.map((e) => `${e.from}->${e.to}`)).toEqual(["research->done"]);
+    expect(doc.version).toBe(WORKFLOW_FILE_VERSION);
+  });
+});

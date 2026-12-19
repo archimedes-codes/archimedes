@@ -13,7 +13,12 @@ import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
 import { describeIpcError } from "../lib/ipcError";
 import { useMentionCatalogs } from "../hooks/useMentionCatalogs";
-import { createTaskFromDraft, SAVE_ONLY } from "../store/taskLaunch";
+import {
+  createTaskFromDraft,
+  launchExistingTask,
+  SAVE_ONLY,
+  type TaskCreateOutcome,
+} from "../store/taskLaunch";
 import type { StageDto, TaskRow } from "../lib/tauri";
 import type { TaskLaunchDestination } from "../lib/taskPrompt";
 
@@ -180,19 +185,36 @@ export default function NewTaskDialog({
   // a fetch whose rows nothing renders is a fetch nothing keeps honest.
   const { skills } = useMentionCatalogs(spacePath);
 
+  // THE CARD THAT WAS ALREADY CREATED. `createTaskFromDraft` writes the ROW and only
+  // then launches, so a launch failure leaves a card in the Space while the dialog stays
+  // open with both fields intact — and the next click re-ran the CREATE, producing a
+  // second card for one submit. Holding the outcome turns the retry into a retry of the
+  // LAUNCH, which is what the user clicked again for.
+  const [created, setCreated] = useState<TaskCreateOutcome | null>(null);
+
   const submit = async (destination: TaskLaunchDestination): Promise<void> => {
     if (spacePath === null) return;
     if (busy) return;
     setBusy(true);
     setError(null);
+    // A previous attempt that got as far as creating the card does not create another.
+    const existing = created;
     try {
-      const outcome = await createTaskFromDraft(spacePath, title, body, destination, {
-        skills,
-        agents: [],
-      });
+      const outcome =
+        existing !== null
+          ? await launchExistingTask(spacePath, existing.task.id, destination, {
+              skills,
+              agents: [],
+            })
+          : await createTaskFromDraft(spacePath, title, body, destination, {
+              skills,
+              agents: [],
+            });
+      setCreated(outcome);
       // Report FIRST, then close: the board's `onCreated` may switch the view, and a
       // dialog that closed before the switch would leave one frame of board between the
       // click and the transcript.
+      setCreated(null);
       onCreated(outcome.task, outcome.sessionId);
       onClose();
     } catch (err) {

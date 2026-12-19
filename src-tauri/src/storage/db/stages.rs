@@ -19,6 +19,7 @@ use crate::lever::schema::RecordKind;
 use super::archive::{is_archive_slug, seed_archive_stage};
 use super::lever_dirty::{syncable_stage_record_id, syncable_task_record_id, LeverMarker};
 use super::rows::{stage_row_from, StageRow, STAGE_COLUMNS};
+use super::workflow_v2_mirror::set_stage_auto_mirrored_on;
 use super::{BoardError, Db, DbError};
 
 impl Db {
@@ -277,6 +278,20 @@ impl Db {
             "UPDATE stages SET auto = ?3 WHERE space_path = ?1 AND slug = ?2",
             params![space_path, slug, auto],
         )?;
+        // THE EDGES LEAVE WITH IT, and this is the half that makes the switch mean
+        // anything once a Space has a v2 graph. `advise.rs` reads `workflow_edges`
+        // whenever the stage HAS edges and only falls back to this column for a stage
+        // that has none, so writing `stages.auto` alone moves a value the runtime does
+        // not read: "Continue when finished" flips in the panel and the card keeps
+        // taking the transition it already had. Mirroring the flag onto every v2 edge
+        // that leaves this stage is what closes that gap, and recomputing the mirror
+        // afterwards is what keeps the pair in agreement.
+        //
+        // `graph_mirrored` is stamped by the same pass, so a Stage whose FIRST write is
+        // this switch does not get its edges re-seeded from the column on the next
+        // read — the retirement the seed's own predicate depends on.
+        set_stage_auto_mirrored_on(&guard, space_path, slug)?;
+
         // THE SYNC MARKER, under the same guard as the UPDATE: `auto` is a column
         // `apply_stage` writes back, so a flag a second device never hears about
         // leaves its cards advancing by hand where this board advances itself.

@@ -141,6 +141,52 @@ pub(super) fn open_loop_run_on(
     Ok(row)
 }
 
+/// [`Db::credit_workflow_loop_task`]'s body on a connection the CALLER already
+/// holds, for the one caller that is inside its own lock:
+/// [`super::workflow_runs::Db::workflow_run_close`] takes `self.conn` to close the
+/// Task's run and cannot call the public verb from there — the mutex is not
+/// reentrant (ADR 0119 §2), so a second `lock()` from the same thread deadlocks
+/// rather than reads.
+pub(super) fn credit_workflow_loop_task_on(
+    conn: &Connection,
+    task_id: &str,
+) -> Result<Option<WorkflowLoopRunRow>, BoardError> {
+    let pick: Option<(String,)> = conn
+        .query_row(
+            "SELECT loop_run_id FROM workflow_loop_task_picks \
+             WHERE task_id = ?1 AND released = 0",
+            params![task_id],
+            |r| Ok((r.get(0)?,)),
+        )
+        .optional()?;
+    let Some((loop_run_id,)) = pick else {
+        return Ok(None);
+    };
+    let updated = conn.execute(
+        "UPDATE workflow_loop_runs SET tasks_completed = tasks_completed + 1 \
+         WHERE id = ?1 AND finished_at IS NULL",
+        params![loop_run_id],
+    )?;
+    if updated == 0 {
+        // The run closed between the selection and the settle. Nothing to credit, and
+        // a closed row is not one to reopen.
+        return Ok(None);
+    }
+    // The pick is SPENT: the work happened, so the reservation has no further job and
+    // a second settle for the same Task must not credit it twice.
+    conn.execute(
+        "DELETE FROM workflow_loop_task_picks WHERE task_id = ?1",
+        params![task_id],
+    )?;
+    conn.query_row(
+        &format!("SELECT {LOOP_SELECT} FROM workflow_loop_runs WHERE id = ?1"),
+        params![loop_run_id],
+        loop_run_row_from,
+    )
+    .optional()
+    .map_err(BoardError::from)
+}
+
 impl Db {
     /// Evaluates loop bounds for a `pull_next` action, picks the top eligible
     /// Task in its source Stage, and opens/advances the Space's `workflow_loop_runs`
@@ -236,6 +282,27 @@ impl Db {
             )
             .optional()?;
 
+        // THE REFUSAL — ACTION OWNERSHIP. The run lookup above filters on `space_path`
+        // ALONE, so a step arriving for a DIFFERENT Pull next action in the same Space
+        // loaded the new action's bounds and source Stage and then wrote the OLD action's
+        // row: B could close A's loop with B's `max_tasks`, and A's counters could be
+        // advanced by a step that was never about A. A loop belongs to the action that
+        // opened it, so a mismatch is refused with the same typed shape the stop refusal
+        // below uses rather than being quietly resolved one way or the other.
+        //
+        // `action_mismatch` is a NEW spelling and it is deliberate: `stopSentenceFor`'s
+        // `default` arm already renders an unknown reason as `Ralph loop stopped (X).`,
+        // so a reason this side has never seen is a true sentence and not a crash.
+        if let Some(run_owner) = existing.as_ref().filter(|r| r.action_id != action_id) {
+            return Ok(LoopStepVerdict {
+                pull: false,
+                task: None,
+                target_stage: None,
+                stop_reason: Some(format!("action_mismatch:{}", run_owner.action_id)),
+                loop_run: existing,
+            });
+        }
+
         // THE REFUSAL. A step that arrives while the Space's most recent run was stopped
         // BY A PERSON does not open a new run and does not pull: the counters would reset
         // and the loop would resume after the user asked it to stop. `stopped` is the
@@ -252,7 +319,19 @@ impl Db {
 
         let run = match existing {
             Some(r) => {
-                let new_completed = r.tasks_completed + 1;
+                // `tasks_completed` IS **NOT** INCREMENTED HERE, and that is the fix
+                // rather than an omission. A step does not complete a Task: it SELECTS
+                // one and hands it to a caller that may never start it. Counting the step
+                // made the counter answer "how many times has this loop been asked" while
+                // the bound read it as "how much work has this loop done" — so a
+                // `maxTasks: 1` loop closed with `tasks_completed = 1` having pulled
+                // NOTHING, and the trigger itself was the completed Task.
+                //
+                // The credit lands in [`Db::credit_workflow_loop_task`] instead, at the
+                // one moment the work is real: when the pulled Task's own run settles.
+                // `total_steps` still counts every step, because a step bound and a Task
+                // bound are different questions and only the second one was wrong.
+                let new_completed = r.tasks_completed;
                 let new_steps = r.total_steps + 1;
                 // The card's figure lands ONCE, here, and the settle delta adds to it.
                 let new_cost = match (r.total_cost_usd, card_cost, cost_delta_usd) {
@@ -282,7 +361,7 @@ impl Db {
                     "INSERT INTO workflow_loop_runs \
                      (id, space_path, action_id, started_at, tasks_completed, \
                       consecutive_failures, total_steps, total_cost_usd, stopped_by_user) \
-                     VALUES (?1, ?2, ?3, ?4, 1, 0, 1, ?5, 0)",
+                     VALUES (?1, ?2, ?3, ?4, 0, 0, 1, ?5, 0)",
                     params![id, space_path, action_id, now, card_cost.or(cost_delta_usd)],
                 )?;
                 WorkflowLoopRunRow {
@@ -291,7 +370,9 @@ impl Db {
                     action_id: action_id.to_string(),
                     started_at: now,
                     finished_at: None,
-                    tasks_completed: 1,
+                    // `0`, matching the INSERT above: one step was taken and no Task has
+                    // been completed. See the continuation arm for why.
+                    tasks_completed: 0,
                     consecutive_failures: 0,
                     total_steps: 1,
                     total_cost_usd: card_cost.or(cost_delta_usd),
@@ -301,10 +382,17 @@ impl Db {
             }
         };
 
+        // ONE SAMPLE, and `record_workflow_loop_failure`'s bound arm (:452-455 at the
+        // time this was written) is the in-repo precedent for the shape. Sampling
+        // `now_ms()` twice meant the verdict could report a finish LATER than the one
+        // the row holds — the caller sees a closing time no read of the database can
+        // reproduce, and a loop's `finished_at - started_at` is the only duration this
+        // schema keeps.
         let close_with = |reason: &str| -> Result<LoopStepVerdict, BoardError> {
+            let closed_at = now_ms();
             guard.execute(
                 "UPDATE workflow_loop_runs SET finished_at = ?1, stop_reason = ?2 WHERE id = ?3",
-                params![now_ms(), reason, run.id],
+                params![closed_at, reason, run.id],
             )?;
             Ok(LoopStepVerdict {
                 pull: false,
@@ -312,7 +400,7 @@ impl Db {
                 target_stage: None,
                 stop_reason: Some(reason.to_string()),
                 loop_run: Some(WorkflowLoopRunRow {
-                    finished_at: Some(now_ms()),
+                    finished_at: Some(closed_at),
                     stop_reason: Some(reason.to_string()),
                     ..run.clone()
                 }),
@@ -395,6 +483,29 @@ impl Db {
             if has_open_run > 0 {
                 continue;
             }
+            // THE RESERVATION, and it is the same predicate the caller applies to
+            // Sessions below: a Task some open loop has already SELECTED and not yet
+            // settled is not eligible. The mutex serializes selection, but the MOVE
+            // happens later — in `launchTaskSession`, after the caller has read its
+            // catalogs — so without a row written HERE two steps inside that window could
+            // both pick this Task and both advance the counters for one piece of work.
+            //
+            // `loop_run_id <> ?2` and NOT an equality on this run's own id, which is what
+            // this first said and what made the guard inert: a run steps once per pull and
+            // only ever holds ONE pick, so "reserved by somebody else" could never be true
+            // and the second step re-selected the same card. The pick is SPENT by
+            // [`Db::credit_workflow_loop_task`] when the Task's work settles, so this
+            // predicate now means "selected and still unfinished", which is the whole
+            // intent.
+            let reserved: i64 = guard.query_row(
+                "SELECT COUNT(*) FROM workflow_loop_task_picks \
+                 WHERE task_id = ?1 AND released = 0",
+                params![task.id],
+                |r| r.get(0),
+            )?;
+            if reserved > 0 {
+                continue;
+            }
             if !running_session_ids.is_empty() {
                 let linked_sessions: Vec<String> = {
                     let mut stmt =
@@ -416,24 +527,54 @@ impl Db {
         }
 
         match picked {
-            Some(task) => Ok(LoopStepVerdict {
-                pull: true,
-                task: Some(task),
-                target_stage: Some(target_stage),
-                stop_reason: None,
-                loop_run: Some(run),
-            }),
+            Some(task) => {
+                // THE PICK IS WRITTEN BEFORE THE VERDICT LEAVES, and "before" is the
+                // whole point: this is the last moment inside the mutex that can hold the
+                // Task. `INSERT OR IGNORE` rather than a plain insert because a re-step of
+                // the same run onto a Task it already holds is legal and must not fail.
+                guard.execute(
+                    "INSERT OR IGNORE INTO workflow_loop_task_picks \
+                     (loop_run_id, task_id, picked_at, released) VALUES (?1, ?2, ?3, 0)",
+                    params![run.id, task.id, now],
+                )?;
+                Ok(LoopStepVerdict {
+                    pull: true,
+                    task: Some(task),
+                    target_stage: Some(target_stage),
+                    stop_reason: None,
+                    loop_run: Some(run),
+                })
+            }
             None => close_with("queue_empty"),
         }
     }
 
+    /// THE IDENTITY IS THE DATABASE'S AND NOT THE CALLER'S CACHE.
+    ///
+    /// `reportLoopFailureIfActive` used to return early when `graphBySpace[spacePath]`
+    /// had no `activeLoop`, which is exactly the state while the canvas's
+    /// fire-and-forget `load` is in flight — or after one that failed. A pulled Task
+    /// that failed in that window was never recorded, so a loop could burn its whole
+    /// allowance of failures without the counter ever moving and without its
+    /// consecutive-failures bound ever tripping. The row is the authority: this verb
+    /// now runs unconditionally and DECLINES in SQL when there is no open run.
+    ///
+    /// `loop_action_id` and `origin_task_id` are the attribution half. `workflow_runs`
+    /// is keyed on the task, so a failure whose task is not the one this run's loop
+    /// selected cannot be charged to it — which is what stopped an UNRELATED cancelled
+    /// card in the same Space from incrementing another loop's counter and, at the
+    /// limit, stopping a loop that had done nothing wrong. Both are optional: `None`
+    /// means "the caller has no identity to offer", and the Space-scoped read is the
+    /// best available answer rather than no answer.
     pub fn record_workflow_loop_failure(
         &self,
         space_path: &str,
         max_consecutive_failures: Option<i64>,
+        loop_action_id: Option<&str>,
+        origin_task_id: Option<&str>,
     ) -> Result<Option<WorkflowLoopRunRow>, BoardError> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        let Some(run) = guard
+        let open: Option<WorkflowLoopRunRow> = guard
             .query_row(
                 &format!(
                     "SELECT {LOOP_SELECT} FROM workflow_loop_runs \
@@ -442,8 +583,30 @@ impl Db {
                 params![space_path],
                 loop_run_row_from,
             )
-            .optional()?
-        else {
+            .optional()?;
+        // THE REFUSAL, in Rust rather than in the `WHERE` so the sentence can name why.
+        // A run whose action is not the one being reported, or whose loop did not select
+        // this task, is somebody else's business.
+        let owned = open.filter(|run| {
+            if let Some(wanted_action) = loop_action_id {
+                if run.action_id != wanted_action {
+                    return false;
+                }
+            }
+            if let Some(task_id) = origin_task_id {
+                let selected: Option<String> = guard
+                    .query_row(
+                        "SELECT task_id FROM workflow_loop_task_picks \
+                         WHERE loop_run_id = ?1 AND task_id = ?2",
+                        params![run.id, task_id],
+                        |r| r.get(0),
+                    )
+                    .ok();
+                return selected.is_some();
+            }
+            true
+        });
+        let Some(run) = owned else {
             return Ok(None);
         };
         let failures = run.consecutive_failures + 1;
@@ -472,6 +635,121 @@ impl Db {
                 ..run
             }))
         }
+    }
+
+    /// Credit ONE completed Task to the loop that selected it — by SESSION, which is what
+    /// the composer's settle has in hand. See [`Self::workflow_loop_run_for_session`] for
+    /// why the join is here and not in TypeScript.
+    pub fn credit_workflow_loop_task_for_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<WorkflowLoopRunRow>, BoardError> {
+        let run = self.workflow_loop_run_for_session(session_id)?;
+        let Some(run) = run else {
+            return Ok(None);
+        };
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let task_id: Option<String> = guard
+            .query_row(
+                "SELECT task_id FROM workflow_loop_task_picks \
+                 WHERE loop_run_id = ?1 AND released = 0",
+                params![run.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(task_id) = task_id else {
+            return Ok(None);
+        };
+        credit_workflow_loop_task_on(&guard, &task_id)
+    }
+
+    /// Credit ONE completed Task to the loop that selected it.
+    ///
+    /// WHY THE CREDIT IS NOT INSIDE [`Self::step_workflow_loop`]. A step selects a Task
+    /// and returns; whether that Task ever ran is a question about a Session this verb
+    /// does not own and cannot see. Seeding the counter at selection is what made
+    /// `maxTasks: 1` close with nothing pulled — the trigger counted as the completed
+    /// Task — so the increment moved to the one moment the work is real: the pulled
+    /// Task's own `workflow_runs` row settling.
+    ///
+    /// The `released = 0` predicate ties the credit to the RESERVATION rather than to a
+    /// task id that happens to match: a pick that was released (the launch resolved
+    /// without starting work) has no work to credit, and crediting it would put the
+    /// counter one step ahead of the truth by a different route.
+    pub fn credit_workflow_loop_task(
+        &self,
+        task_id: &str,
+    ) -> Result<Option<WorkflowLoopRunRow>, BoardError> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        credit_workflow_loop_task_on(&guard, task_id)
+    }
+
+    /// Which LOOP RUN a SESSION's card is reserved under, or `None`.
+    ///
+    /// WHY THE COMPOSER NEEDS IT. A Ralph loop's pulled Task runs in its own Session, and
+    /// that Session's turn settling is the one moment the system knows its work is over —
+    /// but the composer never calls `advanceWorkflowChainOnSettle`, so the loop's
+    /// `tasks_completed` counter never moved for a queue pull and a `maxTasks` bound could
+    /// not be reached from one. The composer knows a SESSION id and the pick table is keyed
+    /// on a TASK, and this read is the join between them — done HERE rather than in
+    /// TypeScript because `task_sessions` is a `storage` table and the frontend has no
+    /// read of it that does not go through a whole board slice.
+    ///
+    /// `released = 0` on purpose: a released pick is a Task no loop is holding, so a
+    /// settle after one has nothing to credit.
+    pub fn workflow_loop_run_for_session(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<WorkflowLoopRunRow>, BoardError> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let run_id: Option<String> = guard
+            .query_row(
+                "SELECT p.loop_run_id FROM workflow_loop_task_picks p \
+                 JOIN task_sessions ts ON ts.task_id = p.task_id \
+                 WHERE ts.session_id = ?1 AND p.released = 0",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(run_id) = run_id else {
+            return Ok(None);
+        };
+        guard
+            .query_row(
+                &format!("SELECT {LOOP_SELECT} FROM workflow_loop_runs WHERE id = ?1"),
+                params![run_id],
+                loop_run_row_from,
+            )
+            .optional()
+            .map_err(BoardError::from)
+    }
+
+    /// Give back a Task a loop selected but never started.
+    ///
+    /// THE OTHER HALF OF THE RESERVATION. A pull that resolves without starting work —
+    /// another launch holding the card's guard, a refused move, an Archive destination
+    /// that intentionally starts nothing — leaves the pick row behind, and an
+    /// un-released row makes the Task ineligible for every LATER loop in the Space
+    /// because the candidate filter above only skips reserved-by-another-OPEN-run rows
+    /// on the `released = 0` predicate. A reservation that can only be taken is a leak.
+    ///
+    /// `DELETE` rather than flipping `released`: the row's job is to hold the Task while
+    /// a decision is in flight, and once the decision is over there is nothing left to
+    /// keep. `released` stays in the schema because it is the column the index reads and
+    /// because a future "who reserved this" read wants the history — but this verb does
+    /// not need it.
+    pub fn release_workflow_loop_pick(
+        &self,
+        loop_run_id: &str,
+        task_id: &str,
+    ) -> Result<(), BoardError> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        guard.execute(
+            "DELETE FROM workflow_loop_task_picks \
+             WHERE loop_run_id = ?1 AND task_id = ?2",
+            params![loop_run_id, task_id],
+        )?;
+        Ok(())
     }
 
     /// Close a Space's open loop run.

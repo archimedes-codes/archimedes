@@ -585,11 +585,32 @@ impl Db {
     /// that scopes on `finished_at IS NULL` needs nothing read first (the same
     /// reason `record_session_cost` spells no `SELECT`).
     pub fn workflow_run_close(&self, task_id: &str, stop_reason: &str) -> Result<(), DbError> {
-        self.conn.lock().expect("db mutex poisoned").execute(
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        guard.execute(
             "UPDATE workflow_runs SET finished_at = ?2, stop_reason = ?3 \
              WHERE task_id = ?1 AND finished_at IS NULL",
             params![task_id, now_ms(), stop_reason],
         )?;
+        // THE LOOP'S TASK BOUND, credited here and nowhere else.
+        //
+        // This is the one moment in the whole chain that knows a Task's work is OVER:
+        // `step_workflow_loop` only SELECTS a Task, and the caller may never start it —
+        // which is exactly why seeding `tasks_completed` at selection made a
+        // `maxTasks: 1` loop close having pulled nothing. A closed `workflow_runs` row
+        // is the completion, so the credit rides the close.
+        //
+        // It is a no-op for every Task no loop selected (the pick table holds one row per
+        // reserved pull), so this cannot charge a chain that never went through a Pull
+        // next node — and it is deliberately NOT in a transaction with the close: the
+        // credit's own verb takes the lock, so wrapping both here would be a
+        // self-deadlock on a non-reentrant mutex (ADR 0119 §2, the trap `advise.rs`'s
+        // header names). A crash between the two leaves the Task closed and the loop one
+        // short, which is the safe direction: the bound under-counts rather than
+        // over-counts.
+        if let Ok(Some(_)) = super::workflow_v2_loop::credit_workflow_loop_task_on(&guard, task_id)
+        {
+            // Nothing to do with the row; the credit already happened inside the verb.
+        }
         // Zero rows matched is the silent no-op the doc above argues for.
         Ok(())
     }

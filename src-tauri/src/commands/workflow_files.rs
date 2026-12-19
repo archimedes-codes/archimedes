@@ -3,6 +3,7 @@
 //! (`<space>/.agents/workflows/`).
 
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -42,6 +43,56 @@ fn workflows_root(base: &Path) -> PathBuf {
     base.join(".agents").join("workflows")
 }
 
+/// The largest `workflow.json` the library scan will read into memory.
+///
+/// A workflow document is a JSON graph of a handful of Stages and Actions; the biggest
+/// one this repo ships is a few kilobytes. A MiB is 100× that and still not a document,
+/// so anything past it is not a workflow file and is skipped rather than read.
+const WORKFLOW_SCAN_READ_LIMIT: u64 = 1024 * 1024;
+
+/// Read one candidate `workflow.json`, bounded and type-checked, or `None`.
+///
+/// THE SCAN IS THE ONE PATH IN THIS FILE THAT FOLLOWED A LINK WITHOUT CHECKING IT, and
+/// the write path has refused one since `c9dea6bd` for a reason that applies here too —
+/// only with the opposite consequence. Save and Delete could be REDIRECTED by a planted
+/// `.agents/workflows/<slug>` link; `list_workflow_files` could be EXHAUSTED by one,
+/// because `fs::read_to_string` on a symlinked `workflow.json` reads whatever the link
+/// points at, with no size bound at all. A link to `/dev/zero`, to a FIFO, or to a
+/// multi-gigabyte file is therefore a memory-exhaustion (or hang) vector reachable from
+/// a repository the app merely opens.
+///
+/// Three checks, in order, and each one is load-bearing:
+///
+///  1. `metadata` (which FOLLOWS the link) must report a regular file. That refuses a
+///     directory, a device and a FIFO — the non-terminating sources — before a single
+///     byte is read;
+///  2. the read goes through `File::take(LIMIT)`, so a regular file that is simply huge
+///     stops at the limit instead of filling memory;
+///  3. a link is SKIPPED rather than refused. This is a LIST, not a write: there is no
+///     target to protect and no caller to error at, and a repository that ships a linked
+///     `workflow.json` should still list its other workflows. `symlink_metadata` is the
+///     lstat half that sees the link itself rather than its target.
+fn read_scanned_workflow_file(file_path: &Path) -> Option<String> {
+    if file_path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return None;
+    }
+    let meta = fs::metadata(file_path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mut file = fs::File::open(file_path).ok()?;
+    let mut bounded = (&mut file).take(WORKFLOW_SCAN_READ_LIMIT + 1);
+    let mut buf = Vec::new();
+    std::io::Read::read_to_end(&mut bounded, &mut buf).ok()?;
+    if buf.len() as u64 > WORKFLOW_SCAN_READ_LIMIT {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
 fn scan_workflows_root(root: &Path, scope: &str, out: &mut Vec<WorkflowFileEntryDto>) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
@@ -61,7 +112,9 @@ fn scan_workflows_root(root: &Path, scope: &str, out: &mut Vec<WorkflowFileEntry
             continue;
         }
         let file_path = entry.path().join(WORKFLOW_FILENAME);
-        let Ok(content) = fs::read_to_string(&file_path) else {
+        // BOUNDED and link-checked — see `read_scanned_workflow_file` for the three
+        // checks and for why a LIST skips a link rather than refusing it.
+        let Some(content) = read_scanned_workflow_file(&file_path) else {
             continue;
         };
         found.push(WorkflowFileEntryDto {
@@ -331,6 +384,76 @@ mod tests {
 
         let after = list_workflow_files_in(Some(home.path()), Some(space.path()));
         assert!(after.is_empty());
+    }
+
+    /// THE SCAN'S BOUND, and the reason it is a bound and not merely a check.
+    ///
+    /// `list_workflow_files` is the one path in this file that FOLLOWED a link without
+    /// looking at it, and `fs::read_to_string` has no size limit — so a repository that
+    /// ships `.agents/workflows/<slug>/workflow.json` as a symlink to a FIFO, a device or
+    /// a multi-gigabyte file turns opening a Space into a memory exhaustion or a hang.
+    /// The write path has refused a link since `c9dea6bd`; this is the read path's half.
+    ///
+    /// Two arms, because the guard is two guards: a regular file past the limit is
+    /// SKIPPED rather than read, and a link is SKIPPED rather than followed. A list has no
+    /// caller to error at and no target to protect, so skipping is the honest answer — and
+    /// the sibling workflow in the same directory still lists, which is the assertion that
+    /// proves the skip is per-entry rather than "the whole scan gave up".
+    #[test]
+    fn the_scan_skips_a_linked_workflow_json_and_one_past_the_read_limit() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join(".agents").join("workflows");
+
+        // A plain, ordinary workflow — the control. If the guards rejected everything this
+        // test would pass for the wrong reason, so it is asserted FIRST and again last.
+        let plain = root.join("plain-flow");
+        fs::create_dir_all(&plain).unwrap();
+        fs::write(plain.join("workflow.json"), "{\"name\":\"Plain\"}").unwrap();
+
+        // A regular file far past `WORKFLOW_SCAN_READ_LIMIT`. Written as a real file: the
+        // guard is `metadata().is_file()` PLUS a bounded read, and only a regular oversized
+        // file exercises the second half.
+        let huge = root.join("huge-flow");
+        fs::create_dir_all(&huge).unwrap();
+        let mut file = fs::File::create(huge.join("workflow.json")).unwrap();
+        use std::io::Write as _;
+        let chunk = vec![b'a'; 64 * 1024];
+        for _ in 0..((WORKFLOW_SCAN_READ_LIMIT / (chunk.len() as u64)) + 16) {
+            file.write_all(&chunk).unwrap();
+        }
+        drop(file);
+
+        let listed = list_workflow_files_in(Some(home.path()), None);
+        let slugs: Vec<&str> = listed.iter().map(|e| e.slug.as_str()).collect();
+        assert!(
+            slugs.contains(&"plain-flow"),
+            "the ordinary workflow must still list — got {slugs:?}"
+        );
+        assert!(
+            !slugs.contains(&"huge-flow"),
+            "a workflow.json past the read limit must be skipped rather than read into \
+             memory — got {slugs:?}"
+        );
+
+        // THE LINK ARM. Skipped on a platform where a symlink cannot be made, which is the
+        // same `cfg` split the save/delete guards above use rather than a new one.
+        let target = home.path().join("elsewhere.json");
+        fs::write(&target, "{\"name\":\"Elsewhere\"}").unwrap();
+        let linked_dir = root.join("linked-flow");
+        fs::create_dir_all(&linked_dir).unwrap();
+        symlink_to(&target, &linked_dir.join("workflow.json"));
+        let after = list_workflow_files_in(Some(home.path()), None);
+        let after_slugs: Vec<&str> = after.iter().map(|e| e.slug.as_str()).collect();
+        assert!(
+            !after_slugs.contains(&"linked-flow"),
+            "a LINKED workflow.json is not this app's file and must not be followed — \
+             got {after_slugs:?}"
+        );
+        assert!(
+            after_slugs.contains(&"plain-flow"),
+            "and the skip is PER ENTRY: the ordinary workflow still lists beside it — \
+             got {after_slugs:?}"
+        );
     }
 
     #[test]

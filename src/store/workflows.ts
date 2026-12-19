@@ -253,9 +253,14 @@ export async function snapshotSpaceWorkflow(
     cached ? Promise.resolve(cached) : getBoard(spacePath),
     getBoardStrict(spacePath),
     getAutoGuards(spacePath),
-    cachedGraph
-      ? Promise.resolve(cachedGraph)
-      : getWorkflowGraph(spacePath).catch(() => null),
+    // NO `.catch(() => null)`, and the three siblings above it are the reason: they all
+    // propagate, and an unread graph was therefore the ONE failure this snapshot could
+    // swallow. `null` made an unreadable graph indistinguishable from an EMPTY one, so
+    // Save wrote and Export downloaded a document with no actions and no edge rules — a
+    // file that looks complete and reproduces nothing. Both callers already catch and
+    // render `describeIpcError` (`WorkflowFileActions.tsx`'s save and export handlers),
+    // so the honest failure reaches a person instead of shipping a silent half-document.
+    cachedGraph ? Promise.resolve(cachedGraph) : getWorkflowGraph(spacePath),
   ]);
   return buildWorkflowDocument({
     name,

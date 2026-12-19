@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from "react";
+import { useRef, useState, type ReactElement } from "react";
 import { PlusIcon, Trash2Icon } from "lucide-react";
 
 import type { PullNextConfig, StageDto, WorkflowActionDto } from "../../lib/tauri";
@@ -118,8 +118,37 @@ export function ActionSettingsBody({
 
   const cfg = parsePullNextConfig(action.configJson);
 
+  // THE LAST SAVED CONFIG, keyed on the action id. The PROP is a lagging copy of it:
+  // `action.configJson` only changes once `updateAction` has gone to storage AND the
+  // graph refresh has landed, and `patchConfig` spreads whatever it reads — so saving
+  // `maxTasks` and then `ceilingUsd` inside that window rewrote `maxTasks` back to the
+  // value the render still held. A second save therefore silently undid the first.
+  //
+  // A REF updated by `patchConfig` and RESET when the prop's own text changes: the ref
+  // is authoritative between a write and the refresh that confirms it, and the prop is
+  // authoritative again the moment storage tells us something new. The key is the action
+  // id because the panel's shell keys on the selection — but a re-select of the SAME
+  // action must not inherit the previous action's draft, and an id compare is what says
+  // so.
+  const savedConfigRef = useRef<{ id: string; raw: string; cfg: PullNextConfig }>({
+    id: action.id,
+    raw: action.configJson,
+    cfg,
+  });
+  if (savedConfigRef.current.id !== action.id || savedConfigRef.current.raw !== action.configJson) {
+    savedConfigRef.current = { id: action.id, raw: action.configJson, cfg };
+  }
+  const currentConfig = (): PullNextConfig => savedConfigRef.current.cfg;
+
   const patchConfig = (patch: Partial<PullNextConfig>) => {
-    const next: PullNextConfig = { ...cfg, ...patch };
+    const next: PullNextConfig = { ...currentConfig(), ...patch };
+    // THE REF MOVES WITH THE WRITE, not with the refresh, so the next patch in the same
+    // window builds on this one instead of on the render that started it.
+    savedConfigRef.current = {
+      id: action.id,
+      raw: JSON.stringify(next),
+      cfg: next,
+    };
     void updateAction({
       spacePath,
       actionId: action.id,
@@ -208,8 +237,20 @@ export function ActionSettingsBody({
         <div className="text-ui-sm font-medium text-foreground">Ralph loop safety bounds</div>
         <div className="grid grid-cols-2 gap-2">
           <div>
-            <MutedCaption className="mb-1">Max tasks</MutedCaption>
+            {/* THE `htmlFor` / `id` PAIRING the Label field above already ships.
+                `MutedCaption` renders a `<span>`, so an input under one of these had NO
+                accessible name at all — and all three are spend/loop bounds, i.e. the
+                fields whose value decides how much money an unattended loop may burn.
+                The ceiling's label says it is a USD bound rather than leaning on the
+                `No cap` placeholder, which is not a name and disappears on focus. */}
+            <label
+              htmlFor="action-max-tasks-input"
+              className="mb-1 block text-ui-xs text-foreground-subtle"
+            >
+              Max tasks
+            </label>
             <Input
+              id="action-max-tasks-input"
               type="number"
               min={1}
               defaultValue={cfg.maxTasks ?? 10}
@@ -221,8 +262,14 @@ export function ActionSettingsBody({
             />
           </div>
           <div>
-            <MutedCaption className="mb-1">USD ceiling</MutedCaption>
+            <label
+              htmlFor="action-ceiling-usd-input"
+              className="mb-1 block text-ui-xs text-foreground-subtle"
+            >
+              USD ceiling
+            </label>
             <Input
+              id="action-ceiling-usd-input"
               type="number"
               min={0}
               step="0.5"
@@ -240,8 +287,14 @@ export function ActionSettingsBody({
           </div>
         </div>
         <div>
-          <MutedCaption className="mb-1">Stop after consecutive failures</MutedCaption>
+          <label
+            htmlFor="action-max-failures-input"
+            className="mb-1 block text-ui-xs text-foreground-subtle"
+          >
+            Stop after consecutive failures
+          </label>
           <Input
+            id="action-max-failures-input"
             type="number"
             min={1}
             defaultValue={cfg.maxConsecutiveFailures ?? 2}

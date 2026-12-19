@@ -164,6 +164,27 @@ export function WorkflowActionNode({
         </div>
       )}
 
+      {/* THE `pull_next` SOURCE ANCHOR, and it is not decoration. The layout draws a
+          dashed loop-back edge from every `pull_next` action back to its source Stage
+          (`workflowGraphLayout.ts`'s `loopBackEdges`, with NO `sourceHandle`), and a
+          node that renders no source `Handle` at all gives xyflow no anchor to resolve
+          against — so that edge's geometry is dropped and the loop-back is invisible.
+          The `isSequence` ports above render one `Handle` PER port; a `pull_next` has
+          one unnamed output, so this is a single id-less source Handle, which is the
+          one xyflow resolves an absent `sourceHandle` to.
+          Not connectable: the loop-back is drawn BY the layout, and a user-drawn edge
+          out of a Pull next node would be a second route the runtime does not read. */}
+      {!isSequence && (
+        <Handle
+          type="source"
+          position={Position.Right}
+          className="!size-2.5 !border-2 !border-brand !bg-card"
+          isConnectable={false}
+          isConnectableStart={false}
+          isConnectableEnd={false}
+        />
+      )}
+
       {isSequence &&
         ports.map((port, idx) => {
           const topPct = ((idx + 1) / (ports.length + 1)) * 100;

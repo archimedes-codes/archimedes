@@ -174,7 +174,16 @@ export default function TaskAssistantSidecar({
   useAutoGrowComposer(textareaRef, draft);
 
   const composerEnabled = Boolean(spacePath);
-  const composerLocked = Boolean(isInTurn || rewinding);
+  // SELECTION IS A LOCK TOO. The FAB's two quick actions open this sidecar and fire
+  // `resumeSession` / `startSession` UNAWAITED, and both retain the PREVIOUS active id
+  // until their awaits land — so a send during that window reaches the session the user
+  // just asked to leave, or starts a second one. `loadingBySpace` is the flag the store
+  // already sets around exactly that window, so the guard folds it in rather than
+  // inventing a second one.
+  const selectingSession = useTaskAssistant(
+    (s) => (spacePath ? Boolean(s.loadingBySpace[spacePath]) : false),
+  );
+  const composerLocked = Boolean(isInTurn || rewinding || selectingSession);
   const imageCapable = true;
 
   const {
@@ -184,6 +193,7 @@ export default function TaskAssistantSidecar({
     handleDrop,
     handleAttachClick,
     removeAttachment,
+    restorePersistedImages,
     clearAll,
   } = useChatAttachments({
     setDraft,
@@ -286,7 +296,15 @@ export default function TaskAssistantSidecar({
     const trimmed = draftRef.current.trim();
     // `rewinding` joins the guard: a send during a rewind would hit a session whose
     // live worker is being restarted (Greptile #255 P1: sending overlaps the rewind).
-    if (!spacePath || isInTurn || rewinding || submittingRef.current) return;
+    if (
+      !spacePath ||
+      isInTurn ||
+      rewinding ||
+      selectingSession ||
+      submittingRef.current
+    ) {
+      return;
+    }
     if (!hasImages && trimmed !== "" && draftIsMarkerOnly(trimmed)) {
       setAttachmentError(MARKER_ONLY_REFUSED_NOTHING_STAGED);
       return;
@@ -406,17 +424,27 @@ export default function TaskAssistantSidecar({
 
     setDraft("");
     setPicker(null);
-    clearAll();
+    // ONLY THE ATTACHMENTS THIS SUBMISSION SENT. `clearAll()` releases the composer's
+    // WHOLE staged list, which by now can include an image the user staged DURING the
+    // awaits above — an image that is in `attachmentsRef` but not in the captured
+    // `attachments` array and therefore not on the wire. Releasing it destroyed a
+    // thumbnail the request never carried, so the user's picture vanished from a
+    // composer that still had work to do with it.
+    //
+    // The captured ids are removed individually instead, which is the shape
+    // `useChatPromptDispatch`'s held-list design uses for the chat composer: the send
+    // owns exactly what it sent. An attachment staged mid-await keeps its object URL.
+    for (const att of attachments) removeAttachment(att.id);
     try {
+      // THE SENT TEXT IS ALWAYS `expandedText`, images or not. Collapsing the no-image
+      // branch back to `trimmed` was the divergence: `expandedText === trimmed` whenever
+      // nothing was recognized, so the two arms were the same call in every case where
+      // they agreed and the one where they differed was the one that shipped the raw
+      // token. One call, one spelling.
       if (images && images.length > 0) {
-        void sendPrompt(targetSpace, expandedText, {
-          images,
-          displayText: trimmed || expandedText,
-        });
-      } else if (expandedText !== trimmed) {
-        void sendPrompt(targetSpace, expandedText, { displayText: trimmed });
+        void sendPrompt(targetSpace, expandedText, { images });
       } else {
-        void sendPrompt(targetSpace, trimmed);
+        void sendPrompt(targetSpace, expandedText);
       }
     } finally {
       submittingRef.current = false;
@@ -448,6 +476,17 @@ export default function TaskAssistantSidecar({
         const res = await rewindTranscriptToUserMessage(targetSessionId, messages, msg);
         if (!res || !stillTargeted(targetSpacePath, targetSessionId)) return;
         setDraft(res.editableText);
+        // THE IMAGES COME BACK WITH THE DRAFT, and the precedent is not this file — it
+        // is `ChatStream.tsx`, whose edit handler already carries this exact call under
+        // the comment "Greptile #255 P1: edit drops attached images". The sidecar's
+        // handler is the same handler over the same rewind result and was missing the
+        // one line, so an Edit on a message with pictures left the composer with the
+        // prose and no way to re-attach them — and an image-ONLY message was left with
+        // nothing at all to send. `rewindTranscriptToUserMessage` returns them
+        // (`transcriptRewind.ts`), so this is a read of a value already in hand.
+        if (res.images && res.images.length > 0) {
+          restorePersistedImages(res.images);
+        }
         requestAnimationFrame(() => textareaRef.current?.focus());
       } catch (e) {
         setRewindError(describeIpcError(e));
@@ -470,14 +509,56 @@ export default function TaskAssistantSidecar({
         // `sendPrompt` resolves the session from the LIVE per-Space selection, so the
         // guard must hold or the prompt lands in the session the user switched to.
         if (!res || !stillTargeted(targetSpacePath, targetSessionId)) return;
-        await sendPrompt(targetSpacePath, res.resendText);
+        // MENTION EXPANSION, the same call `submit` makes. A resend passed
+        // `res.resendText` straight through, so a resent `$skill` prompt went out with
+        // the literal token and the Skill body never reached the wire — the rewind
+        // helper deliberately strips the expansion, and re-applying it here is what
+        // makes Resend mean the same thing as sending the text again.
+        const expanded = res.resendText
+          ? await expandDraftMentions({
+              rawText: res.resendText,
+              skills,
+              agents,
+              tasks,
+              catalogIsCold: () =>
+                useTasks.getState().boardsBySpace[targetSpacePath] === undefined,
+              ensureTaskCatalog: async () => {
+                if (useTasks.getState().boardsBySpace[targetSpacePath] !== undefined) {
+                  return null;
+                }
+                try {
+                  return flattenBoard(await getBoard(targetSpacePath));
+                } catch {
+                  return null;
+                }
+              },
+            })
+          : "";
+        // THE IMAGES TOO, on the same reasoning as Edit: a resent message that carried
+        // pictures is resent without them otherwise, and the wire text is the only half
+        // of the turn that would survive.
+        await sendPrompt(
+          targetSpacePath,
+          expanded === "" ? res.resendText : expanded,
+          res.images && res.images.length > 0 ? { images: res.images } : undefined,
+        );
       } catch (e) {
         setRewindError(describeIpcError(e));
       } finally {
         setRewinding(false);
       }
     },
-    [activeSessionId, spacePath, isInTurn, rewinding, messages, sendPrompt],
+    [
+      activeSessionId,
+      spacePath,
+      isInTurn,
+      rewinding,
+      messages,
+      sendPrompt,
+      skills,
+      agents,
+      tasks,
+    ],
   );
 
   const activeSession = useMemo(
@@ -643,7 +724,9 @@ export default function TaskAssistantSidecar({
                 sessionId={activeSessionId ?? undefined}
                 onResendUserMessage={handleResendUserMessage}
                 onEditUserMessage={handleEditUserMessage}
-                userActionsDisabled={!spacePath || isInTurn || rewinding}
+                userActionsDisabled={
+                  !spacePath || isInTurn || rewinding || selectingSession
+                }
               />
               {activeSessionId
                 ? pendingPrompts.map((prompt) => (

@@ -150,3 +150,6 @@ mod tasks;
 mod tenant_filter;
 mod workflow_runs;
 mod workflow_v2;
+// The RULES and the loop RUN — the second subject child of `db/workflow_v2.rs`, split
+// when this child crossed the test class's 1,000-code-line gate. ADR 0113's mirror rule.
+mod workflow_v2_rules;

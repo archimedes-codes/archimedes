@@ -458,7 +458,10 @@ export async function advanceWorkflowChainOnSettle(
     }
     if (!alreadyLaunched) {
       await closeRun(runOwner(settle, advice), settle.reason);
-      void reportLoopFailureIfActive(settle.spacePath);
+      void reportLoopFailureIfActive({
+        spacePath: settle.spacePath,
+        originTaskId: settle.task.id,
+      });
     }
     tellWhyStopped(
       settle.sessionId,
@@ -658,6 +661,39 @@ async function finishLink(
       followUpActionId: advice.followUpActionId ?? null,
       costDeltaUsd,
     });
+    // THE ACTION-ONLY SETTLE, AND IT IS THE HALF OF #49 THAT IS NOT A PRIMITIVE.
+    //
+    // `advise.rs` can answer `advance: true` with `destination: None` and a
+    // `followUpActionId` — an edge straight at Pull next, where the card does not move and
+    // a queue decides what to pull. `destinationOf` returns `null` for it, so this
+    // function was never reached and the queued handoff was dropped: the card stayed put,
+    // the run stayed open, and nothing in the transcript said why. Arm 3 above handles the
+    // same verdict for a card that DID move; this handles it for one that did not.
+    //
+    // It sits after the launch because the launch is what the advice asked for and its
+    // outcome is the honest thing to read first — a `startedNothing` answer (an Archive
+    // destination) is a chain end and must not also pull.
+    if (
+      outcome.sessionId === null &&
+      outcome.startedNothing !== true &&
+      advice.destination === null &&
+      advice.followUpActionId
+    ) {
+      await closeRun(runOwner(settle, advice), "manual");
+      void runFollowUpPullNext({
+        spacePath: settle.spacePath,
+        actionId: advice.followUpActionId,
+        originSessionId: settle.sessionId,
+        originTaskId: settle.task.id,
+        costDeltaUsd,
+        launchPulledTask: (sp, pulledTask, dest, cats) =>
+          launchTaskSession(sp, pulledTask, dest, cats, {
+            select: false,
+            sessionMode: "new",
+          }),
+      });
+      return;
+    }
     // ── `startedNothing` IS READ FIRST, and the position is the whole point.
     // The outcome carries `sessionId: null` BY CONSTRUCTION — nothing was started is
     // what it means — so any arm that tests `sessionId` before this one records a

@@ -20,7 +20,18 @@ use uuid::Uuid;
 
 use super::rows::{stage_row_from, STAGE_COLUMNS};
 use super::stages::seed_default_stages;
+use super::workflow_v2_mirror::{
+    ensure_workflow_edges_seeded_on, sync_stage_mirror_on, sync_stages_pointing_at_action_on,
+};
 use super::{BoardError, Db, FieldPatch, StageRow};
+
+// THE STAGE-MIRROR SUBJECT IS ITS OWN SIBLING — [`workflow_v2_mirror`], ADR 0113's
+// split on a SUBJECT rather than on a table, the same move that put the loop run in
+// [`workflow_v2_loop`]. What stays here is the graph: the two tables' rows, their
+// CRUD verbs and the whole-graph replacement. The mirror's two functions are
+// RE-EXPORTED as private `use` lines rather than renamed, so every existing call site
+// inside `impl Db` below keeps resolving to the same spelling and no reader has to
+// learn a new name to follow a write.
 
 // THE LOOP-RUN SUBJECT LIVES IN ITS OWN SIBLING — [`workflow_v2_loop`], ADR 0113's
 // split on a subject boundary rather than on a table. The three rows below are
@@ -81,6 +92,33 @@ CREATE TABLE IF NOT EXISTS workflow_loop_runs (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_loop_runs_open
     ON workflow_loop_runs(space_path) WHERE finished_at IS NULL;
+
+-- ONE ROW PER TASK A LOOP PULLED, written in the same statement batch as the run's
+-- counters so it cannot commit separately from them. It exists for two reasons and
+-- neither is bookkeeping for its own sake:
+--
+--  1. FAILURE ATTRIBUTION. `record_workflow_loop_failure` is called from a settle that
+--     knows its Space and its task, and the Space's single open row used to be the only
+--     thing it could check — so an UNRELATED cancelled card in the same Space charged,
+--     and at the limit stopped, a loop that had never seen that card. The task id is the
+--     identity `workflow_runs` already carries, and this table is what lets a failure be
+--     matched to the loop that actually selected it.
+--  2. THE RESERVATION. A pull verdict is returned BEFORE the caller moves the card, so
+--     two steps inside that window could both select the same Task and both advance the
+--     counters. Writing the pick AT SELECTION holds the Task between the decision and
+--     the action, and a second step's candidate loop skips it.
+CREATE TABLE IF NOT EXISTS workflow_loop_task_picks (
+    loop_run_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    picked_at INTEGER NOT NULL,
+    released INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (loop_run_id, task_id)
+);
+
+-- `released` is how a pick gives the Task back: a launch that resolves without starting
+-- work must not leave the Task permanently ineligible for every later loop.
+CREATE INDEX IF NOT EXISTS idx_workflow_loop_task_picks_open
+    ON workflow_loop_task_picks(loop_run_id) WHERE released = 0;
 
 -- Lazy column, added by `init_schema`'s `pragma_table_info` guard below rather than
 -- here: `CREATE TABLE IF NOT EXISTS` does not re-run on an existing database, so a
@@ -266,118 +304,6 @@ const EDGE_SELECT: &str = "id, space_path, source_kind, source_id, source_port, 
     target_kind, target_id, sort_order, auto, outcome, session_mode";
 const ACTION_SELECT: &str = "id, space_path, kind, label, config_json, position_x, position_y";
 
-/// Lazy migration: if a Space has never been given a v2 graph, materialize edges from any
-/// configured `stages.next_slugs` / `next_outcomes` / `auto` / destination `on_enter`.
-/// Unconfigured Stages (`next_slugs IS NULL`) stay implicit until the user edits them.
-///
-/// ## WHY "NEVER GIVEN" IS A FLAG AND NOT A COUNT OF ROWS
-///
-/// The predicate used to be `zero workflow_edges rows AND zero workflow_actions rows`, and
-/// that reading cannot tell a Space that was never configured from one whose graph was
-/// EMPTIED — and the two need opposite answers, because the seed READS the very columns it
-/// would be re-populating. Two visible consequences of the count:
-///
-///  - Deleting a stage's last edge did not remove the transition. The mirror went to
-///    `next_slugs = NULL` (implicit, the correct mirror for an edge-less stage), the next
-///    `get_workflow_graph` saw zero rows, re-seeded from that column, and the edge came
-///    BACK. The delete reported success and the graph was unchanged.
-///  - A v1 workflow file imported into a Space re-created the edges the import had just
-///    replaced, from the mirror those very edges had written.
-///
-/// The flag is `stages.graph_mirrored`, and it lives on the row the seed ALREADY reads for
-/// the reason above: the predicate has to be answerable from the same table it is about to
-/// write, and it has to be writable by EVERY graph write and not only by
-/// `replace_workflow_graph` — the first edge a Space ever gets is an `upsert`, and a
-/// Space whose first graph write is an upsert must not have its edges re-seeded out from
-/// under it on the next read. A Space with the flag at 0 and no configuration still seeds,
-/// which is the migration this has always been.
-pub(super) fn ensure_workflow_edges_seeded_on(
-    conn: &Connection,
-    space_path: &str,
-) -> Result<(), BoardError> {
-    let built: i64 = conn
-        .query_row(
-            "SELECT COALESCE(MAX(graph_mirrored), 0) FROM stages WHERE space_path = ?1",
-            params![space_path],
-            |r| r.get(0),
-        )
-        .unwrap_or(0);
-    if built != 0 {
-        return Ok(());
-    }
-    let existing_edges: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM workflow_edges WHERE space_path = ?1",
-        params![space_path],
-        |r| r.get(0),
-    )?;
-    let existing_actions: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM workflow_actions WHERE space_path = ?1",
-        params![space_path],
-        |r| r.get(0),
-    )?;
-    if existing_edges > 0 || existing_actions > 0 {
-        return Ok(());
-    }
-
-    let stages = load_stages_on(conn, space_path)?;
-    let has_explicit = stages
-        .iter()
-        .any(|s| s.next_slugs.as_ref().is_some_and(|v| !v.is_empty()));
-    if !has_explicit {
-        return Ok(());
-    }
-
-    for stage in &stages {
-        let Some(nexts) = &stage.next_slugs else {
-            continue;
-        };
-        for (idx, dest_slug) in nexts.iter().enumerate() {
-            let outcome = stage
-                .next_outcomes
-                .as_ref()
-                .and_then(|o| o.get(idx))
-                .and_then(|v| v.clone());
-            let dest_compact = stages
-                .iter()
-                .find(|s| s.slug == *dest_slug)
-                .is_some_and(|s| s.on_enter == "compact");
-            let session_mode = if dest_compact {
-                SESSION_MODE_COMPACT
-            } else {
-                SESSION_MODE_NEW
-            };
-            let id = format!("edg_{}", Uuid::new_v4());
-            // THE FLAG IS STAMPED BY THE SEED ITSELF, AND THAT IS THE WHOLE FIX FOR A
-            // SEED THAT RE-RAN. The materialized edge is the mirror of this Stage's
-            // `next_slugs`, so the Stage is now mirrored and the predicate above must not
-            // answer again for it. Without this the seed re-ran on every read that found
-            // the graph empty — it re-inserted the SAME edge from the SAME column, so a
-            // delete could never stick and an empty replacement graph came back full.
-            conn.execute(
-                "UPDATE stages SET graph_mirrored = 1 WHERE space_path = ?1 AND slug = ?2",
-                params![space_path, stage.slug],
-            )?;
-            conn.execute(
-                "INSERT INTO workflow_edges \
-                 (id, space_path, source_kind, source_id, source_port, target_kind, target_id, \
-                  sort_order, auto, outcome, session_mode) \
-                 VALUES (?1, ?2, 'stage', ?3, 'out', 'stage', ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    id,
-                    space_path,
-                    stage.slug,
-                    dest_slug,
-                    idx as i64,
-                    i64::from(stage.auto),
-                    outcome,
-                    session_mode,
-                ],
-            )?;
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn load_stages_on(
     conn: &Connection,
     space_path: &str,
@@ -424,177 +350,6 @@ pub(super) fn action_by_id_on(
     )
     .optional()
     .map_err(BoardError::from)
-}
-
-/// Syncs `stages.next_slugs`, `stages.next_outcomes`, and `stages.auto` from
-/// `workflow_edges` for one stage so existing board reads, Strict-workflow drag
-/// checks, and Task card launch buttons stay in lockstep with v2 edges.
-///
-/// TWO RULES THIS FUNCTION OWNS ALONE, both because the mirror is the only thing three
-/// other readers can see:
-///
-///  1. **An implicit stage is never rewritten.** A stage saved with no explicit v2 edges
-///     keeps its next-column fallback (`next_slugs = NULL`, ADR 0099's `sort_order + 1`).
-///     Writing `[]` over it — which is what a plain rewrite does for a stage with no
-///     outgoing edges — turns "not configured, fall through to the next column" into
-///     "configured, leads nowhere", and the canvas draws the two differently (the
-///     inferred edge is dashed and the `[]` case draws NOTHING). That is what a
-///     `replace_workflow_graph` over a MIXED graph used to do: every implicit stage in
-///     the Space lost its fallback on import.
-///  2. **`auto` is recomputed from the edges the stage HAS.** `stages.auto` is the
-///     derived "does this stage continue by itself" and the edges are its source, so a
-///     stage whose edges are all gone has no basis for the flag and the mirror clears it.
-///     What must NOT happen is the flag being cleared by a write that never mentioned it:
-///     `update_workflow_edge` re-syncs the mirror to publish a changed `outcome`, and an
-///     `auto: false` there means "this field was not supplied", not "turn it off" — the
-///     same collapse `FieldPatch` exists to remove on the columns that can express it.
-fn sync_stage_mirror_on(
-    conn: &Connection,
-    space_path: &str,
-    stage_slug: &str,
-) -> Result<(), BoardError> {
-    let edges = edges_from_source_on(conn, space_path, "stage", stage_slug)?;
-    // RULE 1's read: the stored mirror, so "was this stage explicit?" is answered from
-    // the row rather than inferred from the edge list.
-    //
-    // THE READ IS TAKEN EVEN WHEN THERE ARE NO EDGES, and not only to answer that
-    // question: `stages.auto`'s provenance is one rule below, and that rule needs the
-    // stored flag whether or not anything is being mirrored.
-    let stored: Option<(Option<String>, Option<String>, bool)> = conn
-        .query_row(
-            "SELECT next_slugs, next_outcomes, auto FROM stages \
-             WHERE space_path = ?1 AND slug = ?2",
-            params![space_path, stage_slug],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)),
-        )
-        .optional()?;
-
-    // ── RULE 1, and it has TWO halves because the two states are different writes ──
-    //
-    // A stage with no outgoing edges has two possible stored mirrors, and only one of them
-    // is "unconfigured":
-    //
-    //  - `next_slugs IS NULL` — never configured, or already reset. Leave it. This is the
-    //    all-`Keep` case and the whole reason a delete does not resurrect itself through
-    //    the seed.
-    //  - `next_slugs = '[]'` — CONFIGURED AND EMPTY, which is a real state: a stage that
-    //    has v2 edges elsewhere and deliberately none of its own, or one whose last edge
-    //    was removed through a payload that wrote `[]` directly. It has to be CLEARED, or
-    //    the stage stays a dead end forever and `advise.rs` keeps answering
-    //    `no_next_stage` for a column the graph now says nothing about.
-    //
-    // So the reset is conditional on the column actually holding `[]`, which is exactly
-    // the state the old unconditional rewrite produced and the state that must not
-    // survive an edge removal.
-    if edges.is_empty() {
-        // "Configured empty" is a JSON array of ZERO strings, and the test for it is the
-        // parse and not a string compare: `Some("[]")` is the state, `None` is
-        // unconfigured, and `Some("[\"x\"]")` is configured WITH a destination. A
-        // `raw == "[]"` compare would read the third as the first and delete a real
-        // transition — which is the same class of mistake as reading `[]` as
-        // "unconfigured" in the first place.
-        let configured_empty = stored
-            .as_ref()
-            .and_then(|(slugs, _, _)| slugs.as_deref())
-            .is_some_and(|raw| {
-                serde_json::from_str::<Vec<String>>(raw).is_ok_and(|v| v.is_empty())
-            });
-        conn.execute(
-            "UPDATE stages SET \
-             next_slugs = CASE WHEN ?3 THEN NULL ELSE next_slugs END, \
-             next_outcomes = CASE WHEN ?3 THEN NULL ELSE next_outcomes END, \
-             graph_mirrored = 1 \
-             WHERE space_path = ?1 AND slug = ?2",
-            params![space_path, stage_slug, configured_empty],
-        )?;
-        // The `auto` flag is untouched in BOTH arms: it is the person's "Continue when
-        // finished", and removing an edge is not a request to switch it off.
-        return Ok(());
-    }
-
-    let mut next_slugs: Vec<String> = Vec::new();
-    let mut next_outcomes: Vec<Option<String>> = Vec::new();
-    let mut any_auto = false;
-    for edge in &edges {
-        if edge.auto {
-            any_auto = true;
-        }
-        if edge.target_kind == "stage" {
-            next_slugs.push(edge.target_id.clone());
-            next_outcomes.push(edge.outcome.clone());
-        } else if edge.target_kind == "action" {
-            // If this stage points to a `sequence` action whose first stage port moves
-            // the card (e.g. Done -> Then -> 1: Archive), mirror that destination slug
-            // so Strict-workflow drags and card primary-next-step stay consistent.
-            if let Some(action) = action_by_id_on(conn, space_path, &edge.target_id)? {
-                if action.kind == ACTION_KIND_SEQUENCE {
-                    let sub_edges = edges_from_source_on(conn, space_path, "action", &action.id)?;
-                    if let Some(first_stage) =
-                        sub_edges.into_iter().find(|e| e.target_kind == "stage")
-                    {
-                        next_slugs.push(first_stage.target_id);
-                        next_outcomes.push(edge.outcome.clone());
-                    }
-                }
-            }
-        }
-    }
-    let slugs_json = serde_json::to_string(&next_slugs).unwrap_or_else(|_| "[]".to_string());
-    let outcomes_json = if next_outcomes.iter().any(Option::is_some) {
-        Some(serde_json::to_string(&next_outcomes).unwrap_or_else(|_| "[]".to_string()))
-    } else {
-        None
-    };
-    // `graph_mirrored = 1` rides on this one statement, and that is what retires the
-    // lazy seed for the Space: the mirror has now been written FROM edges, so
-    // `ensure_workflow_edges_seeded_on` must never read `stages.next_slugs` as
-    // configuration again. It is stamped here rather than in `replace_workflow_graph`
-    // because the FIRST graph write a Space can receive is an `upsert_workflow_edge`, and
-    // a Space whose first write is an upsert must not have its edges re-seeded on the next
-    // read.
-    conn.execute(
-        "UPDATE stages SET next_slugs = ?1, next_outcomes = ?2, auto = ?3, \
-         graph_mirrored = 1 \
-         WHERE space_path = ?4 AND slug = ?5",
-        params![
-            slugs_json,
-            outcomes_json,
-            i64::from(any_auto),
-            space_path,
-            stage_slug
-        ],
-    )?;
-    Ok(())
-}
-
-/// Re-syncs the mirror of every stage an ACTION's edges touch.
-///
-/// WHY AN ACTION'S OUTPUTS MOVE A STAGE'S MIRROR: a stage wired to a `Then` node has its
-/// destination mirrored THROUGH that node (`sync_stage_mirror_on`'s `sequence` arm), so
-/// adding or removing one of the action's outputs changes what the stage points at — and
-/// nothing used to re-run the mirror, leaving `next_slugs = []` behind an edge the canvas
-/// and the advice both resolve. Card buttons and Strict-workflow drags read the MIRROR,
-/// so they refused a move the picture clearly allowed.
-///
-/// `pub(super)` because the loop-run sibling's callers and `advise.rs` both read the
-/// mirror through the same three readers.
-pub(super) fn sync_stages_pointing_at_action_on(
-    conn: &Connection,
-    space_path: &str,
-    action_id: &str,
-) -> Result<(), BoardError> {
-    let mut stmt = conn.prepare(
-        "SELECT DISTINCT source_id FROM workflow_edges \
-         WHERE space_path = ?1 AND source_kind = 'stage' \
-         AND target_kind = 'action' AND target_id = ?2",
-    )?;
-    let stages = stmt
-        .query_map(params![space_path, action_id], |r| r.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?;
-    for slug in stages {
-        sync_stage_mirror_on(conn, space_path, &slug)?;
-    }
-    Ok(())
 }
 
 impl Db {
@@ -647,6 +402,7 @@ impl Db {
         auto: bool,
         outcome: Option<&str>,
         session_mode: &str,
+        sort_order: Option<i64>,
     ) -> Result<WorkflowEdgeRow, BoardError> {
         validate_endpoint_kind(source_kind)?;
         validate_endpoint_kind(target_kind)?;
@@ -661,22 +417,57 @@ impl Db {
         ensure_workflow_edges_seeded_on(&guard, space_path)?;
 
         // For a `sequence` (Then) node, at most one output may target a Stage
-        // (a Task can only move to one Stage).
-        if source_kind == "action" && target_kind == "stage" {
-            if let Some(action) = action_by_id_on(&guard, space_path, source_id)? {
-                if action.kind == ACTION_KIND_SEQUENCE {
-                    let existing = edges_from_source_on(&guard, space_path, "action", source_id)?;
-                    let other_stage_target = existing.iter().any(|e| {
-                        e.target_kind == "stage"
-                            && id.is_none_or(|eid| e.id != eid)
-                            && e.source_port != source_port
-                    });
-                    if other_stage_target {
-                        return Err(BoardError::InvalidWorkflow(
-                            "A Then (Sequence) node can move the current Task to at most one Stage; connect additional outputs to Action nodes instead."
-                                .to_string(),
-                        ));
+        // (a Task can only move to one Stage), and at most one may target a Pull next.
+        //
+        // BOTH counts are over the source's WHOLE edge set and NOT per port. The
+        // `e.source_port != source_port` guard this used to carry looked like a
+        // refinement and was the hole: connecting port `1` to one Stage and then the
+        // SAME port to a second Stage compared every existing edge against a port it
+        // could never differ from, so the second write passed and the canvas permits it
+        // (`WorkflowsCanvas.tsx`'s drag writes whatever port the drag started on). The
+        // rule is about what a Then can DO — one destination, one follow-up — and a port
+        // is not a second Then.
+        //
+        // The Pull-next half closes the other reachable skip. `advise.rs` assigns
+        // `follow_up` only while it is `None`, so a Then wired to two Pull next actions
+        // ran the first and silently dropped the second; refusing the second at the write
+        // boundary is the honest answer for a graph shape the runtime cannot execute, and
+        // it is the same answer `Then → Then` already gets six lines below.
+        if source_kind == "action"
+            && action_by_id_on(&guard, space_path, source_id)?
+                .is_some_and(|a| a.kind == ACTION_KIND_SEQUENCE)
+        {
+            let existing = edges_from_source_on(&guard, space_path, "action", source_id)?;
+            let others: Vec<&WorkflowEdgeRow> = existing
+                .iter()
+                .filter(|e| id.is_none_or(|eid| e.id != eid))
+                .collect();
+            if target_kind == "stage" && others.iter().any(|e| e.target_kind == "stage") {
+                return Err(BoardError::InvalidWorkflow(
+                    "A Then (Sequence) node can move the current Task to at most one Stage; connect additional outputs to Action nodes instead."
+                        .to_string(),
+                ));
+            }
+            if target_kind == "action" {
+                let target_is_pull = action_by_id_on(&guard, space_path, target_id)?
+                    .is_some_and(|a| a.kind == ACTION_KIND_PULL_NEXT);
+                let mut already_has_pull = false;
+                for e in &others {
+                    if e.target_kind != "action" {
+                        continue;
                     }
+                    if action_by_id_on(&guard, space_path, &e.target_id)?
+                        .is_some_and(|a| a.kind == ACTION_KIND_PULL_NEXT)
+                    {
+                        already_has_pull = true;
+                        break;
+                    }
+                }
+                if target_is_pull && already_has_pull {
+                    return Err(BoardError::InvalidWorkflow(
+                        "A Then (Sequence) node can follow at most one Pull next action — the advance runtime resolves a Then to one Stage and one Pull next, so a second one would be drawn and silently skipped."
+                            .to_string(),
+                    ));
                 }
             }
         }
@@ -723,9 +514,17 @@ impl Db {
             )
             .optional()?;
 
-        let sort_order = match existing_order {
-            Some(o) => o,
-            None => {
+        // THREE cases and not two. An existing row keeps its own position; a NEW row
+        // that names one (`sort_order`, the SPLICE case) takes the position it was given,
+        // because the row it replaces is about to be deleted and its slot is the only
+        // reason the advice resolved this connection rather than a sibling's; and a NEW
+        // row that names none is appended. Without the middle case a splice lands after
+        // the source's remaining edges and `advise.rs`'s head-is-the-default rule picks a
+        // different connection than the one the person split.
+        let sort_order = match (existing_order, sort_order) {
+            (Some(o), _) => o,
+            (None, Some(wanted)) => wanted,
+            (None, None) => {
                 let max_order: Option<i64> = guard.query_row(
                     "SELECT MAX(sort_order) FROM workflow_edges \
                      WHERE space_path = ?1 AND source_kind = ?2 AND source_id = ?3",
