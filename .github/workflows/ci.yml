@@ -133,8 +133,61 @@ jobs:
       # compile error hiding a macOS-only one costs a second full round-trip
       # to discover, which is the slowest possible way to read the list.
       fail-fast: false
+      # ── WHICH OSes RUN, AND IT DEPENDS ON THE TRIGGER ──────────────────────────
+      # `pull_request` runs the LINUX LEG ONLY. The `push` to `main` still runs all
+      # three. Owner's decision 2026-12-19, and the shape is one expression, not two
+      # jobs: `strategy` may read `github` (NOT `matrix` — that pairing is rejected
+      # in GitHub's own availability table, `jobs.<job_id>.strategy` row), so the
+      # matrix size is the trigger's.
+      #
+      # WHY NOT TWO JOBS: the split would fork the ~370-line step list below into a
+      # second copy, which is the refactor `scripts`'s name guard says was DECLINED
+      # for a different reason. One expression keeps the step list single, keeps the
+      # job name byte-identical (so the required-check name does not move — see the
+      # guard in the `scripts` job), and keeps `runner.os` as every step's gate. No
+      # step needed touching: each one keys on `runner.os` / `matrix.os`, never on
+      # the trigger, so a narrower matrix is a narrower matrix and nothing else.
+      #
+      # WHAT THIS DOES AND DOES NOT BUY, MEASURED BEFORE THE EDIT (12 CI runs,
+      # `gh run view --json jobs`):
+      #
+      #   - **macOS is NOT the expensive leg it looks like.** PR #318 (Blacksmith's
+      #     migration wizard, merged 2026-12-17, one line per workflow) replaced
+      #     `macos-latest` with `blacksmith-6vcpu-macos-26`, which is billed to the
+      #     Blacksmith app, NOT to GitHub's macOS 10x multiplier. Measured wall
+      #     clock: macOS ~4 min, ubuntu ~9.5 min, Windows ~16–19 min. On a PUBLIC
+      #     repo both GitHub-hosted legs are already 0x, so the GitHub-side saving
+      #     of this edit is ~0 minutes of BILLABLE time — the real wins are the two
+      #     below, and the Blacksmith minutes are a separate invoice either way.
+      #   - **Windows is the slowest leg** (~16–19 min, more than ubuntu + macOS
+      #     combined on the GitHub side), so it is where the wall-clock saving
+      #     actually is.
+      #   - **Every PR currently starts TWO full runs** — one `pull_request` and one
+      #     `push` when the branch also has an open PR. That duplication is closed
+      #     for the feature-branch case by `on.push.branches: [main]` above; this
+      #     edit closes the OS half of it for the whole `pull_request` trigger.
+      #
+      # WHAT IS GIVEN UP, and it is not nothing — stated here so a red `main` push
+      # reads as the expected cost rather than a surprise:
+      #
+      #   1. **The `#[cfg(target_os = "macos")]` arm gets no compile on a PR.** It
+      #      still gets one before merge, on the `push` to `main`. The blind spot
+      #      this repo already documents (`docs/features/macos-cfg-known-gaps.md`)
+      #      widens from "never locally provable" to "also never on a PR".
+      #   2. **The `#[cfg(windows)]` TESTS do not run on a PR at all, and the
+      #      release is not their substitute.** `bash_timeout_t_reports_a_no_console
+      #      _input_diagnostic` and siblings execute only in this job —
+      #      `release.yml` builds a release bundle and never runs that suite, so
+      #      "the release process will catch it" is not true of them. There is also
+      #      no `workflow_dispatch` on this workflow, so there is no manual way to
+      #      ask for them pre-merge; add one before widening this further.
+      #   3. **The post-merge net is the `main` push**, which is one commit later
+      #      than a red PR. A mac/Windows break now lands and is then caught.
+      #
+      # Rollback is this one expression back to the flat list — the three OS labels
+      # are unchanged, so nothing else moves either way.
       matrix:
-        os: [ubuntu-latest, windows-latest, blacksmith-6vcpu-macos-26]
+        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest","windows-latest","blacksmith-6vcpu-macos-26"]') }}
 
     steps:
       - name: Checkout
