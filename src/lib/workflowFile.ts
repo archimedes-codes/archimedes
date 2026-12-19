@@ -1,7 +1,16 @@
-import type { AutoGuards, StageDto } from "./tauri";
+import type {
+  AutoGuards,
+  SessionHandoffMode,
+  StageDto,
+  WorkflowActionDto,
+  WorkflowActionKind,
+  WorkflowEdgeDto,
+  WorkflowEndpointKind,
+} from "./tauri";
 
 export const WORKFLOW_FILE_FORMAT = "archimedes.workflow" as const;
 export const WORKFLOW_FILE_VERSION = 1 as const;
+export const WORKFLOW_FILE_VERSION_V2 = 2 as const;
 
 export interface WorkflowPositionSpec {
   x: number;
@@ -35,10 +44,23 @@ export interface WorkflowNodeSpec {
   transitions: "implicit" | "explicit";
 }
 
+export interface WorkflowActionSpec {
+  id: string;
+  kind: WorkflowActionKind;
+  label: string | null;
+  configJson: string;
+  position: WorkflowPositionSpec | null;
+}
+
 export interface WorkflowEdgeSpec {
   from: string;
   to: string;
   outcome: string | null;
+  fromPort?: string;
+  sourceKind?: WorkflowEndpointKind;
+  targetKind?: WorkflowEndpointKind;
+  auto?: boolean;
+  sessionMode?: SessionHandoffMode;
 }
 
 /**
@@ -46,13 +68,14 @@ export interface WorkflowEdgeSpec {
  */
 export interface WorkflowDocument {
   format: typeof WORKFLOW_FILE_FORMAT;
-  version: typeof WORKFLOW_FILE_VERSION;
+  version: typeof WORKFLOW_FILE_VERSION | typeof WORKFLOW_FILE_VERSION_V2;
   name: string;
   description?: string;
   exportedAt?: string;
   settings: WorkflowSettingsSpec;
   nodes: WorkflowNodeSpec[];
   edges: WorkflowEdgeSpec[];
+  actions?: WorkflowActionSpec[];
 }
 
 export interface SavedWorkflowPreset {
@@ -68,12 +91,16 @@ export type ParseWorkflowResult =
 
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-function normalizeSlug(raw: string): string {
+export function normalizeWorkflowSlug(raw: string): string {
   return raw
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
+}
+
+function normalizeSlug(raw: string): string {
+  return normalizeWorkflowSlug(raw);
 }
 
 /**
@@ -87,6 +114,8 @@ export function buildWorkflowDocument(params: {
   strict: boolean;
   guards: AutoGuards;
   exportedAt?: string;
+  v2Actions?: readonly WorkflowActionDto[];
+  v2Edges?: readonly WorkflowEdgeDto[];
 }): WorkflowDocument {
   const ordered = [...params.stages].sort((a, b) => a.sortOrder - b.sortOrder);
   const nodes: WorkflowNodeSpec[] = [];
@@ -125,12 +154,68 @@ export function buildWorkflowDocument(params: {
     }
   }
 
+  const hasV2 =
+    (params.v2Actions && params.v2Actions.length > 0) ||
+    (params.v2Edges && params.v2Edges.length > 0);
+
+  const actions: WorkflowActionSpec[] = hasV2
+    ? (params.v2Actions ?? []).map((a) => {
+        const hasPos =
+          typeof a.positionX === "number" &&
+          Number.isFinite(a.positionX) &&
+          typeof a.positionY === "number" &&
+          Number.isFinite(a.positionY);
+        return {
+          id: a.id,
+          kind: a.kind,
+          label: a.label ?? null,
+          configJson: a.configJson,
+          position: hasPos
+            ? { x: Math.round(a.positionX!), y: Math.round(a.positionY!) }
+            : null,
+        };
+      })
+    : [];
+
+  // PER SOURCE, and NOT "clear the whole list once any v2 data exists".
+  //
+  // The old rule replaced every stage-derived edge as soon as `v2Edges` was present, so
+  // a transition configured through `setStageNext` on a column that has no v2 edge of
+  // its own was silently dropped from Save and Export. That column is not a leftover:
+  // `advise.rs` reads `workflow_edges` only for a stage that HAS them and reads
+  // `stages.next_slugs` for every other one, so a mixed Space is a legal state and its
+  // legacy links are live rules. `applyWorkflowToSpace` consumes exactly this list per
+  // source too (`edgesByFrom`, keyed on `from`), so merging here is what makes the
+  // round trip preserve both representations rather than keeping whichever one was
+  // written last — the same per-source rule `workflowGraphLayout.ts` uses for the
+  // canvas and for the board order.
+  const v2SourceStages = new Set(
+    (params.v2Edges ?? [])
+      .filter((e) => e.sourceKind === "stage")
+      .map((e) => e.sourceId),
+  );
+  const merged = edges.filter((e) => !v2SourceStages.has(e.from));
+  for (const edge of params.v2Edges ?? []) {
+    merged.push({
+      from: edge.sourceId,
+      to: edge.targetId,
+      outcome: edge.outcome ?? null,
+      fromPort: edge.sourcePort,
+      sourceKind: edge.sourceKind,
+      targetKind: edge.targetKind,
+      auto: Boolean(edge.auto),
+      sessionMode: edge.sessionMode,
+    });
+  }
+  edges.length = 0;
+  edges.push(...merged);
+
   const trimmedName = params.name.trim() || "Untitled Workflow";
   const trimmedDesc = params.description?.trim();
 
   return {
     format: WORKFLOW_FILE_FORMAT,
-    version: WORKFLOW_FILE_VERSION,
+    version: hasV2 ? WORKFLOW_FILE_VERSION_V2 : WORKFLOW_FILE_VERSION,
     name: trimmedName,
     ...(trimmedDesc ? { description: trimmedDesc } : {}),
     ...(params.exportedAt ? { exportedAt: params.exportedAt } : {}),
@@ -141,6 +226,7 @@ export function buildWorkflowDocument(params: {
     },
     nodes,
     edges,
+    ...(actions.length > 0 ? { actions } : {}),
   };
 }
 
@@ -178,10 +264,14 @@ export function parseWorkflowDocument(raw: string): ParseWorkflowResult {
       error: `Unsupported workflow format "${String(obj.format)}" (expected "${WORKFLOW_FILE_FORMAT}").`,
     };
   }
-  if (obj.version !== undefined && obj.version !== WORKFLOW_FILE_VERSION) {
+  if (
+    obj.version !== undefined &&
+    obj.version !== WORKFLOW_FILE_VERSION &&
+    obj.version !== WORKFLOW_FILE_VERSION_V2
+  ) {
     return {
       ok: false,
-      error: `Unsupported workflow version ${String(obj.version)} (expected ${WORKFLOW_FILE_VERSION}).`,
+      error: `Unsupported workflow version ${String(obj.version)} (expected ${WORKFLOW_FILE_VERSION} or ${WORKFLOW_FILE_VERSION_V2}).`,
     };
   }
 
@@ -271,7 +361,61 @@ export function parseWorkflowDocument(raw: string): ParseWorkflowResult {
     });
   }
 
+  const actions: WorkflowActionSpec[] = [];
+  const seenActionIds = new Set<string>();
+  if (obj.actions !== undefined) {
+    if (!Array.isArray(obj.actions)) {
+      return { ok: false, error: "`actions` must be an array." };
+    }
+    for (let i = 0; i < obj.actions.length; i++) {
+      const entry = obj.actions[i];
+      if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+        return { ok: false, error: `Action at index ${i} must be an object.` };
+      }
+      const a = entry as Record<string, unknown>;
+      const id = typeof a.id === "string" ? a.id.trim() : "";
+      if (!id) {
+        return { ok: false, error: `Action at index ${i} is missing an \`id\`.` };
+      }
+      if (seenActionIds.has(id)) {
+        return { ok: false, error: `Duplicate action id "${id}".` };
+      }
+      if (a.kind !== "sequence" && a.kind !== "pull_next") {
+        return {
+          ok: false,
+          error: `Action "${id}" has unsupported kind "${String(a.kind ?? "")}".`,
+        };
+      }
+      seenActionIds.add(id);
+      const label =
+        typeof a.label === "string" && a.label.trim() !== "" ? a.label.trim() : null;
+      const configJson =
+        typeof a.configJson === "string" ? a.configJson : "{}";
+      let position: WorkflowPositionSpec | null = null;
+      if (a.position !== undefined && a.position !== null) {
+        if (typeof a.position !== "object" || Array.isArray(a.position)) {
+          return { ok: false, error: `Action "${id}" has an invalid \`position\`.` };
+        }
+        const p = a.position as Record<string, unknown>;
+        if (
+          typeof p.x !== "number" ||
+          !Number.isFinite(p.x) ||
+          typeof p.y !== "number" ||
+          !Number.isFinite(p.y)
+        ) {
+          return {
+            ok: false,
+            error: `Action "${id}" \`position\` must have finite numeric x and y.`,
+          };
+        }
+        position = { x: p.x, y: p.y };
+      }
+      actions.push({ id, kind: a.kind, label, configJson, position });
+    }
+  }
+
   const edges: WorkflowEdgeSpec[] = [];
+  let hasV2EdgeFields = false;
   if (obj.edges !== undefined) {
     if (!Array.isArray(obj.edges)) {
       return { ok: false, error: "`edges` must be an array." };
@@ -283,27 +427,41 @@ export function parseWorkflowDocument(raw: string): ParseWorkflowResult {
         return { ok: false, error: `Edge at index ${i} must be an object.` };
       }
       const e = entry as Record<string, unknown>;
-      const from = typeof e.from === "string" ? normalizeSlug(e.from) : "";
-      const to = typeof e.to === "string" ? normalizeSlug(e.to) : "";
-      if (!from || !seenIds.has(from)) {
+      const sourceKind: WorkflowEndpointKind =
+        e.sourceKind === "action" ? "action" : "stage";
+      const targetKind: WorkflowEndpointKind =
+        e.targetKind === "action" ? "action" : "stage";
+      const rawFrom = typeof e.from === "string" ? e.from.trim() : "";
+      const rawTo = typeof e.to === "string" ? e.to.trim() : "";
+      const from = sourceKind === "action" ? rawFrom : normalizeSlug(rawFrom);
+      const to = targetKind === "action" ? rawTo : normalizeSlug(rawTo);
+      const validFrom =
+        sourceKind === "action" ? seenActionIds.has(from) : seenIds.has(from);
+      const validTo =
+        targetKind === "action" ? seenActionIds.has(to) : seenIds.has(to);
+      if (!from || !validFrom) {
         return {
           ok: false,
           error: `Edge ${i} references unknown source node "${String(e.from ?? "")}".`,
         };
       }
-      if (!to || !seenIds.has(to)) {
+      if (!to || !validTo) {
         return {
           ok: false,
           error: `Edge ${i} references unknown target node "${String(e.to ?? "")}".`,
         };
       }
-      if (from === to) {
+      if (sourceKind === targetKind && from === to) {
         return {
           ok: false,
           error: `Edge ${i} on "${from}" cannot loop back to itself.`,
         };
       }
-      const pairKey = `${from}->${to}`;
+      const fromPort =
+        typeof e.fromPort === "string" && e.fromPort.trim() !== ""
+          ? e.fromPort.trim()
+          : undefined;
+      const pairKey = `${sourceKind}:${from}:${fromPort ?? "out"}->${targetKind}:${to}`;
       if (seenPairs.has(pairKey)) continue;
       seenPairs.add(pairKey);
 
@@ -314,7 +472,32 @@ export function parseWorkflowDocument(raw: string): ParseWorkflowResult {
         }
         outcome = e.outcome.trim() || null;
       }
-      edges.push({ from, to, outcome });
+      const auto = typeof e.auto === "boolean" ? e.auto : undefined;
+      const sessionMode: SessionHandoffMode | undefined =
+        e.sessionMode === "new" ||
+        e.sessionMode === "keep" ||
+        e.sessionMode === "compact"
+          ? e.sessionMode
+          : undefined;
+      if (
+        e.sourceKind !== undefined ||
+        e.targetKind !== undefined ||
+        fromPort !== undefined ||
+        auto !== undefined ||
+        sessionMode !== undefined
+      ) {
+        hasV2EdgeFields = true;
+      }
+      edges.push({
+        from,
+        to,
+        outcome,
+        ...(fromPort !== undefined ? { fromPort } : {}),
+        ...(e.sourceKind !== undefined ? { sourceKind } : {}),
+        ...(e.targetKind !== undefined ? { targetKind } : {}),
+        ...(auto !== undefined ? { auto } : {}),
+        ...(sessionMode !== undefined ? { sessionMode } : {}),
+      });
     }
   }
 
@@ -373,11 +556,16 @@ export function parseWorkflowDocument(raw: string): ParseWorkflowResult {
       ? obj.exportedAt.trim()
       : undefined;
 
+  const isV2 =
+    obj.version === WORKFLOW_FILE_VERSION_V2 ||
+    actions.length > 0 ||
+    hasV2EdgeFields;
+
   return {
     ok: true,
     document: {
       format: WORKFLOW_FILE_FORMAT,
-      version: WORKFLOW_FILE_VERSION,
+      version: isV2 ? WORKFLOW_FILE_VERSION_V2 : WORKFLOW_FILE_VERSION,
       name,
       ...(description ? { description } : {}),
       ...(exportedAt ? { exportedAt } : {}),
@@ -388,6 +576,7 @@ export function parseWorkflowDocument(raw: string): ParseWorkflowResult {
       },
       nodes,
       edges,
+      ...(actions.length > 0 ? { actions } : {}),
     },
   };
 }

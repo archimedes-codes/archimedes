@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 
 import WorkflowsCanvas from "./WorkflowsCanvas";
 import { layoutWorkflowGraph, storedPositionOf } from "./workflowGraphLayout";
@@ -960,10 +960,9 @@ describe("WorkflowsCanvas — drag to position, and the position round trip", ()
     expect(transformOf(container, "backlog")).toBe(before);
     // The panel is the error surface for this view, and it is mounted — so the refusal
     // has somewhere to be said.
-    expect(
-      within(screen.getByTestId("workflow-settings-panel")).getByRole("alert")
-        .textContent,
-    ).toContain("set_stage_position failed");
+    expect(screen.getByRole("alert").textContent).toContain(
+      "set_stage_position failed",
+    );
   });
 
   it("draws the ghost node NOT draggable, since its position is a slug the server refuses", async () => {

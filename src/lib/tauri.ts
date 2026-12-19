@@ -554,6 +554,44 @@ export {
 export { getGitSummary } from "./tauri/commands/git";
 export type { GitDiffStat, GitSummary } from "./tauri/commands/git";
 
+export type {
+  SessionHandoffMode,
+  WorkflowEndpointKind,
+  WorkflowActionKind,
+  WorkflowEdgeDto,
+  WorkflowActionDto,
+  WorkflowLoopRunDto,
+  WorkflowGraphDto,
+  PullNextConfig,
+  LoopStepVerdict,
+  WorkflowActionInput,
+  WorkflowEdgeInput,
+  WorkflowFileScope,
+  WorkflowFileEntryDto,
+} from "./tauri/commands/workflowV2";
+
+export {
+  getWorkflowGraph,
+  upsertWorkflowEdge,
+  updateWorkflowEdge,
+  deleteWorkflowEdge,
+  createWorkflowAction,
+  updateWorkflowAction,
+  deleteWorkflowAction,
+  setWorkflowActionPosition,
+  updateTaskSessionStage,
+  stepWorkflowLoop,
+  recordWorkflowLoopFailure,
+  releaseWorkflowLoopPick,
+  workflowLoopRunForSession,
+  creditWorkflowLoopTaskForSession,
+  closeWorkflowLoop,
+  replaceWorkflowGraph,
+  listWorkflowFiles,
+  saveWorkflowFile,
+  deleteWorkflowFile,
+} from "./tauri/commands/workflowV2";
+
 export {
   listenSessionUpdate,
   listenSessionClosed,

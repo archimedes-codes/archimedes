@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   NODE_HEIGHT,
   NODE_WIDTH,
+  deriveWorkflowStageOrder,
   edgeIdOf,
   layoutWorkflowGraph,
 } from "./workflowGraphLayout";
@@ -715,5 +716,186 @@ describe("layoutWorkflowGraph — degenerate input", () => {
       column("done"),
     ]);
     expect(edges.map((e) => e.id)).toEqual([edgeIdOf("doing", "done")]);
+  });
+});
+
+describe("deriveWorkflowStageOrder — Tasks board order follows the workflow graph", () => {
+  it("places a newly wired middle stage (Worktree) in topological order and keeps Archive last", () => {
+    const cols = [
+      column("backlog", { sortOrder: 0 }),
+      column("research", { sortOrder: 1 }),
+      column("done", { sortOrder: 2 }),
+      column("archive", { sortOrder: 3 }),
+      column("worktree", { sortOrder: 4 }),
+    ];
+    const order = deriveWorkflowStageOrder(cols, {
+      actions: [
+        {
+          id: "act_then",
+          spacePath: "/w",
+          kind: "sequence",
+          label: "Then",
+          configJson: "{}",
+          positionX: null,
+          positionY: null,
+        },
+      ],
+      edges: [
+        {
+          id: "e1",
+          spacePath: "/w",
+          sourceKind: "stage",
+          sourceId: "backlog",
+          sourcePort: "out",
+          targetKind: "stage",
+          targetId: "worktree",
+          auto: false,
+          outcome: null,
+          sessionMode: "new",
+          sortOrder: 0,
+        },
+        {
+          id: "e2",
+          spacePath: "/w",
+          sourceKind: "stage",
+          sourceId: "worktree",
+          sourcePort: "out",
+          targetKind: "stage",
+          targetId: "research",
+          auto: true,
+          outcome: null,
+          sessionMode: "keep",
+          sortOrder: 0,
+        },
+        {
+          id: "e3",
+          spacePath: "/w",
+          sourceKind: "stage",
+          sourceId: "research",
+          sourcePort: "out",
+          targetKind: "stage",
+          targetId: "done",
+          auto: true,
+          outcome: null,
+          sessionMode: "compact",
+          sortOrder: 0,
+        },
+        {
+          id: "e4",
+          spacePath: "/w",
+          sourceKind: "stage",
+          sourceId: "done",
+          sourcePort: "out",
+          targetKind: "action",
+          targetId: "act_then",
+          auto: true,
+          outcome: null,
+          sessionMode: "new",
+          sortOrder: 0,
+        },
+        {
+          id: "e5",
+          spacePath: "/w",
+          sourceKind: "action",
+          sourceId: "act_then",
+          sourcePort: "1",
+          targetKind: "stage",
+          targetId: "archive",
+          auto: true,
+          outcome: null,
+          sessionMode: "new",
+          sortOrder: 0,
+        },
+      ],
+    });
+    expect(order).toEqual(["backlog", "worktree", "research", "done", "archive"]);
+  });
+});
+
+/**
+ * THE BOARD ORDER IS PER SOURCE, and the all-or-nothing gate it replaced is the defect.
+ *
+ * A Space can hold both representations at once: `advise.rs` reads `workflow_edges` for a
+ * stage that has them and falls back to `stages.next_slugs` for one that does not, so a
+ * Space with a single v2 edge on one column and legacy destinations on the rest is a LEGAL
+ * state. Gating the whole ordering on `v2.edges.length > 0` threw every legacy link away,
+ * and the ordering feeds `syncStageOrderFromWorkflow`, which writes the result back to
+ * `stages.sort_order` — so those columns silently lost their edges while the canvas beside
+ * them still drew them (`layoutWorkflowGraph` two hundred lines up already merged per
+ * source).
+ */
+describe("deriveWorkflowStageOrder — a mixed v1/v2 Space keeps BOTH representations", () => {
+  const v2Edge = (
+    id: string,
+    sourceId: string,
+    targetKind: "stage" | "action",
+    targetId: string,
+  ) => ({
+    id,
+    spacePath: SPACE,
+    sourceKind: "stage" as const,
+    sourceId,
+    sourcePort: "out",
+    targetKind,
+    targetId,
+    auto: false,
+    outcome: null,
+    sessionMode: "new" as const,
+    sortOrder: 0,
+  });
+
+  it("keeps the legacy links of every column that has no v2 edge of its own", () => {
+    const cols = [
+      // `backlog` HAS a v2 edge, so v2 is its rule and its legacy list is stale.
+      column("backlog", { nextSlugs: ["todo"] }),
+      // `todo` has NONE, so its legacy list is the rule — and it points somewhere the v2
+      // graph says nothing about.
+      column("todo", { nextSlugs: ["review"] }),
+      column("review"),
+      column("done"),
+      column("archive"),
+    ];
+    const order = deriveWorkflowStageOrder(cols, {
+      actions: [],
+      edges: [v2Edge("e1", "backlog", "stage", "done")],
+    });
+    // The v2 edge wins for `backlog` (it skips `todo` and `review` entirely), and `todo`'s
+    // legacy link still places `review`. Both facts in one assertion: an all-or-nothing
+    // gate produces `backlog, review, todo, …` or drops `review` altogether.
+    expect(order.indexOf("backlog")).toBeLessThan(order.indexOf("done"));
+    expect(order.indexOf("todo")).toBeLessThan(order.indexOf("review"));
+    expect(order[order.length - 1]).toBe("archive");
+  });
+
+  it("uses v2 for a column that has edges and legacy for one that does not, side by side", () => {
+    const cols = [
+      column("backlog", { nextSlugs: ["todo"] }),
+      column("todo", { nextSlugs: ["backlog"] }),
+      column("review"),
+      column("archive"),
+    ];
+    const order = deriveWorkflowStageOrder(cols, {
+      actions: [],
+      edges: [v2Edge("e1", "backlog", "stage", "review")],
+    });
+    // `backlog → review` from v2 (its legacy `todo` link is NOT followed for that column),
+    // and `todo → backlog` from the legacy list, which the gate would have discarded.
+    expect(order.indexOf("backlog")).toBeLessThan(order.indexOf("review"));
+    expect(order.indexOf("todo")).toBeLessThan(order.indexOf("backlog"));
+  });
+
+  it("falls back to the legacy list for the WHOLE Space when there are no v2 edges", () => {
+    const cols = [
+      column("backlog", { nextSlugs: ["todo"] }),
+      column("todo", { nextSlugs: ["done"] }),
+      column("done"),
+      column("archive"),
+    ];
+    expect(deriveWorkflowStageOrder(cols, { actions: [], edges: [] })).toEqual([
+      "backlog",
+      "todo",
+      "done",
+      "archive",
+    ]);
   });
 });

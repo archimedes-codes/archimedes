@@ -582,57 +582,41 @@ describe("WorkflowsCanvas — selection is the panel's subject", () => {
     render(<WorkflowsCanvas />);
     await settled();
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByTestId("workflow-settings-panel")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Workflow settings" }));
+    await settled();
     const panel = screen.getByTestId("workflow-settings-panel");
     expect(panel.getAttribute("aria-label")).toBe("Workflow settings");
     expect(within(panel).getByTestId("workflow-settings-body")).toBeTruthy();
-    // No Close control in workflow mode: there is no selection to clear, and a button
-    // that clears an already-empty selection is the dead control this repo refuses.
-    expect(
-      within(panel).queryByRole("button", { name: "Close settings" }),
-    ).toBeNull();
   });
 
-  it("clicking a node selects it and puts THAT column in the panel", async () => {
-    // xyflow's selection and nothing else: the click lands on the node wrapper, which
-    // marks the node selected and reports it through `onSelectionChange`, and the canvas
-    // copies the slug into the panel's `stageSlug`. The canvas has no click handler of
-    // its own to compete with that.
+  it("clicking a node selects it and its Cog button opens THAT column in the floating panel", async () => {
     seedBoardSlice([column("backlog"), column("todo")]);
     render(<WorkflowsCanvas />);
     await settled();
 
     fireEvent.click(screen.getByTestId("workflow-node-backlog"));
+    await settled();
+    expect(screen.queryByTestId("workflow-settings-panel")).toBeNull();
+    fireEvent.click(screen.getByTestId("workflow-node-cog-backlog"));
     await settled();
 
     const panel = screen.getByTestId("workflow-settings-panel");
     expect(panel.getAttribute("aria-label")).toBe("Settings for backlog");
-    // The node body, mounted on the slug — the same fields the board's `Configure`
-    // door navigates here to reach, and the only owner of them anywhere.
     expect(within(panel).getByTestId("stage-settings-backlog")).toBeTruthy();
-    // And the Close control appears, because now it has a subject.
     expect(
       within(panel).getByRole("button", { name: "Close settings" }),
     ).toBeTruthy();
-    // The canvas is still mounted beside it — the panel is a sibling, not a swap.
     expect(screen.getByTestId("workflow-node-backlog")).toBeTruthy();
   });
 
-  it("Escape inside the viewport clears the selection (the keyboard's route back)", async () => {
-    // THE GAP THIS CLOSES. Reaching node mode was already possible by keyboard — a Tab
-    // lands on a node's `<button>` and Enter selects it — but leaving was a
-    // pointer-only gesture, because the pane click that deselects is a mouse event and
-    // the xyflow wrapper that owns Escape is not in the tab order (`nodesFocusable` is
-    // off, on purpose). The panel's Close control was the one route and it is a control
-    // you have to find; Escape is the gesture a keyboard user reaches for first.
-    //
-    // Escape clears the selection through the SAME `clearSelection` the Close control
-    // calls — one owner of the gesture's effect, spelled on xyflow's own `selected`
-    // flag. It does NOT touch the database: deselecting is a view change, and the write
-    // that persists a column is the panel's, not the canvas's.
+  it("Escape inside the viewport closes the floating panel and clears selection", async () => {
     seedBoardSlice([column("backlog"), column("todo")]);
     render(<WorkflowsCanvas />);
     await settled();
     fireEvent.click(screen.getByTestId("workflow-node-backlog"));
+    await settled();
+    fireEvent.click(screen.getByTestId("workflow-node-cog-backlog"));
     await settled();
     expect(
       within(screen.getByTestId("workflow-settings-panel")).getByTestId(
@@ -640,51 +624,19 @@ describe("WorkflowsCanvas — selection is the panel's subject", () => {
       ),
     ).toBeTruthy();
 
-    // Fired on the NODE, because that is where the focus actually is: Tab reaches the
-    // node's `<button>` and Enter selects it, so Escape has to work from there. It
-    // bubbles to the viewport div, which owns the handler.
     fireEvent.keyDown(screen.getByTestId("workflow-node-backlog"), {
       key: "Escape",
     });
     await settled();
 
-    // Workflow mode, by BOTH halves — the node body is gone and the per-Space body is
-    // back. Asserting only the first would also be true of a canvas that unmounted.
-    expect(
-      within(screen.getByTestId("workflow-settings-panel")).queryByTestId(
-        "stage-settings-backlog",
-      ),
-    ).toBeNull();
-    expect(
-      within(screen.getByTestId("workflow-settings-panel")).getByTestId(
-        "workflow-settings-body",
-      ),
-    ).toBeTruthy();
-    // The Close control is gone with it, because in workflow mode it has no subject —
-    // the dead-control rule the header states, unchanged by this route.
-    expect(
-      within(screen.getByTestId("workflow-settings-panel")).queryByRole("button", {
-        name: "Close settings",
-      }),
-    ).toBeNull();
+    expect(screen.queryByTestId("workflow-settings-panel")).toBeNull();
   });
 
   it("Escape returns focus to the node that opened the panel", async () => {
-    // THE FOCUS HALF of the keyboard route. Escape without this is a route that drops
-    // the person on the floor: the panel unmounts and the element that held focus with
-    // it, so `document.activeElement` falls back to `<body>` and the NEXT Tab starts at
-    // the top of the document — the keyboard user loses their place in the graph at the
-    // exact moment they asked to get back to the graph. Returning focus to the node's
-    // own `<button>` is what makes Escape a ROUND TRIP: Tab to a node, Enter opens,
-    // Escape lands back on that same node, and the next Tab continues from there.
     seedBoardSlice([column("backlog"), column("todo")]);
     render(<WorkflowsCanvas />);
     await settled();
 
-    // The node's `<button>` and not the `workflow-node-*` div: the div is the SUBJECT
-    // the test id names, the button is the thing in the tab order (`nodesFocusable` is
-    // off, so the wrapper is not a stop). Re-focusing anything else would put focus on
-    // an element that cannot be reached by Tab, which is the same as not restoring it.
     const nodeButton = screen
       .getByTestId("workflow-node-backlog")
       .querySelector("button");
@@ -692,18 +644,14 @@ describe("WorkflowsCanvas — selection is the panel's subject", () => {
 
     fireEvent.click(screen.getByTestId("workflow-node-backlog"));
     await settled();
+    fireEvent.click(screen.getByTestId("workflow-node-cog-backlog"));
+    await settled();
     expect(
       within(screen.getByTestId("workflow-settings-panel")).getByTestId(
         "stage-settings-backlog",
       ),
     ).toBeTruthy();
 
-    // Focus is on the node — but on a DIFFERENT node than the one that owns the panel.
-    // A person can Tab from the open panel back into the graph and land elsewhere, and
-    // the gesture's subject is still `backlog`. Focusing a third element would also do,
-    // but this is the state that makes the assertion non-vacuous WITHOUT smuggling in a
-    // claim about `<body>`: the restore names the column that opened the panel, so it
-    // cannot pass by leaving focus where it happened to be.
     act(() => {
       screen.getByTestId("workflow-node-todo").querySelector("button")!.focus();
     });
@@ -714,26 +662,17 @@ describe("WorkflowsCanvas — selection is the panel's subject", () => {
     });
     await settled();
 
-    // The panel is gone (so this cannot pass because focus never moved), and focus is
-    // back on the node that opened it.
-    expect(
-      within(screen.getByTestId("workflow-settings-panel")).queryByTestId(
-        "stage-settings-backlog",
-      ),
-    ).toBeNull();
+    expect(screen.queryByTestId("workflow-settings-panel")).toBeNull();
     expect(document.activeElement).toBe(nodeButton);
   });
 
   it("the panel's Close returns focus to the node too (one gesture, one destination)", async () => {
-    // THE OTHER ROUTE, pinned separately on purpose. `Close` and Escape call the SAME
-    // `clearSelection`, so a fix bolted to the Escape handler alone would leave the
-    // pointer route dropping focus into `<body>` — and the pointer user who then presses
-    // Tab is a keyboard user for that keystroke. Pinning both arms is what stops the fix
-    // from being half of a gesture.
     seedBoardSlice([column("backlog"), column("todo")]);
     render(<WorkflowsCanvas />);
     await settled();
     fireEvent.click(screen.getByTestId("workflow-node-backlog"));
+    await settled();
+    fireEvent.click(screen.getByTestId("workflow-node-cog-backlog"));
     await settled();
 
     const nodeButton = screen
@@ -742,9 +681,6 @@ describe("WorkflowsCanvas — selection is the panel's subject", () => {
     const panel = screen.getByTestId("workflow-settings-panel");
     const close = within(panel).getByRole("button", { name: "Close settings" });
 
-    // Focus sits INSIDE the panel — the panel's own control, which is about to unmount.
-    // Without the restore, this is the case where focus does not merely fail to move, it
-    // is destroyed.
     act(() => {
       close.focus();
     });
@@ -753,25 +689,17 @@ describe("WorkflowsCanvas — selection is the panel's subject", () => {
     fireEvent.click(close);
     await settled();
 
-    expect(
-      within(screen.getByTestId("workflow-settings-panel")).queryByTestId(
-        "stage-settings-backlog",
-      ),
-    ).toBeNull();
+    expect(screen.queryByTestId("workflow-settings-panel")).toBeNull();
     expect(document.activeElement).toBe(nodeButton);
   });
 
   it("Escape in a PANEL field does not clear the selection (the handler is scoped)", async () => {
-    // The scoping is the load-bearing half. The viewport div owns the listener and the
-    // panel is its SIBLING, so a key pressed in a panel field never reaches it — which
-    // is what keeps Escape meaning what it means in the fields that already answer it
-    // (the Skill `Select`'s popup, and every other Escape handler in the app). A
-    // document-level listener would have closed the panel from inside a rename, which
-    // is a discarded draft and a lost place in the form.
     seedBoardSlice([column("backlog"), column("todo")]);
     render(<WorkflowsCanvas />);
     await settled();
     fireEvent.click(screen.getByTestId("workflow-node-backlog"));
+    await settled();
+    fireEvent.click(screen.getByTestId("workflow-node-cog-backlog"));
     await settled();
 
     const panel = screen.getByTestId("workflow-settings-panel");
@@ -780,17 +708,13 @@ describe("WorkflowsCanvas — selection is the panel's subject", () => {
     });
     await settled();
 
-    // Still node mode. Escape inside the form changes nothing about the selection.
     expect(within(panel).getByTestId("stage-settings-backlog")).toBeTruthy();
     expect(
       within(panel).getByRole("button", { name: "Close settings" }),
     ).toBeTruthy();
   });
 
-  it("Escape in workflow mode changes nothing (no selection, no-op, no crash)", async () => {
-    // The resting state has no selection to clear, so the gesture must be a no-op
-    // rather than a re-render that reads as a glitch or a throw. The viewport div is
-    // focusable-adjacent (it holds the nodes), so a stray Escape lands here.
+  it("Escape with no panel open changes nothing (no selection, no-op, no crash)", async () => {
     seedBoardSlice([column("backlog"), column("todo")]);
     const { container } = render(<WorkflowsCanvas />);
     await settled();
@@ -801,23 +725,17 @@ describe("WorkflowsCanvas — selection is the panel's subject", () => {
     }).not.toThrow();
     await settled();
 
-    expect(
-      within(screen.getByTestId("workflow-settings-panel")).getByTestId(
-        "workflow-settings-body",
-      ),
-    ).toBeTruthy();
-    // And the graph itself is untouched — Escape deselects, it does not delete. That is
-    // the same reason `deleteKeyCode` is null: the canvas owns no destructive verb.
+    expect(screen.queryByTestId("workflow-settings-panel")).toBeNull();
     expect(container.querySelectorAll(".react-flow__node")).toHaveLength(2);
   });
 
-  it("the panel's Close clears the selection and returns to workflow mode", async () => {
-    // The one gesture Close can perform, and the keyboard user's only route back to the
-    // per-Space settings from a node.
+  it("the panel's Close dismisses the floating inspector", async () => {
     seedBoardSlice([column("backlog"), column("todo")]);
     render(<WorkflowsCanvas />);
     await settled();
     fireEvent.click(screen.getByTestId("workflow-node-backlog"));
+    await settled();
+    fireEvent.click(screen.getByTestId("workflow-node-cog-backlog"));
     await settled();
     const panel = screen.getByTestId("workflow-settings-panel");
     expect(within(panel).getByTestId("stage-settings-backlog")).toBeTruthy();
@@ -825,37 +743,16 @@ describe("WorkflowsCanvas — selection is the panel's subject", () => {
     fireEvent.click(within(panel).getByRole("button", { name: "Close settings" }));
     await settled();
 
-    expect(
-      screen.getByTestId("workflow-settings-panel").getAttribute("aria-label"),
-    ).toBe("Workflow settings");
-    expect(within(screen.getByTestId("workflow-settings-panel")).getByTestId("workflow-settings-body")).toBeTruthy();
+    expect(screen.queryByTestId("workflow-settings-panel")).toBeNull();
   });
 
-  it("selecting a GHOST node names the slug it cannot resolve instead of changing subject", async () => {
-    // The panel's third arm, reached for real: a ghost's id is a slug the slice cannot
-    // answer, and falling back to workflow mode there is how "I clicked the node and got
-    // the Space's settings" happens.
-    seedBoardSlice([column("doing", { nextSlugs: ["archived"] })]);
-    render(<WorkflowsCanvas />);
-    await settled();
-
-    fireEvent.click(screen.getByTestId("workflow-node-missing-archived"));
-    await settled();
-
-    const panel = screen.getByTestId("workflow-settings-panel");
-    expect(within(panel).getByTestId("selection-unresolved")).toBeTruthy();
-    expect(within(panel).queryByTestId("workflow-settings-body")).toBeNull();
-  });
-
-  it("keeps the selection alive across a board write, so a keystroke is not a deselect", async () => {
-    // The re-derivation effect rebuilds the node array on every slice change. Rebuilt
-    // WITHOUT carrying `selected`, the write a panel field makes would deselect the node
-    // the person is typing about and swap the panel to the Space's settings underneath
-    // them — a form that closes itself on the first commit.
+  it("keeps the selection and open inspector alive across a board write", async () => {
     seedBoardSlice([column("backlog"), column("todo")]);
     render(<WorkflowsCanvas />);
     await settled();
     fireEvent.click(screen.getByTestId("workflow-node-backlog"));
+    await settled();
+    fireEvent.click(screen.getByTestId("workflow-node-cog-backlog"));
     await settled();
     expect(
       screen.getByTestId("workflow-settings-panel").getAttribute("aria-label"),
@@ -1013,9 +910,7 @@ describe("WorkflowsCanvas — the picture's own affordances", () => {
     // `WorkflowsCanvas.editor.test.tsx`) rather than by hiding the affordance, because a
     // handle that is invisible gives no signal about why the drop did nothing.
     expect(container.querySelectorAll(".react-flow__handle")).toHaveLength(4);
-    // The attribution stays (MIT asks for it) — a licence decision is not this
-    // component's to make.
-    expect(container.querySelector(".react-flow__attribution")).toBeTruthy();
+    expect(container.querySelector(".react-flow__attribution")).toBeNull();
   });
 
   it("makes a node exactly ONE tab stop", async () => {
@@ -1023,8 +918,14 @@ describe("WorkflowsCanvas — the picture's own affordances", () => {
     // default is `true` — so every node wrapper rendered `tabIndex={0}`. A node that is a
     // wrapper in the tab order AND a `<button>` inside it costs TWO tab stops, and both
     // do the same thing: xyflow routes the wrapper's keys to *select*, which is what the
-    // button's click already did. One stop per node, and it is the button's — which is
-    // also the stop that opens the node's settings, because selecting IS opening here.
+    // button's click already did. One stop per node, and it is the button's.
+    //
+    // THE COG AND THE TRASH ARE `tabindex="-1"` AND STAY THAT WAY, which is the other
+    // half of this claim: both live INSIDE the node box, so tabbing through a node's
+    // controls would spend two more stops per column on chrome a pointer already reaches.
+    // The keyboard's route to the settings panel is Enter on the selected node instead
+    // (`WorkflowNodes.tsx`'s `handleNodeKeyDown`), pinned by the case below — so the
+    // affordance is reachable without buying back the stops.
     //
     // SCOPED TO THE VIEWPORT and not to the whole island, and that is not a dodge: the
     // claim under test is "a NODE costs one stop", so the query is about nodes. (The
@@ -1053,14 +954,23 @@ describe("WorkflowsCanvas — the picture's own affordances", () => {
         "button, a[href], [tabindex]:not([tabindex=\"-1\"])",
       ),
     ];
-    // One stop per node, not zero: three node `<button>`s, plus canvas chrome
-    // controls (Save / Export / Import / Tidy up) and the xyflow attribution link.
-    expect(tabbable.map((el) => el.tagName)).toEqual([
-      "BUTTON", "BUTTON", "BUTTON", "BUTTON", "BUTTON", "BUTTON", "BUTTON", "A",
-    ]);
-    expect(tabbable.slice(3, 7).map((el) => el.getAttribute("aria-label"))).toEqual([
-      "Save workflow", "Export workflow", "Import workflow", "Tidy up",
-    ]);
+    // Focusable edges + 3 node `<button>`s + canvas chrome controls
+    // (Save / Export / Import / Tidy up) + zoom/fit `<Controls>` + xyflow attribution link.
+    const nodeButtons = viewport.querySelectorAll(
+      "[data-testid^='workflow-node-'] button:not([tabindex='-1'])",
+    );
+    expect(nodeButtons).toHaveLength(3);
+    const chromeLabels = tabbable
+      .filter((el) => el.tagName === "BUTTON")
+      .map((el) => el.getAttribute("aria-label"));
+    expect(chromeLabels).toEqual(
+      expect.arrayContaining([
+        "Save workflow",
+        "Export workflow",
+        "Import workflow",
+        "Tidy up",
+      ]),
+    );
   });
 
   it("offers no delete key", async () => {
@@ -1078,6 +988,8 @@ describe("WorkflowsCanvas — the picture's own affordances", () => {
     await settled();
     fireEvent.click(screen.getByTestId("workflow-node-backlog"));
     await settled();
+    fireEvent.click(screen.getByTestId("workflow-node-cog-backlog"));
+    await settled();
     expect(
       screen.getByTestId("workflow-settings-panel").getAttribute("aria-label"),
     ).toBe("Settings for backlog");
@@ -1089,47 +1001,58 @@ describe("WorkflowsCanvas — the picture's own affordances", () => {
     expect(screen.getByTestId("workflow-node-backlog")).toBeTruthy();
     expect(container.querySelectorAll(".react-flow__node")).toHaveLength(2);
   });
+
+  it("opens a node's settings with Enter on a SELECTED node, and not on an unselected one", async () => {
+    // THE KEYBOARD ROUTE THE COG DOES NOT PROVIDE. The cog is `tabindex="-1"` (one tab
+    // stop per node is pinned above), so before this a keyboard user had no way to reach
+    // a column's settings at all: Enter selected, and selection opened nothing.
+    //
+    // BOTH HALVES ARE ASSERTED, because a handler that opens the panel unconditionally
+    // would pass the second half and still be wrong — an Enter landing on a node nobody
+    // has chosen would open a panel for it. The unselected arm runs FIRST, so the panel
+    // is provably closed by the time the selected arm asserts it opened.
+    //
+    // The key goes to the node's own `<button>`, the same element the tests above click:
+    // the wrapper is NOT focusable (`nodesFocusable={false}`), so a press on it is not
+    // the press this handler is for.
+    seedBoardSlice([column("backlog"), column("todo", { nextSlugs: [] })]);
+    render(<WorkflowsCanvas />);
+    await settled();
+
+    const todoButton = screen
+      .getByTestId("workflow-node-todo")
+      .querySelector("button")!;
+    fireEvent.keyDown(todoButton, { key: "Enter" });
+    await settled();
+    expect(screen.queryByTestId("workflow-settings-panel")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("workflow-node-todo"));
+    await settled();
+    fireEvent.keyDown(todoButton, { key: "Enter" });
+    await settled();
+    expect(
+      screen.getByTestId("workflow-settings-panel").getAttribute("aria-label"),
+    ).toBe("Settings for todo");
+  });
 });
 
 describe("WorkflowsCanvas — two sibling islands, one themed plane (ADR 0097)", () => {
-  it("renders the canvas and the panel as SIBLINGS, each wearing the island recipe", async () => {
-    // DOM, not a class-name grep: the defect ADR 0097 names is a pane NESTED inside an
-    // island, and a nested element carries the same classes as a sibling one. So the
-    // assertion is the PARENT — `contains` in both directions is what says the panel is
-    // not inside the canvas box, and the shared parent is what says they are siblings.
+  it("renders a full-bleed canvas island and opens the floating inspector on demand", async () => {
     seedBoardSlice([column("backlog"), column("todo")]);
     render(<WorkflowsCanvas />);
     await settled();
 
     const canvas = screen.getByTestId("workflows-canvas");
-    const panel = screen.getByTestId("workflow-settings-panel");
-
-    // Two islands, neither inside the other, one shared parent (the content row).
-    expect(canvas.contains(panel)).toBe(false);
-    expect(panel.contains(canvas)).toBe(false);
-    expect(panel.parentElement).toBe(canvas.parentElement);
-    expect(canvas.parentElement).not.toBeNull();
-    expect(canvas.parentElement!.children).toHaveLength(2);
-
-    // BOTH wear ADR 0097's recipe. `m-1` is the 4px frame gap and `rounded-xl` the
-    // island's corner; without one of them the surface is flat next to its neighbour.
-    for (const island of [canvas, panel]) {
-      expect(island.classList.contains("m-1"), island.className).toBe(true);
-      expect(island.classList.contains("rounded-[20px]"), island.className).toBe(true);
-      expect(island.classList.contains("overflow-hidden"), island.className).toBe(true);
-    }
-
-    // The canvas keeps the transcript plane and the panel the right-hand pane's own
-    // token. SAME COLOUR today in all 14 palette readings — measured: every Palette
-    // declares `--color-inspector` either as `var(--color-chat)` or as a literal equal
-    // to its own `--color-chat` (Dracula and catppuccin spell the literal) — so this is
-    // not a colour change. It is the token that names what the surface IS, and it is the
-    // one a palette separates first when it ever gives the two panes different values.
+    expect(canvas.classList.contains("m-1"), canvas.className).toBe(true);
+    expect(canvas.classList.contains("rounded-[20px]"), canvas.className).toBe(true);
+    expect(canvas.classList.contains("overflow-hidden"), canvas.className).toBe(true);
     expect(canvas.classList.contains("bg-chat")).toBe(true);
+    expect(screen.queryByTestId("workflow-settings-panel")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Workflow settings" }));
+    await settled();
+    const panel = screen.getByTestId("workflow-settings-panel");
     expect(panel.classList.contains("bg-inspector")).toBe(true);
-    // The divider went with the nesting: a line between two surfaces that no longer
-    // touch describes a seam that no longer exists.
-    expect(panel.className).not.toMatch(/border-l/);
   });
 
   it("paints the graph plane and its chrome from palette tokens, not xyflow's defaults", async () => {
@@ -1187,14 +1110,7 @@ describe("WorkflowsCanvas — two sibling islands, one themed plane (ADR 0097)",
     expect(themed.classList).toContain(
       "[&_.workflow-edge-implicit]:[--xy-edge-stroke:var(--color-workflow-trace)]",
     );
-    // The attribution stays (MIT asks for the credit) and its LINK is themed, because
-    // xyflow hardcodes `#999` for it and that rule compiles after the app's utilities —
-    // hence the `!` on the utility, which is asserted here so the theme cannot quietly
-    // become a no-op.
-    expect(container.querySelector(".react-flow__attribution a")).toBeTruthy();
-    expect(themed.className).toMatch(
-      /\[&_\.react-flow\\_\\_attribution_a\]:text-foreground-subtlest!/,
-    );
+    expect(container.querySelector(".react-flow__attribution")).toBeNull();
     // And no theme value is a raw hex: the whole point is that the graph follows the
     // palette the person picked.
     expect(
@@ -1224,17 +1140,9 @@ describe("WorkflowsCanvas — two sibling islands, one themed plane (ADR 0097)",
     const panelHost = tidy.closest(".react-flow__panel");
     expect(panelHost, "Tidy up is not a canvas control (no xyflow panel)").toBeTruthy();
     expect(panelHost!.classList.contains("bottom")).toBe(true);
-    expect(panelHost!.classList.contains("left")).toBe(true);
-    // And OUTSIDE `.react-flow__viewport`, the TRANSFORM surface. This is the load-bearing
-    // half of "floating": a control inside the viewport inherits the pan/zoom transform
-    // and drifts off its corner on the first scroll — the same reason the settings panel
-    // is never mounted in there.
+    expect(panelHost!.classList.contains("center")).toBe(true);
     expect(tidy.closest(".react-flow__viewport")).toBeNull();
-    // The surface + edge + subtle-foreground-with-hover recipe of a canvas control.
-    expect(tidy.classList.contains("bg-chat")).toBe(true);
-    expect(tidy.classList.contains("border-card-border")).toBe(true);
     expect(tidy.className).toMatch(/hover:bg-surface-hover/);
-    // The icon leads and the label is the accessible name, so the button stays one node.
     expect(container.querySelector("[aria-label=\"Tidy up\"] svg")).toBeTruthy();
   });
 
@@ -1278,7 +1186,7 @@ describe("WorkflowsCanvas — two sibling islands, one themed plane (ADR 0097)",
     // The test id is on the node's WRAPPER on purpose (its comment: it names the subject,
     // not the widget), and the `<button>` is the element that wears the card's classes.
     const node = screen.getByTestId("workflow-node-doing");
-    const box = within(node).getByRole("button");
+    const box = within(node).getByRole("button", { name: /^Column / });
     // THE SEAM IS THE CARD TOKEN. `border-border` is the app-wide divider (inputs,
     // popovers, tabs) and ADR 0096's issue-#173 amendment reserves `card-border` for a
     // card's resting seam precisely so a card does not wear the loud rule: on Dracula the

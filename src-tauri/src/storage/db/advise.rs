@@ -114,6 +114,10 @@ use super::archive::is_archive_slug;
 use super::rows::{stage_row_from, STAGE_COLUMNS};
 use super::session_card::card_of_session_on;
 use super::workflow_runs::ChainStop;
+use super::workflow_v2::{
+    action_by_id_on, edges_from_source_on, ACTION_KIND_PULL_NEXT, ACTION_KIND_SEQUENCE,
+    SESSION_MODE_NEW,
+};
 use super::{
     AdvanceAdvice, BoardError, Db, DbError, StageRow, DEFAULT_AUTO_CEILING_USD,
     DEFAULT_AUTO_MAX_STEPS,
@@ -214,23 +218,26 @@ impl Db {
         outcome: Option<&str>,
         cost_delta_usd: Option<f64>,
     ) -> Result<AdvanceAdvice, BoardError> {
-        // ONE lock, held to the end of the read→step→read. See the module header for
-        // why it is one and why nothing inside may take another.
         let guard = self.conn.lock().expect("db mutex poisoned");
-        decide(&guard, session_id, outcome, cost_delta_usd)
+        decide(&guard, session_id, outcome, cost_delta_usd, false)
+    }
+
+    pub fn workflow_advance_advice_for_claim(
+        &self,
+        session_id: &str,
+        outcome: Option<&str>,
+    ) -> Result<AdvanceAdvice, BoardError> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        decide(&guard, session_id, outcome, None, true)
     }
 }
 
-/// The decider, on a connection the caller holds.
-///
-/// Split out from [`Db::workflow_advance_advice`] so the D21 rule is checkable by
-/// reading ONE function with no lock statement in it: every call below takes `&conn`,
-/// and the absence of a `self.` call in this body is the whole proof.
 fn decide(
     conn: &Connection,
     session_id: &str,
     outcome: Option<&str>,
     cost_delta_usd: Option<f64>,
+    is_claim: bool,
 ) -> Result<AdvanceAdvice, BoardError> {
     // ── arm 0: the card ───────────────────────────────────────────────────────
     //
@@ -255,6 +262,9 @@ fn decide(
             // `advance: false` arm says `false` for this same reason — the field is
             // about a DESTINATION, and a refusal has none.
             starts_nothing: false,
+            session_mode: SESSION_MODE_NEW.to_string(),
+            deferred: false,
+            follow_up_action_id: None,
         });
     };
     let task_id = card.task_id.clone();
@@ -300,19 +310,80 @@ fn decide(
         .as_deref()
         .and_then(|slug| stages.iter().find(|s| s.slug == slug));
 
-    // The edge, and whether the caller's `outcome` named it.
-    // `edge_fell_back` is true ONLY when the caller named an edge and this board has
-    // no edge labelled with it — the one case that earns the hedge in `reason`.
-    let (edge_slug, edge_fell_back) = match launched {
-        Some(from) => match pick_edge(from, &stages, outcome) {
-            Some((slug, fell_back)) => (Some(slug), fell_back),
-            None => (None, false),
-        },
-        None => (None, false),
-    };
-    let destination = edge_slug
-        .as_deref()
-        .and_then(|slug| stages.iter().find(|s| s.slug == slug));
+    // Resolve transition from `workflow_edges` first (v2); fall back to legacy
+    // `stages.next_slugs` / `next_outcomes` / `auto` when the stage has no v2 edges.
+    let (destination, edge_fell_back, edge_is_auto, session_mode, follow_up_action_id) =
+        match launched {
+            Some(from) => {
+                let v2_edges = edges_from_source_on(conn, &space_path, "stage", &from.slug)?;
+                if !v2_edges.is_empty() {
+                    let (chosen, fell_back) = match outcome {
+                        Some(wanted) => {
+                            if let Some(m) = v2_edges
+                                .iter()
+                                .find(|e| e.outcome.as_deref() == Some(wanted))
+                            {
+                                (m, false)
+                            } else {
+                                (&v2_edges[0], true)
+                            }
+                        }
+                        None => (&v2_edges[0], false),
+                    };
+                    let mut dest: Option<&StageRow> = None;
+                    let mut follow_up: Option<String> = None;
+                    if chosen.target_kind == "stage" {
+                        dest = stages.iter().find(|s| s.slug == chosen.target_id);
+                    } else if chosen.target_kind == "action" {
+                        if let Some(action) = action_by_id_on(conn, &space_path, &chosen.target_id)?
+                        {
+                            if action.kind == ACTION_KIND_SEQUENCE {
+                                let sub =
+                                    edges_from_source_on(conn, &space_path, "action", &action.id)?;
+                                for se in sub {
+                                    if se.target_kind == "stage" && dest.is_none() {
+                                        dest = stages.iter().find(|s| s.slug == se.target_id);
+                                    } else if se.target_kind == "action" && follow_up.is_none() {
+                                        if let Some(sub_act) =
+                                            action_by_id_on(conn, &space_path, &se.target_id)?
+                                        {
+                                            if sub_act.kind == ACTION_KIND_PULL_NEXT {
+                                                follow_up = Some(sub_act.id);
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if action.kind == ACTION_KIND_PULL_NEXT {
+                                follow_up = Some(action.id);
+                            }
+                        }
+                    }
+                    (
+                        dest,
+                        fell_back,
+                        chosen.auto,
+                        chosen.session_mode.clone(),
+                        follow_up,
+                    )
+                } else {
+                    let (edge_slug, fell_back) = match pick_edge(from, &stages, outcome) {
+                        Some((slug, fb)) => (Some(slug), fb),
+                        None => (None, false),
+                    };
+                    let dest = edge_slug
+                        .as_deref()
+                        .and_then(|slug| stages.iter().find(|s| s.slug == slug));
+                    (
+                        dest,
+                        fell_back,
+                        from.auto,
+                        SESSION_MODE_NEW.to_string(),
+                        None,
+                    )
+                }
+            }
+            None => (None, false, false, SESSION_MODE_NEW.to_string(), None),
+        };
 
     // Arm 3's dedupe READ — and both scopes, spelled separately.
     //
@@ -349,6 +420,9 @@ fn decide(
             space_path: Some(space_path),
             already_launched,
             starts_nothing: false,
+            session_mode: SESSION_MODE_NEW.to_string(),
+            deferred: false,
+            follow_up_action_id: None,
         });
     }
 
@@ -380,6 +454,9 @@ fn decide(
             space_path: Some(space_path),
             already_launched,
             starts_nothing: false,
+            session_mode: SESSION_MODE_NEW.to_string(),
+            deferred: false,
+            follow_up_action_id: None,
         });
     }
 
@@ -418,6 +495,9 @@ fn decide(
             space_path: Some(space_path),
             already_launched,
             starts_nothing: false,
+            session_mode: SESSION_MODE_NEW.to_string(),
+            deferred: false,
+            follow_up_action_id: None,
         });
     }
 
@@ -435,25 +515,17 @@ fn decide(
     // (the reason `workflow_run_step_on` reports the ceiling ahead of the step bound);
     // a chain that stopped in a human column while reporting `NULL` cannot have its
     // spend reconstructed afterwards.
-    let Some(from) = launched else {
+    let Some(_from) = launched else {
         bank_settled_cost(conn, &task_id, cost_delta_usd)?;
         return Ok(not_automatic(&task_id, &space_path, max_steps, ceiling_usd));
     };
-    if !from.auto {
+    if !edge_is_auto {
         bank_settled_cost(conn, &task_id, cost_delta_usd)?;
         return Ok(not_automatic(&task_id, &space_path, max_steps, ceiling_usd));
     }
 
     // ── arm 5: is there a destination at all? ─────────────────────────────────
-    //
-    // TWO shapes reach this and both answer the same true sentence: the column is
-    // configured `[]`, or it is unconfigured and a deleted column left a HOLE at
-    // `sort_order + 1`. The gone-column shape is NOT here — `launched` is `None` by
-    // then, so arm 4 has already answered `not_automatic`.
-    //
-    // Banked for the same reason as arm 4: this is a chain end, an `auto` column with
-    // nowhere to go, and the money this turn spent is true whatever the graph says.
-    let Some(dest) = destination else {
+    if destination.is_none() && follow_up_action_id.is_none() {
         bank_settled_cost(conn, &task_id, cost_delta_usd)?;
         return Ok(AdvanceAdvice {
             advance: false,
@@ -466,8 +538,49 @@ fn decide(
             space_path: Some(space_path.clone()),
             already_launched,
             starts_nothing: false,
+            session_mode: SESSION_MODE_NEW.to_string(),
+            deferred: false,
+            follow_up_action_id: None,
         });
-    };
+    }
+
+    // THE DEFERRAL, AND ITS GATE IS "NO DESTINATION" AND NOT "a keep/compact mode".
+    //
+    // The old gate deferred ONLY a `keep`/`compact` claim that HAD a destination to
+    // continue in, so a `new` claim whose edge points straight at Pull next — no
+    // destination, `follow_up_action_id: Some` — fell through to arm 6, spent a step and
+    // returned `advance: true` with `destination: None`. Two wrong things at once: the
+    // step was charged at a claim that cannot execute the transition (the Pull next runs
+    // later, from the settle, and arm 3's dedupe cannot see it because there is no
+    // destination row to compare), and the answer told the model the card had moved.
+    //
+    // Deferring on `destination.is_none()` covers both modes with one predicate: a
+    // handoff with no destination is carried out when the turn settles, exactly as a
+    // `keep`/`compact` one is, and a `new` handoff with no destination carries its Pull
+    // next the same way — which is the only place `runFollowUpPullNext` is reached from
+    // a claim anyway.
+    if is_claim && (destination.is_none() || session_mode != SESSION_MODE_NEW) {
+        let starts_nothing = destination.is_some_and(|d| is_archive_slug(&d.slug));
+        return Ok(AdvanceAdvice {
+            advance: true,
+            stop: None,
+            destination: destination.cloned(),
+            reason: if edge_fell_back {
+                REASON_ADVANCED_UNNAMED_EDGE.to_string()
+            } else {
+                REASON_ADVANCED.to_string()
+            },
+            max_steps: Some(max_steps),
+            ceiling_usd,
+            task_id: Some(task_id),
+            space_path: Some(space_path),
+            already_launched,
+            starts_nothing,
+            session_mode,
+            deferred: true,
+            follow_up_action_id,
+        });
+    }
 
     // ── arm 6: THE STEP — the write, behind the dedupe ────────────────────────
     //
@@ -519,20 +632,17 @@ fn decide(
             space_path: Some(space_path),
             already_launched,
             starts_nothing: false,
+            session_mode: SESSION_MODE_NEW.to_string(),
+            deferred: false,
+            follow_up_action_id: None,
         });
     }
 
     // ── arm 7: the instruction ────────────────────────────────────────────────
-    //
-    // The destination rides WHOLE so the frontend needs no board slice: `slug`, `label`,
-    // `onEnterSkill` and `promptPrefix` all come from this one row, which is ADR 0098's
-    // rule that the three cannot disagree about which column was meant. The card
-    // identity rides too, because `launchTaskSession(spacePath, task, toStageSlug, …)`
-    // needs both and the claim path holds only a `sessionId`.
     Ok(AdvanceAdvice {
         advance: true,
         stop: None,
-        destination: Some(dest.clone()),
+        destination: destination.cloned(),
         reason: if edge_fell_back {
             REASON_ADVANCED_UNNAMED_EDGE.to_string()
         } else {
@@ -543,17 +653,10 @@ fn decide(
         task_id: Some(task_id),
         space_path: Some(space_path),
         already_launched,
-        // THE ONLY ARM `starts_nothing` CAN BE `true` ON — and the reason it is a read
-        // of the destination row rather than a slug comparison somewhere downstream:
-        // this is the one arm that HAS a destination. Every other arm answers
-        // `advance: false` with `destination: None`, so there is no column arriving at
-        // which to start anything, and they all say `false`.
-        //
-        // The predicate is `is_archive_slug` and not a literal, so the Archive has one
-        // owner (`archive.rs`) here as everywhere else, and it is applied to `dest.slug`
-        // — the row this advice already carries — so the fact and the column it describes
-        // cannot be edited apart.
-        starts_nothing: is_archive_slug(&dest.slug),
+        starts_nothing: destination.is_some_and(|d| is_archive_slug(&d.slug)),
+        session_mode,
+        deferred: false,
+        follow_up_action_id,
     })
 }
 
@@ -616,6 +719,9 @@ fn not_automatic(
         // question about the destination, and a card that never left the Archive has no
         // destination to ask about.
         starts_nothing: false,
+        session_mode: SESSION_MODE_NEW.to_string(),
+        deferred: false,
+        follow_up_action_id: None,
     }
 }
 

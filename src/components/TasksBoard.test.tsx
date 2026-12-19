@@ -323,13 +323,10 @@ describe("TasksBoard — the header (and the absence of a way back)", () => {
     expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
   });
 
-  it("titles the surface Tasks", () => {
+  it("renders a full-bleed Task board region with no redundant top header", () => {
     render(<TasksBoard />);
-    // The heading, not the sidebar's button (this file renders no sidebar). The
-    // board replaces the chat column AND the Side pane, so it has to say what it is.
-    expect(
-      screen.getByRole("heading", { name: "Tasks", level: 1 }),
-    ).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Task board" })).toBeTruthy();
+    expect(screen.getByTestId("tasks-board").querySelector("header")).toBeNull();
   });
 });
 
@@ -423,30 +420,16 @@ describe("TasksBoard — what it draws from the store", () => {
     );
   });
 
-  it("renders nothing but the header when there is no Selected Space", () => {
-    // `activeSpacePath` is `null` only when NO Space is selected at all — no Space
-    // has ever been opened, or the last tab was closed (`setSpaces` with no rows,
-    // `removeSpace` on the last tab). The board arm is reachable from the sidebar
-    // then, and `get_board(null)` is not a thing.
+  it("renders the empty-Space message when there is no Selected Space", () => {
     useSessions.setState({ activeSpacePath: null });
     render(<TasksBoard />);
     expect(getBoard).not.toHaveBeenCalled();
-    // The header still renders — and its one remaining control is the creation
-    // affordance, correctly dead with no Space to file a Task in. (The `Back`
-    // this case used to assert is retired: the strip's doors are the way out.)
     expect(
-      (screen.getByRole("button", { name: "New task" }) as HTMLButtonElement).disabled,
-    ).toBe(true);
-    expect(screen.getAllByRole("heading", { name: "Tasks" })).toHaveLength(1);
+      screen.getByText("No Space is open, so there is no Task board to show."),
+    ).toBeTruthy();
   });
 
   it("renders the board for a SELECTED Space with no active Session (the board is per-Space)", async () => {
-    // Issue #185. The state the reporter hit: a Space IS selected (the tab strip
-    // and the Session list beside the board both read `activeSpacePath` and look
-    // healthy) while NO Session is active. A Task board is keyed on a Space and
-    // nothing else — `CONTEXT.md` calls it PER-SPACE and ADR 0090 keys stages and
-    // tasks on a `space_path` string with no foreign key — so this state must
-    // render lanes, not refuse.
     useTasks.setState({ boardsBySpace: { [SPACE]: SEED } });
     useSessions.setState({
       activeSpacePath: SPACE,
@@ -457,11 +440,8 @@ describe("TasksBoard — what it draws from the store", () => {
     render(<TasksBoard />);
     await waitFor(() => expect(getBoard).toHaveBeenCalledWith(SPACE));
     expect(
-      (screen.getByRole("button", { name: "New task" }) as HTMLButtonElement).disabled,
-    ).toBe(false);
-    expect(
-      (screen.getByRole("button", { name: "Configure" }) as HTMLButtonElement).disabled,
-    ).toBe(false);
+      screen.getByRole("button", { name: "New task in Backlog" }),
+    ).toBeTruthy();
     expect(
       screen.queryByText("No Space is open, so there is no Task board to show."),
     ).toBeNull();
@@ -669,20 +649,12 @@ describe("TasksBoard — the New Task modal's render site (A5)", () => {
   // where a new Task lands, so a board and a modal that disagree about the
   // columns would file a card in a stage the user never chose). What the modal
   // itself does on send is `NewTaskDialog.test.tsx`'s subject.
-  it("the header carries a New task affordance", () => {
+  it("each non-Archive column carries a New task `+` affordance", () => {
+    useTasks.setState({ boardsBySpace: { [SPACE]: SEED } });
     render(<TasksBoard />);
-    expect(screen.getByRole("button", { name: "New task" })).toBeTruthy();
-  });
-
-  it("the affordance is disabled with no Selected Space (createTask(null, …) is not a thing)", () => {
-    // No Space selected at all (see the header case above) — the one state where the
-    // creation affordance has nowhere to file a Task.
-    useSessions.setState({ activeSpacePath: null });
-    render(<TasksBoard />);
-    const button = screen.getByRole("button", {
-      name: "New task",
-    }) as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "New task in Backlog" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New task in Doing" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New task in Done" })).toBeTruthy();
   });
 
   it("clicking it opens the modal; closing it leaves the board", async () => {
@@ -690,12 +662,9 @@ describe("TasksBoard — the New Task modal's render site (A5)", () => {
     render(<TasksBoard />);
     expect(screen.queryByRole("heading", { name: "New task" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    fireEvent.click(screen.getByRole("button", { name: "New task in Backlog" }));
     const heading = await screen.findByRole("heading", { name: "New task" });
     expect(heading).toBeTruthy();
-    // The modal is a FORM, not a chat. No composer island, no send affordance, no
-    // message list — the text-only shape the rewrite introduced is what this case
-    // exists to keep visible.
     expect(document.querySelector('[data-testid="composer-island"]')).toBeNull();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
 
@@ -703,18 +672,11 @@ describe("TasksBoard — the New Task modal's render site (A5)", () => {
     await waitFor(() =>
       expect(screen.queryByRole("heading", { name: "New task" })).toBeNull(),
     );
-    // The board is still standing underneath (the modal is an overlay, not a
-    // route): closing it must not cost the user the board they came from.
     expect(screen.getByTestId("tasks-board")).toBeTruthy();
     expect(screen.getAllByTestId(/^task-column-/)).toHaveLength(3);
   });
 
   it("the modal files a Backlog card in the backlog column", async () => {
-    // The wiring assertion that makes the render site more than a boolean, restated
-    // for the text-only modal: the modal resolves its column from the STORE the board
-    // seeded, so a card lands in the column the human is looking at — without a refetch
-    // (`get_board` seeds stages on read, so a refetch is a wider mutation than the one
-    // being displayed).
     vi.mocked(createTask).mockResolvedValue({
       id: "tsk_new",
       spacePath: SPACE,
@@ -726,15 +688,11 @@ describe("TasksBoard — the New Task modal's render site (A5)", () => {
       sortOrder: 8,
       createdAt: 1,
       updatedAt: 1,
-      // REQUIRED on the wire type since ADR 0124: derived in the read from
-      // `stage_slug`, and `false` is every card outside the Archive. `tags` shares
-      // the line so this file's CODE-LINE count does not move (it sits at 998 against
-      // the 1000 test gate with two lines of headroom).
       archived: false, tags: "",
     });
     useTasks.setState({ boardsBySpace: { [SPACE]: SEED } });
     render(<TasksBoard onReturnToWorkspace={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    fireEvent.click(screen.getByRole("button", { name: "New task in Backlog" }));
     // Named, not bare: the modal now has a Title `<input>` AND a Body `<textarea>`,
     // and BOTH carry ARIA role `textbox`, so an unnamed query is an ambiguous match.
     fireEvent.change(await screen.findByRole("textbox", { name: "Title" }), {
@@ -879,12 +837,7 @@ describe("TasksBoard — the surface ladder (ADR 0097: island, then recess)", ()
     expect(tokens).toContain("overflow-x-auto");
     expect(tokens).toContain("min-h-0");
     expect(tokens).toContain("gap-2");
-    // The header's inset is the OTHER half of "one left edge" — pinned so a future
-    // edit cannot restore the mismatch by moving the header instead of the columns.
-    const header = screen
-      .getByRole("heading", { name: "Tasks" })
-      .closest("header") as HTMLElement;
-    expect(classTokens(header)).toContain("px-3");
+    expect(tokens).toContain("px-3");
   });
 
   it("the columns hug their content, not the board's height", () => {
@@ -1197,89 +1150,6 @@ describe("TasksBoard — opening a card (PR #178)", () => {
     fireEvent.click(cardIn("backlog", 0));
     fireEvent.click(within(screen.getByRole("dialog")).getByTestId("task-session-row"));
     expect(onReturnToWorkspace).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("TasksBoard — the Configure door (T3, now a navigation)", () => {
-  // The claim is the RENDER SITE and what the door DOES — the same shape the New Task
-  // modal's describe above makes. `Configure` is the board's affordance; what the
-  // settings panel does with the fields it owns is
-  // `workflows/NodeSettingsPanel.test.tsx`'s subject, and nothing here re-pins it.
-  it("the header carries a Configure affordance beside New task", () => {
-    render(<TasksBoard />);
-    expect(screen.getByRole("button", { name: "Configure" })).toBeTruthy();
-    // Beside, and AFTER. The header band is one flex row (`<header>` inside the
-    // board's `<section>` — note it carries NO `banner` role, because a `<header>`
-    // scoped to sectioning content is not a banner, so this walks the element), and
-    // the affordances read safe-first: create, then configure.
-    const header = screen.getByTestId("tasks-board").querySelector("header")!;
-    expect(
-      [...header.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")),
-    ).toEqual(["New task", "Configure"]);
-  });
-
-  it("Configure is disabled with no Selected Space (there is no board to configure)", () => {
-    // No Space selected at all — there is genuinely no board to configure here, so
-    // the affordance is dead rather than navigating to a surface whose every write
-    // has no target.
-    useSessions.setState({ activeSpacePath: null });
-    render(<TasksBoard />);
-    const button = screen.getByRole("button", {
-      name: "Configure",
-    }) as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-    // The SAME rule `New task` runs, for the same reason: a dead button that opens
-    // a dialog which cannot write is worse than one that says nothing is open.
-    expect(
-      (screen.getByRole("button", { name: "New task" }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(true);
-  });
-
-  it("clicking Configure asks for the workflows view and mounts nothing", async () => {
-    useTasks.setState({ boardsBySpace: { [SPACE]: SEED } });
-    const onOpenWorkflows = vi.fn();
-    render(<TasksBoard onOpenWorkflows={onOpenWorkflows} />);
-    expect(screen.queryByRole("dialog")).toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: "Configure" }));
-    // ONE call, and it is the whole job: `App` hands this the same
-    // `setView("workflows")` the pane's own Workflows door gets, and the canvas's
-    // settings panel is the one editor for the stage fields.
-    expect(onOpenWorkflows).toHaveBeenCalledTimes(1);
-    // And NO dialog. This is the half that matters: the door used to raise a dialog
-    // of the board's own, and a second dialog for the same eight fields would be a
-    // second owner of them. The board still has two modals (`New task`, the card
-    // detail), so this asserts the absence of a THIRD rather than of any overlay.
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.getByTestId("tasks-board")).toBeTruthy();
-  });
-
-  it("Configure is a NO-OP without the callback rather than a crash", () => {
-    // The prop is OPTIONAL on the `onReturnToWorkspace` rule, and the bare
-    // `<TasksBoard />` render sites above are why. An absent callback means the door
-    // does nothing; it does not throw on `undefined()`.
-    useTasks.setState({ boardsBySpace: { [SPACE]: SEED } });
-    render(<TasksBoard />);
-    expect(() => {
-      fireEvent.click(screen.getByRole("button", { name: "Configure" }));
-    }).not.toThrow();
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
-  it("the door reads nothing (the board owns no editor to mount)", async () => {
-    useTasks.setState({ boardsBySpace: { [SPACE]: SEED } });
-    const onOpenWorkflows = vi.fn();
-    render(<TasksBoard onOpenWorkflows={onOpenWorkflows} />);
-    // The surviving half of the old mount-cost pin, inverted. `getBoardStrict` used to
-    // be seeded by the dialog this board mounted, so its call count WAS the mount
-    // count. The board now mounts no editor, so the count stays at zero across a door
-    // click: the cost of "the panel owns the fields" is that the board pays nothing for
-    // them, not even a read it does not paint.
-    expect(getBoardStrict).toHaveBeenCalledTimes(0);
-    fireEvent.click(screen.getByRole("button", { name: "Configure" }));
-    expect(onOpenWorkflows).toHaveBeenCalledTimes(1);
-    expect(getBoardStrict).toHaveBeenCalledTimes(0);
   });
 });
 

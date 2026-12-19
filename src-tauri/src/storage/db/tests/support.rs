@@ -274,6 +274,7 @@ CREATE TABLE stages (
     position_x REAL,
     position_y REAL,
     next_outcomes TEXT,
+    graph_mirrored INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (space_path, slug)
 );
 "
@@ -306,6 +307,7 @@ CREATE TABLE stages (
     prompt_prefix TEXT,
     position_y REAL,
     next_outcomes TEXT,
+    graph_mirrored INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (space_path, slug)
 );
 "
@@ -330,6 +332,7 @@ CREATE TABLE stages (
     prompt_prefix TEXT,
     position_x REAL,
     next_outcomes TEXT,
+    graph_mirrored INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (space_path, slug)
 );
 "
@@ -354,6 +357,7 @@ CREATE TABLE stages (
     position_x REAL,
     position_y REAL,
     next_outcomes TEXT,
+    graph_mirrored INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (space_path, slug)
 );
 "
@@ -377,6 +381,7 @@ CREATE TABLE stages (
     position_x REAL,
     position_y REAL,
     next_outcomes TEXT,
+    graph_mirrored INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (space_path, slug)
 );
 "
@@ -400,6 +405,7 @@ CREATE TABLE stages (
     position_x REAL,
     position_y REAL,
     next_outcomes TEXT,
+    graph_mirrored INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (space_path, slug)
 );
 "
@@ -423,6 +429,7 @@ CREATE TABLE stages (
     position_x REAL,
     position_y REAL,
     next_outcomes TEXT,
+    graph_mirrored INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (space_path, slug)
 );
 "
@@ -437,6 +444,34 @@ CREATE TABLE stages (
 /// pair, and a fixture that omitted both would exercise two gates at once and tell
 /// the cluster pin nothing about either. The pair's "same length or refused" rule
 /// is a WRITE rule, owned by `Db::set_stage_next`, and it is pinned there.
+/// The `stages` table WITHOUT `graph_mirrored` (`next_outcomes` and every OTHER
+/// `stages` column present) — only the lazy-seed-retirement gate can fire on it.
+///
+/// Same isolation argument as its siblings: a real upgraded database gains this column
+/// through the same `gate` as every other, so a fixture carrying it exercises no gate
+/// here, and a fixture carrying neither this nor `next_outcomes` would exercise two.
+macro_rules! legacy_stages_without_graph_mirrored {
+    () => {
+        "
+CREATE TABLE stages (
+    space_path TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    label TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    on_enter TEXT NOT NULL DEFAULT 'none',
+    on_enter_skill TEXT,
+    next_slugs TEXT,
+    auto INTEGER NOT NULL DEFAULT 0,
+    prompt_prefix TEXT,
+    position_x REAL,
+    position_y REAL,
+    next_outcomes TEXT,
+    PRIMARY KEY (space_path, slug)
+);
+"
+    };
+}
+
 macro_rules! legacy_stages_without_next_outcomes {
     () => {
         "
@@ -452,6 +487,7 @@ CREATE TABLE stages (
     prompt_prefix TEXT,
     position_x REAL,
     position_y REAL,
+    graph_mirrored INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (space_path, slug)
 );
 "
@@ -552,6 +588,14 @@ macro_rules! legacy_batch {
         concat!(
             legacy_sessions_complete!(),
             legacy_stages_without_next_slugs!(),
+            legacy_spaces_with_sort_order!(),
+            legacy_tail!()
+        )
+    };
+    (complete_sessions, stages_without_graph_mirrored) => {
+        concat!(
+            legacy_sessions_complete!(),
+            legacy_stages_without_graph_mirrored!(),
             legacy_spaces_with_sort_order!(),
             legacy_tail!()
         )
@@ -910,6 +954,21 @@ pub(super) const SCHEMA_WITHOUT_STAGES_NEXT_SLUGS: &str =
 /// today. Backfilling it would label edges nobody labelled).
 pub(super) const SCHEMA_WITHOUT_STAGES_NEXT_OUTCOMES: &str =
     legacy_batch!(complete_sessions, stages_without_next_outcomes);
+
+/// The full 5-table batch with ONLY `stages.graph_mirrored` missing — the plain
+/// single-ALTER gate for the flag that retires `ensure_workflow_edges_seeded_on`'s lazy
+/// migration for one Stage.
+///
+/// `DEFAULT 0` is CORRECT on this one and is the opposite of `next_outcomes`'s argument
+/// two constants up, so the two are not in tension: `0` means "this Stage's mirror has
+/// never been written from v2 edges, so the seed may still run", which is the truth for
+/// every row in every database that existed before this column. A `DEFAULT 1` here would
+/// migrate every existing Stage into "already mirrored" and switch the seed off for boards
+/// that were configured through the legacy door only — the same phantom-state
+/// fail-closed-by-invention the `position_x` gate's missing `DEFAULT` refuses, from the
+/// other direction.
+pub(super) const SCHEMA_WITHOUT_STAGES_GRAPH_MIRRORED: &str =
+    legacy_batch!(complete_sessions, stages_without_graph_mirrored);
 
 /// The full 5-table batch with ONLY `stages.auto` missing — the plain
 /// single-ALTER gate for the per-column auto-advance flag. The `DEFAULT 0` rides

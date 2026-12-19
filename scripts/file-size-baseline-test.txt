@@ -13,7 +13,7 @@
 2229	crates/archimedes-codes-harness-worker/src/harness/launch/tests/mod.rs
 2060	crates/archimedes-codes-harness-worker/src/harness/loop/tests/codemode.rs
 2032	src/components/settings/SettingsPage.test.tsx
-1906	src/App.test.tsx
+1905	src/App.test.tsx
 1730	src/components/ChatStream.test.tsx
 1565	src/lib/paletteCompleteness.test.ts
 1487	src-tauri/tests/ipc.rs

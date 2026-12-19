@@ -7,7 +7,10 @@ import { Button } from "../ui/button";
 import { cn } from "../lib/utils";
 import { useMentionCatalogs } from "../../hooks/useMentionCatalogs";
 import { useTasks } from "../../store/tasks";
+import { useWorkflowGraph } from "../../store/workflowGraph";
 
+import { ActionSettingsBody } from "./ActionSettingsBody";
+import { EdgeSettingsBody } from "./EdgeSettingsBody";
 import { NodeSettingsBody } from "./NodeSettingsBody";
 import { WorkflowSettingsBody } from "./WorkflowSettingsBody";
 
@@ -113,6 +116,10 @@ export interface NodeSettingsPanelProps {
   spacePath: string | null;
   /** The selected node's **slug**, or `null` / absent for workflow mode. */
   stageSlug?: string | null;
+  /** The selected v2 edge's id, or `null` / absent. */
+  edgeId?: string | null;
+  /** The selected v2 Action node's id, or `null` / absent. */
+  actionId?: string | null;
   /** Ask the caller to clear the selection. Rendered ONLY when provided — see above. */
   onClose?: () => void;
   /** Per-site geometry (width, border, shadow) merged through `cn()`. */
@@ -156,38 +163,66 @@ const PANEL_TITLE = "min-w-0 truncate m3-title-medium-emph text-foreground";
 export function NodeSettingsPanel({
   spacePath,
   stageSlug = null,
+  edgeId = null,
+  actionId = null,
   onClose,
   className,
 }: NodeSettingsPanelProps): ReactElement | null {
   const columns = useTasks((s) =>
     spacePath ? s.boardsBySpace[spacePath] : undefined,
   );
-  const error = useTasks((s) => s.error);
+  const taskError = useTasks((s) => s.error);
+  const graph = useWorkflowGraph((s) =>
+    spacePath ? s.graphBySpace[spacePath] : undefined,
+  );
+  const graphError = useWorkflowGraph((s) => s.error);
+  const error = taskError ?? graphError;
   const { skills } = useMentionCatalogs(spacePath);
 
-  // The selection is resolved HERE and not inside a body, because the answer decides
-  // WHICH body mounts and a body cannot mount in order to discover it should not have.
-  // One `find` per render over a five-to-ten column slice is not worth a `Map`, and a
-  // `Map` would be a second copy of the column set the canvas already holds.
   const selected =
     stageSlug === null
       ? undefined
       : columns?.find((c) => c.stage.slug === stageSlug);
+  const selectedEdge =
+    edgeId === null ? undefined : graph?.edges.find((e) => e.id === edgeId);
+  const selectedAction =
+    actionId === null ? undefined : graph?.actions.find((a) => a.id === actionId);
 
-  // No Space, no panel — AFTER every hook, which is the only legal place for it. Every
-  // write this panel makes addresses a Space, so a mounted panel with no target is a
-  // form whose every keystroke goes nowhere.
   if (spacePath === null) return null;
+
+  const stages = (columns ?? []).map((c) => c.stage);
+  const labelForEndpoint = (kind: string, id: string): string => {
+    if (kind === "stage") {
+      return stages.find((s) => s.slug === id)?.label ?? id;
+    }
+    const act = graph?.actions.find((a) => a.id === id);
+    return act?.label ?? (act?.kind === "sequence" ? "Then" : "Pull next");
+  };
+
+  const panelTitle = selectedEdge
+    ? "Connection"
+    : selectedAction
+      ? (selectedAction.label ??
+        (selectedAction.kind === "sequence" ? "Then" : "Pull next"))
+      : selected === undefined
+        ? stageSlug === null
+          ? "Workflow"
+          : stageSlug
+        : selected.stage.label;
+
+  const panelAriaLabel = selectedEdge
+    ? "Connection settings"
+    : selectedAction
+      ? `Settings for action ${selectedAction.id}`
+      : stageSlug === null
+        ? "Workflow settings"
+        : `Settings for ${stageSlug}`;
 
   return (
     <aside
       className={cn(PANEL_FRAME, className)}
       data-testid="workflow-settings-panel"
-      // The name says which mode the panel is in, because the two modes have different
-      // subjects and a person using the keyboard cannot see the canvas to tell.
-      aria-label={
-        stageSlug === null ? "Workflow settings" : `Settings for ${stageSlug}`
-      }
+      aria-label={panelAriaLabel}
     >
       <header
         className={cn(
@@ -195,21 +230,7 @@ export function NodeSettingsPanel({
           "flex min-w-0 shrink-0 items-center gap-2 border-b border-m3-outline-variant/60 pt-3.5 pb-3",
         )}
       >
-        <span className={PANEL_TITLE}>
-          {/* The title is the SUBJECT, not the word "Settings": in node mode a person
-              needs to see WHICH column at a glance, because the panel sits beside a
-              canvas of identical boxes. The read-only slug caption is in the body (it is
-              the dialog's inherited `stage-slug-<slug>` needle) — the label↔slug
-              mismatch is information (`createStage` derives the slug and `renameStage`
-              writes the label only) and hiding it would hide the mismatch. An
-              unresolvable slug is titled BY that slug, so the sentence in the body and
-              the heading agree about which column the panel could not find. */}
-          {selected === undefined
-            ? stageSlug === null
-              ? "Workflow"
-              : stageSlug
-            : selected.stage.label}
-        </span>
+        <span className={PANEL_TITLE}>{panelTitle}</span>
         {onClose !== undefined && (
           <Button
             type="button"
@@ -229,17 +250,34 @@ export function NodeSettingsPanel({
       <IpcErrorLine error={error} className={cn(PANEL_INSET_X, "shrink-0")} />
 
       <div className={PANEL_SCROLLER}>
-        {stageSlug === null ? (
+        {selectedEdge ? (
+          <EdgeSettingsBody
+            key={selectedEdge.id}
+            spacePath={spacePath}
+            edge={selectedEdge}
+            sourceLabel={labelForEndpoint(
+              selectedEdge.sourceKind,
+              selectedEdge.sourceId,
+            )}
+            targetLabel={labelForEndpoint(
+              selectedEdge.targetKind,
+              selectedEdge.targetId,
+            )}
+            onDeleted={() => onClose?.()}
+          />
+        ) : selectedAction ? (
+          <ActionSettingsBody
+            key={selectedAction.id}
+            spacePath={spacePath}
+            action={selectedAction}
+            stages={stages}
+            onDeleted={() => onClose?.()}
+          />
+        ) : stageSlug === null ? (
           <WorkflowSettingsBody spacePath={spacePath} />
         ) : selected === undefined ? (
           <UnresolvedSelection stageSlug={stageSlug} />
         ) : (
-          // `key` on the slug: selecting another node MOUNTS a fresh body rather than
-          // re-rendering this one, which is what makes the draft rule hold without any
-          // effect to clear it. The stage dialog this panel replaced needed a filter to
-          // make a row unmount; here the same rule is one attribute, and it covers the
-          // delete picker too —
-          // a picker opened on one node cannot survive into another node's panel.
           <NodeSettingsBody
             key={selected.stage.slug}
             stage={selected.stage}

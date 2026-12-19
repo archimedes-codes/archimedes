@@ -6,6 +6,10 @@ mod db;
 
 pub use batching::{BatchingPersistence, DEFAULT_FLUSH_INTERVAL};
 
+pub use db::workflow_v2::{
+    LoopStepVerdict, PullNextConfig, WorkflowActionInput, WorkflowActionRow, WorkflowEdgeInput,
+    WorkflowEdgeRow, WorkflowGraphRow, WorkflowLoopRunRow, STOP_REASON_STOPPED,
+};
 pub use db::{
     apply_tenant_exclusions, apply_tenant_exclusions_by_cwd, artifact_record_id,
     fold_cwd_exclusions, lever_row_id, message_record_id, native_message_record_id,

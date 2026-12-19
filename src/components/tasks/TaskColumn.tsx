@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ChevronsLeftRightIcon } from "lucide-react";
+import { ChevronsLeftRightIcon, PlusIcon } from "lucide-react";
 import TaskCard, { type TaskCardProps } from "../TaskCard";
 import { EmptyListLine } from "../EmptyListLine";
 import { Button } from "../ui/button";
@@ -11,7 +11,7 @@ import {
   type DropTargetHandlers,
 } from "../../hooks/useDragCard";
 import { ARCHIVE_STAGE_SLUG } from "../../lib/archiveStage";
-import type { StageWithTasks, TaskCardView, TaskRow } from "../../lib/tauri";
+import type { StageDto, StageWithTasks, TaskCardView, TaskRow } from "../../lib/tauri";
 
 /**
  * One column: its header, and the card strip that carries the within-column surface.
@@ -77,7 +77,7 @@ import type { StageWithTasks, TaskCardView, TaskRow } from "../../lib/tauri";
  *  construction. The per-palette census is `src/lib/slabFloatSeparation.test.ts`; a
  *  second literal here would read as a drifted pill, not as a shared recipe. */
 const COUNT_PILL =
-  "shrink-0 rounded-full bg-background px-2 py-0.5 font-mono text-ui-xs text-foreground-subtle";
+  "shrink-0 rounded-full bg-background px-2.5 py-0.5 font-mono m3-label-medium-emph m3-tabular text-foreground-subtle";
 
 export function TaskColumn({
   spacePath,
@@ -92,6 +92,7 @@ export function TaskColumn({
   readyFor,
   launchStepFor,
   onReorder,
+  onAddTask,
 }: {
   /** Which Space this column belongs to — the board's `activeSpacePath`.
    *
@@ -150,6 +151,8 @@ export function TaskColumn({
     task: TaskRow,
   ) => TaskCardProps["launchStep"];
   onReorder: (ids: string[]) => void;
+  /** Opens the New Task dialog targeting this stage. */
+  onAddTask?: (stage: StageDto) => void;
 }) {
   const ids = useMemo(() => column.tasks.map((t) => t.task.id), [column.tasks]);
   // The within-column gesture, reused UNCHANGED with the default `axis: "y"` — a
@@ -203,7 +206,7 @@ export function TaskColumn({
         data-testid={`task-column-${column.stage.slug}`}
         data-over={over ? "true" : undefined}
         className={cn(
-          "flex w-14 shrink-0 flex-col items-center gap-2 rounded-[20px] border border-card-border bg-panel p-2.5 transition-colors hover:border-border-hover",
+          "flex w-14 shrink-0 flex-col items-center gap-2.5 rounded-[28px] border border-card-border bg-panel px-1 py-3 transition-all duration-[var(--m3-dur-fast-spatial)] ease-[var(--m3-ease-fast-spatial)] hover:border-border-hover",
           over && "border-brand bg-selected",
         )}
       >
@@ -214,12 +217,22 @@ export function TaskColumn({
           aria-label="Expand Archive column"
           aria-expanded={false}
           title={`Expand the Archive (${column.tasks.length} archived)`}
-          className="shrink-0 text-foreground-subtlest hover:bg-surface-hover hover:text-foreground"
+          className="m3-morph-pill size-9 shrink-0 rounded-xl bg-m3-surface-high text-foreground-subtle hover:bg-m3-secondary-container hover:text-m3-on-secondary-container"
           onClick={() => setUserChoice(true)}
         >
           <ChevronsLeftRightIcon className="size-4" />
         </Button>
-        <span className="w-full truncate text-center text-ui-xs text-foreground-subtle">
+        {/* TRUNCATED, and the label is the reason: Archive can be RENAMED through the
+            workflow Label field, and `ArchivedImplementationExperiments` overflows a
+            fixed `w-14` strip with no word break. `min-w-0` is what lets the flex item
+            shrink at all — without it `truncate` on the child has nothing to clip
+            against, which is the same pairing `WorkflowActionNode`'s sibling label uses.
+            The `title` carries the full label for the pointer, since a truncated name
+            in a 56px strip is otherwise unreadable. */}
+        <span
+          className="w-full min-w-0 truncate text-center text-[11px] font-semibold tracking-tight text-foreground-subtle"
+          title={column.stage.label}
+        >
           {column.stage.label}
         </span>
         <span className={COUNT_PILL}>{column.tasks.length}</span>
@@ -245,18 +258,18 @@ export function TaskColumn({
       // group against the resting `bg-panel`, which a merge does and a concatenation
       // leaves to CSS order.
       className={cn(
-        "flex w-72 shrink-0 flex-col gap-2.5 rounded-[20px] border border-card-border bg-panel p-3",
+        "flex w-72 shrink-0 flex-col gap-3 rounded-[28px] border border-card-border bg-panel p-3 transition-colors",
         // The drop-target band. `border-brand` is the SAME ink the two existing drag
         // call sites use for "you will land here" (`SessionListRow`'s `border-brand`
         // edge, `SpaceTabs`' `border-brand`), so one gesture keeps one visual language.
         over && "border-brand bg-selected",
       )}
     >
-      <div className="flex min-w-0 items-center gap-2 px-1 py-0.5">
+      <div className="flex min-w-0 items-center gap-2 px-1.5 py-0.5">
         {/* `board.stage.label` — the NESTED read. A column built from the flat shape
             (`column.label`) renders an EMPTY header here with no type error, which is
             the failure mode `TasksBoard.test.tsx` pins by name. */}
-        <span className="min-w-0 flex-1 truncate m3-title-small-emph text-foreground-subtle">
+        <span className="min-w-0 flex-1 truncate m3-title-medium-emph text-foreground">
           {column.stage.label}
         </span>
         {/* The count is a COUNT and not a caption, so it gets a fill — and the fill is
@@ -265,6 +278,19 @@ export function TaskColumn({
             renders in both arms; `slabFloatSeparation.test.ts`'s census counts that
             literal, not the two render sites). */}
         <span className={COUNT_PILL}>{column.tasks.length}</span>
+        {!isArchive && onAddTask && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`New task in ${column.stage.label}`}
+            title={`New task in ${column.stage.label}`}
+            className="m3-morph-pill size-7 shrink-0 rounded-xl bg-m3-surface-high text-foreground-subtle hover:bg-m3-primary-container hover:text-m3-on-primary-container"
+            onClick={() => onAddTask(column.stage)}
+          >
+            <PlusIcon className="size-3.5" />
+          </Button>
+        )}
         {/* The Archive's collapse control — the SAME button as the strip's, in the
             other state (`aria-expanded` flips, the name flips). ONE control per arm so
             a test reading `queryByRole("button", { name: /Archive column/ })` gets one

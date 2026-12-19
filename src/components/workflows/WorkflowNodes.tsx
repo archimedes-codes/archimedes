@@ -1,9 +1,17 @@
 import { Handle, Position, type NodeProps } from "@xyflow/react";
-import type { CSSProperties, ReactElement } from "react";
-import { CornerDownRightIcon, SparklesIcon, ZapIcon } from "lucide-react";
+import type { CSSProperties, KeyboardEvent, MouseEvent, ReactElement } from "react";
+import {
+  CornerDownRightIcon,
+  SettingsIcon,
+  SparklesIcon,
+  Trash2Icon,
+  ZapIcon,
+} from "lucide-react";
 
+import { ARCHIVE_STAGE_SLUG } from "../../lib/archiveStage";
 import { MutedCaption } from "../MutedCaption";
 import { cn } from "../lib/utils";
+import { ACTION_NODE_TYPE, WorkflowActionNode } from "./WorkflowActionNode";
 import {
   MISSING_NODE_TYPE,
   NODE_HEIGHT,
@@ -132,14 +140,51 @@ export function WorkflowStageNode({
   isConnectable,
   selected,
 }: NodeProps<WorkflowStageFlowNode>): ReactElement {
-  const { slug, label, onEnterSkill, auto, promptPrefix, taskCount, deadEnd, nextLabels } =
-    data;
+  const {
+    slug,
+    label,
+    onEnterSkill,
+    auto,
+    hasV2Edges,
+    promptPrefix,
+    taskCount,
+    deadEnd,
+    nextLabels,
+    onOpenSettings,
+    onDelete,
+  } = data;
+
+  const isArchive = slug === ARCHIVE_STAGE_SLUG;
+  const showDeadEndWarning = deadEnd && !isArchive;
+  const showDelete = Boolean(onDelete) && !isArchive;
+
+  const handleCogClick = (e: MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    onOpenSettings?.(slug);
+  };
+  const handleDeleteClick = (e: MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    onDelete?.(slug);
+  };
+  // THE KEYBOARD ROUTE INTO THE PANEL. Selecting a node used to be opening it — one
+  // gesture, one affordance, on the node's own `<button>` — and moving the write onto
+  // the cog left the node's Enter doing nothing at all while the cog itself stayed out
+  // of the tab order (`tabIndex={-1}`, to keep a node at ONE tab stop). Keyboard users
+  // therefore had NO route to a column's settings.
+  //
+  // Enter on an already-selected node opens the panel, and it stops the event so
+  // xyflow's own selection handling does not run twice for one press. The cog stays
+  // pointer-only ON PURPOSE: it is inside the same node box, so putting it in the tab
+  // order would spend a second stop per column inside one card — the two-stops-per-node
+  // defect `WorkflowsCanvas.test.tsx`'s "makes a node exactly ONE tab stop" refuses.
+  const handleNodeKeyDown = (e: KeyboardEvent<HTMLButtonElement>): void => {
+    if (e.key !== "Enter" || !selected || !onOpenSettings) return;
+    e.stopPropagation();
+    onOpenSettings(slug);
+  };
   return (
     <div
-      className="relative"
-      // The test id names the SUBJECT rather than the widget: a case about "the doing
-      // column is marked automatic" should not care which element inside the node wears
-      // the mark.
+      className="group relative"
       data-testid={`workflow-node-${slug}`}
     >
       {/* The two handles are xyflow's anchor points, not controls. An edge needs
@@ -156,11 +201,10 @@ export function WorkflowStageNode({
         style={NODE_BOX_STYLE}
         className={cn(
           NODE_BOX,
-          // The one thing a person cannot see on a kanban gets the loudest mark on the
-          // node: this is where an auto chain STOPS.
-          deadEnd && "border-warning",
+          showDeadEndWarning && "border-warning",
           selected && "border-brand ring-2 ring-brand/25",
         )}
+        onKeyDown={handleNodeKeyDown}
         // The accessible name says what the badges say visually, in the order a person
         // reads them, and includes the destinations — a node's outgoing edges are
         // invisible to anything that is not the picture.
@@ -179,7 +223,7 @@ export function WorkflowStageNode({
             aria-hidden
             className={cn(
               "size-2 shrink-0 rounded-full",
-              deadEnd
+              showDeadEndWarning
                 ? "bg-warning"
                 : auto
                   ? "bg-brand"
@@ -204,7 +248,7 @@ export function WorkflowStageNode({
            *  Catppuccin light 2.31), and it is the live defect the board's own card T20
            *  records ("Light accent is illegible as text in every palette that ships a
            *  light reading"). The hue is not the problem and is not changed. */}
-          {auto && (
+          {auto && !hasV2Edges && (
             <MutedCaption
               className={cn(BADGE, "border-warning/60 bg-warning/10 text-foreground")}
               title="A card launched on this column advances itself when its Session settles"
@@ -236,7 +280,7 @@ export function WorkflowStageNode({
               Extra prompt
             </MutedCaption>
           )}
-          {deadEnd && (
+          {showDeadEndWarning && (
             <MutedCaption
               className={cn(
                 BADGE,
@@ -251,12 +295,55 @@ export function WorkflowStageNode({
           )}
         </span>
       </button>
-      <Handle
-        type="source"
-        position={Position.Right}
-        className="!size-2.5 !border-2"
-        {...handleAnchorProps(isConnectable)}
-      />
+      {!isArchive && (
+        <Handle
+          type="source"
+          position={Position.Right}
+          className="!size-2.5 !border-2"
+          {...handleAnchorProps(isConnectable)}
+        />
+      )}
+      {(onOpenSettings || showDelete) && (
+        <div
+          className={cn(
+            "nodrag nopan absolute -top-3 right-2 z-20 flex items-center gap-0.5 rounded-full border border-card-border bg-card/95 p-0.5 shadow-md transition-opacity",
+            selected
+              ? "opacity-100"
+              : "opacity-0 group-hover:opacity-100 focus-within:opacity-100",
+          )}
+        >
+          {onOpenSettings && (
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={handleCogClick}
+              aria-label={`Configure ${label}`}
+              title={`Configure ${label}`}
+              data-testid={`workflow-node-cog-${slug}`}
+              className="inline-flex size-6 items-center justify-center rounded-full text-foreground-subtle transition-colors hover:bg-surface-hover hover:text-brand"
+            >
+              <SettingsIcon className="size-3.5" />
+            </button>
+          )}
+          {showDelete && (
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={handleDeleteClick}
+              aria-label={`Delete ${label}`}
+              title={
+                taskCount > 0
+                  ? `Delete ${label} (${taskCount} cards — opens relocation)`
+                  : `Delete ${label}`
+              }
+              data-testid={`workflow-node-delete-${slug}`}
+              className="inline-flex size-6 items-center justify-center rounded-full text-foreground-subtle transition-colors hover:bg-destructive/15 hover:text-destructive"
+            >
+              <Trash2Icon className="size-3.5" />
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -304,4 +391,5 @@ export function WorkflowMissingNode({
 export const workflowNodeTypes = {
   [STAGE_NODE_TYPE]: WorkflowStageNode,
   [MISSING_NODE_TYPE]: WorkflowMissingNode,
+  [ACTION_NODE_TYPE]: WorkflowActionNode,
 };

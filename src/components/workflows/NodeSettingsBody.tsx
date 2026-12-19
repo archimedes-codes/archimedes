@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ReactElement } from "react";
-import { ChevronDownIcon, ChevronUpIcon, Trash2Icon } from "lucide-react";
+import { Trash2Icon } from "lucide-react";
 
 import { MutedCaption } from "../MutedCaption";
 import { cn } from "../lib/utils";
@@ -15,6 +15,7 @@ import {
   SelectValue,
 } from "../ui/select";
 import { useTasks } from "../../store/tasks";
+import { useWorkflowGraph } from "../../store/workflowGraph";
 import {
   canConnectStages,
   edgeOutcomesOf,
@@ -118,17 +119,10 @@ export function NodeSettingsBody({
   const setStageNext = useTasks((s) => s.setStageNext);
   const setStageAuto = useTasks((s) => s.setStageAuto);
   const setStagePromptPrefix = useTasks((s) => s.setStagePromptPrefix);
-  const reorderStages = useTasks((s) => s.reorderStages);
   const deleteStage = useTasks((s) => s.deleteStage);
   // The column set, for the OTHER columns' labels — see the header. The same reference
   // the shell renders from, so the two cannot disagree about a name.
   const columns = useTasks((s) => s.boardsBySpace[spacePath]);
-
-  // The ordered slug list, for the whole-slice reorder. Built here rather than passed
-  // in: this body holds the column set already and both reads are one `map` off it.
-  const slugs = (columns ?? []).map((c) => c.stage.slug);
-  const position = slugs.indexOf(stage.slug);
-  const total = slugs.length;
 
   /** The label being typed, or `null` when the field shows the STORED label. Local on
    *  purpose: the store holds what the board paints and this holds what is being typed,
@@ -212,10 +206,97 @@ export function NodeSettingsBody({
   const toggleAuto = async (next: boolean): Promise<void> => {
     try {
       await setStageAuto(spacePath, stage.slug, next);
+      // THE MIRROR IS NOW DERIVED AT THE WRITE, not re-read here — see the `setStageAuto`
+      // action in `store/tasks.ts` and `set_stage_auto_mirrored_on` beside it: the
+      // column write carries every outgoing `workflow_edges` row's `auto` with it, and
+      // the mirror is recomputed from those edges in the same statement set. `advise.rs`
+      // reads the EDGES whenever the stage has them, so writing the column alone moved a
+      // value the runtime never reads and the switch left the card taking the transition
+      // it already had.
+      //
+      // The re-read stays, and its reason is unchanged: it is what makes the switch paint
+      // the value the next settle will act on rather than the one the last write left
+      // behind.
+      if (hasV2Edges) await useWorkflowGraph.getState().load(spacePath);
     } catch {
       // Reverted; the store's line explains it. The card a person is looking at did not
       // move, because the runtime reads the STORED flag and it did not change.
     }
+  };
+
+  // ── THE V2 DOOR, AND THE FLAG THAT SELECTS IT ────────────────────────────────
+  //
+  // `advise.rs` prefers `workflow_edges` over the legacy `stages.next_slugs` whenever the
+  // stage HAS v2 edges, so for such a stage the legacy column is a MIRROR and not the
+  // rule: a destination added or removed here used to write the mirror alone, and the
+  // runtime kept following the edge that was still there. Turning "Continue when
+  // finished" off and deleting a destination could therefore appear to work while the
+  // card kept taking the old transition.
+  //
+  // The two doors are selected by ONE predicate — does this stage have v2 edges at all —
+  // because a stage without them has no edge to write and the legacy column IS the rule.
+  // Reading the predicate from the loaded graph slice keeps the panel and the canvas
+  // looking at the same rows.
+  const graph = useWorkflowGraph((s) =>
+    spacePath ? s.graphBySpace[spacePath] : undefined,
+  );
+  const hasV2Edges = (graph?.edges ?? []).some((e) => e.sourceKind === "stage" && e.sourceId === stage.slug);
+
+  /** Rewrite this stage's outgoing Stage→Stage connections as v2 EDGES: delete the ones
+   *  that left the list, upsert the ones the list has, keep each surviving edge's rule.
+   *
+   *  Positional, and the positions are the list's: `next[i]` is the i-th destination and
+   *  `outcomes[i]` its name, which is the contract `setStageNext` already had and the one
+   *  `NodeDestinations` does its arithmetic against. An edge whose position survives keeps
+   *  its `auto` / `sessionMode` / `outcome`; a destination that moved to a new position is
+   *  written fresh, because a name is positional and re-keying it onto an old edge would
+   *  put the label on the wrong hop. */
+  const writeDestinationsThroughGraph = async (
+    next: string[],
+    outcomes: (string | null)[],
+  ): Promise<void> => {
+    const store = useWorkflowGraph.getState();
+    const current = (graph?.edges ?? []).filter(
+      (e) => e.sourceKind === "stage" && e.sourceId === stage.slug,
+    );
+    const byTarget = new Map(current.map((e) => [e.targetId, e]));
+    const wanted = new Set(next);
+
+    // Removals first: a stage whose v2 edges are emptied is left IMPLICIT (its mirror
+    // keeps its next-column fallback), which is what "no destinations configured" means
+    // to `advise.rs` and to the canvas's dashed inferred edge.
+    for (const edge of current) {
+      if (!wanted.has(edge.targetId)) await store.deleteEdge(spacePath, edge.id);
+    }
+    for (let i = 0; i < next.length; i += 1) {
+      const target = next[i]!;
+      const existing = byTarget.get(target);
+      if (existing) {
+        // Surviving edge: keep its rule, move its name.
+        await store.updateEdge({
+          spacePath,
+          edgeId: existing.id,
+          outcome: outcomes[i] ?? null,
+        });
+        continue;
+      }
+      await store.upsertEdge({
+        spacePath,
+        sourceKind: "stage",
+        sourceId: stage.slug,
+        sourcePort: "out",
+        targetKind: "stage",
+        targetId: target,
+        // A first edge on a stage takes the stage's own `auto`, which is the same default
+        // `seed_default_stages` / the legacy mirror already applied.
+        auto: stage.auto,
+        outcome: outcomes[i] ?? null,
+        sessionMode: "new",
+      });
+    }
+    // `setStageAuto` wrote the column and the edges now own it, so re-read the mirror
+    // rather than leaving the two to be reconciled by whoever looks next.
+    await useWorkflowGraph.getState().load(spacePath);
   };
 
   const addDestination = async (
@@ -260,6 +341,10 @@ export function NodeSettingsBody({
     // does, and there is no reachable state that writes a destination without its slot.
     if (next === null || nextOutcomes === null) return;
     try {
+      if (hasV2Edges) {
+        await writeDestinationsThroughGraph(next, nextOutcomes);
+        return;
+      }
       await setStageNext(spacePath, stage.slug, next, nextOutcomes);
     } catch {
       // Reverted; the store's line explains it (an unknown slug or a self-loop REFUSES
@@ -277,24 +362,14 @@ export function NodeSettingsBody({
       // card that advances on the wrong claim. `NodeDestinations` owns the positional
       // arithmetic (it is the file that knows which chip was touched); this file owns the
       // verb, which is the split its header has always drawn.
+      if (hasV2Edges) {
+        await writeDestinationsThroughGraph(next, outcomes);
+        return;
+      }
       await setStageNext(spacePath, stage.slug, next, outcomes);
     } catch {
       // Reverted; see `addDestination`.
     }
-  };
-
-  /** The whole-slice reorder: swap the two slugs LOCALLY and hand the command EVERY
-   *  column, not the pair that moved. `reorderStages` follows the `reorder_spaces`
-   *  contract (index becomes `sort_order`, dense from 0), so a two-slug patch would
-   *  leave the untouched columns holding a stale `sort_order` that can collide with the
-   *  renumbered ones. */
-  const moveStage = async (delta: -1 | 1): Promise<void> => {
-    const at = position;
-    const to = at + delta;
-    if (at === -1 || to < 0 || to >= total) return;
-    const next = [...slugs];
-    [next[at], next[to]] = [next[to]!, next[at]!];
-    await reorderStages(spacePath, next);
   };
 
   const requestDelete = (): void => {
@@ -504,6 +579,7 @@ export function NodeSettingsBody({
             labelOf={labelOf}
             headResolvable={headResolvable}
             impliedSlug={impliedSlug}
+            hasV2Edges={hasV2Edges}
             // BOTH arguments forwarded. A `(next) => …` lambda here compiles fine and
             // silently drops the positional name list on the floor, which paints a graph
             // whose edges all read unnamed while the person was naming one of them — the
@@ -518,42 +594,6 @@ export function NodeSettingsBody({
       </div>
 
       <div className={PANEL_ROW}>
-        {/* The column's place in the order — a SEPARATE question from the destinations
-            above (ADR 0099 splits "where does this render" from "what may a Task go to
-            next"), so it is a separate control. */}
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label={`Move ${stage.slug} up`}
-          title={`Move ${stage.slug} up`}
-          className={PANEL_BUTTON}
-          // `aria-disabled` and not `disabled`: an inert arrow that still occupies its
-          // slot beats one that appears and disappears as the list moves.
-          aria-disabled={position <= 0 || undefined}
-          onClick={() => {
-            if (position <= 0) return;
-            void moveStage(-1);
-          }}
-        >
-          <ChevronUpIcon className="size-4" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label={`Move ${stage.slug} down`}
-          title={`Move ${stage.slug} down`}
-          className={PANEL_BUTTON}
-          aria-disabled={position >= total - 1 || undefined}
-          onClick={() => {
-            if (position >= total - 1) return;
-            void moveStage(1);
-          }}
-        >
-          <ChevronDownIcon className="size-4" />
-        </Button>
-
         {pendingDelete ? (
           // THE DESTINATION PICKER. It replaces the delete control, so the only way to
           // proceed is to name a destination — there is no "delete anyway" control

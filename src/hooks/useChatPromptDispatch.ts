@@ -1,6 +1,12 @@
 import { useState } from "react";
 import type { RefObject } from "react";
-import { sendPrompt, compactSession, type StopReason } from "../lib/tauri";
+import {
+  creditWorkflowLoopTaskForSession,
+  sendPrompt,
+  compactSession,
+  workflowLoopRunForSession,
+  type StopReason,
+} from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
 import { parseComposerCommand } from "../lib/composerCommands";
 import { expandMentions, taskMentionsNeedCatalog } from "../lib/skills";
@@ -786,6 +792,38 @@ export function useChatPromptDispatch(
       // session-scoped).
       releaseHeldForSend(targetSessionId);
       turnCompleted(targetSessionId, stopReason);
+      // THE LOOP MEMBERSHIP IS READ **AT THE SETTLE**, and that is the opposite of the
+      // instinct this line first went the other way with. Reading it before the turn put
+      // an `await` between the user's Enter and `sendText`, which is a round trip on the
+      // hottest path in the app and a behaviour change for every chat send to fix a
+      // counter that concerns one kind of Session. The credit is keyed on the SESSION and
+      // the storage verb resolves the pick itself, so nothing is lost by asking late — and
+      // the "the pick was already spent" worry does not apply, because the credit is the
+      // only thing that spends it and it has not run yet at this point.
+      //
+      // It is a `void` chain, never an await: the send is already done and the turn
+      // already settled, so a slow or failing membership read costs the credit and
+      // nothing else.
+      void (async () => {
+        let reservedByLoop = false;
+        try {
+          reservedByLoop =
+            (await workflowLoopRunForSession(targetSessionId)) !== null;
+        } catch {
+          return;
+        }
+        if (!reservedByLoop || stopReason !== "end_turn") return;
+        await creditWorkflowLoopTaskForSession(targetSessionId);
+      })().catch((err: unknown) => {
+        useSessions.getState().addSystemLine(
+          targetSessionId,
+          `The Ralph loop's task counter could not be updated: ${describeIpcError(err)}`,
+        );
+      });
+      // (The block that used to sit here read the membership BEFORE the turn. See above
+      // for why the read moved to the settle instead — an await between Enter and
+      // `sendText` is a round trip on the app's hottest path, bought to answer a question
+      // about one kind of Session.)
     } catch (err) {
       turnCompleted(targetSessionId, "end_turn");
       // Tauri IPC rejections are strings OR plain objects (`{kind, message}`) —

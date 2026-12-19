@@ -422,6 +422,19 @@ const TAURI_PUBLIC_API = [
   "FontSettings",
   "GitDiffStat",
   "GitSummary",
+  "SessionHandoffMode",
+  "WorkflowEndpointKind",
+  "WorkflowActionKind",
+  "WorkflowEdgeDto",
+  "WorkflowActionDto",
+  "WorkflowLoopRunDto",
+  "WorkflowGraphDto",
+  "PullNextConfig",
+  "LoopStepVerdict",
+  "WorkflowActionInput",
+  "WorkflowEdgeInput",
+  "WorkflowFileScope",
+  "WorkflowFileEntryDto",
   // (issue #180 D1, spec §1) The artifact READ — the one call that brings artifact
   // content over the wire. Returns `Artifact | null`: a missing artifact and a
   // missing Task both answer `null` (absence is an answer, not an error).
@@ -615,6 +628,25 @@ const TAURI_PUBLIC_API = [
   "scratchpadClearSession",
   "scratchpadEnsureSession",
   "getGitSummary",
+  "getWorkflowGraph",
+  "upsertWorkflowEdge",
+  "updateWorkflowEdge",
+  "deleteWorkflowEdge",
+  "createWorkflowAction",
+  "updateWorkflowAction",
+  "deleteWorkflowAction",
+  "setWorkflowActionPosition",
+  "updateTaskSessionStage",
+  "stepWorkflowLoop",
+  "recordWorkflowLoopFailure",
+  "workflowLoopRunForSession",
+  "creditWorkflowLoopTaskForSession",
+  "releaseWorkflowLoopPick",
+  "closeWorkflowLoop",
+  "replaceWorkflowGraph",
+  "listWorkflowFiles",
+  "saveWorkflowFile",
+  "deleteWorkflowFile",
   "scratchpadPromoteSession",
   "sendPrompt",
   // (ADR 0121, Task 5) The desktop-owned Search-provider key's STATE — the shape
@@ -960,6 +992,25 @@ const TAURI_RUNTIME_API = [
   "scratchpadClearSession",
   "scratchpadEnsureSession",
   "getGitSummary",
+  "getWorkflowGraph",
+  "upsertWorkflowEdge",
+  "updateWorkflowEdge",
+  "deleteWorkflowEdge",
+  "createWorkflowAction",
+  "updateWorkflowAction",
+  "deleteWorkflowAction",
+  "setWorkflowActionPosition",
+  "updateTaskSessionStage",
+  "stepWorkflowLoop",
+  "recordWorkflowLoopFailure",
+  "workflowLoopRunForSession",
+  "creditWorkflowLoopTaskForSession",
+  "releaseWorkflowLoopPick",
+  "closeWorkflowLoop",
+  "replaceWorkflowGraph",
+  "listWorkflowFiles",
+  "saveWorkflowFile",
+  "deleteWorkflowFile",
   "scratchpadPromoteSession",
   "sendPrompt",
   "sessionRecency",
@@ -1756,12 +1807,22 @@ describe("the scanner actually reads the tree", () => {
     // `TAURI_RUNTIME_API` AND `TAURI_PUBLIC_API`, and `LeverSyncOutcome` /
     // `LeverSyncErrorKind` enter `TAURI_PUBLIC_API` alone — the same separate fact as two
     // entries above, pinned by the two API lists rather than here.
-    expect(mockers).toHaveLength(96);
+    // And 96 -> 98 for the Ralph loop's reservation work: TWO new test files, both
+    // mocking the barrel the documented way and BOTH spreading `vi.importActual`, so
+    // both halves move by the same two and the shape is unchanged —
+    //   - `src/store/workflowGraph.test.ts`, whose subject is a store calling
+    //     `getWorkflowGraph` (the read under test) and a real `invoke` rejects in jsdom
+    //     for a reason unrelated to it;
+    //   - `src/components/workflows/workflowQuickAddActions.test.ts`, which exercises
+    //     the quick-add write path over the same wrappers.
+    // ⚠ THE CENSUS IS THE MEASUREMENT, not the arithmetic: the walk was run after the
+    // rebase onto the total-sync commit and 98/96 is what it reported.
+    expect(mockers).toHaveLength(98);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(94);
+    ).toBe(96);
   });
 });
 

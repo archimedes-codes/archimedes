@@ -28,14 +28,11 @@ describe("TaskAssistantSidecar", () => {
 
   it("renders bg-chat island, loads per-Space sessions on mount, switches/starts sessions, and closes sidecar", () => {
     const loadSessions = vi.fn().mockResolvedValue(undefined);
-    const startSession = vi.fn().mockResolvedValue("ta_new");
-    const resumeSession = vi.fn().mockResolvedValue(undefined);
 
     useTaskAssistant.setState({
       sidecarOpen: true,
       loadSessions,
-      startSession,
-      resumeSession,
+      activeSessionBySpace: { "/repo": "ta_sess_1" },
       sessionsBySpace: {
         "/repo": [
           {
@@ -59,10 +56,10 @@ describe("TaskAssistantSidecar", () => {
     const island = screen.getByTestId("task-assistant-sidecar");
     // M3 Expressive: the island is the co-planar Standard Side Sheet — opaque
     // popover surface, `rounded-[20px]`, and co-planar with the board at xl
-    // (`xl:static`) instead of floating over it.
+    // Floating M3 Expressive popup anchored to bottom-right so the board stays full width.
     expect(island.className).toContain("bg-popover");
-    expect(island.className).toContain("rounded-[20px]");
-    expect(island.className).toContain("xl:static");
+    expect(island.className).toContain("rounded-[28px]");
+    expect(island.className).toContain("fixed");
     // QUERIED BY ROLE, NOT BY TEXT: the header no longer PRINTS the name (the
     // leading slot is a status slot now), but the region still carries it — an
     // `<aside>` is implicitly `complementary` and keeps
@@ -72,17 +69,9 @@ describe("TaskAssistantSidecar", () => {
       screen.getByRole("complementary", { name: "Task Assistant" }),
     ).toBeTruthy();
     expect(loadSessions).toHaveBeenCalledWith("/repo");
-
-    const switcher = screen.getByRole("combobox", {
-      name: /Task Assistant sessions/i,
-    });
-    fireEvent.click(switcher);
-    expect(screen.getByRole("option", { name: "Plan auth epic" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("option", { name: /ta_sess_2/i }));
-    expect(resumeSession).toHaveBeenCalledWith("/repo", "ta_sess_2");
-
-    fireEvent.click(screen.getByRole("button", { name: /New Session/i }));
-    expect(startSession).toHaveBeenCalledWith("/repo");
+    expect(
+      screen.getByTestId("task-assistant-session-title").textContent,
+    ).toBe("Plan auth epic");
 
     fireEvent.click(
       screen.getByRole("button", { name: /Minimize Task Assistant/i }),
@@ -118,7 +107,7 @@ describe("TaskAssistantSidecar", () => {
     expect(screen.getByText("List our backlog")).toBeTruthy();
     expect(screen.getByText("provider unreachable")).toBeTruthy();
 
-    const textarea = screen.getByPlaceholderText("Ask Task Assistant…");
+    const textarea = screen.getByPlaceholderText(/Ask anything/);
     fireEvent.change(textarea, {
       target: { value: "Draft a ticket for caching" },
     });
@@ -289,7 +278,7 @@ describe("TaskAssistantSidecar — the rewind race (Greptile #255 P1)", () => {
       await Promise.resolve();
     });
 
-    const textarea = screen.getByPlaceholderText("Ask Task Assistant…") as HTMLTextAreaElement;
+    const textarea = screen.getByPlaceholderText(/Ask anything/) as HTMLTextAreaElement;
     expect(textarea.value).toBe("");
   });
 
@@ -309,7 +298,7 @@ describe("TaskAssistantSidecar — the rewind race (Greptile #255 P1)", () => {
       await Promise.resolve();
     });
 
-    const textarea = screen.getByPlaceholderText("Ask Task Assistant…") as HTMLTextAreaElement;
+    const textarea = screen.getByPlaceholderText(/Ask anything/) as HTMLTextAreaElement;
     expect(textarea.value).toBe("");
   });
 
@@ -325,7 +314,7 @@ describe("TaskAssistantSidecar — the rewind race (Greptile #255 P1)", () => {
 
     render(<TaskAssistantSidecar spacePath="/repo" />);
     fireEvent.click(screen.getByTestId("resend-user-message"));
-    const textarea = screen.getByPlaceholderText("Ask Task Assistant…");
+    const textarea = screen.getByPlaceholderText(/Ask anything/);
     fireEvent.change(textarea, { target: { value: "follow-up" } });
     const send = screen.getByRole("button", { name: "Send message" }) as HTMLButtonElement;
     expect(send.disabled).toBe(true);
@@ -438,5 +427,92 @@ describe("TaskAssistantSidecar — the working cue", () => {
     expect(
       screen.getByRole("complementary", { name: "Task Assistant" }),
     ).toBeTruthy();
+  });
+
+  it("reaches a fourth conversation through the history panel, not the three-item FAB menu", () => {
+    // The FAB's quick-resume is capped at three ON PURPOSE (`FloatingAssistantShell`
+    // slices to 3), so with four sessions the fourth had NO route back from the UI at
+    // all. This is that route: one toggle, the whole per-Space list, newest first.
+    //
+    // FIVE sessions, so the assertion is about the list being COMPLETE and not about
+    // the cap — a regression that rendered three here would pass a three-item pin.
+    const resumeSession = vi.fn().mockResolvedValue(undefined);
+    useTaskAssistant.setState({
+      sidecarOpen: true,
+      loadSessions: vi.fn().mockResolvedValue(undefined),
+      resumeSession,
+      activeSessionBySpace: { "/repo": "ta_1" },
+      sessionsBySpace: {
+        "/repo": [4, 3, 2, 1, 0].map((n) => ({
+          sessionId: `ta_${n}`,
+          spacePath: "/repo",
+          createdAt: 1_700_000_000_000 + n * 1000,
+          title: `Conversation ${n}`,
+        })),
+      },
+    });
+
+    render(<TaskAssistantSidecar spacePath="/repo" />);
+
+    // Closed by default: the header stays a header until somebody asks for history.
+    expect(screen.queryByTestId("task-assistant-history")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("task-assistant-history-toggle"));
+    const items = screen.getAllByTestId("task-assistant-history-item");
+    expect(items).toHaveLength(5);
+    // Newest first, matching the order the FAB menu shows them in.
+    expect(items.map((el) => el.getAttribute("data-session-id"))).toEqual([
+      "ta_4",
+      "ta_3",
+      "ta_2",
+      "ta_1",
+      "ta_0",
+    ]);
+    // The active conversation is MARKED, so the panel answers "where am I" and not
+    // merely "here is a list". `data-active` and not `aria-current`: `aria-current`
+    // has a fixed enumeration of PAGE semantics ("page", "step", "location", …) and
+    // "true" is not one of them, so the valid spelling for a list row is the plain
+    // attribute and `getByRole` queries stay unaffected.
+    const active = items.find((el) => el.getAttribute("data-active") === "true");
+    expect(active?.getAttribute("data-session-id")).toBe("ta_1");
+
+    // The LAST item is the one the FAB menu cannot show.
+    fireEvent.click(items[4]!);
+    expect(resumeSession).toHaveBeenCalledWith("/repo", "ta_0");
+    expect(screen.queryByTestId("task-assistant-history")).toBeNull();
+  });
+
+  it("drops a send whose Space changed while it was awaiting", async () => {
+    // THE STALE-TARGET GUARD. `submit` awaits the image reads and the mention
+    // expansion; a Space switch inside that window must cancel the send rather than
+    // deliver Space A's text to Space B — `sendPrompt` resolves its session from the
+    // LIVE per-Space selection, so an unguarded send lands wherever the user went.
+    //
+    // The mention-expansion path is taken (the text carries a `$`), which is the
+    // arm with a real await and no image I/O to stub.
+    const sendPrompt = vi.fn().mockResolvedValue(undefined);
+    useTaskAssistant.setState({
+      sidecarOpen: true,
+      loadSessions: vi.fn().mockResolvedValue(undefined),
+      sendPrompt,
+      activeSessionBySpace: { "/repo": "ta_1", "/other": "ta_2" },
+    });
+
+    const { rerender } = render(<TaskAssistantSidecar spacePath="/repo" />);
+    fireEvent.change(screen.getByPlaceholderText(/Ask anything/), {
+      target: { value: "$review the plan" },
+    });
+
+    // Fire the send, then move the Space BEFORE its awaits settle.
+    fireEvent.keyDown(screen.getByPlaceholderText(/Ask anything/), {
+      key: "Enter",
+      shiftKey: false,
+    });
+    rerender(<TaskAssistantSidecar spacePath="/other" />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(sendPrompt).not.toHaveBeenCalled();
   });
 });

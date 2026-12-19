@@ -19,6 +19,7 @@ use crate::lever::schema::RecordKind;
 use super::archive::{is_archive_slug, seed_archive_stage};
 use super::lever_dirty::{syncable_stage_record_id, syncable_task_record_id, LeverMarker};
 use super::rows::{stage_row_from, StageRow, STAGE_COLUMNS};
+use super::workflow_v2_mirror::set_stage_auto_mirrored_on;
 use super::{BoardError, Db, DbError};
 
 impl Db {
@@ -277,6 +278,20 @@ impl Db {
             "UPDATE stages SET auto = ?3 WHERE space_path = ?1 AND slug = ?2",
             params![space_path, slug, auto],
         )?;
+        // THE EDGES LEAVE WITH IT, and this is the half that makes the switch mean
+        // anything once a Space has a v2 graph. `advise.rs` reads `workflow_edges`
+        // whenever the stage HAS edges and only falls back to this column for a stage
+        // that has none, so writing `stages.auto` alone moves a value the runtime does
+        // not read: "Continue when finished" flips in the panel and the card keeps
+        // taking the transition it already had. Mirroring the flag onto every v2 edge
+        // that leaves this stage is what closes that gap, and recomputing the mirror
+        // afterwards is what keeps the pair in agreement.
+        //
+        // `graph_mirrored` is stamped by the same pass, so a Stage whose FIRST write is
+        // this switch does not get its edges re-seeded from the column on the next
+        // read — the retirement the seed's own predicate depends on.
+        set_stage_auto_mirrored_on(&guard, space_path, slug)?;
+
         // THE SYNC MARKER, under the same guard as the UPDATE: `auto` is a column
         // `apply_stage` writes back, so a flag a second device never hears about
         // leaves its cards advancing by hand where this board advances itself.
@@ -873,12 +888,20 @@ impl Db {
     }
 }
 
-/// The `stages` table's TWELVE columns IN DDL ORDER — the raw twin of
-/// [`STAGE_COLUMNS`], same names, same order, and a different CONTRACT: this list is
-/// the table's columns as STORED, so `next_slugs` and `next_outcomes` arrive as the
-/// raw JSON cells rather than as the leniently decoded `Vec`s `StageRow` holds. See
+/// The `stages` table's THIRTEEN columns IN DDL ORDER — the raw twin of
+/// [`STAGE_COLUMNS`], same names in the same order plus the one column this list exists
+/// to carry and [`STAGE_COLUMNS`] does not, and a different CONTRACT: this list is the
+/// table's columns as STORED, so `next_slugs` and `next_outcomes` arrive as the raw JSON
+/// cells rather than as the leniently decoded `Vec`s `StageRow` holds. See
 /// [`Db::stages_page_for_sync`] for why that difference is the point.
-pub(super) const STAGE_RAW_COLUMNS: [&str; 12] = [
+///
+/// `graph_mirrored` is the THIRTEENTH and it is here for the same reason every other
+/// column is: `the_stage_read_all_returns_every_raw_column` asserts this list is
+/// SET-EQUAL to `pragma_table_info('stages')`, so a gated column that is not in the sync
+/// payload is a column the sync silently drops. It is NOT in [`STAGE_COLUMNS`] because
+/// `StageRow` is the board/wire shape and this flag is read and written by SQL alone —
+/// the same reason `sessions.is_subagent` has no field on `SessionRow`.
+pub(super) const STAGE_RAW_COLUMNS: [&str; 13] = [
     "space_path",
     "slug",
     "label",
@@ -891,6 +914,7 @@ pub(super) const STAGE_RAW_COLUMNS: [&str; 12] = [
     "position_x",
     "position_y",
     "next_outcomes",
+    "graph_mirrored",
 ];
 
 #[cfg(test)]

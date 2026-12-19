@@ -2330,7 +2330,8 @@ describe("App (the Task board view)", () => {
     // so `tasks-board` would be absent and `Sessions` still present, with `tsc`
     // clean and every pre-existing test green.
     expect(screen.getByTestId("tasks-board")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Tasks", level: 1 })).toBeTruthy();
+    // The board is full-bleed now (no "Tasks" h1, no top "New task"/"Configure"),
+    // so `tasks-board` above is the arm's proof and the column "+" carries creation.
     // The chat column and the Side pane are GONE (spec §3) — the Session list
     // stays, it is permanent now (spec D2 hoisted it above the ternary, so the
     // `Sessions` heading asserted at the top of this case is still on screen).
@@ -2524,7 +2525,7 @@ describe("App (the Task board view)", () => {
     ]);
     await bootedWithActiveSession();
     fireEvent.click(screen.getByRole("button", { name: "Tasks" }));
-    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    fireEvent.click(await screen.findByRole("button", { name: "New task in Backlog" }));
 
     // Named, not bare: the modal now has a Title `<input>` AND a Body `<textarea>`,
     // and BOTH carry ARIA role `textbox`, so an unnamed query is an ambiguous match.

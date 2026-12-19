@@ -614,7 +614,7 @@ export interface AdvanceAdvice {
    *  real data arrives — and here the wrong thing is launching a Session inside the
    *  Archive. Rust twin: `pub starts_nothing: bool` in the `AdvanceAdvice` of
    *  `src-tauri/src/storage/db/rows.rs`. */
-  startsNothing: boolean;
+  startsNothing: boolean; sessionMode?: "new" | "keep" | "compact"; deferred?: boolean; followUpActionId?: string | null;
 }
 
 /**

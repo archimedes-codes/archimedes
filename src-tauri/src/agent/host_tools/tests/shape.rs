@@ -257,6 +257,9 @@ async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
             "spacePath",
             "alreadyLaunched",
             "startsNothing",
+            "sessionMode",
+            "deferred",
+            "followUpActionId",
         ]),
         "`details.advanceAdvice` is EXACTLY the ten keys Task 4's `advanceAdvice.ts` \
          guard is written against — the frozen 40-key producer tuple in \

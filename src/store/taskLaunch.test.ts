@@ -90,6 +90,19 @@ vi.mock("../lib/tauri", async () => {
     // (`workflowRunStep` is GONE from this list: the runtime no longer calls it — the
     // advice counts the step inside Rust.)
     workflowAdvanceAdvice: vi.fn(),
+    // THE V2 GRAPH READ, mocked for the reason every name in this factory carries: the
+    // factory spreads `importActual`, so an un-mocked `getWorkflowGraph` resolves to the
+    // REAL wrapper and calls `invoke` outside a webview. `launchTaskSession` now LOADS
+    // the graph when the slice is empty, because the Tasks board never loads it and a
+    // stored `keep` / `compact` handoff was silently starting a fresh session — so every
+    // launch case in this file passes through this call. It answers an EMPTY graph, which
+    // is the shipped behaviour for a Space with no v2 edges: the hand-off mode falls
+    // back to `"new"` and nothing below changes.
+    getWorkflowGraph: vi.fn().mockResolvedValue({
+      edges: [],
+      actions: [],
+      activeLoop: null,
+    }),
     getTask: vi.fn().mockResolvedValue(null),
     listSkills: vi.fn().mockResolvedValue([]),
     listAgentDefinitionsForSpace: vi.fn().mockResolvedValue([]),

@@ -508,15 +508,15 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
     const debugRow = screen.getByRole("button", { name: /debug/ });
     const betaRow = screen.getByRole("button", { name: /beta/ });
     // `debug` (index 0) is highlighted by default.
-    expect(debugRow.className).toContain("bg-surface-hover");
-    expect(betaRow.className).not.toContain("bg-surface-hover");
+    expect(debugRow.className).toContain("bg-m3-secondary-container");
+    expect(betaRow.className).not.toContain("bg-m3-secondary-container");
     // The caret is at the END of the text (where a user's caret is after
     // typing the `$` — jsdom's `selectionStart` is 0 by default).
     textarea.setSelectionRange(1, 1);
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
     // The highlight moved to the `beta` row.
-    expect(debugRow.className).not.toContain("bg-surface-hover");
-    expect(betaRow.className).toContain("bg-surface-hover");
+    expect(debugRow.className).not.toContain("bg-m3-secondary-container");
+    expect(betaRow.className).toContain("bg-m3-secondary-container");
     // Enter selects the HIGHLIGHTED row (`beta`).
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect(textarea.value).toBe("$beta ");
@@ -533,10 +533,10 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
     const betaRow = screen.getByRole("button", { name: /beta/ });
     textarea.setSelectionRange(1, 1);
     fireEvent.keyDown(textarea, { key: "ArrowUp" }); // wraps to the LAST row (index 1)
-    expect(betaRow.className).toContain("bg-surface-hover");
-    expect(debugRow.className).not.toContain("bg-surface-hover");
+    expect(betaRow.className).toContain("bg-m3-secondary-container");
+    expect(debugRow.className).not.toContain("bg-m3-secondary-container");
     fireEvent.keyDown(textarea, { key: "ArrowUp" }); // back to index 0
-    expect(debugRow.className).toContain("bg-surface-hover");
+    expect(debugRow.className).toContain("bg-m3-secondary-container");
     // Enter selects the FIRST row.
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect(textarea.value).toBe("$debug ");
@@ -1082,8 +1082,8 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       textarea.setSelectionRange(5, 5);
       fireEvent.keyDown(textarea, { key: "ArrowUp" });
       const buttons = Array.from(picker.querySelectorAll("button"));
-      expect(buttons[9]!.className).toContain("bg-surface-hover");
-      expect(buttons[0]!.className).not.toContain("bg-surface-hover");
+      expect(buttons[9]!.className).toContain("bg-m3-secondary-container");
+      expect(buttons[0]!.className).not.toContain("bg-m3-secondary-container");
       // And the wrapped row is selectable (no crash on the capped tail).
       fireEvent.keyDown(textarea, { key: "Enter" });
       expect(
@@ -1150,7 +1150,7 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       fireEvent.keyDown(textarea, { key: "ArrowUp" });
       expect(
         Array.from(picker.querySelectorAll("button"))[4]!.className,
-      ).toContain("bg-surface-hover");
+      ).toContain("bg-m3-secondary-container");
     });
 
   it("a truncated listing AND more matches than the render cap: the too-many-matches wording wins",
@@ -1227,7 +1227,7 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       textarea.setSelectionRange(1, 1);
       fireEvent.keyDown(textarea, { key: "ArrowUp" });
       const buttons = Array.from(picker.querySelectorAll("button"));
-      expect(buttons[149]!.className).toContain("bg-surface-hover");
+      expect(buttons[149]!.className).toContain("bg-m3-secondary-container");
       fireEvent.keyDown(textarea, { key: "Enter" });
       expect(
         (screen.getByRole("textbox") as HTMLTextAreaElement).value,
@@ -1513,7 +1513,7 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
         expect(picker.querySelectorAll("button")).toHaveLength(10),
       );
       // It must SCROLL: without `overflow-y-auto` a `max-height` just clips.
-      expect(picker.classList.contains("overflow-y-auto")).toBe(true);
+      expect(picker.querySelector("div.overflow-y-auto > button")).not.toBeNull();
       // And the clamp must track the UI font size, which is a USER setting
       // applied as an inline px value on `<html>` (`src/lib/settings.ts`) — a
       // fixed `rem` clamp like `max-h-64` would show FEWER rows for a user who
@@ -1595,7 +1595,7 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       const down = scrolled().slice(mark);
       expect(down).toEqual([buttons[1]]);
       expect(scrollStub.mock.calls[mark]![0]).toEqual({ block: "nearest" });
-      expect(buttons[1]!.className).toContain("bg-surface-hover");
+      expect(buttons[1]!.className).toContain("bg-m3-secondary-container");
 
       // The row-above case, which is the one a ref-on-the-active-row can get
       // WRONG: ArrowUp moves the highlight BACK to a row that was mounted the
@@ -1611,7 +1611,7 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       mark = scrolled().length;
       fireEvent.keyDown(textarea, { key: "ArrowUp" });
       expect(scrolled().slice(mark)).toEqual([buttons[39]]);
-      expect(buttons[39]!.className).toContain("bg-surface-hover");
+      expect(buttons[39]!.className).toContain("bg-m3-secondary-container");
       // Still every row rendered: the clamp is GEOMETRY, never a slice of
       // `filtered` — nothing here may make a row unreachable.
       expect(picker.querySelectorAll("button")).toHaveLength(40);
@@ -1691,7 +1691,7 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
         picker.querySelectorAll("button"),
       ) as HTMLButtonElement[];
       // Precondition: index 0 is active and it is `ab-alpha`.
-      expect(before[0]!.className).toContain("bg-surface-hover");
+      expect(before[0]!.className).toContain("bg-m3-secondary-container");
       const mark = scrolled().length;
 
       // The keystroke: one more character. `filtered` narrows to ONE row
@@ -1708,7 +1708,7 @@ describe("ChatStream — the mention/file-completion pickers (ADR 0031/0033)", (
       // `activeIndex` is UNCHANGED (still the first row), so this assertion
       // holds for the buggy and correct code alike — it is here to pin the
       // precondition, not to do the detecting.
-      expect(after[0]!.className).toContain("bg-surface-hover");
+      expect(after[0]!.className).toContain("bg-m3-secondary-container");
       // THE pin: exactly one new scroll, and its receiver is the row that is
       // active NOW (`ab-beta`), not the row that was active before the
       // keystroke (`ab-alpha`, now gone from the list). Without `filtered` in

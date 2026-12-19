@@ -13,8 +13,13 @@ import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
 import { describeIpcError } from "../lib/ipcError";
 import { useMentionCatalogs } from "../hooks/useMentionCatalogs";
-import { createTaskFromDraft, SAVE_ONLY } from "../store/taskLaunch";
-import type { TaskRow } from "../lib/tauri";
+import {
+  createTaskFromDraft,
+  launchExistingTask,
+  SAVE_ONLY,
+  type TaskCreateOutcome,
+} from "../store/taskLaunch";
+import type { StageDto, TaskRow } from "../lib/tauri";
 import type { TaskLaunchDestination } from "../lib/taskPrompt";
 
 /**
@@ -106,6 +111,8 @@ export interface NewTaskDialogProps {
    *  launched Session starts in. `null` = no active Session, and every button is
    *  disabled — `createTask(null, …)` is not a thing. */
   spacePath: string | null;
+  /** Optional target stage when opened from a specific column's `+` button. */
+  targetStage?: StageDto | null;
   onClose: () => void;
   /** Reports the card, and the Session if one was started (`null` for Backlog). The
    *  board uses the second half to decide whether to leave the view. */
@@ -163,6 +170,7 @@ const BUTTONS: {
 
 export default function NewTaskDialog({
   spacePath,
+  targetStage = null,
   onClose,
   onCreated,
 }: NewTaskDialogProps) {
@@ -177,19 +185,36 @@ export default function NewTaskDialog({
   // a fetch whose rows nothing renders is a fetch nothing keeps honest.
   const { skills } = useMentionCatalogs(spacePath);
 
+  // THE CARD THAT WAS ALREADY CREATED. `createTaskFromDraft` writes the ROW and only
+  // then launches, so a launch failure leaves a card in the Space while the dialog stays
+  // open with both fields intact — and the next click re-ran the CREATE, producing a
+  // second card for one submit. Holding the outcome turns the retry into a retry of the
+  // LAUNCH, which is what the user clicked again for.
+  const [created, setCreated] = useState<TaskCreateOutcome | null>(null);
+
   const submit = async (destination: TaskLaunchDestination): Promise<void> => {
     if (spacePath === null) return;
     if (busy) return;
     setBusy(true);
     setError(null);
+    // A previous attempt that got as far as creating the card does not create another.
+    const existing = created;
     try {
-      const outcome = await createTaskFromDraft(spacePath, title, body, destination, {
-        skills,
-        agents: [],
-      });
+      const outcome =
+        existing !== null
+          ? await launchExistingTask(spacePath, existing.task.id, destination, {
+              skills,
+              agents: [],
+            })
+          : await createTaskFromDraft(spacePath, title, body, destination, {
+              skills,
+              agents: [],
+            });
+      setCreated(outcome);
       // Report FIRST, then close: the board's `onCreated` may switch the view, and a
       // dialog that closed before the switch would leave one frame of board between the
       // click and the transcript.
+      setCreated(null);
       onCreated(outcome.task, outcome.sessionId);
       onClose();
     } catch (err) {
@@ -219,6 +244,38 @@ export default function NewTaskDialog({
     return !skills.some((s) => s.name === destination.onEnterSkill);
   };
 
+  const buttons =
+    targetStage && targetStage.slug !== "backlog"
+      ? [
+          {
+            destination: {
+              slug: targetStage.slug,
+              label: targetStage.label,
+              onEnterSkill: null,
+              promptPrefix: null,
+              launches: false as const,
+            },
+            label: `Add to ${targetStage.label}`,
+            hint: `Save the card in ${targetStage.label} without starting a session`,
+          },
+          ...(targetStage.onEnterSkill !== null
+            ? [
+                {
+                  destination: {
+                    slug: targetStage.slug,
+                    label: targetStage.label,
+                    onEnterSkill: targetStage.onEnterSkill,
+                    promptPrefix: targetStage.promptPrefix,
+                    launches: true as const,
+                  },
+                  label: `${targetStage.label} & start`,
+                  hint: `Save the card in ${targetStage.label} and start a session`,
+                },
+              ]
+            : []),
+        ]
+      : BUTTONS;
+
   return (
     <Dialog
       open
@@ -230,11 +287,19 @@ export default function NewTaskDialog({
           `sm:max-w-md`, and a bare `max-w-*` sits in a DIFFERENT tailwind-merge group,
           so both survive to the stylesheet and the `sm:` rule wins above 640px. Pinned
           by `src/components/ui/dialog.test.tsx`. */}
-      <DialogContent className="flex w-full flex-col gap-3 sm:max-w-2xl">
+      <DialogContent className="flex w-full flex-col gap-3 rounded-[28px] border-m3-outline-variant/70 bg-m3-surface sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>New task</DialogTitle>
+          <DialogTitle className="m3-title-large-emph">
+            {targetStage && targetStage.slug !== "backlog"
+              ? `New task in ${targetStage.label}`
+              : "New task"}
+          </DialogTitle>
           <DialogDescription>
-            Backlog just saves the card. Research also opens a session for it.
+            {targetStage && targetStage.slug !== "backlog"
+              ? targetStage.onEnterSkill !== null
+                ? `Add directly to ${targetStage.label}, or start its ${targetStage.onEnterSkill} session right away.`
+                : `Save a new card directly in ${targetStage.label}.`
+              : "Backlog just saves the card. Research also opens a session for it."}
           </DialogDescription>
         </DialogHeader>
 
@@ -280,16 +345,12 @@ export default function NewTaskDialog({
         <IpcErrorLine error={error} className="shrink-0" />
 
         <DialogFooter className="gap-2">
-          {BUTTONS.map(({ destination, label, hint }) => (
+          {buttons.map(({ destination, label, hint }) => (
             <Button
-              key={destination.slug}
+              key={`${destination.slug}-${destination.launches === false ? "save" : "launch"}`}
               type="button"
-              // Backlog is the safe, no-side-effect action, so it is the OUTLINE and
-              // the launch is the filled one — the inverse of a destructive-first
-              // footer, matching the reading order (safe first, and visibly safer). The
-              // flag that decides it is the destination's own `launches`, so another
-              // save-only Stage would read as safe without anyone editing this line.
               variant={destination.launches === false ? "outline" : "default"}
+              className="m3-morph-pill rounded-full px-4"
               onClick={() => void submit(destination)}
               disabled={disabledFor(destination)}
               aria-label={label}

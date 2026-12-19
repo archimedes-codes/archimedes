@@ -805,6 +805,21 @@ pub struct AdvanceAdvice {
     /// costs. `true` for every other column, so this changes nothing for every board that has no
     /// Archive edge.
     pub starts_nothing: bool,
+    /// Session handoff mode for the chosen transition: `"new" | "keep" | "compact"`.
+    #[serde(default = "default_session_mode")]
+    pub session_mode: String,
+    /// `true` when `mark_done` fired mid-turn on a `"keep"` or `"compact"` edge:
+    /// the frontend waits for turn settle before compacting/sending on the same Session.
+    #[serde(default)]
+    pub deferred: bool,
+    /// Optional `pull_next` Action node id to execute after moving this Task (e.g.
+    /// Port 2 of a `Then` sequence node for a Ralph loop).
+    #[serde(default)]
+    pub follow_up_action_id: Option<String>,
+}
+
+fn default_session_mode() -> String {
+    "new".to_string()
 }
 
 /// One named **Task artifact** (issue #180, spec §1, ADR 0100): a markdown

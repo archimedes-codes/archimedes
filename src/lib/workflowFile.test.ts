@@ -144,4 +144,168 @@ describe("workflowFile — n8n-style .workflow.json serialization & validation",
     expect(workflowFilename("Feature Delivery!")).toBe("feature-delivery.workflow.json");
     expect(workflowFilename("   ")).toBe("workflow.workflow.json");
   });
+
+  it("round-trips v2 actions and edge transition rules (auto, sessionMode, ports)", () => {
+    const stages: StageDto[] = [
+      makeStage("backlog", { sortOrder: 0 }),
+      makeStage("research", { sortOrder: 1 }),
+      makeStage("done", { sortOrder: 2 }),
+      makeStage("archive", { sortOrder: 3 }),
+    ];
+    const doc = buildWorkflowDocument({
+      name: "Ralph Loop",
+      stages,
+      strict: false,
+      guards: { maxSteps: null, ceilingUsd: null },
+      v2Actions: [
+        {
+          id: "act_then_1",
+          spacePath: "/w/alpha",
+          kind: "sequence",
+          label: "Then",
+          configJson: "{}",
+          positionX: 500,
+          positionY: 200,
+        },
+        {
+          id: "act_pull_1",
+          spacePath: "/w/alpha",
+          kind: "pull_next",
+          label: "Pull next",
+          configJson: JSON.stringify({
+            fromStageSlug: "backlog",
+            toStageSlug: "research",
+            maxTasks: 5,
+          }),
+          positionX: 700,
+          positionY: 260,
+        },
+      ],
+      v2Edges: [
+        {
+          id: "e1",
+          spacePath: "/w/alpha",
+          sourceKind: "stage",
+          sourceId: "research",
+          sourcePort: "out",
+          targetKind: "stage",
+          targetId: "done",
+          auto: true,
+          outcome: "success",
+          sessionMode: "compact",
+          sortOrder: 0,
+        },
+        {
+          id: "e2",
+          spacePath: "/w/alpha",
+          sourceKind: "stage",
+          sourceId: "done",
+          sourcePort: "out",
+          targetKind: "action",
+          targetId: "act_then_1",
+          auto: true,
+          outcome: null,
+          sessionMode: "new",
+          sortOrder: 0,
+        },
+        {
+          id: "e3",
+          spacePath: "/w/alpha",
+          sourceKind: "action",
+          sourceId: "act_then_1",
+          sourcePort: "1",
+          targetKind: "stage",
+          targetId: "archive",
+          auto: true,
+          outcome: null,
+          sessionMode: "new",
+          sortOrder: 0,
+        },
+        {
+          id: "e4",
+          spacePath: "/w/alpha",
+          sourceKind: "action",
+          sourceId: "act_then_1",
+          sourcePort: "2",
+          targetKind: "action",
+          targetId: "act_pull_1",
+          auto: true,
+          outcome: null,
+          sessionMode: "new",
+          sortOrder: 1,
+        },
+      ],
+    });
+
+    expect(doc.version).toBe(2);
+    expect(doc.actions).toHaveLength(2);
+    expect(doc.edges).toHaveLength(4);
+    expect(doc.edges[0]?.sessionMode).toBe("compact");
+
+    const parsed = parseWorkflowDocument(serializeWorkflowDocument(doc));
+    expect(parsed).toEqual({ ok: true, document: doc });
+  });
+});
+
+/**
+ * THE SNAPSHOT MERGES PER SOURCE, and "clear the whole list once any v2 data exists" is
+ * the defect it replaced.
+ *
+ * A column configured through `setStageNext` keeps its transition in `stages.next_slugs`
+ * as long as it has no v2 edge of its own — which is a legal state, not a half-migration,
+ * because `advise.rs` reads the two representations per stage. Dropping every
+ * stage-derived edge as soon as `v2Edges` was present therefore made Save write and Export
+ * download a document that silently omitted a live transition.
+ */
+describe("buildWorkflowDocument — a mixed v1/v2 Space keeps both representations", () => {
+  const guards = { maxSteps: null, ceilingUsd: null };
+
+  it("keeps the legacy transitions of every column with no v2 edge of its own", () => {
+    const doc = buildWorkflowDocument({
+      name: "Mixed",
+      stages: [
+        // `research` HAS a v2 edge, so its legacy mirror is stale and must not survive.
+        makeStage("research", { sortOrder: 0, nextSlugs: ["stale-mirror"] }),
+        // `todo` has NONE — its transition is a live legacy rule.
+        makeStage("todo", { sortOrder: 1, nextSlugs: ["review"] }),
+        makeStage("review", { sortOrder: 2 }),
+      ],
+      strict: false,
+      guards,
+      v2Actions: [],
+      v2Edges: [
+        {
+          id: "e1",
+          spacePath: "/w/alpha",
+          sourceKind: "stage",
+          sourceId: "research",
+          sourcePort: "out",
+          targetKind: "stage",
+          targetId: "done",
+          auto: true,
+          outcome: null,
+          sessionMode: "new",
+          sortOrder: 0,
+        },
+      ],
+    });
+    const pairs = doc.edges.map((e) => `${e.from}->${e.to}`).sort();
+    expect(pairs).toContain("research->done");
+    expect(pairs).toContain("todo->review");
+    expect(pairs).not.toContain("research->stale-mirror");
+  });
+
+  it("still replaces the WHOLE list when no v2 data exists at all", () => {
+    const doc = buildWorkflowDocument({
+      name: "Legacy",
+      stages: [
+        makeStage("research", { sortOrder: 0, nextSlugs: ["done"] }),
+        makeStage("done", { sortOrder: 1 }),
+      ],
+      strict: false,
+      guards,
+    });
+    expect(doc.edges.map((e) => `${e.from}->${e.to}`)).toEqual(["research->done"]);
+    expect(doc.version).toBe(WORKFLOW_FILE_VERSION);
+  });
 });

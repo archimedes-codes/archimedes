@@ -1,8 +1,9 @@
 import { costUsdOf } from "../lib/sessionCost";
 import type { SessionLookupSource } from "../lib/sessionLookup";
 import { workflowAdvanceAdvice, workflowRunClose } from "../lib/tauri";
-import type { AdvanceAdvice, StopReason, TaskRow } from "../lib/tauri";
+import type { AdvanceAdvice, SessionHandoffMode, StopReason, TaskRow } from "../lib/tauri";
 import type { TaskLaunchDestination } from "../lib/taskPrompt";
+import { reportLoopFailureIfActive, runFollowUpPullNext } from "./workflowV2Runtime";
 import {
   destinationOf,
   isAdvanceAdvice,
@@ -12,7 +13,7 @@ import {
 import type { CostUpdatePayload } from "./interactive";
 import { useInteractive } from "./interactive";
 import { useSessions } from "./sessions";
-import type { TaskLaunchOutcome } from "./taskLaunch";
+import { launchTaskSession, type TaskLaunchOutcome } from "./taskLaunch";
 
 /**
  * The **auto-advance chain** — the runtime a `stages.auto` column is the switch for.
@@ -195,7 +196,15 @@ export interface WorkflowSettle {
    *  refusal: when the trip is caused by the chain's OWN pending claim, the executor
    *  awaits that claim and returns its outcome, so this runtime never sees the case. See
    *  [`finishLink`]'s invariant. */
-  launch: (next: TaskLaunchDestination) => Promise<TaskLaunchOutcome>;
+  launch: (
+    next: TaskLaunchDestination,
+    options?: {
+      sessionMode?: SessionHandoffMode;
+      reuseSessionId?: string | null;
+      followUpActionId?: string | null;
+      costDeltaUsd?: number | null;
+    },
+  ) => Promise<TaskLaunchOutcome>;
 }
 
 /** What ONE turn spent, from the figure on each side of it.
@@ -403,6 +412,11 @@ export async function advanceWorkflowChainOnSettle(
     settle.costBeforeTurnUsd,
     sessionCostFigure(settle.sessionId),
   );
+  // The loop's ceiling is charged the SETTLE figure and the CARD IDENTITY, and the card
+  // identity is where the whole-task-run spend comes from: Rust reads `tasks.cost_usd`
+  // for that card and folds it into the loop's counter exactly once. Nothing on this side
+  // snapshots the card's figure, so there is nothing here to double-charge and no
+  // second field for a test fixture to guess.
 
   // ── 1. Only a turn that FINISHED settles a chain. A WHITELIST, never
   // `reason !== "cancelled"`: `max_tokens` is the provider cutting a reply off and
@@ -444,6 +458,10 @@ export async function advanceWorkflowChainOnSettle(
     }
     if (!alreadyLaunched) {
       await closeRun(runOwner(settle, advice), settle.reason);
+      void reportLoopFailureIfActive({
+        spacePath: settle.spacePath,
+        originTaskId: settle.task.id,
+      });
     }
     tellWhyStopped(
       settle.sessionId,
@@ -479,23 +497,37 @@ export async function advanceWorkflowChainOnSettle(
   // not an instruction, whatever its `destination` field happens to hold.
   const destination = destinationOf(advice);
   if (destination !== null) {
-    // Does the chain continue past the column we are about to arrive in? Read from the
-    // SAME row the destination came from — the arriving column's `auto` flag is on it, so
-    // this asks the database rather than a slice, and it is the last point that can ask
-    // before the dispatch (which is not awaited, header).
-    //
-    // A column that is not `auto` ends the chain: nothing will fire a settle hook past it.
-    // The run is then CLOSED rather than left open, and that is not tidiness — see the
-    // close rule in the header. The close happens in [`finishLink`] and not here, so that
-    // a launch which then REFUSES still records `launch_refused`: `workflow_run_close`
-    // scopes on `finished_at IS NULL`, so a close written before the dispatch would turn
-    // the refused case's reason into `manual` and the record would name the wrong bound.
-    //
-    // An absent row here is impossible (`destinationOf` returned a destination, which is
-    // built FROM the row); defaulting to "ends here" is the conservative reading of a
-    // payload that cannot be, because a leaked-open run is the worse of the two errors.
     const chainEndsHere = !(advice.destination?.auto ?? false);
-    void finishLink(settle, advice, destination, chainEndsHere);
+    void finishLink(settle, advice, destination, chainEndsHere, costDeltaUsd);
+    return;
+  }
+
+  if (advice.advance && advice.followUpActionId) {
+    await closeRun(runOwner(settle, advice), "manual");
+    void runFollowUpPullNext({
+      spacePath: settle.spacePath,
+      actionId: advice.followUpActionId,
+      originSessionId: settle.sessionId,
+      // THE CARD IDENTITY, which is what lets Rust charge the loop the WHOLE task-run's
+      // spend rather than the one turn this Session just spent. Without it the ceiling is
+      // judged against a counter that only ever sees the turns whose Session happened to
+      // settle here — a loop of `new` handoffs records one turn per step and passes its
+      // cumulative ceiling having recorded almost nothing.
+      originTaskId: settle.task.id,
+      costDeltaUsd,
+      // THE PULLED TASK, and not `settle`. This used to ignore both the task
+      // `stepWorkflowLoop` returned and the catalogs it was handed, and close over
+      // `settle.launch(dest)` — a callback that acts on the task that just FINISHED. A
+      // direct Stage → Pull next connection therefore moved or relaunched the old task
+      // and left the selected backlog task untouched, while the transcript claimed a pull.
+      //
+      // `launchTaskSession(sp, pulledTask, dest, cats, { select: false })` is the call the
+      // launch path already makes for the same handoff (`taskLaunch.ts`, the
+      // `supplied.launches === false` arm): the PULLED card moves and starts, and the
+      // settling card is not disturbed.
+      launchPulledTask: (sp, pulledTask, dest, cats) =>
+        launchTaskSession(sp, pulledTask, dest, cats, { select: false }),
+    });
     return;
   }
 
@@ -586,6 +618,7 @@ async function finishLink(
   advice: AdvanceAdvice,
   next: TaskLaunchDestination,
   chainEndsHere: boolean,
+  costDeltaUsd: number | null = null,
 ): Promise<void> {
   // THE SAME GATE AS ARM 5, and it binds here too. `alreadyLaunched` is the mechanical
   // test for "the run this link stepped is still live", and a close from inside the link
@@ -622,7 +655,45 @@ async function finishLink(
     );
   };
   try {
-    const outcome = await settle.launch(next);
+    const outcome = await settle.launch(next, {
+      sessionMode: advice.sessionMode,
+      reuseSessionId: settle.sessionId,
+      followUpActionId: advice.followUpActionId ?? null,
+      costDeltaUsd,
+    });
+    // THE ACTION-ONLY SETTLE, AND IT IS THE HALF OF #49 THAT IS NOT A PRIMITIVE.
+    //
+    // `advise.rs` can answer `advance: true` with `destination: None` and a
+    // `followUpActionId` — an edge straight at Pull next, where the card does not move and
+    // a queue decides what to pull. `destinationOf` returns `null` for it, so this
+    // function was never reached and the queued handoff was dropped: the card stayed put,
+    // the run stayed open, and nothing in the transcript said why. Arm 3 above handles the
+    // same verdict for a card that DID move; this handles it for one that did not.
+    //
+    // It sits after the launch because the launch is what the advice asked for and its
+    // outcome is the honest thing to read first — a `startedNothing` answer (an Archive
+    // destination) is a chain end and must not also pull.
+    if (
+      outcome.sessionId === null &&
+      outcome.startedNothing !== true &&
+      advice.destination === null &&
+      advice.followUpActionId
+    ) {
+      await closeRun(runOwner(settle, advice), "manual");
+      void runFollowUpPullNext({
+        spacePath: settle.spacePath,
+        actionId: advice.followUpActionId,
+        originSessionId: settle.sessionId,
+        originTaskId: settle.task.id,
+        costDeltaUsd,
+        launchPulledTask: (sp, pulledTask, dest, cats) =>
+          launchTaskSession(sp, pulledTask, dest, cats, {
+            select: false,
+            sessionMode: "new",
+          }),
+      });
+      return;
+    }
     // ── `startedNothing` IS READ FIRST, and the position is the whole point.
     // The outcome carries `sessionId: null` BY CONSTRUCTION — nothing was started is
     // what it means — so any arm that tests `sessionId` before this one records a
