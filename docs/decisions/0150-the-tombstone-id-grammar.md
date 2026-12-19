@@ -158,11 +158,22 @@ walk yields first is an implementation detail of `create_task` and no test here 
 
 ## Consequences
 
-- **ADR 0147 §4's "a Board delete pushes nothing" is REVOKED.** A Board delete now pushes a record
-  under the row's own id. `storage/db/tests/lever_apply.rs` carries a comment citing the old clause
-  for a delete cascade that marks nothing; the clause it cites no longer holds, and the row's own
-  assertion (that the DELETE adds no marker) is unaffected — the cascade's marking is a local-write
-  rule, not a tombstone rule.
+- **ADR 0147 §4's "a Board delete pushes nothing" is REVOKED — AS A FORMAT AND A PULL RULE, not as
+  shipped behaviour.** The wire format and the pull side now support a Board delete pushing a record
+  under the row's own id, for all six kinds: `push_tombstone_for_parts` seals one, and a tombstone
+  that ARRIVES deletes the local row (ADR 0147 §4's old consequence is gone in that direction).
+  ⚠ **BUT NO LOCAL-DELETE CALL SITE INVOKES IT YET.** `push_tombstone_for_parts`'s only callers
+  today are `push_tombstone`'s thin session delegation and this branch's tests: `delete_stage`
+  deletes the stage and marks only the relocated TASKS, and the engine documents why the dirty
+  queue cannot carry a deletion — `lever_dirty` has no column that says "this row is GONE", and
+  giving it one (or a side table) is a DDL decision on a database an installed user already has,
+  plus a product call about WHICH deletes propagate. Wiring the delete sites is deliberately not
+  in this branch, so a Board delete on this build still pushes nothing and the far side keeps its
+  row. The interim is honest rather than aspirational: the panel says deletes do not propagate.
+  `storage/db/tests/lever_apply.rs` carries a comment citing the old clause for a delete cascade
+  that marks nothing; the clause it cites no longer holds, and the row's own assertion (that the
+  DELETE adds no marker) is unaffected — the cascade's marking is a local-write rule, not a
+  tombstone rule.
 - **`push_tombstone` is kept, and it is the session door.** It builds `&["", session_id]`, which is
   correct for `session` and a phantom for everything else, so its doc says so at the call rather
   than leaving a reader to infer it from a signature.
