@@ -1,5 +1,5 @@
 import { Handle, Position, type NodeProps } from "@xyflow/react";
-import type { CSSProperties, MouseEvent, ReactElement } from "react";
+import type { CSSProperties, KeyboardEvent, MouseEvent, ReactElement } from "react";
 import {
   CornerDownRightIcon,
   SettingsIcon,
@@ -166,6 +166,22 @@ export function WorkflowStageNode({
     e.stopPropagation();
     onDelete?.(slug);
   };
+  // THE KEYBOARD ROUTE INTO THE PANEL. Selecting a node used to be opening it — one
+  // gesture, one affordance, on the node's own `<button>` — and moving the write onto
+  // the cog left the node's Enter doing nothing at all while the cog itself stayed out
+  // of the tab order (`tabIndex={-1}`, to keep a node at ONE tab stop). Keyboard users
+  // therefore had NO route to a column's settings.
+  //
+  // Enter on an already-selected node opens the panel, and it stops the event so
+  // xyflow's own selection handling does not run twice for one press. The cog stays
+  // pointer-only ON PURPOSE: it is inside the same node box, so putting it in the tab
+  // order would spend a second stop per column inside one card — the two-stops-per-node
+  // defect `WorkflowsCanvas.test.tsx`'s "makes a node exactly ONE tab stop" refuses.
+  const handleNodeKeyDown = (e: KeyboardEvent<HTMLButtonElement>): void => {
+    if (e.key !== "Enter" || !selected || !onOpenSettings) return;
+    e.stopPropagation();
+    onOpenSettings(slug);
+  };
   return (
     <div
       className="group relative"
@@ -188,6 +204,7 @@ export function WorkflowStageNode({
           showDeadEndWarning && "border-warning",
           selected && "border-brand ring-2 ring-brand/25",
         )}
+        onKeyDown={handleNodeKeyDown}
         // The accessible name says what the badges say visually, in the order a person
         // reads them, and includes the destinations — a node's outgoing edges are
         // invisible to anything that is not the picture.

@@ -918,8 +918,14 @@ describe("WorkflowsCanvas — the picture's own affordances", () => {
     // default is `true` — so every node wrapper rendered `tabIndex={0}`. A node that is a
     // wrapper in the tab order AND a `<button>` inside it costs TWO tab stops, and both
     // do the same thing: xyflow routes the wrapper's keys to *select*, which is what the
-    // button's click already did. One stop per node, and it is the button's — which is
-    // also the stop that opens the node's settings, because selecting IS opening here.
+    // button's click already did. One stop per node, and it is the button's.
+    //
+    // THE COG AND THE TRASH ARE `tabindex="-1"` AND STAY THAT WAY, which is the other
+    // half of this claim: both live INSIDE the node box, so tabbing through a node's
+    // controls would spend two more stops per column on chrome a pointer already reaches.
+    // The keyboard's route to the settings panel is Enter on the selected node instead
+    // (`WorkflowNodes.tsx`'s `handleNodeKeyDown`), pinned by the case below — so the
+    // affordance is reachable without buying back the stops.
     //
     // SCOPED TO THE VIEWPORT and not to the whole island, and that is not a dodge: the
     // claim under test is "a NODE costs one stop", so the query is about nodes. (The
@@ -994,6 +1000,39 @@ describe("WorkflowsCanvas — the picture's own affordances", () => {
     // The column is still drawn: nothing was removed.
     expect(screen.getByTestId("workflow-node-backlog")).toBeTruthy();
     expect(container.querySelectorAll(".react-flow__node")).toHaveLength(2);
+  });
+
+  it("opens a node's settings with Enter on a SELECTED node, and not on an unselected one", async () => {
+    // THE KEYBOARD ROUTE THE COG DOES NOT PROVIDE. The cog is `tabindex="-1"` (one tab
+    // stop per node is pinned above), so before this a keyboard user had no way to reach
+    // a column's settings at all: Enter selected, and selection opened nothing.
+    //
+    // BOTH HALVES ARE ASSERTED, because a handler that opens the panel unconditionally
+    // would pass the second half and still be wrong — an Enter landing on a node nobody
+    // has chosen would open a panel for it. The unselected arm runs FIRST, so the panel
+    // is provably closed by the time the selected arm asserts it opened.
+    //
+    // The key goes to the node's own `<button>`, the same element the tests above click:
+    // the wrapper is NOT focusable (`nodesFocusable={false}`), so a press on it is not
+    // the press this handler is for.
+    seedBoardSlice([column("backlog"), column("todo", { nextSlugs: [] })]);
+    render(<WorkflowsCanvas />);
+    await settled();
+
+    const todoButton = screen
+      .getByTestId("workflow-node-todo")
+      .querySelector("button")!;
+    fireEvent.keyDown(todoButton, { key: "Enter" });
+    await settled();
+    expect(screen.queryByTestId("workflow-settings-panel")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("workflow-node-todo"));
+    await settled();
+    fireEvent.keyDown(todoButton, { key: "Enter" });
+    await settled();
+    expect(
+      screen.getByTestId("workflow-settings-panel").getAttribute("aria-label"),
+    ).toBe("Settings for todo");
   });
 });
 

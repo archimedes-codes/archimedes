@@ -735,6 +735,35 @@ impl Db {
             tx.execute("ALTER TABLE stages ADD COLUMN next_outcomes TEXT", [])?;
             Ok(())
         })?;
+        // THE "THIS COLUMN'S MIRROR HAS BEEN WRITTEN FROM EDGES" FLAG — what retires
+        // `ensure_workflow_edges_seeded_on`'s lazy migration for one Stage. A new COLUMN
+        // on the pre-existing `stages` table, so gate territory (AGENTS.md).
+        //
+        // WHY THE SEED NEEDED A FLAG AT ALL. Its predicate used to be "zero
+        // `workflow_edges` rows AND zero `workflow_actions` rows", and that cannot tell a
+        // Space that was never configured from one whose graph was EMPTIED — and the two
+        // need opposite answers, because the seed READS the columns it re-populates. Two
+        // visible consequences: deleting a Stage's last edge did not delete the transition
+        // (the mirror went implicit, the seed saw zero rows, the edge came BACK), and a v1
+        // workflow file imported into a Space re-created the edges the import had just
+        // replaced. `sync_stage_mirror_on` stamps this flag on every write it makes, so the
+        // first graph write of ANY kind retires the seed for that Stage.
+        //
+        // `DEFAULT 0` IS CORRECT HERE AND IS THE OPPOSITE OF `next_outcomes`'s argument
+        // above, so the two are not in tension: `0` means "never mirrored, so the seed may
+        // still run", which is exactly the truth for every row in every existing database
+        // — those rows' `next_slugs` was written by the LEGACY door and has never been
+        // mirrored from a v2 edge. A `DEFAULT NULL` would read as "already mirrored" only
+        // if the reader inverted it, and `COALESCE(MAX(graph_mirrored), 0)` is what makes
+        // the read say `0` for a Space with no rows at all rather than panicking on a
+        // `NULL` aggregate.
+        gate(&mut conn, "stages", "graph_mirrored", |tx| {
+            tx.execute(
+                "ALTER TABLE stages ADD COLUMN graph_mirrored INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+            Ok(())
+        })?;
         // The edge NAME a `mark_done` chose (the `mark_done`-as-the-node-completion-
         // signal work). A new COLUMN on the pre-existing `sessions` table, so gate
         // territory (AGENTS.md), and `SessionRow` gains NO field: `SESSION_COLUMNS` is

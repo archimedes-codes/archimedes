@@ -873,12 +873,20 @@ impl Db {
     }
 }
 
-/// The `stages` table's TWELVE columns IN DDL ORDER — the raw twin of
-/// [`STAGE_COLUMNS`], same names, same order, and a different CONTRACT: this list is
-/// the table's columns as STORED, so `next_slugs` and `next_outcomes` arrive as the
-/// raw JSON cells rather than as the leniently decoded `Vec`s `StageRow` holds. See
+/// The `stages` table's THIRTEEN columns IN DDL ORDER — the raw twin of
+/// [`STAGE_COLUMNS`], same names in the same order plus the one column this list exists
+/// to carry and [`STAGE_COLUMNS`] does not, and a different CONTRACT: this list is the
+/// table's columns as STORED, so `next_slugs` and `next_outcomes` arrive as the raw JSON
+/// cells rather than as the leniently decoded `Vec`s `StageRow` holds. See
 /// [`Db::stages_page_for_sync`] for why that difference is the point.
-pub(super) const STAGE_RAW_COLUMNS: [&str; 12] = [
+///
+/// `graph_mirrored` is the THIRTEENTH and it is here for the same reason every other
+/// column is: `the_stage_read_all_returns_every_raw_column` asserts this list is
+/// SET-EQUAL to `pragma_table_info('stages')`, so a gated column that is not in the sync
+/// payload is a column the sync silently drops. It is NOT in [`STAGE_COLUMNS`] because
+/// `StageRow` is the board/wire shape and this flag is read and written by SQL alone —
+/// the same reason `sessions.is_subagent` has no field on `SessionRow`.
+pub(super) const STAGE_RAW_COLUMNS: [&str; 13] = [
     "space_path",
     "slug",
     "label",
@@ -891,6 +899,7 @@ pub(super) const STAGE_RAW_COLUMNS: [&str; 12] = [
     "position_x",
     "position_y",
     "next_outcomes",
+    "graph_mirrored",
 ];
 
 #[cfg(test)]

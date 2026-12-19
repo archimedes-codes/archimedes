@@ -157,10 +157,15 @@ import { useTaskBoardAutoRefresh } from "../../hooks/useTaskBoardAutoRefresh";
  * TWO WRITES LIVE ON THE PICTURE ITSELF, AND BOTH GO THROUGH THE STORE
  * ---------------------------------------------------------------------------
  *
- *  - **Drag-to-connect.** `onConnect` writes through `store/tasks`' `setStageNext`, and
- *    the rule — the three-state `next_slugs` rule, the self-loop refusal, the
- *    already-there refusal, and the refused no-op that would only re-draw the fallback —
- *    is `lib/workflowEdgeWrite.ts`, the SAME module the panel calls. Name the caller
+ *  - **Drag-to-connect.** `onConnect` writes through `store/workflowGraph`'s
+ *    `upsertEdge` — `workflow_edges` is the ONLY edge store now, including for a
+ *    Stage → Stage hop in a Space whose graph is otherwise empty. The legacy
+ *    `setStageNext` door this used to fall back to wrote a `stages.next_slugs` row with
+ *    no id, so the edge it produced had no `dbEdgeId`, selecting it could not open
+ *    `EdgeSettingsBody`, and nothing reloaded the graph to materialize one: a first
+ *    connection was unconfigurable until the editor was reopened. The rule — the
+ *    self-loop refusal, the already-there refusal, and the option set — is
+ *    `lib/workflowEdgeWrite.ts`, the SAME module the panel calls. Name the caller
  *    exactly, because the obvious one is the wrong file: the `Select` WIDGET is
  *    `NodeDestinations.tsx` and it holds NO rule — it takes `onAdd`/`onWrite` as props —
  *    and the rule call lives one level up in `NodeSettingsBody.tsx`, which is the file
@@ -365,7 +370,7 @@ export default function WorkflowsCanvas() {
   );
   const loading = useTasks((s) => s.loading);
   const error = useTasks((s) => s.error);
-  // The two writes the picture makes, taken as ACTIONS and not as slices: zustand keeps
+  // The writes the picture makes, taken as ACTIONS and not as slices: zustand keeps
   // an action's identity for the life of the store, so subscribing to one re-renders the
   // canvas for nothing. Both own the optimistic paint, the whole-slice re-derivation and
   // the revert into `error`, and both rethrow on a refusal.
@@ -711,48 +716,65 @@ export default function WorkflowsCanvas() {
 
       // Persist through `workflow_edges` and immediately open the Connection Inspector
       // so the user can configure Auto / Keep / Compact rules right after wiring.
-      if (sourceKind === "action" || targetKind === "action" || (v2Graph && (v2Graph.edges.length > 0 || v2Graph.actions.length > 0))) {
-        void useWorkflowGraph
-          .getState()
-          .upsertEdge({
-            spacePath: activeSpacePath,
-            sourceKind,
-            sourceId: connection.source,
-            sourcePort,
-            targetKind,
-            targetId: connection.target,
-            auto: sourceKind === "action",
-            outcome: null,
-            sessionMode: "new",
-          })
-          .then((createdEdge) => {
-            setSelectedSlug(null);
-            setSelectedActionId(null);
-            setSelectedEdgeId(createdEdge.id);
-            setInspectorOpen(true);
-            void syncStageOrderFromWorkflow(activeSpacePath);
-          })
+      //
+      // WHICH DOOR, AND WHY IT IS A THREE-WAY CHOICE. A Stage → Stage drag in a graph
+      // that ALREADY has v2 edges or actions goes through v2 (unchanged). A Stage → Stage
+      // drag in a graph with NOTHING in it goes through `setStageNext` — the legacy door —
+      // because that graph is not half-migrated, it is un-migrated: its `stages.next_slugs`
+      // is the rule, `ensure_workflow_edges_seeded_on` has not run for it, and writing an
+      // edge there would be writing a rule into a table whose mirror is about to be
+      // re-derived from it.
+      //
+      // WHAT THE LEGACY DOOR COSTS, stated rather than hidden: the edge it writes has no
+      // `dbEdgeId`, so selecting it cannot open `EdgeSettingsBody` until the graph is
+      // loaded — and the graph IS loaded here now, which is the fix for "the first
+      // connection cannot be configured without leaving and reopening the editor". The
+      // reload is what materializes the edge as a v2 row, so the inspector is reachable on
+      // the next selection rather than never.
+      const legacyGraph =
+        sourceKind === "stage" &&
+        targetKind === "stage" &&
+        (v2Graph === undefined ||
+          (v2Graph.edges.length === 0 && v2Graph.actions.length === 0));
+      if (legacyGraph) {
+        const next = nextSlugsAfterConnect(
+          columns,
+          connection.source,
+          connection.target,
+        );
+        const outcomes = nextOutcomesAfterConnect(
+          columns,
+          connection.source,
+          connection.target,
+        );
+        if (next === null || outcomes === null) return;
+        void setStageNext(activeSpacePath, connection.source, next, outcomes)
+          .then(() => useWorkflowGraph.getState().load(activeSpacePath))
           .catch(() => {});
         return;
       }
 
-      const next = nextSlugsAfterConnect(
-        columns,
-        connection.source,
-        connection.target,
-      );
-      const outcomes = nextOutcomesAfterConnect(
-        columns,
-        connection.source,
-        connection.target,
-      );
-      if (next === null || outcomes === null) return;
-      void setStageNext(
-        activeSpacePath,
-        connection.source,
-        next,
-        outcomes,
-      ).catch(() => {});
+      void useWorkflowGraph
+        .getState()
+        .upsertEdge({
+          spacePath: activeSpacePath,
+          sourceKind,
+          sourceId: connection.source,
+          sourcePort,
+          targetKind,
+          targetId: connection.target,
+          auto: sourceKind === "action",
+          outcome: null,
+          sessionMode: "new",
+        })
+        .then((createdEdge) => {
+          setSelectedSlug(null);
+          setSelectedActionId(null);
+          setSelectedEdgeId(createdEdge.id);
+          setInspectorOpen(true);
+          void syncStageOrderFromWorkflow(activeSpacePath);
+        })
+        .catch(() => {});
     },
     [activeSpacePath, columns, setStageNext, v2Graph],
   );
@@ -1125,6 +1147,9 @@ export default function WorkflowsCanvas() {
                   setInspectorOpen(true);
                 }}
                 onCreateAction={async (kind) => {
+                  const spliced = quickAdd.spliceEdgeId
+                    ? v2Graph?.edges.find((e) => e.id === quickAdd.spliceEdgeId)
+                    : undefined;
                   const action = await createWorkflowActionNode({
                     spacePath: activeSpacePath,
                     kind,
@@ -1138,11 +1163,13 @@ export default function WorkflowsCanvas() {
                             sourcePort: quickAdd.sourcePort,
                           }
                         : undefined,
+                    spliceFrom: spliced,
                   });
                   setSelectedActionId(action.id);
                   setSelectedSlug(null);
                   setSelectedEdgeId(null);
                   setInspectorOpen(true);
+                  void syncStageOrderFromWorkflow(activeSpacePath);
                 }}
               />
             )}

@@ -211,12 +211,20 @@ export async function updateTaskSessionStage(
 export async function stepWorkflowLoop(params: {
   spacePath: string;
   actionId: string;
+  /** The card whose Session is stepping, or `null` when the caller has none.
+   *
+   *  Rust reads that card's OWN accumulated `cost_usd` and folds it into the loop's
+   *  ceiling exactly once, which is what makes the ceiling a cumulative bound over the
+   *  whole task-run rather than over the one Session that happened to settle. A caller
+   *  with no card passes `null`, and the ceiling then sees only `costDeltaUsd`. */
+  originTaskId?: string | null;
   costDeltaUsd?: number | null;
   runningSessionIds: string[];
 }): Promise<LoopStepVerdict> {
   return invoke<LoopStepVerdict>("step_workflow_loop", {
     spacePath: params.spacePath,
     actionId: params.actionId,
+    originTaskId: params.originTaskId ?? null,
     costDeltaUsd: params.costDeltaUsd ?? null,
     runningSessionIds: params.runningSessionIds,
   });

@@ -406,6 +406,14 @@ export async function applyWorkflowToSpace(
   await reorderStages(spacePath, orderedSlugs);
 
   // 6. Replace v2 workflow actions and edges when present (or clear stale ones).
+  //
+  // THE CLEAR IS UNCONDITIONAL, and the reason is the v1 half of the same defect: a
+  // version-1 document carries no actions and its edges are Stage→Stage only, so
+  // `isV2Doc` was false for it and the destination's EXISTING v2 graph survived the
+  // import untouched. `advise.rs` prefers `workflow_edges` over the legacy
+  // `stages.next_slugs` mirror whenever v2 edges exist, so tasks kept following the
+  // workflow the user had just replaced while the board showed the new one. Replacing the
+  // graph with the EMPTY set is what "this document has no v2 graph" means.
   const isV2Doc =
     document.version === WORKFLOW_FILE_VERSION_V2 ||
     (document.actions !== undefined && document.actions.length > 0) ||
@@ -416,22 +424,56 @@ export async function applyWorkflowToSpace(
         e.auto !== undefined ||
         e.sessionMode !== undefined,
     );
-  if (isV2Doc) {
-    const actionInputs: WorkflowActionInput[] = (document.actions ?? []).map((a) => ({
-      id: a.id,
-      kind: a.kind,
-      label: a.label,
-      configJson: a.configJson,
-      positionX: a.position ? a.position.x : null,
-      positionY: a.position ? a.position.y : null,
-    }));
+  {
+    const actionInputs: WorkflowActionInput[] = isV2Doc
+      ? // FRESH IDS, AND THE EDGE REFERENCES REWRITTEN TO MATCH. `workflow_actions.id`
+        // is the PRIMARY KEY **GLOBALLY** — `space_path` is an ordinary column and the
+        // index on it is non-unique — so two Spaces CANNOT both own an action with the
+        // same id, and copying a saved workflow's ids into a second Space made the
+        // insert fail with `UNIQUE constraint failed` while the source Space still owned
+        // those rows. The document's ids are therefore treated as LOCAL NAMES: each one
+        // is mapped to a freshly generated id here, and every edge endpoint that names an
+        // action is rewritten through the same map. `id: null` is what
+        // `replace_workflow_graph` generates for, so the map is built before the call and
+        // the generated ids are the ones the edges carry.
+        (() => {
+          const actions = document.actions ?? [];
+          const idMap = new Map<string, string>();
+          actions.forEach((a, index) => {
+            idMap.set(a.id, `act_import_${index}_${Date.now().toString(36)}`);
+          });
+          return actions.map((a) => ({
+            id: idMap.get(a.id) ?? null,
+            kind: a.kind,
+            label: a.label,
+            configJson: a.configJson,
+            positionX: a.position ? a.position.x : null,
+            positionY: a.position ? a.position.y : null,
+          }));
+        })()
+      : [];
     const stageBySlug = new Map(document.nodes.map((n) => [slugMap.get(n.id) ?? n.id, n]));
+    // The action-id map, read back off the inputs this call will write. Built here rather
+    // than inside the IIFE above so the edge loop below and the action list cannot drift.
+    const actionIdMap = new Map<string, string>();
+    if (isV2Doc) {
+      (document.actions ?? []).forEach((a, index) => {
+        const written = actionInputs[index];
+        if (written?.id) actionIdMap.set(a.id, written.id);
+      });
+    }
     const edgeInputs: WorkflowEdgeInput[] = [];
     for (const edge of document.edges) {
       const sourceKind = edge.sourceKind ?? "stage";
       const targetKind = edge.targetKind ?? "stage";
-      const sourceId = sourceKind === "stage" ? (slugMap.get(edge.from) ?? edge.from) : edge.from;
-      const targetId = targetKind === "stage" ? (slugMap.get(edge.to) ?? edge.to) : edge.to;
+      const sourceId =
+        sourceKind === "stage"
+          ? (slugMap.get(edge.from) ?? edge.from)
+          : (actionIdMap.get(edge.from) ?? edge.from);
+      const targetId =
+        targetKind === "stage"
+          ? (slugMap.get(edge.to) ?? edge.to)
+          : (actionIdMap.get(edge.to) ?? edge.to);
       const fallbackAuto =
         sourceKind === "stage" ? Boolean(stageBySlug.get(sourceId)?.auto) : true;
       edgeInputs.push({
@@ -446,7 +488,13 @@ export async function applyWorkflowToSpace(
         sortOrder: edgeInputs.length,
       });
     }
-    await replaceWorkflowGraph(spacePath, actionInputs, edgeInputs).catch(() => null);
+    // THE FAILURE REACHES THE DIALOG. `.catch(() => null)` swallowed a refused
+    // replacement and reported success, so a shared workflow that could not be applied
+    // left the destination's stages CHANGED and its graph untouched, and the summary
+    // counted it as applied. A rejected graph replacement is now thrown: the caller
+    // (`ApplyWorkflowDialog`) already surfaces a throw, which is the honest channel for
+    // "the workflow you applied did not apply".
+    await replaceWorkflowGraph(spacePath, actionInputs, edgeInputs);
   }
 
   // 7. Apply Space-level settings and refresh the board & v2 graph slices.

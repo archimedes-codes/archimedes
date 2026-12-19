@@ -8,7 +8,7 @@ pub use batching::{BatchingPersistence, DEFAULT_FLUSH_INTERVAL};
 
 pub use db::workflow_v2::{
     LoopStepVerdict, PullNextConfig, WorkflowActionInput, WorkflowActionRow, WorkflowEdgeInput,
-    WorkflowEdgeRow, WorkflowGraphRow, WorkflowLoopRunRow,
+    WorkflowEdgeRow, WorkflowGraphRow, WorkflowLoopRunRow, STOP_REASON_STOPPED,
 };
 pub use db::{
     apply_tenant_exclusions, apply_tenant_exclusions_by_cwd, artifact_record_id,

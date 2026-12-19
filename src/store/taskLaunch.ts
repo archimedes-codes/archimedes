@@ -16,7 +16,12 @@ import {
   type SessionInfo,
 } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
-import type { AgentDefinitionDto, SkillInfo, TaskRow } from "../lib/tauri";
+import type {
+  AgentDefinitionDto,
+  SkillInfo,
+  TaskRow,
+  WorkflowGraphDto,
+} from "../lib/tauri";
 import { useSessions } from "./sessions";
 import { useTasks } from "./tasks";
 // The move arm a launch with no board slice needs (D19). The MODE is passed to the
@@ -691,6 +696,9 @@ export async function launchTaskSession(
           spacePath,
           actionId: options.followUpActionId,
           originSessionId: options.originSessionId ?? options.reuseSessionId ?? "",
+          // The card whose turn is stepping, so the loop's ceiling is judged against the
+          // WHOLE task-run's spend and not one Session's turn.
+          originTaskId: task.id,
           costDeltaUsd: options.costDeltaUsd ?? null,
           launchPulledTask: (sp, pulledTask, dest, cats) =>
             launchTaskSession(sp, pulledTask, dest, cats, { select: false }),
@@ -701,7 +709,20 @@ export async function launchTaskSession(
     const movedTask = slug !== null ? { ...task, stageSlug: slug } : task;
     let effectiveMode: SessionHandoffMode = options?.sessionMode ?? "new";
     if (options?.sessionMode === undefined) {
-      const graph = useWorkflowGraph.getState().graphBySpace[spacePath];
+      // THE GRAPH IS READ, NOT MERELY PEEKED AT. `graphBySpace` is populated by
+      // `useWorkflowGraph.load`, and the Tasks board NEVER loads it — it loads the board.
+      // So after a restart, opening Tasks directly and clicking a hand-off left
+      // `graph` `undefined`, `matchedEdge` never resolved, and a stored `keep` or
+      // `compact` connection SILENTLY started a fresh session: the rule existed in the
+      // database and this read could not see it. `load` is the same verb the canvas and
+      // the chain call, it is idempotent, and it resolves to `null` rather than throwing
+      // on a Space this window cannot read — so a failed read costs the hand-off mode
+      // (the shipped `"new"`) and nothing else.
+      let graph: WorkflowGraphDto | undefined =
+        useWorkflowGraph.getState().graphBySpace[spacePath];
+      if (graph === undefined) {
+        graph = (await useWorkflowGraph.getState().load(spacePath)) ?? undefined;
+      }
       const matchedEdge = graph?.edges.find(
         (e) =>
           e.sourceKind === "stage" &&
@@ -762,6 +783,7 @@ export async function launchTaskSession(
               spacePath,
               actionId: options.followUpActionId,
               originSessionId: targetSessionId,
+              originTaskId: task.id,
               costDeltaUsd: options.costDeltaUsd ?? null,
               launchPulledTask: (sp, pulledTask, dest, cats) =>
                 launchTaskSession(sp, pulledTask, dest, cats, { select: false }),
@@ -785,6 +807,7 @@ export async function launchTaskSession(
         spacePath,
         actionId: options.followUpActionId,
         originSessionId: options.originSessionId ?? launched.sessionId ?? "",
+        originTaskId: task.id,
         costDeltaUsd: options.costDeltaUsd ?? null,
         launchPulledTask: (sp, pulledTask, dest, cats) =>
           launchTaskSession(sp, pulledTask, dest, cats, { select: false }),

@@ -1,4 +1,9 @@
-import type { CSSProperties, MouseEvent, ReactElement } from "react";
+import type {
+  CSSProperties,
+  KeyboardEvent,
+  MouseEvent,
+  ReactElement,
+} from "react";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { GitForkIcon, RepeatIcon, SettingsIcon, Trash2Icon } from "lucide-react";
 
@@ -69,6 +74,14 @@ export function WorkflowActionNode({
     e.stopPropagation();
     onDelete?.(actionId);
   };
+  // The SAME keyboard route `WorkflowStageNode` gives its column: Enter on an
+  // already-selected node opens the settings panel. See that handler for why the cog
+  // itself stays out of the tab order rather than costing a second stop per node.
+  const handleNodeKeyDown = (e: KeyboardEvent<HTMLButtonElement>): void => {
+    if (e.key !== "Enter" || !selected || !onOpenSettings) return;
+    e.stopPropagation();
+    onOpenSettings(actionId);
+  };
 
   return (
     <div
@@ -91,6 +104,7 @@ export function WorkflowActionNode({
           "flex flex-col justify-between rounded-2xl border border-dashed border-brand/60 bg-card/95 p-3 text-left shadow-sm transition-colors hover:border-brand",
           selected && "border-solid border-brand ring-2 ring-brand/25",
         )}
+        onKeyDown={handleNodeKeyDown}
         aria-label={`Action ${label}. ${summary}`}
       >
         <span className="flex w-full items-center gap-2">

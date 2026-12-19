@@ -15,6 +15,7 @@ import {
   SelectValue,
 } from "../ui/select";
 import { useTasks } from "../../store/tasks";
+import { useWorkflowGraph } from "../../store/workflowGraph";
 import {
   canConnectStages,
   edgeOutcomesOf,
@@ -205,10 +206,91 @@ export function NodeSettingsBody({
   const toggleAuto = async (next: boolean): Promise<void> => {
     try {
       await setStageAuto(spacePath, stage.slug, next);
+      // THE MIRROR, re-read AFTER the column write. `stages.auto` is the mirror of this
+      // stage's v2 edges' `auto` flags, so a plain column write and the mirror can
+      // disagree, and a stage WITH v2 edges is the case where the mirror is the authority
+      // the runtime reads. Re-reading it is what makes the switch show the value the next
+      // settle will act on rather than the one the last write left behind.
+      if (hasV2Edges) await useWorkflowGraph.getState().load(spacePath);
     } catch {
       // Reverted; the store's line explains it. The card a person is looking at did not
       // move, because the runtime reads the STORED flag and it did not change.
     }
+  };
+
+  // ── THE V2 DOOR, AND THE FLAG THAT SELECTS IT ────────────────────────────────
+  //
+  // `advise.rs` prefers `workflow_edges` over the legacy `stages.next_slugs` whenever the
+  // stage HAS v2 edges, so for such a stage the legacy column is a MIRROR and not the
+  // rule: a destination added or removed here used to write the mirror alone, and the
+  // runtime kept following the edge that was still there. Turning "Continue when
+  // finished" off and deleting a destination could therefore appear to work while the
+  // card kept taking the old transition.
+  //
+  // The two doors are selected by ONE predicate — does this stage have v2 edges at all —
+  // because a stage without them has no edge to write and the legacy column IS the rule.
+  // Reading the predicate from the loaded graph slice keeps the panel and the canvas
+  // looking at the same rows.
+  const graph = useWorkflowGraph((s) =>
+    spacePath ? s.graphBySpace[spacePath] : undefined,
+  );
+  const hasV2Edges = (graph?.edges ?? []).some((e) => e.sourceKind === "stage" && e.sourceId === stage.slug);
+
+  /** Rewrite this stage's outgoing Stage→Stage connections as v2 EDGES: delete the ones
+   *  that left the list, upsert the ones the list has, keep each surviving edge's rule.
+   *
+   *  Positional, and the positions are the list's: `next[i]` is the i-th destination and
+   *  `outcomes[i]` its name, which is the contract `setStageNext` already had and the one
+   *  `NodeDestinations` does its arithmetic against. An edge whose position survives keeps
+   *  its `auto` / `sessionMode` / `outcome`; a destination that moved to a new position is
+   *  written fresh, because a name is positional and re-keying it onto an old edge would
+   *  put the label on the wrong hop. */
+  const writeDestinationsThroughGraph = async (
+    next: string[],
+    outcomes: (string | null)[],
+  ): Promise<void> => {
+    const store = useWorkflowGraph.getState();
+    const current = (graph?.edges ?? []).filter(
+      (e) => e.sourceKind === "stage" && e.sourceId === stage.slug,
+    );
+    const byTarget = new Map(current.map((e) => [e.targetId, e]));
+    const wanted = new Set(next);
+
+    // Removals first: a stage whose v2 edges are emptied is left IMPLICIT (its mirror
+    // keeps its next-column fallback), which is what "no destinations configured" means
+    // to `advise.rs` and to the canvas's dashed inferred edge.
+    for (const edge of current) {
+      if (!wanted.has(edge.targetId)) await store.deleteEdge(spacePath, edge.id);
+    }
+    for (let i = 0; i < next.length; i += 1) {
+      const target = next[i]!;
+      const existing = byTarget.get(target);
+      if (existing) {
+        // Surviving edge: keep its rule, move its name.
+        await store.updateEdge({
+          spacePath,
+          edgeId: existing.id,
+          outcome: outcomes[i] ?? null,
+        });
+        continue;
+      }
+      await store.upsertEdge({
+        spacePath,
+        sourceKind: "stage",
+        sourceId: stage.slug,
+        sourcePort: "out",
+        targetKind: "stage",
+        targetId: target,
+        // A first edge on a stage takes the stage's own `auto`, which is the same default
+        // `seed_default_stages` / the legacy mirror already applied.
+        auto: stage.auto,
+        outcome: outcomes[i] ?? null,
+        sessionMode: "new",
+      });
+    }
+    // `setStageAuto` wrote the column and the edges now own it, so re-read the mirror
+    // rather than leaving the two to be reconciled by whoever looks next.
+    await useWorkflowGraph.getState().load(spacePath);
   };
 
   const addDestination = async (
@@ -253,6 +335,10 @@ export function NodeSettingsBody({
     // does, and there is no reachable state that writes a destination without its slot.
     if (next === null || nextOutcomes === null) return;
     try {
+      if (hasV2Edges) {
+        await writeDestinationsThroughGraph(next, nextOutcomes);
+        return;
+      }
       await setStageNext(spacePath, stage.slug, next, nextOutcomes);
     } catch {
       // Reverted; the store's line explains it (an unknown slug or a self-loop REFUSES
@@ -270,6 +356,10 @@ export function NodeSettingsBody({
       // card that advances on the wrong claim. `NodeDestinations` owns the positional
       // arithmetic (it is the file that knows which chip was touched); this file owns the
       // verb, which is the split its header has always drawn.
+      if (hasV2Edges) {
+        await writeDestinationsThroughGraph(next, outcomes);
+        return;
+      }
       await setStageNext(spacePath, stage.slug, next, outcomes);
     } catch {
       // Reverted; see `addDestination`.

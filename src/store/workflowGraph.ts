@@ -21,6 +21,7 @@ import {
   type WorkflowGraphDto,
 } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
+import { LOOP_STOP_REASON_STOPPED } from "../lib/loopStopReason";
 import { useTasks } from "./tasks";
 
 interface WorkflowGraphState {
@@ -212,7 +213,7 @@ export const useWorkflowGraph = create<WorkflowGraphState>((set) => ({
 
   stopLoop: async (spacePath) => {
     try {
-      await closeWorkflowLoop(spacePath, "stopped_by_user");
+      await closeWorkflowLoop(spacePath, LOOP_STOP_REASON_STOPPED);
       await refreshSpace(spacePath, set, false);
     } catch (err) {
       set({ error: describeIpcError(err) });

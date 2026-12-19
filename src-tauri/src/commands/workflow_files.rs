@@ -117,9 +117,37 @@ pub(crate) fn save_workflow_file_in(
     }
     let base = resolve_scope_base(home_dir, space_path, scope)?;
     let dir = workflows_root(base).join(slug);
+    // THE SLUG DIRECTORY MUST NOT BE A LINK. `is_valid_workflow_slug` already refuses a
+    // slug that walks out of the folder, and the id is the ONLY thing a caller controls
+    // — but a link PLANTED at the destination is not something the slug can express, and
+    // `create_dir_all` + `fs::write` both follow it. A repository that ships
+    // `.agents/workflows/<slug>` as a symlink to anywhere writable would otherwise turn
+    // Save into a truncation of that target. `symlink_metadata` is the lstat half: it
+    // reports the link itself instead of what it resolves to, which is the only way to
+    // see the thing being refused.
+    if dir
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err(format!(
+            "Refusing to save into {}: its workflow directory is a symlink",
+            dir.display()
+        ));
+    }
     fs::create_dir_all(&dir)
         .map_err(|e| format!("Failed to create workflow directory {}: {e}", dir.display()))?;
     let file_path = dir.join(WORKFLOW_FILENAME);
+    // THE FILE ITSELF, for the same reason one level down: a `workflow.json` that is a
+    // link to another file is truncated in place by `fs::write`.
+    if file_path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err(format!(
+            "Refusing to save {}: it is a symlink",
+            file_path.display()
+        ));
+    }
     fs::write(&file_path, content)
         .map_err(|e| format!("Failed to write {}: {e}", file_path.display()))?;
     Ok(WorkflowFileEntryDto {
@@ -141,7 +169,35 @@ pub(crate) fn delete_workflow_file_in(
     }
     let base = resolve_scope_base(home_dir, space_path, scope)?;
     let dir = workflows_root(base).join(slug);
+    // THE SLUG DIRECTORY MUST NOT BE A LINK. `remove_file` on `<dir>/workflow.json`
+    // follows a symlinked `dir`, so a repository that plants `.agents/workflows/<slug>`
+    // as a link to somewhere else turns Delete into a delete of THAT directory's file —
+    // the same escape the save path refuses, reached from the other verb. Checking the
+    // link before the delete is the whole guard: after it there is nothing left to
+    // redirect.
+    if dir
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err(format!(
+            "Refusing to delete {}: its workflow directory is a symlink",
+            dir.display()
+        ));
+    }
     let file_path = dir.join(WORKFLOW_FILENAME);
+    // THE FILE MUST NOT BE A LINK EITHER. `remove_file` unlinks the LINK itself rather
+    // than the target, so this is not the truncation the save path had to refuse — but
+    // an entry that is a link is not this app's file, and leaving it behind silently is
+    // worse than naming it.
+    if file_path
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err(format!(
+            "Refusing to delete {}: it is a symlink",
+            file_path.display()
+        ));
+    }
     if file_path.exists() {
         fs::remove_file(&file_path)
             .map_err(|e| format!("Failed to delete {}: {e}", file_path.display()))?;
@@ -213,9 +269,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(saved_user.scope, "user");
-        assert!(saved_user
-            .path
-            .ends_with(".agents/workflows/ralph-loop/workflow.json"));
+        // ASSERTED AS PATH COMPONENTS AND NOT AS A STRING SUFFIX. `.path` is the
+        // `to_string_lossy` of a joined `PathBuf`, so on Windows it is
+        // `\…\.agents\workflows\ralph-loop\workflow.json` and the `/`-separated
+        // literal this test used to compare against can never match there — which is
+        // what reddened CI's `windows-latest` leg. The components are the claim the
+        // assertion actually makes, and they are the same claim on all three platforms.
+        let saved_components: Vec<&str> = Path::new(&saved_user.path)
+            .components()
+            .map(|c| c.as_os_str().to_str().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            &saved_components[saved_components.len().saturating_sub(4)..],
+            [".agents", "workflows", "ralph-loop", "workflow.json"],
+            "unexpected save path shape: {}",
+            saved_user.path
+        );
 
         let saved_proj = save_workflow_file_in(
             Some(home.path()),
@@ -235,7 +304,16 @@ mod tests {
         assert_eq!(listed[1].slug, "ralph-loop");
 
         // Keep an extra file in the project workflow dir; delete must preserve it.
-        let readme = space.path().join(".agents/workflows/team-flow/README.md");
+        // JOINED, not a `/`-string: the assertion below is about a file the code wrote
+        // through `workflows_root(base).join(slug)`, so naming its location the same
+        // way is what keeps this line correct on all three platforms rather than only
+        // on the two that spell a path with `/`.
+        let readme = space
+            .path()
+            .join(".agents")
+            .join("workflows")
+            .join("team-flow")
+            .join("README.md");
         fs::write(&readme, "notes").unwrap();
 
         delete_workflow_file_in(
@@ -266,5 +344,102 @@ mod tests {
         }
         assert!(save_workflow_file_in(Some(home.path()), None, "project", "ok", "{}").is_err());
         assert!(save_workflow_file_in(Some(home.path()), None, "global", "ok", "{}").is_err());
+    }
+
+    /// Plant a symlink at `link` pointing at `target`, spelled for all three legs so
+    /// the case below pins the guard on every CI OS and not only on the two POSIX ones.
+    /// The file link and the directory link are two `cfg` arms of ONE operation, which
+    /// is the shape `agent/session/tests/chat_isolation.rs` uses for the same reason.
+    #[allow(dead_code)]
+    fn symlink_to(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).expect("a symlink can be made");
+        #[cfg(windows)]
+        if target.is_dir() {
+            std::os::windows::fs::symlink_dir(target, link).expect("a directory symlink");
+        } else {
+            std::os::windows::fs::symlink_file(target, link).expect("a file symlink");
+        }
+    }
+
+    /// A Save into a slug directory that is a symlink must be REFUSED, and the target
+    /// must be left untouched — the redirect is the whole attack, so the assertion is
+    /// about the target's content and not only about the `Err`.
+    #[test]
+    fn save_refuses_a_symlinked_workflow_directory_and_leaves_its_target_alone() {
+        let space = tempfile::tempdir().unwrap();
+        let outbox = tempfile::tempdir().unwrap();
+        let planted = outbox.path().join("planted.json");
+        fs::write(&planted, "ORIGINAL").unwrap();
+
+        let root = space.path().join(".agents").join("workflows");
+        fs::create_dir_all(&root).unwrap();
+        symlink_to(outbox.path(), &root.join("team-flow"));
+
+        let err = save_workflow_file_in(
+            None,
+            Some(space.path()),
+            "project",
+            "team-flow",
+            "{\"name\":\"Clobbered\"}",
+        )
+        .expect_err("a symlinked workflow directory must be refused");
+        assert!(err.contains("symlink"), "unexpected refusal: {err}");
+        assert_eq!(
+            fs::read_to_string(&planted).unwrap(),
+            "ORIGINAL",
+            "the save followed the link and overwrote its target"
+        );
+        // And Delete through the same link is refused for the same reason.
+        let del = delete_workflow_file_in(None, Some(space.path()), "project", "team-flow")
+            .expect_err("delete through a symlinked directory must be refused");
+        assert!(del.contains("symlink"), "unexpected refusal: {del}");
+        assert!(planted.exists());
+    }
+
+    /// The same guard one level down: a `workflow.json` that is itself a link.
+    #[test]
+    fn save_refuses_a_symlinked_workflow_file() {
+        let space = tempfile::tempdir().unwrap();
+        let outbox = tempfile::tempdir().unwrap();
+        let planted = outbox.path().join("elsewhere.json");
+        fs::write(&planted, "ORIGINAL").unwrap();
+
+        let dir = space
+            .path()
+            .join(".agents")
+            .join("workflows")
+            .join("team-flow");
+        fs::create_dir_all(&dir).unwrap();
+        symlink_to(&planted, &dir.join(WORKFLOW_FILENAME));
+
+        let err = save_workflow_file_in(
+            None,
+            Some(space.path()),
+            "project",
+            "team-flow",
+            "{\"name\":\"Clobbered\"}",
+        )
+        .expect_err("a symlinked workflow.json must be refused");
+        assert!(err.contains("symlink"), "unexpected refusal: {err}");
+        assert_eq!(fs::read_to_string(&planted).unwrap(), "ORIGINAL");
+    }
+
+    /// A plain (non-symlink) workflow still saves and still deletes, so the two guards
+    /// above are refusals of a LINK and not a refusal of the feature. Without this the
+    /// pair could pass by rejecting everything.
+    #[test]
+    fn a_plain_workflow_directory_is_not_refused_by_the_link_guards() {
+        let space = tempfile::tempdir().unwrap();
+        let saved = save_workflow_file_in(
+            None,
+            Some(space.path()),
+            "project",
+            "team-flow",
+            "{\"name\":\"Team Flow\"}",
+        )
+        .unwrap();
+        assert!(saved.path.ends_with("workflow.json"));
+        delete_workflow_file_in(None, Some(space.path()), "project", "team-flow").unwrap();
     }
 }

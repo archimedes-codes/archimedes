@@ -247,6 +247,6 @@ describe("WorkflowsCanvas v2 — edge rules, Action nodes, and Ralph loop", () =
     expect(banner.textContent).toContain("$0.42");
 
     fireEvent.click(screen.getByRole("button", { name: /Stop loop/i }));
-    expect(mockCloseWorkflowLoop).toHaveBeenCalledWith(SPACE, "stopped_by_user");
+    expect(mockCloseWorkflowLoop).toHaveBeenCalledWith(SPACE, "stopped");
   });
 });

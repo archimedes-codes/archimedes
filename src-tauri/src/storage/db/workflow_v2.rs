@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use super::rows::{stage_row_from, STAGE_COLUMNS};
 use super::stages::seed_default_stages;
-use super::{BoardError, Db, StageRow};
+use super::{BoardError, Db, FieldPatch, StageRow};
 
 // THE LOOP-RUN SUBJECT LIVES IN ITS OWN SIBLING — [`workflow_v2_loop`], ADR 0113's
 // split on a subject boundary rather than on a table. The three rows below are
@@ -28,7 +28,9 @@ use super::{BoardError, Db, StageRow};
 // two-hop widening in `storage/mod.rs` (`pub use db::workflow_v2::{…}`) is what makes
 // `crate::storage::WorkflowLoopRunRow` lib API, and `commands/workflow_v2.rs` and
 // `tests/workflow_v2.rs` import through this path too.
-pub use super::workflow_v2_loop::{LoopStepVerdict, PullNextConfig, WorkflowLoopRunRow};
+pub use super::workflow_v2_loop::{
+    LoopStepVerdict, PullNextConfig, WorkflowLoopRunRow, STOP_REASON_STOPPED,
+};
 
 pub const SESSION_MODE_NEW: &str = "new";
 pub const SESSION_MODE_KEEP: &str = "keep";
@@ -74,10 +76,17 @@ CREATE TABLE IF NOT EXISTS workflow_loop_runs (
     consecutive_failures INTEGER NOT NULL DEFAULT 0,
     total_steps INTEGER NOT NULL DEFAULT 0,
     total_cost_usd REAL,
-    stop_reason TEXT
+    stop_reason TEXT,
+    stopped_by_user INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_loop_runs_open
     ON workflow_loop_runs(space_path) WHERE finished_at IS NULL;
+
+-- Lazy column, added by `init_schema`'s `pragma_table_info` guard below rather than
+-- here: `CREATE TABLE IF NOT EXISTS` does not re-run on an existing database, so a
+-- column declared only in the DDL never reaches a database this version opened first.
+-- `stopped_by_user` is what makes "Stop loop" STICK: closing the open row is not
+-- enough, because the next Pull next step finds no open row and opens a new one.
 "#;
 
 pub(super) fn init_schema(conn: &Connection) -> Result<(), super::DbError> {
@@ -89,6 +98,20 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), super::DbError> {
     )?;
     if has_tags == 0 {
         conn.execute_batch("ALTER TABLE tasks ADD COLUMN tags TEXT")?;
+    }
+    // THE SAME LAZY-COLUMN GUARD for `workflow_loop_runs.stopped_by_user`, which the
+    // DDL above cannot deliver to a database that already exists (`CREATE TABLE IF NOT
+    // EXISTS` is a no-op on one).
+    let has_stopped: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('workflow_loop_runs') \
+         WHERE name = 'stopped_by_user'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_stopped == 0 {
+        conn.execute_batch(
+            "ALTER TABLE workflow_loop_runs ADD COLUMN stopped_by_user INTEGER NOT NULL DEFAULT 0",
+        )?;
     }
     Ok(())
 }
@@ -243,14 +266,45 @@ const EDGE_SELECT: &str = "id, space_path, source_kind, source_id, source_port, 
     target_kind, target_id, sort_order, auto, outcome, session_mode";
 const ACTION_SELECT: &str = "id, space_path, kind, label, config_json, position_x, position_y";
 
-/// Lazy migration: if a Space has zero `workflow_edges` rows and zero `workflow_actions`
-/// rows, materialize edges from any configured `stages.next_slugs` / `next_outcomes` /
-/// `auto` / destination `on_enter`. Unconfigured Stages (`next_slugs IS NULL`) stay
-/// implicit until the user edits them.
+/// Lazy migration: if a Space has never been given a v2 graph, materialize edges from any
+/// configured `stages.next_slugs` / `next_outcomes` / `auto` / destination `on_enter`.
+/// Unconfigured Stages (`next_slugs IS NULL`) stay implicit until the user edits them.
+///
+/// ## WHY "NEVER GIVEN" IS A FLAG AND NOT A COUNT OF ROWS
+///
+/// The predicate used to be `zero workflow_edges rows AND zero workflow_actions rows`, and
+/// that reading cannot tell a Space that was never configured from one whose graph was
+/// EMPTIED — and the two need opposite answers, because the seed READS the very columns it
+/// would be re-populating. Two visible consequences of the count:
+///
+///  - Deleting a stage's last edge did not remove the transition. The mirror went to
+///    `next_slugs = NULL` (implicit, the correct mirror for an edge-less stage), the next
+///    `get_workflow_graph` saw zero rows, re-seeded from that column, and the edge came
+///    BACK. The delete reported success and the graph was unchanged.
+///  - A v1 workflow file imported into a Space re-created the edges the import had just
+///    replaced, from the mirror those very edges had written.
+///
+/// The flag is `stages.graph_mirrored`, and it lives on the row the seed ALREADY reads for
+/// the reason above: the predicate has to be answerable from the same table it is about to
+/// write, and it has to be writable by EVERY graph write and not only by
+/// `replace_workflow_graph` — the first edge a Space ever gets is an `upsert`, and a
+/// Space whose first graph write is an upsert must not have its edges re-seeded out from
+/// under it on the next read. A Space with the flag at 0 and no configuration still seeds,
+/// which is the migration this has always been.
 pub(super) fn ensure_workflow_edges_seeded_on(
     conn: &Connection,
     space_path: &str,
 ) -> Result<(), BoardError> {
+    let built: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(graph_mirrored), 0) FROM stages WHERE space_path = ?1",
+            params![space_path],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if built != 0 {
+        return Ok(());
+    }
     let existing_edges: i64 = conn.query_row(
         "SELECT COUNT(*) FROM workflow_edges WHERE space_path = ?1",
         params![space_path],
@@ -293,6 +347,16 @@ pub(super) fn ensure_workflow_edges_seeded_on(
                 SESSION_MODE_NEW
             };
             let id = format!("edg_{}", Uuid::new_v4());
+            // THE FLAG IS STAMPED BY THE SEED ITSELF, AND THAT IS THE WHOLE FIX FOR A
+            // SEED THAT RE-RAN. The materialized edge is the mirror of this Stage's
+            // `next_slugs`, so the Stage is now mirrored and the predicate above must not
+            // answer again for it. Without this the seed re-ran on every read that found
+            // the graph empty — it re-inserted the SAME edge from the SAME column, so a
+            // delete could never stick and an empty replacement graph came back full.
+            conn.execute(
+                "UPDATE stages SET graph_mirrored = 1 WHERE space_path = ?1 AND slug = ?2",
+                params![space_path, stage.slug],
+            )?;
             conn.execute(
                 "INSERT INTO workflow_edges \
                  (id, space_path, source_kind, source_id, source_port, target_kind, target_id, \
@@ -365,12 +429,89 @@ pub(super) fn action_by_id_on(
 /// Syncs `stages.next_slugs`, `stages.next_outcomes`, and `stages.auto` from
 /// `workflow_edges` for one stage so existing board reads, Strict-workflow drag
 /// checks, and Task card launch buttons stay in lockstep with v2 edges.
+///
+/// TWO RULES THIS FUNCTION OWNS ALONE, both because the mirror is the only thing three
+/// other readers can see:
+///
+///  1. **An implicit stage is never rewritten.** A stage saved with no explicit v2 edges
+///     keeps its next-column fallback (`next_slugs = NULL`, ADR 0099's `sort_order + 1`).
+///     Writing `[]` over it — which is what a plain rewrite does for a stage with no
+///     outgoing edges — turns "not configured, fall through to the next column" into
+///     "configured, leads nowhere", and the canvas draws the two differently (the
+///     inferred edge is dashed and the `[]` case draws NOTHING). That is what a
+///     `replace_workflow_graph` over a MIXED graph used to do: every implicit stage in
+///     the Space lost its fallback on import.
+///  2. **`auto` is recomputed from the edges the stage HAS.** `stages.auto` is the
+///     derived "does this stage continue by itself" and the edges are its source, so a
+///     stage whose edges are all gone has no basis for the flag and the mirror clears it.
+///     What must NOT happen is the flag being cleared by a write that never mentioned it:
+///     `update_workflow_edge` re-syncs the mirror to publish a changed `outcome`, and an
+///     `auto: false` there means "this field was not supplied", not "turn it off" — the
+///     same collapse `FieldPatch` exists to remove on the columns that can express it.
 fn sync_stage_mirror_on(
     conn: &Connection,
     space_path: &str,
     stage_slug: &str,
 ) -> Result<(), BoardError> {
     let edges = edges_from_source_on(conn, space_path, "stage", stage_slug)?;
+    // RULE 1's read: the stored mirror, so "was this stage explicit?" is answered from
+    // the row rather than inferred from the edge list.
+    //
+    // THE READ IS TAKEN EVEN WHEN THERE ARE NO EDGES, and not only to answer that
+    // question: `stages.auto`'s provenance is one rule below, and that rule needs the
+    // stored flag whether or not anything is being mirrored.
+    let stored: Option<(Option<String>, Option<String>, bool)> = conn
+        .query_row(
+            "SELECT next_slugs, next_outcomes, auto FROM stages \
+             WHERE space_path = ?1 AND slug = ?2",
+            params![space_path, stage_slug],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)),
+        )
+        .optional()?;
+
+    // ── RULE 1, and it has TWO halves because the two states are different writes ──
+    //
+    // A stage with no outgoing edges has two possible stored mirrors, and only one of them
+    // is "unconfigured":
+    //
+    //  - `next_slugs IS NULL` — never configured, or already reset. Leave it. This is the
+    //    all-`Keep` case and the whole reason a delete does not resurrect itself through
+    //    the seed.
+    //  - `next_slugs = '[]'` — CONFIGURED AND EMPTY, which is a real state: a stage that
+    //    has v2 edges elsewhere and deliberately none of its own, or one whose last edge
+    //    was removed through a payload that wrote `[]` directly. It has to be CLEARED, or
+    //    the stage stays a dead end forever and `advise.rs` keeps answering
+    //    `no_next_stage` for a column the graph now says nothing about.
+    //
+    // So the reset is conditional on the column actually holding `[]`, which is exactly
+    // the state the old unconditional rewrite produced and the state that must not
+    // survive an edge removal.
+    if edges.is_empty() {
+        // "Configured empty" is a JSON array of ZERO strings, and the test for it is the
+        // parse and not a string compare: `Some("[]")` is the state, `None` is
+        // unconfigured, and `Some("[\"x\"]")` is configured WITH a destination. A
+        // `raw == "[]"` compare would read the third as the first and delete a real
+        // transition — which is the same class of mistake as reading `[]` as
+        // "unconfigured" in the first place.
+        let configured_empty = stored
+            .as_ref()
+            .and_then(|(slugs, _, _)| slugs.as_deref())
+            .is_some_and(|raw| {
+                serde_json::from_str::<Vec<String>>(raw).is_ok_and(|v| v.is_empty())
+            });
+        conn.execute(
+            "UPDATE stages SET \
+             next_slugs = CASE WHEN ?3 THEN NULL ELSE next_slugs END, \
+             next_outcomes = CASE WHEN ?3 THEN NULL ELSE next_outcomes END, \
+             graph_mirrored = 1 \
+             WHERE space_path = ?1 AND slug = ?2",
+            params![space_path, stage_slug, configured_empty],
+        )?;
+        // The `auto` flag is untouched in BOTH arms: it is the person's "Continue when
+        // finished", and removing an edge is not a request to switch it off.
+        return Ok(());
+    }
+
     let mut next_slugs: Vec<String> = Vec::new();
     let mut next_outcomes: Vec<Option<String>> = Vec::new();
     let mut any_auto = false;
@@ -404,8 +545,16 @@ fn sync_stage_mirror_on(
     } else {
         None
     };
+    // `graph_mirrored = 1` rides on this one statement, and that is what retires the
+    // lazy seed for the Space: the mirror has now been written FROM edges, so
+    // `ensure_workflow_edges_seeded_on` must never read `stages.next_slugs` as
+    // configuration again. It is stamped here rather than in `replace_workflow_graph`
+    // because the FIRST graph write a Space can receive is an `upsert_workflow_edge`, and
+    // a Space whose first write is an upsert must not have its edges re-seeded on the next
+    // read.
     conn.execute(
-        "UPDATE stages SET next_slugs = ?1, next_outcomes = ?2, auto = ?3 \
+        "UPDATE stages SET next_slugs = ?1, next_outcomes = ?2, auto = ?3, \
+         graph_mirrored = 1 \
          WHERE space_path = ?4 AND slug = ?5",
         params![
             slugs_json,
@@ -415,6 +564,36 @@ fn sync_stage_mirror_on(
             stage_slug
         ],
     )?;
+    Ok(())
+}
+
+/// Re-syncs the mirror of every stage an ACTION's edges touch.
+///
+/// WHY AN ACTION'S OUTPUTS MOVE A STAGE'S MIRROR: a stage wired to a `Then` node has its
+/// destination mirrored THROUGH that node (`sync_stage_mirror_on`'s `sequence` arm), so
+/// adding or removing one of the action's outputs changes what the stage points at — and
+/// nothing used to re-run the mirror, leaving `next_slugs = []` behind an edge the canvas
+/// and the advice both resolve. Card buttons and Strict-workflow drags read the MIRROR,
+/// so they refused a move the picture clearly allowed.
+///
+/// `pub(super)` because the loop-run sibling's callers and `advise.rs` both read the
+/// mirror through the same three readers.
+pub(super) fn sync_stages_pointing_at_action_on(
+    conn: &Connection,
+    space_path: &str,
+    action_id: &str,
+) -> Result<(), BoardError> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT source_id FROM workflow_edges \
+         WHERE space_path = ?1 AND source_kind = 'stage' \
+         AND target_kind = 'action' AND target_id = ?2",
+    )?;
+    let stages = stmt
+        .query_map(params![space_path, action_id], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for slug in stages {
+        sync_stage_mirror_on(conn, space_path, &slug)?;
+    }
     Ok(())
 }
 
@@ -502,6 +681,32 @@ impl Db {
             }
         }
 
+        // A `Then` node whose output is ANOTHER `Then` node is refused, and the reason is
+        // that the runtime does not follow it. `advise.rs` resolves a Then's outputs to
+        // exactly one Stage destination and at most one `pull_next` follow-up, so a
+        // Then → Then edge is a connection the canvas DRAWS and the advice SILENTLY
+        // DROPS: the card looks wired to a second action and no step ever reaches it. A
+        // refused write with a sentence is the honest answer to a graph shape that cannot
+        // execute — the alternative is the "reports success for a call that did something
+        // else" class ADR 0079 rejects.
+        //
+        // The chain a Then CAN own is `Then → {Stage, Pull next}`, which is what
+        // `sync_stage_mirror_on`'s mirror and `advise.rs`'s resolution both assume.
+        if source_kind == "action" && target_kind == "action" {
+            if let Some(action) = action_by_id_on(&guard, space_path, source_id)? {
+                if action.kind == ACTION_KIND_SEQUENCE {
+                    if let Some(target) = action_by_id_on(&guard, space_path, target_id)? {
+                        if target.kind == ACTION_KIND_SEQUENCE {
+                            return Err(BoardError::InvalidWorkflow(
+                                "A Then (Sequence) node cannot connect to another Then node — the advance runtime resolves a Then to one Stage and at most one Pull next, so a Then → Then step would never run."
+                                    .to_string(),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
         let edge_id = id
             .map(str::to_string)
             .unwrap_or_else(|| format!("edg_{}", Uuid::new_v4()));
@@ -563,6 +768,12 @@ impl Db {
         if source_kind == "stage" {
             sync_stage_mirror_on(&guard, space_path, source_id)?;
         }
+        // RULE 2 OF `sync_stage_mirror_on`: an edge landing ON an action moves the mirror
+        // of every stage that points at it, because the stage's destination is resolved
+        // THROUGH the action.
+        if target_kind == "action" {
+            sync_stages_pointing_at_action_on(&guard, space_path, target_id)?;
+        }
 
         let row = guard.query_row(
             &format!("SELECT {EDGE_SELECT} FROM workflow_edges WHERE id = ?1"),
@@ -572,12 +783,22 @@ impl Db {
         Ok(row)
     }
 
+    /// Updates an edge's rule fields.
+    ///
+    /// `outcome` is a [`FieldPatch`] AND NOT AN `Option<Option<&str>>`, and the reason
+    /// is the one `commands/tasks.rs::patch_field` documents for the board: Tauri
+    /// deserializes an ABSENT key and an explicit `null` into the SAME `None`, so an
+    /// `Option<Option<_>>` parameter cannot express the third state below this point.
+    /// "Always (default)" on an edge sends `outcome: null`, which arrived as outer
+    /// `None`, which the old body read as KEEP — so clearing a condition was impossible
+    /// and the panel's own button silently did nothing. [`FieldPatch::Keep`] is now
+    /// reachable only from an absent key, and [`FieldPatch::Clear`] from an explicit one.
     pub fn update_workflow_edge(
         &self,
         space_path: &str,
         edge_id: &str,
         auto: Option<bool>,
-        outcome: Option<Option<&str>>,
+        outcome: FieldPatch<'_>,
         session_mode: Option<&str>,
     ) -> Result<WorkflowEdgeRow, BoardError> {
         if let Some(m) = session_mode {
@@ -596,12 +817,22 @@ impl Db {
             .ok_or_else(|| BoardError::InvalidWorkflow(format!("edge `{edge_id}` not found")))?;
 
         let new_auto = auto.unwrap_or(current.auto);
-        let new_outcome = match outcome {
-            Some(inner) => inner
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string),
-            None => current.outcome.clone(),
+        // `Set("")` is a CLEAR and not an empty-string outcome: the wire's only spelling
+        // of "no condition" is an empty or null value, and the panel sends `""` from its
+        // own "Always (default)" chip. Storing `Some("")` would keep the column
+        // non-null while making every `outcome` comparison miss, which is the same
+        // defect one column over.
+        let new_outcome = match &outcome {
+            FieldPatch::Set(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            }
+            FieldPatch::Clear => None,
+            FieldPatch::Keep => current.outcome.clone(),
         };
         let new_mode = session_mode
             .map(str::to_string)
@@ -641,6 +872,17 @@ impl Db {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
+        // THE TARGET TOO, and not only the source: removing an edge that landed ON an
+        // action changes what the stages pointing at that action mirror (the destination
+        // is resolved THROUGH the action), so the delete has to re-sync them as well.
+        let target_action: Option<String> = guard
+            .query_row(
+                "SELECT target_id FROM workflow_edges \
+                 WHERE space_path = ?1 AND id = ?2 AND target_kind = 'action'",
+                params![space_path, edge_id],
+                |r| r.get(0),
+            )
+            .optional()?;
         guard.execute(
             "DELETE FROM workflow_edges WHERE space_path = ?1 AND id = ?2",
             params![space_path, edge_id],
@@ -649,6 +891,9 @@ impl Db {
             if kind == "stage" {
                 sync_stage_mirror_on(&guard, space_path, &src_id)?;
             }
+        }
+        if let Some(action_id) = target_action {
+            sync_stages_pointing_at_action_on(&guard, space_path, &action_id)?;
         }
         Ok(())
     }
@@ -682,23 +927,33 @@ impl Db {
         Ok(row)
     }
 
+    /// Updates an action's label and config.
+    ///
+    /// `label` is a [`FieldPatch`] for exactly the reason [`Self::update_workflow_edge`]'s
+    /// `outcome` is: an `Option<Option<&str>>` cannot see the difference between an
+    /// absent key and an explicit `null`, so a blanking label arrived as KEEP.
     pub fn update_workflow_action(
         &self,
         space_path: &str,
         action_id: &str,
-        label: Option<Option<&str>>,
+        label: FieldPatch<'_>,
         config_json: Option<&str>,
     ) -> Result<WorkflowActionRow, BoardError> {
         let guard = self.conn.lock().expect("db mutex poisoned");
         let current = action_by_id_on(&guard, space_path, action_id)?.ok_or_else(|| {
             BoardError::InvalidWorkflow(format!("action `{action_id}` not found"))
         })?;
-        let new_label = match label {
-            Some(inner) => inner
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string),
-            None => current.label,
+        let new_label = match &label {
+            FieldPatch::Set(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(trimmed.to_string())
+                }
+            }
+            FieldPatch::Clear => None,
+            FieldPatch::Keep => current.label,
         };
         let new_config = config_json
             .map(str::to_string)
@@ -844,6 +1099,16 @@ impl Db {
         )?;
         tx.execute(
             "DELETE FROM workflow_actions WHERE space_path = ?1",
+            params![space_path],
+        )?;
+        // THE STOP IS CLEARED HERE AND ONLY HERE. A user who rewires the Space's graph is
+        // starting over, and a `stopped_by_user` row that outlived the graph it stopped
+        // would be a loop nobody can restart from the canvas: `step_workflow_loop` reads
+        // that row before it reads the graph, so the refusal would survive the very edit
+        // meant to undo it. Closing a loop is NOT a restart (`close_workflow_loop`
+        // documents the OR); replacing the graph is.
+        tx.execute(
+            "DELETE FROM workflow_loop_runs WHERE space_path = ?1 AND stopped_by_user = 1",
             params![space_path],
         )?;
 

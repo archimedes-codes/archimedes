@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tauri::State;
 
 use crate::storage::{
-    Db, LoopStepVerdict, WorkflowActionInput, WorkflowActionRow, WorkflowEdgeInput,
+    Db, FieldPatch, LoopStepVerdict, WorkflowActionInput, WorkflowActionRow, WorkflowEdgeInput,
     WorkflowEdgeRow, WorkflowGraphRow, WorkflowLoopRunRow,
 };
 
@@ -71,12 +71,21 @@ pub async fn update_workflow_edge(
     db: State<'_, Arc<Db>>,
 ) -> Result<WorkflowEdgeRow, String> {
     run_db(&db, move |db| {
-        let outcome_ref = outcome.as_ref().map(|inner| inner.as_deref());
+        // OWNED, then borrowed: `outcome` is MOVED into this closure, so a patch
+        // borrowed from the `value` inside its arm would borrow a local that dies at the
+        // end of the arm. `Set` carries a `&str`, so the string has to outlive the patch
+        // — and the only thing here that can is a binding declared beside it.
+        let owned_outcome = outcome;
+        let outcome_patch = match &owned_outcome {
+            Some(Some(value)) => FieldPatch::Set(value),
+            Some(None) => FieldPatch::Clear,
+            None => FieldPatch::Keep,
+        };
         db.update_workflow_edge(
             &space_path,
             &edge_id,
             auto,
-            outcome_ref,
+            outcome_patch,
             session_mode.as_deref(),
         )
     })
@@ -125,8 +134,13 @@ pub async fn update_workflow_action(
     db: State<'_, Arc<Db>>,
 ) -> Result<WorkflowActionRow, String> {
     run_db(&db, move |db| {
-        let label_ref = label.as_ref().map(|inner| inner.as_deref());
-        db.update_workflow_action(&space_path, &action_id, label_ref, config_json.as_deref())
+        let owned_label = label;
+        let label_patch = match &owned_label {
+            Some(Some(value)) => FieldPatch::Set(value),
+            Some(None) => FieldPatch::Clear,
+            None => FieldPatch::Keep,
+        };
+        db.update_workflow_action(&space_path, &action_id, label_patch, config_json.as_deref())
     })
     .await
 }
@@ -179,6 +193,7 @@ pub async fn update_task_session_stage(
 pub async fn step_workflow_loop(
     space_path: String,
     action_id: String,
+    origin_task_id: Option<String>,
     cost_delta_usd: Option<f64>,
     running_session_ids: Vec<String>,
     db: State<'_, Arc<Db>>,
@@ -187,6 +202,7 @@ pub async fn step_workflow_loop(
         db.step_workflow_loop(
             &space_path,
             &action_id,
+            origin_task_id.as_deref(),
             cost_delta_usd,
             &running_session_ids,
         )

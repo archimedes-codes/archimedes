@@ -42,6 +42,18 @@ export async function createWorkflowActionNode(params: {
     sourceKind: WorkflowEndpointKind;
     sourcePort: string;
   };
+  /**
+   * The v2 edge the quick-add was opened FROM, when it was opened from an existing
+   * connection (`handleSpliceEdge`). Inserting an action on a connection is a
+   * remove-and-reconnect: the original edge must be DELETED, the source re-pointed at
+   * the new action, and the action re-pointed at the original destination — carrying
+   * the original's `auto` / `outcome` / `sessionMode` so the splice does not silently
+   * reset a rule the person had configured. Without it the insert merely ADDED an
+   * outgoing edge and left the old connection in place.
+   *
+   * The sequence is the one `createQuickAddStage` already runs for a new stage.
+   */
+  spliceFrom?: WorkflowEdgeDto;
 }): Promise<WorkflowActionDto> {
   const action = await useWorkflowGraph.getState().createAction({
     spacePath: params.spacePath,
@@ -52,6 +64,10 @@ export async function createWorkflowActionNode(params: {
     positionY: params.pos?.y ?? null,
   });
   if (params.connectFrom) {
+    const spliced = params.spliceFrom;
+    if (spliced) {
+      await useWorkflowGraph.getState().deleteEdge(params.spacePath, spliced.id);
+    }
     await useWorkflowGraph.getState().upsertEdge({
       spacePath: params.spacePath,
       sourceKind: params.connectFrom.sourceKind,
@@ -59,10 +75,25 @@ export async function createWorkflowActionNode(params: {
       sourcePort: params.connectFrom.sourcePort,
       targetKind: "action",
       targetId: action.id,
-      auto: true,
-      outcome: null,
-      sessionMode: "new",
+      // A fresh edge is `auto` (the quick-add path's own default); a SPLICE inherits the
+      // connection it was inserted into, which is what the person configured it to be.
+      auto: spliced ? spliced.auto : true,
+      outcome: spliced?.outcome ?? null,
+      sessionMode: spliced?.sessionMode ?? "new",
     });
+    if (spliced) {
+      await useWorkflowGraph.getState().upsertEdge({
+        spacePath: params.spacePath,
+        sourceKind: "action",
+        sourceId: action.id,
+        sourcePort: "out",
+        targetKind: spliced.targetKind,
+        targetId: spliced.targetId,
+        auto: spliced.auto,
+        outcome: null,
+        sessionMode: spliced.sessionMode,
+      });
+    }
   }
   return action;
 }

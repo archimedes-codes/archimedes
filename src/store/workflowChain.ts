@@ -13,7 +13,7 @@ import {
 import type { CostUpdatePayload } from "./interactive";
 import { useInteractive } from "./interactive";
 import { useSessions } from "./sessions";
-import type { TaskLaunchOutcome } from "./taskLaunch";
+import { launchTaskSession, type TaskLaunchOutcome } from "./taskLaunch";
 
 /**
  * The **auto-advance chain** — the runtime a `stages.auto` column is the switch for.
@@ -412,6 +412,11 @@ export async function advanceWorkflowChainOnSettle(
     settle.costBeforeTurnUsd,
     sessionCostFigure(settle.sessionId),
   );
+  // The loop's ceiling is charged the SETTLE figure and the CARD IDENTITY, and the card
+  // identity is where the whole-task-run spend comes from: Rust reads `tasks.cost_usd`
+  // for that card and folds it into the loop's counter exactly once. Nothing on this side
+  // snapshots the card's figure, so there is nothing here to double-charge and no
+  // second field for a test fixture to guess.
 
   // ── 1. Only a turn that FINISHED settles a chain. A WHITELIST, never
   // `reason !== "cancelled"`: `max_tokens` is the provider cutting a reply off and
@@ -500,8 +505,25 @@ export async function advanceWorkflowChainOnSettle(
       spacePath: settle.spacePath,
       actionId: advice.followUpActionId,
       originSessionId: settle.sessionId,
+      // THE CARD IDENTITY, which is what lets Rust charge the loop the WHOLE task-run's
+      // spend rather than the one turn this Session just spent. Without it the ceiling is
+      // judged against a counter that only ever sees the turns whose Session happened to
+      // settle here — a loop of `new` handoffs records one turn per step and passes its
+      // cumulative ceiling having recorded almost nothing.
+      originTaskId: settle.task.id,
       costDeltaUsd,
-      launchPulledTask: async (_sp, _pulledTask, dest) => settle.launch(dest),
+      // THE PULLED TASK, and not `settle`. This used to ignore both the task
+      // `stepWorkflowLoop` returned and the catalogs it was handed, and close over
+      // `settle.launch(dest)` — a callback that acts on the task that just FINISHED. A
+      // direct Stage → Pull next connection therefore moved or relaunched the old task
+      // and left the selected backlog task untouched, while the transcript claimed a pull.
+      //
+      // `launchTaskSession(sp, pulledTask, dest, cats, { select: false })` is the call the
+      // launch path already makes for the same handoff (`taskLaunch.ts`, the
+      // `supplied.launches === false` arm): the PULLED card moves and starts, and the
+      // settling card is not disturbed.
+      launchPulledTask: (sp, pulledTask, dest, cats) =>
+        launchTaskSession(sp, pulledTask, dest, cats, { select: false }),
     });
     return;
   }

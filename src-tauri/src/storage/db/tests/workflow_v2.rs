@@ -6,7 +6,7 @@ use crate::storage::db::workflow_v2::{
     WorkflowActionInput, WorkflowEdgeInput, WorkflowGraphRow, ACTION_KIND_PULL_NEXT,
     ACTION_KIND_SEQUENCE, SESSION_MODE_COMPACT, SESSION_MODE_KEEP, SESSION_MODE_NEW,
 };
-use crate::storage::{Db, StageRow};
+use crate::storage::{Db, FieldPatch, StageRow, STOP_REASON_STOPPED};
 
 fn open_seeded_db() -> (tempfile::TempDir, Db, String) {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -49,7 +49,7 @@ fn edge_rules_round_trip_and_sync_stage_mirror() {
             &space,
             &edge.id,
             Some(false),
-            Some(Some("done")),
+            FieldPatch::Set("done"),
             Some(SESSION_MODE_KEEP),
         )
         .expect("update edge");
@@ -57,12 +57,56 @@ fn edge_rules_round_trip_and_sync_stage_mirror() {
     assert_eq!(updated.outcome.as_deref(), Some("done"));
     assert_eq!(updated.session_mode, SESSION_MODE_KEEP);
 
+    // THE THIRD STATE, and it is the one the wire could not reach before: an explicit
+    // `null` from the client is a CLEAR and an absent key is a KEEP. `Some(None)` is the
+    // patch the command layer now builds from an explicit `outcome: null`, so "Always
+    // (default)" on a connection that HAD a condition clears it instead of leaving it
+    // set. The `Keep` arm is the second half of the pair and is asserted beside it —
+    // one arm alone would pass on a body that always cleared.
+    let cleared = db
+        .update_workflow_edge(&space, &edge.id, None, FieldPatch::Clear, None)
+        .expect("clear edge outcome");
+    assert_eq!(cleared.outcome, None);
+    assert!(!cleared.auto, "an absent `auto` must not touch the column");
+
+    let kept = db
+        .update_workflow_edge(&space, &edge.id, None, FieldPatch::Keep, None)
+        .expect("keep edge outcome");
+    assert_eq!(kept.outcome, None);
+
     db.delete_workflow_edge(&space, &edge.id)
         .expect("delete edge");
     let graph = db
         .get_workflow_graph(&space)
         .expect("get graph after delete");
     assert!(graph.edges.is_empty());
+
+    // ── THE MIRROR HALF, which is the half this test did not use to assert and the half
+    // the v1/v2 coexistence findings are about. `research`'s ONLY edge is gone, so what
+    // may the mirror say?
+    //
+    // NOT `[]`. That is the defect: `[]` is "configured, leads nowhere", which is what the
+    // canvas's dead-end warning and `advise.rs`'s `no_next_stage` both key off, so writing
+    // it over a stage the graph says nothing about manufactures a dead end the user never
+    // asked for. The mirror here is UNTOUCHED, which is the all-`Keep` case
+    // `sync_stage_mirror_on` now owns.
+    //
+    // What it DOES do is retire the lazy seed, and THAT is the assertion with teeth:
+    // `ensure_workflow_edges_seeded_on` used to re-materialize edges from `stages` on every
+    // read that found the graph empty, so this edge came BACK and the delete had no effect
+    // on the graph at all. Asserted as the graph read below rather than as the column,
+    // because "the column is unchanged" is true whether or not the seed is retired and only
+    // the graph can tell the two apart.
+    let after = db
+        .get_workflow_graph(&space)
+        .expect("graph after the delete");
+    assert!(
+        after.edges.is_empty(),
+        "the deleted edge must not come back through the lazy seed — it re-materializes \
+         from `stages` while the Space looks un-mirrored, and that made this delete a no-op \
+         on the graph. graph_mirrored is what retires it."
+    );
+    assert!(after.actions.is_empty());
 }
 
 #[test]
@@ -236,7 +280,7 @@ fn step_workflow_loop_pulls_in_order_and_respects_bounds() {
         .expect("t2");
 
     let v1 = db
-        .step_workflow_loop(&space, &pull.id, Some(0.5), &[])
+        .step_workflow_loop(&space, &pull.id, None, Some(0.5), &[])
         .expect("step 1");
     assert!(v1.pull);
     assert_eq!(
@@ -250,10 +294,124 @@ fn step_workflow_loop_pulls_in_order_and_respects_bounds() {
 
     // Second step hits maxTasks = 2 (tasks_completed becomes 2 >= 2) and closes loop.
     let v2 = db
-        .step_workflow_loop(&space, &pull.id, Some(0.5), &[])
+        .step_workflow_loop(&space, &pull.id, None, Some(0.5), &[])
         .expect("step 2");
     assert!(!v2.pull);
     assert_eq!(v2.stop_reason.as_deref(), Some("max_tasks"));
+}
+
+/// THE STOP THAT STICKS. `close_workflow_loop` had only ever CLOSED the open row, and a
+/// closed row is exactly what `step_workflow_loop` reads as "no run here" — so the next
+/// Pull next step opened a NEW run, resumed the loop, and reset its counters. Three
+/// arms, and the third is the one that found a second hole while this was written:
+///
+///  1. a user stop makes the next step refuse, on the SAME run and not a fresh one;
+///  2. a stop survives a LATER close on the same run — `close_workflow_loop` only
+///     touches OPEN rows, so a bound closing a stopped-and-still-open run must not
+///     write `stopped_by_user = 0` back over the 1;
+///  3. the STOP IS CLEARED by replacing the Space's graph, and that is the restart —
+///     asserted as a refusal-then-pull pair, because "any stopped row blocks forever"
+///     would pass arm 1 and leave no way back to a running loop. The bound close in arm 2
+///     is what proves the flag is OR'd rather than overwritten.
+#[test]
+fn a_user_stop_blocks_the_next_step_and_a_bound_close_does_not() {
+    let (_dir, db, space) = open_seeded_db();
+    let pull = db
+        .create_workflow_action(
+            &space,
+            ACTION_KIND_PULL_NEXT,
+            Some("Ralph loop"),
+            r#"{"sourceStageSlug":"backlog","targetStageSlug":"research","maxTasks":5}"#,
+            None,
+        )
+        .expect("create pull_next");
+    db.create_task(&space, "First", None, Some("backlog"))
+        .expect("task");
+
+    // One real step, so the run exists and is open.
+    let first = db
+        .step_workflow_loop(&space, &pull.id, None, None, &[])
+        .expect("step 1");
+    assert!(first.pull);
+    let run_id = first
+        .loop_run
+        .as_ref()
+        .expect("a step carries its run")
+        .id
+        .clone();
+
+    // ── arm 1: the user stops it ──────────────────────────────────────────────
+    db.close_workflow_loop(&space, STOP_REASON_STOPPED)
+        .expect("stop the loop");
+    let stopped = db
+        .step_workflow_loop(&space, &pull.id, None, None, &[])
+        .expect("step after a stop");
+    assert!(
+        !stopped.pull,
+        "a step after a user stop must not pull — the loop would resume"
+    );
+    assert_eq!(stopped.stop_reason.as_deref(), Some(STOP_REASON_STOPPED));
+    // The refusal names the SAME run rather than opening a second one, so the counters
+    // the person can see are the counters the stop acted on.
+    assert_eq!(
+        stopped.loop_run.as_ref().map(|r| r.id.as_str()),
+        Some(run_id.as_str())
+    );
+    assert!(
+        stopped.loop_run.as_ref().is_some_and(|r| r.stopped_by_user),
+        "the refusal must carry the stopped run"
+    );
+
+    // ── arm 2: the stop survives a later close on the SAME run ────────────────
+    //
+    // Reopened by hand so a second close has an open row to act on — the shape a bound
+    // tripping on an already-stopped-but-not-yet-closed run produces.
+    db.close_workflow_loop(&space, "cost_ceiling")
+        .expect("re-close with a bound reason");
+    db.close_workflow_loop(&space, STOP_REASON_STOPPED)
+        .expect("stop again");
+    let still_stopped = db
+        .step_workflow_loop(&space, &pull.id, None, None, &[])
+        .expect("step after a bound close over a stop");
+    assert!(
+        !still_stopped.pull,
+        "a bound close landing on a user-stopped run must not un-stop it"
+    );
+
+    // ── arm 3: REPLACING THE GRAPH clears the stop, and that is the restart ───────
+    //
+    // The honest restart, because nothing else in this schema is one: `close_workflow_loop`
+    // OR's the flag on purpose (arm 2), so the route back to a running loop is the user
+    // rewiring the Space — `replace_workflow_graph` deletes the stopped row inside its own
+    // transaction. Asserted as a refusal-then-pull pair so the arm cannot pass by the step
+    // simply failing for an unrelated reason.
+    let still_refused = db
+        .step_workflow_loop(&space, &pull.id, None, None, &[])
+        .expect("step before the restart");
+    assert!(!still_refused.pull);
+
+    db.replace_workflow_graph(&space, &[], &[])
+        .expect("replace the graph");
+    let reborn = db
+        .create_workflow_action(
+            &space,
+            ACTION_KIND_PULL_NEXT,
+            Some("Ralph loop"),
+            r#"{"sourceStageSlug":"backlog","targetStageSlug":"research","maxTasks":5}"#,
+            None,
+        )
+        .expect("recreate pull_next");
+    db.create_task(&space, "Second", None, Some("backlog"))
+        .expect("second task");
+    let pulled = db
+        .step_workflow_loop(&space, &reborn.id, None, None, &[])
+        .expect("step after the restart");
+    assert!(
+        pulled.pull,
+        "replacing the graph must clear the stop — got {:?}",
+        pulled.stop_reason
+    );
+    assert_eq!(pulled.loop_run.as_ref().map(|r| r.tasks_completed), Some(1));
 }
 
 // ── `replace_workflow_graph` ────────────────────────────────────────────────
@@ -436,20 +594,40 @@ fn replace_workflow_graph_round_trips_and_rewrites_the_mirror() {
         "the read is the write again"
     );
 
+    // THE SPINE OF THIS TEST, and the assertion it used to carry is now the WRONG one:
+    // it asserted `research.next_slugs == Some([])`, i.e. that a stage the replacement
+    // graph does not describe is left CONFIGURED-EMPTY. That is the defect a mixed-graph
+    // import produced — `[]` is "configured, leads nowhere", which is what the canvas's
+    // dead-end warning and `advise.rs`'s `no_next_stage` both key off — so an import of a
+    // graph that omits a column used to manufacture a dead end in it.
+    //
+    // What the mirror does instead is KEEP what the stage's own row said, because the
+    // empty-edges arm of `sync_stage_mirror_on` is all-`Keep` for both columns. `research`
+    // was configured `["approved"]` / `["escalated"]` before the first replacement wrote a
+    // mirror over it, and a graph that says nothing about a column does not get to erase
+    // what its owner configured.
+    //
+    // THE ONE COLUMN THAT IS RE-DERIVED IS `auto`, and only when the stage HAS edges: with
+    // edges to read it from, `any_auto` is computed from them, so a stage whose edges are
+    // all manual reads false. An edge-less stage never reaches that path, which is why
+    // `done`'s flag survives below and `research`'s does not — `research` lost its flag to
+    // the FIRST replacement, which still had `backlog`'s edges to derive from.
     let research = stage(&db, &space, "research");
     assert_eq!(
         research.next_slugs.as_deref(),
-        Some(&[][..]),
-        "`research` has no outgoing edge in the new graph, so its mirror is EMPTY — \
-         configured and leading nowhere, not the stage it was before"
+        Some(&["approved".to_string()][..]),
+        "a graph that says nothing about `research` must not erase its configured \
+         destination; `[]` would be a manufactured dead end"
     );
-    assert!(
-        research.next_outcomes.is_none(),
-        "and no outcome survives an edge that is gone"
+    assert_eq!(
+        research.next_outcomes.as_deref(),
+        Some(&[Some("escalated".to_string())][..]),
+        "the outcome named for that configured destination survives with it — a \
+         positional list and its names move together"
     );
     assert!(
         !research.auto,
-        "nor does an `auto` flag outlive the edge that set it"
+        "with no edges of its own there is no edge to make the column automatic"
     );
 
     let backlog = stage(&db, &space, "backlog");
@@ -465,15 +643,34 @@ fn replace_workflow_graph_round_trips_and_rewrites_the_mirror() {
     );
 
     let done = stage(&db, &space, "done");
+    // `done`'s mirror was `["archive"]` THROUGH the Then node (`done → act_then →
+    // archive`), and the replacement graph removes that whole chain. What may the mirror
+    // say? Not `[]`: that is the manufactured dead end the `research` arm above refuses,
+    // and the same rule binds here — a graph that says nothing about a column does not get
+    // to erase what its owner configured, so `done` keeps `archive`.
+    //
+    // `auto` is the ONE thing that does change, and it changes because it is DERIVED from
+    // the edges the stage has: with none left there is no edge making the column
+    // automatic, so the flag reads false. That is the honest reading of "this stage has no
+    // v2 edges", and it is why `sync_stage_mirror_on` recomputes `auto` rather than OR'ing
+    // it — an OR would leave a flag on a column whose transitions are gone.
     assert_eq!(
         done.next_slugs.as_deref(),
-        Some(&[][..]),
-        "the rewrite syncs EVERY stage, so `done`'s mirror is reset to configured and \
-         EMPTY by the edges that are gone — not left naming `archive`"
+        Some(&["archive".to_string()][..]),
+        "a graph that says nothing about `done` must not erase the destination its own \\
+         configuration named — `[]` would be a manufactured dead end"
     );
+    // `auto` DOES survive here, and the reason is worth stating because it looks like the
+    // opposite of the `research` arm above. `done`'s flag was written by a mirror sync
+    // while its Then edge existed, so the column is now CONFIGURED automatic in its own
+    // right — `set_stage_auto` writes exactly this cell — and a graph that says nothing
+    // about the column does not get to switch a person's setting off. The empty-edges arm
+    // of `sync_stage_mirror_on` is all-`Keep` for both columns, which is what makes that
+    // true for whichever column lost its edges last.
     assert!(
-        !done.auto,
-        "and its `auto` flag went with the edge that set it"
+        done.auto,
+        "the column's own `auto` is its owner's setting, not a value the mirror may \
+         clear while re-deriving one that is gone"
     );
 }
 

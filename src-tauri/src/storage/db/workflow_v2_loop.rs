@@ -42,6 +42,17 @@ use super::{BoardError, Db, StageRow, TaskRow};
 pub const DEFAULT_LOOP_MAX_TASKS: i64 = 10;
 pub const DEFAULT_LOOP_MAX_FAILURES: i64 = 2;
 
+/// The `stop_reason` a step returns when the Space's last run was stopped BY A PERSON.
+///
+/// THE RESTART IS `replace_workflow_graph`, which deletes a `stopped_by_user` row: a
+/// stop has no other route back, and that is deliberate — see `close_workflow_loop`.
+///
+/// Its own spelling because it is the one refusal that is not a bound: `max_tasks`,
+/// `cost_ceiling` and `consecutive_failures` all say the loop ran out of room, and this
+/// says the loop was told to stop. `stopSentenceFor` in `store/workflowV2Runtime.ts`
+/// names it in the transcript, so the two spellings have to stay in step.
+pub const STOP_REASON_STOPPED: &str = "stopped";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowLoopRunRow {
@@ -55,6 +66,14 @@ pub struct WorkflowLoopRunRow {
     pub total_steps: i64,
     pub total_cost_usd: Option<f64>,
     pub stop_reason: Option<String>,
+    /// A person pressed **Stop loop** on this run.
+    ///
+    /// `finished_at IS NULL` alone does NOT say "still running" for a STOPPED run: the
+    /// stop closes the row, and a closed row is what `step_workflow_loop` reads as "no
+    /// run here, open one" — so without this flag the next Pull next step after a stop
+    /// silently started a NEW loop and reset its counters. The flag is what makes the
+    /// stop stick until the user starts a loop of their own.
+    pub stopped_by_user: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -90,11 +109,13 @@ fn loop_run_row_from(row: &Row<'_>) -> rusqlite::Result<WorkflowLoopRunRow> {
         total_steps: row.get(7)?,
         total_cost_usd: row.get(8)?,
         stop_reason: row.get(9)?,
+        stopped_by_user: row.get::<_, i64>(10)? != 0,
     })
 }
 
 const LOOP_SELECT: &str = "id, space_path, action_id, started_at, finished_at, \
-    tasks_completed, consecutive_failures, total_steps, total_cost_usd, stop_reason";
+    tasks_completed, consecutive_failures, total_steps, total_cost_usd, stop_reason, \
+    stopped_by_user";
 
 /// The Space's ONE open (`finished_at IS NULL`) loop run, if it has one.
 ///
@@ -124,10 +145,15 @@ impl Db {
     /// Evaluates loop bounds for a `pull_next` action, picks the top eligible
     /// Task in its source Stage, and opens/advances the Space's `workflow_loop_runs`
     /// record. Returns `pull: false` with a `stop_reason` when bounded or empty.
+    /// `cost_delta_usd` is the SETTLE path's own figure and is optional. The CLAIM path
+    /// passes none, and that is not a gap: the card's own `tasks.cost_usd` row is read
+    /// below and transferred exactly once, which is what makes the loop's ceiling a
+    /// cumulative bound over the whole task-run rather than over one Session's turns.
     pub fn step_workflow_loop(
         &self,
         space_path: &str,
         action_id: &str,
+        origin_task_id: Option<&str>,
         cost_delta_usd: Option<f64>,
         running_session_ids: &[String],
     ) -> Result<LoopStepVerdict, BoardError> {
@@ -151,6 +177,32 @@ impl Db {
         let cfg: PullNextConfig = serde_json::from_str(&action.config_json).map_err(|e| {
             BoardError::InvalidWorkflow(format!("invalid pull_next config JSON: {e}"))
         })?;
+        // THE CARD'S OWN SPEND, read from the row that owns it.
+        //
+        // WHY THE CEILING NEEDS THIS AND NOT ONLY THE CALLER'S FIGURE: a Ralph loop's
+        // ceiling is a cumulative bound over the LOOP, and the loop's turns do not all
+        // belong to one Session — a `keep` / `compact` handoff continues one Session, a
+        // `new` handoff starts a fresh one per column. The settle path's per-turn delta
+        // therefore reaches the counter for only SOME of its turns, and the earlier
+        // research or implementation turns never arrive, so the loop can pass its ceiling
+        // while recording almost nothing. `tasks.cost_usd` is the figure the WHOLE
+        // task-run has accumulated, on the row that accumulates it.
+        //
+        // `Some(_)` is ADDITIVE and `None` is "no figure", the same `NULL` ≠ `0`
+        // discipline `workflow_run_step` documents for `workflow_runs.cost_usd` — a card
+        // that has never reported money contributes nothing rather than a free $0.
+        let card_cost: Option<f64> = match origin_task_id {
+            Some(task_id) => guard
+                .query_row(
+                    "SELECT cost_usd FROM tasks WHERE space_path = ?1 AND id = ?2",
+                    params![space_path, task_id],
+                    |r| r.get::<_, Option<f64>>(0),
+                )
+                .ok()
+                .flatten(),
+            None => None,
+        };
+
         let max_tasks = cfg.max_tasks.unwrap_or(DEFAULT_LOOP_MAX_TASKS);
         let max_failures = cfg
             .max_consecutive_failures
@@ -158,26 +210,56 @@ impl Db {
         let ceiling_usd = cfg.ceiling_usd;
 
         let now = now_ms();
+        // THE STOP IS READ BEFORE ANYTHING IS WRITTEN, and the read is the ONE open row
+        // whether or not it is finished: a user stop CLOSES its row (that is what "stop
+        // loop" has always done) and leaves `stopped_by_user = 1`, so the row is still
+        // the record of what this loop did and the flag is what says a follow-up must
+        // not continue it.
+        //
+        // THE READ IS BY `started_at` AND NOT BY "the newest finished one": a user stop
+        // has to keep blocking through any run that closes AFTER it, because a later
+        // close is exactly what a bound writes when the loop it is closing was already
+        // stopped. Reading only the newest closed row would let the second close un-stop
+        // the loop — the defect this flag exists to remove, reintroduced one row later.
         let existing: Option<WorkflowLoopRunRow> = guard
             .query_row(
                 &format!(
                     "SELECT {LOOP_SELECT} FROM workflow_loop_runs \
-                     WHERE space_path = ?1 AND finished_at IS NULL"
+                     WHERE space_path = ?1 AND finished_at IS NULL \
+                     UNION ALL \
+                     SELECT {LOOP_SELECT} FROM workflow_loop_runs \
+                     WHERE space_path = ?1 AND stopped_by_user = 1 \
+                     ORDER BY started_at DESC LIMIT 1"
                 ),
                 params![space_path],
                 loop_run_row_from,
             )
             .optional()?;
 
+        // THE REFUSAL. A step that arrives while the Space's most recent run was stopped
+        // BY A PERSON does not open a new run and does not pull: the counters would reset
+        // and the loop would resume after the user asked it to stop. `stopped` is the
+        // spelling `stopSentenceFor` names in the transcript.
+        if existing.as_ref().is_some_and(|r| r.stopped_by_user) {
+            return Ok(LoopStepVerdict {
+                pull: false,
+                task: None,
+                target_stage: None,
+                stop_reason: Some(STOP_REASON_STOPPED.to_string()),
+                loop_run: existing,
+            });
+        }
+
         let run = match existing {
             Some(r) => {
                 let new_completed = r.tasks_completed + 1;
                 let new_steps = r.total_steps + 1;
-                let new_cost = match (r.total_cost_usd, cost_delta_usd) {
-                    (Some(a), Some(b)) => Some(a + b),
-                    (Some(a), None) => Some(a),
-                    (None, Some(b)) => Some(b),
-                    (None, None) => None,
+                // The card's figure lands ONCE, here, and the settle delta adds to it.
+                let new_cost = match (r.total_cost_usd, card_cost, cost_delta_usd) {
+                    (acc, Some(card), Some(delta)) => Some(acc.unwrap_or(0.0) + card + delta),
+                    (acc, Some(card), None) => Some(acc.unwrap_or(0.0) + card),
+                    (acc, None, Some(delta)) => Some(acc.unwrap_or(0.0) + delta),
+                    (acc, None, None) => acc,
                 };
                 guard.execute(
                     "UPDATE workflow_loop_runs \
@@ -199,9 +281,9 @@ impl Db {
                 guard.execute(
                     "INSERT INTO workflow_loop_runs \
                      (id, space_path, action_id, started_at, tasks_completed, \
-                      consecutive_failures, total_steps, total_cost_usd) \
-                     VALUES (?1, ?2, ?3, ?4, 1, 0, 1, ?5)",
-                    params![id, space_path, action_id, now, cost_delta_usd],
+                      consecutive_failures, total_steps, total_cost_usd, stopped_by_user) \
+                     VALUES (?1, ?2, ?3, ?4, 1, 0, 1, ?5, 0)",
+                    params![id, space_path, action_id, now, card_cost.or(cost_delta_usd)],
                 )?;
                 WorkflowLoopRunRow {
                     id,
@@ -212,8 +294,9 @@ impl Db {
                     tasks_completed: 1,
                     consecutive_failures: 0,
                     total_steps: 1,
-                    total_cost_usd: cost_delta_usd,
+                    total_cost_usd: card_cost.or(cost_delta_usd),
                     stop_reason: None,
+                    stopped_by_user: false,
                 }
             }
         };
@@ -391,17 +474,42 @@ impl Db {
         }
     }
 
+    /// Close a Space's open loop run.
+    ///
+    /// A reason of [`STOP_REASON_STOPPED`] ALSO sets `stopped_by_user`, and that is the
+    /// difference between a stop that holds and a stop that does not: the row is closed
+    /// either way, but only the flag makes [`Self::step_workflow_loop`] refuse to open a
+    /// fresh run on the next Pull next step. Every other reason — `max_tasks`,
+    /// `cost_ceiling`, a bound tripping mid-chain — leaves the flag alone, so a bound that
+    /// stops a loop does not also forbid the next one.
+    ///
+    /// THE FLAG IS OR'D AND NOT OVERWRITTEN, because a second close can land on a run the
+    /// user already stopped: this verb only touches OPEN rows, so a bound closing a
+    /// stopped-and-still-open run would otherwise write `0` over the `1` and un-stop the
+    /// loop — the defect the column exists to remove, arriving through the one verb that
+    /// was already here.
+    ///
+    /// WHAT CLEARS IT IS `replace_workflow_graph`, NOT this verb: a user who rewires the
+    /// Space's graph is starting over, and a stop that outlived the graph it stopped would
+    /// be a loop nobody can restart from the canvas.
     pub fn close_workflow_loop(
         &self,
         space_path: &str,
         stop_reason: &str,
     ) -> Result<(), BoardError> {
         let guard = self.conn.lock().expect("db mutex poisoned");
+        let stopped_by_user = i64::from(stop_reason == STOP_REASON_STOPPED);
         guard.execute(
-            "UPDATE workflow_loop_runs SET finished_at = ?1, stop_reason = ?2 \
-             WHERE space_path = ?3 AND finished_at IS NULL",
-            params![now_ms(), stop_reason, space_path],
+            "UPDATE workflow_loop_runs SET finished_at = ?1, stop_reason = ?2, \
+             stopped_by_user = MAX(stopped_by_user, ?3) \
+             WHERE space_path = ?4 AND finished_at IS NULL",
+            params![now_ms(), stop_reason, stopped_by_user, space_path],
         )?;
+        // THE FLAG IS OR'D, NOT OVERWRITTEN, and the reason is a second close landing on
+        // a run the user already stopped: `close_workflow_loop` only ever touches OPEN
+        // rows, so a bound that closes a stopped-and-still-open run would otherwise write
+        // `stopped_by_user = 0` over the 1 and un-stop the loop — the exact defect this
+        // column exists to remove, arriving through the one verb that was already here.
         Ok(())
     }
 }
