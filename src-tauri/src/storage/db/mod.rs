@@ -1545,6 +1545,11 @@ mod tasks;
 mod tenant_filter;
 mod workflow_runs;
 pub(crate) mod workflow_v2;
+// The LOOP-RUN subject, its own sibling by SUBJECT (ADR 0113): the `workflow_loop_runs`
+// record, its row type and the three verbs that open, advance and close ONE
+// cross-task loop. `workflow_v2` keeps the edge/action graph and re-exports the
+// loop's three row types from here, so no consumer changes its import path.
+mod workflow_v2_loop;
 
 pub use errors::{BoardError, DbError, FieldPatch, HostToolError};
 pub use task_assistant::TaskAssistantSessionRecord;
