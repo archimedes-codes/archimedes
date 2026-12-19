@@ -102,6 +102,50 @@ fn vault_miss() -> VaultRead {
 /// `the_row_s_own_salt_and_count_are_what_the_unwrap_is_given`.
 struct CannedVaulter(VaultRead);
 
+/// ⚠ **A VAULTER THAT REFUSES AT THE DOOR, the way production's `HttpVaulter` does.** Its
+/// `remote()` helper turns a **401** into `LeverEnrolError::Unauthenticated` and a **403**
+/// into `Forbidden`, and `sync_now_body` reaches `read_vault_row` at step 3 — so those two
+/// refusals are reachable from a sync pass, and what a pass makes of them is the claim
+/// `a_credential_refusal_from_the_vault_route_keeps_its_own_kind` pins.
+///
+/// ⚠ **THE REFUSAL IS A CLOSURE AND NOT A VALUE, and `LeverEnrolError` IS NOT `CLONE`.**
+/// The two variants are unit variants, so the fake builds one per call rather than
+/// carrying a value it could only hand over once.
+struct RefusingVaulter(fn() -> LeverEnrolError);
+
+/// The **401**, named the way `HttpVaulter`'s `remote()` helper raises it.
+fn unauthenticated_refusal() -> LeverEnrolError {
+    LeverEnrolError::Unauthenticated
+}
+
+/// The **403**.
+fn forbidden_refusal() -> LeverEnrolError {
+    LeverEnrolError::Forbidden
+}
+
+impl Vaulter for RefusingVaulter {
+    fn read_vault(
+        &self,
+        _credential_dir: &std::path::Path,
+        _credential: &crate::commands::lever::store::LeverCredential,
+    ) -> Result<VaultRead, LeverEnrolError> {
+        Err((self.0)())
+    }
+
+    /// A pass must never write the vault row, so the write refuses for the same reason
+    /// [`CannedVaulter`]'s does.
+    fn write_vault(
+        &self,
+        _credential_dir: &std::path::Path,
+        _credential: &crate::commands::lever::store::LeverCredential,
+        _body: &VaultPut,
+    ) -> Result<(), LeverEnrolError> {
+        Err(LeverEnrolError::Unreachable(
+            "a sync pass must not write the vault row".into(),
+        ))
+    }
+}
+
 impl Vaulter for CannedVaulter {
     fn read_vault(
         &self,
@@ -204,11 +248,10 @@ fn walk(dir: &Path, out: &mut Vec<String>) {
 /// a test that held one window and then called a door that takes BOTH HUNG THE WHOLE SUITE
 /// until it was killed. ⚠ **THE RULE: ONE WINDOW PER TEST, taken in the order KEY THEN
 /// VAULTER, and the two doors are never nested.**
-fn with_slots<T>(
-    vaulter: CannedVaulter,
-    key: Option<[u8; VAULT_KEY_SIZE]>,
-    body: impl FnOnce() -> T,
-) -> T {
+fn with_slots<T, V>(vaulter: V, key: Option<[u8; VAULT_KEY_SIZE]>, body: impl FnOnce() -> T) -> T
+where
+    V: Vaulter + 'static,
+{
     let _key_guard = crate::commands::lever::tests::enrol::key_slot_guard();
     let _vaulter_guard = crate::commands::lever::tests::enrol::slot_guard();
     // ⚠ **THE WRITE GOES TO THE STORE [`set_vault_key`] HANDS BACK, and the reason is a
@@ -661,6 +704,73 @@ fn every_local_refusal_costs_no_request_and_has_its_own_kind() {
     assert!(
         driver.calls().is_empty(),
         "and NONE of the three reached the pass: {:?}",
+        driver.calls()
+    );
+}
+
+/// ⚠ **A CREDENTIAL REFUSAL FROM THE VAULT ROUTE KEEPS ITS OWN KIND, and the conversion
+/// used to flatten it into the transport arm.**
+///
+/// Production's `HttpVaulter` answers a **401** as `LeverEnrolError::Unauthenticated` and a
+/// **403** as `Forbidden`, and `sync_now_body` step 3 reads the vault row — so a revoked or
+/// ownerless device credential reaches this family through `read_vault_row`.
+/// [`LeverSyncError`] already has BOTH variants and both wire kinds, and the engine-side
+/// `From<SyncError>` maps them; the enrolment conversion's `other =>` catch-all swallowed
+/// them into `lever_unreachable`, whose sentence ("the sync pass did not complete") tells a
+/// person nothing about the one thing they can do — pair again. The variant's own doc claims
+/// "FIVE OF THE EIGHT KINDS ARE ENROLMENT'S", and it named these two among them, so the
+/// conversion was contradicting the sentence above the enum it converts into.
+///
+/// ⚠ **DRIVEN THROUGH THE PRODUCTION DOOR, because the conversion is the subject.** A test
+/// that called `LeverSyncError::from(...)` directly would pin the mapping; this drives
+/// `sync_now_body` and asserts the KIND THE WIRE CARRIES, which is what the panel branches
+/// on.
+#[test]
+fn a_credential_refusal_from_the_vault_route_keeps_its_own_kind() {
+    let driver = RecordingDriver::new(Ok(LeverSyncOutcome {
+        mode: "seed".to_string(),
+        pushed: 0,
+        cursor: 0,
+        pages: 0,
+        applied: 0,
+    }));
+    let fixture = Fixture::paired();
+
+    // ⚠ THE TWO REFUSALS AS FUNCTION POINTERS rather than closures: `LeverEnrolError`'s unit
+    // variants each name one, and two closures with identical bodies are two DIFFERENT types
+    // and cannot share a loop.
+    for (refusal, kind, status) in [
+        (
+            unauthenticated_refusal as fn() -> LeverEnrolError,
+            "lever_enrol_unauthenticated",
+            "401",
+        ),
+        (
+            forbidden_refusal as fn() -> LeverEnrolError,
+            "lever_enrol_forbidden",
+            "403",
+        ),
+    ] {
+        let error = with_slots(RefusingVaulter(refusal), Some(fixture_key()), || {
+            sync_now_body(
+                &fixture.credential_dir,
+                &fixture.db,
+                LeverSyncMode::Seed.as_str().to_string(),
+                driver.closure(),
+            )
+        })
+        .expect_err("a credential the deployment refuses stops the pass");
+        assert_eq!(
+            error.kind(),
+            kind,
+            "a {status} from the vault route is the enrolment family's own kind and not the \
+             transport arm's — the sentence is `{error}`"
+        );
+    }
+
+    assert!(
+        driver.calls().is_empty(),
+        "and NEITHER refusal reached the pass: {:?}",
         driver.calls()
     );
 }

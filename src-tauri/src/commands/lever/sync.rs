@@ -265,11 +265,24 @@ impl From<LeverEnrolError> for LeverSyncError {
     /// it. ⚠ THE SHORT-PASSWORD ARM IS UNREACHABLE HERE — a pass never sees a password —
     /// and it lands on the transport arm rather than on a variant that would imply a
     /// password reached this file.
+    ///
+    /// ⚠ **AND THE TWO CREDENTIAL REFUSALS ARE FORWARD TOO, and the catch-all used to
+    /// swallow them.** Production's `HttpVaulter` answers a **401** as `Unauthenticated` and
+    /// a **403** as `Forbidden`, and `sync_now_body` step 3 reads the vault row — so both
+    /// arrive HERE, on a revoked or ownerless device credential. [`LeverSyncError`] already
+    /// has both variants and both wire kinds (`lever_enrol_unauthenticated` /
+    /// `lever_enrol_forbidden`), the engine-side `From<SyncError>` above maps them the same
+    /// way, and the doc on that enum lists these two among the FIVE kinds that are
+    /// enrolment's — so the flattening was contradicting the sentence above the type it
+    /// converts into, and the user read "the sync pass did not complete" where the advice
+    /// they needed was "pair again".
     fn from(error: LeverEnrolError) -> Self {
         match error {
             LeverEnrolError::NotPaired => LeverSyncError::NotPaired,
             LeverEnrolError::Ownerless => LeverSyncError::Ownerless,
             LeverEnrolError::Seal(error) => LeverSyncError::Seal(error),
+            LeverEnrolError::Unauthenticated => LeverSyncError::Unauthenticated,
+            LeverEnrolError::Forbidden => LeverSyncError::Forbidden,
             other => LeverSyncError::Unreachable(other.to_string()),
         }
     }
