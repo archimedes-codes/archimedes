@@ -92,6 +92,13 @@ pub mod enrol;
 // `generate_handler!` names, which is what `scripts/check-commands.sh` extracts on.
 pub mod sync;
 
+// THE TRANSPORT BOUNDARY, as its own file: "may this deployment be handed a one-use
+// pairing code over plain http?" is a subject of its own, not a paragraph of the pairing
+// command, and this file had crossed the 700-code-line seed with it inside. ADR 0113's
+// split-on-a-subject rule; the gate's own doc carries the rule and why it is mirrored from
+// `provider_auth::headers::validate_base_url` rather than reinvented.
+pub mod transport;
+
 // THE ENROLMENT COMMAND'S SEAM, re-exported so a caller names
 // `commands::lever::take_vault_key` and not the path that happens to declare it.
 //
@@ -1127,7 +1134,7 @@ fn claim_through_installed_pairer(
                         "no runtime could be built to check the base URL on: {e}"
                     ))
                 })?;
-            runtime.block_on(check_pair_base_url(&base_url))?;
+            runtime.block_on(transport::check_pair_base_url(&base_url))?;
             let Some(pairer) = pairer() else {
                 return Err(LeverPairError::Unreachable(
                     "no lever pairer is registered (this build's setup() did not install one)"
@@ -1150,89 +1157,6 @@ fn claim_through_installed_pairer(
         ))),
     }
 }
-
-/// THE INSECURE-HTTP GATE, and its rule is `provider_auth::headers::validate_base_url`'s
-/// (the crate `provider_headers` module, aliased back into `provider_auth` for
-/// `agent/session/mod.rs`'s two call sites) MIRRORED rather than called: that gate is
-/// `async`, takes the provider config's `allow_insecure_http` escape hatch, and answers
-/// `Result<(), String>`, while this one is the pairing family's own and answers this
-/// family's own error kind. THE RULE IT MIRRORS:
-///
-///   * `https` short-circuits before any DNS work;
-///   * plain `http` is allowed ONLY to a LOOPBACK host — ADR 0057's "local dev server
-///     access is essential" ruling, and the exception every wiremock fixture in this repo
-///     depends on (`http://127.0.0.1:<port>`);
-///   * every other scheme, a missing host, or an UNRESOLVABLE host is refused
-///     (fail-closed — the same discipline `provider_headers`' `is_loopback_host` uses: a
-///     host that fails to resolve is NOT loopback).
-///
-/// There is NO `allow_insecure_http` hatch here on purpose: the pairing exchange puts a
-/// one-use code and a long-lived bearer on the wire, and unlike a provider's read-only
-/// API there is no documented "I accept the risk" setting for it.
-///
-/// ⚠ `IpAddr::is_loopback` IS THE ENTIRE LOOPBACK POLICY (ADR 0057) — `127.0.0.0/8` plus
-/// `::1` — and IPv4-mapped IPv6 (`::ffff:127.0.0.1`) is unwrapped before the check,
-/// exactly as `provider_headers`' `unwrap_mapped` does.
-pub(super) async fn check_pair_base_url(base_url: &str) -> Result<(), LeverPairError> {
-    let url = Url::parse(base_url).map_err(|e| LeverPairError::BadUrl(format!("{e}")))?;
-    let scheme = url.scheme();
-    if scheme == "https" {
-        return Ok(());
-    }
-    if scheme != "http" {
-        // Fail-closed: lever speaks http(s) only, and `file:` et al are not deployments.
-        return Err(LeverPairError::BadUrl(format!(
-            "the base URL uses the `{scheme}` scheme; only http:// and https:// are supported"
-        )));
-    }
-    let Some(host) = url.host_str() else {
-        return Err(LeverPairError::InsecureHttp(
-            "the base URL uses http:// with no host".into(),
-        ));
-    };
-    if pair_base_url_is_loopback(host).await {
-        return Ok(());
-    }
-    Err(LeverPairError::InsecureHttp(format!(
-        "{base_url} — https:// only, or a loopback host for local development"
-    )))
-}
-
-/// `true` when `host` can only resolve to loopback addresses — the
-/// `provider_headers` gate's own discipline: a bare-IP `parse` first, then a lookup, an
-/// empty or failing answer is NOT loopback (fail-closed), and IPv4-mapped IPv6 is
-/// unwrapped before the check.
-async fn pair_base_url_is_loopback(host: &str) -> bool {
-    use std::net::IpAddr;
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return unwrap_mapped_ip(ip).is_loopback();
-    }
-    // Port 0: only the addresses matter. An unresolvable name is `false`.
-    let Ok(addrs) = tokio::net::lookup_host((host, 0)).await else {
-        return false;
-    };
-    let mut saw = false;
-    for sa in addrs {
-        saw = true;
-        if !unwrap_mapped_ip(sa.ip()).is_loopback() {
-            return false;
-        }
-    }
-    saw
-}
-
-/// Unwrap an IPv4-mapped IPv6 address, as `provider_headers`' `unwrap_mapped` does.
-fn unwrap_mapped_ip(ip: std::net::IpAddr) -> std::net::IpAddr {
-    match ip {
-        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
-            Some(v4) => std::net::IpAddr::V4(v4),
-            None => std::net::IpAddr::V6(v6),
-        },
-        other => other,
-    }
-}
-
 /// The managed credential dir — `dirs::data_dir()/archimedes`, resolved ONCE.
 ///
 /// A newtype and not a bare `PathBuf` because Tauri's state registry is keyed by
@@ -1344,117 +1268,12 @@ fn notifier_config_dir() -> Option<std::path::PathBuf> {
     dirs::config_dir().map(|base| base.join("archimedes"))
 }
 
+// THE POST-PAIR NOTIFIER REFRESH'S TESTS LIVE IN `tests/notify_refresh.rs`, attached
+// by the `#[path]` below — the shape `engine.rs` uses for `dirty_push` and `park_drain`:
+// a subject of its own, and this file is at its production seed with it inline.
 #[cfg(test)]
-mod notify_refresh_tests {
-    use super::*;
-    use crate::commands::lever::tests::pair::{Fixture, TOKEN};
-
-    /// ⚠ **THE PAIR HANDS THE HOOK THE DIR IT WROTE, and the hook RUNS — which is the whole
-    /// of the wiring claim, and the half that does not need a settings document.**
-    ///
-    /// THE DEFECT THIS PINS, in both directions: `LeverNotifier` HOLDS the `LeverClient` it
-    /// was built with, and `notify::install` ran ONCE in `lib.rs`'s `.setup()`. So re-pairing
-    /// from deployment A to B left every later `lever_notify` posting to A until the app was
-    /// restarted — and the reverse case was worse, because startup on an UNPAIRED device
-    /// skips the install (`Install::Skipped(NotPaired)`), so after the FIRST-EVER pair the
-    /// slot stayed EMPTY and every notify answered `lever_not_paired`.
-    ///
-    /// ⚠ **THE PROOF IS THE HOOK FIRING, and the slot is deliberately NOT asserted here.**
-    /// `install`'s FIRST gate is `lever.enabled` in `settings.json`, which lives in the CONFIG
-    /// dir — a process-global directory this suite must not write to, whose flag a sibling
-    /// case may have turned either way. A slot assertion from this body would make the case a
-    /// function of that file. The slot itself is pinned in `lever/notify.rs`, where a config
-    /// dir is a tempdir argument.
-    #[test]
-    fn a_pair_runs_the_notifier_hook_after_it_writes_the_credential() {
-        let fixture = Fixture::new();
-        let owner = "usr_pair_refresh_fixture";
-
-        // THE PAIR, with a hook that RECORDS the credential dir it was reached from instead
-        // of installing anything.
-        let written = fixture.credential_dir.clone();
-        let seen = Arc::new(Mutex::new(None::<std::path::PathBuf>));
-        let recorded = Arc::clone(&seen);
-        let expected = fixture.credential_dir.clone();
-        let outcome = pair_with_credential_dir(
-            &fixture.credential_dir,
-            "https://lever.example",
-            owner,
-            &None,
-            TOKEN,
-            move || *recorded.lock().expect("the recorder is not poisoned") = Some(written.clone()),
-        )
-        .expect("an owned device pairs");
-        assert!(outcome.paired);
-        assert_eq!(
-            *seen.lock().expect("the recorder is not poisoned"),
-            Some(expected),
-            "the hook RAN, over the credential dir the pair wrote — a pair that never reached \
-             it is the defect: the notifier kept the startup pairing for the life of the process"
-        );
-    }
-
-    /// ⚠ **THE PRODUCTION HOOK READS THE DIR IT IS HANDED, and not one component off it** —
-    /// the shape that shipped once as a doubled `archimedes/` component, where a PAIRED
-    /// device answered `NotPaired` and no test noticed.
-    #[test]
-    fn the_pair_hook_reads_the_credential_dir_it_is_handed_and_not_a_sibling_of_it() {
-        let fixture = Fixture::new();
-        let owner = "usr_pair_hook_dir_fixture";
-        store::save(
-            &store::credential_path_in(&fixture.credential_dir),
-            &store::LeverCredential {
-                base_url: "https://lever.example".to_string(),
-                token: TOKEN.to_string(),
-                owner_hint: owner.to_string(),
-                paired_at: 0,
-            },
-        )
-        .expect("the fixture's credential writes");
-
-        // ⚠ THE GATE'S OWN CONFIG DIR IS AN OWN TEMP DIR WITH THE INTEGRATION TURNED ON, and
-        // it is BUILT from `load_settings`' own defaults rather than hand-written — the same
-        // shape `lever/notify.rs`'s `ConfigDir` fixture uses. ⚠ NOTHING is written to the
-        // process's REAL config dir: that document belongs to whoever runs the suite, and a
-        // case that mutated it would be a case that reddens on a sibling's flag.
-        let config = tempfile::tempdir().expect("a config dir");
-        let config_dir = config.path().join("archimedes");
-        std::fs::create_dir_all(&config_dir).expect("the config dir exists");
-        let mut settings = crate::config::load_settings(&config_dir);
-        settings.lever.enabled = true;
-        std::fs::write(
-            config_dir.join("settings.json"),
-            serde_json::to_string_pretty(&settings).expect("a settings document"),
-        )
-        .expect("the settings document is written");
-
-        // THE DIR ONE LEVEL UP, which holds no credential: with the gate OPEN the answer has
-        // to be `NotPaired` — which proves the hook read the path it was GIVEN rather than a
-        // directory it resolved for itself.
-        let parent = fixture
-            .credential_dir
-            .parent()
-            .expect("a tempdir has a parent");
-        let answer = refresh_notifier_after_pair(parent, &config_dir);
-        assert_eq!(
-            answer,
-            crate::lever::notify::Install::Skipped(crate::lever::notify::SkippedBecause::NotPaired),
-            "an empty dir is the UNPAIRED answer, so the hook read the path it was handed and \
-             not one component off it: {answer:?}"
-        );
-
-        // ⚠ AND THE NON-VACUITY WITNESS: the SAME gate over a dir that DOES hold the
-        // credential. If the hook resolved a directory for itself, both answers would be the
-        // same, and the assertion above would be measuring nothing. (`Disabled` — what an off
-        // gate answers — cannot stand in for either of these.)
-        let with_credential = refresh_notifier_after_pair(&fixture.credential_dir, &config_dir);
-        assert_ne!(
-            with_credential, answer,
-            "the dir DECIDES the answer, which is the whole of the claim: {with_credential:?} \
-             against {answer:?}"
-        );
-    }
-}
+#[path = "lever/tests/notify_refresh.rs"]
+mod notify_refresh_tests;
 
 #[cfg(test)]
 mod notify_tests {

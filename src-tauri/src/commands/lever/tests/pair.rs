@@ -26,10 +26,10 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 // the parent is spelled through `crate::commands::lever::…` — the
 // `commands/tasks/tests/board.rs` precedent's rule, and the reason the two test doors
 // below are re-exported through the tree's own `mod.rs`-adjacent names.
-use crate::commands::lever::check_pair_base_url;
 use crate::commands::lever::claim_through_installed_pairer;
 use crate::commands::lever::installed_pairer;
 use crate::commands::lever::pairing_code_is_shaped;
+use crate::commands::lever::transport::check_pair_base_url;
 use crate::commands::lever::with_pairer;
 use crate::commands::lever::{
     install_pairer, pair_with_credential_dir, store, ClaimedDevice, HttpPairer, LeverCredentialDir,
