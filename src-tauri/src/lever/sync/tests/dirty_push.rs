@@ -393,12 +393,14 @@ async fn a_dirty_row_that_is_not_first_in_its_table_is_still_found_and_pushed() 
 /// THE UNPUSHABLE ARM IS A PRODUCER STATE THIS TREE REALLY HAS, and the reason is worth
 /// reading before this fixture is "simplified": a `space_path` is an ABSOLUTE PATH, so a
 /// deep one plus a key is ordinary data against `RECORD_ID_MAX_BYTES`. `lever_row_id`
-/// refuses such an id and the writer answers `MissingRecordId` — it cannot mark a row it
-/// cannot name (`LeverMarker::parked` is the door for the blob, and its key is a record id,
-/// so two unaddressable rows UPSERT onto the one empty-keyed row). **THE HOLE THIS CASE
-/// PINS IS THAT A MARKER IN THE QUEUE CAN STILL NAME AN UNSEALABLE ROW** — a row written by
-/// a build that did mark it, which is the state a real queue holds after an upgrade — and
-/// the engine's answer for it must be "keep it", not "it is gone".
+/// refuses such an id. ⚠ THE WRITERS NO LONGER ANSWER THAT REFUSAL WITH AN ERROR — an
+/// over-bound row SAVES and simply is not marked (`syncable_*_record_id` in
+/// `db/lever_dirty.rs`, logged as saved-but-unsynced), so a marker for one of these rows
+/// can only arrive from a build that DID mark it, which is the state a real queue holds
+/// after an upgrade. **THE HOLE THIS CASE PINS IS EXACTLY THAT** — a marker in the queue
+/// naming an unsealable row — and the engine's answer for it must be "keep it", not "it
+/// is gone". (`LeverMarker::parked` is not that door either: its key is a record id, so
+/// two unaddressable rows would UPSERT onto the one empty-keyed row.)
 #[tokio::test]
 async fn a_row_that_cannot_be_sealed_stays_dirty_and_a_row_that_is_gone_is_cleared() {
     let server = sync_server().await;
@@ -412,13 +414,15 @@ async fn a_row_that_cannot_be_sealed_stays_dirty_and_a_row_that_is_gone_is_clear
     // row's absence, which is the whole distinction this case is about.
     let deep = format!("/{}", "deep".repeat(80));
     db.upsert_space(&deep, true).expect("the deep space writes");
-    // —  THE PRODUCER'S OWN ANSWER IS THE PREMISE, measured rather than assumed: the write
-    // cannot mark a row whose id will not build, so it answers `MissingRecordId`.
-    let write = db.create_stage(&deep, "triage", "Triage", None);
+    // ⚠ THE PRODUCER'S OWN ANSWER IS THE PREMISE, measured rather than assumed: the
+    // write SUCCEEDS (the row saves — an over-bound id is a push-side fact, not a local
+    // failure) and marks NOTHING, so no marker from this writer can name the row and the
+    // hand-written one below stands for the upgrade-state queue this case is about.
+    db.create_stage(&deep, "triage", "Triage", None)
+        .expect("an over-bound stage saves locally — the bound is a push-side fact");
     assert!(
-        write.is_err(),
-        "the producer refuses a stage whose record id is over the bound, so no marker from it \
-         can name the row: {write:?}"
+        db.take_dirty(1_000).expect("the queue reads").is_empty(),
+        "… and marks nothing: the queue holds no marker this writer could have left"
     );
     // —  TWO COMPONENTS AND AN EMPTY SUBJECT, because a `stage` record id is
     // `stage ␁ <EMPTY subject> ␁ <space_path> ␁ <slug>` (ADR 0147 §2).

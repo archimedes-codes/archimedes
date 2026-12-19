@@ -17,7 +17,7 @@ use rusqlite::{params, Connection};
 use crate::lever::schema::RecordKind;
 
 use super::archive::{is_archive_slug, seed_archive_stage};
-use super::lever_dirty::{stage_record_id, task_record_id, LeverMarker};
+use super::lever_dirty::{syncable_stage_record_id, syncable_task_record_id, LeverMarker};
 use super::rows::{stage_row_from, StageRow, STAGE_COLUMNS};
 use super::{BoardError, Db, DbError};
 
@@ -79,8 +79,11 @@ impl Db {
         // never hears about is a column its cards then point at a stage that is not
         // there — and `create_task` ERRORS on an absent `stage_slug`, so the failure
         // would land on the OTHER device as a refusal.
-        let record = stage_record_id(space_path, slug)?;
-        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
+        // ⚠ An over-bound id is NOT a local failure (see `syncable_stage_record_id`):
+        // the row SAVED and the queue gets no marker for it.
+        if let Some(record) = syncable_stage_record_id(space_path, slug) {
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
+        }
         stage_row_by_slug(&guard, space_path, slug)
     }
 
@@ -108,8 +111,11 @@ impl Db {
         // THE SYNC MARKER. The slug is FROZEN (the doc above), so the record id is
         // stable across a rename — which is what makes a rename a MARK and not a delete
         // plus an insert.
-        let record = stage_record_id(space_path, slug)?;
-        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
+        // ⚠ An over-bound id is NOT a local failure (see `syncable_stage_record_id`):
+        // the row SAVED and the queue gets no marker for it.
+        if let Some(record) = syncable_stage_record_id(space_path, slug) {
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
+        }
         stage_row_by_slug(&guard, space_path, slug)
     }
 
@@ -137,8 +143,11 @@ impl Db {
         // about leaves its Sessions launching from the WRONG column configuration —
         // the failure shape `create_stage`'s marker exists to prevent. The pre-check
         // above already refused an absent slug, so the row being marked exists.
-        let record = stage_record_id(space_path, slug)?;
-        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
+        // ⚠ An over-bound id is NOT a local failure (see `syncable_stage_record_id`):
+        // the row SAVED and the queue gets no marker for it.
+        if let Some(record) = syncable_stage_record_id(space_path, slug) {
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
+        }
         stage_row_by_slug(&guard, space_path, slug)
     }
 
@@ -226,8 +235,11 @@ impl Db {
         // `next_outcomes` are a POSITIONAL PAIR and `apply_stage` writes both back —
         // a graph a second device never hears about is a workflow that silently shrank
         // there, the failure ADR 0099 refuses twice.
-        let record = stage_record_id(space_path, slug)?;
-        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
+        // ⚠ An over-bound id is NOT a local failure (see `syncable_stage_record_id`):
+        // the row SAVED and the queue gets no marker for it.
+        if let Some(record) = syncable_stage_record_id(space_path, slug) {
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
+        }
         stage_row_by_slug(&guard, space_path, slug)
     }
 
@@ -268,8 +280,11 @@ impl Db {
         // THE SYNC MARKER, under the same guard as the UPDATE: `auto` is a column
         // `apply_stage` writes back, so a flag a second device never hears about
         // leaves its cards advancing by hand where this board advances itself.
-        let record = stage_record_id(space_path, slug)?;
-        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
+        // ⚠ An over-bound id is NOT a local failure (see `syncable_stage_record_id`):
+        // the row SAVED and the queue gets no marker for it.
+        if let Some(record) = syncable_stage_record_id(space_path, slug) {
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
+        }
         stage_row_by_slug(&guard, space_path, slug)
     }
 
@@ -311,8 +326,11 @@ impl Db {
         // THE SYNC MARKER, under the same guard as the UPDATE: `prompt_prefix` is a
         // column `apply_stage` writes back, so a prefix a second device never hears
         // about leaves its Sessions launching WITHOUT the text this column says.
-        let record = stage_record_id(space_path, slug)?;
-        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
+        // ⚠ An over-bound id is NOT a local failure (see `syncable_stage_record_id`):
+        // the row SAVED and the queue gets no marker for it.
+        if let Some(record) = syncable_stage_record_id(space_path, slug) {
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
+        }
         stage_row_by_slug(&guard, space_path, slug)
     }
 
@@ -581,10 +599,15 @@ impl Db {
         // THE MARKERS, inside the same transaction as the cascade: a delete that
         // committed and markers that did not would leave every relocated card silently
         // unsynced, which is the loss this whole marker set exists to prevent.
+        // ⚠ PER-ROW, not whole-batch: an over-bound id skips its OWN row's marker
+        // (logged by the helper) and must not fail the markers of the rows that CAN
+        // be named — one unaddressable card in a deep Space is not a reason to leave
+        // every relocated card unsynced. (The collect-and-mark shape stays; only the
+        // id build degrades per row.)
         let task_records: Vec<String> = touched_tasks
             .iter()
-            .map(|task_id| task_record_id(space_path, task_id))
-            .collect::<Result<Vec<_>, _>>()?;
+            .filter_map(|task_id| syncable_task_record_id(space_path, task_id))
+            .collect();
         let markers: Vec<LeverMarker<'_>> = task_records
             .iter()
             .map(|record| LeverMarker::of(record, RecordKind::Task))

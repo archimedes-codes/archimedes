@@ -19,7 +19,7 @@ use rusqlite::params;
 use crate::lever::schema::RecordKind;
 use archimedes_codes_harness::clock::now_ms;
 
-use super::lever_dirty::{task_record_id, LeverMarker};
+use super::lever_dirty::{syncable_task_record_id, LeverMarker};
 
 use super::archive::is_archive_slug;
 use super::rows::{task_row_from, TaskRow, TASK_COLUMNS};
@@ -208,8 +208,14 @@ impl Db {
         // makes "the write landed and the marker did not" a state this verb cannot
         // leave behind — one connection, one lock, and a marker that failed fails the
         // write with it.
-        let record = task_record_id(space_path, &id)?;
-        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Task))?;
+        // ⚠ AN OVER-LEVER'S-BOUND ID IS NOT A LOCAL FAILURE: a `space_path` nested
+        // deep enough to overflow `RECORD_ID_MAX_BYTES` is ordinary data, and the
+        // card SAVED — `syncable_task_record_id` logs the row as saved-but-unsynced
+        // and the queue gets no marker for it (never an empty id; `mark_dirty_in`
+        // refuses one). See the helper's doc for the mechanism.
+        if let Some(record) = syncable_task_record_id(space_path, &id) {
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Task))?;
+        }
         drop(guard);
         // Re-read rather than rebuild the struct from the arguments: the row
         // that comes back IS the row that is stored, so a DDL default can never
@@ -334,8 +340,10 @@ impl Db {
                 params![task_id],
                 |row| row.get(0),
             )?;
-            let record = task_record_id(&space_path, task_id)?;
-            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Task))?;
+            // Same rule as `create_task`: an unnameable row saves and does not mark.
+            if let Some(record) = syncable_task_record_id(&space_path, task_id) {
+                Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Task))?;
+            }
         }
         drop(guard);
         // The ONLY board write that refuses AFTER the write, and the reason is the
@@ -565,8 +573,10 @@ impl Db {
         // THE SYNC MARKER. A move is the edit a user notices most, and `updated_at`
         // moved with it — so the row is dirty and the queue has to know. Under the
         // same guard as the `UPDATE`, for the reason `create_task`'s marker states.
-        let record = task_record_id(space_path, task_id)?;
-        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Task))?;
+        // Same rule as `create_task`: an unnameable row saves and does not mark.
+        if let Some(record) = syncable_task_record_id(space_path, task_id) {
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Task))?;
+        }
         let on_enter: String = guard.query_row(
             "SELECT on_enter FROM stages WHERE space_path = ?1 AND slug = ?2",
             params![space_path, to_stage],

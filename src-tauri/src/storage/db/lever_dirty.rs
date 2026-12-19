@@ -344,11 +344,16 @@ fn read_dirty_page(conn: &rusqlite::Connection, page: i64) -> Result<Vec<LeverRo
 /// table — the SAME spelling `CorpusRow::record_id` seals under, which is why a
 /// marker and the record it names can never disagree.
 ///
-/// ⚠ AN OVER-LONG ID IS NOT AN ERROR TO SWALLOW. `space_path` is an absolute path,
-/// so a deep one plus a `tsk_<uuid>` id is ordinary data against lever's 256-byte
-/// bound (`RECORD_ID_MAX_BYTES`). The writer's answer is a PARK with the reason
-/// logged — [`LeverMarker::parked`] — and not a drop: a record too long to push
-/// cannot be marked either, so the row has to live somewhere a human can see it.
+/// ⚠ AN OVER-LONG ID IS NOT AN ERROR THE LOCAL WRITE ANSWERS WITH. `space_path` is
+/// an absolute path, so a deep one plus a `tsk_<uuid>` id is ordinary data against
+/// lever's 256-byte bound (`RECORD_ID_MAX_BYTES`). The bound is a fact about the
+/// PUSH, and a push-side bound surfacing as a LOCAL write failure would break every
+/// verb in a workspace nested ~215 bytes deep — with sync disabled even. The
+/// writers therefore take [`syncable_record_id`]'s shape: `.ok()` the id,
+/// mark when it is `Some`, and when it is `None` log that the row saved locally and
+/// will not sync. `MissingRecordId` is kept for the readers that HAVE to name a row
+/// (`messages.rs`'s keyless-message lookup, the board's id spellings) — never for a
+/// writer whose write already landed.
 pub fn lever_row_id(
     kind: RecordKind,
     subject: &str,
@@ -364,6 +369,56 @@ pub fn lever_row_id(
         ));
         BoardError::MissingRecordId
     })
+}
+
+/// The record id of a local row, or `None` when lever's 256-byte bound refuses it —
+/// the writer-side answer, and NOT an error: the row SAVED, and the only thing that
+/// failed is naming it for the dirty set.
+///
+/// THE PATTERN IS `messages.rs`'s (`if let Some(record) = record`): a row with no
+/// id simply is not marked. When this answers `None` the caller logs a line saying
+/// the row saved locally and will not sync — the bound is `space_path`'s length
+/// against a wire limit, and a workspace nested deep enough to hit it is ordinary
+/// data (`upsert_space` does no folder validation), so refusing the LOCAL write
+/// would fail every board verb in that workspace with sync disabled even.
+///
+/// ⚠ DO NOT enqueue an empty id in place of the refusal: [`Self::mark_dirty_in`]
+/// refuses one, and an empty-keyed row would be a marker no push can address.
+pub fn syncable_record_id(kind: RecordKind, subject: &str, components: &[&str]) -> Option<String> {
+    lever_row_id(kind, subject, components).ok()
+}
+
+/// [`syncable_record_id`] for a `task` row, and a log line for the `None` arm — the
+/// sentence every task-side caller would otherwise re-spell (and drift apart).
+pub fn syncable_task_record_id(space_path: &str, task_id: &str) -> Option<String> {
+    match syncable_record_id(RecordKind::Task, space_path, &[task_id]) {
+        Some(record) => Some(record),
+        None => {
+            debuglog::log(&format!(
+                "lever: task `{task_id}` saved locally and will NOT sync — its record id is \
+                 over lever's {}-byte bound (a `space_path` nested deep enough); the row is \
+                 not enqueued, because an unaddressable marker can never be pushed",
+                crate::lever::ids::RECORD_ID_MAX_BYTES
+            ));
+            None
+        }
+    }
+}
+
+/// [`syncable_record_id`] for a `stage` row, same log-line shape.
+pub fn syncable_stage_record_id(space_path: &str, slug: &str) -> Option<String> {
+    match syncable_record_id(RecordKind::Stage, "", &[space_path, slug]) {
+        Some(record) => Some(record),
+        None => {
+            debuglog::log(&format!(
+                "lever: stage `{slug}` saved locally and will NOT sync — its record id is \
+                 over lever's {}-byte bound (a `space_path` nested deep enough); the row is \
+                 not enqueued, because an unaddressable marker can never be pushed",
+                crate::lever::ids::RECORD_ID_MAX_BYTES
+            ));
+            None
+        }
+    }
 }
 
 /// The record id of a `session` row: `session ␁ <empty subject> ␁ <session id>`.

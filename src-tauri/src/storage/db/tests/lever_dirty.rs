@@ -665,12 +665,21 @@ fn a_sort_only_reorder_marks_nothing_dirty() {
 
     // Drain the markers the CREATES left behind, so anything `take_dirty`
     // returns after the reorder was written BY the reorder and not by the seed.
+    // The count is the fixture's premise, not the claim: the assertion below is
+    // what reddens if the drain did not happen (both cards would be back).
     let drained = db.take_dirty(i64::MAX).expect("the queue reads");
     assert_eq!(
         drained.len(),
         2,
         "the fixture premise: each create marked its own card — got {drained:?}"
     );
+    db.clear_dirty(
+        &drained
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+    )
+    .expect("the fixture's markers clear");
 
     let before = sort_order_of(&db, "tasks", "id", &two.id);
     db.reorder_tasks(&space, "backlog", &[two.id.clone(), one.id.clone()])
@@ -697,5 +706,120 @@ fn a_sort_only_reorder_marks_nothing_dirty() {
         before,
         "… while `sort_order` DID change: this pins the ABSENCE of a marker, not the \
          absence of the write (a reorder that stopped writing would pass this test too)"
+    );
+}
+
+/// ⚠ A `space_path` DEEP ENOUGH TO OVERFLOW LEVER'S 256-BYTE RECORD-ID BOUND IS
+/// ORDINARY DATA, and every local write in it still SUCCEEDS — the row saves, the
+/// queue simply gets no marker for the row that cannot be named.
+///
+/// The mechanism the pin stands against: a task's record id is
+/// `task ␁ <space_path> ␁ <id>` — 42 bytes plus `space_path`'s byte length (kind 4 +
+/// one delimiter + subject + delimiter + a 32-byte `tsk_<uuid>` = 42) — and
+/// `space_path` is an ABSOLUTE USER FOLDER PATH with no length validation anywhere on
+/// the door (`upsert_space` says "No folder validation happens here"). A workspace
+/// nested ~215 bytes deep therefore made `create_task` / `edit_task` / `move_task` /
+/// `set_task_tags` / `create_stage` / `rename_stage` all fail with `MissingRecordId`
+/// — the push-side bound surfacing as a LOCAL write failure, with sync disabled.
+/// The pattern is the one `messages.rs` already follows: a keyless row with no id
+/// simply is not marked. ⚠ NOT ENQUEUED EMPTY — `mark_dirty_in` refuses an empty id.
+#[test]
+fn an_over_bound_space_path_saves_locally_and_marks_nothing() {
+    let (_dir, db) = fresh();
+    // THE ARITHMETIC, derived rather than guessed. `record_id` emits the kind prefix
+    // and then ONE delimiter per part, so:
+    //   - a TASK id is `task`(4) + 2 delimiters + `space_path` + `tsk_<uuid>`(36)
+    //     = 42 + len(space_path);
+    //   - a STAGE id is `stage`(5) + 3 delimiters + `space_path` + slug = 8 +
+    //     len(space_path) + len(slug).
+    // The bound is 256 (`RECORD_ID_MAX_BYTES`), so len ≥ 215 overflows the task id.
+    let bound = crate::lever::ids::RECORD_ID_MAX_BYTES;
+    // The OVER path: 215 bytes total.
+    let over = format!("/{}", "a".repeat(214));
+    assert_eq!(over.len(), 215, "the fixture path is exactly 215 bytes");
+    assert_eq!(
+        42 + over.len(),
+        257,
+        "… so the task id comes to 257 bytes, one over lever's bound"
+    );
+    // The same path as a STAGE id: `stage`(5) + the path + the slug + TWO
+    // delimiters — 5 + 215 + 4 + 2 = 226, which is UNDER the bound (the task id is
+    // longer because its `space_path` is the SUBJECT and gets its own delimiter), so
+    // the stage fixture needs a DEEPER path than the task's (each further
+    // `/segment` adds 9 bytes).
+    let stage = format!(
+        "stage{d}{over}{d}todo",
+        d = crate::lever::ids::RECORD_ID_DELIMITER
+    );
+    assert_eq!(
+        stage.len(),
+        226,
+        "the premise for the stage half: with a short slug the stage id comes to 226 \
+         bytes — under the bound"
+    );
+    // The stage over-path: each further `/segment` adds 9 bytes. Four of them take
+    // the path to 247, and 8 + 247 + 4 = 259 is over the bound. The fixture spells
+    // four and asserts the figure rather than trusting the sentence.
+    let stage_over = format!("{over}/segment/segment/segment/segment");
+    assert_eq!(stage_over.len(), 247, "the stage over-path figure");
+    let stage_over_id = 8 + stage_over.len() + "todo".len();
+    assert_eq!(
+        stage_over_id, 259,
+        "the premise: 8 + 247 + 4 = 259 bytes is over the {}-byte bound",
+        bound
+    );
+
+    // THE BOUNDARY, BOTH WAYS, because a bound checked at one figure proves only
+    // that the fixture picked a side: one byte shorter is under, and the same verb
+    // marks it like any other row. A task id at len 214 lands at exactly 256 — the
+    // bound itself, which `record_id` ACCEPTS (`>` refuses, `==` passes).
+    let under = format!("/{}", "a".repeat(213));
+    assert_eq!(under.len(), 214, "one byte under the overflow figure");
+    db.create_stage(&under, "todo", "To do", None)
+        .expect("a 214-byte path writes");
+    let under_stage = stage_record_id(&under, "todo").expect("… and its id builds");
+    let marked = db.take_dirty(10).expect("the queue reads");
+    assert!(
+        marked.iter().any(|(id, _)| *id == under_stage),
+        "the under-bound row IS marked — the boundary is exactly where the arithmetic says: \
+         {marked:?}"
+    );
+    db.clear_dirty(&marked.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>())
+        .expect("the drain");
+
+    // ⚠ THE OVER-FIXTURE: `create_stage` SAVES the row and marks NOTHING. Before the
+    // fix this returned `Err(MissingRecordId)` and no row existed at all.
+    db.create_stage(&stage_over, "todo", "To do", None)
+        .expect("an over-bound path still writes its stage row locally");
+    let saved = db
+        .list_stages(&stage_over)
+        .expect("the stage list reads")
+        .into_iter()
+        .find(|stage| stage.slug == "todo")
+        .expect("the saved stage row reads");
+    assert_eq!(saved.label, "To do", "… with its label intact");
+    let queue = db.take_dirty(10).expect("the queue reads");
+    assert!(
+        queue.is_empty(),
+        "and the queue holds NO marker — `mark_dirty_in` refuses an empty id and the \
+         writer must not enqueue one: {queue:?}"
+    );
+
+    // `create_task` on the same path: it saves AND re-reads its own row.
+    let task = db
+        .create_task(&over, "a card", None, None)
+        .expect("an over-bound path still writes its task row locally");
+    let stored = db
+        .get_task(&task.id)
+        .expect("get_task")
+        .expect("the card reads");
+    assert_eq!(
+        stored.space_path, over,
+        "… under the very path that overflows"
+    );
+    let queue = db.take_dirty(10).expect("the queue reads");
+    assert!(
+        queue.is_empty(),
+        "and again the unnameable row is not enqueued: {queue:?}"
     );
 }
