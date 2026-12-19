@@ -489,9 +489,10 @@ async fn a_tick_on_an_unkeyed_device_reports_the_settings_arm_and_not_the_corpus
     let tick = sync_loop.tick().await;
     assert_eq!(tick, Tick::Disabled);
 
-    // (2) ENABLED BUT UNPAIRED — the arm that proves the gate order. ⚠ The credential
-    // is read from `store::credential_path()`, which this test does NOT write, so the
-    // tick answers `Unpaired` and the corpus cycle is never reached.
+    // (2) ENABLED BUT UNPAIRED — the arm that proves the gate order. ⚠ The loop's
+    // credential dir defaults to where `store::credential_path()` points, which this
+    // test does NOT write, so the tick answers `Unpaired` and the corpus cycle is never
+    // reached.
     //
     // ⚠ **AND THIS IS WHY THE TEST DOES NOT ASSERT `Corpus` FOR AN UNPAIRED DEVICE:**
     // an unpaired device has no server, and a cycle against no server is the failure
@@ -587,22 +588,17 @@ async fn a_settings_route_failure_still_runs_the_corpus_cycle() {
     )
     .expect("the credential writes");
 
-    // ⚠ **AND THE CREDENTIAL HAS TO BE WHERE THE LOOP READS IT FROM, which is
-    // `store::credential_path()` — a path built from `dirs::data_dir()`.** The data dir is
-    // redirected for the duration of ONE tick and put back before a single assertion runs,
-    // because a panicking assertion must not leave the process's environment pointing
-    // somewhere else for every case that follows. ⚠ `TMPDIR` IS NEVER TOUCHED:
-    // `std::env::temp_dir()` never consults it on Linux, and this suite's temp-dir-sensitive
-    // fixtures would move under a test that did.
-    //
-    // ⚠ **NO `env_lock` IS TAKEN, and `clippy::await_holding_lock` IS THE REASON IT COULD
-    // NOT BE.** The tick AWAITS, and holding a `std::sync::MutexGuard` across an await
-    // makes the future un-`Send` (the same E0277 the watcher guard's own block records).
-    // The window is therefore bounded by the case rather than by a lock: one credential
-    // write, one tick, one restore, and the owner id is unique to this fixture, so no
-    // sibling reads a key under it.
-    let saved_data_dir = std::env::var_os("XDG_DATA_HOME");
-    std::env::set_var("XDG_DATA_HOME", dir.path());
+    // ⚠ **AND THE CREDENTIAL COMES FROM AN ARGUMENT, NOT FROM THE PROCESS
+    // ENVIRONMENT — which is the fix for CI run 50427895529's macOS leg.** The tick
+    // used to read `store::credential_path()`, whose `dirs::data_dir()` resolves
+    // `XDG_DATA_HOME` on LINUX ONLY: on macOS it is
+    // `$HOME/Library/Application Support` and on Windows `SHGetKnownFolderPath`, so
+    // the old `set_var("XDG_DATA_HOME", …)` steer did nothing there, the tick answered
+    // `Tick::Unpaired` and the FAILED arm this test exists to pin never ran. The loop
+    // is now handed the credential dir directly, so the same fixture is platform-
+    // independent and mutates no environment — `notify.rs`'s lesson: **a path
+    // argument removes a race; a lock only schedules it.** ⚠ `TMPDIR` IS STILL NEVER
+    // TOUCHED.
 
     // (4) THE KEY, held under the credential's owner — `corpus_cycle` reads it out of
     // `commands::lever::take_vault_key` and a cycle that cannot seal is the `None` arm.
@@ -629,14 +625,10 @@ async fn a_settings_route_failure_still_runs_the_corpus_cycle() {
     )
     .expect("the settings document writes");
 
-    let sync_loop = SyncLoop::new(dir.path().to_path_buf(), test_db(dir.path()));
+    let sync_loop = SyncLoop::new(dir.path().to_path_buf(), test_db(dir.path()))
+        .with_credential_dir(credential_dir);
     let tick = sync_loop.tick().await;
 
-    // THE RESTORE, before any assertion can panic out of the window.
-    match saved_data_dir {
-        Some(value) => std::env::set_var("XDG_DATA_HOME", value),
-        None => std::env::remove_var("XDG_DATA_HOME"),
-    }
     live.forget(owner);
 
     // ⚠ THE SETTINGS PUSH FAILED — the fixture's own premise, asserted rather than
@@ -699,6 +691,36 @@ fn the_loop_holds_the_handle_it_was_given_and_not_a_second_connection() {
     assert!(
         Arc::ptr_eq(&sync_loop.db, &handed),
         "the loop holds the SAME `Arc<Db>` it was handed, not a second handle"
+    );
+}
+
+/// ⚠ **THE DEFAULT CREDENTIAL DIR IS EXACTLY WHAT `store::credential_path()` READS.**
+///
+/// `tick()` no longer calls `store::credential_path()` directly — it reads
+/// `credential_path_in(&self.credential_dir)` — so the production path is now built by
+/// `SyncLoop::new` from `store::credential_dir()`. This test pins the two together: if
+/// either the field's default or `credential_path_in`'s joining starts appending the
+/// `archimedes` component again (the doubled-component bug `notify.rs` records), this
+/// goes red instead of a paired device answering `NotPaired` in production. The default
+/// exists so `install`'s signature — which `lib.rs` calls — never changes.
+#[test]
+fn the_default_credential_dir_is_what_credential_path_reads() {
+    let Some(production_dir) = store::credential_dir() else {
+        // The same skip every `dirs::data_dir()`-reading test takes: a machine with no
+        // data dir has nothing to compare against.
+        return;
+    };
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let sync_loop = SyncLoop::new(dir.path().to_path_buf(), test_db(dir.path()));
+
+    assert_eq!(
+        sync_loop.credential_dir, production_dir,
+        "the loop's default credential dir IS `store::credential_dir()`"
+    );
+    assert_eq!(
+        store::credential_path_in(&sync_loop.credential_dir),
+        store::credential_path(),
+        "one layout: the loop reads the same file `store::credential_path()` names"
     );
 }
 

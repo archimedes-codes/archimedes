@@ -334,6 +334,18 @@ pub struct SyncLoop {
     /// `lib.rs` already `manage`s (the same value the retention loop is given) means the
     /// migrations run once, at startup, on the connection everything else uses.
     db: Arc<crate::storage::Db>,
+    /// WHERE THE CREDENTIAL FILE LIVES — an ARGUMENT, not a process-global read.
+    ///
+    /// `tick()` used to call `store::credential_path()`, which resolves
+    /// `dirs::data_dir()` and is therefore PLATFORM-VARIABLE: `XDG_DATA_HOME` on
+    /// Linux, `$HOME/Library/Application Support` on macOS, `SHGetKnownFolderPath`
+    /// on Windows. A test that steered it with `std::env::set_var("XDG_DATA_HOME", …)`
+    /// passed on Linux and reddened CI's macOS leg (run 50427895529), and it races
+    /// every other test that reads the data dir on the way through. The default is
+    /// the production resolution and a test overrides it through
+    /// [`with_credential_dir`] — the lesson `notify.rs`'s header records: **a path
+    /// argument removes a race; a lock only schedules it.**
+    credential_dir: std::path::PathBuf,
 }
 
 impl SyncLoop {
@@ -343,7 +355,24 @@ impl SyncLoop {
             watcher: Arc::new(std::sync::Mutex::new(SettingsWatcher::new())),
             config_dir,
             db,
+            // The PRODUCTION resolution, so `install` and every caller that does not
+            // name a credential dir keep reading `store::credential_path()`'s directory
+            // — the value is pinned equal to it by
+            // `the_default_credential_dir_is_what_credential_path_reads`.
+            credential_dir: store::credential_dir().unwrap_or_default(),
         }
+    }
+
+    /// Override WHERE the loop reads the credential from — the test seam.
+    ///
+    /// A builder rather than an `install` parameter because `install`'s signature is
+    /// the one `lib.rs`'s `.setup()` calls, and the production answer is always the
+    /// default: only a test hands a tempdir over. Consumes `self` so no partially
+    /// built loop escapes.
+    #[cfg(test)]
+    pub fn with_credential_dir(mut self, credential_dir: std::path::PathBuf) -> Self {
+        self.credential_dir = credential_dir;
+        self
     }
 
     /// The watcher's state, for a test that must read the failure count.
@@ -398,7 +427,7 @@ impl SyncLoop {
         // never contacted — the delay would grow while the real cause sat in a settings
         // page nobody had opened. So it is logged and reported as [`Tick::Unpaired`],
         // and the failure count is left ALONE.
-        let stored = match store::load(&store::credential_path()) {
+        let stored = match store::load(&store::credential_path_in(&self.credential_dir)) {
             Some(stored) => stored,
             None => {
                 debuglog::log(
