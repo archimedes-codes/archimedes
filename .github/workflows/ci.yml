@@ -791,6 +791,20 @@ jobs:
       - name: Prove the bundle-fixture guard can fail
         run: bash scripts/check-bundle-fixtures.sh --self-test
 
+      # install.sh's own platform matrix. Every case in its `--self-test` stubs
+      # `uname` and the package managers, so this is the ONLY place in the repo
+      # where the macOS, deb, AppImage and refusal branches are executed at all —
+      # the CI runners are Linux x86_64, and without this step a change to the
+      # darwin branch is merged having run exactly once, on the author's machine,
+      # if it ran at all. That is how `--dry-run` came to exit 1 on macOS: the
+      # flag gated `hdiutil attach` and left the `find` + `die` live beside it.
+      #
+      # No network and no sudo: `curl`, `sudo`, `hdiutil` and `ditto` are stubbed
+      # recorders inside the self-test, and a case that tried a real download
+      # would fail here rather than reach the wire.
+      - name: Prove install.sh's dry-run works on every platform
+        run: bash scripts/install.sh --self-test
+
       # The same check on the real checkout, so the guard runs even when the
       # test script above is what changed.
       - name: Check the three version fields agree

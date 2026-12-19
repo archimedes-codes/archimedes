@@ -96,8 +96,8 @@ fn build_command_with(cmd0: &str, rest: &[String], patch: &EnvPatch) -> tokio::p
     //   than only removing the hazard.
     //
     // argv is untouched, which is the point: the same command runs, with a
-    // loader path the user's system owns (`tests/sudo_argv.rs` pins the argv
-    // itself).
+    // loader path the user's system owns (the argv itself is pinned by
+    // `sudo_argv.rs`'s `build_sudo_argv_puts_the_shell_after_the_option_terminator`).
     patch.apply(&mut cmd);
     cmd
 }
@@ -1113,13 +1113,82 @@ mod tests {
     // trio (the password travels that stdin pipe), `kill_on_drop(true)` and the
     // `#[cfg(unix)]` `pre_exec` (`setpgid`) block all stay in `run_sudo_real`
     // and are NOT asserted here. This proves the env/argv policy of the
-    // builder; `tests/sudo_argv.rs` pins the argv itself.
+    // builder; the argv itself is pinned by `sudo_argv.rs`'s
+    // `build_sudo_argv_puts_the_shell_after_the_option_terminator`.
     //
     // `#[cfg(target_os = "linux")]`: off Linux `scrub` is DEFINED to return the
     // empty patch, so the assertions would pass VACUOUSLY on macOS/Windows.
 
-    /// The elevated spawn gets a mount-free loader path, and its argv is
-    /// byte-identical to the caller's (scrubbing must never change WHAT runs).
+    /// The argv [`build_sudo_argv`](crate::interactive::sudo_argv::build_sudo_argv)
+    /// produces, SPAWNED through the real [`run_sudo_real`] (the `sudo` slot is
+    /// `/bin/sh`, so nothing is elevated and no password is needed — the
+    /// password is written to the child's stdin and an `sh` running `-c` never
+    /// reads it). The sibling test above is about that WRITE path and its
+    /// EPIPE policy — an unread stdin is record-only — not about this test's
+    /// assertions.
+    ///
+    /// This is the behavioural half of the shell-wrap pin: the unit tests prove
+    /// the argv SHAPE, this proves a command with shell syntax actually RUNS
+    /// instead of being printed. The bug it kills measured as `echo PROBE_OK; id
+    /// -u` → stdout `PROBE_OK; id -u`, exit 0.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_built_argv_runs_shell_syntax_instead_of_printing_it() {
+        use crate::interactive::sudo_argv::build_sudo_argv;
+
+        let real = build_sudo_argv("echo PROBE_OK; echo second");
+        // Where the SHELL begins in the argv — derived, not counted. The
+        // builder's shape is `sudo -S -- sh -c <line>`, so the slot holding `-c`
+        // is one before it; naming the fact once replaces the two independent
+        // magic indices (`&real[3..]`, `.skip(4)`) this test used to carry, and
+        // a shrunk argv now reports WHICH of its two facts broke instead of
+        // panicking on an out-of-range index.
+        let shell_at = real
+            .iter()
+            .position(|a| a == "-c")
+            .expect("`sh -c` is in the argv")
+            .checked_sub(1)
+            .expect("`-c` is not the argv's first entry");
+        assert_eq!(
+            &real[shell_at..],
+            ["sh", "-c", "echo PROBE_OK; echo second"],
+            "the pin is about the PRODUCTION tail, not a hand-written one"
+        );
+        // The same tail SPAWNED: `sudo -S --` are sudo's own slots and the
+        // program standing in for it here is `sh`, which accepts neither — so
+        // the child is `/bin/sh -c <command>`, the tail's last two entries.
+        let argv: Vec<String> = std::iter::once("/bin/sh".to_string())
+            .chain(real.into_iter().skip(shell_at + 1))
+            .collect();
+
+        let run = run_sudo_real(argv, "unused".to_string(), Duration::from_secs(10)).await;
+        // Clean stderr is the shell RAN, and it is empty for ONE reason worth
+        // naming: the command under test WRITES NOTHING to stderr. The
+        // assertion is what catches an `sh` that choked on the line, or one
+        // that treated `PROBE_OK;` as a program name — either would say so
+        // here and redden this pin.
+        assert!(
+            run.stderr.is_empty(),
+            "the child never got that far — stderr says why: {:?}",
+            run.stderr
+        );
+        assert_eq!(
+            run.stdout.trim(),
+            "PROBE_OK\nsecond",
+            "both commands ran — the `;` was a separator, not a literal argument"
+        );
+        assert_eq!(run.exit_code, Some(0));
+        assert!(
+            run.error.is_none(),
+            "a clean run is not a process-level failure, got {:?}",
+            run.error
+        );
+    }
+
+    /// The elevated spawn gets a mount-free loader path, and the argv the seam
+    /// is handed arrives at the `Command` byte-identical (scrubbing must never
+    /// change WHAT runs). The argv policy of the seam, asserted on a `Command`
+    /// that was never spawned.
     ///
     /// The patch is injected through the seam rather than read from
     /// [`for_child`](crate::hostenv::for_child), which is EMPTY under
@@ -1134,20 +1203,32 @@ mod tests {
         use std::ffi::{OsStr, OsString};
 
         let patch = fixtures::tainted_patch();
-        // The shape `build_sudo_argv` produces (`sudo -S <command…>`); the
-        // seam takes the `argv.split_first()` halves.
-        let rest = vec!["-S".to_string(), "git".to_string(), "status".to_string()];
+        // The tail `build_sudo_argv` produces (`sudo -S -- sh -c <line>`); the
+        // seam takes the `argv.split_first()` halves, so `sudo` is the program
+        // and everything from `-S` on is the argument list.
+        let rest = vec![
+            "-S".to_string(),
+            "--".to_string(),
+            "sh".to_string(),
+            "-c".to_string(),
+            "git status".to_string(),
+        ];
         let cmd = super::build_command_with("/usr/bin/sudo", &rest, &patch);
 
         // The argv is UNTOUCHED — an env fix that changed what runs would be a
-        // functional regression, not a hardening.
+        // functional regression, not a hardening. The command is ONE entry at
+        // the end, which is the property the shell wrap depends on.
         assert_eq!(
             cmd.as_std().get_program(),
             OsStr::new("/usr/bin/sudo"),
             "the seam must not disturb the program"
         );
         let args: Vec<&OsStr> = cmd.as_std().get_args().collect();
-        assert_eq!(args, ["-S", "git", "status"], "argv is verbatim");
+        assert_eq!(
+            args,
+            ["-S", "--", "sh", "-c", "git status"],
+            "argv is verbatim"
+        );
 
         let got = fixtures::configured_env(&cmd);
         assert_eq!(

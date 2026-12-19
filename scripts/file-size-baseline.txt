@@ -9,8 +9,8 @@
 2333	crates/archimedes-codes-harness-core/src/harness/provider/responses.rs
 2060	crates/archimedes-codes-harness-core/src/normalize.rs
 2007	src-tauri/src/agent/session/naming.rs
+1833	crates/archimedes-codes-harness-coding/src/interactive/mod.rs
 1827	crates/archimedes-codes-harness-worker/src/worker/protocol.rs
-1796	crates/archimedes-codes-harness-coding/src/interactive/mod.rs
 1697	crates/archimedes-codes-harness-mcp/src/manager.rs
 1616	crates/archimedes-codes-harness-core/src/harness/compact.rs
 1576	crates/archimedes-codes-harness-worker/src/worker/client.rs
@@ -19,8 +19,8 @@
 1533	crates/archimedes-codes-harness-worker/src/worker/manager/subagent_flow.rs
 1508	src-tauri/src/agent/session/mod.rs
 1504	crates/archimedes-codes-harness-mcp/src/oauth.rs
-1446	crates/archimedes-codes-harness-core/src/harness/agent_loop.rs
-1385	crates/archimedes-codes-harness-coding/src/harness/tool_specs.rs
+1447	crates/archimedes-codes-harness-core/src/harness/agent_loop.rs
+1403	crates/archimedes-codes-harness-coding/src/harness/tool_specs.rs
 1370	src/store/sessions.ts
 1359	crates/archimedes-codes-harness-codemode/src/bridge.rs
 1338	crates/archimedes-codes-harness-mcp/src/http.rs
@@ -52,10 +52,11 @@
 758	crates/archimedes-codes-harness-core/src/provider_auth/litellm_oauth.rs
 756	src/components/chat/MessageList.tsx
 749	crates/archimedes-codes-harness-coding/src/hostenv.rs
+743	crates/archimedes-codes-harness-coding/src/interactive/sudo_exec.rs
 742	src-tauri/src/agent/session/chat_memory.rs
 735	src-tauri/src/commands/tasks.rs
 733	src-tauri/src/commands/update.rs
-725	src-tauri/src/agent/session/chat_session.rs
+723	src-tauri/src/agent/session/chat_session.rs
 719	crates/archimedes-codes-harness-web/src/providers/duckduckgo.rs
 703	src/lib/tauri/types.ts
 701	src-tauri/src/lib.rs

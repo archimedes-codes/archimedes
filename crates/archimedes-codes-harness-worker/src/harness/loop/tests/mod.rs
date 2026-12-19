@@ -6,6 +6,7 @@ mod param_rejection;
 mod policy_gate;
 mod provider_switch;
 mod race_config_update;
+mod retry_budget;
 mod settle_diagnostics;
 mod subagents;
 pub(super) mod support;

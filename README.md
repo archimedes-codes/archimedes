@@ -25,6 +25,18 @@ And under the hood, it's a fast, lightweight **native Rust + Tauri 2 desktop app
 
 ---
 
+## See It Running
+
+<p align="center">
+  <img src="docs/screenshots/board-v0.23.png" alt="The Archimedes Task Board: cards moving through Backlog, Research, Specify, Implement and Done, with a card in Implement carrying a live agent session, its session count and the cost that session has spent" width="960">
+</p>
+
+Cards move left to right through the stages you configure. Each one carries the sessions running against it and what they have cost — so a card in *Implement* shows its agent, its token spend and the button that advances it.
+
+*Renders the app's real UI against synthetic data. [How these are made](docs/screenshots/) and refreshed per release.*
+
+---
+
 ## From Idea to Shipped Code (Not Just Another Chat Box)
 
 ```mermaid
@@ -64,7 +76,7 @@ Keep each stage's main context clean by delegating focused work to named special
 ### Multi-Project Spaces & True Parallelism
 - **Sandboxed Spaces**: Open every repository as its own Space with its own Task Board, workflow rules, file-access sandbox, trust policy, and session history.
 - **Work in parallel across repos**: Run multiple live sessions simultaneously across different cards and projects. Switching tabs never pauses an in-flight agent — every live session runs in its own isolated Rust worker process.
-- **Persistent, resumable & compact**: Full transcripts, tool calls, inline unified diffs, token counts, and live session cost persist in local SQLite. Automatic context compaction keeps long tasks moving smoothly, and prompt queuing lets you stack follow-up instructions while an agent is still working.
+- **Persistent, resumable & compact**: Full transcripts, tool calls, inline unified diffs, token counts, and live session cost persist in local SQLite. Automatic context compaction keeps long tasks moving smoothly, and prompt queuing lets you stack follow-up instructions while an agent is still working. A side panel beside every transcript keeps the running numbers in view — **cost**, **active agent time**, the branch you are on with its staged/unstaged/untracked counts, and the agent's own **Todos** checklist.
 
 ### Fast, Native & Safe by Default
 - **Everything built in**: File reading, editing with inline unified diffs, search, shell execution, sandboxed JavaScript codemode, and web fetch/search all run natively through [Archimedes Codes Harness](#the-engine-archimedes-codes-harness) — no external CLI wrappers to juggle.
@@ -284,6 +296,22 @@ The engine is developed here and published from here — see [`docs/agents/publi
 
 ## Download & Install
 
+**One command, macOS and Linux** — it detects your platform, downloads the right
+asset, and on rpm hosts imports the release signing key so the in-app updater
+works afterwards:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/archimedes-codes/archimedes/main/scripts/install.sh | bash
+```
+
+Read it before you run it — [`scripts/install.sh`](scripts/install.sh) is the whole
+script, and it is deliberately *not* `curl | sudo sh`: root is requested once, for
+a named command, after the download. To see the plan without touching the system,
+add `--dry-run` (pin a version with `ARCHIMEDES_VERSION=vX.Y.Z` to stay fully
+offline; unpinned, it makes one request to resolve `latest`).
+
+Prefer to install by hand? The assets are below.
+
 Grab the latest installer from [**GitHub Releases**](https://github.com/archimedes-codes/archimedes/releases/latest):
 
 | Platform | Available Installers | Notes |
@@ -301,6 +329,9 @@ Open **Settings → Updates** and click **Check for updates** whenever you want 
 Turn the automatic check off in **Settings → Updates** (the row reads *Check for updates automatically*); it is stored locally, and no telemetry, analytics or crash reporting is bundled or sent anywhere.
 
 #### Fedora / other rpm hosts: import the signing key once
+
+`install.sh` above does this for you, verifying the fingerprint as it goes. This
+section is for installing by hand.
 
 The `.rpm` carries a second, **OpenPGP** signature of its own — distinct from the minisign `.sig` above, which signs the *download*. Fedora 45 and later set `%_pkgverify_level all`, so `rpm -U` — the exact command the in-app updater runs — refuses a package whose key it does not already trust, and the update fails with:
 

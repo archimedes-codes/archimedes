@@ -210,9 +210,16 @@ independent forms:
 3. **The engine move carried zero size-gate discussion.** `265c2a6c`'s message discusses three CI
    guard defects and a run-marker rename; its CI additions are stray-process and lock-yank guards
    only.
-4. **One stale doc claims the opposite.** `docs/features/honest-turn-outcome-surfaces-known-gaps.md:148-155`
-   says *"Fulcrum has no file-size ratchet … its walk never sees fulcrum's `src/`"* — true when the
-   engine was an external repo, false as a description of this tree.
+4. **One stale doc claims the opposite.** `docs/features/honest-turn-outcome-surfaces-known-gaps.md`,
+   §5 item 8 ("`fulcrum`'s `normalize.rs` holds four subjects"), says *"Fulcrum has no file-size ratchet
+   … its walk never sees fulcrum's `src/`"* — true when the
+   engine was an external repo, false as a description of this tree. *(Dated note, 2026-12-18: this entry
+   used to cite `…known-gaps.md:148-155`. That anchor was already stale before the retry-budget branch —
+   the item sat at line 153 on `main` — and the branch kept moving the anchor, so even the figure the
+   note first recorded for where it moved was stale by the time this sentence was written; chasing the
+   number is a treadmill, and this fix deliberately re-cites no line.
+   The repo forbids `file:line` citations for exactly this reason, so the anchor is replaced by the
+   section + item name, which moves with content rather than with line count.)*
 
 ### Q4. What would closing the gap cost, and which option does the evidence support?
 
@@ -390,7 +397,7 @@ and it does not mention the engine.
 | Staged-ledger red | `scripts/check-file-size.test.sh:1705-1706`; `docs/agents/repo-gotchas.md:805-810` |
 | Engine move touched no size file | `git show --name-only 265c2a6c -- <size files>` → empty (verified in-run) |
 | ADR 0140 states the pathspec post-move | `docs/decisions/0140-…:70-72` |
-| Stale "Fulcrum has no ratchet" claim | `docs/features/honest-turn-outcome-surfaces-known-gaps.md:148-155` |
+| Stale "Fulcrum has no ratchet" claim | `docs/features/honest-turn-outcome-surfaces-known-gaps.md` §5 item 8 (symbol/name anchor, not a line range — see the dated note in Q3 item 4) |
 | First ledger entries go unactioned | `docs/agents/file-size.md:583-587` (`bd3650dc`) |
 | Subject-count rule is unenforced | `grep` over `scripts/` + `.github/workflows/` → 0 hits |
 | "A command that checks less than you think still exits 0" | `AGENTS.md:60-68` |

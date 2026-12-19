@@ -72,7 +72,7 @@ Triage consequence, stated plainly so nobody re-derives it: a blank window is ev
 | `src/agent/tools/exec.rs:1048` / `:1243` | `fd` / `rg` (`.output()`) | stdout+stderr piped, stdin inherited | none |
 | `src/agent/mcp/stdio.rs:319` | `def.command` verbatim — documented as `npx`/`uvx`/`node`, which on Windows is **`npx.cmd`** | stdin+stdout piped, stderr null | none |
 | `src/agent/worker/client.rs:258` | self-exe + `--worker` | all piped; **no `kill_on_drop`** | none |
-| `src/agent/interactive/sudo_exec.rs:79` | literally `sudo` — not gated off Windows (`sudo_argv.rs:117`) | all piped | none |
+| `src/agent/interactive/sudo_exec.rs:79` | literally `sudo` — not gated off Windows (the argv comes from `sudo_argv.rs`'s `build_sudo_argv`) | all piped | none |
 | `src/commands/update.rs:596` | relaunch target (`std::process::Command`) | all inherited | none |
 
 **Not every row is a window.** `CREATE_NO_WINDOW` is documented *"ignored if the application is not a console application"*, and the self-exec runs **the same exe** — which in release is `IMAGE_SUBSYSTEM_WINDOWS_GUI`. A GUI child of a GUI parent is never allocated a console, so the Worker self-exec (`build_command_with` in the worker client) and the updater relaunch cannot pop a window in the shipped build. The sites that actually do are the **console-subsystem** ones: `cmd.exe`, `fd.exe`, `rg.exe`, and `npx.cmd` shims. That matches the screenshot exactly (`cmd.exe` windows, nothing else), and it closes the "which sites pop windows" question analytically rather than by reproduction. The flag still belongs on all six sites — it is *not* ignored in the debug build, where the exe is console-subsystem.

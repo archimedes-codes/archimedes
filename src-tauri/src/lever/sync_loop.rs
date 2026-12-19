@@ -71,8 +71,8 @@
 //!
 //! 1. it is `Copy`, so two owners get INDEPENDENT counters by design — a sync loop and
 //!    a caller would each think they were the only retryer;
-//! 2. its attempt counter's lifetime is the **Worker's**, never reset at a boundary, so
-//!    a loop that outlives a turn would inherit a spent budget;
+//! 2. its budget is reset per **prompt** at `begin_turn`, but a settings-sync
+//!    loop has no prompt boundary at all and would inherit a spent budget;
 //! 3. it has **no jitter** — `next_retry_delay` is a plain `base * 2^n`, and two devices
 //!    that lost the CAS at the same moment would retry in lockstep forever;
 //! 4. its `call_with_retry` emits `auto_retry_start` / `auto_retry_end` `RpcEvent`s, and
