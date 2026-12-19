@@ -67,3 +67,259 @@ export async function leverNotify(
   // place a drift can be caught (no Rust test registers this command over IPC).
   return invoke<LeverNotifyOutcome>("lever_notify", { kind, sessionId });
 }
+
+// ---------------------------------------------------------------------------
+// Pairing (total sync — the entry point)
+// ---------------------------------------------------------------------------
+
+/**
+ * ⚠ **DECLARED HERE AND NOT IN `src/lib/tauri/types.ts`, and that is a
+ * DELIBERATE DEVIATION from the house pattern rather than an oversight.**
+ * `types.ts` is baselined at its ledger row with ZERO headroom
+ * (`scripts/file-size-baseline.txt`), and the size ratchet refuses
+ * `measured_count > baseline_count` — so an interface added there would redden
+ * `check-file-size.sh` and the repair would be a ledger edit outside this
+ * feature's ownership. The pairing outcome is declared beside its one wrapper
+ * instead, which is also where a reader looks for it: the type and the command
+ * that answers it are one subject.
+ */
+export interface LeverPairOutcome {
+  /** `true` on every resolved pairing — a credential is on disk. */
+  paired: boolean;
+  /**
+   * The lever **user id** written into `lever-device.json`'s `owner_hint`.
+   *
+   * ⚠ IT IS IDENTITY, NEVER A DEVICE NAME. It is the AAD's user half: every
+   * record this install seals is authenticated under it, so a device name there
+   * would seal this device's records under one AAD and every other device's
+   * under another.
+   */
+  ownerHint: string;
+  /** The device's human-supplied label, cosmetic — shown beside the owner. */
+  deviceName?: string | null;
+}
+
+/**
+ * The seven pairing refusals, each with the `kind` Rust puts on the wire.
+ *
+ * A union and not a bare `string`, because the panel renders each state
+ * distinctly and collapsing them was a review finding on the notifier: "already
+ * claimed" and "expired" both mean mint another code, but "ownerless" means the
+ * device's owner has to claim it, and "write failed" means the code is spent and
+ * a NEW one is needed.
+ */
+export type LeverPairErrorKind =
+  | "lever_bad_url"
+  | "lever_bad_code"
+  | "lever_pairing_consumed"
+  | "lever_pairing_gone"
+  | "lever_unreachable"
+  | "lever_write_failed"
+  | "lever_ownerless";
+
+/**
+ * Pair this install with a lever deployment: claim a code, store the credential,
+ * and refuse an ownerless device (the landed `lever_pair`).
+ *
+ * The user mints the code on lever's website `/mint` (there is no programmatic
+ * mint in the API), pastes it here, and the claim buys a device token that Rust
+ * writes 0600 to `lever-device.json`. Rust reads the device's OWNER from
+ * `GET /v1/devices/current` and REFUSES the pairing when it comes back empty —
+ * `lever_ownerless` — because the owner is the AAD's user half and the wrong AAD
+ * is permanent (lever has no delete verb and no GC).
+ *
+ * ⚠ **A REJECTION IS NOT RETRIED HERE AND THE CODE IS NOT REUSED.** A 409 or a
+ * 410 is terminal: lever's claim budget is a token bucket with a real cost to
+ * spending, and the code is single-use.
+ */
+export async function leverPair(baseUrl: string, code: string): Promise<LeverPairOutcome> {
+  // The arg keys map to the Rust `base_url` / `code` parameters. The literal
+  // `invoke("lever_pair")` is what `scripts/check-commands.sh` counts as this
+  // command's consumer, and `src/lib/tauri.test.ts` pins the command NAME.
+  return invoke<LeverPairOutcome>("lever_pair", { baseUrl, code });
+}
+
+// ---------------------------------------------------------------------------
+// Vault enrolment (total sync — the password that wraps the vault key)
+// ---------------------------------------------------------------------------
+
+/**
+ * ⚠ **DECLARED HERE AND NOT IN `src/lib/tauri/types.ts`**, on the same MEASURED
+ * collision the pairing types above record: `types.ts` is baselined at its ledger row
+ * with ZERO headroom and the size ratchet refuses `measured_count > baseline_count`, so
+ * an interface added there would redden `check-file-size.sh` and the repair would be a
+ * ledger edit outside this feature's ownership. Declaring the type beside its one
+ * wrapper is also where a reader looks for it: the type and the command that answers it
+ * are one subject.
+ */
+export interface LeverEnrolOutcome {
+  /** `true` on every resolved enrolment — the wrap is stored. */
+  enrolled: boolean;
+  /**
+   * The lever **user id** the wrap was sealed under — the AAD's user half, and the key
+   * the session's vault-key store is keyed on. Identity, so it is safe to show.
+   */
+  ownerHint: string;
+  /**
+   * Whether this process now holds the key it sealed. `true` on every resolved
+   * enrolment: `new_vault_key()` runs exactly once per install and its output is never
+   * re-derived, so the sealed row is the only durable copy and no lever route returns a
+   * wrapped key (ADR 0149). ⚠ **THE KEY IS NEVER IN THIS PAYLOAD** — it lives in the
+   * process's memory only, and a restart means the panel prompts again.
+   */
+  keyHeldInSession: boolean;
+}
+
+/**
+ * The nine enrolment refusals, each with the `kind` Rust puts on the wire.
+ *
+ * A union and not a bare `string`, because the panel renders each state distinctly and
+ * collapsing them was a review finding on the notifier: "your password is too short"
+ * and "pair this device first" have different fixes, and `lever_ownerless` needs the
+ * user told rather than left staring at a silent failure.
+ *
+ * ⚠ `lever_unreachable` is SHARED with {@link LeverPairErrorKind} on purpose — the
+ * advice for a claim that did not complete and a vault request that did not complete is
+ * the same sentence. Everything else here is enrolment's own.
+ *
+ * ⚠ `lever_enrol_write_unknown` is NOT the same fact as `lever_unreachable`, even
+ * though a transport failure raises both: on the WRITE route the server may have
+ * COMMITTED the wrap after the request left, so Rust retains the freshly minted vault
+ * key and the panel must offer "finish enrolment" (retry) rather than letting the
+ * retry meet `lever_already_enrolled`, which cannot tell "someone else's wrap" from
+ * "my own PUT that landed".
+ */
+export type LeverEnrolErrorKind =
+  | "lever_bad_password"
+  | "lever_not_paired"
+  | "lever_ownerless"
+  | "lever_enrol_crypto"
+  | "lever_enrol_seal"
+  | "lever_enrol_unauthenticated"
+  | "lever_enrol_forbidden"
+  | "lever_enrol_write_unknown"
+  | "lever_unreachable";
+
+/**
+ * Enrol an encryption password: Rust generates a random 32-byte vault key, seals it
+ * under a PBKDF2 key derived from `password`, and `PUT`s the wrap to
+ * `GET /v1/sync/vault` (the landed `lever_enrol`, specified by ADR 0149).
+ *
+ * ⚠ **THE PASSWORD IS AN ARGUMENT TO A DERIVATION AND NOTHING ELSE.** It crosses the
+ * wire once, reaches the KDF, and is dropped: no log line, no error sentence and no
+ * field of {@link LeverEnrolOutcome} carries it, and a caller must not hold it past this
+ * call — no `useState`, no store, no `localStorage`, no URL. A caller that did would
+ * have written the one secret this whole feature exists to never write down.
+ *
+ * ⚠ **THE VAULT KEY IS NOT IN THE ANSWER, and that absence is the design.** Rust holds
+ * it in the process's memory for the session, keyed on `ownerHint`, because
+ * `new_vault_key()` runs exactly once per install and its output is never re-derived:
+ * the sealed row is the only durable copy, no lever route returns a wrapped key, and
+ * unwrapping needs the very password this machine did not keep. An enrolment that
+ * returned the key instead would put 32 raw key bytes on the IPC wire, which is the same
+ * leak the Rust side's hand-written `Debug` refuses.
+ *
+ * A REJECTION IS NOT RETRIED HERE. A 401 means pair again; a 403 means this device has
+ * no user; `lever_bad_password` is a typo and costs nothing to retype.
+ */
+export async function leverEnrol(password: string): Promise<LeverEnrolOutcome> {
+  // ⚠ THE ARG KEY IS `password`, matching the Rust parameter's name, and the value is
+  // forwarded VERBATIM — no trimming. The floor is counted in RUNES by Rust
+  // (`MIN_PASSWORD_RUNES`, 8), so a wrapper that trimmed would turn a password with a
+  // meaningful trailing space into a DIFFERENT password rather than into a refusal.
+  // The literal `invoke("lever_enrol")` is what `scripts/check-commands.sh` counts as
+  // this command's consumer.
+  return invoke<LeverEnrolOutcome>("lever_enrol", { password });
+}
+// ---------------------------------------------------------------------------
+// The trigger (total sync — seed once, then a cycle on the loop's timer)
+// ---------------------------------------------------------------------------
+
+/**
+ * ⚠ **DECLARED HERE AND NOT IN `src/lib/tauri/types.ts`**, on the same MEASURED
+ * collision the pairing and enrolment types above record: `types.ts` is baselined at its
+ * ledger row with ZERO headroom and the size ratchet refuses `measured_count >
+ * baseline_count`, so an interface added there would redden `check-file-size.sh` and the
+ * repair would be a ledger edit outside this feature's ownership. Declaring the type beside
+ * its one wrapper is also where a reader looks for it.
+ */
+export interface LeverSyncOutcome {
+  /** Which pass ran — `"seed"` or `"cycle"`, Rust's own spelling. */
+  mode: "seed" | "cycle";
+  /** How many records the push sent. */
+  pushed: number;
+  /**
+   * The cursor the last page named — and on a SEED, the cursor the pass was LEFT AT,
+   * because a seed does not move it. A seed pushes and does not pull, so there is no page
+   * to name a cursor from and `0` is the honest answer rather than the stored one.
+   */
+  cursor: number;
+  /** How many pull requests the pass spent. */
+  pages: number;
+  /**
+   * How many records the pull APPLIED — the far side's edits, which is the number a user
+   * watching a second device's changes arrive is watching.
+   */
+  applied: number;
+  // ⚠ **`keyRecovered` WAS DELETED FROM THIS MIRROR, and the deletion mirrors Rust's.**
+  // It was documented as "whether this pass recovered the key by opening the sealed blob",
+  // a state no pass can reach (`seal::vault_unwrap` has no non-test caller), so it travelled
+  // as a hard-coded `false` on every single call. An always-`false` bool reads as a feature
+  // a caller can branch on, which is worse than no field at all.
+  //
+  // Recovery needs lever's delivery route (card #37). When it lands, the field comes back
+  // WITH a writer — and if it does not, this comment is the record of why it is not here.
+}
+
+/**
+ * The seven ways a sync pass is refused, each with the `kind` Rust puts on the wire.
+ *
+ * ⚠ **FIVE ARE THE ENROLMENT FAMILY'S, VERBATIM, and that is deliberate rather than
+ * lazy.** `lever_not_paired`, `lever_ownerless`, `lever_enrol_unauthenticated`,
+ * `lever_enrol_forbidden` and `lever_enrol_seal` are the same five facts a pass can hit
+ * that an enrolment can, and the panel's advice for each is identical. The TWO that are
+ * this command's OWN are `lever_not_enrolled` and `lever_unknown_mode`.
+ *
+ * ⚠ **`lever_not_enrolled` IS THE ONE THE PANEL BRANCHES ON HARDEST.** It is the
+ * difference between "seed your corpus" and "seed a corpus nobody can ever recover":
+ * `GET /v1/sync/vault` answers **200** with `has_vault_key: false` for every user who
+ * never wrapped a key and NEITHER push route is vault-gated, so without the refusal a
+ * device can push a whole corpus having never wrapped one — and lever has no delete verb
+ * and no GC, so those rows are permanent.
+ */
+export type LeverSyncErrorKind =
+  | "lever_not_enrolled"
+  | "lever_not_paired"
+  | "lever_ownerless"
+  | "lever_enrol_unauthenticated"
+  | "lever_enrol_forbidden"
+  | "lever_enrol_seal"
+  | "lever_unreachable"
+  | "lever_unknown_mode";
+
+/**
+ * Run ONE sync pass now: `"seed"` pushes the whole corpus, `"cycle"` drains the park,
+ * pushes the dirty set and applies every page that comes back (the landed
+ * `lever_sync_now`).
+ *
+ * ⚠ **THE UNWRAPPED KEY IS IN RUST'S PROCESS MEMORY AND NOWHERE ELSE, so a restart
+ * re-prompts.** Rust holds it for the life of the process, keyed on the lever user id, and
+ * NEVER writes it to disk; a process restart loses it and the enrolment form runs again. A
+ * caller must not hold a password or a key past a call — no `useState`, no store, no
+ * `localStorage` — and there is nothing in this payload to hold.
+ *
+ * ⚠ **A SEED ON AN UNENROLLED USER IS REFUSED WITH `lever_not_enrolled`, and the reason is
+ * worth reading before changing the branch.** Neither push route is vault-gated, so the
+ * refusal is the only thing between "seeded" and "seeded, unrecoverably".
+ *
+ * A REJECTION IS NOT RETRIED HERE. A 401 means pair again; a 403 means this device has no
+ * user; `lever_unknown_mode` is a caller bug and costs nothing to fix at the call site.
+ */
+export async function leverSyncNow(mode: "seed" | "cycle"): Promise<LeverSyncOutcome> {
+  // The arg key is `mode`, matching the Rust parameter's name, and the value is forwarded
+  // VERBATIM — no trimming and no case folding, because Rust refuses a third word with
+  // `lever_unknown_mode` rather than normalising it into a different argument. The literal
+  // `invoke("lever_sync_now")` is what `scripts/check-commands.sh` counts as this command's
+  // consumer.
+  return invoke<LeverSyncOutcome>("lever_sync_now", { mode });
+}

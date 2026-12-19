@@ -779,14 +779,92 @@ pub fn run() {
             // managed for the session commands above, so no new `app.manage(...)`
             // line comes with this entry.
             //
-            // ⚠ THE SEND IS NOT WIRED YET, and the reason is the wave's disjointness
-            // rule rather than an oversight: `crate::lever`'s HTTP client is built by
-            // another task in the SAME wave, so this file may not name it (see
-            // `commands/lever.rs`'s header for the three lines that install it).
-            // Until they land, a notify answers `lever_not_wired` — a refusal that
-            // names the missing registration, never a "queued" for a send that never
-            // happened.
+            // ⚠ THE SEND **IS** WIRED, and the comment that said otherwise was stale:
+            // `lever::notify::install(&lever_notify_credential_dir,
+            // &lever_notify_config_dir)` runs in `.setup()` BELOW (search
+            // `notify::install`), and it either installs an `impl Notifier` over
+            // `LeverClient::post_notification` or logs why it did not. The two
+            // refusals a notify can still answer are therefore both about the DEVICE,
+            // not about this file: `lever_not_paired` (no credential on disk — the
+            // ordinary fresh-install state) and `lever_not_wired` (the slot is empty
+            // because startup never ran, or a test cleared it).
             commands::lever::lever_notify,
+            // ⚠ THE PAIRING ENTRY POINT, and the reason a stock install can reach ANY
+            // lever route: it claims a code the user minted on lever's `/mint`, reads
+            // the device's owner from `GET /v1/devices/current` (lever `0c02770`), and
+            // writes `lever-device.json` 0600 — REFUSING an ownerless device, because
+            // the owner is the AAD's user half and the wrong AAD is permanent.
+            //
+            // It takes the managed `Arc<LeverCredentialDir>` rather than re-resolving
+            // `dirs::data_dir()`, on the rule stated above this block (`lib.rs:190`):
+            // the on-disk dirs are resolved ONCE in `setup()` and the command is
+            // handed the one `setup()` resolved. `setup()` manages it just above the
+            // `notify::install` call; a doubled `archimedes/` component made a paired
+            // device answer `NotPaired` and shipped once.
+            //
+            // ⚠ THE STATE ARGUMENT IS SYNTHETIC AND NOT A WIRE ARGUMENT: Tauri
+            // resolves `State<…>` from the registry and the renderer sends only
+            // `{baseUrl, code}`. So `src/lib/tauri.test.ts`'s `leverPair` pin
+            // (command name + the two camelCase keys) is the other half of this
+            // contract, and `scripts/check-commands.sh` counts its literal
+            // `invoke("lever_pair")` as this command's consumer.
+            commands::lever::lever_pair,
+            // ⚠ THE VAULT ENROLMENT COMMAND, and the reason a paired device can turn
+            // sync ON: it generates a random 32-byte vault key, seals it under a
+            // PBKDF2 key derived from the password the user typed (ADR 0149), and
+            // `PUT`s the wrap to `GET /v1/sync/vault`.
+            //
+            // ⚠ **THE KEY IT SEALED LEAVES THIS COMMAND, and that is a REQUIREMENT
+            // rather than an implementation detail.** `new_vault_key()` runs exactly
+            // ONCE per install and its output is never re-derived: the sealed row is
+            // the only durable copy, no lever route returns a wrapped key, and
+            // `vault_unwrap` needs the password whose whole point is that this
+            // machine did not keep it. So the command writes the fresh key into the
+            // process's session store under `credential.owner_hint` BEFORE returning,
+            // and Task 5's reader `commands::lever::take_vault_key` is what hands it
+            // to `lever_sync_now` and to the sync loop's corpus cycle. See
+            // `commands/lever/enrol.rs`'s header for the whole sentence and ADR 0149
+            // for why an enrolment that skipped it deadlocks the enrol-then-enable
+            // path on a password prompt it cannot satisfy.
+            //
+            // ⚠ THE STATE ARGUMENT IS SYNTHETIC AND NOT A WIRE ARGUMENT: Tauri
+            // resolves `State<…>` from the registry — the SAME
+            // `Arc<LeverCredentialDir>` `lever_pair` takes, managed once above — and
+            // the renderer sends only `{password}`. The password reaches the KDF and
+            // nothing else: no log line, no error variant, no field of the outcome.
+            commands::lever::enrol::lever_enrol,
+            // ⚠ THE TRIGGER (Task 5), and the reason a paired device ever syncs at all:
+            // `"seed"` pushes the whole corpus and does NOT move the cursor, `"cycle"`
+            // drains the park, pushes the dirty set and applies every page that comes
+            // back. It is the LAST of the four lever commands and the one that makes the
+            // other three mean something.
+            //
+            // ⚠ **IT REFUSES AN UNENROLLED USER, and the refusal is the reason this
+            // command's first check exists.** `GET /v1/sync/vault` answers **200** with
+            // `has_vault_key: false` for every user who never wrapped a key, and NEITHER
+            // push route is vault-gated — so without the check a device can push a whole
+            // corpus having never wrapped one, with no warning that recovery will not
+            // work, and lever has no delete verb and no GC. The residue report calls that
+            // "the worst UX shape available"; `lever_not_enrolled` is what the panel
+            // renders instead.
+            //
+            // ⚠ **THE UNWRAPPED KEY IS IN THIS PROCESS'S MEMORY AND NOWHERE ELSE**, read
+            // through `commands::lever::take_vault_key` — the same store `lever_enrol`
+            // writes — so a process restart re-prompts. It is NEVER written to disk, which
+            // is the honest cost ADR 0149 buys, and `SyncEngine::new`'s doc says why a key
+            // is not a field of any store.
+            //
+            // ⚠ THE STATE ARGUMENTS ARE SYNTHETIC AND NOT WIRE ARGUMENTS: Tauri resolves
+            // `State<…>` from the registry — the SAME `Arc<LeverCredentialDir>` and
+            // `Arc<Db>` every other command here takes, managed once above — and the
+            // renderer sends only `{mode}`. See `commands/lever/sync.rs` for the body, the
+            // driver seam and the four refusals the panel branches on.
+            // ⚠ **THE PATH NAMES `sync` AND NOT THE PARENT'S RE-EXPORT, and the reason is
+            // the E0433 the enrolment entry above records: `generate_handler!` looks for
+            // `__cmd__<name>` / `__tauri_command_name_<name>` IN THE MODULE THE PATH NAMES,
+            // and a `pub use` does not carry either. `commands/lever.rs` re-exports the
+            // command for CALLERS; this line has to name the declaring module.
+            commands::lever::sync::lever_sync_now,
             commands::open::external_open,
             commands::window_state::get_window_state,
             commands::window_state::raise_attention_window,
@@ -832,11 +910,37 @@ pub fn run() {
             // path appends only the filename and a second `archimedes` would send
             // `install` to a path nothing writes.
             let lever_notify_credential_dir = app_data_dir.clone();
+            // The CREDENTIAL DIR as MANAGED STATE, for the commands that write and
+            // read `lever-device.json` rather than being handed to it at startup:
+            // `lever_pair` takes it as `State<Arc<LeverCredentialDir>>` because
+            // pairing CREATES the credential, so it cannot be given to an installer at
+            // setup time the way the notifier is. Same value as the clone above — one
+            // resolution, no second `dirs::data_dir()` call — and a newtype so the
+            // TypeId is unambiguous beside the bare `PathBuf`s this file manages.
+            let lever_credential_dir =
+                commands::lever::LeverCredentialDir(lever_notify_credential_dir.clone());
+            app.manage(std::sync::Arc::new(lever_credential_dir));
             // The production entry: the shared core WITH the credential
             // refresher (`setup_dirs_with_factory` is the test-facing entry
             // and starts NO loop — see the seam's docs).
             setup_dirs_with_factory_refresher(app, config_dir, app_data_dir, None)?;
             sync_main_window_title(app);
+
+            // THE LEVER PAIRER, and its ONLY construction site. One line, because a
+            // pairer needs no dirs and no credential: pairing is what CREATES the
+            // credential, the base URL arrives as the user's argument, and the
+            // credential dir arrives as the managed state above.
+            commands::lever::install_pairer();
+            // THE LEVER VAULTER, and its ONLY construction site — the seam
+            // `commands::lever::enrol::lever_enrol` reads the vault row through and
+            // writes the wrap to. Beside the pairer because the two are the same shape
+            // of install and the same reason: a vaulter needs no dirs and no credential
+            // either, because `commands/lever/enrol.rs`'s `HttpVaulter` reads the
+            // credential from the managed dir at the point of use and never takes a
+            // path. An install is IDEMPOTENT and cannot fail: the slot is a
+            // `Mutex<Option<…>>` and the second registration overwrites the first, so
+            // a re-entrant `setup()` on a mock runtime does not panic.
+            commands::lever::install_vaulter();
 
             #[cfg(target_os = "linux")]
             commands::window_state::install_gtk_bridge(app);
@@ -868,7 +972,15 @@ pub fn run() {
             // handle is dropped on purpose — the loop is a daemon with nothing to
             // cancel it, and a stored `JoinHandle` would only invite a `join().await`
             // that never returns.
-            if let Err(reason) = lever::sync_loop::install(lever_config_dir) {
+            // ⚠ THE LIVE `Arc<Db>` IS PASSED RATHER THAN RE-OPENED: `Db::open` runs the
+            // full migration set, so a loop that opened its own connection re-ran them
+            // against the file the UI is writing on every tick. `state` is the same
+            // handle `app.manage(db)` stored above and the retention loop is given.
+            let lever_db = app
+                .state::<std::sync::Arc<crate::storage::Db>>()
+                .inner()
+                .clone();
+            if let Err(reason) = lever::sync_loop::install(lever_config_dir, lever_db) {
                 crate::agent::debuglog::log(&format!(
                     "lever sync: not started ({reason}) — the app is unaffected"
                 ));

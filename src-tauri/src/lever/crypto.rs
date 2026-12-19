@@ -60,7 +60,8 @@
 //! - **No random nonce.** [`seal`] takes it as an argument because WebCrypto's
 //!   AES-GCM takes an explicit IV and never generates one (lever, `vault.go:90-93`).
 //!   A nonce that is generated here describes a wire format the browser cannot
-//!   produce. [`new_salt`] is the one generator in this file.
+//!   produce. The two generators here are [`new_salt`] and [`new_vault_key`], and
+//!   neither is a nonce — a nonce is made by `sync::seal::fresh_nonce`, per record.
 //! - **No key type.** A derived key is a `Vec<u8>` and nothing more, for the reason
 //!   lever states at `vault.go:107-118`: a type with a field is a thing a logger
 //!   can render, and there is no logger here that may hold a password or a key.
@@ -263,10 +264,11 @@ pub fn derive_with_default(password: &str, salt: &[u8]) -> Result<Vec<u8>, Vault
 
 /// A fresh random salt: [`SALT_SIZE`] bytes from the OS CSPRNG.
 ///
-/// The one generator in this file, and deliberately the only one — a salt is the
-/// input that must never repeat across users, while the record nonce is supplied by
-/// the caller and never generated here. The salt is not a secret (it is stored in
-/// the clear beside the wrapped key) and it is still never logged, being the input
+/// A salt generator, and one of the TWO generators in this file ([`new_vault_key`]
+/// being the other) — a salt is the input that must never repeat across users, while
+/// the record nonce is supplied by the caller and never generated here. The salt is not
+/// a secret (it is stored in the clear beside the wrapped key) and it is still never
+/// logged, being the input
 /// a derivation is keyed on.
 ///
 /// `rand::rng()` panics when the platform entropy source is unavailable, which is
@@ -284,6 +286,38 @@ pub fn new_salt() -> Result<[u8; SALT_SIZE], VaultError> {
     let mut salt = [0u8; SALT_SIZE];
     rand::rng().fill(&mut salt);
     Ok(salt)
+}
+
+/// A fresh random vault key `WK`: [`VAULT_KEY_SIZE`] bytes from the OS CSPRNG.
+///
+/// ⚠ **THIS IS THE SECOND GENERATOR IN THIS FILE AND THE ONLY TWO.** The record nonce
+/// is still the caller's — [`crate::lever::sync::seal::fresh_nonce`] makes it there, not
+/// here — because a nonce is a per-message value WebCrypto takes as an explicit IV, while a
+/// vault key is a per-install SECRET. The two are different lifetimes and only one of them
+/// has to be durable.
+///
+/// [`VAULT_KEY_SIZE`] bytes from the OS CSPRNG.
+///
+/// **`WK` IS RANDOM AND NEVER DERIVED** (ADR 0149). It is generated ONCE per install,
+/// sealed under a password-derived key by
+/// [`crate::lever::sync::seal::vault_wrap_request`], and never re-derived: the sealed row
+/// is the only durable copy, no lever route returns a wrapped key, and re-deriving it
+/// from the password would make it a deterministic function of the password with no
+/// content of its own — which is the shape ADR 0149 rejected.
+///
+/// ⚠ **AND THE CALLER MUST KEEP IT, IN THE SAME COMMAND THAT SEALS IT.** The enrolment
+/// command is required to store the `vault_key` it generated into the session store
+/// beside `credential.owner_hint`. An enrolment that seals `WK` and returns leaves the
+/// only copy as ciphertext this client cannot read back, and the enrol-then-enable path
+/// deadlocks on a password prompt it cannot satisfy.
+///
+/// The `Result` and the panic-on-no-entropy are [`new_salt`]'s, for the same reason: a
+/// caller that proceeded with a partially-filled key would be sealing a corpus under
+/// bytes it did not get.
+pub fn new_vault_key() -> Result<[u8; VAULT_KEY_SIZE], VaultError> {
+    let mut key = [0u8; VAULT_KEY_SIZE];
+    rand::rng().fill(&mut key);
+    Ok(key)
 }
 
 /// Encrypts one record's payload, returning the WHOLE blob:
@@ -410,6 +444,32 @@ pub fn build_record_aad(user_id: &str, record_id: &str) -> Vec<u8> {
     aad.extend_from_slice(&(record_bytes.len() as u32).to_be_bytes());
     aad.extend_from_slice(record_bytes);
     aad
+}
+
+/// The AAD's record-slot value for the VAULT's own blob: the fixed marker `vault`.
+///
+/// A wrap is sealed under the SAME key as every record, so it needs its own record-slot
+/// value or a wrap and a record could share an AAD (ADR 0149). This constant IS that
+/// value, and it is a constant rather than a literal at each call site so the two roles
+/// are one string in one place.
+pub const VAULT_AAD_MARKER: &str = "vault";
+
+/// The AAD of the vault's own wrap: [`build_record_aad`] with
+/// [`VAULT_AAD_MARKER`] in the record slot.
+///
+/// ⚠ **ONE BUILDER, SO THE TWO ROLES CANNOT DRIFT.** A wrap's AAD and a record's AAD come
+/// out of the same length-prefixed layout by construction; if the marker were spelled
+/// out at the seal site and the layout moved, the drift would be an authentication
+/// failure on every wrap this install wrote rather than a readable diagnostic.
+///
+/// **THE MARKER CANNOT ALIAS A REAL RECORD ID**, on two counts. The layout separates the
+/// two halves by their own length prefixes, so the split is unrecoverable and no pair of
+/// different strings can produce the same bytes; and no record id this client emits IS
+/// `vault` — every one is `<kind> ␁ …` over the six kinds
+/// ([`crate::lever::ids::record_id`]), the shortest being `task ␁` at seven bytes against
+/// the marker's five. `the_vault_aad_is_the_record_aad_with_the_marker` pins both.
+pub fn build_vault_aad(user_id: &str) -> Vec<u8> {
+    build_record_aad(user_id, VAULT_AAD_MARKER)
 }
 
 /// Decodes a base64 wire value: the standard alphabet with padding, which is what

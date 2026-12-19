@@ -907,8 +907,9 @@ async fn notifications_map_the_rest_of_their_taxonomy() {
 
 // ── GET /v1/devices/current ───────────────────────────────────────────────────
 
-/// **200** with three keys, `last_used_at` nullable — and **no 403**, because the device
-/// id comes from lever's request context and never from a URL.
+/// **200** with FOUR keys — `owner_id` since lever `0c02770` — and `last_used_at`
+/// nullable, and **no 403**, because the device id comes from lever's request context
+/// and never from a URL.
 #[tokio::test]
 async fn current_device_reads_three_keys_and_a_nullable_last_used_at() {
     let server = MockServer::start().await;
@@ -917,7 +918,8 @@ async fn current_device_reads_three_keys_and_a_nullable_last_used_at() {
             ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "name": "laptop",
                 "created_at": "2026-12-01T00:00:00Z",
-                "last_used_at": "2026-12-14T09:30:00Z"
+                "last_used_at": "2026-12-14T09:30:00Z",
+                "owner_id": "usr_0123456789abcdef"
             })),
         ),
         &server,
@@ -930,9 +932,49 @@ async fn current_device_reads_three_keys_and_a_nullable_last_used_at() {
         .expect("a 200 is a row");
     assert_eq!(device.name, "laptop");
     assert_eq!(device.last_used_at.as_deref(), Some("2026-12-14T09:30:00Z"));
+    // THE AAD'S USER HALF, and the reason this route is not cosmetic: a device that
+    // cannot read it cannot seal a record that opens anywhere.
+    assert_eq!(device.owner_id, "usr_0123456789abcdef");
 
     // Null is a legal answer: the device has never been seen since lever started
     // recording it, and it is a visibility signal rather than an enforcement deadline.
+    let server = MockServer::start().await;
+    mount(
+        mock(&server, "GET", PATH_DEVICES_CURRENT).respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "name": "laptop", "created_at": "2026-12-01T00:00:00Z",
+                "last_used_at": null, "owner_id": ""
+            })),
+        ),
+        &server,
+    )
+    .await;
+    let device = client(&server)
+        .current_device()
+        .await
+        .expect("a 200 is a row");
+    assert!(device.last_used_at.is_none());
+    // ⚠ THE UNOWNED DEVICE, and it is present-and-EMPTY rather than absent: the key
+    // reads back as `""` and a caller refuses it (`LeverPairError::Ownerless`). It is a
+    // SEPARATE MOCK SERVER, because `serde_json::from_slice` is DENY_UNKNOWN_FIELDS-free
+    // here — if the key were merely missing the row would still parse, and this assertion
+    // would then be about `""` arriving as `""` rather than about a body that omits it.
+    assert_eq!(
+        device.owner_id, "",
+        "an unowned device answers an empty owner"
+    );
+}
+
+/// ⚠ **A BODY WITH NO `owner_id` IS A FAILED PAIRING AND NOT AN UNOWNED DEVICE.**
+///
+/// The distinction is the whole reason [`CurrentDevice::owner_id`] is a `String` and not
+/// an `Option<String>`: lever `0c02770` answers the key ALWAYS, so a body without it is
+/// an OLDER lever, and the caller must hear "this server cannot tell me who owns this
+/// device" rather than be handed an empty string that reads exactly like a real
+/// unowned device. A `Default`-derived `""` would make those two indistinguishable, and
+/// the second is the fail-silent AAD the pairing command exists to refuse.
+#[tokio::test]
+async fn a_body_with_no_owner_id_is_a_malformed_body_and_not_an_empty_owner() {
     let server = MockServer::start().await;
     mount(
         mock(&server, "GET", PATH_DEVICES_CURRENT).respond_with(
@@ -944,11 +986,14 @@ async fn current_device_reads_three_keys_and_a_nullable_last_used_at() {
         &server,
     )
     .await;
-    let device = client(&server)
+    let error = client(&server)
         .current_device()
         .await
-        .expect("a 200 is a row");
-    assert!(device.last_used_at.is_none());
+        .expect_err("a pre-0c02770 body cannot be read as a device row");
+    assert!(
+        matches!(error, LeverError::MalformedBody(_)),
+        "the missing key is a contract disagreement, {error:?}"
+    );
 }
 
 // ── the cross-cutting rules ───────────────────────────────────────────────────

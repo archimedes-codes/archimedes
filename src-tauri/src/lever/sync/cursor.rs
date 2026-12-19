@@ -9,10 +9,17 @@
 //! that honoured a 0 would rewind to 0 on every caught-up poll and re-pull its entire
 //! corpus forever with no error anywhere. [`is_caught_up_echo`] is the one comparison in
 //! this unit, and it refuses to move a stored cursor BACKWARDS on a page that carried no
-//! records. The LOOP that calls it is [`super::engine::SyncEngine::pull_all`], which lives
-//! beside the engine rather than here: a `pub(super)` method is not reachable from a
-//! sibling module, and splitting a type's `impl` across two files to satisfy a subject
+//! records. The LOOP that calls it is [`super::engine::SyncEngine::pull_pages`], which
+//! lives beside the engine rather than here: a `pub(super)` method is not reachable from
+//! a sibling module, and splitting a type's `impl` across two files to satisfy a subject
 //! boundary would be the worse of the two costs.
+//!
+//! ⚠ THE LOOP HANDS EACH PAGE TO ITS CALLER AS IT LANDS, and that is the whole reason
+//! [`PullOutcome`]'s `records` field is gone. The old `pull_all` persisted each page's
+//! cursor as it arrived and returned the records only at the END, so an error on page 3
+//! lost pages 1–2 permanently — their cursor had already moved, and the pull is
+//! forward-only, so they were never re-fetched. [`Page`] is the shape that closes it:
+//! the records leave while their cursor is still the one being written.
 //!
 //! ⚠ `limit_bytes` IS A CEILING, NOT A PROMISE — "a single record whose payload is larger
 //! than the bound is still returned" — so a page may exceed it and that is not a bug to
@@ -30,16 +37,43 @@ pub const DEFAULT_PULL_LIMIT_BYTES: i64 = 1024 * 1024;
 /// validates one: the client sends what it is given and lever folds it into `[1, 8 MiB]`.
 pub const PULL_MAX_LIMIT_BYTES: i64 = 8 * 1024 * 1024;
 
-/// What one [`SyncEngine::pull_all`] answered with.
+/// ONE PAGE AS IT ARRIVES, handed to the caller's callback BEFORE its cursor is
+/// persisted.
+///
+/// ⚠ THE LIFETIME IS THE POINT. `records` borrows the page the loop is holding, so the
+/// callback can read the records and NOTHING can outlive the page — which is what makes
+/// the ordering rule below enforceable rather than a comment: the caller cannot hold the
+/// records past the page's own cursor write, so it cannot accidentally apply them after
+/// the position has moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Page<'p> {
+    /// The records lever returned on this page, in the order it returned them.
+    pub records: &'p [PulledRecord],
+    /// The `next_cursor` this page carried — the value the loop is ABOUT TO persist, and
+    /// the one the echo rule compares against the STORED cursor.
+    pub next_cursor: i64,
+    /// Whether more records sit behind [`Self::next_cursor`].
+    pub truncated: bool,
+}
+
+/// What one [`SyncEngine::pull_pages`] cycle answered with.
+///
+/// ⚠ NO `records` FIELD, and that is the fix rather than an omission: a summary that
+/// carried the corpus would put the whole pull back into "accumulate, then act", which
+/// is the defect this type replaced. What a caller needs after a pull is the POSITION
+/// and the counts — and the records themselves reached the caller's callback page by
+/// page, applied as they landed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PullOutcome {
+pub struct PullSummary {
     /// The cursor the LAST page named — the one now stored and the one the next cycle
     /// will be given. Echoed, never computed.
     pub cursor: i64,
     /// How many requests the loop spent.
     pub pages: usize,
-    /// Every record that arrived, in the order lever returned it.
-    pub records: Vec<PulledRecord>,
+    /// How many records the callback APPLIED across every page. A page the callback
+    /// refused or parked is not counted here, and the counts a caller reports come from
+    /// [`super::apply::ApplyOutcome`], which the callback owns.
+    pub applied: usize,
 }
 
 /// The echo rule, and it is a FREE FUNCTION rather than a method so that a caller — and
@@ -131,12 +165,12 @@ mod tests {
 
         let lever = client(&server);
         let engine = SyncEngine::new(&db, &lever, USER, test_key());
-        let outcome = engine
-            .pull_all(DEFAULT_PULL_LIMIT_BYTES)
+        let summary = engine
+            .pull_pages(DEFAULT_PULL_LIMIT_BYTES, |_| Ok(0))
             .await
             .expect("two pages, then caught up");
-        assert_eq!(outcome.pages, 2, "the loop stopped on `truncated: false`");
-        assert_eq!(outcome.cursor, 107, "… and answered the last cursor it saw");
+        assert_eq!(summary.pages, 2, "the loop stopped on `truncated: false`");
+        assert_eq!(summary.cursor, 107, "… and answered the last cursor it saw");
         let (stored, _) = db
             .lever_sync_state(USER)
             .expect("the cursor reads")
@@ -165,11 +199,11 @@ mod tests {
 
         let lever = client(&server);
         let engine = SyncEngine::new(&db, &lever, USER, test_key());
-        let outcome = engine
-            .pull_all(DEFAULT_PULL_LIMIT_BYTES)
+        let summary = engine
+            .pull_pages(DEFAULT_PULL_LIMIT_BYTES, |_| Ok(0))
             .await
             .expect("one caught-up page");
-        assert_eq!(outcome.pages, 1);
+        assert_eq!(summary.pages, 1);
         let (stored, _) = db
             .lever_sync_state(USER)
             .expect("the cursor reads")
@@ -205,18 +239,147 @@ mod tests {
 
         let lever = client(&server);
         let engine = SyncEngine::new(&db, &lever, USER, test_key());
-        let outcome = engine
-            .pull_all(DEFAULT_PULL_LIMIT_BYTES)
+        // THE RECORDS LEAVE THROUGH THE CALLBACK, and that is the shape change this test
+        // exists to carry: `PullSummary` has no `records` field, so a caller that wants
+        // them takes them page by page while the cursor is still the one before it.
+        let mut seen = 0usize;
+        let summary = engine
+            .pull_pages(DEFAULT_PULL_LIMIT_BYTES, |page| {
+                seen += page.records.len();
+                Ok(page.records.len())
+            })
             .await
             .expect("a first pull");
-        assert_eq!(outcome.records.len(), 1, "the page carried a record");
-        assert_eq!(outcome.cursor, 9);
+        assert_eq!(
+            seen, 1,
+            "the page carried a record, and the callback saw it"
+        );
+        assert_eq!(
+            summary.applied, 1,
+            "… and the callback's count is the summary's"
+        );
+        assert_eq!(summary.cursor, 9);
         assert_eq!(
             db.lever_sync_state(USER)
                 .expect("reads")
                 .map(|(version, _)| version),
             Some(9),
             "and the position is stored"
+        );
+    }
+
+    /// ⚠ **A CARRIED PAGE NAMES THE CURSOR IT LANDS ON — and the rewind itself is
+    /// refused by the compare-and-set below.** Two overlapping passes each read the
+    /// stored cursor once at the top; the older one starts from an older position, and
+    /// its first page CARRIES records, so the old persist (`set_lever_sync_state`, a
+    /// plain UPSERT that compares nothing) stored its older `next_cursor` over the
+    /// newer one the newer pass had already written. The next pass then re-pulled the
+    /// range between the two cursors, and four of the six kinds have no conflict rule
+    /// at all — they were blind-overwritten on the re-pull.
+    ///
+    /// THE FIXTURE IS ONE PASS STARTING FROM A STALE POSITION, and the stale position
+    /// is what the overlap leaves on the older engine: `pull_pages` reads the stored
+    /// cursor at the top of the pass, so the row is installed at the stale 100 — the
+    /// position the older pass read when it started — and the pass's first request is
+    /// for `cursor = 100`. The page it gets back CARRIES a record and names
+    /// `next_cursor: 150`. The assertion here is the echo half — the carried page's own
+    /// cursor is what gets stored — and the REFUSAL half is pinned by the verb's own
+    /// test below, which drives `advance_lever_sync_state` directly: a carried page
+    /// naming a cursor BEHIND the stored one must not move the row backward.
+    #[tokio::test]
+    async fn a_carried_page_stores_the_cursor_it_lands_on() {
+        let server = MockServer::start().await;
+        let dir = tempfile::TempDir::new().expect("a temp dir");
+        let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+        // THE STALE PASS'S REQUEST — `cursor = 100`, the position the older pass read
+        // when it started — answered with a CARRIED page whose `next_cursor` is the
+        // position the next pass will have moved past.
+        Mock::given(method("GET"))
+            .and(path("/v1/sync/records"))
+            .and(query_param("cursor", "100"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "records": [{
+                    "record_id": "session\u{1}\u{1}arch_stale_pass",
+                    "payload": base64::engine::general_purpose::STANDARD.encode([0u8; 28]),
+                    "version": 9,
+                    "updated_at": "2026-12-16T00:00:00Z",
+                }],
+                "next_cursor": 150,
+                "truncated": false,
+            })))
+            .mount(&server)
+            .await;
+
+        let lever = client(&server);
+        // THE STALE POSITION, installed before the pass reads it: this is the state
+        // the overlap leaves on the older engine.
+        db.set_lever_sync_state(USER, 100, 1)
+            .expect("the stale position installs");
+        let engine = SyncEngine::new(&db, &lever, USER, test_key());
+        engine
+            .pull_pages(DEFAULT_PULL_LIMIT_BYTES, |_| Ok(0))
+            .await
+            .expect("the stale pass ran");
+
+        let (stored, _) = db
+            .lever_sync_state(USER)
+            .expect("the cursor reads")
+            .expect("… and it was never removed");
+        assert_eq!(
+            stored, 150,
+            "the carried page's own cursor is stored — the echo of the page that landed. \
+             The REFUSAL of a backward move is pinned by the verb's own test below: a \
+             carried page naming a cursor BEHIND the stored one must not move the row \
+             backward, and `advance_lever_sync_state` is the compare-and-set that \
+             refuses it."
+        );
+    }
+
+    /// THE STORAGE HALF OF THE SAME CLAIM, on the verb itself: a compare-and-set that
+    /// refuses to move the stored cursor BACKWARD. The engine-side test above drives
+    /// `pull_pages`; this one drives the verb directly, because the verb is the layer
+    /// the fix lands in and a caller that reaches past the engine must get the same
+    /// answer.
+    #[test]
+    fn a_compare_and_set_refuses_to_move_the_stored_cursor_backward() {
+        let dir = tempfile::TempDir::new().expect("a temp dir");
+        let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+
+        // THE FIRST WRITE LANDS — there is no row yet, so the compare passes trivially.
+        db.advance_lever_sync_state(USER, 105, 1)
+            .expect("the first write lands");
+        // A FORWARD WRITE LANDS, and moves the position.
+        db.advance_lever_sync_state(USER, 210, 2)
+            .expect("the forward write lands");
+        assert_eq!(
+            db.lever_sync_state(USER)
+                .expect("reads")
+                .map(|(version, _)| version),
+            Some(210),
+            "the forward write moved the position"
+        );
+        // ⚠ THE BACKWARD WRITE IS REFUSED, and the row is untouched: the stale pass's
+        // older cursor must not be able to rewind what the newer pass stored.
+        db.advance_lever_sync_state(USER, 150, 3)
+            .expect("the backward write is refused, not errored");
+        assert_eq!(
+            db.lever_sync_state(USER)
+                .expect("reads")
+                .map(|(version, _)| version),
+            Some(210),
+            "⚠ THE STORED CURSOR DID NOT GO BACKWARD: a compare-and-set stores only when the \
+             new version is not behind the stored one"
+        );
+        // AND AN EQUAL WRITE LANDS — the same value twice is lever's own caught-up answer
+        // and is not a rewind.
+        db.advance_lever_sync_state(USER, 210, 4)
+            .expect("the equal write lands");
+        assert_eq!(
+            db.lever_sync_state(USER)
+                .expect("reads")
+                .map(|(version, _)| version),
+            Some(210),
+            "the same value twice is not a rewind"
         );
     }
 }

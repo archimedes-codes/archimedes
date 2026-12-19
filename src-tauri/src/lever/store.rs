@@ -64,6 +64,20 @@ pub struct LeverCredential {
     /// `GET /v1/devices/current`'s owner. Empty means the device is OWNERLESS
     /// and every useful route 403s (D10) — stored, not inferred, because a
     /// 403 from the server cannot tell "wrong owner" from "no device".
+    ///
+    /// ⚠ **A CREDENTIAL WRITTEN BEFORE LEVER `0c02770` IS OWNERLESS AND MUST BE
+    /// RE-PAIRED.** The route the sentence above cites did not return `owner_id`
+    /// until that commit, so any `lever-device.json` written by an older build
+    /// carries the empty string for a reason that has nothing to do with the
+    /// device's real ownership — the server may well have an owner for it. The
+    /// empty reading below is therefore unchanged AND the two causes are now
+    /// distinguishable only by re-pairing, which is what
+    /// `commands/lever.rs`'s `lever_pair` does: it REFUSES to write a credential
+    /// when `owner_id` comes back empty, so from this build on a stored empty
+    /// `owner_hint` means one of the two is true and both are answered by pairing
+    /// again. Do NOT read this field as a cache that may be back-filled: it is
+    /// the AAD's user half (`sync/engine.rs:37-40`), and a record sealed under an
+    /// empty one never opens.
     pub owner_hint: String,
     /// Wall-clock epoch SECONDS the device was paired at (diagnostics: the
     /// pairing screen says when this install last paired).

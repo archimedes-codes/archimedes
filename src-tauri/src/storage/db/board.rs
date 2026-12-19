@@ -331,6 +331,24 @@ impl Db {
             return Err(missing_stage(&guard, space_path, stage_slug));
         }
         let tx = guard.transaction()?;
+        // ⚠ THE MARKER COLLECTION THIS VERB USED TO RUN IS REMOVED ON PURPOSE —
+        // DO NOT "FIX" IT BACK WITHOUT READING THIS FIRST.
+        //
+        // A marker carries no ordering. The sealed task payload has no
+        // `sort_order` cell and the pull never writes `sort_order` (pinned by
+        // `a_pulled_task_writes_its_content_and_neither_number_nor_sort_order`), so a
+        // reorder transmits NOTHING another device could use — but `sync_once` pushes
+        // BEFORE it pulls, so marking here made device A push each reordered card's
+        // CURRENT LOCAL BODY: if device B held a newer edit A had not yet pulled, A's
+        // push replaced B's stored record (lever has no version check on the corpus
+        // push) and B's edit was gone. Marking a reorder is not "syncing the drag";
+        // it is shipping stale bytes and destroying a real edit.
+        //
+        // The drag stays local, like the position it moves. Pinned by
+        // `a_sort_only_reorder_marks_nothing_dirty`.
+        //
+        // (This is the same rule `reorder_sessions` already follows, for the same
+        // reason: local layout is not corpus content.)
         for (index, task_id) in task_ids.iter().enumerate() {
             let touched = tx.execute(
                 "UPDATE tasks SET sort_order = ?3 \
@@ -341,7 +359,8 @@ impl Db {
                 // Either no row with this id, or a row the scope rejected. The
                 // message is the same for both and the id is the useful half of
                 // it; the early return drops the transaction without committing,
-                // which rolls the whole call back.
+                // which rolls the whole call back — the rows renumbered before
+                // this one included.
                 return Err(BoardError::MissingTask(task_id.to_string()));
             }
         }

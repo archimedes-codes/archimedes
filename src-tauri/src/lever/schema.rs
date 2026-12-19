@@ -85,12 +85,25 @@ pub struct PayloadEnvelope {
 /// A tombstone: lever has no delete verb, so a delete travels as a record whose
 /// payload says it is deleted (ADR 0007 Decision 7). `row` is empty.
 ///
-/// ⚠ IT BUILDS THE SAME ENVELOPE A CORPUS ROW DOES, with a REAL session id in
-/// `session_id` — which is the reason the field is the row's session id and never the
-/// user id: the two writers share one struct, so a field whose meaning depends on
-/// which writer filled it is a field no reader can use. This function already took a
-/// session id and needed no change when [`PayloadEnvelope::session_id`]'s rule was
-/// corrected; the writer that did change was the corpus row's.
+/// ⚠ IT BUILDS THE SAME ENVELOPE A CORPUS ROW DOES, and `session_id` is derived from the
+/// SAME parts list the record id is built from — which is why this function takes PARTS and
+/// not a session id. The two writers share one struct, so a field whose meaning depends on
+/// which writer filled it is a field no reader can use; the rule is
+/// [`PayloadEnvelope::session_id`]'s, and this function now derives it instead of being
+/// handed a value that only three of the six kinds could fill.
+///
+/// THE RULE, in one sentence: `parts[0]` is the subject, so the session id is the subject
+/// for `message` and `native_message`, the SOLE COMPONENT for `session` (whose subject is
+/// empty and whose id travels as a component), and the EMPTY STRING for the three Board
+/// kinds — `task`, `task_artifact`, `stage` — whose tables hold no session id in any column.
+/// An empty component is legal: `ids::record_id` refuses no empty part, only an empty parts
+/// list, so a NULL-keyed `message`'s `["", row_id]` tiebreak slot does not disturb this.
+///
+/// ⚠ NEVER THE USER ID. That value is already bound into the AAD every blob is
+/// authenticated under, so a second copy in here would be one value under two names — and
+/// the pre-amendment build wrote exactly that. The corpus writer derives the same field the
+/// same way ([`crate::lever::sync::seal::CorpusRow::session_id`]), and
+/// `every_sealed_envelope_carries_its_own_session_id_and_never_the_user` pins all six kinds.
 ///
 /// ⚠ THE SPELLING IS NOT AUTHORITY. `{"deleted": true}` comes from
 /// `lever:docs/research/total-sync-design.md` (~line 186), a research document
@@ -100,18 +113,35 @@ pub struct PayloadEnvelope {
 /// (ADR 0147 §4): any spelling works between our own readers and writers, and `v`
 /// is what would discriminate a changed one.
 ///
-/// ⚠ The signature takes `(kind, session_id)` and so reaches only the three kinds
-/// whose subject IS a session id. A delete of a `task` / `task_artifact` / `stage`
-/// row is local-only and pushes nothing, because those kinds' subject is a
-/// `space_path` this function has no parameter for. Widening it is a decision for
-/// the task that needs a Board delete — recorded in ADR 0147's Consequences so it
-/// is not discovered from a missing row.
-pub fn tombstone(kind: RecordKind, session_id: &str) -> PayloadEnvelope {
+/// ⚠ THE SIGNATURE USED TO BE `(kind, session_id)`, which reached only the three kinds
+/// whose subject IS a session id and left ADR 0147 §4 saying "a Board delete pushes
+/// nothing". A delete that pushes NOTHING is not a resolution — lever learns a row is gone
+/// only by RECEIVING a record that says so — so ADR 0150 widens it to the row's own parts
+/// and records the measured per-kind table. The caller is
+/// [`crate::lever::sync::engine::SyncEngine::push_tombstone_for_parts`], and
+/// `sync/tests/tombstone.rs` is the pin on the equality that method exists to hold.
+pub fn tombstone(kind: RecordKind, parts: &[&str]) -> PayloadEnvelope {
     PayloadEnvelope {
         v: PAYLOAD_SCHEMA_VERSION,
         kind,
-        session_id: session_id.to_string(),
+        session_id: tombstone_session_id(kind, parts).to_string(),
         row: serde_json::json!({ "deleted": true }),
+    }
+}
+
+/// The `session_id` half of a tombstone envelope, derived from the SAME parts list the
+/// record id is built from.
+///
+/// Three arms and no invention: the subject when it IS a session id, the sole component
+/// for `session` (whose subject is empty and whose id travels as a component), and `""` for
+/// the three Board kinds. A parts list that is EMPTY has no session id to derive, and the
+/// empty string is the answer that says so without inventing one — the same call
+/// [`crate::lever::ids::record_id`] makes when it refuses that list.
+fn tombstone_session_id<'a>(kind: RecordKind, parts: &'a [&'a str]) -> &'a str {
+    match kind {
+        RecordKind::Session => parts.get(1).copied().unwrap_or(""),
+        RecordKind::Message | RecordKind::NativeMessage => parts.first().copied().unwrap_or(""),
+        RecordKind::Task | RecordKind::TaskArtifact | RecordKind::Stage => "",
     }
 }
 
@@ -205,7 +235,10 @@ mod tests {
     /// A tombstone says it is deleted, inside `row`, and nothing else.
     #[test]
     fn a_tombstone_is_a_deleted_flag_inside_the_row() {
-        let tomb = tombstone(RecordKind::Session, "arch_deadbeef");
+        // ⚠ THE PARTS ARE THE SESSION ROW'S OWN: an EMPTY subject and the id as the sole
+        // component, per ADR 0147 §2 — the same list `record_id` joins for the record id,
+        // which is why `session_id` below is derived from it and not passed in.
+        let tomb = tombstone(RecordKind::Session, &["", "arch_deadbeef"]);
         assert_eq!(
             tomb.v, PAYLOAD_SCHEMA_VERSION,
             "a tombstone is versioned like any record"
@@ -229,8 +262,11 @@ mod tests {
     /// receiving device has to be able to READ what a deleting device wrote.
     #[test]
     fn a_tombstone_round_trips_through_serde() {
-        let raw = serde_json::to_string(&tombstone(RecordKind::Message, "arch_cafe"))
-            .expect("a tombstone serialises");
+        let raw = serde_json::to_string(&tombstone(
+            RecordKind::Message,
+            &["arch_cafe", "user", "k1"],
+        ))
+        .expect("a tombstone serialises");
         let back: PayloadEnvelope = serde_json::from_str(&raw).expect("a tombstone deserialises");
         assert_eq!(back.kind, RecordKind::Message);
         assert_eq!(back.session_id, "arch_cafe");
@@ -239,6 +275,83 @@ mod tests {
             raw.starts_with("{\"v\":1,"),
             "a tombstone leads with its version byte too, so a reader refusing an unknown `v` \
              refuses it before it reads the row: {raw}"
+        );
+    }
+
+    /// ⚠ THE WIDENED SIGNATURE, per kind: the envelope's `session_id` is derived from the
+    /// parts list, and the THREE Board kinds carry the EMPTY STRING.
+    ///
+    /// THE HOLE THIS CLOSES. The old signature was `(kind, session_id)`, so a Board delete
+    /// had no argument that could carry its scoping key and ADR 0147 §4 said it pushed
+    /// NOTHING — which is not a resolution, because lever learns a row is gone only by
+    /// RECEIVING a record that says so. ADR 0150 widens the signature to the row's own
+    /// parts; the parts list is the same one the record id is built from, so this function
+    /// and `record_id` cannot disagree about what the row is.
+    ///
+    /// THE THREE ARMS ARE THE THREE ROLES a parts list plays: the SUBJECT is the session id
+    /// for `message` / `native_message`; `session`'s subject is EMPTY and its id travels as
+    /// the sole component; and the three Board kinds have no session id in any column, so
+    /// the field is `""` — the honest "no such thing for this row", and the same answer
+    /// [`crate::lever::sync::seal::CorpusRow::session_id`] gives a corpus row of the same
+    /// kind. The last case is the NULL-keyed `message`, whose third part is EMPTY and whose
+    /// fourth is the row's own id: an empty component must not become the field.
+    #[test]
+    fn a_tombstone_envelope_derives_its_session_id_from_the_parts_for_every_kind() {
+        let cases: &[(RecordKind, &[&str], &str)] = &[
+            // kind | parts (= [subject] ++ components) | expected session_id
+            (RecordKind::Session, &["", "arch_deadbeef"], "arch_deadbeef"),
+            (
+                RecordKind::Message,
+                &["arch_cafe", "agent-text", "k1"],
+                "arch_cafe",
+            ),
+            // ⚠ THE NULL-KEY SPELLING: the third component is EMPTY and the row's own id is
+            // the fourth. The subject is still the session id.
+            (
+                RecordKind::Message,
+                &["arch_cafe", "user", "", "4242"],
+                "arch_cafe",
+            ),
+            (RecordKind::NativeMessage, &["arch_cafe", "7"], "arch_cafe"),
+            (
+                RecordKind::Task,
+                &["/home/tester/Coding/x", "tsk_1111"],
+                "", /* a Board row has NO session id in any column */
+            ),
+            (
+                RecordKind::TaskArtifact,
+                &["", "tsk_1111", "plan"],
+                "", /* … and neither does an artifact, whose subject is empty too */
+            ),
+            (
+                RecordKind::Stage,
+                &["", "/home/tester/Coding/x", "doing"],
+                "", /* … nor a stage, whose composite PK is both components */
+            ),
+        ];
+        for (kind, parts, expected) in cases {
+            let tomb = tombstone(*kind, parts);
+            assert_eq!(
+                tomb.session_id, *expected,
+                "{kind:?} over {parts:?}: the envelope's session_id is the ROW'S own and the \
+                 EMPTY STRING where its table has none — never the user id, never an invention \
+                 (ADR 0147 §3)"
+            );
+            assert_eq!(
+                tomb.row,
+                serde_json::json!({ "deleted": true }),
+                "{kind:?}: every kind's delete still says so inside the payload"
+            );
+        }
+
+        // And the empty parts list — which `ids::record_id` REFUSES on the wire — still
+        // builds an envelope rather than panicking, with the honest empty answer. A caller
+        // cannot reach the wire with it, and a panic on this path would be the shape this
+        // repo refuses.
+        let empty = tombstone(RecordKind::Session, &[]);
+        assert_eq!(
+            empty.session_id, "",
+            "no parts, no session id to derive — and no panic"
         );
     }
 }

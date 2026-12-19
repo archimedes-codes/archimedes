@@ -433,19 +433,42 @@ describe("the memory this function hands back", () => {
 // ------------------------------------------------------ 5. the barrel import
 
 describe("the command is reached only through the barrel", () => {
-  it("the barrel's runtime surface carries `leverNotify` and nothing else lever-shaped", async () => {
+  it("the barrel's runtime surface carries `leverNotify`, and every other lever-shaped runtime name is `leverPair` and `leverEnrol`", async () => {
     // The barrel guard (`src/lib/tauriBarrel.test.ts`) scans EVERY file under
     // `src/`, tests included, for an import that RESOLVES inside
     // `src/lib/tauri/` from outside it — so this file's own `import { leverNotify }
     // from "./tauri"` above is already covered by that scan, and so is any future
     // one that reached for `./tauri/commands/lever` instead. What is pinned here is
     // the property that makes the scan meaningful for THIS command: the name is
-    // reachable THROUGH the barrel, and it is the only lever-shaped runtime name on
-    // it (the type-only `LeverNotifyKind`/`LeverNotifyOutcome` have no runtime key,
-    // which is why neither enters `TAURI_RUNTIME_API`).
+    // reachable THROUGH the barrel, and the lever-shaped RUNTIME names on it are a
+    // CLOSED list — `leverNotify`, plus the total-sync pair (`leverPair` from Task 1,
+    // `leverEnrol` from Task 4) — so a third one still reddens.
+    //
+    // ⚠ THE LIST MOVED 2 -> 3 IN THE COMMIT THAT LANDED THE VAULT ENROLMENT COMMAND,
+    // and the reason it is written out rather than left to the diff: this pin is the
+    // ONLY place a lever-shaped runtime name is enumerated OUTSIDE the barrel's own
+    // two lists, so it is the second half of the "a name may only enter on purpose, in
+    // a commit that says so" rule. Both facts move together or neither is true.
+    //
+    // The type-only names have no runtime key and so enter neither side of this
+    // assertion: `LeverNotifyKind`/`LeverNotifyOutcome` for the notifier,
+    // `LeverPairOutcome`/`LeverPairErrorKind` for pairing, and
+    // `LeverEnrolOutcome`/`LeverEnrolErrorKind` for enrolment (which is why none of
+    // them enter `TAURI_RUNTIME_API`).
     const barrel = await import("./tauri");
     expect(typeof barrel.leverNotify).toBe("function");
-    expect(Object.keys(barrel).filter((k) => /lever/i.test(k))).toEqual(["leverNotify"]);
+    // ⚠ THE LIST IS SORTED, and the sort is `.sort()` AND NOT "the order they appear
+    // in `tauri.ts`": `Object.keys` is in insertion order, so a later export in that
+    // file would otherwise make this assertion order-dependent — measured, `leverEnrol`
+    // is re-exported AFTER `leverPair` and an unsorted expectation reddened on that
+    // alone. The list is still CLOSED: it holds `leverPair`, `leverEnrol` and
+    // `leverSyncNow`, and nothing beyond them.
+    expect(Object.keys(barrel).filter((k) => /lever/i.test(k)).sort()).toEqual([
+      "leverEnrol",
+      "leverNotify",
+      "leverPair",
+      "leverSyncNow",
+    ]);
     // …and the name this file imported at the top IS that runtime value, so the
     // import is the barrel's and not a second path to the same function.
     expect(leverNotify).toBe(barrel.leverNotify);

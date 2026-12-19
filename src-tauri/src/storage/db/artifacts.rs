@@ -16,6 +16,9 @@ use rusqlite::params;
 
 use archimedes_codes_harness::clock::now_ms;
 
+use crate::lever::schema::RecordKind;
+
+use super::lever_dirty::{artifact_record_id, LeverMarker};
 use super::rows::{Artifact, ArtifactMeta};
 use super::{BoardError, Db, DbError};
 
@@ -193,6 +196,11 @@ impl Db {
              markdown = excluded.markdown, updated_at = excluded.updated_at",
             params![task_id, key, markdown, now],
         )?;
+        // THE SYNC MARKER. An artifact is a document, and a document written on one
+        // device and never pushed is the loss a user notices first. Under the same
+        // guard as the UPSERT, for the reason `create_task`'s marker states.
+        let record = artifact_record_id(task_id, key)?;
+        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::TaskArtifact))?;
         Ok(ArtifactMeta {
             key: key.to_string(),
             updated_at: now,

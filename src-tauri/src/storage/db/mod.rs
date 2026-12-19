@@ -32,7 +32,7 @@
 //! policy constant travelling exactly this route. The three things `pub(super)` IS
 //! used for are enumerated at the `mod` list below.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex as StdMutex;
 
 use rusqlite::{params, Connection, Transaction};
@@ -182,9 +182,22 @@ fn set_journal_pragmas(conn: &mut Connection) -> Option<String> {
 /// `Arc` between Tauri commands and driver tasks.
 pub struct Db {
     conn: StdMutex<Connection>,
+    /// The file `open` was given, kept so [`Self::path`] can answer it.
+    path: PathBuf,
 }
 
 impl Db {
+    /// The file this `Db` holds, as `Db::open` was given it.
+    ///
+    /// A test-facing accessor and not a production one: `Db` owns ONE private
+    /// `Connection`, so a pin that must ask the FILE rather than ask `Db` what `Db`
+    /// believes opens an independent `rusqlite::Connection` — and to do that it has to
+    /// know the path. `tests/lever_dirty.rs` is the consumer: it writes a badly-spelled
+    /// `kind` cell through a second connection and asserts `take_dirty` refuses it.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Open (creating if needed) the database at `path`, migrating the
     /// schema. Parent directories are created as needed.
     pub fn open(path: &Path) -> Result<Self, DbError> {
@@ -913,6 +926,7 @@ impl Db {
         }
         Ok(Self {
             conn: StdMutex::new(conn),
+            path: path.to_path_buf(),
         })
     }
 }
@@ -1250,6 +1264,70 @@ CREATE TABLE IF NOT EXISTS lever_sync_state (
     version INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL
 );
+-- The DIRTY SET: one row per locally-written record the push has not landed yet, and
+-- the PARK beside it: one row per pulled record whose parent had not arrived when it
+-- landed. Both are the same shape as `lever_sync_state` above and carry the same
+-- NO-`gate` rule for the same reason — `gate` is a TRANSACTION FACTORY for adding a
+-- COLUMN to a table an EXISTING database already holds (it probes `pragma_table_info`),
+-- and both of these arrive whole from this batch, where `CREATE TABLE IF NOT EXISTS`
+-- is already idempotent on re-open. So: no `gate(` call in this file may name either
+-- table, and each appears in `SCHEMA` EXACTLY ONCE. That is the rule
+-- `the_three_task_tables_are_in_schema_and_have_no_gate_entry` protects and
+-- `db/lever_sync.rs`'s own test pins for the cursor table; `db/tests/lever_dirty.rs`
+-- pins it for these two.
+--
+-- ⚠ `kind` IS `serde_json::to_string(RecordKind)`'s EXACT OUTPUT and is read back
+-- through `serde_json::from_str::<RecordKind>` — serde's
+-- `#[serde(rename_all = "snake_case")]` form, so `session`, `message`,
+-- `native_message`, `task`, `task_artifact`, `stage`. A hand-written `"native-message"`
+-- or `"nativeMessage"` STORES FINE and FAILS TO READ BACK, which in a durable queue is
+-- a row that never drains, so `Db::take_dirty` refuses an unparseable value loudly
+-- rather than defaulting it (a default would write the row into the WRONG table).
+--
+-- `marked_at` is EPOCH MILLIS, the unit every `*_at` column here uses, and it exists
+-- for one reason: `take_dirty` orders `marked_at ASC, record_id ASC`. Without an order
+-- a row marked at position N is never taken, because 1..N-1 refill under churn and the
+-- queue starves; `record_id` is the tie-break that makes the order total for a burst
+-- stamped inside one millisecond. Neither table is ever re-sorted by its reader.
+--
+-- `record_id` is the primary key and not a UNIQUE column, for the same reason
+-- `lever_sync_state.user_key` is: a second local write to the same record must UPSERT
+-- onto the one row, and a plain column would let a second row accumulate for a record
+-- the push has already sent.
+CREATE TABLE IF NOT EXISTS lever_dirty (
+    record_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    marked_at INTEGER NOT NULL
+);
+-- THE PARK, and the reason it is a table and not a retry counter on `lever_dirty`: the
+-- pull is strictly FORWARD-ONLY (`pull_pages` persists `next_cursor` on `Ok`), so a
+-- record whose parent had not arrived is never re-requested by the next cycle — a
+-- "left for later" with nowhere to live is a refusal by another name, and the same
+-- permanent loss as dropping it.
+--
+-- ⚠ `payload` IS THE **SEALED BLOB**, base64, VERBATIM — never an opened record.
+-- Re-sealing would rebuild the AAD from a DIFFERENT `record_id` and store a row that
+-- authenticates under an id the server never saw, so the parked row would be
+-- undecryptable by the only reader that can read it. It is re-opened on the drain,
+-- when the parent may have arrived.
+--
+-- ⚠ `attempts` IS WHAT BOUNDS THE TABLE. `lever_sync_state` has no retry column and
+-- lever has no GC, so without a cap a parent that never arrives is a permanent row AND
+-- a permanent re-open cost on every cycle. The engine caps at
+-- `storage::db::lever_apply::PARK_ATTEMPT_CAP` and drops past it, LOGGING — a silent
+-- give-up is the shape this repo refuses, and the log line names the id and the count
+-- and never the payload, which is ciphertext.
+--
+-- `parked_at` is EPOCH MILLIS and drives the drain's order (`parked_at ASC,
+-- record_id ASC`), so a parent that lands late unblocks its children in the order they
+-- were parked.
+CREATE TABLE IF NOT EXISTS lever_parked (
+    record_id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    parked_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS scratchpad_sessions (
     session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
     space_path TEXT NOT NULL,
@@ -1443,6 +1521,15 @@ mod external_harness;
 // verbs, and the ONE page bound the six corpus read-alls share. Its own file rather
 // than lines inside `sessions.rs` because neither fact belongs to that table — the
 // cursor is PER-USER, not per-Session, and the bound is per corpus kind.
+//
+// ITS TWO SIBLINGS ARE THE QUEUE AND THE WRITE-BACK, and they are siblings for the same
+// reason it is one: `Db`'s `conn` is private, so nothing outside this directory can run
+// the SQL either of them needs. `lever_dirty` owns the dirty set and the park's verbs
+// plus the record-id helpers the NINE local writers mark with; `lever_apply` owns the
+// six per-kind writers a pulled record lands in and the never-write column list that
+// keeps a pull from moving a local board.
+mod lever_apply;
+mod lever_dirty;
 mod lever_sync;
 mod messages;
 mod migrations;
@@ -1481,6 +1568,18 @@ mod workflow_runs;
 
 pub use errors::{BoardError, DbError, FieldPatch, HostToolError};
 pub use task_assistant::TaskAssistantSessionRecord;
+
+// THE LEVER QUEUE'S PUBLIC FACE, reached by the same two-hop widening as the three
+// names above (`mod db;` is PRIVATE in `storage/mod.rs`, so a `pub` item in a private
+// sibling needs both hops to be nameable at all). The engine is the only consumer and
+// it lives one crate-level away, in `lever::sync::apply` — which is why these are
+// widened rather than left `pub(super)`: a queue verb the engine cannot spell is a
+// queue nobody drains.
+pub use lever_apply::{ApplyWrite, ParkedRow, PARK_ATTEMPT_CAP};
+pub use lever_dirty::{
+    artifact_record_id, lever_row_id, message_record_id, native_message_record_id,
+    session_record_id, stage_record_id, task_record_id, LeverMarker, LeverRow, RecordKindError,
+};
 
 // The Chat tenant's PUBLIC surface: the record its list read returns. The TWO-HOP
 // widening (`pub use` here, then the name in `storage/mod.rs`'s `pub use db::{…}`)

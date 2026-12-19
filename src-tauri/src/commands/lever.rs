@@ -63,9 +63,64 @@
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
+use url::Url;
 
 use crate::agent::debuglog;
 use crate::agent::SessionManager;
+use crate::lever::client::http::LeverClient;
+use crate::lever::client::types::{LeverError, PAIRING_CODE_LEN, PAIRING_CODE_PREFIX};
+use crate::lever::store;
+
+// THE VAULT ENROLMENT COMMAND, and it is a SUBJECT SPLIT rather than a refactor of
+// this file (ADR 0113's rule, and AGENTS.md's "split rather than append"): this file
+// measured 582 code lines against a production gate of 800 when the enrolment
+// command landed, so the ~220 lines left could not hold an eight-variant error
+// family, an IPC envelope, a seam and the doc comments this repo writes. The split
+// is on a subject boundary — pairing is `claim` + the credential, enrolment is
+// `PUT /v1/sync/vault` + the vault key's one journey — and the re-export below keeps
+// `commands::lever::lever_enrol` the path `lib.rs`'s `generate_handler!` names, which
+// is what `scripts/check-commands.sh` extracts on.
+pub mod enrol;
+
+// THE TRIGGER COMMAND (Task 5), and it is the SAME KIND OF SPLIT the enrolment command
+// above is: this file measured 587 code lines against a production gate of 800 when it
+// landed, so the room left could not hold a command, a seven-variant error family, an IPC
+// envelope, a driver seam and the doc comments this repo writes. ADR 0113's rule is to
+// split on a subject boundary — pairing is `claim` + the credential, enrolment is
+// `PUT /v1/sync/vault` + the vault key's one journey, and the TRIGGER is "run a pass now"
+// — and the re-export below keeps `commands::lever::lever_sync_now` the path `lib.rs`'s
+// `generate_handler!` names, which is what `scripts/check-commands.sh` extracts on.
+pub mod sync;
+
+// THE TRANSPORT BOUNDARY, as its own file: "may this deployment be handed a one-use
+// pairing code over plain http?" is a subject of its own, not a paragraph of the pairing
+// command, and this file had crossed the 700-code-line seed with it inside. ADR 0113's
+// split-on-a-subject rule; the gate's own doc carries the rule and why it is mirrored from
+// `provider_auth::headers::validate_base_url` rather than reinvented.
+pub mod transport;
+
+// THE ENROLMENT COMMAND'S SEAM, re-exported so a caller names
+// `commands::lever::take_vault_key` and not the path that happens to declare it.
+//
+// ⚠ **THE COMMAND'S OWN FUNCTION IS *NOT* RE-EXPORTED HERE, and the re-export
+// attempt left a comment explaining why rather than being quietly dropped:
+// `generate_handler!` looks for `__cmd__<name>` / `__tauri_command_name_<name>` IN THE
+// MODULE THE PATH NAMES, and a `pub use` does not carry either — measured, E0433
+// twice. So `lib.rs` names `commands::lever::enrol::lever_enrol` directly, and
+// `scripts/check-commands.sh`'s extraction still reads the name off the end of that
+// path (`awk -F'::' '{print $NF}'`), which is why the guard's count moved by one and
+// not by two.**
+//
+// The four names below are the ones with a caller OUTSIDE this module: the three that
+// are the SEAM TASK 5 reads (the key store type, its installer and its reader) and
+// the outcome type the renderer's wrapper answers.
+pub use enrol::{
+    install_vaulter, set_vault_key, take_vault_key, LeverEnrolError, LeverEnrolOutcome,
+    VaultKeyStore,
+};
+// THE TRIGGER'S FACE, on the same rule: a caller names `commands::lever::lever_sync_now`
+// and not the path that happens to declare it.
+pub use sync::{lever_sync_now, LeverSyncError, LeverSyncMode, LeverSyncOutcome, SyncDriver};
 
 /// The two notification kinds lever emits, and nothing else.
 ///
@@ -484,8 +539,744 @@ pub(crate) mod slot {
     }
 }
 
+// THE PAIRING ENTRY POINT, and it sits ABOVE `mod tests` because
+// `clippy::items_after_test_module` forbids an item after that module.
+//
+// Both halves of this primitive already existed and had ZERO non-test callers:
+// [`LeverClient::claim_pairing_code`] (`lever/client/http.rs`) buys a token from
+// a code a human minted on lever's `/mint`, and `store::save` writes the
+// credential 0600 through a stage+rename. This is the caller that makes either
+// reachable from a stock install, and the refusal at step 5 is the half the plan
+// calls the point: a credential is only worth writing once the AAD's user half is
+// known, because the wrong AAD is permanent (lever has no delete verb and no GC).
+
+/// What a successful pairing answers.
+///
+/// `paired` is `true` on every `Ok` arm and exists because the renderer's own
+/// state machine distinguishes "the token is stored" from "nothing happened"; the
+/// two fields beside it are the two facts the panel shows the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeverPairOutcome {
+    /// `true` — a credential is on disk and the next command that reads it finds it.
+    pub paired: bool,
+    /// The `owner_id` that was written into `lever-device.json`'s `owner_hint`.
+    ///
+    /// ⚠ IT IS THE LEVER **USER ID** AND NEVER A DEVICE NAME. It is the AAD's user
+    /// half: every record this install seals is authenticated under it, and
+    /// `open_payload` rebuilds the AAD from it. A device name written here would
+    /// seal this device's records under one AAD and every other device's under
+    /// another, so the two would overwrite each other's rows on every push and
+    /// neither could open the other's blob — with no server-side repair.
+    pub owner_hint: String,
+    /// The device's human-supplied label, cosmetic — shown beside the owner in the
+    /// panel and never sealed into anything. `None` when lever did not send one.
+    pub device_name: Option<String>,
+}
+
+/// The seven ways a pairing is refused, each with its own `kind()` on the wire.
+///
+/// ⚠ THIS FAMILY SITS HERE AND NOT IN `agent/errors.rs`, on the same MEASURED
+/// collision `LeverNotifyError`'s doc records: that file is baselined with zero
+/// headroom, and `src-tauri/tests/error_wire_gate.rs` asserts `gated.len() == 9`,
+/// `from_impls.len() == 12` and `pub_error_type_count == 12`, so a fourth
+/// `impl From<…> for InvokeError` there reddens three assertions in a file this
+/// task does not own.
+///
+/// ⚠ **NO SERDE DERIVE, and it is load-bearing** (the `LeverNotifyError` precedent,
+/// same reason): Tauri's blanket `From` impl for every serde-encodable error would
+/// win over the hand-written one below and replace these sentences with whatever
+/// serde could encode. The hand-written `impl From` builds `{"kind", "message"}`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LeverPairError {
+    /// `base_url` is not a URL, so there is nothing to claim from.
+    #[error("lever_pair: {0} is not a URL")]
+    BadUrl(String),
+
+    /// The code is not shaped like a minted pairing code, so it was never spent
+    /// against lever's claim budget.
+    #[error("lever_pair: the pairing code is not shaped like one (prefix `lever_pair_` plus 43 unpadded URL-safe base64 characters)")]
+    BadCode,
+
+    /// **409** — the code has already been claimed. Not reusable, nothing to retry.
+    #[error("lever_pair: that pairing code has already been claimed")]
+    Consumed,
+
+    /// **410** — expired, unknown, or never inserted, all three behind lever's one
+    /// byte-identical message. A new code must be minted.
+    #[error("lever_pair: that pairing code is not valid any more (expired or unknown)")]
+    Gone,
+
+    /// The request never completed: DNS, TLS, the 30 s bound, a 5xx, a 429, or a body
+    /// this client cannot read. Lever's own sentence rides inside, and it never
+    /// carries the code or the token — lever's claim body is `{"error":"…"}` over a
+    /// fixed English string.
+    #[error("lever_pair: the claim did not complete: {0}")]
+    Unreachable(String),
+
+    /// The token was bought and the credential could not be written, so the device
+    /// is paired on the server and NOT on this install. Loud rather than silent:
+    /// the user must be told to pair again, because the code is now consumed.
+    #[error("lever_pair: the credential could not be written to disk: {0}")]
+    WriteFailed(String),
+
+    /// ⚠ **THE REFUSAL THE WHOLE TASK EXISTS FOR.** Lever answered
+    /// `GET /v1/devices/current` with an empty `owner_id`, so this device is
+    /// OWNERLESS and there is nothing to seal records under.
+    ///
+    /// An empty AAD's user half is FAIL-CLOSED — every record fails to open, loudly,
+    /// on every device — while a device name in that slot would be FAIL-SILENT: the
+    /// records would open and be the wrong records. So no credential is written here,
+    /// and the user is told their device has no owner rather than left staring at a
+    /// silent failure.
+    #[error("lever_pair: this device has no owner on the lever deployment, so it cannot sync (ask its owner to claim it)")]
+    Ownerless,
+
+    /// ⚠ **THE INSECURE-HTTP REFUSAL.** The deployment's base URL is plain `http://` to
+    /// a NON-LOOPBACK host, so the one-use pairing code would cross the wire in the
+    /// clear and the device bearer that comes back would be stored and replayed by every
+    /// later request over plain HTTP. The gate mirrors
+    /// `provider_auth::headers::validate_base_url`'s rule — https always, loopback is the
+    /// local-development exception, everything else over plain http is refused — and it
+    /// runs at the CLAIM BOUNDARY, before the code is spent.
+    #[error("lever_pair: {0} is plain http to a non-loopback host, so the pairing code and the device token would cross the network in the clear; use https")]
+    InsecureHttp(String),
+}
+
+impl LeverPairError {
+    /// The wire discriminator (the ADR 0063 shape `LeverNotifyError::kind` sets, and
+    /// the words the renderer's union is written against).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            LeverPairError::BadUrl(_) => "lever_bad_url",
+            LeverPairError::BadCode => "lever_bad_code",
+            LeverPairError::Consumed => "lever_pairing_consumed",
+            LeverPairError::Gone => "lever_pairing_gone",
+            LeverPairError::Unreachable(_) => "lever_unreachable",
+            LeverPairError::WriteFailed(_) => "lever_write_failed",
+            LeverPairError::Ownerless => "lever_ownerless",
+            LeverPairError::InsecureHttp(_) => "lever_insecure_http",
+        }
+    }
+}
+
+/// The IPC envelope: `{"kind", "message"}` — hand-built, no derive (ADR 0063).
+impl From<LeverPairError> for tauri::ipc::InvokeError {
+    fn from(err: LeverPairError) -> Self {
+        // Exhaustive on purpose: a new variant has to be named HERE and in
+        // `kind()`, so neither can be added without the other.
+        let mut body = serde_json::Map::new();
+        body.insert(
+            "kind".into(),
+            serde_json::Value::String(err.kind().to_string()),
+        );
+        body.insert("message".into(), serde_json::Value::String(err.to_string()));
+        tauri::ipc::InvokeError(serde_json::Value::Object(body))
+    }
+}
+
+/// The pairing seam, so a test can drive `lever_pair` against a fake deployment
+/// instead of a socket.
+///
+/// WHY A SEAM AND NOT A DIRECT CALL, when `claim_pairing_code` is a public
+/// associated function and could be called: because the one thing a test must NOT do
+/// is write a real credential into the real data dir, and the four steps after the
+/// claim are the ones that need a device row. `lever/notify.rs`'s `Notifier` is the
+/// precedent this follows, and the production implementation is the real client.
+pub trait Pairer: Send + Sync + 'static {
+    /// Claim `code` against `base_url`, then read the claiming device's own row.
+    ///
+    /// The two calls are ONE trait method rather than two because they are one
+    /// operation from the caller's side — a token with no owner is a failed pairing —
+    /// and a fake that had to answer both would have to be told the order anyway.
+    fn claim(&self, base_url: &str, code: &str) -> Result<ClaimedDevice, LeverPairError>;
+}
+
+/// What a successful claim produced: the token, and the device's own row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedDevice {
+    /// The device token, `0600` on disk and never logged.
+    pub token: String,
+    /// The deployment's base URL as the caller supplied it, stored so a token is
+    /// never replayed against a different host.
+    pub base_url: String,
+    /// `GET /v1/devices/current`'s `owner_id` — the AAD's user half.
+    pub owner_id: String,
+    /// The device's label, cosmetic.
+    pub device_name: Option<String>,
+}
+
+type SharedPairer = Arc<dyn Pairer>;
+
+/// THE PAIRER SLOT, and it is a process-global for the same reason the notifier's is:
+/// the command is called by the webview with no `AppHandle` of its own, and a
+/// `#[tauri::command]` cannot take a second managed state without that state being
+/// managed in every harness that builds an app.
+///
+/// ⚠ **AND IT IS A SINGLE SLOT, which is a hazard the notifier's slot does not carry.**
+/// `commands/lever.rs`'s `NOTIFIER` has exactly one writer in production
+/// (`notify::install`, once, at startup) and no test that replaces it; THIS slot is
+/// written by [`set_pairer`] (production, once) AND by tests that install a fake — and
+/// `cargo test` runs a module's tests CONCURRENTLY, so a bare `Mutex<Option<…>>` lets
+/// one test's pairer answer another's claim. MEASURED, twice, in this file's own
+/// development: an ownerless-refusal test took a SIBLING's owned pairer and got `Ok(…)`
+/// back, and the unregistered-refusal test found a pairer where it had just cleared one.
+///
+/// THE FIX IS A PER-TEST DOOR AND NOT A LOCK HELD ACROSS THE CLAIM:
+/// [`set_pairer_for_test`] installs a pairer for the duration of one callback and puts
+/// the PREVIOUS one back afterwards, so the window in which a sibling can observe a
+/// test's fake is one synchronous callback rather than a whole test body. A test that
+/// needs the slot to itself takes that door; a test that only asserts the slot is FILLED
+/// (`the_production_installer_fills_the_slot`) needs no door, because whatever it reads
+/// is a pairer.
+static PAIRER: Mutex<SharedPairerSlot> = Mutex::new(SharedPairerSlot { pairer: None });
+
+/// The slot's contents.
+#[derive(Default)]
+struct SharedPairerSlot {
+    pairer: Option<SharedPairer>,
+}
+
+/// Install the pairer (the production wiring, called from `lib.rs`'s `setup()`).
+pub fn set_pairer(pairer: SharedPairer) {
+    if let Ok(mut slot) = PAIRER.lock() {
+        slot.pairer = Some(pairer);
+    }
+}
+
+/// Install `pairer` for the duration of `body`, then restore whatever was there.
+///
+/// ⚠ THE RESTORE IS THE POINT. A test that installed a fake and left it would make
+/// every test that ran after it drive the FAKE — measured: an ownerless-refusal test
+/// read a sibling's owned pairer and got `Ok(…)`. Restoring keeps the window to one
+/// synchronous callback, which is what a test can actually hold; holding a lock across
+/// an `await` is not expressible, because a `std::sync::MutexGuard` is not `Send` and
+/// the command's body is async.
+///
+/// A test-facing door, `#[cfg(test)]` so it is unreachable from a production build, and
+/// it returns `body`'s value so a test can assert on what the fake did.
 #[cfg(test)]
-mod tests {
+pub(super) fn with_pairer<T>(
+    pairer: SharedPairer,
+    body: impl FnOnce() -> Result<T, LeverPairError>,
+) -> Result<T, LeverPairError> {
+    let previous = {
+        let mut slot = match PAIRER.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let previous = slot.pairer.clone();
+        slot.pairer = Some(pairer);
+        previous
+    };
+    // ⚠ THE `Result` IS THE DOOR'S OWN, and it is why every test that drives the slot
+    // can use `?` INSIDE the closure: the body returns the command's own error type, so
+    // the five steps a test spells out are the five steps that COMPILE, and the door
+    // restores the slot before handing the answer back.
+    let outcome = body();
+    let mut slot = match PAIRER.lock() {
+        Ok(slot) => slot,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    slot.pairer = previous;
+    outcome
+}
+
+/// The installed pairer, if one is installed.
+fn pairer() -> Option<SharedPairer> {
+    PAIRER.lock().ok().and_then(|slot| slot.pairer.clone())
+}
+
+/// The production [`Pairer`]: the real HTTP client, over the real two routes.
+///
+/// ⚠ **THE SEAM IS SYNC AND THE TWO ROUTES ARE ASYNC, and the cost of that pairing is
+/// stated rather than hidden — because `lever/notify.rs` recorded the same pairing as
+/// the reason its feature was dead on arrival.** `Notifier::notify` is sync and
+/// Tauri runs an async command ON ITS OWN RUNTIME, so a `block_on` on the caller's own
+/// runtime PANICS ("Cannot start a runtime from within a runtime") and building a
+/// current-thread runtime and blocking on it panics for the same reason. [`HttpPairer`]
+/// therefore does what `notify.rs`'s `send_on` does: the request is driven on a thread
+/// THIS ADAPTER SPAWNS and the caller blocks until that thread answers.
+///
+/// THE COST, named: the command task's worker is occupied for the length of the claim
+/// (the client's 30 s bound) while the work happens elsewhere. A pairing is a
+/// human-scale, once-per-install event, so that is the right trade — and the repair is
+/// widening [`Pairer::claim`] to `async fn`, which nothing else in this file needs.
+///
+/// ⚠ AND A THREAD THAT CANNOT BE SPAWNED IS A REFUSED PAIRING, never a panic: the
+/// `JoinError` arm answers [`LeverPairError::Unreachable`] with the sentence, so a
+/// caller that reaches this somewhere unexpected gets a logged failure and a named
+/// kind on the wire instead of a panic inside a command task.
+struct HttpPairer;
+
+impl Pairer for HttpPairer {
+    fn claim(&self, base_url: &str, code: &str) -> Result<ClaimedDevice, LeverPairError> {
+        let url = Url::parse(base_url).map_err(|e| LeverPairError::BadUrl(format!("{e}")))?;
+        // OWNED, because the thread takes them by move: a `&str` cannot cross a
+        // `spawn`, and the two are short strings on a once-per-install call.
+        let base_url = base_url.to_string();
+        let code = code.to_string();
+        // THE CLAIM AND THE DEVICE ROW, in one async block so the token never leaves
+        // the thread that fetched it. ⚠ THE TOKEN IS NEVER LOGGED on this path or any
+        // other: the only lines this command writes name a URL, an owner and a count.
+        let handle = std::thread::Builder::new()
+            .name("lever-pair".into())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(e) => {
+                        return Err(LeverPairError::Unreachable(format!(
+                            "no runtime could be built to claim on: {e}"
+                        )))
+                    }
+                };
+                runtime.block_on(claim_then_read_owner(&url, &code, &base_url))
+            })
+            .map_err(|e| {
+                LeverPairError::Unreachable(format!("no thread could be spawned to claim on: {e}"))
+            })?;
+        match handle.join() {
+            Ok(result) => result,
+            // `{:?}` and not `{}`: a `JoinError`'s payload is `Box<dyn Any + Send>`,
+            // which implements `Debug` and not `Display`, and a panic's payload is
+            // usually a `&str` that renders identically under both.
+            Err(e) => Err(LeverPairError::Unreachable(format!(
+                "the claim thread failed: {e:?}"
+            ))),
+        }
+    }
+}
+
+/// Claim `code` at `url`, then read the claiming device's own row.
+///
+/// Two requests and one order, because the second is worthless without the first and
+/// the first is worthless without the second: a token whose owner cannot be read seals
+/// records under no AAD at all.
+async fn claim_then_read_owner(
+    url: &Url,
+    code: &str,
+    base_url: &str,
+) -> Result<ClaimedDevice, LeverPairError> {
+    let token = LeverClient::claim_pairing_code(url, code)
+        .await
+        .map_err(|e| match e {
+            LeverError::PairingCodeConsumed { .. } => LeverPairError::Consumed,
+            LeverError::PairingCodeGone { .. } => LeverPairError::Gone,
+            other => LeverPairError::Unreachable(other.to_string()),
+        })?;
+    let client = LeverClient::new(url.clone(), token.clone());
+    let device = client.current_device().await.map_err(|e| {
+        // ⚠ A FAILURE OF THIS CALL IS A FAILED PAIRING, and it is deliberately NOT
+        // distinguished from the claim's failures: without the owner there is nothing
+        // to seal under, so the token in hand is worthless here.
+        LeverPairError::Unreachable(format!("the device row could not be read: {e}"))
+    })?;
+    Ok(ClaimedDevice {
+        token,
+        base_url: base_url.to_string(),
+        owner_id: device.owner_id,
+        device_name: Some(device.name),
+    })
+}
+
+/// Is `code` shaped like a minted pairing code?
+///
+/// ⚠ THIS IS A REIMPLEMENTATION OF `client::http::is_pairing_code_shaped` AND NOT A
+/// CALL TO IT, because that function is `pub(super)` — from `client/http.rs` that
+/// reaches `client::` and NOT `commands::`, and a `pub use` of a `pub(super)` item
+/// does not widen it (E0365). The two PUBLIC constants it reads are public
+/// ([`PAIRING_CODE_PREFIX`], [`PAIRING_CODE_LEN`]), so the shape is checked over the
+/// same two figures the client checks over and `client/http.rs`'s surface is left
+/// alone. A divergence between the two would cost a refused claim that the client
+/// would have accepted — never the reverse, because `claim_pairing_code` re-checks
+/// the shape itself before it posts.
+fn pairing_code_is_shaped(code: &str) -> bool {
+    if code.len() != PAIRING_CODE_LEN || !code.starts_with(PAIRING_CODE_PREFIX) {
+        return false;
+    }
+    code[PAIRING_CODE_PREFIX.len()..]
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Pair this install with a lever deployment: claim a code, store the credential,
+/// and REFUSE an ownerless device.
+///
+/// THE FLOW, and every step's refusal is named on the wire:
+///
+/// 1. `base_url` parses → else [`LeverPairError::BadUrl`].
+/// 2. `code` is shaped like a minted code → else [`LeverPairError::BadCode`]. Checked
+///    HERE rather than left to the client, because the claim limiter is a token bucket
+///    with a real cost to spending and a typo is the expensive way to find one out.
+/// 3. The code is claimed → 409 [`LeverPairError::Consumed`], 410
+///    [`LeverPairError::Gone`], anything else [`LeverPairError::Unreachable`]. **The
+///    token is never logged.**
+/// 4. `GET /v1/devices/current` reads the owner. **A failure here is a failed
+///    pairing** — unlike `device_name`, whose absence is cosmetic.
+/// 5. ⚠ **AN EMPTY OWNER IS REFUSED** ([`LeverPairError::Ownerless`]) and NO
+///    CREDENTIAL IS WRITTEN.
+/// 6. The credential is written, `owner_hint` set to the REAL `owner_id`.
+///
+/// ⚠ THE CREDENTIAL DIR IS THE DIRECTORY THE CREDENTIAL LIVES IN —
+/// `dirs::data_dir()/archimedes` — and [`store::credential_path_in`] appends ONLY
+/// the filename. It is taken from MANAGED STATE rather than re-resolved, on
+/// `lib.rs`'s stated rule that the dirs are resolved once in `setup()`; a doubled
+/// `archimedes/` component made a paired device answer `NotPaired` and shipped once.
+/// ⚠ THE CREDENTIAL DIR IS TAKEN FROM MANAGED STATE AND NOT RE-RESOLVED. The plan's
+/// rule is `lib.rs`'s (`lib.rs:190`): the on-disk dirs are resolved ONCE in `setup()`
+/// and every command that needs one is handed it. So the wrapper resolves
+/// [`LeverCredentialDir`] from state and hands the PATH to [`pair_with_credential_dir`],
+/// which is where the body — and every testable claim — lives.
+///
+/// ⚠ AND IT IS THE DIRECTORY THE CREDENTIAL LIVES IN — `dirs::data_dir()/archimedes` —
+/// with [`store::credential_path_in`] appending ONLY the filename. A doubled
+/// `archimedes/` component made a paired device answer `NotPaired` and shipped once.
+#[tauri::command]
+pub async fn lever_pair(
+    state: tauri::State<'_, Arc<LeverCredentialDir>>,
+    base_url: String,
+    code: String,
+) -> Result<LeverPairOutcome, LeverPairError> {
+    let credential_dir = state.0.clone();
+    let url = Url::parse(&base_url).map_err(|e| LeverPairError::BadUrl(format!("{e}")))?;
+    if !pairing_code_is_shaped(&code) {
+        return Err(LeverPairError::BadCode);
+    }
+    // THE LOG NAMES THE URL AND NOTHING ELSE. No code, no token, no owner id: the
+    // owner id is identity and safe to log, but a line that carries it invites the
+    // next edit to carry the token beside it, and the URL is the half a supporter
+    // needs to answer "which deployment".
+    debuglog::log(&format!("lever: pairing against {url}"));
+
+    // ⚠ THE CLAIM GOES THROUGH [`claim_through_installed_pairer`] AND NOT THROUGH
+    // [`pairer`] DIRECTLY, and the reason is that the empty-slot sentence must exist in
+    // exactly ONE place: a test drives that sentence, and a second spelling here would
+    // let the two drift while both stayed green.
+    let claimed = claim_through_installed_pairer(&base_url, &code)?;
+    let owner_hint = claimed.owner_id;
+    let device_name = claimed.device_name;
+    let token = claimed.token;
+    pair_with_credential_dir(
+        &credential_dir,
+        &base_url,
+        &owner_hint,
+        &device_name,
+        &token,
+        || {
+            // ⚠ THE NOTIFIER IS RE-INSTALLED AFTER A SUCCESSFUL PAIR, and the reason is that
+            // `LeverNotifier` HOLDS THE CLIENT IT WAS BUILT WITH. `lib.rs`'s `.setup()` calls
+            // `notify::install` ONCE, so the slot carried the STARTUP pairing for the life of
+            // the process: re-pairing from deployment A to B left every later `lever_notify`
+            // posting to A, and a device that started UNPAIRED skipped the install entirely
+            // (`Install::Skipped(NotPaired)`), so its FIRST pair left the slot empty and every
+            // notify answered `lever_not_paired` until a restart.
+            //
+            // ⚠ `install` IS IDEMPOTENT AND TOTAL, so there is no arm to handle: it re-runs
+            // the `enabled` gate, re-reads the credential this call just wrote, rebuilds the
+            // client and OVERWRITES the slot, and on every refusal returns `Install::Skipped`
+            // with the slot untouched. Pairing cannot make the notifier worse than the state
+            // it found. ⚠ THE ANSWER IS DROPPED rather than logged a second time — `lib.rs`'s
+            // startup line is the one place the three declined states stay distinguishable,
+            // and a second copy of it beside a pair would read as a different install. The
+            // CONFIG dir is resolved HERE because a command takes ONE managed state (the
+            // credential dir) and the notifier's gate reads `settings.json` from the other.
+            if let Some(config_dir) = notifier_config_dir() {
+                let _ = refresh_notifier_after_pair(&credential_dir, &config_dir);
+            }
+        },
+    )
+}
+
+/// THE BODY, with the credential dir and the claim's four outputs taken directly.
+///
+/// Split out of the `#[tauri::command]` wrapper for ONE reason and it is a testability
+/// one: `tauri::State` cannot be constructed outside a running Tauri app, so a wrapper
+/// that took `State<'_, Arc<LeverCredentialDir>>` could only be driven through
+/// `src-tauri/tests/ipc.rs`'s harness — which declares its OWN handler list and so
+/// cannot prove `lib.rs` registers the command either. The body is where all four of
+/// the plan's claims live (the ownerless refusal, the `owner_hint`-is-the-owner-id
+/// claim, the read-back, the doubled-path regression), and this split is what lets a
+/// unit test drive them against a `tempfile::TempDir` instead of against the real data
+/// dir. `#[tauri::command]` keeps the signature the plan fixes: `base_url` and `code`,
+/// with the dir resolved from managed state at the edge.
+fn pair_with_credential_dir(
+    credential_dir: &std::path::Path,
+    base_url: &str,
+    owner_id: &str,
+    device_name: &Option<String>,
+    token: &str,
+    after_pair: impl FnOnce(),
+) -> Result<LeverPairOutcome, LeverPairError> {
+    // ⚠ STEP 5 — REFUSE AN EMPTY OWNER, and it runs BEFORE the write so no credential
+    // exists to be found later. See `LeverPairError::Ownerless`.
+    if !has_owner(owner_id) {
+        debuglog::log(
+            "lever: pairing REFUSED — the device is ownerless, so no credential was written \
+             (an empty AAD's user half is fail-closed and a device name would be fail-silent)",
+        );
+        return Err(LeverPairError::Ownerless);
+    }
+
+    let credential = store::LeverCredential {
+        base_url: base_url.to_string(),
+        token: token.to_string(),
+        owner_hint: owner_id.to_string(),
+        paired_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs() as i64),
+    };
+    // ⚠ `credential_path_in` takes the DIRECTORY and appends ONLY the filename.
+    // Passing anything that already ends in `lever-device.json` doubles the file
+    // name; passing a dir with a doubled `archimedes/` component writes a path
+    // nothing reads.
+    let path = store::credential_path_in(credential_dir);
+    store::save(&path, &credential).map_err(LeverPairError::WriteFailed)?;
+
+    // The one line this command writes about the outcome, and it carries the OWNER
+    // (identity — `auth.Device.UserID`'s own doc says it is safe to log beside ID and
+    // Name) and NOT the token.
+    debuglog::log(&format!(
+        "lever: paired as owner {owner_id} — credential written to {}",
+        path.display()
+    ));
+
+    // ⚠ **THE "AFTER A PAIR" HOOK, and it is a PARAMETER rather than a call, because this
+    // body is driven against a tempdir and must not touch the process-global notifier slot.**
+    // `LeverNotifier` holds a `LeverClient` built at install time, so without this the
+    // notifier kept the STARTUP pairing: re-pairing from deployment A to B left every later
+    // `lever_notify` posting to A until restart, and the reverse case was worse — startup on
+    // an UNPAIRED device skips the install (`Install::Skipped(NotPaired)`), so after the
+    // FIRST-EVER pair the slot stayed empty and every notify answered `lever_not_paired`
+    // until the app was restarted.
+    //
+    // THE WRAPPER FILLS IT WITH [`crate::lever::notify::install`] (idempotent and total: it
+    // re-runs the gate, re-reads the credential, rebuilds the client, overwrites the slot,
+    // and on any refusal returns `Skipped` and leaves the slot untouched), and
+    // `commands/lever/tests/pair.rs` passes a no-op — which is what keeps those cases
+    // unchanged and off the real slot.
+    after_pair();
+
+    Ok(LeverPairOutcome {
+        paired: true,
+        owner_hint: credential.owner_hint,
+        device_name: device_name.clone(),
+    })
+}
+
+/// Install the production [`Pairer`] — the ONE line `lib.rs`'s `setup()` calls, beside
+/// `notify::install`.
+///
+/// WHY THE NAME IS NOT `set_pairer` AT THE CALL SITE, and it is the same discipline
+/// `notify::install` records: the production wiring belongs beside the production type
+/// so a change to either lands in one commit, and so `lib.rs`'s `setup()` stays a list
+/// of installs rather than a list of constructions.
+///
+/// ⚠ NO CREDENTIAL IS READ AND NO DIR IS TAKEN. Pairing is what CREATES the
+/// credential, so a pairer needs neither: the base URL arrives as the command's
+/// argument (a user types it) and the credential dir arrives as managed state. That is
+/// why this takes no arguments, unlike `notify::install`.
+pub fn install_pairer() {
+    set_pairer(Arc::new(HttpPairer));
+}
+
+// ── the pairing tests' doors ──────────────────────────────────────────────────
+//
+// `commands/lever/tests/pair.rs` drives the command's BODY rather than its
+// `#[tauri::command]` wrapper, because `tauri::State` cannot be constructed outside a
+// running app, and it drives the pairer slot through [`with_pairer`] rather than through
+// a `set`/`clear` pair. Both are FUNCTIONS in this module rather than the
+// `pub(crate) mod pair_slot` the NOTIFIER's door uses: a child module can already reach
+// a `pub(super)` function here directly, and a module would add `pub(crate)` functions
+// that nothing calls — which is a `dead_code` warning, and AGENTS.md holds this tree to
+// zero.
+
+/// The installed pairer, for a test that asserts the slot is filled.
+#[cfg(test)]
+pub(super) fn installed_pairer() -> Option<SharedPairer> {
+    pairer()
+}
+
+/// Claim through WHATEVER is in the slot, answering the slot's own empty-arm sentence
+/// when nothing is installed.
+///
+/// ⚠ THIS IS THE COMMAND'S STEP 3 AND NOT A TEST HELPER, which is why it is a production
+/// item: it is the one place the "no pairer is registered" refusal is spelled, and a
+/// test that re-spelled it would prove nothing about the command. The wrapper calls it
+/// between its URL parse and its credential write.
+fn claim_through_installed_pairer(
+    base_url: &str,
+    code: &str,
+) -> Result<ClaimedDevice, LeverPairError> {
+    // ⚠ THE INSECURE-HTTP GATE RUNS HERE, AT THE CLAIM BOUNDARY, AND NOT ONLY INSIDE
+    // [`HttpPairer`]: this is the one place every route to `pairer.claim` passes through,
+    // so a non-loopback `http://` deployment is refused BEFORE the one-use code is
+    // claimed rather than after the client parsed the URL a second time. The gate's rule
+    // is [`check_pair_base_url`]'s.
+    //
+    // ⚠ THE `block_on` IS ON A THREAD THIS SPAWNS, on the reason [`HttpPairer`] gives:
+    // the command is async and a `block_on` on a Tauri runtime worker panics. A pairer
+    // already installed that re-checks the scheme (the production one does) pays the
+    // loopback probe once more; a cached negative resolution makes the second check
+    // cheap, and the two answers cannot disagree.
+    let base_url = base_url.to_string();
+    let code = code.to_string();
+    let handle = std::thread::Builder::new()
+        .name("lever-pair-gate".into())
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| {
+                    LeverPairError::Unreachable(format!(
+                        "no runtime could be built to check the base URL on: {e}"
+                    ))
+                })?;
+            runtime.block_on(transport::check_pair_base_url(&base_url))?;
+            let Some(pairer) = pairer() else {
+                return Err(LeverPairError::Unreachable(
+                    "no lever pairer is registered (this build's setup() did not install one)"
+                        .into(),
+                ));
+            };
+            pairer.claim(&base_url, &code)
+        })
+        .map_err(|e| {
+            LeverPairError::Unreachable(format!(
+                "no thread could be spawned to check the base URL on: {e}"
+            ))
+        })?;
+    match handle.join() {
+        Ok(result) => result,
+        // `{:?}` and not `{}`: a `JoinError`'s payload is `Box<dyn Any + Send>`, which
+        // implements `Debug` and not `Display` — the `HttpPairer` precedent's rule.
+        Err(e) => Err(LeverPairError::Unreachable(format!(
+            "the claim thread failed: {e:?}"
+        ))),
+    }
+}
+/// The managed credential dir — `dirs::data_dir()/archimedes`, resolved ONCE.
+///
+/// A newtype and not a bare `PathBuf` because Tauri's state registry is keyed by
+/// TypeId: a bare `PathBuf` managed here would be a second, unrelated registry entry
+/// for a type nothing else in the app can resolve, and `lever_sync_now` (Task 5)
+/// reads the SAME dir. It wraps `store::credential_dir()`'s answer so the layout has
+/// one source, and it is the value `lib.rs`'s `setup()` installs beside the
+/// notifier's — never a second `dirs::data_dir()` call inside a command.
+#[derive(Debug, Clone)]
+pub struct LeverCredentialDir(pub std::path::PathBuf);
+
+impl LeverCredentialDir {
+    /// The credential dir, spelled the way `store` spells it —
+    /// `dirs::data_dir()/archimedes`, with NO component added.
+    ///
+    /// ⚠ IT IS A HELPER FOR TESTS AND FOR `lib.rs`'s ONE RESOLUTION, and production
+    /// does NOT call it from inside a command: `lib.rs`'s `setup()` resolves
+    /// `app_data_dir` ONCE (the rule stated above its handler block) and MANAGES this
+    /// newtype over that value, which is the "take it from managed state rather than
+    /// re-resolve" rule this type exists to carry. A command that re-resolved would be
+    /// a second source of truth for which directory the credential lives in — the
+    /// disagreement that made a doubled `archimedes/` component ship once.
+    ///
+    /// `None` when the platform home is undeterminable, which at startup is a hard
+    /// error and not a fallback (`lib.rs` refuses to boot on it for `config_dir` and
+    /// for `app_data_dir` alike).
+    pub fn production() -> Option<Self> {
+        store::credential_dir().map(LeverCredentialDir)
+    }
+}
+
+/// THE ONE PLACE THE INVARIANT "THE AAD'S USER HALF IS NEVER EMPTY" IS DECIDED.
+///
+/// WHY A NAMED PREDICATE AND NOT THREE `is_empty()` CALLS. The credential's `owner_hint`
+/// is the FIRST HALF OF EVERY RECORD'S AAD ([`crate::lever::crypto::build_record_aad`]
+/// builds it from the user id and the record id), so an empty one is not a cosmetic
+/// state: every record the install seals would fail to open, loudly, on every device, and
+/// `kdf_salt` is never rotated so the wrap could not be re-written either. THREE call
+/// sites checked it with a bare `owner.is_empty()` — `lever_pair`'s write, the enrolment
+/// command's credential read and the sync loop's corpus cycle — which is one invariant
+/// spelled three ways, and the day one of them is "fixed" the other two still disagree.
+///
+/// ⚠ WHAT IT DOES **NOT** DO, said plainly: it does not validate the owner's SHAPE, only
+/// its presence. Lever's `owner_id` is a `users.id` and this tree has no figure for its
+/// length or alphabet to check against, so a predicate that guessed one would refuse
+/// owners that are real. The invariant here is the one the AAD needs — non-empty — and it
+/// is enforced in one place rather than three.
+pub fn has_owner(owner_hint: &str) -> bool {
+    !owner_hint.is_empty()
+}
+
+// ── the tests ─────────────────────────────────────────────────────────────────
+
+// THE PAIRING TESTS LIVE IN `commands/lever/tests/pair.rs`, reached through the
+// `mod tests` below rather than through an inline block. Two reasons, both measured
+// rather than preferred: `commands/lever.rs` measured 512 code lines once the pairing
+// command landed and an inline test module COUNTS toward that figure
+// (`scripts/check-file-size.sh` counts an inline `#[cfg(test)] mod tests` as part of the
+// file on purpose, so a cut-at-`#[cfg(test)]` ratchet cannot be dodged by moving code
+// into it) — while a file under a `tests/` directory classifies as the TEST class with
+// its own 1,000 gate; and the pairing tests need a `tempfile` + `wiremock` fixture set
+// that the notifier tests do not, so sharing one module would make every notifier test
+// pay for both.
+//
+// ⚠ THE SHAPE IS `mod tests;` + A DIRECTORY, the way `commands/tasks.rs` and
+// `commands/files/` are (AGENTS.md: NOT a `tests.rs` sibling), and NOT the
+// `#[path = "tests/…"]` spelling `lever/sync/seal.rs` uses. That difference is not
+// taste and it is not accidental: a `#[path]` on a module declared inside
+// `commands/lever.rs` resolves against `commands/` — rustc takes a non-inline module's
+// path relative to the DIRECTORY of the file that declares it, so `commands/lever.rs`
+// looks for `commands/tests/pair.rs` and the build fails with "couldn't find file".
+// `seal.rs` works only because `lever/sync/seal.rs`'s sibling directory happens to be
+// `lever/sync/tests/`. A file-named module (`commands/lever.rs`) therefore has to go
+// through a `tests/mod.rs`, which is the shape the two `commands/` precedents already
+// carry.
+#[cfg(test)]
+mod tests;
+
+/// THE PRODUCTION "AFTER A PAIR" HOOK, spelled once: re-run `notify::install` over the
+/// credential just written.
+///
+/// `notify::install` IS IDEMPOTENT AND TOTAL, so there is no arm to handle: it re-runs the
+/// `enabled` gate, re-reads the credential, rebuilds the `LeverClient` and OVERWRITES the
+/// slot, and on every refusal returns [`notify::Install::Skipped`] with the slot untouched.
+/// Pairing cannot make the notifier worse than the state it found.
+///
+/// ⚠ THE ANSWER IS RETURNED RATHER THAN LOGGED, because the ONE production caller
+/// (`lever_pair`) has no sentence of its own to write — `lib.rs`'s startup line is where the
+/// three declined states stay distinguishable — and a test wants to assert on it.
+///
+/// ⚠ **BOTH DIRS COME FROM THE CALL, and the reason is `notify.rs`'s own recorded lesson:
+/// "a path argument removes a race; a lock only schedules it."** The credential dir is the
+/// one `lever_pair` was handed as MANAGED STATE, so the pair writes and the notifier reads
+/// the SAME directory with no second `dirs::data_dir()` call inside a command. The config
+/// dir is resolved here because a command takes ONE managed state and the config dir is not
+/// it — the directory the `enabled` gate reads `settings.json` from, `dirs::config_dir()/
+/// archimedes`, spelled the way `lib.rs`'s `setup()` spells it.
+fn refresh_notifier_after_pair(
+    credential_dir: &std::path::Path,
+    config_dir: &std::path::Path,
+) -> crate::lever::notify::Install {
+    crate::lever::notify::install(credential_dir, config_dir)
+}
+
+/// The CONFIG dir the notifier's gate reads, or `None` on a platform whose config home is
+/// undeterminable — which at startup is a hard error and not a state a running app can be
+/// in (`lib.rs` refuses to boot on it).
+fn notifier_config_dir() -> Option<std::path::PathBuf> {
+    dirs::config_dir().map(|base| base.join("archimedes"))
+}
+
+// THE POST-PAIR NOTIFIER REFRESH'S TESTS LIVE IN `tests/notify_refresh.rs`, attached
+// by the `#[path]` below — the shape `engine.rs` uses for `dirty_push` and `park_drain`:
+// a subject of its own, and this file is at its production seed with it inline.
+#[cfg(test)]
+#[path = "lever/tests/notify_refresh.rs"]
+mod notify_refresh_tests;
+
+#[cfg(test)]
+mod notify_tests {
     use super::*;
 
     /// The cheapest possible implementation of the seam: a client whose send

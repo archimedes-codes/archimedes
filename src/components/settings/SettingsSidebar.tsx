@@ -13,6 +13,10 @@ import {
   ServerIcon,
   Settings2Icon,
   WandSparklesIcon,
+  // (total sync — Settings → Sync) The rail's row icon. `CloudUploadIcon` is the
+  // lucide spelling of the same glyph the section's own enable row uses, so the rail
+  // and the panel name the same thing rather than two similar ones.
+  CloudUploadIcon,
 } from "lucide-react";
 
 import { MutedCaption } from "@/components/MutedCaption";
@@ -41,7 +45,8 @@ export type SettingsSection =
   | "permissions"
   | "chat"
   | "sessions"
-  | "updates";
+  | "updates"
+  | "sync";
 
 const SETTINGS_SECTION_IDS: ReadonlySet<string> = new Set<SettingsSection>([
   "general",
@@ -56,6 +61,7 @@ const SETTINGS_SECTION_IDS: ReadonlySet<string> = new Set<SettingsSection>([
   "chat",
   "sessions",
   "updates",
+  "sync",
 ]);
 
 export function isSettingsSection(value: string): value is SettingsSection {
@@ -109,6 +115,15 @@ const SIDEBAR_GROUPS: readonly SidebarGroup[] = [
     items: [
       { id: "sessions", label: "Detached sessions", icon: FolderXIcon },
       { id: "updates", label: "Updates", icon: DownloadIcon },
+      // (total sync — Settings → Sync) LAST IN "System", AFTER `updates`, which is the
+      // order the plan fixes and the order `SettingsPage.test.tsx`'s nav-label array
+      // pins through the DOM. The THREE enumerations in this file — the union,
+      // `SETTINGS_SECTION_IDS` and this list — have to move together: the union and
+      // the set are what make `isSettingsSection` true for the value, and this list is
+      // what makes the row render at all. A row in this list and not in the set is a
+      // `pendingSettingsSection` that is silently dropped; a value in the set and not
+      // here is a section reachable only by hand.
+      { id: "sync", label: "Sync", icon: CloudUploadIcon },
     ],
   },
 ];

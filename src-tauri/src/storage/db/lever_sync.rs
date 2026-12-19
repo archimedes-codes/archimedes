@@ -144,11 +144,14 @@ impl Db {
     ///
     /// An UPSERT, and that is the whole point of the table's primary key: a second
     /// open of the same install writes the same row rather than a second one. The
-    /// version is stored as handed over — this verb does not compare it against the
-    /// stored one, because "monotonic" is the engine's invariant and a storage-side
-    /// comparison would be a second, lazier copy of a rule that has already been
-    /// got wrong once (lever's `next_cursor` is "the last version I saw", never
-    /// "the version the next pull asks for" — see ADR 0007's Consequences).
+    /// version is stored as handed over — this verb does NOT compare it against the
+    /// stored one, and a caller that needs the comparison owes it [`Self::
+    /// advance_lever_sync_state`], which is the compare-and-set the pull loop's
+    /// persist goes through so a stale pass cannot rewind the stored position.
+    /// (The old doc here claimed the comparison was unnecessary because "monotonic"
+    /// is the engine's invariant; two overlapping passes broke that invariant from
+    /// inside the engine, and the carried-page arm of the persist bypassed the only
+    /// guard that existed.)
     pub fn set_lever_sync_state(
         &self,
         user_key: &str,
@@ -161,6 +164,44 @@ impl Db {
              ON CONFLICT(user_key) DO UPDATE SET
                version = excluded.version,
                updated_at = excluded.updated_at",
+            rusqlite::params![user_key, version, updated_at],
+        )?;
+        Ok(())
+    }
+
+    /// Advance the stored sync cursor for `user_key` to `version` ONLY when `version`
+    /// is not BEHIND the stored one — a COMPARE-AND-SET, and the pull loop's persist
+    /// goes through this verb rather than [`Self::set_lever_sync_state`].
+    ///
+    /// WHY THE COMPARE LIVES HERE AND NOT ONLY IN THE ENGINE. `set_lever_sync_state`
+    /// is a plain UPSERT and compares nothing, which is correct for a writer that
+    /// KNOWS it is ahead — but the pull loop's persist runs per page, and two
+    /// overlapping passes each read the stored cursor once at the top. The older pass
+    /// starts from an older position, its first page CARRIES records, and the carried
+    /// arm of the persist stored its older `next_cursor` over the newer one the newer
+    /// pass had already written: the stored cursor went BACKWARD, the next pass
+    /// re-pulled the range between the two, and four of the six kinds have no conflict
+    /// rule at all — they were blind-overwritten on the re-pull. A compare inside the
+    /// verb closes that hole for EVERY caller, not just the one that remembers.
+    ///
+    /// THE ANSWER IS "REFUSED, NOT ERRORED": a stale write is not a failure of the
+    /// database, it is the guard doing its job, so the verb returns `Ok(())` with the
+    /// row untouched and the caller's local position is free to move on. An EQUAL
+    /// write lands — the same value twice is lever's own caught-up answer and is not a
+    /// rewind — and a first write (no row yet) lands unconditionally.
+    pub fn advance_lever_sync_state(
+        &self,
+        user_key: &str,
+        version: i64,
+        updated_at: i64,
+    ) -> Result<(), DbError> {
+        self.conn.lock().expect("db mutex poisoned").execute(
+            "INSERT INTO lever_sync_state (user_key, version, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(user_key) DO UPDATE SET
+               version = excluded.version,
+               updated_at = excluded.updated_at
+             WHERE lever_sync_state.version <= excluded.version",
             rusqlite::params![user_key, version, updated_at],
         )?;
         Ok(())

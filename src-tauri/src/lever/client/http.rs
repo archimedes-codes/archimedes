@@ -563,7 +563,11 @@ impl LeverClient {
         }
     }
 
-    /// Read this device's own row — **200**, exactly three keys.
+    /// Read this device's own row — **200**, exactly four keys since lever `0c02770`.
+    ///
+    /// The fourth, [`CurrentDevice::owner_id`], is the AAD's user half and the reason a
+    /// client that cannot read this route cannot sync; the three that were here before
+    /// (`name`, `created_at`, `last_used_at`) are cosmetic beside it.
     ///
     /// The device id comes from lever's request context and never from a URL, so there
     /// is nothing to authorise and **no 403 on this route**. The taxonomy: **200**

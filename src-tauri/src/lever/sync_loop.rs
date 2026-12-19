@@ -14,6 +14,16 @@
 //!   control sessions, not settings (ADR 0012), so a poll is the only way a second
 //!   device's edit is ever seen.
 //!
+//!   ⚠ **AND THE TIMER NOW PULLS THE CORPUS TOO, which is the half this file's own header
+//!   used to advertise and not perform.** A tick is four steps: the gate, the change
+//!   detection, the settings push, and — since Task 5 — ONE CORPUS CYCLE after it, whose
+//!   counts come back on [`Tick::Corpus`]. Before that landing the loop pushed the
+//!   settings document and stopped, so a second device's edits arrived on nothing but the
+//!   next device's own writes. ⚠ **AND THE CYCLE IS FAILURE-BLIND HERE ON PURPOSE**:
+//!   `Tick::Failed` and the backoff are about the SETTINGS push, so folding a corpus blip
+//!   into it would grow a delay ladder against a deployment that is answering fine. A
+//!   cycle that cannot run is a log line and the ordinary cadence.
+//!
 //! ⚠ **AND EVERY `GET /v1/settings` IS A WRITE.** `devices.last_used_at` is stamped on
 //! every authenticated request (`store_device_lookup.go:34-38`) — there is NO read-only
 //! request in this API — so "a poll loop is a write loop against one column" and the
@@ -38,8 +48,11 @@
 //!    to notify it; it needs to know whether the document CHANGED, and that is a
 //!    comparison against the last document seen.
 //! 3. `lib.rs` wires the loop to read the settings document on its own cadence
-//!    (`lib.rs` is at 673 of 800 code lines and the spawn block is the only Rust added
-//!    there), so the change is observed rather than announced.
+//!    (`lib.rs` is at **697** of 800 code lines and the spawn block is the only Rust
+//!    added there — re-measured with `bash scripts/check-lib-size.sh` at the commit that
+//!    landed the trigger; the figure this comment used to carry was 673 and it had gone
+//!    stale twice, which is why the instrument is named rather than the number trusted),
+//!    so the change is observed rather than announced.
 //!
 //! The consequence, stated honestly: a change is noticed on the loop's next tick rather
 //! than at the instant of the save. For a settings document that is the right trade —
@@ -82,6 +95,7 @@ use crate::config::load_settings;
 use crate::lever::client::http::LeverClient;
 use crate::lever::settings::{Outcome, SettingsSync};
 use crate::lever::store;
+use crate::lever::sync::Trigger;
 
 /// How often the loop wakes: the PULL half's interval, and also the cadence at which a
 /// local change is noticed (see the module doc's trigger section).
@@ -249,7 +263,7 @@ fn random_below_base(bound: Duration) -> Duration {
     Duration::from_nanos(draw)
 }
 
-/// What one tick did. FOUR arms, and none of them is an error the caller must raise.
+/// What one tick did. FIVE arms, and none of them is an error the caller must raise.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tick {
     /// The device is not syncing (`lever.enabled` is false), so NOTHING was sent.
@@ -269,6 +283,29 @@ pub enum Tick {
     Synced {
         /// What the push answered, if a push was due.
         pushed: Option<Outcome>,
+    },
+    /// ⚠ **A tick ran, the settings document moved, AND one corpus cycle ran after it** —
+    /// the fifth arm, and the one that makes this file's own header's "PULL ON TIMER"
+    /// true rather than aspirational.
+    ///
+    /// It is a SEPARATE arm rather than a field on [`Tick::Synced`] because the two are
+    /// different facts with different costs: `Synced` says a settings document travelled,
+    /// and `Corpus` says a page of the user's own data arrived. A caller reporting on a
+    /// sync has to be able to say which of them moved, and the counts are the corpus's
+    /// own — `pushed`, `applied` and the cursor the pass was left at.
+    ///
+    /// ⚠ **AND IT CARRIES NO KEY, NO BLOB AND NO RECORD ID**, on the reason
+    /// [`SyncOutcome`] states: a type with a field is a thing a logger can render, and
+    /// there is no logger in this tree that may hold a password or a key.
+    Corpus {
+        /// What the settings push answered, if a push was due.
+        pushed: Option<Outcome>,
+        /// How many records the corpus cycle pushed.
+        records_pushed: usize,
+        /// How many records the corpus cycle APPLIED — the far side's edits arriving.
+        records_applied: usize,
+        /// The cursor the cycle was left at.
+        cursor: i64,
     },
     /// A tick ran and lever could not be reached. The failure is counted and, past
     /// [`FAILURE_THRESHOLD`], a delay is reported — never raised.
@@ -290,15 +327,52 @@ pub struct SyncLoop {
     watcher: Arc<std::sync::Mutex<SettingsWatcher>>,
     /// Where the settings document is read from.
     config_dir: std::path::PathBuf,
+    /// ⚠ **THE LIVE DATABASE HANDLE, AND IT IS A HANDLE RATHER THAN A PATH.** The corpus
+    /// cycle used to `Db::open` the file itself on every tick, and `Db::open` runs the
+    /// FULL migration set — so a loop on a 120-second cadence re-ran the migrations
+    /// against the file the UI is writing, forever. Handing it the one `Arc<Db>` that
+    /// `lib.rs` already `manage`s (the same value the retention loop is given) means the
+    /// migrations run once, at startup, on the connection everything else uses.
+    db: Arc<crate::storage::Db>,
+    /// WHERE THE CREDENTIAL FILE LIVES — an ARGUMENT, not a process-global read.
+    ///
+    /// `tick()` used to call `store::credential_path()`, which resolves
+    /// `dirs::data_dir()` and is therefore PLATFORM-VARIABLE: `XDG_DATA_HOME` on
+    /// Linux, `$HOME/Library/Application Support` on macOS, `SHGetKnownFolderPath`
+    /// on Windows. A test that steered it with `std::env::set_var("XDG_DATA_HOME", …)`
+    /// passed on Linux and reddened CI's macOS leg (run 50427895529), and it races
+    /// every other test that reads the data dir on the way through. The default is
+    /// the production resolution and a test overrides it through
+    /// [`with_credential_dir`] — the lesson `notify.rs`'s header records: **a path
+    /// argument removes a race; a lock only schedules it.**
+    credential_dir: std::path::PathBuf,
 }
 
 impl SyncLoop {
-    /// A loop over `config_dir`.
-    pub fn new(config_dir: std::path::PathBuf) -> Self {
+    /// A loop over `config_dir` and the live database handle.
+    pub fn new(config_dir: std::path::PathBuf, db: Arc<crate::storage::Db>) -> Self {
         Self {
             watcher: Arc::new(std::sync::Mutex::new(SettingsWatcher::new())),
             config_dir,
+            db,
+            // The PRODUCTION resolution, so `install` and every caller that does not
+            // name a credential dir keep reading `store::credential_path()`'s directory
+            // — the value is pinned equal to it by
+            // `the_default_credential_dir_is_what_credential_path_reads`.
+            credential_dir: store::credential_dir().unwrap_or_default(),
         }
+    }
+
+    /// Override WHERE the loop reads the credential from — the test seam.
+    ///
+    /// A builder rather than an `install` parameter because `install`'s signature is
+    /// the one `lib.rs`'s `.setup()` calls, and the production answer is always the
+    /// default: only a test hands a tempdir over. Consumes `self` so no partially
+    /// built loop escapes.
+    #[cfg(test)]
+    pub fn with_credential_dir(mut self, credential_dir: std::path::PathBuf) -> Self {
+        self.credential_dir = credential_dir;
+        self
     }
 
     /// The watcher's state, for a test that must read the failure count.
@@ -353,7 +427,7 @@ impl SyncLoop {
         // never contacted — the delay would grow while the real cause sat in a settings
         // page nobody had opened. So it is logged and reported as [`Tick::Unpaired`],
         // and the failure count is left ALONE.
-        let stored = match store::load(&store::credential_path()) {
+        let stored = match store::load(&store::credential_path_in(&self.credential_dir)) {
             Some(stored) => stored,
             None => {
                 debuglog::log(
@@ -370,16 +444,63 @@ impl SyncLoop {
             };
         };
 
-        let sync = SettingsSync::new(client);
-        match sync.push(&lever).await {
-            Ok(outcome) => {
-                let mut watcher = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
-                watcher.note_success();
-                debuglog::log(&format!("lever sync: pushed ({outcome:?})"));
-                Tick::Synced {
+        // ⚠ **THE CLIENT IS BORROWED AND NOT MOVED, because the corpus cycle needs the
+        // same one.** `LeverClient` is `Clone` (its only field beyond the URL is a
+        // `reqwest::Client`, which is itself an `Arc` over a connection pool), so the
+        // settings push keeps its own and the cycle gets the second — one pool, two
+        // owners, no second TLS handshake.
+        let sync = SettingsSync::new(client.clone());
+        let pushed = sync.push(&lever).await;
+        // ⚠ **THE GUARD IS IN ITS OWN BLOCK, and the reason is that the
+        // corpus cycle below AWAITS.** `std::sync::MutexGuard` is not `Send`,
+        // so a guard held across an `await` makes this whole future un-`Send`
+        // — and `spawn_on_runtime` hands it to `Handle::spawn`, which requires
+        // it. MEASURED: E0277, "future cannot be sent between threads safely …
+        // not `Send` as this value is used across an await". The critical
+        // section is one field write, so the block costs nothing.
+        if pushed.is_ok() {
+            let mut watcher = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
+            watcher.note_success();
+        }
+        if let Ok(outcome) = &pushed {
+            debuglog::log(&format!("lever sync: pushed ({outcome:?})"));
+        }
+        // ⚠ **AND NOW THE CORPUS CYCLE, which is what this file's header has been
+        // advertising since Task 5 landed.** The settings document is not the
+        // user's data: a tick that pushed the document and stopped left a second
+        // device's edits to arrive on nothing but the next device's own writes.
+        //
+        // ⚠ **THE CYCLE RUNS ON A FAILURE-BLIND PATH, and the reason is the
+        // asymmetry the backoff exists for.** A corpus failure is counted by the
+        // ENGINE's own caller (the panel's `lever_sync_now`, which answers a
+        // `Result`), not here: this loop's `Tick::Failed` is about the SETTINGS
+        // push, and folding a corpus blip into it would engage a delay ladder
+        // against a deployment that is answering fine. So a cycle that cannot run
+        // is a log line and the ordinary cadence, exactly like a disabled device.
+        //
+        // ⚠ **AND THE CYCLE RUNS ON BOTH ARMS OF THE SETTINGS PUSH, which is the
+        // same sentence read from the other side.** The cycle used to live inside
+        // the `Ok` arm only, so a SETTINGS-ONLY failure — a `GET /v1/settings` that
+        // answers 200 with no `ETag` header, a settings 5xx — skipped it entirely
+        // AND counted into the shared ladder whose backoff sleeps the WHOLE loop.
+        // One broken settings route therefore left a perfectly healthy records
+        // route unsynced for the entire ladder, which is the delay ladder this
+        // file's header says the corpus side must not engage. The failure count and
+        // the opt-in / credential gating above are unchanged: this is about what
+        // runs, not about what is counted.
+        let cycle = self.corpus_cycle(&stored, &client).await;
+        match pushed {
+            Ok(outcome) => match cycle {
+                Some(cycle) => Tick::Corpus {
                     pushed: if changed { Some(outcome) } else { None },
-                }
-            }
+                    records_pushed: cycle.pushed,
+                    records_applied: cycle.applied,
+                    cursor: cycle.cursor,
+                },
+                None => Tick::Synced {
+                    pushed: if changed { Some(outcome) } else { None },
+                },
+            },
             Err(error) => {
                 let (failures, crossed) = {
                     let mut watcher = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
@@ -395,10 +516,81 @@ impl SyncLoop {
                     let mut watcher = self.watcher.lock().unwrap_or_else(|p| p.into_inner());
                     watcher.mark_backed_off();
                 }
+                // ⚠ **AND THE CYCLE'S OWN RESULT IS FOLDED INTO THE REPORT RATHER THAN
+                // DROPPED**, because the counts are the one thing a reader of this arm can
+                // act on. `Tick::Failed` stays the arm — the failure count, the backoff and
+                // the "no modal" rule are about the settings push and none of them move —
+                // and a cycle that ran anyway is the log line `corpus_cycle` already writes.
+                // Inventing a sixth arm for it would put the corpus's health on a type whose
+                // every other arm answers a SETTINGS question.
+                if let Some(cycle) = cycle {
+                    debuglog::log(&format!(
+                        "lever sync: the corpus cycle ran anyway ({} pushed, {} applied, \
+                         cursor {})",
+                        cycle.pushed, cycle.applied, cycle.cursor
+                    ));
+                }
                 Tick::Failed {
                     failures,
                     backed_off,
                 }
+            }
+        }
+    }
+
+    /// ONE corpus cycle for this tick, or `None` when it could not run.
+    ///
+    /// ⚠ **THE THREE REFUSALS ARE ALL `None`, and each is a state a person can act on
+    /// rather than a failure to count:** an OWNERLESS credential (the AAD's user half
+    /// would be empty and `kdf_salt` is never rotated), a process that holds NO vault key
+    /// — which is every restart, because a key lives in memory only (ADR 0149) — and a
+    /// deployment that could not be reached. The first two are answered by the panel's
+    /// enrolment form and the third costs one tick.
+    ///
+    /// ⚠ **AND THE KEY IS READ HERE AND NOWHERE ELSE IN THIS FILE.** It comes out of
+    /// `commands::lever::take_vault_key` — the store `lever_enrol` writes — and it is
+    /// passed straight into `SyncEngine::new` as an argument. It is not a field of
+    /// anything this module declares, it is not logged, and no arm of [`Tick`] can carry
+    /// it: `SyncEngine::new`'s doc says why a key is not a field of any store, and
+    /// [`crate::commands::lever::sync`]'s header says what a restart costs.
+    ///
+    /// ⚠ **THE DATABASE IS THE ONE THIS PROCESS MANAGES**, reached the same way the
+    /// credential is: `store::credential_dir()`'s parent, with `archimedes.db` appended —
+    /// the pairing `lib.rs`'s `setup()` uses, and the one
+    /// `commands::lever::LeverCredentialDir`'s doc warns about a doubled component for.
+    async fn corpus_cycle(
+        &self,
+        stored: &store::LeverCredential,
+        client: &crate::lever::client::http::LeverClient,
+    ) -> Option<crate::lever::sync::SyncOutcome> {
+        let owner_hint = stored.owner_hint.as_str();
+        // ⚠ THE INVARIANT IS READ FROM ITS ONE HOME (`commands::lever::has_owner`) rather
+        // than re-spelled here as a bare `is_empty()`.
+        if !crate::commands::lever::has_owner(owner_hint) {
+            debuglog::log(
+                "lever sync: the corpus cycle did not run — this device's credential has no \
+                 owner, so the AAD's user half would be empty (re-pair it)",
+            );
+            return None;
+        }
+        let vault_key = crate::commands::lever::take_vault_key(owner_hint)?;
+        // ⚠ THE HANDED HANDLE, NOT A SECOND `Db::open`. `Db::open` runs the whole
+        // migration set on every call, so re-opening here re-ran them against the file
+        // the UI is writing on every tick of a 120-second cadence. One `Arc<Db>` is
+        // managed by `lib.rs` and shared with every other writer.
+        match crate::lever::sync::run_once(&self.db, client, owner_hint, vault_key, Trigger::Cycle)
+            .await
+        {
+            Ok(outcome) => Some(outcome),
+            Err(error) => {
+                // ⚠ NO MODAL AND NO FAILURE COUNT: the cycle is best-effort on this path,
+                // and `run`'s own comment says why — the backoff belongs to the settings
+                // push, not to a page that could not be fetched.
+                debuglog::log(&format!(
+                    "lever sync: the corpus cycle did not complete ({error}) — the settings \
+                     push already succeeded, so the cadence is unchanged"
+                ));
+                None
             }
         }
     }
@@ -449,8 +641,11 @@ impl SyncLoop {
 /// guarantee the check was there for (`tokio::spawn` must never be reached with no
 /// reactor) and stops it reading "no runtime entered on THIS thread" as "no runtime
 /// exists".
-pub fn install(config_dir: std::path::PathBuf) -> Result<tokio::task::JoinHandle<()>, String> {
-    let handle = spawn_on_runtime(loop_runtime(), sync_loop_for(config_dir))
+pub fn install(
+    config_dir: std::path::PathBuf,
+    db: Arc<crate::storage::Db>,
+) -> Result<tokio::task::JoinHandle<()>, String> {
+    let handle = spawn_on_runtime(loop_runtime(), sync_loop_for(config_dir, db))
         // ⚠ THE SENTENCE IS WRITTEN HERE AND ONCE, and it names BOTH probes rather than
         // the current one alone: the old sentence ("no tokio runtime is current") was
         // true of every production start, because the setup thread never has a current
@@ -473,8 +668,8 @@ pub fn install(config_dir: std::path::PathBuf) -> Result<tokio::task::JoinHandle
 
 /// The loop, built from a config dir — the half [`install`] and the tests share, so
 /// neither has to know what the other is doing with it.
-fn sync_loop_for(config_dir: std::path::PathBuf) -> SyncLoop {
-    SyncLoop::new(config_dir)
+fn sync_loop_for(config_dir: std::path::PathBuf, db: Arc<crate::storage::Db>) -> SyncLoop {
+    SyncLoop::new(config_dir, db)
 }
 
 /// The runtime the loop is handed: the CURRENT one when there is one, Tauri's singleton
@@ -573,418 +768,11 @@ async fn run(sync_loop: SyncLoop) {
     }
 }
 
+// THE TIMER'S TESTS LIVE IN `tests/sync_loop.rs`, attached by the `#[path]` below — the
+// shape `lever/sync/engine.rs` uses for `dirty_push` and `park_drain`. This file sat at
+// the 700-code-line production seed with the whole module inline, and inline `#[cfg(test)]
+// COUNTS toward the production metric while a `#[path]` child is its own file under the
+// test class's gate. The subject did not change: these are the settings loop's cases.
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::{LeverSettings, Settings};
-    use std::sync::atomic::{AtomicBool, Ordering};
-
-    /// The three flags a test turns on, so no assertion can pass on the default.
-    fn on() -> LeverSettings {
-        LeverSettings {
-            enabled: true,
-            notify_questions: true,
-            notify_finished: false,
-        }
-    }
-
-    fn document(lever: &LeverSettings) -> Value {
-        serde_json::json!({ "lever": serde_json::to_value(lever).unwrap() })
-    }
-
-    // ── the change trigger ─────────────────────────────────────────────────────
-
-    /// A change to the `lever` sub-document is a change; a change to anything else is
-    /// not. This is the whole of "push on change" without a watcher.
-    #[test]
-    fn only_a_change_to_the_lever_sub_document_is_a_change() {
-        let mut watcher = SettingsWatcher::new();
-
-        // The FIRST document is never a change: there is nothing to compare against, and
-        // treating boot as an edit would push on every start for every paired device.
-        assert!(!watcher.note(&document(&LeverSettings::default())));
-
-        // An unrelated preference changing is NOT a lever change.
-        let theme_only = serde_json::json!({
-            "lever": serde_json::to_value(LeverSettings::default()).unwrap(),
-            "theme": "light",
-        });
-        assert!(
-            !watcher.note(&theme_only),
-            "a theme toggle must not push the lever document"
-        );
-
-        // A change to the three flags IS.
-        assert!(
-            watcher.note(&document(&on())),
-            "turning the integration on is the change that matters"
-        );
-
-        // And the same document again is not.
-        assert!(!watcher.note(&document(&on())));
-    }
-
-    /// ⚠ THE DEFAULT ON A FRESH INSTALL SENDS NOTHING, and the gate is the first thing
-    /// a tick does. Driven through a real `settings.json` on a real temp dir rather than
-    /// asserted against a constant, because the claim is about the DOCUMENT the app
-    /// loads and not about a struct's field.
-    #[tokio::test]
-    async fn a_disabled_device_sends_nothing_and_that_is_the_fresh_install_default() {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let sync_loop = SyncLoop::new(dir.path().to_path_buf());
-
-        // `load_settings` WRITES the defaults on a missing file, which is the fresh
-        // install's real first-run behaviour.
-        let tick = sync_loop.tick().await;
-        assert_eq!(tick, Tick::Disabled, "a fresh install syncs nothing");
-
-        // And the document that was just written carries `enabled: false`.
-        let written: Settings = load_settings(dir.path());
-        assert!(!written.lever.enabled);
-        assert_eq!(written.lever, LeverSettings::default());
-
-        // ⚠ And no credential was read: a device that is not syncing does not touch the
-        // credential store. Asserted by the absence of a `Tick::Failed`, which is what
-        // an unpaired-but-enabled device produces.
-    }
-
-    // ── the backoff ────────────────────────────────────────────────────────────
-
-    /// Three consecutive failures engage the backoff, the delay is capped, and NOTHING
-    /// USER-FACING IS PRODUCED — every arm of [`Tick`] is data.
-    #[test]
-    fn three_failures_engage_backoff_and_nothing_is_raised() {
-        let mut watcher = SettingsWatcher::new();
-
-        // Below the threshold: no backoff, so the loop retries on the ordinary cadence.
-        assert!(!watcher.note_failure());
-        assert!(!watcher.note_failure());
-        assert_eq!(SyncLoop::delay_for(watcher.failures()), Duration::ZERO);
-
-        // The THIRD engages it.
-        assert!(
-            watcher.note_failure(),
-            "the threshold is three consecutive failures"
-        );
-        let delay = SyncLoop::delay_for(watcher.failures());
-        assert!(
-            !delay.is_zero(),
-            "the backoff must engage past the threshold"
-        );
-        assert!(
-            delay <= BACKOFF_CAP,
-            "and it must be capped: {}s",
-            delay.as_secs()
-        );
-
-        // ⚠ CAPPED, at every count a long outage could produce.
-        for attempts in [FAILURE_THRESHOLD, 10, 1_000, u64::MAX] {
-            let delay = SyncLoop::delay_for(attempts);
-            assert!(
-                delay <= BACKOFF_CAP,
-                "{attempts} failures produced {}s, over the {}s cap",
-                delay.as_secs(),
-                BACKOFF_CAP.as_secs()
-            );
-        }
-
-        // ⚠ AND NOTHING USER-FACING: no `Tick` arm is an error type, no `panic!` is
-        // reachable from a failure, and `Tick::Failed` carries a NUMBER and a BOOL. A
-        // modal would have to be constructed by a caller, and this file constructs none.
-        let failed = Tick::Failed {
-            failures: watcher.failures(),
-            backed_off: true,
-        };
-        assert!(format!("{failed:?}").contains("Failed"));
-        assert!(
-            !format!("{failed:?}").to_lowercase().contains("modal"),
-            "the loop has no user-facing surface at all"
-        );
-
-        // A success disarms it, so a blip from last week cannot delay a future retry.
-        watcher.note_success();
-        assert_eq!(watcher.failures(), 0);
-        assert!(!watcher.note_failure());
-    }
-
-    /// The formula, pinned with a CONSTANT jitter so the arithmetic is exact:
-    /// `attempts * (base + jitter)`, clipped by the cap.
-    #[test]
-    fn the_backoff_formula_is_attempts_times_base_plus_jitter_capped() {
-        let base = Duration::from_secs(5);
-        let cap = Duration::from_secs(600);
-
-        // Zero attempts: no delay. The first failure is served on the cadence.
-        assert_eq!(
-            backoff_delay(0, base, cap, |_| Duration::ZERO),
-            Duration::ZERO
-        );
-
-        // A constant jitter of 2s makes each unit 7s, so `attempts * 7s`.
-        for attempts in [1u64, 2, 3, 10] {
-            assert_eq!(
-                backoff_delay(attempts, base, cap, |_| Duration::from_secs(2)),
-                Duration::from_secs(7 * attempts),
-                "attempts={attempts}"
-            );
-        }
-
-        // ⚠ THE CAP, and the count at which it bites. The unit is CLAMPED at
-        // `MAX_BACKOFF_ATTEMPTS` = 60 BEFORE it multiplies, so the largest wait the
-        // formula can ask for is 60 units — 60 * 7s = 420s here, which is UNDER the 600s
-        // cap. So with a 2s jitter the cap never bites, and a test that expected it to
-        // would be testing the clamp instead. The cap is exercised separately below with
-        // a jitter large enough to push the unit past `cap / 60`.
-        assert_eq!(
-            backoff_delay(60, base, cap, |_| Duration::from_secs(2)),
-            Duration::from_secs(420),
-            "60 units of 7s"
-        );
-        assert_eq!(
-            backoff_delay(u64::MAX, base, cap, |_| Duration::from_secs(2)),
-            Duration::from_secs(420),
-            "an absurd count is CLAMPED to 60 units, not clipped by the cap"
-        );
-
-        // ⚠ THE CAP BITES when the unit is large enough: 100 units of 200s is 20,000s,
-        // and the 600s cap is what a long outage actually waits.
-        let fat = Duration::from_secs(200);
-        assert_eq!(
-            backoff_delay(60, fat, cap, |_| Duration::ZERO),
-            cap,
-            "60 * 200s = 12,000s, clipped to the cap"
-        );
-        assert_eq!(
-            backoff_delay(u64::MAX, fat, cap, |_| Duration::ZERO),
-            cap,
-            "and it holds at an absurd count"
-        );
-    }
-
-    /// THE JITTER VARIES, which is the property a deterministic `base * 2^n` lacks and
-    /// the reason two devices that lost a CAS together do not stay in lockstep.
-    #[test]
-    fn the_jitter_is_random_so_two_devices_do_not_retry_in_lockstep() {
-        let base = BACKOFF_BASE;
-        let cap = BACKOFF_CAP;
-        // Six draws at the same attempt count. A formula with no jitter returns the same
-        // value every time; this one must not.
-        let draws: Vec<Duration> = (0..6)
-            .map(|_| backoff_delay(1, base, cap, random_below_base))
-            .collect();
-        let distinct = draws.iter().collect::<std::collections::HashSet<_>>();
-        assert!(
-            distinct.len() > 1,
-            "six draws at the same attempt count all came back identical — the jitter is \
-             not random and two devices would retry in lockstep: {draws:?}"
-        );
-        // ⚠ AND EVERY DRAW IS ONE UNIT, in `[base, 2*base)`: the jitter is a draw in
-        // `[0, base)` ADDED to `base`. Attempt 1 is used above precisely because the
-        // attempt clamp would otherwise hide the bound — at attempt 60 the unit is
-        // multiplied by 60 and leaves this range by design.
-        for draw in &draws {
-            assert!(
-                *draw >= base && *draw < base.saturating_mul(2),
-                "the unit left [base, 2*base): {}s",
-                draw.as_secs_f64()
-            );
-        }
-    }
-
-    /// The three-failure threshold is a THRESHOLD and not a multiplier: the first two
-    /// failures produce no delay at all.
-    #[test]
-    fn the_first_two_failures_produce_no_delay() {
-        for failures in [0, 1, FAILURE_THRESHOLD - 1] {
-            assert_eq!(
-                SyncLoop::delay_for(failures),
-                Duration::ZERO,
-                "failure {failures} is below the threshold of {FAILURE_THRESHOLD}"
-            );
-        }
-        assert!(!SyncLoop::delay_for(FAILURE_THRESHOLD).is_zero());
-    }
-
-    /// ⚠ **`install` HANDS BACK A HANDLE TO A RUNNING TASK, ON A RUNTIME THE CALLER
-    /// NAMES.** Two directions, because the defect this file shipped with was one-sided:
-    /// the old contract asked only "what happens when there is NO current runtime" (the
-    /// answer was a decline), and production's only caller — `lib.rs`'s `.setup()` hook,
-    /// which runs on Tauri's setup thread with no current runtime — was declined there
-    /// every single time, so settings sync never started while every test stayed green
-    /// (a test can install a runtime first).
-    ///
-    /// So this test does not ask `install` about a decline at all. It asks the two
-    /// questions the fix rests on, both observable rather than asserted in prose:
-    ///
-    ///   1. **Tauri's singleton handle is reachable with no `AppHandle` and no Tauri app
-    ///      in the picture** — the same reach `provider_auth::refresh`'s production
-    ///      factory and `retention`'s factory use, and the reason "no current runtime" is
-    ///      not the same fact as "no runtime to hand the task to";
-    ///   2. **a task spawned on it really runs** — observed by a flag the task sets and
-    ///      the caller reads back, so "the loop started" is a measurement.
-    ///
-    /// The third part goes through [`spawn_on_runtime`], the seam [`install`] itself
-    /// reaches, with the handle Tauri's singleton offers — so the code path production
-    /// takes from the setup thread (no current runtime → the singleton → a spawn on it)
-    /// is driven here end to end, and the witness says the handle it hands back carries a
-    /// LIVE task rather than a finished one.
-    ///
-    /// ⚠ WHAT THIS TEST CANNOT DO, said plainly rather than papered over: it cannot call
-    /// `install` on a thread with no current runtime and expect `Ok`, because Tauri's
-    /// singleton handle is a process-global that `tauri::async_runtime::handle()` creates
-    /// on first touch — once ANY test in this process has touched it (and
-    /// `the_production_runtime_fallback_spawns_where_try_current_declines` in
-    /// `agent/retention` and `agent/provider_auth/refresh` both do), the singleton exists
-    /// for the whole run, so a probe inside `install` would find it and start the loop
-    /// whether or not the fix is present. A test written against the OLD one-line check
-    /// therefore cannot be made to fail AT RUNTIME: its RED is the compile error the
-    /// missing seam produces, which is the honest form of RED here and is recorded in the
-    /// commit message. The decline path — reachable only when BOTH the current runtime and
-    /// Tauri's singleton are absent — stays pinned by
-    /// `a_loop_that_cannot_start_does_not_fail_app_startup`.
-    #[test]
-    fn the_loop_starts_on_the_runtime_it_is_handed_and_that_handle_is_a_live_task() {
-        // (1) The reach: no `AppHandle`, no `tauri::Builder`, no app — just the singleton.
-        let tauri_handle = tauri::async_runtime::handle().inner().clone();
-
-        // (2) The measurement: a task on that handle runs to completion, so a loop handed
-        // to it is a loop that runs rather than a value that looks like one.
-        let ran = Arc::new(AtomicBool::new(false));
-        let flag = ran.clone();
-        let task = tauri_handle.spawn(async move {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-            flag.store(true, Ordering::SeqCst);
-        });
-        tauri::async_runtime::block_on(task).expect("the task on Tauri's runtime ran");
-        assert!(
-            ran.load(Ordering::SeqCst),
-            "Tauri's singleton runtime executes a task spawned on its handle — which is \
-             what makes it the runtime `install` may fall back to"
-        );
-
-        // (3) `install`'s own spawn seam, handed the singleton: the handle it hands back
-        // carries a LIVE task, and dropping the handle — which is all `lib.rs` does with
-        // it — is not an error.
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .expect("a runtime");
-        runtime.block_on(async move {
-            let handle =
-                spawn_on_runtime(Some(tauri_handle), sync_loop_for(dir.path().to_path_buf()))
-                    .expect("a handle to a runtime is enough to start the loop");
-            witness::assert_a_task_is_running(&handle);
-            drop(handle);
-        });
-    }
-
-    /// ⚠ **A LOOP THAT CANNOT START DOES NOT FAIL APP STARTUP.** `install` answers an
-    /// `Err` string when there is no runtime to hold the loop, and the caller logs it.
-    /// Driven here directly rather than through tauri, because the contract is about the
-    /// ARM and not about which runtime supplied it.
-    ///
-    /// ⚠ **THE OLD ASSERTION IN THIS TEST IS THE SENTENCE THAT KILLED THE FEATURE, so it
-    /// is replaced rather than kept.** It asserted `install(dir).is_err()` from a bare
-    /// thread, i.e. "no CURRENT runtime ⇒ no loop" — and `lib.rs`'s `.setup()` hook
-    /// presents exactly that condition (Tauri calls it from the event loop's `Ready`
-    /// handler), so the loop was declined on every real start while this test stayed
-    /// green. What the guarantee has to be instead: `tokio::spawn` PANICS with no reactor,
-    /// so the decline stays, but it is reachable only when NEITHER the current runtime NOR
-    /// Tauri's singleton exists.
-    ///
-    /// ⚠ **AND THE PANIC GUARANTEE IS NOW PINNED FROM THE OTHER SIDE, which is the half
-    /// that is order-independent.** Part (1) below drives the bare-thread probe and asks
-    /// only what the code must never do — panic — plus the fact that whichever arm it
-    /// takes, the arm it takes is the one the process can actually serve: a bare thread
-    /// with Tauri's singleton already created (every other test in this binary touches
-    /// it) starts the loop, and a bare thread in a process where nothing has touched the
-    /// singleton declines. Part (2) keeps the decline arm itself, reached through the seam
-    /// with `None` — the state `loop_runtime` answers when both probes come up empty — so
-    /// the arm is pinned without depending on which test ran first.
-    #[test]
-    fn a_loop_that_cannot_start_does_not_fail_app_startup() {
-        // (1) THE BARE-THREAD PROBE, and what it is allowed to conclude. ⚠ It must NOT
-        // panic — that is the guarantee the whole check exists for, and it holds on both
-        // arms — and it must not claim a loop it cannot serve. Which arm it takes depends
-        // on whether anything earlier in this process touched
-        // `tauri::async_runtime::handle()`, so both answers are accepted and the thing
-        // that is never accepted is a panic.
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let dir = std::env::temp_dir();
-            crate::lever::sync_loop::install(dir)
-        }));
-        let installed = match outcome {
-            Ok(result) => result,
-            Err(_) => panic!(
-                "install PANICKED on a thread with no current runtime — the guarantee the \
-                 runtime check exists for is `tokio::spawn` never being reached with no reactor"
-            ),
-        };
-        // Either the loop started (the singleton was already there — the production state,
-        // and the reason the old `is_err()` assertion was wrong) or it declined with a
-        // sentence. What it may never do is start without a handle, or decline silently.
-        match installed {
-            Ok(handle) => {
-                witness::assert_a_task_is_running(&handle);
-                handle.abort();
-            }
-            Err(reason) => assert!(
-                reason.contains("no tokio runtime"),
-                "a decline names what was missing: {reason}"
-            ),
-        }
-
-        // (2) THE DECLINE ARM, through the seam: `None` from the runtime probe is the only
-        // state in which a loop cannot start, and it answers an `Err` sentence rather than
-        // reaching `tokio::spawn` (which would panic). This is the arm the fix keeps.
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let declined = spawn_on_runtime(None, sync_loop_for(dir.path().to_path_buf()));
-        assert!(
-            declined.is_none(),
-            "no runtime handle means no loop, and the caller logs it"
-        );
-
-        // (3) The success arm hands back a handle the caller may drop, and a tick over an
-        // unreadable settings dir reports rather than raising: `load_settings` folds an
-        // unreadable file into the defaults, which are disabled.
-        let dir = tempfile::tempdir().expect("a temp dir");
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("a runtime");
-        runtime.block_on(async {
-            let handle = crate::lever::sync_loop::install(dir.path().to_path_buf())
-                .expect("inside a runtime the loop starts");
-            handle.abort();
-        });
-
-        let sync_loop = SyncLoop::new(dir.path().join("nope").join("settings.json"));
-        let tick = runtime.block_on(sync_loop.tick());
-        assert_eq!(
-            tick,
-            Tick::Disabled,
-            "an unreadable settings dir reads as the defaults, which are disabled"
-        );
-    }
-
-    /// The projection the change trigger compares is the SAME projection the push
-    /// sends — pinned here so the two cannot drift in either direction.
-    #[test]
-    fn the_change_trigger_compares_what_the_push_sends() {
-        let lever = on();
-        let projected = SettingsSync::project(&lever);
-        let document = serde_json::json!({ "lever": projected.clone() });
-        let mut watcher = SettingsWatcher::new();
-        assert!(!watcher.note(&document));
-        // A one-flag change is a change to the projection, and the trigger sees it.
-        let nudged = serde_json::json!({ "lever": serde_json::json!({
-            "enabled": true,
-            "notifyQuestions": false,
-            "notifyFinished": false,
-        }) });
-        assert!(watcher.note(&nudged), "a flag change must be seen");
-        assert_ne!(projected, nudged["lever"]);
-    }
-}
+#[path = "tests/sync_loop.rs"]
+mod tests;
