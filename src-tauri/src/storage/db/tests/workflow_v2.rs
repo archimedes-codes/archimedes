@@ -477,16 +477,26 @@ fn replace_workflow_graph_round_trips_and_rewrites_the_mirror() {
     );
 }
 
-/// THE ATOMICITY PIN, and the reason this verb is the dangerous one: it deletes a
-/// Space's whole edge + action set before it has written anything, so a payload it will
-/// not accept must leave the OLD graph standing rather than the Space empty.
+/// THE DUPLICATE-ID PIN — what this test PROVES, and what it does NOT.
 ///
-/// The payload carries BOTH halves of the finding at once — a DUPLICATE id (the one a
-/// caller can actually produce: `id` is the PRIMARY KEY and it is taken verbatim, so a
-/// repeated id fails on the second INSERT) and an INVALID value no pre-insert check
-/// rejects. Both used to land AFTER the two deletes had committed.
+/// PROVES: a payload carrying a repeated id is REFUSED and leaves the Space's whole
+/// graph standing. That id collision is the one a caller can actually produce (`id` is
+/// the PRIMARY KEY and it is taken verbatim), and it used to land AFTER the two deletes
+/// had committed, so the refusal arrived with the Space already empty.
+///
+/// DOES NOT PROVE the atomicity of the write path. The deletes and inserts now share one
+/// transaction, and the borrow checker enforces that (`drop(guard)` inside a live
+/// `Transaction` is E0505), but NO test drives a failure between them. That is measured,
+/// not assumed: with the two DELETEs moved back OUTSIDE the transaction this test still
+/// passes, because the refusal it triggers comes from `reject_duplicate_ids` — which runs
+/// BEFORE any statement. And there is currently no reachable mid-loop failure to build one
+/// from: the "invalid" value this payload carries (an empty `source_id`) is ACCEPTED by
+/// SQLite, measured — the table has no CHECK/FK constraint to refuse it, so the insert
+/// loop has nothing that can fail on caller input once duplicate ids are rejected up
+/// front. A real rollback test needs a constraint first (a `NOT NULL`/CHECK on an
+/// endpoint, or an FK), which is a schema change and belongs on its own card.
 #[test]
-fn replace_workflow_graph_refuses_an_invalid_input_and_writes_nothing() {
+fn replace_workflow_graph_refuses_a_duplicate_id_and_writes_nothing() {
     let (_dir, db, space) = open_seeded_db();
     let before = seed_graph_via_replace(&db, &space);
     let before_research = stage(&db, &space, "research");
