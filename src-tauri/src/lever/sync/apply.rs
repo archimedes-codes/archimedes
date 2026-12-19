@@ -136,12 +136,25 @@ pub fn apply_pulled(
                         outcome.refused += 1;
                     }
                     Err(error) => {
+                        // ⚠ A STORAGE FAILURE IS FATAL AND PROPAGATES, and it is NOT
+                        // the shape class a skip is for: "this record's shape is bad"
+                        // means the server holds the same bytes next cycle and the
+                        // shape will be the same, so skipping loses nothing — but a
+                        // tombstone delete that ERRORED is this machine's storage
+                        // failing, and SQLite errors are not record-specific. Counting
+                        // it let the caller's callback yield `Ok`, `pull_pages`
+                        // persisted the cursor, and a FORWARD-ONLY cursor moved past a
+                        // row this pull never deleted: the tombstone would never be
+                        // re-sent. A re-fetched page re-runs this whole function and
+                        // the earlier records re-apply — every writer is an idempotent
+                        // UPSERT on its own key, so the replay is already safe.
                         crate::agent::debuglog::log(&format!(
                             "lever: tombstone {} could not be applied — {error} — the row it \
-                             names is STILL HERE and its queue row is untouched",
+                             names is STILL HERE, its queue row is untouched, and the cycle \
+                             PROPAGATES the failure so the cursor stays behind the page",
                             record.record_id
                         ));
-                        outcome.refused += 1;
+                        return Err(error.into());
                     }
                 }
             }
@@ -200,26 +213,44 @@ pub fn apply_pulled(
                         &payload,
                         "the parent row had not arrived when this record did",
                     );
-                    if parked.is_err() {
-                        // A park that fails is a record this cycle cannot keep, and
-                        // saying so is the difference between a lost record and a
-                        // logged one. It is NOT counted as refused: the record was
-                        // read and understood, and the loss is the park's.
+                    if let Err(parked) = parked {
+                        // ⚠ A PARK THAT FAILS IS A STORAGE FAILURE AND PROPAGATES. The
+                        // old shape logged "LOST for this cycle" and then fell through
+                        // to `parked_ids.push` + `skipped`, which let the CURSOR advance
+                        // past a record this machine could not keep — and the park is
+                        // the ONLY home a forward-only pull will ever give it. The
+                        // record was read and understood, but keeping it is the park's
+                        // job and the park failed: that is this machine's storage
+                        // failing, not the record's shape, and the cycle must not
+                        // advance past it.
                         crate::agent::debuglog::log(&format!(
-                            "lever: record {} could not be parked and is LOST for this \
-                             cycle — {parked:?}",
+                            "lever: record {} could not be parked — {parked:?} — the cycle \
+                             PROPAGATES the failure so the cursor stays behind the page and \
+                             the next cycle re-fetches the record",
                             row.record_id
                         ));
+                        return Err(parked.into());
                     }
                     parked_ids.push(row.record_id.clone());
                     outcome.skipped += 1;
                 }
                 Err(error) => {
+                    // ⚠ A WRITER `Err` IS THIS MACHINE'S STORAGE FAILING AND
+                    // PROPAGATES — the same rule the tombstone `Err` arm gives, and
+                    // the loss is the same: the pull is forward-only, so a cursor
+                    // persisted past a record whose write FAILED loses it permanently
+                    // (lever will not re-send it). The SHAPE class stays a skip:
+                    // `Ok(Rejected)` above is the writer refusing the record's own
+                    // shape, the server holds the same bytes next cycle, and the
+                    // refusal counts and continues. A re-fetched page re-applies the
+                    // earlier records — every writer is an idempotent UPSERT on its
+                    // own key, so the replay is already safe.
                     crate::agent::debuglog::log(&format!(
-                        "lever: record {} could not be written — {error}",
+                        "lever: record {} could not be written — {error} — the cycle \
+                         PROPAGATES the failure so the cursor stays behind the page",
                         row.record_id
                     ));
-                    outcome.refused += 1;
+                    return Err(error);
                 }
             }
         }

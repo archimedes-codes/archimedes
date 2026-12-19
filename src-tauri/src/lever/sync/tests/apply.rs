@@ -1071,3 +1071,107 @@ async fn a_cycle_of_only_tombstones_reports_the_deletions() {
         "and the row is gone from the corpus"
     );
 }
+
+/// ⚠ A PAGE WHOSE RECORD'S WRITE **FAILED IN STORAGE** PROPAGATES — and the STORED
+/// CURSOR STAYS BEHIND THE PAGE.
+///
+/// THE LOSS MECHANISM this pin stands against: `apply_pulled`'s writer-`Err` arm used
+/// to log, count `refused`, and return `Ok`, so the engine's callback yielded `Ok` and
+/// `pull_pages` persisted the page's cursor. The pull is FORWARD-ONLY: a cursor moved
+/// past a record whose write FAILED loses that record permanently, because lever will
+/// not re-send it. The distinction to preserve — "this record's SHAPE is bad" (a
+/// `Rejected`, an unknown envelope version) is correctly SKIPPED, because the server
+/// holds the same bytes next cycle and the shape will be the same; "MY OWN STORAGE
+/// failed" is FATAL, because a SQLite error is not record-specific and the next cycle
+/// re-fetches and re-applies the whole page (every writer is an idempotent UPSERT on
+/// its own key, so the replay is already safe).
+///
+/// THE INJECTION, and the honest statement of its reach: this tree has no production
+/// seam for "SQLite said no" (finding 38's agent measured the same), so the failure
+/// is a real one a test CAN drive — a `session` record sealed under an id whose key
+/// the writer CANNOT act on: the id is a legal `session` spelling (it opens; it is
+/// not a shape refusal), while the cells' own `id` cell is missing, so
+/// `apply_session`'s key extraction fails — and the writer's answer for a record it
+/// cannot key is the `Err` arm, not `Rejected` (the writers `map_err` their `DbError`
+/// into `SyncError` and HAND IT BACK; only the shape checks answer `Ok(Rejected)`).
+#[tokio::test]
+async fn a_storage_level_writer_failure_propagates_and_the_cursor_stays_behind_the_page() {
+    let server = MockServer::start().await;
+    let dir = tempfile::TempDir::new().expect("a temp dir");
+    let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+    db.set_lever_sync_state(USER, 100, 1)
+        .expect("the seed cursor writes");
+
+    // ONE PAGE, ONE RECORD, and the record is the injected failure. The row is
+    // sealed through a hand-built envelope (the file's `sealed_session_record`
+    // spelling): a `session` whose `id` cell is MISSING. The envelope is
+    // well-formed and OPENS — the failure lands in the WRITER, which keys its UPSERT
+    // on the id cell, not in `open_sealed`'s shape checks. (`sealed()` cannot build
+    // this record: `CorpusRow::session_id` refuses a row with no `id` cell before it
+    // ever seals, which is exactly the shape class this test must not use.)
+    let key = test_key();
+    let broken_id = crate::storage::session_record_id("arch_broken_row").expect("the id builds");
+    let envelope = serde_json::json!({
+        "v": crate::lever::schema::PAYLOAD_SCHEMA_VERSION,
+        "kind": "session",
+        "session_id": "arch_broken_row",
+        "row": {
+            "cwd": SPACE,
+            "created_at": 1_700_000_000_000i64,
+            "capabilities_json": "{}",
+            "is_subagent": 0,
+            "archived": 0,
+        },
+    });
+    let nonce = crate::lever::sync::fresh_nonce();
+    let aad = crate::lever::crypto::build_record_aad(USER, &broken_id);
+    let blob = crate::lever::crypto::seal(&key, &nonce, &aad, envelope.to_string().as_bytes())
+        .expect("the fixture seals");
+    let broken = crate::lever::client::types::PulledRecord {
+        record_id: broken_id,
+        payload: base64::engine::general_purpose::STANDARD.encode(blob),
+        version: 1,
+        updated_at: "2026-12-16T00:00:00Z".to_string(),
+    };
+    Mock::given(method("GET"))
+        .and(path("/v1/sync/records"))
+        .and(query_param("cursor", "100".to_string()))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "records": [{
+                "record_id": broken.record_id,
+                "payload": broken.payload,
+                "version": 101,
+                "updated_at": "2026-12-16T00:00:00Z",
+            }],
+            "next_cursor": 101,
+            "truncated": false,
+        })))
+        .mount(&server)
+        .await;
+
+    let lever = client(&server);
+    let engine = SyncEngine::new(&db, &lever, USER, key);
+    let result = engine
+        .pull_pages(DEFAULT_PULL_LIMIT_BYTES, |page| {
+            let outcome = apply_pulled(&db, USER, &key, page.records)?;
+            Ok(outcome.applied)
+        })
+        .await;
+
+    assert!(
+        result.is_err(),
+        "⚠ THE PAGE'S WRITE FAILED IN STORAGE AND THE CYCLE PROPAGATED IT — before the \\
+         fix this was `Ok` (the arm counted `refused` and fell through), the cursor \\
+         advanced, and the record was lost: lever will not re-send it"
+    );
+    let (stored, _) = db
+        .lever_sync_state(USER)
+        .expect("the cursor reads")
+        .expect("… and one exists");
+    assert_eq!(
+        stored, 100,
+        "⚠ AND THE STORED CURSOR IS BEHIND THE PAGE: the next cycle re-fetches this \\
+         record and re-applies the page — replay is safe because every writer is an \\
+         idempotent UPSERT on its own key"
+    );
+}
