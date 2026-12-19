@@ -23,7 +23,7 @@
 //! `commands/tasks/tests/board.rs` precedent states the same rule).
 
 mod enrol;
-mod pair;
+pub(crate) mod pair;
 /// THE TRIGGER's tests — `lever_sync_now`, the refusal the residue report calls the
 /// worst UX shape available, and the plan's `done-when` driven end to end over a
 /// wiremock server.

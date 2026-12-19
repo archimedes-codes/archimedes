@@ -45,12 +45,12 @@ const CODE: &str = "lever_pair_0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_______";
 
 /// A fake device token. Shaped like lever's and NOT a credential: no request in this
 /// file carries it and nothing reads it off a socket.
-const TOKEN: &str = "lever_dev_test-device-token-not-a-real-credential-00";
+pub(crate) const TOKEN: &str = "lever_dev_test-device-token-not-a-real-credential-00";
 
 /// The owner id a paired fixture answers. IDENTITY, never a credential — and
 /// deliberately NOT the device label a sibling fixture carries, so an assertion that the
 /// stored `owner_hint` is the owner and not the name cannot pass by accident.
-const OWNER: &str = "usr_0123456789abcdef";
+pub(crate) const OWNER: &str = "usr_0123456789abcdef";
 
 // ── the pairer slot, and the one door a test uses to drive it ─────────────────
 //
@@ -139,15 +139,15 @@ impl Pairer for EmptyPairer {
 /// (`create_credential_dir` makes it `0700`); and the nesting is what makes a DOUBLED
 /// component visible, because a second `archimedes` would put the file one level
 /// deeper than `written_path()` looks and `store::load` would answer `None`.
-struct Fixture {
+pub(crate) struct Fixture {
     /// Keeps the tempdir alive; the credential dir lives inside it.
     _dir: tempfile::TempDir,
     /// The credential dir handed to the pairing body.
-    credential_dir: PathBuf,
+    pub(crate) credential_dir: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().expect("a temp dir");
         let credential_dir = dir.path().join("archimedes");
         Self {
@@ -207,6 +207,12 @@ macro_rules! pair_steps {
                 &claimed.owner_id,
                 &claimed.device_name,
                 &claimed.token,
+                // ⚠ THE "AFTER A PAIR" HOOK IS A NO-OP HERE, and the reason is that this
+                // file drives the BODY against a tempdir: the hook's job is to re-install the
+                // process-global notifier slot, and a test that reached it would install a
+                // notifier built from a credential in a throwaway dir. The hook itself is
+                // pinned in `commands/lever.rs::notify_refresh_tests`.
+                || {},
             )
         })()
     }};
@@ -548,8 +554,15 @@ async fn a_credential_that_cannot_be_written_is_a_write_failure_and_not_a_silent
     std::fs::write(&blocker, "not a directory").expect("the blocker writes");
     // NO DOOR AND NO PAIRER: this test drives the WRITE half alone, which is the half
     // that fails — the claim is already behind it and its token is already spent.
-    let error = pair_with_credential_dir(&blocker, "https://lever.example", OWNER, &None, TOKEN)
-        .expect_err("a credential that cannot be written is a failure");
+    let error = pair_with_credential_dir(
+        &blocker,
+        "https://lever.example",
+        OWNER,
+        &None,
+        TOKEN,
+        || {},
+    )
+    .expect_err("a credential that cannot be written is a failure");
     assert_eq!(error.kind(), "lever_write_failed", "for {error:?}");
 }
 
