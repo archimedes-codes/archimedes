@@ -19,9 +19,15 @@ import { describeIpcError } from "../lib/ipcError";
 import type {
   AgentDefinitionDto,
   SkillInfo,
+  StopReason,
   TaskRow,
   WorkflowGraphDto,
 } from "../lib/tauri";
+import {
+  beginDeferredSettle,
+  clearDeferredSettleState,
+  endDeferredSettle,
+} from "../lib/deferredSettleState";
 import { useSessions } from "./sessions";
 import { useTasks } from "./tasks";
 // The move arm a launch with no board slice needs (D19). The MODE is passed to the
@@ -261,6 +267,60 @@ interface PendingClaim {
  *  [`resetTaskLaunchInFlight`]. */
 const pendingClaims = new Map<string, PendingClaim>();
 
+interface DeferredSettleClaim {
+  taskId: string;
+  spacePath: string;
+  turnSeq: number;
+  costBeforeTurnUsd: number | null;
+}
+
+/** Monotonic turn counter per Session, incremented on every `inTurn` false/undef -> true
+ *  edge. Lets `sendLaunchMessage` tag the exact turn it owns so `consumeAdvanceAdvice`
+ *  never double-dispatches a deferred claim that `sendLaunchMessage` already settles,
+ *  even when the rAF batch arrives after `sendPrompt` resolves. */
+const sessionTurnSeq = new Map<string, number>();
+const launchOwnedTurn = new Map<string, number>();
+const turnStartCostUsd = new Map<string, number | null>();
+/** Deferred claims (`keep`, `compact`, or action-only `Pull next`) waiting for a
+ *  non-launch turn (composer `send`, prompt queue flush, rewind, subagent follow-up)
+ *  to settle. */
+const deferredClaims = new Map<string, DeferredSettleClaim>();
+
+function evictSessionTracking(sessionId: string): void {
+  sessionTurnSeq.delete(sessionId);
+  launchOwnedTurn.delete(sessionId);
+  turnStartCostUsd.delete(sessionId);
+  deferredClaims.delete(sessionId);
+}
+
+useSessions.subscribe((state, prev) => {
+  if (state.inTurn === prev.inTurn) return;
+  for (const sessionId of Object.keys(prev.inTurn)) {
+    if (!(sessionId in state.inTurn)) {
+      evictSessionTracking(sessionId);
+    }
+  }
+  for (const sessionId of Object.keys(state.inTurn)) {
+    const now = state.inTurn[sessionId];
+    const was = prev.inTurn[sessionId];
+    if (now === true && was !== true) {
+      sessionTurnSeq.set(sessionId, (sessionTurnSeq.get(sessionId) ?? 0) + 1);
+      deferredClaims.delete(sessionId);
+      turnStartCostUsd.set(sessionId, sessionCostFigure(sessionId));
+    } else if (now === false && was === true) {
+      // `turnCompleted` writes `inTurn: false` and `stopReasons` in one `set()`, whereas
+      // `resetStores` sets `inTurn: {}` (`now === undefined`), so checking `now === false`
+      // fires only on genuine turn settles.
+      const pending = deferredClaims.get(sessionId);
+      if (!pending) continue;
+      deferredClaims.delete(sessionId);
+      if (launchOwnedTurn.get(sessionId) === pending.turnSeq && pending.turnSeq > 0) continue;
+      const reason: StopReason = state.stopReasons[sessionId] ?? "end_turn";
+      void carryOutDeferredSettle(sessionId, reason, pending);
+    }
+  }
+});
+
 /** A claim's registry entry: a promise plus the resolver only the claim holds. */
 function newPendingClaim(): PendingClaim {
   let settle!: (outcome: TaskLaunchOutcome) => void;
@@ -278,11 +338,27 @@ export function hasPendingClaim(taskId: string): boolean {
   return pendingClaims.has(taskId);
 }
 
+/** Test-only: whether any per-session deferred-settle tracking map holds an entry
+ *  for `sessionId` (used to verify eviction when a session is closed or deleted). */
+export function hasTrackedSessionState(sessionId: string): boolean {
+  return (
+    sessionTurnSeq.has(sessionId) ||
+    launchOwnedTurn.has(sessionId) ||
+    turnStartCostUsd.has(sessionId) ||
+    deferredClaims.has(sessionId)
+  );
+}
+
 /** Test-only: clear the in-flight guard and the pending-claim registry (a module `Set` and
  *  `Map` are not store state). */
 export function resetTaskLaunchInFlight(): void {
   inFlight.clear();
   pendingClaims.clear();
+  sessionTurnSeq.clear();
+  launchOwnedTurn.clear();
+  turnStartCostUsd.clear();
+  deferredClaims.clear();
+  clearDeferredSettleState();
 }
 
 /** The destination column this Space actually has, and what to write.
@@ -974,7 +1050,29 @@ export function consumeAdvanceAdvice(
   update: AcpSessionUpdate,
 ): boolean {
   const advice = readAdvanceAdvice(update);
-  if (advice?.deferred) return false;
+  if (advice?.deferred) {
+    if (!advice.advance || advice.taskId == null || advice.spacePath == null) return false;
+    const turnSeq = sessionTurnSeq.get(sessionId) ?? 0;
+    // Turns started by `sendLaunchMessage` already run `advanceWorkflowChainOnSettle`
+    // when their `sendPrompt` resolves — stand down so we never double-settle, even if
+    // this rAF frame lands after `turnCompleted`.
+    if (launchOwnedTurn.get(sessionId) === turnSeq && turnSeq > 0) return false;
+    const pending: DeferredSettleClaim = {
+      taskId: advice.taskId,
+      spacePath: advice.spacePath,
+      turnSeq,
+      costBeforeTurnUsd: turnStartCostUsd.get(sessionId) ?? null,
+    };
+    const sessionsState = useSessions.getState();
+    if (sessionsState.inTurn[sessionId] === true) {
+      deferredClaims.set(sessionId, pending);
+    } else {
+      // Late-rAF race: `turnCompleted` fired before this `tool_call_update` frame landed.
+      const reason: StopReason = sessionsState.stopReasons[sessionId] ?? "end_turn";
+      void carryOutDeferredSettle(sessionId, reason, pending);
+    }
+    return true;
+  }
   const destination = advice === null ? null : destinationOf(advice);
   const taskId = advice?.taskId;
   const spacePath = advice?.spacePath;
@@ -1218,6 +1316,61 @@ async function carryOutClaim(
   }
 }
 
+/** Execute a deferred `keep` / `compact` / action-only handoff once a non-launch turn
+ *  (composer `send`, prompt queue flush, rewind, or subagent follow-up) settles. */
+async function carryOutDeferredSettle(
+  sessionId: string,
+  reason: StopReason,
+  pending: DeferredSettleClaim,
+): Promise<void> {
+  // Reserve synchronously BEFORE the first `await` so `composerLocked` stays true
+  // (blocking `usePromptQueueFlusher`, composer sends, and subagent follow-ups) while
+  // task/catalog/advice reads are in flight.
+  beginDeferredSettle(sessionId);
+  try {
+    const task = await getTask(pending.taskId);
+    if (task === null) {
+      console.error(
+        `A deferred advance advice named ${pending.taskId}, which this window cannot read — nothing launched.`,
+      );
+      return;
+    }
+    const [skills, agents] = await Promise.all([
+      listSkills(pending.spacePath),
+      listAgentDefinitionsForSpace(pending.spacePath),
+    ]);
+    const catalogs: TaskLaunchCatalogs = { skills, agents };
+    await advanceWorkflowChainOnSettle({
+      spacePath: pending.spacePath,
+      task,
+      sessionId,
+      reason,
+      launchedSlug: task.stageSlug,
+      costBeforeTurnUsd: pending.costBeforeTurnUsd,
+      launch: (next, launchOpts) =>
+        launchTaskSession(pending.spacePath, task, next, catalogs, {
+          select: false,
+          sessionMode: launchOpts?.sessionMode,
+          reuseSessionId: launchOpts?.reuseSessionId,
+          followUpActionId: launchOpts?.followUpActionId,
+          originSessionId: sessionId,
+          costDeltaUsd: launchOpts?.costDeltaUsd,
+        }),
+    });
+  } catch (err) {
+    console.error(`Deferred auto-advance chain failed for task ${pending.taskId}:`, err);
+    useSessions
+      .getState()
+      .addSystemLine(
+        sessionId,
+        "The auto-advance chain could not be checked, so the card was left where it " +
+          `is — ${describeIpcError(err)}`,
+      );
+  } finally {
+    endDeferredSettle(sessionId);
+  }
+}
+
 /** Start the linked Session and send its first message, WITHOUT touching the board.
  *
  *  The half the two surfaces share; the MOVE is the half only a launch-from-a-column
@@ -1377,6 +1530,7 @@ async function sendLaunchMessage(
   const sessions = useSessions.getState();
   sessions.addUserMessage(info.sessionId, text);
   sessions.beginTurn(info.sessionId);
+  launchOwnedTurn.set(info.sessionId, sessionTurnSeq.get(info.sessionId) ?? 0);
   // The money figure as it stands BEFORE this turn runs. Read here and not at settle,
   // because `workflowRunStep` ADDS what it is handed and the session figure is a running
   // TOTAL: the delta needs both ends of the turn, and this is the only place standing at

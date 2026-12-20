@@ -164,13 +164,17 @@ export function composerLockDerivations(input: {
   agentState: "working" | "idle" | "blocked" | undefined;
   inTurn: boolean;
   compacting: unknown; // `CompactionReason | undefined`; `unknown` keeps the type import out of the pure module
+  deferredSettle?: boolean;
 }): {
   workingOrInTurn: boolean;
   composerLocked: boolean;
 } {
   const workingOrInTurn = input.agentState === "working" || input.inTurn;
   const composerLocked =
-    workingOrInTurn || input.agentState === "blocked" || input.compacting !== undefined;
+    workingOrInTurn ||
+    input.agentState === "blocked" ||
+    input.compacting !== undefined ||
+    input.deferredSettle === true;
   return { workingOrInTurn, composerLocked };
 }
 
