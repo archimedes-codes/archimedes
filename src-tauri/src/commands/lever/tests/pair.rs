@@ -113,6 +113,7 @@ fn with_pairer_for<T>(
     pairer: Arc<dyn Pairer>,
     body: impl FnOnce() -> Result<T, LeverPairError>,
 ) -> Result<T, LeverPairError> {
+    let _guard = slot_guard();
     with_pairer(pairer, body)
 }
 
