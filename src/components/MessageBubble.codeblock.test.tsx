@@ -249,16 +249,18 @@ describe("CodeBlock language casing (a ```TypeScript fence is highlighted)", () 
       expect(screen.getByTestId("code-block-lang").textContent).toBe(
         lang.toLowerCase(),
       );
-      const body = (header.parentElement?.lastElementChild ??
-        null) as HTMLElement | null;
-      expect(body).not.toBeNull();
       // The same technique as the tsx/jsx tests: Shiki's OWN `<pre>` (a
       // descendant — in the fallback branch the `<pre>` IS the body element and
       // there is no `shiki` class anywhere) with its inline paper colour and
       // token spans. Wait for Shiki's async `codeToHtml` effect to settle —
       // `code-block-header` renders synchronously on mount before highlighting
       // finishes, so reading `pre.shiki` synchronously races Shiki under load.
+      // Re-read `body` inside `waitFor`: when Shiki finishes, CodeBlock replaces
+      // the fallback `<pre>` with a `<div>`, detaching any node captured earlier.
       await waitFor(() => {
+        const body = (header.parentElement?.lastElementChild ??
+          null) as HTMLElement | null;
+        expect(body).not.toBeNull();
         const pre = body!.querySelector("pre.shiki");
         expect(pre, "the fence rendered the unhighlighted fallback").not.toBeNull();
         expect(pre!.getAttribute("style") ?? "").toContain("background-color");
