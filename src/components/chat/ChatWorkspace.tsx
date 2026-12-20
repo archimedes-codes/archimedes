@@ -119,9 +119,14 @@ export default function ChatWorkspace() {
     void loadSessions();
   }, [loadSessions]);
 
-  // Re-attach any persisted Chat Scratchpad session upon entering Scratchpad.
+  // Re-attach any persisted (or crashed/stalled) Chat Scratchpad session upon entering Scratchpad.
   useEffect(() => {
-    if (scratchpadOpen && !scratchpadSession) {
+    if (!scratchpadOpen) return;
+    const isStalled = Boolean(
+      scratchpadSession &&
+        useSessions.getState().stalled[scratchpadSession.sessionId] !== undefined,
+    );
+    if (!scratchpadSession || isStalled) {
       void ensureScratchpadSession();
     }
   }, [scratchpadOpen, scratchpadSession, ensureScratchpadSession]);

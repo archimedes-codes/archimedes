@@ -15,6 +15,7 @@ import { mergeDedupeKey } from "../lib/transcript/identity";
 import { rowToMessages } from "../lib/transcript/reducer";
 import type { Message } from "../lib/sessionTypes";
 import { mergeTranscript } from "./transcriptMerge";
+import { registerLiveTranscriptIdProvider } from "./transcriptPins";
 import { useSessions } from "./sessions";
 
 /** The Scratchpad's own name for the tenant-wide transcript merge (ADR 0138).
@@ -124,6 +125,98 @@ export interface ScratchpadStore {
 export const useScratchpad = create<ScratchpadStore>((set, get) => {
   const inFlightStarts = new Map<string, Promise<SessionInfo | null>>();
 
+  const readResumedHistory = async (
+    sessionId: string,
+    opts?: { held?: Promise<void> },
+  ): Promise<{ ok: boolean; messages: Message[] }> => {
+    const wasTrackedBefore = Object.values(get().sessionsBySpace).some(
+      (s) => s.sessionId === sessionId,
+    );
+    // CLAIM THE FLAG ONLY IF NOBODY HOLDS IT. A bare `set` here would STEAL it:
+    // session A's read is still in flight and owns the flag, session B's read
+    // starts, overwrites the flag with B, and when A's `finally` compares it no
+    // longer matches — so A clears nothing and B's own `finally` clears the flag
+    // while B is the only reader left. The flag then names nobody while a read is
+    // still running, which is the app-wide boolean's failure reached from the
+    // other side. First claimant wins; the `finally` releases exactly one
+    // ownership and leaves a later holder standing.
+    set((state) =>
+      state.loadingHistoryFor === null
+        ? { loadingHistoryFor: sessionId }
+        : {},
+    );
+    try {
+      // THE TEST SEAM, and it is deliberately INSIDE the `try` so a rejected hold
+      // takes the same path a rejected read takes (flag released, `error` set).
+      if (opts?.held) await opts.held;
+      const page = await loadHistory(sessionId);
+      const hydrated = page.rows.flatMap((row) => rowToMessages(row));
+      // THE COMMITTED-BEFORE-READ RECONCILIATION, mirroring
+      // `useSessions.openSession`'s pass with the two sides swapped: there the
+      // reloaded rows are written and the LIVE additions are filtered, here the
+      // reloaded rows are the ones being written, so they filter THEMSELVES.
+      // Same rule, one pass, deliberately not a third reconciliation.
+      //
+      // The live window is read OUTSIDE the updater on purpose — `useSessions` is
+      // another store, and a cross-store read inside a `set` callback makes the
+      // updater depend on when zustand runs it (`sessions.ts` states the same
+      // rule for its own cross-store reads).
+      const live = useSessions.getState().messages[sessionId] ?? [];
+      set((state) => {
+        // Do not resurrect a transcript that Clear or Promote removed while this
+        // read was in flight.
+        if (
+          wasTrackedBefore &&
+          !Object.values(state.sessionsBySpace).some(
+            (s) => s.sessionId === sessionId,
+          )
+        ) {
+          return {};
+        }
+        const liveKeys = new Set<string>();
+        const liveUserAt = new Map<string, number>();
+        for (const m of live) {
+          const key = mergeDedupeKey(m);
+          if (m.kind === "user") {
+            // Several live rows can share a content key (the prompt was sent
+            // twice): the NEWEST is the one a commit could match.
+            liveUserAt.set(key, Math.max(liveUserAt.get(key) ?? 0, m.at));
+          } else {
+            liveKeys.add(key);
+          }
+        }
+        const kept = hydrated.filter((m) => {
+          const key = mergeDedupeKey(m);
+          if (m.kind === "user") {
+            // Drop when the LIVE window already holds this message at an
+            // EQUAL-OR-NEWER timestamp — `openSession`'s rule, and the safe
+            // direction there too ("Equal timestamps dedup"). An OLDER live row
+            // is a genuinely earlier message, so it stays.
+            const liveAt = liveUserAt.get(key);
+            return liveAt === undefined || liveAt < m.at;
+          }
+          // A reloaded agent / tool / diff row has a stable identity on both
+          // sides and no timestamp to arbitrate with: the live window wins, so
+          // the stored copy is dropped rather than merged in twice.
+          return !liveKeys.has(key);
+        });
+        return {
+          resumedHistory: { ...state.resumedHistory, [sessionId]: kept },
+        };
+      });
+      return { ok: true, messages: get().resumedHistory[sessionId] ?? [] };
+    } catch (err) {
+      set({ error: describeIpcError(err) });
+      return { ok: false, messages: [] };
+    } finally {
+      set((state) =>
+        state.loadingHistoryFor === sessionId
+          ? { loadingHistoryFor: null }
+          : {},
+      );
+    }
+  };
+
   return {
     sessionsBySpace: {},
     startingBySpace: {},
@@ -142,127 +235,41 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
      *  `isLoadingHistory`, where a stuck flag renders a spinner in place of a
      *  transcript forever. The `finally` compares before it clears: the flag names
      *  a SESSION, and a second session's read finishing must not un-spin the first
-     *  one (an app-wide boolean could not express that difference, which is why
-     *  it did the wrong thing on every entry).
-     *
-     *  A rejection lands in `error`, leaves the flag clear and leaves the pane
-     *  blank rather than spinning — the same posture as a failed start. */
+     *  one. */
     loadResumedHistory: async (sessionId, opts) => {
-      // CLAIM THE FLAG ONLY IF NOBODY HOLDS IT. A bare `set` here would STEAL it:
-      // session A's read is still in flight and owns the flag, session B's read
-      // starts, overwrites the flag with B, and when A's `finally` compares it no
-      // longer matches — so A clears nothing and B's own `finally` clears the flag
-      // while B is the only reader left. The flag then names nobody while a read is
-      // still running, which is the app-wide boolean's failure reached from the
-      // other side. First claimant wins; the `finally` releases exactly one
-      // ownership and leaves a later holder standing.
-      set((state) =>
-        state.loadingHistoryFor === null
-          ? { loadingHistoryFor: sessionId }
-          : {},
-      );
-      try {
-        // THE TEST SEAM, and it is deliberately INSIDE the `try` so a rejected hold
-        // takes the same path a rejected read takes (flag released, `error` set).
-        if (opts?.held) await opts.held;
-        const page = await loadHistory(sessionId);
-        const hydrated = page.rows.flatMap((row) => rowToMessages(row));
-        // THE COMMITTED-BEFORE-READ RECONCILIATION, mirroring
-        // `useSessions.openSession`'s pass with the two sides swapped: there the
-        // reloaded rows are written and the LIVE additions are filtered, here the
-        // reloaded rows are the ones being written, so they filter THEMSELVES.
-        // Same rule, one pass, deliberately not a third reconciliation.
-        //
-        // WHY A RE-ATTACH CAN SEE A MESSAGE THE LIVE WINDOW ALREADY HAS:
-        // `sendPrompt` awaits `ensureSession`, so a re-attach landing mid-send reads
-        // history while `messages[sessionId]` already holds this turn's local
-        // `user` echo. `mergeTranscript` cannot absorb that — a `user` message
-        // falls into its dedupe-key bucket behind an `at` guard of the form
-        // `msg.at <= maxHistoryAtByKey`, which KEEPS a live row newer than every
-        // stored row. That is correct on the coding surface, where a live row newer
-        // than the snapshot means "arrived during the load window"; here it means
-        // the live echo is the newer copy of a message that is ALREADY stored, so
-        // both copies render. Measured against the real helper, one stored row and
-        // one live row of the same text: stored newer → 1 message, stored older →
-        // 2. This helper is shared by three tenants whose live windows ARE
-        // reconciled upstream, so it is not the thing to change — the reader is.
-        //
-        // The live window is read OUTSIDE the updater on purpose — `useSessions` is
-        // another store, and a cross-store read inside a `set` callback makes the
-        // updater depend on when zustand runs it (`sessions.ts` states the same
-        // rule for its own cross-store reads).
-        const live = useSessions.getState().messages[sessionId] ?? [];
-        set((state) => {
-          const liveKeys = new Set<string>();
-          const liveUserAt = new Map<string, number>();
-          for (const m of live) {
-            const key = mergeDedupeKey(m);
-            if (m.kind === "user") {
-              // Several live rows can share a content key (the prompt was sent
-              // twice): the NEWEST is the one a commit could match.
-              liveUserAt.set(key, Math.max(liveUserAt.get(key) ?? 0, m.at));
-            } else {
-              liveKeys.add(key);
-            }
-          }
-          const kept = hydrated.filter((m) => {
-            const key = mergeDedupeKey(m);
-            if (m.kind === "user") {
-              // Drop when the LIVE window already holds this message at an
-              // EQUAL-OR-NEWER timestamp — `openSession`'s rule, and the safe
-              // direction there too ("Equal timestamps dedup"). An OLDER live row
-              // is a genuinely earlier message, so it stays.
-              //
-              // NOTE THE OPERATOR, because it is the one that inverts the whole
-              // pass and reads plausibly backwards: `filter` KEEPS what the
-              // predicate returns true for, so "the live copy is newer-or-equal"
-              // has to be expressed as `liveAt < m.at` — the live copy is only
-              // STRICTLY older than the stored row when the stored row is the one
-              // worth keeping. Written `liveAt > m.at` the pass keeps everything
-              // and does nothing at all. Measured: with that operator the
-              // component case below renders the turn twice.
-              const liveAt = liveUserAt.get(key);
-              return liveAt === undefined || liveAt < m.at;
-            }
-            // A reloaded agent / tool / diff row has a stable identity on both
-            // sides and no timestamp to arbitrate with: the live window wins, so
-            // the stored copy is dropped rather than merged in twice.
-            return !liveKeys.has(key);
-          });
-          return {
-            resumedHistory: { ...state.resumedHistory, [sessionId]: kept },
-          };
-        });
-        return get().resumedHistory[sessionId] ?? [];
-      } catch (err) {
-        set({ error: describeIpcError(err) });
-        return [];
-      } finally {
-        set((state) =>
-          state.loadingHistoryFor === sessionId
-            ? { loadingHistoryFor: null }
-            : {},
-        );
-      }
+      const { messages } = await readResumedHistory(sessionId, opts);
+      return messages;
     },
 
     ensureSession: async (spacePath) => {
       const existing = get().sessionsBySpace[spacePath];
-      if (existing) {
-        // THE RE-ATTACH. `scratchpadEnsureSession` RESUMES a stored session
-        // (ADR 0138), so `sessionsBySpace` holding an entry for this Space means
-        // the Rust side already has a session — and its transcript rows are in
-        // SQLite. Read them back, or the pane renders a blank transcript over a
-        // live session and persistence stays invisible to the user.
-        //
-        // This early return is ALSO what the entry effect rides on: it is
-        // synchronous and it does not touch `inFlightStarts`, so a send that
-        // races the mount effect still finds the same session and never spawns a
-        // second Worker.
-        await get().loadResumedHistory(existing.sessionId);
-        set((state) => ({
-          resumedForSpace: { ...state.resumedForSpace, [spacePath]: existing.sessionId },
-        }));
+      const existingStalled = Boolean(
+        existing &&
+          useSessions.getState().stalled[existing.sessionId] !== undefined,
+      );
+      if (existing && !existingStalled) {
+        // Already attached AND its stored transcript was already read this run
+        // (and its live messages are pinned against `releaseUnseenTranscripts`).
+        // Return immediately so `sendPrompt` / `setConfigOption` do not incur a
+        // redundant `loadHistory` round trip on every prompt.
+        if (get().resumedForSpace[spacePath] === existing.sessionId) {
+          return existing;
+        }
+        // Attached without a completed history read (e.g., seeded state or a
+        // prior read error): read its stored rows now and stamp on success.
+        const { ok } = await readResumedHistory(existing.sessionId);
+        if (ok) {
+          set((state) =>
+            state.sessionsBySpace[spacePath]?.sessionId === existing.sessionId
+              ? {
+                  resumedForSpace: {
+                    ...state.resumedForSpace,
+                    [spacePath]: existing.sessionId,
+                  },
+                }
+              : {},
+          );
+        }
         return existing;
       }
       const pending = inFlightStarts.get(spacePath);
@@ -275,26 +282,42 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
         }));
         try {
           const info = await scratchpadEnsureSession(spacePath);
+          if (useSessions.getState().stalled[info.sessionId] !== undefined) {
+            useSessions.getState().clearStalled(info.sessionId);
+          }
           set((state) => {
             const nextStarting = { ...state.startingBySpace };
             delete nextStarting[spacePath];
             return {
               sessionsBySpace: { ...state.sessionsBySpace, [spacePath]: info },
               startingBySpace: nextStarting,
-              // THE FRESH-START ARM STAMPS THE MARKER TOO. The component's effect
-              // runs once per Space path, and this is the arm that establishes the
-              // session it was waiting for — so without the stamp a remount of a
-              // warm pane would re-enter `ensureSession`, land HERE again (the
-              // synchronous early return above is the only thing that used to
-              // short-circuit it), and re-read a transcript that was never stored.
-              // The value is this call's own id: it is the id the transcript was
-              // re-read for, which is what the marker claims.
-              resumedForSpace: {
-                ...state.resumedForSpace,
-                [spacePath]: info.sessionId,
-              },
+              // Claim `loadingHistoryFor` synchronously alongside `sessionsBySpace`
+              // so `ScratchpadWorkspace` does not flash the blank empty-state card
+              // between `scratchpadEnsureSession` resolving and `loadHistory` starting.
+              loadingHistoryFor:
+                state.loadingHistoryFor === null
+                  ? info.sessionId
+                  : state.loadingHistoryFor,
             };
           });
+          // `scratchpad_ensure_session` RESUMES an existing persisted Scratchpad
+          // session on cold boot / restart (ADR 0138) and returns a plain
+          // `SessionInfo` with no fresh-vs-resumed flag. Read its stored rows
+          // here so a persisted session never renders blank and new after a
+          // restart, and stamp `resumedForSpace` only once the read succeeds.
+          const { ok } = await readResumedHistory(info.sessionId);
+          if (ok) {
+            set((state) =>
+              state.sessionsBySpace[spacePath]?.sessionId === info.sessionId
+                ? {
+                    resumedForSpace: {
+                      ...state.resumedForSpace,
+                      [spacePath]: info.sessionId,
+                    },
+                  }
+                : {},
+            );
+          }
           return info;
         } catch (err) {
           set((state) => {
@@ -449,6 +472,7 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
       set({ promoting: true, error: null });
       try {
         await scratchpadPromoteSession(existing.sessionId);
+        const prevResumed = get().resumedHistory[existing.sessionId];
         set((state) => {
           const next = { ...state.sessionsBySpace };
           delete next[spacePath];
@@ -473,13 +497,28 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
             promoting: false,
           };
         });
-        useSessions.setState((state) => ({
-          sessions: [
-            existing,
-            ...state.sessions.filter((s) => s.sessionId !== existing.sessionId),
-          ],
-          activeSessionId: existing.sessionId,
-        }));
+        useSessions.setState((state) => {
+          const live = state.messages[existing.sessionId];
+          const mergedMessages =
+            prevResumed && prevResumed.length > 0
+              ? mergeScratchpadTranscript(prevResumed, live ?? [])
+              : live;
+          return {
+            sessions: [
+              existing,
+              ...state.sessions.filter((s) => s.sessionId !== existing.sessionId),
+            ],
+            activeSessionId: existing.sessionId,
+            ...(mergedMessages !== undefined
+              ? {
+                  messages: {
+                    ...state.messages,
+                    [existing.sessionId]: mergedMessages,
+                  },
+                }
+              : {}),
+          };
+        });
         return existing.sessionId;
       } catch (err) {
         set({ promoting: false, error: describeIpcError(err) });
@@ -490,3 +529,11 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
     clearError: () => set({ error: null }),
   };
 });
+
+// Pin live Space Scratchpad sessions against `releaseUnseenTranscripts` so
+// switching Spaces or opening a coding session never evicts their live messages.
+registerLiveTranscriptIdProvider(() =>
+  Object.values(useScratchpad.getState().sessionsBySpace).map(
+    (s) => s.sessionId,
+  ),
+);

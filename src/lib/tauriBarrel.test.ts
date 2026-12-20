@@ -1817,12 +1817,14 @@ describe("the scanner actually reads the tree", () => {
     //     the quick-add write path over the same wrappers.
     // ⚠ THE CENSUS IS THE MEASUREMENT, not the arithmetic: the walk was run after the
     // rebase onto the total-sync commit and 98/96 is what it reported.
-    expect(mockers).toHaveLength(98);
+    // And 98 -> 99 for `src/store/transcriptPins.test.ts` (mocking the barrel with
+    // `vi.importActual` to verify live tenant sessions survive `releaseUnseenTranscripts`).
+    expect(mockers).toHaveLength(99);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(96);
+    ).toBe(97);
   });
 });
 

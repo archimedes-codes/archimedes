@@ -185,7 +185,7 @@ describe("useScratchpad", () => {
   // READ it back, which is why a Space click used to leave a blank pane holding a
   // live session. These cases pin the half that makes persistence visible. ────
 
-  it("re-reads history and populates resumedHistory when ensureSession re-attaches to an existing session", async () => {
+  it("reads history on cold ensureSession and skips redundant reads on subsequent calls", async () => {
     const info = makeSession("sp-res", "/space-a");
     mockEnsure.mockResolvedValue(info);
     // A page the REAL reducer will hydrate: `hydrateRow` needs `payloadJson.text`.
@@ -196,18 +196,12 @@ describe("useScratchpad", () => {
       ),
     );
 
-    // First call: no session for this Space yet, so it STARTS (and must not read
-    // history — there is nothing stored yet).
+    // First call: Rust's `scratchpad_ensure_session` may resume a persisted
+    // session from SQLite, so the cold arm must read its stored rows right away.
     const first = await useScratchpad.getState().ensureSession("/space-a");
     expect(first).toEqual(info);
     expect(mockEnsure).toHaveBeenCalledTimes(1);
-    expect(useScratchpad.getState().resumedHistory["sp-res"]).toBeUndefined();
-
-    // Second call for the SAME Space: the early-return arm. This is the re-attach.
-    const second = await useScratchpad.getState().ensureSession("/space-a");
-    expect(second).toEqual(info);
-    // ONE wire call — a re-attach must not start a second session.
-    expect(mockEnsure).toHaveBeenCalledTimes(1);
+    expect(loadHistory).toHaveBeenCalledTimes(1);
     expect(loadHistory).toHaveBeenCalledWith("sp-res");
 
     const resumed = useScratchpad.getState().resumedHistory["sp-res"];
@@ -220,9 +214,16 @@ describe("useScratchpad", () => {
       kind: "user",
       text: "and the follow-up",
     });
+
+    // Second call for the SAME Space: already attached and resumed — no second
+    // wire call and no redundant history read on every prompt.
+    const second = await useScratchpad.getState().ensureSession("/space-a");
+    expect(second).toEqual(info);
+    expect(mockEnsure).toHaveBeenCalledTimes(1);
+    expect(loadHistory).toHaveBeenCalledTimes(1);
   });
 
-  it("clears loadingHistoryFor in a finally, so a rejected history read leaves the pane un-spinning", async () => {
+  it("clears loadingHistoryFor in a finally, so a rejected history read leaves the pane un-spinning and retryable", async () => {
     const info = makeSession("sp-brick", "/space-a");
     mockEnsure.mockResolvedValue(info);
     let rejectRead!: (e: unknown) => void;
@@ -231,19 +232,19 @@ describe("useScratchpad", () => {
     });
     vi.mocked(loadHistory).mockImplementationOnce(() => held);
 
-    await useScratchpad.getState().ensureSession("/space-a");
-
-    // Arm the re-attach, then hold the read open and observe the flag WINDOW.
-    const reattach = useScratchpad.getState().ensureSession("/space-a");
+    // Start ensureSession, hold its history read open, and observe the flag window.
+    const attach = useScratchpad.getState().ensureSession("/space-a");
     await waitFor(() => {
       expect(useScratchpad.getState().loadingHistoryFor).toBe("sp-brick");
     });
 
     rejectRead(new Error("db is on fire"));
-    await reattach;
+    await attach;
     // THE ACTUAL BUG THIS PREVENTS: a setter that is never cleared ships the pane
     // spinning forever, so a rejected read renders a spinner instead of a transcript.
     expect(useScratchpad.getState().loadingHistoryFor).toBeNull();
+    // A failed read must not stamp `resumedForSpace`, so re-entering can retry.
+    expect(useScratchpad.getState().resumedForSpace["/space-a"]).toBeUndefined();
   });
 
   it("calls the wire verb scratchpadEnsureSession — a re-attach cannot start a second session", async () => {
@@ -384,5 +385,73 @@ describe("useScratchpad", () => {
     // and is read from there — the scratchpad-side copy must not linger.
     expect(useScratchpad.getState().resumedHistory["sp-promote"]).toBeUndefined();
     expect(useScratchpad.getState().loadingHistoryFor).toBeNull();
+    // Promoted into `useSessions`, its previously resumed messages must stay visible.
+    expect(useSessions.getState().messages["sp-promote"]).toHaveLength(1);
+  });
+
+  it("loads stored history on cold ensureSession when Rust resumes a persisted Scratchpad after restart", async () => {
+    const info = makeSession("sp-cold-resume", "/space-a");
+    mockEnsure.mockResolvedValueOnce(info);
+    vi.mocked(loadHistory).mockResolvedValueOnce(
+      historyPage(
+        userRow("sp-cold-resume", 1, "from before the restart"),
+        userRow("sp-cold-resume", 2, "still here"),
+      ),
+    );
+
+    // Cold store: sessionsBySpace is empty, matching app startup after restart.
+    const attached = await useScratchpad.getState().ensureSession("/space-a");
+    expect(attached).toEqual(info);
+    expect(loadHistory).toHaveBeenCalledTimes(1);
+    expect(loadHistory).toHaveBeenCalledWith("sp-cold-resume");
+    expect(useScratchpad.getState().resumedHistory["sp-cold-resume"]).toHaveLength(2);
+    expect(useScratchpad.getState().resumedForSpace["/space-a"]).toBe("sp-cold-resume");
+
+    // Once resumed, a subsequent ensureSession (e.g. from sendPrompt) is a no-op
+    // and does not re-read history on every prompt.
+    await useScratchpad.getState().ensureSession("/space-a");
+    expect(loadHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-attaches and reloads history when a cached Space Scratchpad worker is stalled", async () => {
+    const info = makeSession("sp-stalled", "/space-a");
+    mockEnsure.mockResolvedValue(info);
+    vi.mocked(loadHistory).mockResolvedValue(
+      historyPage(userRow("sp-stalled", 1, "before crash")),
+    );
+
+    await useScratchpad.getState().ensureSession("/space-a");
+    expect(mockEnsure).toHaveBeenCalledTimes(1);
+
+    // Simulate a Worker crash (`session-stalled`).
+    useSessions.getState().markStalled("sp-stalled", 9999, "/tmp/crash.log");
+
+    await useScratchpad.getState().ensureSession("/space-a");
+    expect(mockEnsure).toHaveBeenCalledTimes(2);
+    expect(useSessions.getState().stalled["sp-stalled"]).toBeUndefined();
+    expect(useScratchpad.getState().resumedHistory["sp-stalled"]).toHaveLength(1);
+  });
+
+  it("does not resurrect resumedHistory or stamp resumedForSpace if clearSpace runs while loadHistory is in flight", async () => {
+    const info = makeSession("sp-race-clear", "/space-a");
+    mockEnsure.mockResolvedValueOnce(info);
+    vi.mocked(scratchpadClearSession).mockResolvedValueOnce(undefined);
+    const heldPage = deferred<HistoryPage>();
+    vi.mocked(loadHistory).mockImplementationOnce(() => heldPage.promise);
+
+    const ensurePromise = useScratchpad.getState().ensureSession("/space-a");
+    await waitFor(() => {
+      expect(useScratchpad.getState().sessionsBySpace["/space-a"]?.sessionId).toBe(
+        "sp-race-clear",
+      );
+    });
+
+    await useScratchpad.getState().clearSpace("/space-a");
+    heldPage.resolve(historyPage(userRow("sp-race-clear", 1, "should stay deleted")));
+    await ensurePromise;
+
+    expect(useScratchpad.getState().sessionsBySpace["/space-a"]).toBeUndefined();
+    expect(useScratchpad.getState().resumedHistory["sp-race-clear"]).toBeUndefined();
+    expect(useScratchpad.getState().resumedForSpace["/space-a"]).toBeUndefined();
   });
 });

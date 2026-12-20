@@ -23,6 +23,7 @@ import {
 import { rowToMessages } from "../lib/transcript/reducer";
 import { useInteractive, type ChecklistItem } from "./interactive";
 import { mergeTranscript } from "./transcriptMerge";
+import { registerLiveTranscriptIdProvider } from "./transcriptPins";
 import { useSessions } from "./sessions";
 
 /**
@@ -1073,4 +1074,16 @@ export const useChat = create<ChatState>((set, get) => {
 
     clearError: () => setError(null),
   };
+});
+
+// Pin live Chat sessions (attached listed chats, active selection, and Chat
+// Scratchpad) against `releaseUnseenTranscripts` so switching Spaces or opening
+// a coding session never evicts their live `useSessions.messages[id]` slice.
+registerLiveTranscriptIdProvider(() => {
+  const { attachedSessionIds, activeSessionId, scratchpadSession } =
+    useChat.getState();
+  const ids = [...attachedSessionIds];
+  if (activeSessionId) ids.push(activeSessionId);
+  if (scratchpadSession) ids.push(scratchpadSession.sessionId);
+  return ids;
 });
