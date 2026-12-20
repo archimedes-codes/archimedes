@@ -7,21 +7,24 @@
 //! child has a production sibling of the same name. `support` holds the fixtures
 //! several subjects share — the raw-SQL probes and the legacy-schema fixtures.
 //!
-//! TWO PRODUCTION SIBLINGS HAVE NO SAME-NAMED TEST CHILD, and MEASURED AT THIS
+//! THREE PRODUCTION SIBLINGS HAVE NO SAME-NAMED TEST CHILD, and MEASURED AT THIS
 //! HEAD the diff is bigger than either paragraph below claims.
 //!
 //! ONE of them is ADR 0113's own named case rather than a gap: `db/stages.rs` is
 //! mirrored by a PAIR, [`stage_lifecycle`] and [`stage_setters`].
 //!
-//! THE OTHER, `db/errors.rs`, is the shape of this file's own header before
-//! `4cce1441` (#262): the `DbError`/`BoardError`/`HostToolError` declarations with
-//! no test child of the same name, their coverage arriving through the children
-//! that exercise the verbs they describe. The count of unmatched production names
-//! was therefore never stable — it was `1` (`stages`) until a production sibling
-//! shipped with no child, and #262 moving `db/scratchpad.rs`'s tests OUT of an
-//! inline `#[cfg(test)]` module into [`scratchpad`] is what closed that particular
-//! gap. So the arithmetic here is a MEASUREMENT with a commit on it, not a rule:
-//! re-diff the two directories rather than trusting the number.
+//! THE OTHER TWO are `db/errors.rs` and `db/external_harness.rs`. `errors.rs` is
+//! the shape of this file's own header before `4cce1441` (#262): the
+//! `DbError`/`BoardError`/`HostToolError` declarations with no test child of the
+//! same name, their coverage arriving through the children that exercise the
+//! verbs they describe. `external_harness.rs` is the sessions harness-binding
+//! subject, covered through the sessions and lever children. The count of
+//! unmatched production names was therefore never stable — it was `1` (`stages`)
+//! until a production sibling shipped with no child, and #262 moving
+//! `db/scratchpad.rs`'s tests OUT of an inline `#[cfg(test)]` module into
+//! [`scratchpad`] is what closed that particular gap. So the arithmetic here is
+//! a MEASUREMENT with a commit on it, not a rule: re-diff the two directories
+//! rather than trusting the number.
 //!
 //! The unmatched TEST names are `open` (mirrors the `mod.rs` parent — the
 //! documented shape above, not a deviation) and [`support`] (the fixture child,
@@ -31,11 +34,15 @@
 //! rule and for the same reason `stages` was: `db/advise.rs` is ONE file, its test child
 //! passed ADR 0112's 1,000-code-line gate at 1,042, and the sanctioned answer to that red
 //! is a subject split. [`advise`] keeps the arms and their order, [`advise_cost`] the
-//! settled-cost bank, [`advise_outcome`] the edge the model chose. So the name-set
-//! diff now shows FOUR unmatched test names beyond `open` — [`stage_lifecycle`],
-//! [`stage_setters`], [`advise_cost`], [`advise_outcome`] — against the
-//! unmatched production names counted above, and the nine fixtures the advise
-//! trio shares live in [`support`] because more than one child reads them.
+//! settled-cost bank, [`advise_outcome`] the edge the model chose. [`workflow_v2.rs`]
+//! is similarly split into [`workflow_v2`] (the graph), [`workflow_v2_rules`] (the
+//! write-boundary rules and the loop run) and [`workflow_v2_mirror`] (the stage-mirror
+//! derivation and the whole-graph replacement policy). So the name-set diff now shows
+//! SEVEN unmatched test names beyond the production set — [`stage_lifecycle`],
+//! [`stage_setters`], [`advise_cost`], [`advise_outcome`], [`workflow_v2_rules`],
+//! plus `open` and [`support`] — against the THREE unmatched production names
+//! measured above, and the nine fixtures the advise trio shares live in [`support`]
+//! because more than one child reads them.
 //!
 //! `db/stages.rs` is ONE production file, and ADR 0113 governs exactly that case —
 //! "Where production is **one** file, the test children are named by subject and
@@ -150,6 +157,11 @@ mod tasks;
 mod tenant_filter;
 mod workflow_runs;
 mod workflow_v2;
+// The STAGE-MIRROR subject child of `db/workflow_v2_mirror.rs` (ADR 0113's same-named
+// mirror rule): the edges→stages derivation and the lazy stages→edges seed, plus the
+// whole-graph replacement's preserve-and-stamp policy, which is deliberately different
+// from the incremental verbs' clearing arm.
+mod workflow_v2_mirror;
 // The RULES and the loop RUN — the second subject child of `db/workflow_v2.rs`, split
 // when this child crossed the test class's 1,000-code-line gate. ADR 0113's mirror rule.
 mod workflow_v2_rules;

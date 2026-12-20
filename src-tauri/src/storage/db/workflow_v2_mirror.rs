@@ -333,6 +333,79 @@ pub(super) fn sync_stage_mirror_on(
     Ok(())
 }
 
+/// Whole-graph replacement's mirror pass: for every stage in board order, either
+/// derive the mirror from the stage's outgoing v2 edges (the incremental derivation,
+/// unchanged) or — when the stage has no outgoing edges — PRESERVE the stored
+/// `next_slugs` / `next_outcomes` / `auto` verbatim and stamp only `graph_mirrored = 1`.
+///
+/// ## WHY THIS IS A SEPARATE ENTRY POINT AND NOT A FLAG ON `sync_stage_mirror_on`
+///
+/// `replace_workflow_graph` is a WHOLE-document write: it deletes every edge and
+/// action and writes the caller's set back. For a stage the new graph does not
+/// describe, the incremental policy — "an edge-less stage's configured-empty `[]`
+/// pair is cleared to `NULL` so the stage is not a dead end" — would be WRONG here,
+/// because the replacement is not an edit to that stage's transitions; it is a
+/// whole-document statement that the graph now says nothing about the stage. The
+/// stage's own configured mirror is the owner's intent, and a graph import must not
+/// erase it. Three states, three answers:
+///
+///  - `next_slugs = '[]'` (configured-empty): STAYS `[]`. Converting it to `NULL`
+///    turns "configured, leads nowhere" into "unconfigured, fall through to
+///    `sort_order + 1`" — the positional fallback the canvas draws as a dashed
+///    implicit edge, which is exactly the transition the import was meant to
+///    replace away.
+///  - `next_slugs IS NULL` (unconfigured): STAYS `NULL`. Writing `[]` over it would
+///    turn "not configured" into "configured, leads nowhere", manufacturing a dead
+///    end the user never asked for.
+///  - a non-empty legacy destination: STAYS verbatim. The replacement graph did not
+///    mention this stage, so its configured transitions are not the graph's business.
+///
+/// In ALL THREE cases the only write is `graph_mirrored = 1`, which retires the
+/// lazy seed for the Space: `ensure_workflow_edges_seeded_on` reads
+/// `stages.next_slugs` as configuration only while the flag is 0, and a replacement
+/// that left the flag unset would let a later graph read re-materialize the very
+/// transitions the replacement deleted. The stamp is what makes an empty
+/// replacement stay empty.
+///
+/// A stage WITH outgoing edges delegates to [`sync_stage_mirror_on`], so the
+/// derivation — positional outcomes, the `sequence`-action arm, the `auto` flag —
+/// is byte-for-byte the incremental one. The policy difference lives ONLY in the
+/// empty-edge branch, which is why this function exists instead of a parameter on
+/// the shared one: the incremental callers (upsert, update, delete) must keep
+/// clearing a configured-empty pair to `NULL`.
+pub(super) fn sync_stage_mirrors_for_replacement_on(
+    conn: &Connection,
+    space_path: &str,
+) -> Result<(), BoardError> {
+    let stages = load_stages_on(conn, space_path)?;
+    for stage in &stages {
+        let edges = edges_from_source_on(conn, space_path, "stage", &stage.slug)?;
+        if edges.is_empty() {
+            preserve_stage_mirror_for_replacement_on(conn, space_path, &stage.slug)?;
+        } else {
+            sync_stage_mirror_on(conn, space_path, &stage.slug)?;
+        }
+    }
+    Ok(())
+}
+
+/// The empty-edge half of the replacement policy: leave `next_slugs`,
+/// `next_outcomes` and `auto` exactly as the row holds them and stamp only
+/// `graph_mirrored = 1`. No read of the stored values is needed — the UPDATE
+/// touches nothing but the flag, which is what makes "preserve verbatim" a
+/// statement about the SQL rather than a convention.
+fn preserve_stage_mirror_for_replacement_on(
+    conn: &Connection,
+    space_path: &str,
+    stage_slug: &str,
+) -> Result<(), BoardError> {
+    conn.execute(
+        "UPDATE stages SET graph_mirrored = 1 WHERE space_path = ?1 AND slug = ?2",
+        params![space_path, stage_slug],
+    )?;
+    Ok(())
+}
+
 /// Re-syncs the mirror of every stage an ACTION's edges touch.
 ///
 /// WHY AN ACTION'S OUTPUTS MOVE A STAGE'S MIRROR: a stage wired to a `Then` node has
