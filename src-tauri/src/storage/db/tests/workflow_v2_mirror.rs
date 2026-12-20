@@ -34,7 +34,10 @@
 //! question: the `graph_mirrored` flag, read through
 //! [`super::support::raw_scalar`]. The `[]` state is never created by a raw
 //! write; it is written by `set_stage_next(space, slug, &[], &[])`, the same
-//! call the frontend makes.
+//! call the frontend makes. The `stage`, `edge`, and `sequence_action` helpers
+//! stay local to this child rather than moving into `support.rs`: their fixtures
+//! are specific to the mirror subject, and sharing them would churn unrelated
+//! workflow fixtures.
 
 use crate::storage::db::workflow_v2::{
     WorkflowActionInput, WorkflowEdgeInput, ACTION_KIND_SEQUENCE, SESSION_MODE_NEW,

@@ -283,7 +283,7 @@ const V2_DOC_WITH_ACTION: WorkflowDocument = {
   ],
 };
 
-describe("applyWorkflowToSpace — action ids are LOCAL NAMES, not keys", () => {
+describe("applyWorkflowToSpace — v2 graph application", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetStores();
@@ -328,6 +328,7 @@ describe("applyWorkflowToSpace — action ids are LOCAL NAMES, not keys", () => 
     } as never);
   });
 
+  describe("action ids are LOCAL NAMES, not keys", () => {
   it("never sends a document action id to storage — `workflow_actions.id` is a GLOBAL primary key", async () => {
     // THE BLOCKING DEFECT. `workflow_actions.id` is the PRIMARY KEY and `space_path` is
     // an ordinary column with a NON-UNIQUE index on it, so two Spaces CANNOT both own an
@@ -360,13 +361,17 @@ describe("applyWorkflowToSpace — action ids are LOCAL NAMES, not keys", () => 
       ),
     ).toBe(false);
   });
+  });
 
+  describe("apply ordering", () => {
   it("writes the terminal stage's explicit [] BEFORE reorderStages and replaceWorkflowGraph", async () => {
     // THE APPLY-ORDER PIN FOR THE MIRROR DEFECT. Applying a workflow writes an
     // explicit terminal node's legacy transitions as `setStageNext(space, slug, [], [])`
     // and THEN reorders the stages and replaces the whole v2 graph. Rust's whole-graph
-    // replacement is what must preserve that configured-empty pair (Task 1); the
-    // frontend's part of the contract is that the explicit `[]` is written BEFORE the
+    // replacement is what must preserve that configured-empty pair through
+    // `sync_stage_mirrors_for_replacement_on`; ADR 0099's `[]`/NULL distinction
+    // makes that preservation significant. The frontend's part of the contract is
+    // that the explicit `[]` is written BEFORE the
     // reorder and the replacement, so the replacement reads a row that already says
     // "leads nowhere" rather than a NULL the fallback would read as "any successor".
     // The invocationCallOrder assertions pin the SEQUENCE, not just the presence of the
@@ -552,6 +557,7 @@ describe("applyWorkflowToSpace — action ids are LOCAL NAMES, not keys", () => 
           e.sourceId === "seq_1" || e.targetId === "seq_1",
       ),
     ).toBe(false);
+  });
   });
 
   it("lets a refused graph replacement reach the caller instead of reporting success", async () => {

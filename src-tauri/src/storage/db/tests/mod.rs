@@ -34,7 +34,7 @@
 //! rule and for the same reason `stages` was: `db/advise.rs` is ONE file, its test child
 //! passed ADR 0112's 1,000-code-line gate at 1,042, and the sanctioned answer to that red
 //! is a subject split. [`advise`] keeps the arms and their order, [`advise_cost`] the
-//! settled-cost bank, [`advise_outcome`] the edge the model chose. [`workflow_v2.rs`]
+//! settled-cost bank, [`advise_outcome`] the edge the model chose. `db/workflow_v2.rs`
 //! is similarly split into [`workflow_v2`] (the graph), [`workflow_v2_rules`] (the
 //! write-boundary rules and the loop run) and [`workflow_v2_mirror`] (the stage-mirror
 //! derivation and the whole-graph replacement policy). So the name-set diff now shows

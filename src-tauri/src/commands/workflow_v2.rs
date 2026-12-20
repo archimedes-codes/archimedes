@@ -293,8 +293,9 @@ pub async fn close_workflow_loop(
 /// supply ONLY the variant and the two numeric counts — no arbitrary log text,
 /// no error string, no category, no Space path, no IDs, no labels, no config
 /// JSON, no document names, no file paths, no positions, no raw SQL values.
-/// ADR 0110 bounds this to exactly ONE line per user gesture: no start event,
-/// no per-stage events.
+/// ADR 0110 supports the no-user-content rule. The exactly ONE terminal line
+/// per replacement — with no start event and no per-stage events — is this call
+/// site's own bounded policy.
 enum ReplacementOutcome {
     Committed,
     Failed,
