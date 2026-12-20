@@ -160,7 +160,13 @@ export default function ScratchpadWorkspace({
   //     "Chat inside this Space" empty state rather than a spinner.
   useEffect(() => {
     if (!activeSpacePath) return;
-    if (useScratchpad.getState().resumedForSpace[activeSpacePath]) return;
+    const st = useScratchpad.getState();
+    const existing = st.sessionsBySpace[activeSpacePath];
+    const isStalled = Boolean(
+      existing &&
+        useSessions.getState().stalled[existing.sessionId] !== undefined,
+    );
+    if (st.resumedForSpace[activeSpacePath] && !isStalled) return;
     entryStartPendingRef.current = true;
     void ensureSession(activeSpacePath).finally(() => {
       entryStartPendingRef.current = false;

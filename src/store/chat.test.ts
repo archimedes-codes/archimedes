@@ -384,20 +384,13 @@ describe("useChat", () => {
     expect(mockResume).toHaveBeenCalledTimes(3);
   });
 
-  it("re-reads a transcript that ADR 0073's eviction released, WITHOUT a second attach", async () => {
-    // THE COST OF THE REGISTRY THAT ITS OWN COMMENT DID NOT FORESEE. The switch
-    // branch used to skip `loadHistory` on the reasoning that "the transcript is
-    // already in `useSessions.messages[id]`". It is not always, and the thing that
-    // removes it is `releaseUnseenTranscripts` -- ADR 0073's renderer-side
-    // eviction, called on a Space switch and on `openSession`. Its keep-set is
-    // `sessions` + in-flight + subagents, and a Chat id is in NONE of those by
-    // design. So: have a chat, walk to Spaces, open a coding Session, come back --
-    // and the transcript is gone, while this store still believes the chat is
-    // attached and used to just swap the id. The person sees an empty chat.
-    //
-    // The severe case is a chat STARTED in this mount: it has no `resumedHistory`
-    // page at all, so every message it ever produced was a live frame in
-    // `useSessions.messages`, and a release blanks it completely.
+  it("re-reads a missing live transcript on switch WITHOUT a second attach (defensive fallback)", async () => {
+    // Live Chat sessions are pinned against `releaseUnseenTranscripts` (tested in
+    // `transcriptPins.test.ts`), so normal Space navigation never drops
+    // `useSessions.messages[id]`. This case pins the defensive fallback in
+    // `resumeSession`: if an attached chat's live slice is ever absent with no
+    // cached `resumedHistory` page and a settled `stopReason`, switching back
+    // re-reads from SQLite WITHOUT re-attaching a second Worker.
     mockStart.mockResolvedValueOnce(makeSessionInfo("chat_started"));
     mockList.mockResolvedValueOnce([makeRecord("chat_started")]);
     mockLoadHistory.mockResolvedValueOnce({
@@ -409,9 +402,7 @@ describe("useChat", () => {
     await useChat.getState().startSession();
     expect(useChat.getState().attachedSessionIds).toContain("chat_started");
 
-    // The transcript exists in the live arm only -- no resumed page. The turn then
-    // settles through the PRODUCTION path, which is what records that this chat
-    // has content at all (the third term of `resumeSession`'s reload condition).
+    // Record a settled turn, then simulate a missing live slice.
     useSessions.setState((st) => ({
       messages: {
         ...st.messages,
@@ -421,11 +412,15 @@ describe("useChat", () => {
     useSessions.getState().turnCompleted("chat_started", "end_turn");
     expect(useChat.getState().resumedHistory["chat_started"]).toBeUndefined();
 
-    // THE EVICTION, run by its real function, not by a hand-written delete: this
-    // is the exact call `openSession` makes, and writing the `delete` by hand here
-    // would let the test drift from what production does.
+    // First prove real eviction does NOT wipe a live Chat session.
     releaseUnseenTranscripts("some_coding_session");
-    expect(useSessions.getState().messages["chat_started"]).toBeUndefined();
+    expect(useSessions.getState().messages["chat_started"]).toHaveLength(1);
+
+    // Now clear the live slice directly to exercise the defensive re-read path.
+    useSessions.setState((st) => {
+      const { chat_started: _dropped, ...rest } = st.messages;
+      return { messages: rest };
+    });
 
     // "New chat", then click the row again.
     useChat.setState({ activeSessionId: null });
@@ -503,7 +498,10 @@ describe("useChat", () => {
       messages: { ...st.messages, chat_w: [{ kind: "user", text: "hi", at: 1 }] },
     }));
     useSessions.getState().turnCompleted("chat_w", "end_turn");
-    releaseUnseenTranscripts("other");
+    useSessions.setState((st) => {
+      const { chat_w: _dropped, ...rest } = st.messages;
+      return { messages: rest };
+    });
     useChat.setState({ activeSessionId: null });
 
     // A `loadHistory` we control the timing of, so the window is observable.
@@ -557,8 +555,9 @@ describe("useChat", () => {
     await useChat.getState().resumeSession("chat_b");
     expect(useChat.getState().resumedHistory.chat_b).toBeDefined();
 
-    // ADR 0073 sweeps both live arms; B's durable page and A's need survive it.
-    releaseUnseenTranscripts("other");
+    // Simulate missing live arms to test the defensive re-read race; B's durable
+    // page survives and A needs the re-read.
+    useSessions.setState({ messages: {} });
     useChat.setState({ activeSessionId: null });
 
     // A's read is held open; B's click happens inside that window.

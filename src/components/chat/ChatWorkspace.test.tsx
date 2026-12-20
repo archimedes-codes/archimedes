@@ -1158,4 +1158,43 @@ describe("ChatWorkspace — the transcript still collapses consecutive tool call
     // each step's header would emit one.
     expect(screen.queryAllByTestId("tool-call-toggle")).toHaveLength(0);
   });
+
+  it("re-attaches a stalled Chat Scratchpad session upon re-entering Scratchpad", async () => {
+    const scratchpad: tauri.SessionInfo = {
+      sessionId: "chat_sp_stalled",
+      cwd: "/app-data/chat-workspace",
+      capabilities: { loadSession: true },
+      configOptions: [],
+      archived: false,
+    };
+    mockEnsureScratchpad.mockResolvedValueOnce(scratchpad);
+    vi.mocked(tauri.loadHistory).mockResolvedValueOnce({
+      rows: [
+        {
+          id: 1,
+          sessionId: "chat_sp_stalled",
+          kind: "user",
+          messageKey: null,
+          payloadJson: JSON.stringify({ text: "recovered after crash" }),
+          createdAt: 1000,
+        },
+      ],
+      hasMore: false,
+      todos: null,
+    });
+
+    useChat.setState({
+      scratchpadOpen: true,
+      scratchpadSession: scratchpad,
+    });
+    useSessions.getState().markStalled("chat_sp_stalled", 2000, "/tmp/crash.log");
+
+    render(<ChatWorkspace />);
+
+    await waitFor(() => {
+      expect(mockEnsureScratchpad).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("recovered after crash")).toBeTruthy();
+    });
+    expect(useSessions.getState().stalled["chat_sp_stalled"]).toBeUndefined();
+  });
 });

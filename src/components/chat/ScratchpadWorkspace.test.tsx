@@ -590,11 +590,37 @@ describe("ScratchpadWorkspace", () => {
     await waitFor(() => {
       expect(mockEnsure).toHaveBeenCalledWith("/tmp/my-space");
     });
-    // A COLD Space has nothing stored, so the attach must not invent a read. The
-    // store's fresh-start arm is the one that establishes the session; reading
-    // history for it would be a request for a transcript that does not exist.
-    expect(loadHistory).not.toHaveBeenCalled();
+    // `scratchpad_ensure_session` resumes a persisted Scratchpad if one exists
+    // in SQLite, so cold entry also reads `loadHistory` once to hydrate any
+    // stored transcript.
+    await waitFor(() => {
+      expect(loadHistory).toHaveBeenCalledTimes(1);
+      expect(loadHistory).toHaveBeenCalledWith("sp-1");
+    });
     expect(mockSendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("shows a persisted transcript on cold mount after app restart (empty store, nothing typed)", async () => {
+    mockEnsure.mockResolvedValue(stubSession);
+    vi.mocked(loadHistory).mockResolvedValue({
+      rows: [storedUserRow(1, "persisted before restart", 1000)],
+      hasMore: false,
+      todos: null,
+    });
+
+    // Empty `useScratchpad` store — exact state after an app restart.
+    expect(useScratchpad.getState().sessionsBySpace["/tmp/my-space"]).toBeUndefined();
+
+    render(<ScratchpadWorkspace />);
+
+    await waitFor(() => {
+      expect(screen.getByText("persisted before restart")).toBeTruthy();
+    });
+    expect(mockEnsure).toHaveBeenCalledTimes(1);
+    expect(loadHistory).toHaveBeenCalledTimes(1);
+    expect(
+      (screen.getByTestId("scratchpad-promote") as HTMLButtonElement).disabled,
+    ).toBe(false);
   });
 
   // THE LOAD-BEARING CASE FINDING 4 ASKED FOR, and the one the branch never had:
@@ -652,11 +678,12 @@ describe("ScratchpadWorkspace", () => {
     const first = render(<ScratchpadWorkspace />);
     await waitFor(() => {
       expect(mockEnsure).toHaveBeenCalledTimes(1);
+      expect(loadHistory).toHaveBeenCalledTimes(1);
     });
     first.unmount();
 
     // Re-enter. The session is live and the marker says its rows were already
-    // re-read, so the effect must stay out.
+    // re-read, so the effect must stay out and NOT re-read a second time.
     render(<ScratchpadWorkspace />);
     await waitFor(() => {
       expect(useScratchpad.getState().resumedForSpace["/tmp/my-space"]).toBe(
@@ -665,7 +692,7 @@ describe("ScratchpadWorkspace", () => {
     });
     await new Promise((r) => setTimeout(r, 30));
     expect(mockEnsure).toHaveBeenCalledTimes(1);
-    expect(loadHistory).not.toHaveBeenCalled();
+    expect(loadHistory).toHaveBeenCalledTimes(1);
   });
 
   it("the Space round trip keeps the transcript on screen (send in A, leave for B, come back to A)", async () => {
@@ -681,20 +708,10 @@ describe("ScratchpadWorkspace", () => {
 
     render(<ScratchpadWorkspace />);
 
-    // A Scratchpad session is LIVE, so it belongs in `useSessions.sessions`
-    // exactly as a started coding session does — and that is what keeps its
-    // window out of `releaseUnseenTranscripts`, whose `keep` set is built from
-    // `sessions` ∪ `inTurn` ∪ subagent entries (ADR 0073's amendment). Without
-    // that membership, navigating to ANY other Space deletes
-    // `messages["sp-1"]` and comes back to a pane that is live in Rust,
-    // durable in SQLite and EMPTY on screen — the same headline failure as
-    // Finding 1, reached by the round trip instead of by a restart. The real
-    // `scratchpad_ensure_session` answers a `SessionInfo`, so seeding the row is
-    // not a test convenience.
-    useSessions.getState().addSession(stubSession);
-
     // TURN 1 IN SPACE A, through the composer — the ordinary way a Scratchpad
-    // gains a message.
+    // gains a message. Notice we do NOT seed `useSessions.sessions`: a real
+    // Scratchpad stays out of `useSessions.sessions` (ADR 0138) and must STILL
+    // survive `selectSpace` -> `releaseUnseenTranscripts`.
     fireEvent.change(screen.getByLabelText("Scratchpad message"), {
       target: { value: "prototype the widget" },
     });

@@ -12,6 +12,7 @@ import {
 import type { ImageRef } from "../lib/chatAttachments";
 import { rowToMessages } from "../lib/transcript/reducer";
 import { mergeTranscript } from "./transcriptMerge";
+import { registerLiveTranscriptIdProvider } from "./transcriptPins";
 import { useSessions } from "./sessions";
 
 export const mergeTaskAssistantTranscript = mergeTranscript;
@@ -173,4 +174,14 @@ export const useTaskAssistant = create<TaskAssistantState>((set, get) => {
 
     clearError: (spacePath) => setError(spacePath, null),
   };
+});
+
+// Pin live Task Assistant sessions against `releaseUnseenTranscripts` so
+// navigating Spaces or opening a coding session never drops their live messages.
+registerLiveTranscriptIdProvider(() => {
+  const ids: string[] = [];
+  for (const id of Object.values(useTaskAssistant.getState().activeSessionBySpace)) {
+    if (id) ids.push(id);
+  }
+  return ids;
 });

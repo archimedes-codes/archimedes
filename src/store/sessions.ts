@@ -51,6 +51,7 @@ import {
 import { useSubagents } from "./subagents";
 import { useInteractive, type ChecklistItem } from "./interactive";
 import { useQueuedPrompts } from "./queuedPrompts";
+import { collectLiveTranscriptIds } from "./transcriptPins";
 
 export const INITIAL_HISTORY_PAGE = 400;
 export const OLDER_HISTORY_PAGE = 300;
@@ -238,15 +239,16 @@ export function releaseUnseenTranscripts(
 ): void {
   // Read OUTSIDE the updater, the way `discardSessionMessages` reads
   // `useSubagents`: a cross-store read inside a `set` callback would make the
-  // updater depend on when it happens to run.
+  // updater depend on when it happens to run. Live narrowed-tenant ids (Chat,
+  // Scratchpad, Task Assistant) are collected here too so navigation across
+  // Spaces never evicts a live tenant's streaming/post-resume messages.
   const entries = useSubagents.getState().entries;
+  const pinnedIds = collectLiveTranscriptIds();
   useSessions.setState((state) => {
-    const keep = new Set<string>();
+    const keep = new Set<string>(pinnedIds);
     if (keepSessionId) keep.add(keepSessionId);
     for (const session of state.sessions) keep.add(session.sessionId);
-    for (const [sessionId, inTurn] of Object.entries(state.inTurn)) {
-      if (inTurn) keep.add(sessionId);
-    }
+    for (const [sessionId, inTurn] of Object.entries(state.inTurn)) if (inTurn) keep.add(sessionId);
     for (const entry of Object.values(entries)) {
       keep.add(entry.sessionId);
       keep.add(entry.parentSessionId);
