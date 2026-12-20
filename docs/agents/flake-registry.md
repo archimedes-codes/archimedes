@@ -531,7 +531,7 @@ Two rules apply to every entry here:
   is restored to `origin/main`, so the original wall-clock assertion and its load/GC sensitivity remain.
   No Reasoning test fix is claimed in the final diff.
 - **`harness::provider::transport::tests::a_slow_stream_completes_but_a_silent_stream_errors`
-  — FIXED (2026-12-20, load margin widened to 25× while keeping a 3× span ratio).**
+  — FIXED (2026-12-20, load margin widened to 25× while reducing the span ratio from 10× to 3×).**
   Now dribbles 75 bytes at **20 ms** intervals (1.5 s span) against a **500 ms `read_timeout`**
   (25× gap ratio, 3× span ratio, ~2.0 s total runtime), so a `.timeout()`
   regression still fails deterministically while scheduler stalls shorter than the 500 ms
