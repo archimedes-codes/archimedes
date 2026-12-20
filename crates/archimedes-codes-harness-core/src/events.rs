@@ -23,6 +23,8 @@
 // casing lint is suppressed for this type.
 
 use serde_json::Value;
+use std::sync::Arc;
+use tokio::sync::mpsc;
 
 /// The compaction trigger vocabulary (ADR 0045). `#[serde(rename_all =
 /// "snake_case")]` is the WIRE CONTRACT: `Manual` → `"manual"`, `Threshold` →
@@ -44,6 +46,39 @@ pub enum CompactionReason {
     Manual,
     Threshold,
     Overflow,
+}
+
+/// A cloneable closure-backed emitter for raw RPC events.
+///
+/// In-process callers can continue to use an `UnboundedSender<RpcEvent>`;
+/// the Worker uses this to enqueue `Outbound::Event` frames directly into
+/// the same FIFO as its store and sink frames.
+#[derive(Clone)]
+pub struct RpcEventEmitter {
+    emit: Arc<dyn Fn(RpcEvent) + Send + Sync>,
+}
+
+impl RpcEventEmitter {
+    pub fn new<F>(emit: F) -> Self
+    where
+        F: Fn(RpcEvent) + Send + Sync + 'static,
+    {
+        Self {
+            emit: Arc::new(emit),
+        }
+    }
+
+    pub fn emit(&self, event: RpcEvent) {
+        (self.emit)(event);
+    }
+}
+
+impl From<mpsc::UnboundedSender<RpcEvent>> for RpcEventEmitter {
+    fn from(sender: mpsc::UnboundedSender<RpcEvent>) -> Self {
+        Self::new(move |event| {
+            let _ = sender.send(event);
+        })
+    }
 }
 
 /// Sink for outbound events (session updates, session-closed, …).

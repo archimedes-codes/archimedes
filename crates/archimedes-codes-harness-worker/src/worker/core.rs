@@ -35,15 +35,20 @@ use archimedes_codes_harness_coding::permission::{
     permission_key, PendingPermissions, PermissionOutcome,
 };
 use archimedes_codes_harness_coding::trust::{StaticTrustSource, TrustSource};
-use archimedes_codes_harness_core::events::EventSink;
-use archimedes_codes_harness_core::events::RpcEvent;
+use archimedes_codes_harness_core::events::{EventSink, RpcEventEmitter};
 use archimedes_codes_harness_core::todo::TodoStore;
 
+/// Enqueue a raw loop event into the worker's single outbound FIFO.
+fn outbound_event_emitter(outbound: mpsc::UnboundedSender<Outbound>) -> RpcEventEmitter {
+    RpcEventEmitter::new(move |event| {
+        let _ = outbound.send(Outbound::Event { event });
+    })
+}
+
 /// The handles `build_loop` returns (the core keeps the control fields —
-/// the `AgentLoop`'s `prompt_tx` / `turn_cancel` / `settle_tx` fields are
-/// `pub` per Task 1's visibility exception, and the events receiver is
-/// consumed by `AgentLoop::new`, so the seam creates the channels, passes
-/// the senders into `new`, and returns the handles).
+/// the `AgentLoop`'s `prompt_tx` / `turn_cancel` / `cancel` / `control_tx`
+/// fields are visible to the seam, and the loop's `JoinHandle` is retained
+/// separately for crash detection).
 pub struct LoopHandles {
     /// `tokio::spawn(loop_.run())` — THE crash-detection seam (the
     /// `run_worker` crash-watch task awaits it: `Err` (a panic — the
@@ -60,9 +65,6 @@ pub struct LoopHandles {
     /// bounded channel's backpressure is the intended `send().await`
     /// stall).
     pub prompt_tx: mpsc::Sender<PromptTurn>,
-    /// The `pump_events` consumer (moved out of the core by the
-    /// `run_worker` pump task).
-    pub events_rx: mpsc::UnboundedReceiver<RpcEvent>,
     /// The `Abort` handler cancels the CURRENT turn token (the loop
     /// re-arms a fresh one per prompt).
     pub turn_cancel: Arc<StdMutex<CancellationToken>>,
@@ -75,9 +77,8 @@ pub struct LoopHandles {
     pub control_tx: mpsc::Sender<ControlCmd>,
 }
 
-/// The loop's control fields (moved out of `LoopHandles` by `handle` —
-/// the `events_rx` + `JoinHandle` ride `take_pump` instead, because the
-/// `JoinHandle` is not `Clone` and the `run_worker` tasks MOVE it).
+/// The loop's control fields (moved out of `LoopHandles` by `handle`).
+/// The `JoinHandle` is retained separately for crash detection.
 #[derive(Clone)]
 pub struct LoopControl {
     pub prompt_tx: mpsc::Sender<PromptTurn>,
@@ -131,13 +132,10 @@ pub struct WorkerCore {
     trust: Option<Arc<StaticTrustSource>>,
     /// The `Start`-built loop's control fields (`None` until `Start`).
     loop_control: Option<LoopControl>,
-    /// The `Start`-built pump handles (the `events_rx` + the loop's
-    /// `JoinHandle` — taken by the `run_worker` pump / crash-watch task
-    /// spawn; a second `Start` replaces them — one loop per Worker).
-    pump: Option<(
-        mpsc::UnboundedReceiver<RpcEvent>,
-        tokio::task::JoinHandle<()>,
-    )>,
+    /// The `Start`-built loop's `JoinHandle`, taken by the crash-watch
+    /// task. `None` when the `Start` hasn't arrived (or the handle was
+    /// already taken — one loop per Worker).
+    loop_task: Option<tokio::task::JoinHandle<()>>,
     session_id: Option<String>,
     closed: bool,
     /// The `build_loop` seam (injectable in tests — the DEFAULT is the
@@ -309,9 +307,8 @@ pub fn default_build_loop(
 ) -> Box<dyn Fn(&StartEnv) -> LoopHandles + Send> {
     Box::new(move |env: &StartEnv| {
         let cwd = std::path::PathBuf::from(&env.cwd);
-        // (1) The channels/tokens (the in-process construction sites —
-        // the unbounded events channel per Task 1's global rule).
-        let (events_tx, events_rx) = mpsc::unbounded_channel();
+        // (1) The prompt queue and cancellation tokens. Raw `RpcEvent`s are
+        // emitted directly into the worker's outbound frame queue below.
         let (prompt_tx, prompt_rx) = mpsc::channel(8);
         let cancel = CancellationToken::new();
         let turn_cancel = Arc::new(StdMutex::new(CancellationToken::new()));
@@ -344,6 +341,7 @@ pub fn default_build_loop(
             pending_sudo: pending_sudo.clone(),
             ..SudoDeps::default()
         };
+        let events_emitter = outbound_event_emitter(outbound.clone());
         let mut loop_ = AgentLoop::new(
             env.session_id.clone(),
             cwd.clone(),
@@ -351,7 +349,7 @@ pub fn default_build_loop(
             provider,
             env.catalog.clone(),
             store,
-            events_tx,
+            events_emitter,
             cancel.clone(),
             turn_cancel.clone(),
             settle_tx,
@@ -547,7 +545,6 @@ pub fn default_build_loop(
         LoopHandles {
             task: tokio::spawn(loop_.run()),
             prompt_tx,
-            events_rx,
             turn_cancel,
             cancel,
             control_tx,
@@ -596,7 +593,7 @@ impl WorkerCore {
             subagent_waiters: subagent_waiters.clone(),
             trust: trust.clone(),
             loop_control: None,
-            pump: None,
+            loop_task: None,
             session_id: None,
             closed: false,
             build_loop: default_build_loop(
@@ -648,18 +645,11 @@ impl WorkerCore {
         self.loop_control.clone()
     }
 
-    /// The `Start`-built pump handles (the `events_rx` + the loop's
-    /// `JoinHandle` — moved out of the core; the `run_worker` spawns the
-    /// pump task (the `events_rx`) + the crash-watch task (the
-    /// `JoinHandle`) with them). `None` when the `Start` hasn't arrived
-    /// (or the handles were already taken — one loop per Worker).
-    pub fn take_pump(
-        &mut self,
-    ) -> Option<(
-        mpsc::UnboundedReceiver<RpcEvent>,
-        tokio::task::JoinHandle<()>,
-    )> {
-        self.pump.take()
+    /// The `Start`-built loop's `JoinHandle` — moved out of the core for
+    /// the crash-watch task. `None` when the `Start` hasn't arrived (or the
+    /// handle was already taken — one loop per Worker).
+    pub fn take_loop_task(&mut self) -> Option<tokio::task::JoinHandle<()>> {
+        self.loop_task.take()
     }
 
     /// One inbound message → zero or more outbound frames (the test
@@ -786,7 +776,7 @@ impl WorkerCore {
                     turn_cancel: handles.turn_cancel,
                     cancel: handles.cancel,
                 });
-                self.pump = Some((handles.events_rx, handles.task));
+                self.loop_task = Some(handles.task);
                 Vec::new()
             }
             Inbound::Prompt { text, images } => {
@@ -1117,7 +1107,7 @@ mod tests {
     /// store + sink frames ride the test-observed outbound channel).
     fn stub_handles(env: &StartEnv, outbound: mpsc::UnboundedSender<Outbound>) -> LoopHandles {
         let cwd = std::path::PathBuf::from(&env.cwd);
-        let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let events_emitter = outbound_event_emitter(outbound.clone());
         let (prompt_tx, prompt_rx) = mpsc::channel(8);
         let cancel = CancellationToken::new();
         let turn_cancel = Arc::new(StdMutex::new(CancellationToken::new()));
@@ -1132,7 +1122,7 @@ mod tests {
             Box::new(CannedProvider),
             env.catalog.clone(),
             store,
-            events_tx,
+            events_emitter,
             cancel.clone(),
             turn_cancel.clone(),
             settle_tx,
@@ -1196,7 +1186,6 @@ mod tests {
         LoopHandles {
             task: tokio::spawn(loop_.run()),
             prompt_tx,
-            events_rx,
             turn_cancel,
             cancel,
             control_tx,
@@ -1264,9 +1253,9 @@ mod tests {
     }
 
     /// `Start` (the `build_loop` seam stub — a real `AgentLoop` on the
-    /// canned provider) emits the loop's `RpcEvent`s via the pump AND
-    /// the store frames (`TranscriptInsert` for the system-prompt seq 0
-    /// + the user message, `DisplayUpsert` for the display rows); a
+    /// canned provider) emits the loop's `RpcEvent`s and the store frames
+    /// (`TranscriptInsert` for the system-prompt seq 0 + the user message,
+    /// `DisplayUpsert` for the display rows) into one outbound stream; a
     /// `Prompt` reaches the loop's prompt queue (observed via the
     /// `turn_start` / `agent_settled` events — the full turn runs to
     /// completion).
@@ -1291,21 +1280,8 @@ mod tests {
             }),
             "the context-usage display frame is emitted"
         );
-        // The `pump_events` consumer (the `run_worker` pump task's
-        // logic over the moved `events_rx`): forward each `RpcEvent` as
-        // an `Outbound::Event` frame (into a second observed channel —
-        // the core's outbound carries the store / sink frames).
-        let (events_rx, _task) = core.take_pump().expect("the Start built the loop");
-        // The pump task (the `pump_events` free function over the moved
-        // receiver).
-        let (pump_tx, mut pump_rx) = mpsc::unbounded_channel::<Outbound>();
-        tokio::spawn(async move {
-            let mut rx = events_rx;
-            while let Some(event) = rx.recv().await {
-                let frame = Outbound::Event { event };
-                let _ = pump_tx.send(frame);
-            }
-        });
+        // The store frames and raw events share the core's outbound channel.
+        core.take_loop_task().expect("the Start built the loop");
         // A `Prompt` reaches the loop's prompt queue (the `prompt_tx`
         // clone — the bounded channel's backpressure is the intended
         // `send().await` stall).
@@ -1314,7 +1290,7 @@ mod tests {
             images: vec![],
         })
         .await;
-        let frames = collect_until(&mut pump_rx, |f| {
+        let frames = collect_until(&mut out_rx, |f| {
             matches!(
                 f,
                 Outbound::Event {
@@ -1343,9 +1319,8 @@ mod tests {
             }),
             "the turn ran to completion (the canned provider settles)"
         );
-        // The store frames ride the core's outbound channel (the
-        // `IpcStore` — the user message seq 1 + the display rows).
-        let frames = drain(&mut out_rx);
+        // The store frames ride the same outbound channel as the raw
+        // events (the `IpcStore` — the user message seq 1 + display rows).
         assert!(
             frames.iter().any(|f| {
                 matches!(f, Outbound::TranscriptInsert { seq: 1, role, .. } if role == "user")
@@ -1956,22 +1931,14 @@ mod tests {
     /// cancel window exists — that pin lives in `loop.rs`.)
     #[tokio::test]
     async fn inbound_compact_reaches_the_loop() {
-        let (mut core, _out_rx, _in_tx) = stub_core();
+        let (mut core, mut out_rx, _in_tx) = stub_core();
         let env = test_env(StartMode::Fresh, None, None);
-        // The `Start` FIRST — `take_pump` returns `Some` only after it built
+        // The `Start` FIRST — the loop task is available only after it built
         // the loop.
         core.handle(Inbound::from(&env)).await;
-        // The pump task (the `run_worker` pump task's logic over the moved
-        // `events_rx`).
-        let (mut events_rx, _task) = core.take_pump().expect("the Start built the loop");
-        let (pump_tx, mut pump_rx) = mpsc::unbounded_channel::<Outbound>();
-        tokio::spawn(async move {
-            while let Some(event) = events_rx.recv().await {
-                let _ = pump_tx.send(Outbound::Event { event });
-            }
-        });
+        core.take_loop_task().expect("the Start built the loop");
         core.handle(Inbound::Compact { instructions: None }).await;
-        let frames = collect_until(&mut pump_rx, |f| {
+        let frames = collect_until(&mut out_rx, |f| {
             matches!(
                 f,
                 Outbound::Event {

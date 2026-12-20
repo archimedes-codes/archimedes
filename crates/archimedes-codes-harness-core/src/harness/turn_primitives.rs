@@ -6,11 +6,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
 
 use crate::core_tool::effective_tool_name;
 use crate::core_types::{ImageRef, ToolEventSink, ToolResult};
-use crate::events::{CompactionReason, EventSink, RpcEvent};
+use crate::events::{CompactionReason, EventSink, RpcEvent, RpcEventEmitter};
 use crate::harness::ask::normalize_ask_params;
 use crate::harness::provider::{FinishReason, ToolCall, ToolSpec, Usage};
 use crate::harness::store::Store;
@@ -134,7 +133,7 @@ pub struct EmitPipeline<'a> {
     pub text_acc: &'a StdMutex<HashMap<String, String>>,
     pub tool_state: &'a StdMutex<HashMap<String, Value>>,
     pub thought_state: &'a StdMutex<ThoughtState>,
-    pub events: &'a mpsc::UnboundedSender<RpcEvent>,
+    pub events: &'a RpcEventEmitter,
 }
 
 impl EmitPipeline<'_> {
@@ -151,7 +150,7 @@ impl EmitPipeline<'_> {
             let rows = compute_display_rows(u, self.text_acc, self.tool_state, self.thought_state);
             let _ = self.store.persist_display(self.session_id, &rows);
         }
-        let _ = self.events.send(ev);
+        self.events.emit(ev);
     }
 }
 
@@ -159,7 +158,7 @@ struct LoopEventSinkInner {
     session_id: String,
     sink: Arc<dyn EventSink>,
     store: Arc<dyn Store>,
-    events: mpsc::UnboundedSender<RpcEvent>,
+    events: RpcEventEmitter,
     turn_state: StdMutex<TurnState>,
     text_acc: StdMutex<HashMap<String, String>>,
     tool_state: StdMutex<HashMap<String, Value>>,
@@ -192,14 +191,14 @@ impl LoopEventSink {
         session_id: String,
         sink: Arc<dyn EventSink>,
         store: Arc<dyn Store>,
-        events: mpsc::UnboundedSender<RpcEvent>,
+        events: impl Into<RpcEventEmitter>,
     ) -> Self {
         Self {
             inner: Arc::new(LoopEventSinkInner {
                 session_id,
                 sink,
                 store,
-                events,
+                events: events.into(),
                 turn_state: StdMutex::new(TurnState::default()),
                 text_acc: StdMutex::new(HashMap::new()),
                 tool_state: StdMutex::new(HashMap::new()),

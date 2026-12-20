@@ -25,7 +25,7 @@ use crate::core_tool::{
     ToolGate,
 };
 use crate::core_types::{ContentBlock, ImageRef, PendingInteractive, ToolEventSink, ToolResult};
-use crate::events::{CompactionReason, EventSink, NoopEventSink, RpcEvent};
+use crate::events::{CompactionReason, EventSink, NoopEventSink, RpcEvent, RpcEventEmitter};
 use crate::harness::ask::ask_tool;
 use crate::harness::catalog::{Model, ModelCatalog};
 use crate::harness::compact::{self, Compactor};
@@ -279,7 +279,7 @@ impl AgentLoopBuilder {
             providers: self.providers,
             store: self.store,
             sink: self.sink,
-            events: events_tx,
+            events: events_tx.into(),
             cancel: cancel.clone(),
             turn_cancel: Arc::clone(&turn_cancel),
             settle_tx,
@@ -331,7 +331,7 @@ pub struct CoreAgentLoop {
     providers: Vec<ProviderConfig>,
     pub store: Arc<dyn Store>,
     pub sink: Arc<dyn EventSink>,
-    pub events: mpsc::UnboundedSender<RpcEvent>,
+    pub events: RpcEventEmitter,
     pub cancel: CancellationToken,
     pub turn_cancel: Arc<StdMutex<CancellationToken>>,
     pub settle_tx: watch::Sender<u64>,

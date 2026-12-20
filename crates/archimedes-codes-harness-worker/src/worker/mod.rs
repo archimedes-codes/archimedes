@@ -123,15 +123,10 @@ pub async fn run_worker_inner(
         hook(base.join("archimedes"));
     }
     let (outbound_tx, outbound_rx) = tokio::sync::mpsc::unbounded_channel::<Outbound>();
-    let (core, _inbound_tx) = WorkerCore::new(outbound_tx, open_requester);
-    // The stdout writer (the main loop and the crash-watch task serialized;
-    // the TOKIO `Stdout` behind the `Mutex`).
+    let (core, _inbound_tx) = WorkerCore::new(outbound_tx.clone(), open_requester);
+    // The stdout writer is a separate task. The control loop never awaits a
+    // write, so a slow Supervisor cannot postpone Abort or Close.
     let stdout = std::sync::Arc::new(tokio::sync::Mutex::new(tokio::io::stdout()));
-    // The loop's event stream (`AgentSettled`, etc.) — polled in the SAME
-    // `select!` loop as `outbound_rx` (rather than in a separate racing task)
-    // so `outbound_rx` (`SinkFrame` / `agent_message_chunk`) is always drained
-    // BEFORE `AgentSettled` is written to stdout.
-    let events_rx: Option<tokio::sync::mpsc::UnboundedReceiver<_>> = None;
     // The crash-watch's normal-end signal (the `JoinHandle` resolved
     // `Ok(())` — the normal loop end, e.g. after `Close`; a no-op: the
     // `closed` / stdin-EOF conditions decide exit — do NOT exit on
@@ -143,19 +138,17 @@ pub async fn run_worker_inner(
 
     // The per-session frame cursor (Fulcrum T1) — the `frameSeq` a later
     // task's `attach { afterSeq }` replay reads. ONE counter per Worker,
-    // shared by every writer (the main loop, the pump task, the
-    // crash-watch task), RESET on each `Start` so numbering is per-session
-    // and begins at 1. The pre-session frames (`hello`, `ready`) are NOT
-    // stamped and never touch it.
+    // shared by the writer task, RESET on each `Start` so numbering is
+    // per-session and begins at 1. The pre-session frames (`hello`, `ready`)
+    // are NOT stamped and never touch it.
     let frame_seq = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
 
     // The handshake, in order: `hello` (the protocol version) then
     // `ready` (the binary version). Both go through the UNSTAMPED helper:
     // they precede `Start`, so there is no session to number yet. The
     // ordering is safe because no other producer can write before the loop
-    // starts — the pump / crash tasks spawn only after a `Start`, and
-    // `outbound_rx` stays empty until the core runs — so `hello` is line 1
-    // and `ready` is line 2.
+    // starts — the crash-watch task spawns only after a `Start`, and the
+    // writer owns stdout — so `hello` is line 1 and `ready` is line 2.
     write_frame_unstamped(
         &stdout,
         &Outbound::Hello {
@@ -182,128 +175,71 @@ pub async fn run_worker_inner(
     let (inbound_tx, inbound_rx) = mpsc::unbounded_channel::<Inbound>();
     spawn_stdin_reader(std::io::stdin(), inbound_tx);
 
-    // The main pump loop — extracted into [`WorkerLoop`] so its select
+    // The main control loop — extracted into [`WorkerLoop`] so its select
     // behaviour (output ordering, control-message responsiveness, and
     // the `Close` drain) is unit-testable with controlled channels.
     let mut worker_loop = WorkerLoop {
         core,
+        outbound_tx,
         outbound_rx,
-        events_rx,
         inbound_rx,
         stdout,
         frame_seq,
         crash_ok_rx,
         crash_ok,
         crash_ok_tx,
+        loop_started: false,
     };
     worker_loop.run().await;
 }
 
-/// The main Worker pump loop: races `outbound_rx` (SinkFrames), the
-/// loop's `events_rx` (RpcEvents such as `AgentSettled`), `inbound_rx`
-/// (Supervisor control frames), and the crash-watch completion signal.
-///
-/// Extracted from [`run_worker_inner`] so the select behaviour is
-/// unit-testable with controlled channels — see the module's `tests`
-/// for the starvation regression (`a_close_queued_behind_output_is_not_starved`).
-struct WorkerLoop {
+/// The main Worker control loop. Producers feed one outbound queue; a
+/// dedicated writer task owns stdout. This keeps inbound Abort/Close
+/// independent of output backpressure and preserves producer order.
+struct WorkerLoop<W>
+where
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     core: WorkerCore,
+    outbound_tx: mpsc::UnboundedSender<Outbound>,
     outbound_rx: mpsc::UnboundedReceiver<Outbound>,
-    events_rx: Option<mpsc::UnboundedReceiver<archimedes_codes_harness_core::events::RpcEvent>>,
     inbound_rx: mpsc::UnboundedReceiver<Inbound>,
-    stdout: std::sync::Arc<tokio::sync::Mutex<tokio::io::Stdout>>,
+    stdout: std::sync::Arc<tokio::sync::Mutex<W>>,
     frame_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
     crash_ok_rx: mpsc::Receiver<()>,
     crash_ok: bool,
     crash_ok_tx: Option<mpsc::Sender<()>>,
+    loop_started: bool,
 }
 
-impl WorkerLoop {
+impl<W> WorkerLoop<W>
+where
+    W: tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
     async fn run(&mut self) {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+        let writer = tokio::spawn({
+            let rx = std::mem::replace(&mut self.outbound_rx, mpsc::unbounded_channel().1);
+            let stdout = self.stdout.clone();
+            let frame_seq = self.frame_seq.clone();
+            async move {
+                run_writer(rx, shutdown_rx, stdout, frame_seq).await;
+            }
+        });
+
         loop {
             tokio::select! {
-                // `outbound_rx` and `events_rx` are NOT `biased`: a `biased`
-                // select would always pick `outbound_rx` while it has items,
-                // starving `inbound_rx` — a fast provider (or an output
-                // backlog) would leave a queued `Abort` / `Close` unread
-                // indefinitely. The output-before-settle ordering is carried
-                // by the `events_rx` arm's drain (every chunk emitted before
-                // `AgentSettled` is already in `outbound_rx`, because both
-                // senders are synchronous unbounded), so dropping `biased`
-                // does not disturb it: whichever arm the random pick chooses,
-                // a queued chunk is written before the settle event.
-                frame = self.outbound_rx.recv() => {
-                    match frame {
-                        Some(f) => {
-                            write_frame(&self.stdout, &self.frame_seq, &f).await;
-                        }
-                        None => break, // the core's sender is gone.
-                    }
-                }
-                maybe_event = async {
-                    self.events_rx
-                        .as_mut()
-                        .expect("guarded by events_rx.is_some()")
-                        .recv()
-                        .await
-                }, if self.events_rx.is_some() => {
-                    match maybe_event {
-                        Some(event) => {
-                            // Drain any already-queued `SinkFrame`s before writing
-                            // the event: `outbound_tx` and `events_tx` are both
-                            // synchronous unbounded senders, so every chunk emitted
-                            // before `AgentSettled` is already in `outbound_rx`.
-                            while let Ok(f) = self.outbound_rx.try_recv() {
-                                write_frame(&self.stdout, &self.frame_seq, &f).await;
-                            }
-                            write_frame(&self.stdout, &self.frame_seq, &Outbound::Event { event }).await;
-                        }
-                        None => {
-                            self.events_rx = None;
-                        }
-                    }
-                }
-                // `mpsc::Receiver::recv` IS cancellation-safe (tokio's
-                // `read_line` is NOT), so this arm may be dropped mid-poll
-                // without losing a frame. `None` = the reader ended (the
-                // stdin EOF / a read failure) — exit 0, the clean-EOF path.
                 msg = self.inbound_rx.recv() => {
                     let Some(msg) = msg else { break };
-                    // A new session begins: the cursor restarts at 1 for this
-                    // session (the per-session monotonic guarantee T2's replay
-                    // reads). Reset BEFORE `handle` runs, so the frames the
-                    // `Start` itself produces are numbered from 1.
                     if let Inbound::Start(_) = &msg {
                         self.frame_seq.store(0, std::sync::atomic::Ordering::SeqCst);
+                        self.loop_started = true;
                     }
                     for frame in self.core.handle(msg).await {
-                        write_frame(&self.stdout, &self.frame_seq, &frame).await;
+                        let _ = self.outbound_tx.send(frame);
                     }
-                    // The `Close` — the Worker is done (exit 0; the `closed`
-                    // condition decides exit — the Supervisor does NOT close
-                    // the stdin pipe on `Close`). Before exiting, drain any
-                    // ALREADY-QUEUED output so required produced frames are
-                    // not lost: `outbound_rx` (SinkFrames) first, then
-                    // `events_rx` (RpcEvents), each event preceded by any
-                    // chunk queued ahead of it — the same order the live
-                    // arms enforce, so `frameSeq` / write order is preserved.
-                    if self.core.is_closed() {
-                        drain_pending_output(
-                            &self.stdout,
-                            &self.frame_seq,
-                            &mut self.outbound_rx,
-                            &mut self.events_rx,
-                        )
-                        .await;
-                        break;
-                    }
-                    // The loop just came up (the `Start`): attach `events_rx` to
-                    // this loop (no separate racing pump task) and spawn the
-                    // crash-watch task so a loop panic surfaces as `WorkerError`.
-                    if let Some((rx, task)) = self.core.take_pump() {
-                        self.events_rx = Some(rx);
-                        let crash_stdout = self.stdout.clone();
-                        let crash_seq = self.frame_seq.clone();
+                    if let Some(task) = self.core.take_loop_task() {
+                        let outbound = self.outbound_tx.clone();
                         let crash_ok_tx = self.crash_ok_tx.take().expect(
                             "the crash-watch sender is taken once",
                         );
@@ -313,38 +249,87 @@ impl WorkerLoop {
                                     drop(crash_ok_tx.send(()));
                                 }
                                 Err(e) => {
-                                    let frame = Outbound::WorkerError {
+                                    let _ = outbound.send(Outbound::WorkerError {
                                         code: "worker_panic".to_string(),
                                         message: e.to_string(),
                                         backtrace: None,
-                                    };
-                                    let mut w = crash_stdout.lock().await;
-                                    let line = stamp_outbound(&crash_seq, &frame);
-                                    let _ = w.write_all(line.as_bytes()).await;
-                                    let _ = w.flush().await;
-                                    std::process::exit(1);
+                                    });
+                                    drop(crash_ok_tx.send(()));
                                 }
                             }
                         });
                     }
                     if self.core.is_closed() {
-                        drain_pending_output(
-                            &self.stdout,
-                            &self.frame_seq,
-                            &mut self.outbound_rx,
-                            &mut self.events_rx,
-                        )
-                        .await;
-                        break; // the `Close` — exit 0 after flushing queued output.
+                        break;
                     }
                 }
                 _ = self.crash_ok_rx.recv(), if !self.crash_ok => {
-                    // The loop task ended NORMALLY (`Ok(())` — e.g. after
-                    // the `Close` cancel). A no-op.
                     self.crash_ok = true;
                 }
             }
         }
+        self.shutdown(writer, shutdown_tx).await;
+    }
+
+    async fn shutdown(
+        &mut self,
+        writer: tokio::task::JoinHandle<()>,
+        shutdown_tx: tokio::sync::oneshot::Sender<()>,
+    ) {
+        // Close cancels the loop in WorkerCore::handle. Wait for its
+        // completion notification so cancellation output is queued before
+        // the writer is asked to drain. The bound prevents a stuck loop from
+        // hanging the Worker forever. EOF is not a Close and must not wait.
+        if self.loop_started && self.core.is_closed() && !self.crash_ok {
+            let _ =
+                tokio::time::timeout(std::time::Duration::from_secs(2), self.crash_ok_rx.recv())
+                    .await;
+        }
+        let _ = shutdown_tx.send(());
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), writer).await;
+    }
+}
+
+async fn run_writer<W>(
+    mut rx: mpsc::UnboundedReceiver<Outbound>,
+    shutdown_rx: tokio::sync::oneshot::Receiver<()>,
+    stdout: std::sync::Arc<tokio::sync::Mutex<W>>,
+    frame_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    tokio::pin!(shutdown_rx);
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut shutdown_rx => {
+                // Stop accepting new frames, then drain the finite backlog
+                // already queued before shutdown in a separate loop.
+                rx.close();
+                break;
+            }
+            frame = rx.recv() => {
+                let Some(frame) = frame else { return };
+                write_outbound(&stdout, &frame_seq, frame).await;
+            }
+        }
+    }
+    while let Some(frame) = rx.recv().await {
+        write_outbound(&stdout, &frame_seq, frame).await;
+    }
+}
+
+async fn write_outbound<W>(
+    stdout: &std::sync::Arc<tokio::sync::Mutex<W>>,
+    frame_seq: &std::sync::atomic::AtomicU64,
+    frame: Outbound,
+) where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let is_worker_error = matches!(frame, Outbound::WorkerError { .. });
+    write_frame(stdout, frame_seq, &frame).await;
+    if is_worker_error {
+        std::process::exit(1);
     }
 }
 
@@ -417,47 +402,17 @@ where
         });
 }
 
-/// Drain any output already queued in `outbound_rx` / `events_rx` to
-/// stdout, in the same order the live `select!` arms enforce: every
-/// `SinkFrame` queued ahead of an `RpcEvent` is written before that
-/// event. Used on the `Close` path so already-produced frames are
-/// flushed before the Worker exits 0 — the Supervisor's graceful reap
-/// (`send_close` → `exited`) depends on the queued tail arriving, not
-/// on the process being killed mid-drain.
-async fn drain_pending_output(
-    stdout: &std::sync::Arc<tokio::sync::Mutex<tokio::io::Stdout>>,
-    frame_seq: &std::sync::Arc<std::sync::atomic::AtomicU64>,
-    outbound_rx: &mut tokio::sync::mpsc::UnboundedReceiver<Outbound>,
-    events_rx: &mut Option<
-        tokio::sync::mpsc::UnboundedReceiver<archimedes_codes_harness_core::events::RpcEvent>,
-    >,
-) {
-    // Queued `SinkFrame`s first (they were emitted before any queued
-    // event, because both senders are synchronous unbounded).
-    while let Ok(f) = outbound_rx.try_recv() {
-        write_frame(stdout, frame_seq, &f).await;
-    }
-    // Then queued events, each preceded by any chunk queued ahead of it.
-    if let Some(rx) = events_rx.as_mut() {
-        while let Ok(event) = rx.try_recv() {
-            while let Ok(f) = outbound_rx.try_recv() {
-                write_frame(stdout, frame_seq, &f).await;
-            }
-            write_frame(stdout, frame_seq, &Outbound::Event { event }).await;
-        }
-    }
-}
-
 /// Write one outbound frame to stdout, stamped with the next `frameSeq`
-/// (the shared writer — the pump task and the main loop serialize on the
-/// `Mutex`; the cursor is the shared `frame_seq`).
-async fn write_frame(
-    stdout: &std::sync::Arc<tokio::sync::Mutex<tokio::io::Stdout>>,
-    frame_seq: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+/// (the writer task serializes all normal output).
+async fn write_frame<W>(
+    stdout: &std::sync::Arc<tokio::sync::Mutex<W>>,
+    frame_seq: &std::sync::atomic::AtomicU64,
     frame: &Outbound,
-) {
+) where
+    W: tokio::io::AsyncWrite + Unpin,
+{
     // Stamp INSIDE the stdout lock so wire order and `frameSeq` order cannot
-    // diverge even when the crash-watch task writes.
+    // diverge.
     let mut w = stdout.lock().await;
     let line = stamp_outbound(frame_seq, frame);
     if w.write_all(line.as_bytes()).await.is_err() || w.flush().await.is_err() {
@@ -469,17 +424,20 @@ async fn write_frame(
 /// pre-session handshake frames (`hello`, `ready`). They are emitted
 /// before any `Start`, so there is no session to number; keeping them
 /// unstamped also keeps the cursor at 1 for the first real frame.
-async fn write_frame_unstamped(
-    stdout: &std::sync::Arc<tokio::sync::Mutex<tokio::io::Stdout>>,
-    frame: &Outbound,
-) {
+async fn write_frame_unstamped<W>(stdout: &std::sync::Arc<tokio::sync::Mutex<W>>, frame: &Outbound)
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
     let line = encode_outbound(frame);
     write_line(stdout, &line).await;
 }
 
 /// The one stdout write (both writers above — the error is a lost
 /// Supervisor, which the loop's own exit conditions observe).
-async fn write_line(stdout: &std::sync::Arc<tokio::sync::Mutex<tokio::io::Stdout>>, line: &str) {
+async fn write_line<W>(stdout: &std::sync::Arc<tokio::sync::Mutex<W>>, line: &str)
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
     let mut w = stdout.lock().await;
     if w.write_all(line.as_bytes()).await.is_err() || w.flush().await.is_err() {
         eprintln!("worker: stdout write failed (the Supervisor is gone?)");
@@ -488,31 +446,322 @@ async fn write_line(stdout: &std::sync::Arc<tokio::sync::Mutex<tokio::io::Stdout
 
 #[cfg(test)]
 mod tests {
-    /// Regression guard for the `WorkerLoop` select: the loop used to poll
-    /// `outbound_rx` with a biased select, so while a provider keeps emitting
-    /// chunks (or an output backlog sits queued) the `inbound_rx` arm was never
-    /// polled and a queued `Abort` / `Close` sat unread until the backlog
-    /// drained. The fix drops the biased poll (the `events_rx` arm's drain
-    /// already preserves chunk-before-settle ordering, because both senders
-    /// are synchronous unbounded) and drains any already-queued output on the
-    /// `Close` path before exiting.
-    ///
-    /// The token is split so this test's OWN source cannot match it: the
-    /// contiguous spelling appears nowhere in this file's comments or code.
-    #[test]
-    fn the_select_loop_is_not_biased_and_drains_queued_output_on_close() {
-        let src = include_str!("mod.rs");
-        let biased_token = concat!("bias", "ed;");
-        assert!(
-            !src.contains(biased_token),
-            "the WorkerLoop select must not use a biased poll — a biased select would \
-             always pick `outbound_rx` while it has items, starving `inbound_rx` \
-             (a queued Abort/Close sits unread behind a fast provider's output backlog)"
+    use std::sync::{Arc, Mutex as StdMutex};
+    use std::time::Duration;
+
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite};
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+
+    use super::{WorkerCore, WorkerLoop};
+    use crate::harness::catalog::{Model, ModelCatalog};
+    use crate::worker::core::LoopHandles;
+    use crate::worker::protocol::{Inbound, Outbound, StartEnv, StartMode};
+    use archimedes_codes_harness_core::events::RpcEvent;
+    use archimedes_codes_harness_mcp::NoOpenRequester;
+
+    fn make_worker<W>(
+        stdout: Arc<tokio::sync::Mutex<W>>,
+        core: WorkerCore,
+        outbound_tx: mpsc::UnboundedSender<Outbound>,
+        outbound_rx: mpsc::UnboundedReceiver<Outbound>,
+    ) -> (WorkerLoop<W>, mpsc::UnboundedSender<Inbound>)
+    where
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let (inbound_tx, inbound_rx) = mpsc::unbounded_channel();
+        let (crash_ok_tx, crash_ok_rx) = mpsc::channel(1);
+        (
+            WorkerLoop {
+                core,
+                outbound_tx,
+                outbound_rx,
+                inbound_rx,
+                stdout,
+                frame_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                crash_ok_rx,
+                crash_ok: false,
+                crash_ok_tx: Some(crash_ok_tx),
+                loop_started: false,
+            },
+            inbound_tx,
+        )
+    }
+
+    fn default_worker<W>(
+        stdout: Arc<tokio::sync::Mutex<W>>,
+    ) -> (
+        WorkerLoop<W>,
+        mpsc::UnboundedSender<Outbound>,
+        mpsc::UnboundedSender<Inbound>,
+    )
+    where
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
+        let (core, _) = WorkerCore::new(outbound_tx.clone(), Arc::new(NoOpenRequester));
+        let (worker, inbound_tx) = make_worker(stdout, core, outbound_tx.clone(), outbound_rx);
+        (worker, outbound_tx, inbound_tx)
+    }
+
+    fn model() -> Model {
+        Model {
+            id: "m1".to_string(),
+            provider: "fake".to_string(),
+            base_url: "http://127.0.0.1:1/v1".to_string(),
+            api_key: "k".to_string(),
+            context_window: 100_000,
+            cost_per_mtok_in: 0.0,
+            cost_per_mtok_out: 0.0,
+            supports_tools: true,
+            supports_thinking: false,
+            thinking_levels: Vec::new(),
+            api: Some("openai-completions".to_string()),
+        }
+    }
+
+    fn test_env() -> StartEnv {
+        let model = model();
+        StartEnv::from_parts(
+            "s1".to_string(),
+            "/tmp".to_string(),
+            StartMode::Fresh,
+            None,
+            model.clone(),
+            ModelCatalog {
+                models: vec![model],
+                ..Default::default()
+            },
+            None,
+            true,
+            Some(Vec::new()),
+            "/tmp".to_string(),
+            false,
+            None,
+            None,
+        )
+    }
+
+    fn custom_core(
+        outbound: mpsc::UnboundedSender<Outbound>,
+        task: tokio::task::JoinHandle<()>,
+        cancel: CancellationToken,
+        turn_cancel: Arc<StdMutex<CancellationToken>>,
+        started: Arc<std::sync::atomic::AtomicBool>,
+    ) -> WorkerCore {
+        let task = Arc::new(StdMutex::new(Some(task)));
+        let (prompt_tx, _prompt_rx) = mpsc::channel(8);
+        let (control_tx, _control_rx) = mpsc::channel(8);
+        WorkerCore::new(outbound, Arc::new(NoOpenRequester))
+            .0
+            .with_build_loop(move |_| {
+                started.store(true, std::sync::atomic::Ordering::SeqCst);
+                LoopHandles {
+                    task: task.lock().unwrap().take().expect("one test loop"),
+                    prompt_tx: prompt_tx.clone(),
+                    turn_cancel: turn_cancel.clone(),
+                    cancel: cancel.clone(),
+                    control_tx: control_tx.clone(),
+                }
+            })
+    }
+
+    #[tokio::test]
+    async fn output_and_events_keep_their_causal_order() {
+        let (stdout, reader) = tokio::io::duplex(64 * 1024);
+        let mut reader = tokio::io::BufReader::new(reader);
+        let (mut worker, outbound_tx, _inbound_tx) =
+            default_worker(Arc::new(tokio::sync::Mutex::new(stdout)));
+
+        outbound_tx
+            .send(Outbound::SinkFrame {
+                event: "session-update".to_string(),
+                payload: serde_json::json!({"update": {"content": {"text": "A1"}}}),
+            })
+            .unwrap();
+        outbound_tx
+            .send(Outbound::Event {
+                event: RpcEvent::agent_settled,
+            })
+            .unwrap();
+        outbound_tx
+            .send(Outbound::SinkFrame {
+                event: "session-update".to_string(),
+                payload: serde_json::json!({"update": {"content": {"text": "A2"}}}),
+            })
+            .unwrap();
+        outbound_tx
+            .send(Outbound::Event {
+                event: RpcEvent::turn_start,
+            })
+            .unwrap();
+
+        let run = tokio::spawn(async move { worker.run().await });
+        let mut received = Vec::new();
+        for _ in 0..4 {
+            let mut line = String::new();
+            tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line))
+                .await
+                .expect("the ordered frames arrive")
+                .expect("stdout remains readable");
+            received.push(serde_json::from_str::<serde_json::Value>(line.trim()).unwrap());
+        }
+        run.abort();
+
+        let kinds = received
+            .iter()
+            .map(|frame| {
+                if frame["type"] == "event" {
+                    format!(
+                        "event:{}",
+                        frame["event"]["type"].as_str().unwrap_or_default()
+                    )
+                } else {
+                    format!(
+                        "sink:{}",
+                        frame["payload"]["update"]["content"]["text"]
+                            .as_str()
+                            .unwrap_or_default()
+                    )
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kinds,
+            vec![
+                "sink:A1",
+                "event:agent_settled",
+                "sink:A2",
+                "event:turn_start"
+            ],
+            "the outbound stream must preserve causal emission order"
         );
+    }
+
+    #[tokio::test]
+    async fn abort_is_processed_while_output_is_backlogged() {
+        let (stdout, _reader) = tokio::io::duplex(1);
+        let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let turn_cancel = Arc::new(StdMutex::new(CancellationToken::new()));
+        let loop_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let core = custom_core(
+            outbound_tx.clone(),
+            tokio::spawn(std::future::pending::<()>()),
+            cancel,
+            turn_cancel.clone(),
+            loop_started.clone(),
+        );
+        let (mut worker, inbound_tx) = make_worker(
+            Arc::new(tokio::sync::Mutex::new(stdout)),
+            core,
+            outbound_tx.clone(),
+            outbound_rx,
+        );
+        let run = tokio::spawn(async move { worker.run().await });
+
+        inbound_tx
+            .send(Inbound::Start(Box::new(test_env())))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !loop_started.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the test loop starts");
+
+        // Keep the output arm ready continuously. A biased output-first poll
+        // never gets to inbound_rx, so Abort remains unprocessed.
+        let producer = tokio::spawn(async move {
+            for _ in 0..1_000_000 {
+                outbound_tx
+                    .send(Outbound::SinkFrame {
+                        event: "session-update".to_string(),
+                        payload: serde_json::json!({}),
+                    })
+                    .unwrap();
+                tokio::task::yield_now().await;
+            }
+        });
+        inbound_tx.send(Inbound::Abort).unwrap();
+
+        let cancelled = tokio::time::timeout(Duration::from_millis(100), async {
+            while !turn_cancel.lock().unwrap().is_cancelled() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        producer.abort();
+        run.abort();
         assert!(
-            src.contains("drain_pending_output"),
-            "the `Close` path must drain already-queued output before exiting, so \
-             required produced frames are flushed (not lost) when the Worker exits 0"
+            cancelled.is_ok(),
+            "Abort must be handled while output remains backlogged"
+        );
+    }
+
+    #[tokio::test]
+    async fn close_flushes_cancellation_output_before_exiting() {
+        let (stdout, reader) = tokio::io::duplex(64 * 1024);
+        let mut reader = tokio::io::BufReader::new(reader);
+        let (outbound_tx, outbound_rx) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let task_cancel = cancel.clone();
+        let task_outbound = outbound_tx.clone();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            task_cancel.cancelled().await;
+            let _ = task_outbound.send(Outbound::SinkFrame {
+                event: "session-update".to_string(),
+                payload: serde_json::json!({"update": {"content": {"text": "cancellation-output"}}}),
+            });
+            let _ = done_tx.send(());
+        });
+        let turn_cancel = Arc::new(StdMutex::new(CancellationToken::new()));
+        let loop_started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let core = custom_core(
+            outbound_tx.clone(),
+            task,
+            cancel,
+            turn_cancel,
+            loop_started.clone(),
+        );
+        let (mut worker, inbound_tx) = make_worker(
+            Arc::new(tokio::sync::Mutex::new(stdout)),
+            core,
+            outbound_tx.clone(),
+            outbound_rx,
+        );
+        let run = tokio::spawn(async move { worker.run().await });
+
+        inbound_tx
+            .send(Inbound::Start(Box::new(test_env())))
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !loop_started.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the test loop starts");
+        inbound_tx.send(Inbound::Close).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), run)
+            .await
+            .expect("Close does not hang")
+            .expect("the worker loop exits");
+        tokio::time::timeout(Duration::from_secs(2), done_rx)
+            .await
+            .expect("the cancellation output was produced")
+            .expect("the cancellation task finished");
+
+        let mut output = String::new();
+        tokio::time::timeout(Duration::from_secs(2), reader.read_to_string(&mut output))
+            .await
+            .expect("stdout closes after the queued output is flushed")
+            .expect("stdout is readable");
+        assert!(
+            output.contains("cancellation-output"),
+            "Close must flush cancellation output produced by the loop task"
         );
     }
 }
