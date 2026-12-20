@@ -156,14 +156,25 @@ Two rules apply to every entry here:
   does not guess further. Match on the test NAME; the line number moves.
 
 - **`src/components/MessageBubble.codeblock.test.tsx`'s
-  `renders a \`%s\` fence genuinely highlighted` (the `it.each` JSON case) — FIXED (2026-12-20).**
+  `renders a \`%s\` fence genuinely highlighted` (the `it.each` JSON case) and its highlighted-body/paper
+  siblings — FIXED (2026-12-20).**
   `code-block-header` renders synchronously on mount before Shiki's async `codeToHtml` effect
   resolves, so reading `pre.shiki` synchronously right after `findByTestId("code-block-header")`
-  raced Shiki under load. Both the `it.each` casing test and the padded-whitespace sibling now
-  `await waitFor(...)` on `pre.shiki`. (Historical note: previously flaked intermittently on the
-  unhighlighted fallback.)
+  raced Shiki under load. Every highlighted-body/paper assertion now waits on the current
+  Shiki output and re-queries the body inside `waitFor`, because highlighting replaces the
+  fallback `<pre>` with a `<div>` and detaches nodes captured earlier. The unknown-language
+  fallback assertion remains synchronous: `bogus` deterministically takes the fallback path.
+  (Historical note: previously flaked intermittently on the unhighlighted fallback.)
 - **`src-tauri/tests/worker_e2e.rs::subagent_dispatch_end_to_end_real_workers` — DEFERRED / STILL OPEN.**
-  The proposed worker output-ordering fix was removed from this PR during scope reduction; the worker/API rewrite changes are gone, `worker/mod.rs` is restored to `origin/main`, and the other listed files match `467330f4` (which is identical to `origin/main` for those files). The earlier biased select/drain variant is not retained. The original pump-task race remains a candidate mechanism, not a landed fix. (Historical observations preserved below.)
+  The proposed worker output-ordering fix was removed from this PR during scope reduction.
+  `crates/archimedes-codes-harness-worker/src/worker/mod.rs` is restored to `origin/main`;
+  the separate deferred temp-census and palette-discovery entries below likewise have
+  `scripts/check-temp-dir-census.test.sh`, `src/lib/paletteTestKit.ts`, and
+  `src/lib/paletteCompleteness.test.ts` restored to `origin/main`. None of those deferred
+  files matches `467330f4` (that revision also changed them), and no worker/API, census,
+  or palette fix is claimed here. The earlier biased select/drain variant is not retained.
+  The original pump-task race remains a candidate mechanism, not a landed fix.
+  (Historical observations preserved below.)
   It intermittently failed
   `the subagent dispatch Completed (not Failed), got {"isError": true, "text": "subagent failed:
   the subagent settled with no output"}` — a real-worker spawn that settles before its output
@@ -523,11 +534,11 @@ Two rules apply to every entry here:
   `small` (~1 KB) for the same last line. (Historical note: previously flaked under full-suite
   load / GC pauses.)
 - **`harness::provider::transport::tests::a_slow_stream_completes_but_a_silent_stream_errors`
-  — FIXED (2026-12-20, load margin widened to 25× / 480 ms while keeping a 3× span ratio).**
+  — FIXED (2026-12-20, load margin widened to 25× while keeping a 3× span ratio).**
   Now dribbles 75 bytes at **20 ms** intervals (1.5 s span) against a **500 ms `read_timeout`**
-  (480 ms load margin, 25× gap ratio, 3× span ratio, ~2.0 s total runtime), so a `.timeout()`
-  regression still fails deterministically while scheduler stalls under 480 ms cannot cut the
-  dribbling stream. (Historical observations preserved below.) It used to dribble one body byte every
+  (25× gap ratio, 3× span ratio, ~2.0 s total runtime), so a `.timeout()`
+  regression still fails deterministically while scheduler stalls shorter than the 500 ms
+  idle timeout cannot cut the dribbling stream between bytes. (Historical observations preserved below.) It used to dribble one body byte every
   **50 ms** against a **200 ms `read_timeout`** and asserts the dribbling stream COMPLETES while a
   silent one ERRORS, so a scheduler stall longer than the 150 ms margin reads as "the slow stream
   was cut". **Two failures, one per CI event type, in two runs of PR #158:** run

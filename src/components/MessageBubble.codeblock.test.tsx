@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, it, expect, afterEach, vi } from "vitest";
 import MessageBubble from "./MessageBubble";
 import { shikiThemeFor } from "./AgentMarkdown";
@@ -39,6 +39,39 @@ function renderAgentText(text: string) {
 }
 
 /**
+ * Read the current code-block DOM without retaining a node across Shiki's
+ * fallback -> highlighted replacement. In particular, `body` can be the
+ * fallback `<pre>` on the first poll and a detached `<pre>` on the next one.
+ */
+function codeBlockParts() {
+  const header = screen.getByTestId("code-block-header");
+  const body = (header.parentElement?.lastElementChild ?? null) as HTMLElement | null;
+  const pre = body?.querySelector<HTMLPreElement>("pre.shiki") ?? null;
+  return { header, body, pre };
+}
+
+/**
+ * Wait for Shiki's async `codeToHtml` effect, not merely for the synchronous
+ * header. Every poll re-queries the body and `pre.shiki`; the inline paper and
+ * token-span checks keep this from passing on the plain fallback.
+ */
+async function waitForHighlightedCodeBlock(paper?: string) {
+  return waitFor(() => {
+    const { header, body, pre } = codeBlockParts();
+    expect(body).not.toBeNull();
+    expect(pre, "the fence rendered the unhighlighted fallback").not.toBeNull();
+    const style = pre!.getAttribute("style") ?? "";
+    expect(style).toContain("background-color");
+    if (paper) expect(style).toContain(paper);
+    expect(pre!.querySelector("span")).not.toBeNull();
+    // Preserve the file's original document-level guard as part of the same
+    // settled poll, rather than leaving a second race-prone assertion behind.
+    expect(document.querySelector("pre.shiki")).not.toBeNull();
+    return { bodyClassName: body!.className, headerClassName: header.className };
+  });
+}
+
+/**
  * Seed the settings store with a complete `AppSettings` under the given
  * palette. The 22 required fields come from `makeSettings()`. This file's
  * literal and `ChatStream.test.tsx`'s `SETTINGS_FIXTURE` were byte-identical
@@ -52,7 +85,15 @@ function seedPalette(palette: AppSettings["palette"]) {
   useSettings.getState().setSettings(makeSettings({ palette }));
 }
 
-afterEach(() => {
+afterEach(async () => {
+  // RTL's automatic cleanup runs in its own afterEach. Unmount explicitly
+  // before resetting the stores so no CodeBlock subscription is left alive
+  // to receive the reset, and drain the shared Shiki promise inside act so
+  // its promise continuation cannot update after the test has finished.
+  cleanup();
+  await act(async () => {
+    await Promise.resolve();
+  });
   vi.restoreAllMocks();
   // The copy-button tests below run on fake timers; the timer state is
   // module-global, so it must be handed back even when one of them fails
@@ -140,36 +181,29 @@ describe("CodeBlock header (the ZCode code-block model)", () => {
       "```tsx\nexport const flag: boolean = true;\n```",
     );
 
-    // The header resolves in the same effect that resolves the highlight, so
-    // once it is there the html is settled: either highlighted or fallback.
-    const header = await screen.findByTestId("code-block-header");
-    const body = (header.parentElement?.lastElementChild ?? null) as HTMLElement | null;
-    expect(body).not.toBeNull();
-
-    const pre = body!.querySelector("pre");
-    expect(pre).not.toBeNull();
+    // The header is synchronous; Shiki's body is not. Wait for the real
+    // highlighted `<pre>` and re-read both nodes on every poll because
+    // highlighting replaces the fallback body element.
+    await screen.findByTestId("code-block-header");
+    const { bodyClassName, headerClassName } =
+      await waitForHighlightedCodeBlock();
     // Shiki emits an INLINE `background-color` on the `<pre>` (which is why
     // the body must NOT fight it with a Tailwind background class), and token
     // `<span>`s inside. Neither exists in the fallback `<pre><code>` path.
-    expect(pre!.getAttribute("style") ?? "").toContain("background-color");
-    expect(pre!.querySelector("span")).not.toBeNull();
-    expect(body!.className).not.toContain("bg-card");
+    expect(bodyClassName).not.toContain("bg-card");
     // The header rides the PANEL step of the elevation ladder, not the card.
     // `fileIconContrast.test.ts` grades every descriptor on that surface and
     // is what makes it a legibility requirement rather than a preference.
-    expect(header.className).toContain("bg-panel");
-    expect(header.className).not.toContain("bg-card");
+    expect(headerClassName).toContain("bg-panel");
+    expect(headerClassName).not.toContain("bg-card");
   });
 
   it("highlights jsx too (both alias grammars are loaded)", async () => {
     renderAgentText("```jsx\nconst App = () => <p>hi</p>;\n```");
 
-    const header = await screen.findByTestId("code-block-header");
+    await screen.findByTestId("code-block-header");
     expect(screen.getByTestId("code-block-lang").textContent).toBe("jsx");
-    const body = (header.parentElement?.lastElementChild ?? null) as HTMLElement | null;
-    const pre = body?.querySelector("pre") ?? null;
-    expect(pre?.getAttribute("style") ?? "").toContain("background-color");
-    expect(pre?.querySelector("span")).not.toBeNull();
+    await waitForHighlightedCodeBlock();
   });
 });
 
@@ -194,7 +228,7 @@ describe("CodeBlock header (the ZCode code-block model)", () => {
  * editing one literal, which is exactly how the divergence happened.
  */
 describe("CodeBlock body: the highlighted and fallback branches cannot diverge", () => {
-  /** The body element of the (single) rendered fence. */
+  /** The current body element of the (single) rendered fence. */
   const bodyOf = async () => {
     const header = await screen.findByTestId("code-block-header");
     return (header.parentElement?.lastElementChild ?? null) as HTMLElement | null;
@@ -204,12 +238,8 @@ describe("CodeBlock body: the highlighted and fallback branches cannot diverge",
     const highlighted = renderAgentText(
       "```tsx\nexport const flag: boolean = true;\n```",
     );
-    const hotBody = await bodyOf();
-    expect(hotBody).not.toBeNull();
-    // Genuinely highlighted, or the parity below would be comparing the
-    // fallback with itself.
-    expect(hotBody!.querySelector("pre.shiki")).not.toBeNull();
-    const hotClasses = hotBody!.className;
+    const { bodyClassName: hotClasses } =
+      await waitForHighlightedCodeBlock();
     highlighted.unmount();
 
     const fallback = renderAgentText("```bogus\nnot a real language\n```");
@@ -245,7 +275,7 @@ describe("CodeBlock language casing (a ```TypeScript fence is highlighted)", () 
     async (lang) => {
       renderAgentText(`\`\`\`${lang}\nconst x = 1;\n\`\`\``);
 
-      const header = await screen.findByTestId("code-block-header");
+      await screen.findByTestId("code-block-header");
       expect(screen.getByTestId("code-block-lang").textContent).toBe(
         lang.toLowerCase(),
       );
@@ -257,16 +287,7 @@ describe("CodeBlock language casing (a ```TypeScript fence is highlighted)", () 
       // finishes, so reading `pre.shiki` synchronously races Shiki under load.
       // Re-read `body` inside `waitFor`: when Shiki finishes, CodeBlock replaces
       // the fallback `<pre>` with a `<div>`, detaching any node captured earlier.
-      await waitFor(() => {
-        const body = (header.parentElement?.lastElementChild ??
-          null) as HTMLElement | null;
-        expect(body).not.toBeNull();
-        const pre = body!.querySelector("pre.shiki");
-        expect(pre, "the fence rendered the unhighlighted fallback").not.toBeNull();
-        expect(pre!.getAttribute("style") ?? "").toContain("background-color");
-        expect(pre!.querySelector("span")).not.toBeNull();
-      });
-      expect(document.querySelector("pre.shiki")).not.toBeNull();
+      await waitForHighlightedCodeBlock();
     },
   );
 
@@ -281,9 +302,7 @@ describe("CodeBlock language casing (a ```TypeScript fence is highlighted)", () 
     expect(header.querySelector("svg")?.getAttribute("class") ?? "").toContain(
       "text-file-ts",
     );
-    await waitFor(() => {
-      expect(header.parentElement?.querySelector("pre.shiki")).not.toBeNull();
-    });
+    await waitForHighlightedCodeBlock();
   });
 });
 
@@ -377,23 +396,14 @@ describe("the syntax theme follows the palette", () => {
    * wraps the fence in its OWN `<pre>` (unstyled), which would otherwise be
    * the first match. Shiki's themes spell their hexes with their own casing,
    * which is reproduced verbatim here rather than normalised: `#282A36` is
-   * Dracula's paper, `#24292e` is GitHub dark's.
+   * Dracula's paper, `#24292e` is GitHub dark's. `waitForHighlightedCodeBlock`
+   * applies those colours to the current Shiki node on every poll.
    */
-  const renderedPaper = () =>
-    document.querySelector("pre.shiki")?.getAttribute("style") ?? "";
-
   it("paints Dracula's paper on code fences under the Dracula palette", async () => {
     seedPalette("dracula");
     renderAgentText("```tsx\nexport const flag: boolean = true;\n```");
 
-    const header = await screen.findByTestId("code-block-header");
-    const body = (header.parentElement
-      ?.lastElementChild ?? null) as HTMLElement | null;
-    const pre = body?.querySelector("pre") ?? null;
-    expect(pre).not.toBeNull();
-    expect(renderedPaper()).toContain("#282A36");
-    // Still a REAL highlight (token spans), not the plain fallback `<pre>`.
-    expect(pre!.querySelector("span")).not.toBeNull();
+    await waitForHighlightedCodeBlock("#282A36");
   });
 
   it("paints GitHub dark's paper when the palette is unset (the Default palette)", async () => {
@@ -402,11 +412,7 @@ describe("the syntax theme follows the palette", () => {
     seedPalette(null);
     renderAgentText("```tsx\nexport const flag: boolean = true;\n```");
 
-    const header = await screen.findByTestId("code-block-header");
-    const body = (header.parentElement
-      ?.lastElementChild ?? null) as HTMLElement | null;
-    expect(body?.querySelector("pre")).not.toBeNull();
-    expect(renderedPaper()).toContain("#24292e");
+    await waitForHighlightedCodeBlock("#24292e");
   });
 
   it("re-highlights an ALREADY-rendered fence the moment the palette changes (live, no remount)", async () => {
@@ -418,18 +424,15 @@ describe("the syntax theme follows the palette", () => {
     seedPalette(null);
     renderAgentText("```tsx\nexport const flag: boolean = true;\n```");
 
-    await waitFor(() => expect(renderedPaper()).toContain("#24292e"));
+    await waitForHighlightedCodeBlock("#24292e");
 
     act(() => {
       seedPalette("dracula");
     });
 
-    await waitFor(() => expect(renderedPaper()).toContain("#282A36"));
-    // And the token spans survive the re-highlight (it is Shiki output, not a
-    // fallback that happens to have a dark background).
-    expect(
-      document.querySelector("pre.shiki")?.querySelector("span"),
-    ).not.toBeNull();
+    // Re-query after the palette change: Shiki may replace the body again, so
+    // neither the old `<pre>` nor its token spans are valid observations.
+    await waitForHighlightedCodeBlock("#282A36");
   });
 });
 
