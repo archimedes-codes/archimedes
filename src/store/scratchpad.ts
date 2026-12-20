@@ -258,17 +258,16 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
         // Attached without a completed history read (e.g., seeded state or a
         // prior read error): read its stored rows now and stamp on success.
         const { ok } = await readResumedHistory(existing.sessionId);
+        if (get().sessionsBySpace[spacePath]?.sessionId !== existing.sessionId) {
+          return null;
+        }
         if (ok) {
-          set((state) =>
-            state.sessionsBySpace[spacePath]?.sessionId === existing.sessionId
-              ? {
-                  resumedForSpace: {
-                    ...state.resumedForSpace,
-                    [spacePath]: existing.sessionId,
-                  },
-                }
-              : {},
-          );
+          set((state) => ({
+            resumedForSpace: {
+              ...state.resumedForSpace,
+              [spacePath]: existing.sessionId,
+            },
+          }));
         }
         return existing;
       }
@@ -306,17 +305,19 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
           // here so a persisted session never renders blank and new after a
           // restart, and stamp `resumedForSpace` only once the read succeeds.
           const { ok } = await readResumedHistory(info.sessionId);
+          // If Clear or Promote removed this session while history was loading,
+          // do not stamp `resumedForSpace` and return `null` so any queued
+          // `sendPrompt` / `setConfigOption` does not target the deleted id.
+          if (get().sessionsBySpace[spacePath]?.sessionId !== info.sessionId) {
+            return null;
+          }
           if (ok) {
-            set((state) =>
-              state.sessionsBySpace[spacePath]?.sessionId === info.sessionId
-                ? {
-                    resumedForSpace: {
-                      ...state.resumedForSpace,
-                      [spacePath]: info.sessionId,
-                    },
-                  }
-                : {},
-            );
+            set((state) => ({
+              resumedForSpace: {
+                ...state.resumedForSpace,
+                [spacePath]: info.sessionId,
+              },
+            }));
           }
           return info;
         } catch (err) {

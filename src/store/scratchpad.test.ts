@@ -440,6 +440,11 @@ describe("useScratchpad", () => {
     vi.mocked(loadHistory).mockImplementationOnce(() => heldPage.promise);
 
     const ensurePromise = useScratchpad.getState().ensureSession("/space-a");
+    // A prompt queued on the cold start while history is still loading must not
+    // dispatch against the deleted session if Clear runs before the read settles.
+    const sendPromise = useScratchpad
+      .getState()
+      .sendPrompt("/space-a", "queued during load");
     await waitFor(() => {
       expect(useScratchpad.getState().sessionsBySpace["/space-a"]?.sessionId).toBe(
         "sp-race-clear",
@@ -448,8 +453,12 @@ describe("useScratchpad", () => {
 
     await useScratchpad.getState().clearSpace("/space-a");
     heldPage.resolve(historyPage(userRow("sp-race-clear", 1, "should stay deleted")));
-    await ensurePromise;
+    const ensured = await ensurePromise;
+    await sendPromise;
 
+    expect(ensured).toBeNull();
+    expect(mockSendPrompt).not.toHaveBeenCalled();
+    expect(useSessions.getState().messages["sp-race-clear"]).toBeUndefined();
     expect(useScratchpad.getState().sessionsBySpace["/space-a"]).toBeUndefined();
     expect(useScratchpad.getState().resumedHistory["sp-race-clear"]).toBeUndefined();
     expect(useScratchpad.getState().resumedForSpace["/space-a"]).toBeUndefined();
