@@ -16,6 +16,7 @@ import { useTasks } from "./tasks";
 import { destinationOf } from "./advanceAdvice";
 import { resetStores } from "../test/resetStores";
 import {
+  compactSession,
   getTask,
   listAgentDefinitionsForSpace,
   listSkills,
@@ -23,6 +24,7 @@ import {
   sendPrompt,
   startTaskSession,
   taskNumbers,
+  updateTaskSessionStage,
   workflowAdvanceAdvice,
   type AcpSessionUpdate,
   type AdvanceAdvice,
@@ -80,6 +82,8 @@ vi.mock("../lib/tauri", async () => {
     moveTask: vi.fn(),
     startTaskSession: vi.fn(),
     sendPrompt: vi.fn(),
+    compactSession: vi.fn().mockResolvedValue(undefined),
+    updateTaskSessionStage: vi.fn().mockResolvedValue(undefined),
     taskNumbers: vi.fn().mockResolvedValue([]),
     // THE CHAIN VERBS the settling turn reaches through `sendLaunchMessage` →
     // `advanceWorkflowChainOnSettle`. `workflowAdvanceAdvice` defaults to `unclaimed`
@@ -1092,4 +1096,127 @@ describe("consumeAdvanceAdvice — the claim's launch reservation", () => {
       CLAIM_CATALOGS(),
     );
   }
+});
+
+describe("consumeAdvanceAdvice — deferred keep/compact handoffs on non-launch turns", () => {
+  it("moves the card and reuses the session when a composer turn with a deferred `keep` mark_done settles", async () => {
+    claimCatalogs();
+    useSessions.getState().addSession(info("sess_keep"));
+    useSessions.getState().beginTurn("sess_keep");
+
+    answerOnce(advancing({ deferred: false, sessionMode: "keep" }));
+
+    consumeAdvanceAdvice(
+      "sess_keep",
+      claimFrame(advancing({ deferred: true, sessionMode: "keep" })),
+    );
+
+    // Mid-turn: nothing has moved or dispatched yet because the turn is still running.
+    expect(moveTask).not.toHaveBeenCalled();
+    expect(updateTaskSessionStage).not.toHaveBeenCalled();
+    expect(sendPrompt).not.toHaveBeenCalled();
+
+    // Turn settles from composer / queue / rewind / subagent follow-up (not sendLaunchMessage).
+    useSessions.getState().turnCompleted("sess_keep", "end_turn");
+
+    await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
+    expect(moveTask).toHaveBeenCalledWith(SPACE, "tsk_1", "implement");
+    expect(updateTaskSessionStage).toHaveBeenCalledWith("tsk_1", "sess_keep", "implement");
+    expect(compactSession).not.toHaveBeenCalled();
+    expect(startTaskSession).not.toHaveBeenCalled();
+    expect(vi.mocked(sendPrompt).mock.calls[0]![0]).toBe("sess_keep");
+  });
+
+  it("moves the card, compacts, and continues in the same session for a deferred `compact` mark_done", async () => {
+    claimCatalogs();
+    useSessions.getState().addSession(info("sess_compact"));
+    useSessions.getState().beginTurn("sess_compact");
+
+    answerOnce(advancing({ deferred: false, sessionMode: "compact" }));
+
+    consumeAdvanceAdvice(
+      "sess_compact",
+      claimFrame(advancing({ deferred: true, sessionMode: "compact" })),
+    );
+    useSessions.getState().turnCompleted("sess_compact", "end_turn");
+
+    await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
+    expect(moveTask).toHaveBeenCalledWith(SPACE, "tsk_1", "implement");
+    expect(updateTaskSessionStage).toHaveBeenCalledWith("tsk_1", "sess_compact", "implement");
+    expect(compactSession).toHaveBeenCalledWith("sess_compact", expect.any(String));
+    expect(startTaskSession).not.toHaveBeenCalled();
+    expect(vi.mocked(sendPrompt).mock.calls[0]![0]).toBe("sess_compact");
+  });
+
+  it("still advances when the rAF tool_call_update arrives AFTER turnCompleted on a non-launch turn", async () => {
+    claimCatalogs();
+    useSessions.getState().addSession(info("sess_late"));
+    useSessions.getState().beginTurn("sess_late");
+    useSessions.getState().turnCompleted("sess_late", "end_turn");
+
+    answerOnce(advancing({ deferred: false, sessionMode: "keep" }));
+
+    consumeAdvanceAdvice(
+      "sess_late",
+      claimFrame(advancing({ deferred: true, sessionMode: "keep" })),
+    );
+
+    await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
+    expect(moveTask).toHaveBeenCalledWith(SPACE, "tsk_1", "implement");
+    expect(updateTaskSessionStage).toHaveBeenCalledWith("tsk_1", "sess_late", "implement");
+    expect(startTaskSession).not.toHaveBeenCalled();
+  });
+
+  it("does NOT double-advance when a launch-owned turn receives a deferred claim", async () => {
+    claimCatalogs();
+    vi.mocked(startTaskSession).mockResolvedValueOnce(info("sess_launch"));
+    let settleTurn!: (reason: StopReason) => void;
+    vi.mocked(sendPrompt)
+      .mockImplementationOnce(
+        () => new Promise<StopReason>((resolve) => (settleTurn = resolve)),
+      )
+      .mockResolvedValueOnce("end_turn");
+
+    answerOnce(advancing({ deferred: false, sessionMode: "keep" }));
+
+    await launchTaskSession(SPACE, taskRow(), OUTER_DESTINATION, CLAIM_CATALOGS());
+
+    // Deferred claim arrives mid-turn on a launch-owned turn.
+    consumeAdvanceAdvice(
+      "sess_launch",
+      claimFrame(advancing({ deferred: true, sessionMode: "keep" })),
+    );
+
+    settleTurn("end_turn");
+
+    await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(2));
+    // `workflowAdvanceAdvice` is called once for Turn 1's settle and once for Turn 2's
+    // settle (which returns UNCLAIMED); `moveTask` is called once for OUTER_DESTINATION
+    // and once for `implement` — never twice for `implement`.
+    const implementMoves = vi
+      .mocked(moveTask)
+      .mock.calls.filter(([, , slug]) => slug === "implement");
+    expect(implementMoves).toHaveLength(1);
+    expect(updateTaskSessionStage).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not advance when a deferred claim's turn ends with cancelled instead of end_turn", async () => {
+    claimCatalogs();
+    useSessions.getState().addSession(info("sess_cancel"));
+    useSessions.getState().beginTurn("sess_cancel");
+
+    answerOnce(advancing({ deferred: false, sessionMode: "keep" }));
+
+    consumeAdvanceAdvice(
+      "sess_cancel",
+      claimFrame(advancing({ deferred: true, sessionMode: "keep" })),
+    );
+    useSessions.getState().turnCompleted("sess_cancel", "cancelled");
+
+    await vi.waitFor(() =>
+      expect(lines("sess_cancel").some((t) => t.includes("cancelled"))).toBe(true),
+    );
+    expect(moveTask).not.toHaveBeenCalled();
+    expect(sendPrompt).not.toHaveBeenCalled();
+  });
 });
