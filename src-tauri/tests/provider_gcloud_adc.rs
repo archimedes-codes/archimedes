@@ -224,7 +224,8 @@ async fn minting_a_token_never_writes_the_provider_auth_store() {
     let store_file = watched.join("archimedes/provider-auth.json");
     let before = watched_listing(watched.path());
 
-    let endpoint = mount_token_server("ya29.never-persisted").await.uri();
+    let _server = mount_token_server("ya29.never-persisted").await;
+    let endpoint = _server.uri();
     let minted =
         gcloud::token_for_paths(Some(&adc), &endpoint, TEST_TTL, &reqwest::Client::new()).await;
     assert_eq!(
@@ -321,7 +322,8 @@ async fn resolve_bearer_serves_the_minted_adc_token() {
     let _serial = adc_serial();
     let adc_dir = ScratchDir::in_env_temp("gcloud-adc-", "arm");
     let adc = scratch_adc(&adc_dir, "arm");
-    let endpoint = mount_token_server("ya29.arm-token").await.uri();
+    let _server = mount_token_server("ya29.arm-token").await;
+    let endpoint = _server.uri();
     let _override = install(AdcFileSource::Explicit(Some(adc)), Some(endpoint));
 
     let store_dir = ScratchDir::in_env_temp("gcloud-adc-", "store");
@@ -353,7 +355,8 @@ async fn the_gcloud_flag_enables_the_arm_on_an_api_key_row() {
     let _serial = adc_serial();
     let adc_dir = ScratchDir::in_env_temp("gcloud-adc-", "flag");
     let adc = scratch_adc(&adc_dir, "flag");
-    let endpoint = mount_token_server("ya29.flag-token").await.uri();
+    let _server = mount_token_server("ya29.flag-token").await;
+    let endpoint = _server.uri();
     let _override = install(AdcFileSource::Explicit(Some(adc)), Some(endpoint));
 
     let store_dir = ScratchDir::in_env_temp("gcloud-adc-", "store");
@@ -580,7 +583,8 @@ async fn the_adc_arm_runs_even_with_execute_helpers_false() {
     let _serial = adc_serial();
     let adc_dir = ScratchDir::in_env_temp("gcloud-adc-", "seed");
     let adc = scratch_adc(&adc_dir, "seed");
-    let endpoint = mount_token_server("ya29.seeded").await.uri();
+    let _server = mount_token_server("ya29.seeded").await;
+    let endpoint = _server.uri();
     let _override = install(AdcFileSource::Explicit(Some(adc)), Some(endpoint));
     let store_dir = ScratchDir::in_env_temp("gcloud-adc-", "store");
 
@@ -615,7 +619,8 @@ async fn token_discovers_the_adc_file_named_by_the_env_var() {
     let adc_dir = ScratchDir::in_env_temp("gcloud-adc-", "envvar");
     let adc = scratch_adc(&adc_dir, "envvar");
     let empty_home = ScratchDir::in_env_temp("gcloud-adc-", "home");
-    let endpoint = mount_token_server("ya29.from-env-var").await.uri();
+    let _server = mount_token_server("ya29.from-env-var").await;
+    let endpoint = _server.uri();
     // The override carries ONLY the endpoint: with `adc_file: None` in the
     // override... it would replace discovery, so instead install nothing and let
     // the env drive discovery (the endpoint override is what keeps this off the

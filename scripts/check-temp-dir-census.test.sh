@@ -334,11 +334,14 @@ after_count="$(count_entries "$base")"
 assert_eq "snapshot + verify create nothing in the base" "$before_count" "$after_count"
 assert_eq "and the census of a clean base is green" "0" "$status"
 
-# 13. `--self-test` exits 0 on a correct script AND leaves the REAL census base's
-#     entry count unchanged (it must plant only in a throwaway base outside it).
-real_base="$("$check_script" base)"
+# 13. `--self-test` exits 0 on a correct script AND leaves its resolved census
+#     base's entry count unchanged (scoped to an isolated `TMPDIR` so unrelated
+#     processes churning `/tmp` cannot cause false reds on a loaded dev box).
+selftest_base="$tmp_root/selftest-real-base"
+mkdir -p "$selftest_base"
+real_base="$(TMPDIR="$selftest_base" "$check_script" base)"
 real_before="$(count_entries "$real_base")"
-run_check --self-test
+TMPDIR="$selftest_base" run_check --self-test
 assert_eq "--self-test exits 0 on a correct script" "0" "$status"
 assert_contains "--self-test reports its cases" "ok" "$output"
 real_after="$(count_entries "$real_base")"

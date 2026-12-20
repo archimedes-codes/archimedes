@@ -124,18 +124,14 @@ pub async fn run_worker_inner(
     }
     let (outbound_tx, mut outbound_rx) = tokio::sync::mpsc::unbounded_channel::<Outbound>();
     let (mut core, _inbound_tx) = WorkerCore::new(outbound_tx, open_requester);
-    // The stdout writer (the two producers — the pump task and the main
-    // loop — serialized; the TOKIO `Stdout` (the async type — `io-std`
-    // feature) behind the `Mutex`).
+    // The stdout writer (the main loop and the crash-watch task serialized;
+    // the TOKIO `Stdout` behind the `Mutex`).
     let stdout = std::sync::Arc::new(tokio::sync::Mutex::new(tokio::io::stdout()));
-    // The pump task's completion signal (the `events_rx` channel
-    // closed — the loop task ended; a no-op: the `closed` / stdin-EOF
-    // conditions decide exit). An `mpsc` (NOT a oneshot — the `select!`
-    // arms must be re-pollable across loop iterations) + a guard flag
-    // (a closed + empty channel would otherwise fire the arm forever —
-    // the guard disables it after the first fire).
-    let (pump_done_tx, mut pump_done_rx) = tokio::sync::mpsc::channel(1);
-    let mut pump_done_tx = Some(pump_done_tx);
+    // The loop's event stream (`AgentSettled`, etc.) — polled in the SAME
+    // `select!` loop as `outbound_rx` (rather than in a separate racing task)
+    // so `outbound_rx` (`SinkFrame` / `agent_message_chunk`) is always drained
+    // BEFORE `AgentSettled` is written to stdout.
+    let mut events_rx: Option<tokio::sync::mpsc::UnboundedReceiver<_>> = None;
     // The crash-watch's normal-end signal (the `JoinHandle` resolved
     // `Ok(())` — the normal loop end, e.g. after `Close`; a no-op: the
     // `closed` / stdin-EOF conditions decide exit — do NOT exit on
@@ -143,7 +139,6 @@ pub async fn run_worker_inner(
     // `std::process::exit(1)`).
     let (crash_ok_tx, mut crash_ok_rx) = tokio::sync::mpsc::channel(1);
     let mut crash_ok_tx = Some(crash_ok_tx);
-    let mut pump_done = false;
     let mut crash_ok = false;
 
     // The per-session frame cursor (Fulcrum T1) — the `frameSeq` a later
@@ -188,6 +183,41 @@ pub async fn run_worker_inner(
     spawn_stdin_reader(std::io::stdin(), inbound_tx);
     loop {
         tokio::select! {
+            biased;
+            // `outbound_rx` is polled FIRST so `SinkFrame`s (e.g.
+            // `agent_message_chunk`) always reach stdout ahead of a
+            // causally-later `Outbound::Event` (`AgentSettled`).
+            frame = outbound_rx.recv() => {
+                match frame {
+                    Some(f) => {
+                        write_frame(&stdout, &frame_seq, &f).await;
+                    }
+                    None => break, // the core's sender is gone.
+                }
+            }
+            maybe_event = async {
+                events_rx
+                    .as_mut()
+                    .expect("guarded by events_rx.is_some()")
+                    .recv()
+                    .await
+            }, if events_rx.is_some() => {
+                match maybe_event {
+                    Some(event) => {
+                        // Drain any already-queued `SinkFrame`s before writing
+                        // the event: `outbound_tx` and `events_tx` are both
+                        // synchronous unbounded senders, so every chunk emitted
+                        // before `AgentSettled` is already in `outbound_rx`.
+                        while let Ok(f) = outbound_rx.try_recv() {
+                            write_frame(&stdout, &frame_seq, &f).await;
+                        }
+                        write_frame(&stdout, &frame_seq, &Outbound::Event { event }).await;
+                    }
+                    None => {
+                        events_rx = None;
+                    }
+                }
+            }
             // `mpsc::Receiver::recv` IS cancellation-safe (tokio's
             // `read_line` is NOT), so this arm may be dropped mid-poll
             // without losing a frame. `None` = the reader ended (the
@@ -210,41 +240,11 @@ pub async fn run_worker_inner(
                 if core.is_closed() {
                     break;
                 }
-                // The loop just came up (the `Start`): spawn the pump task
-                // (the `events_rx` moved out of the core) + the crash-watch
-                // task (the `JoinHandle` — a panic in a `tokio::spawn`'d
-                // task is otherwise SWALLOWED by tokio — surfaces only as a
-                // `JoinError`; without this watch a panicked loop would
-                // leave the Worker running forever with a dead loop — no
-                // exit code, no `on_crash`, the session hangs instead of
-                // stalling).
-                // One loop per Worker — the `Option` `take`s make the
-                // spawn-once provable (the compiler can't track the core's
-                // state across loop iterations).
-                if let Some((events_rx, task)) = core.take_pump() {
-                    let pump_stdout = stdout.clone();
-                    let pump_seq = frame_seq.clone();
-                    let pump_done_tx = pump_done_tx.take().expect(
-                        "the pump sender is taken once",
-                    );
-                    tokio::spawn(async move {
-                        let mut rx = events_rx;
-                        while let Some(event) = rx.recv().await {
-                            let frame = Outbound::Event { event };
-                            let line = stamp_outbound(&pump_seq, &frame);
-                            let mut w = pump_stdout.lock().await;
-                            if w.write_all(line.as_bytes()).await.is_err()
-                                || w.flush().await.is_err()
-                            {
-                                break; // stdout gone — the Supervisor is gone.
-                            }
-                        }
-                        // The task's end drops the `pump_done_tx` sender
-                        // (the `mpsc` channel closes — the `pump_done` arm
-                        // fires once; `drop` of the send future is the
-                        // clippy-clean no-op — the arm is a no-op anyway).
-                        drop(pump_done_tx.send(()));
-                    });
+                // The loop just came up (the `Start`): attach `events_rx` to
+                // this loop (no separate racing pump task) and spawn the
+                // crash-watch task so a loop panic surfaces as `WorkerError`.
+                if let Some((rx, task)) = core.take_pump() {
+                    events_rx = Some(rx);
                     let crash_stdout = stdout.clone();
                     let crash_seq = frame_seq.clone();
                     let crash_ok_tx = crash_ok_tx.take().expect(
@@ -252,31 +252,17 @@ pub async fn run_worker_inner(
                     );
                     tokio::spawn(async move {
                         match task.await {
-                            // `Ok(())` — the normal loop end (e.g. after
-                            // `Close`): a no-op signal (the `closed` /
-                            // stdin-EOF conditions decide exit — do NOT
-                            // exit on `Ok`).
                             Ok(()) => {
-                                // The task's end drops the `crash_ok_tx`
-                                // sender (the channel closes — the arm
-                                // fires once; `drop` of the send future is
-                                // the clippy-clean no-op — the arm is a
-                                // no-op anyway).
                                 drop(crash_ok_tx.send(()));
                             }
-                            // `Err` (a panic — the panic hook already
-                            // wrote the crash log): best-effort
-                            // `WorkerError` frame + a NON-ZERO exit (the
-                            // Supervisor sees the crash via the exit code
-                            // — the session stalls, the app lives).
                             Err(e) => {
                                 let frame = Outbound::WorkerError {
                                     code: "worker_panic".to_string(),
                                     message: e.to_string(),
                                     backtrace: None,
                                 };
-                                let line = stamp_outbound(&crash_seq, &frame);
                                 let mut w = crash_stdout.lock().await;
+                                let line = stamp_outbound(&crash_seq, &frame);
                                 let _ = w.write_all(line.as_bytes()).await;
                                 let _ = w.flush().await;
                                 std::process::exit(1);
@@ -287,25 +273,6 @@ pub async fn run_worker_inner(
                 if core.is_closed() {
                     break; // the `Close` — exit 0.
                 }
-            }
-            frame = outbound_rx.recv() => {
-                // The store / sink frames (the `IpcStore` /
-                // `IpcEventSink` / `IpcDispatcher` write them as the
-                // loop runs — NOT only after a `handle` returns).
-                match frame {
-                    Some(f) => {
-                        write_frame(&stdout, &frame_seq, &f).await;
-                    }
-                    None => break, // the core's sender is gone.
-                }
-            }
-            _ = pump_done_rx.recv(), if !pump_done => {
-                // The loop's event stream ended (the loop task ended —
-                // its `events` sender dropped). A no-op: the `closed`
-                // / stdin-EOF conditions decide exit. The guard
-                // disables the arm after the first fire (a closed +
-                // empty channel would otherwise fire it forever).
-                pump_done = true;
             }
             _ = crash_ok_rx.recv(), if !crash_ok => {
                 // The loop task ended NORMALLY (`Ok(())` — e.g. after
@@ -393,8 +360,13 @@ async fn write_frame(
     frame_seq: &std::sync::Arc<std::sync::atomic::AtomicU64>,
     frame: &Outbound,
 ) {
+    // Stamp INSIDE the stdout lock so wire order and `frameSeq` order cannot
+    // diverge even when the crash-watch task writes.
+    let mut w = stdout.lock().await;
     let line = stamp_outbound(frame_seq, frame);
-    write_line(stdout, &line).await;
+    if w.write_all(line.as_bytes()).await.is_err() || w.flush().await.is_err() {
+        eprintln!("worker: stdout write failed (the Supervisor is gone?)");
+    }
 }
 
 /// Write one outbound frame to stdout with NO `frameSeq` — the two

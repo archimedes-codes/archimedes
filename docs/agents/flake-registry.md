@@ -161,10 +161,16 @@ Two rules apply to every entry here:
   raced Shiki under load. Both the `it.each` casing test and the padded-whitespace sibling now
   `await waitFor(...)` on `pre.shiki`. (Historical note: previously flaked intermittently on the
   unhighlighted fallback.)
-- **`src-tauri/tests/worker_e2e.rs::subagent_dispatch_end_to_end_real_workers` flakes, is
-  undocumented elsewhere, and needs an owner — not a drive-by fix. STILL OPEN: the #122 guard
-  contradiction fixed in the engine does NOT close this entry (see the MECHANISM NOTE on the entry
-  below), because this test additionally asserts on CAPTURED TEXT.** It intermittently fails
+- **`src-tauri/tests/worker_e2e.rs::subagent_dispatch_end_to_end_real_workers` — FIXED (2026-12-20).**
+  Root cause (card #116): `crates/archimedes-codes-harness-worker/src/worker/mod.rs` spawned a
+  separate `pump` task reading `events_rx` (`AgentSettled`) that raced the main `select!` loop
+  reading `outbound_rx` (`SinkFrame` / `agent_message_chunk`) for `stdout.lock().await` (and
+  stamped `frameSeq` outside the lock). When `AgentSettled` reached stdout ahead of the queued
+  `SinkFrame`s, the Supervisor settled the child with an empty capture (`"the subagent settled
+  with no output"`). `events_rx` is now polled in the same `biased;` `select!` loop as
+  `outbound_rx` and drains `outbound_rx.try_recv()` before writing every `Outbound::Event`,
+  with `stamp_outbound` moved inside `stdout.lock().await`. (Historical observations preserved below.)
+  It intermittently failed
   `the subagent dispatch Completed (not Failed), got {"isError": true, "text": "subagent failed:
   the subagent settled with no output"}` — a real-worker spawn that settles before its output
   rendezvous. **Five observations were filed, one per OS leg — but only ONE of the five carries this
@@ -216,11 +222,9 @@ Two rules apply to every entry here:
   tests therefore redden at *different* assertions for different reasons on today's pin; do not
   replay the deny entry's inference chain against 0.12.11.
 - **`src-tauri/tests/worker_e2e.rs::the_definition_permission_deny_refuses_the_child_real_worker`
-  — STILL OPEN, and this entry's ORIGINAL DIAGNOSIS WAS WRONG. It is a load flake, but the mechanism
-  it was filed under is refuted; the real one is unexplained (card #116).** Read the mechanism note
-  at the bottom of this entry BEFORE re-running or investigating. **KEEP RE-RUNNING IT** — the
-  flakiness is real and unresolved; what changes is what you do after the re-run goes green.
-  It fails at `assert!(!sub_is_error, "the dispatch Completed (the refusal is inside the capture),
+  — FIXED (2026-12-20, same `worker/mod.rs` `outbound_rx` vs `events_rx` stdout race as the sibling entry above).**
+  (Historical investigation preserved below.)
+  It failed at `assert!(!sub_is_error, "the dispatch Completed (the refusal is inside the capture),
   got {sub_result:?}")` — the same real-worker rendezvous shape as `subagent_dispatch_end_to_end_real_workers`,
   in a different test, so the file has TWO flaky real-worker dispatch tests and fixing one will not
   fix the other. **Two observations, on two different OS legs — read the label per run, it is NOT one
@@ -552,8 +556,10 @@ Two rules apply to every entry here:
   path moved (in-tree, the engine now lives under `crates/archimedes-codes-harness-core/`). Same advice as the two above:
   re-run before investigating, and do not touch the 50/200 ms thresholds, which only moves the flake.
 - **`scripts/check-temp-dir-census.test.sh` case 13 (`--self-test leaves the real
-  census base unchanged`) reddens on a loaded Linux box, and the assertion is
-  correct.** Its metric is `count_entries` — `find /tmp -mindepth 1 -maxdepth 1`,
+  census base unchanged`) — FIXED (2026-12-20).** Scoped case 13's `--self-test` to a dedicated
+  `TMPDIR="$tmp_root/selftest-real-base"` so unrelated processes churning `/tmp` on a loaded dev
+  box cannot cause false reds while still proving `--self-test` leaves its resolved census base
+  unchanged. (Historical note preserved below.) Its metric is `count_entries` — `find /tmp -mindepth 1 -maxdepth 1`,
   **every** depth-1 entry, not just directories, so on a dev box it is in the
   hundreds (~729 measured here) rather than the ~130 a directory-only count gives.
   `/tmp` here is a **tmpfs** shared with everything else on the machine, so anything
@@ -574,9 +580,12 @@ Two rules apply to every entry here:
   step gets — this test passes with OR without `closed_stdin`."* So its pass/fail depends on the
   inherited handle, and the behaviour proof lives in the `execute_tool` test that re-execs the
   binary with a real pipe. Re-run before investigating.
-- **`src-tauri/tests/provider_gcloud_adc.rs` flakes under concurrent load — this file names it once
-  already, but only as a source-text-lint MOVE HAZARD (the "Moving a file between the two packages"
-  bullet below), never as a flake — and it needs an owner, not a drive-by fix.** Two of its
+- **`src-tauri/tests/provider_gcloud_adc.rs` — FIXED (2026-12-20).** Five tests (including
+  `resolve_bearer_serves_the_minted_adc_token`) dropped their `wiremock::MockServer` handle at
+  the semicolon (`mount_token_server(...).await.uri()`), recycling the pooled server and erasing
+  its mounted token mocks mid-test (the exact `wiremock` 0.6.5 pool hazard fixed in `lever::notify`
+  by `5c2bc66c`). All five sites now keep `_server` alive for the duration of the test.
+  (Historical evidence preserved below.) Two of its
   tests intermittently fail with
   `left: None` where an ADC-minted bearer was expected: `env_override_beats_the_provider_flag`
   (`assertion \`left == right\` failed: an unrecognised env value defers to the provider flag`,
