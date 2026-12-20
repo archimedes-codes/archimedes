@@ -3,10 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   consumeAdvanceAdvice,
   hasPendingClaim,
+  hasTrackedSessionState,
   launchTaskSession,
   resetTaskLaunchInFlight,
   type TaskLaunchCatalogs,
 } from "./taskLaunch";
+import { isDeferredSettleInFlight } from "../lib/deferredSettleState";
 import type { TaskLaunchDestination } from "../lib/taskPrompt";
 import { useSessions } from "./sessions";
 import { useTasks } from "./tasks";
@@ -83,6 +85,7 @@ vi.mock("../lib/tauri", async () => {
     startTaskSession: vi.fn(),
     sendPrompt: vi.fn(),
     compactSession: vi.fn().mockResolvedValue(undefined),
+    deleteSession: vi.fn().mockResolvedValue(undefined),
     updateTaskSessionStage: vi.fn().mockResolvedValue(undefined),
     taskNumbers: vi.fn().mockResolvedValue([]),
     // THE CHAIN VERBS the settling turn reaches through `sendLaunchMessage` →
@@ -1218,5 +1221,85 @@ describe("consumeAdvanceAdvice — deferred keep/compact handoffs on non-launch 
     );
     expect(moveTask).not.toHaveBeenCalled();
     expect(sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("holds the deferred-settle reservation synchronously across async reads until settle finishes", async () => {
+    claimCatalogs();
+    let resolveTask!: (row: TaskRow | null) => void;
+    vi.mocked(getTask).mockImplementationOnce(
+      () => new Promise<TaskRow | null>((resolve) => (resolveTask = resolve)),
+    );
+
+    useSessions.getState().addSession(info("sess_guard"));
+    useSessions.getState().beginTurn("sess_guard");
+
+    answerOnce(advancing({ deferred: false, sessionMode: "keep" }));
+    consumeAdvanceAdvice(
+      "sess_guard",
+      claimFrame(advancing({ deferred: true, sessionMode: "keep" })),
+    );
+
+    expect(isDeferredSettleInFlight("sess_guard")).toBe(false);
+    // Turn settles: `beginDeferredSettle` must fire SYNCHRONOUSLY before `getTask` yields,
+    // so `composerLocked` never drops to false between `turnCompleted` and the handoff.
+    useSessions.getState().turnCompleted("sess_guard", "end_turn");
+    expect(isDeferredSettleInFlight("sess_guard")).toBe(true);
+    expect(sendPrompt).not.toHaveBeenCalled();
+
+    resolveTask(taskRow());
+    await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(isDeferredSettleInFlight("sess_guard")).toBe(false));
+    expect(moveTask).toHaveBeenCalledWith(SPACE, "tsk_1", "implement");
+    expect(vi.mocked(sendPrompt).mock.calls[0]![0]).toBe("sess_guard");
+  });
+
+  it("holds the deferred-settle reservation synchronously on the late-rAF path and clears it in finally", async () => {
+    claimCatalogs();
+    let resolveTask!: (row: TaskRow | null) => void;
+    vi.mocked(getTask).mockImplementationOnce(
+      () => new Promise<TaskRow | null>((resolve) => (resolveTask = resolve)),
+    );
+
+    useSessions.getState().addSession(info("sess_late_guard"));
+    useSessions.getState().beginTurn("sess_late_guard");
+    useSessions.getState().turnCompleted("sess_late_guard", "end_turn");
+
+    answerOnce(advancing({ deferred: false, sessionMode: "keep" }));
+    consumeAdvanceAdvice(
+      "sess_late_guard",
+      claimFrame(advancing({ deferred: true, sessionMode: "keep" })),
+    );
+
+    // Reserved synchronously inside `consumeAdvanceAdvice` before `getTask` resolves.
+    expect(isDeferredSettleInFlight("sess_late_guard")).toBe(true);
+    expect(sendPrompt).not.toHaveBeenCalled();
+
+    resolveTask(taskRow());
+    await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(isDeferredSettleInFlight("sess_late_guard")).toBe(false));
+  });
+
+  it("evicts per-session tracking entries when a session is closed or deleted", async () => {
+    useSessions.getState().addSession(info("sess_close"));
+    useSessions.getState().beginTurn("sess_close");
+    consumeAdvanceAdvice(
+      "sess_close",
+      claimFrame(advancing({ deferred: true, sessionMode: "keep" })),
+    );
+    expect(hasTrackedSessionState("sess_close")).toBe(true);
+
+    useSessions.getState().handleSessionClosed("sess_close", "user");
+    expect(hasTrackedSessionState("sess_close")).toBe(false);
+
+    useSessions.getState().addSession(info("sess_delete"));
+    useSessions.getState().beginTurn("sess_delete");
+    consumeAdvanceAdvice(
+      "sess_delete",
+      claimFrame(advancing({ deferred: true, sessionMode: "keep" })),
+    );
+    expect(hasTrackedSessionState("sess_delete")).toBe(true);
+
+    await useSessions.getState().deleteSession("sess_delete");
+    expect(hasTrackedSessionState("sess_delete")).toBe(false);
   });
 });

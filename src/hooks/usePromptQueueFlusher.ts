@@ -1,6 +1,7 @@
 import type { RefObject } from "react";
 import { describeIpcError } from "../lib/ipcError";
 import { readAttachmentAsBase64, releaseAttachment } from "../lib/chatAttachments";
+import { isDeferredSettleInFlight } from "../lib/deferredSettleState";
 import { useSessions } from "../store/sessions";
 import { useQueuedPrompts } from "../store/queuedPrompts";
 import type { SendTextImages, UseChatPromptDispatchResult } from "./useChatPromptDispatch";
@@ -86,7 +87,13 @@ export function usePromptQueueFlusher(args: UsePromptQueueFlusherArgs): void {
     // send already in flight owns this session, and a **Flush** must not race it
     // into a second `send_prompt` (the harness's `pending_turn` claim is atomic
     // and refuses the loser).
-    if (!sessionId || sendingSessionsRef.current.has(sessionId)) return;
+    if (
+      !sessionId ||
+      sendingSessionsRef.current.has(sessionId) ||
+      isDeferredSettleInFlight(sessionId)
+    ) {
+      return;
+    }
     const entry = useQueuedPrompts.getState().takeHead(sessionId);
     // `undefined` covers an empty queue AND a queue whose every live entry is
     // `failed` or under edit — `takeHead` skips those rather than blocking the

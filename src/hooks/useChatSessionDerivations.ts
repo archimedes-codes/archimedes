@@ -1,7 +1,11 @@
-import { useMemo } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { useSessions } from "../store/sessions";
 import { useInteractive, type InteractiveRequestData } from "../store/interactive";
 import type { Message } from "../lib/sessionTypes";
+import {
+  isDeferredSettleInFlight,
+  subscribeDeferredSettle,
+} from "../lib/deferredSettleState";
 import {
   anchoredAskRequestIds,
   classifyInteractiveRequests,
@@ -134,10 +138,15 @@ export function useChatSessionDerivations() {
   const agentStateForLock = useInteractive((s) =>
     activeSessionId ? s.agentState[activeSessionId] : undefined,
   );
+  const deferredSettleInFlight = useSyncExternalStore(
+    subscribeDeferredSettle,
+    () => (activeSessionId ? isDeferredSettleInFlight(activeSessionId) : false),
+  );
   const lock = composerLockDerivations({
     agentState: agentStateForLock,
     inTurn: inTurnLock,
     compacting,
+    deferredSettle: deferredSettleInFlight,
   });
   // The history-pagination slice (issue #135 §3, final increment). The
   // `history[sessionId]` entry and the `loadOlderHistory` action are read

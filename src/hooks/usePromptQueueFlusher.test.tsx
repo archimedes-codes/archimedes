@@ -17,6 +17,11 @@ import {
   deferred,
   waitForCatalog,
 } from "../test/chatStreamFixtures";
+import {
+  beginDeferredSettle,
+  clearDeferredSettleState,
+  endDeferredSettle,
+} from "../lib/deferredSettleState";
 import { usePromptQueueFlusher } from "./usePromptQueueFlusher";
 import type { UseChatPromptDispatchResult } from "./useChatPromptDispatch";
 
@@ -188,6 +193,7 @@ beforeEach(() => {
   // reaches a store must reset it — the suite never runs shuffled and
   // order-dependent store leakage is the documented failure mode.
   resetStores();
+  clearDeferredSettleState();
 });
 
 describe("usePromptQueueFlusher — the Flush: the queue drains when the Session goes idle", () => {
@@ -677,6 +683,77 @@ describe("usePromptQueueFlusher — the Flush: the queue drains when the Session
     // The stack is `null` when there is nothing queued — no empty band above
     // the composer.
     expect(screen.queryByTestId("queue-rows")).toBeNull();
+  });
+
+  it("does not flush a queued prompt while a deferred mark_done settle is in flight, and flushes once it clears without starting a new turn", async () => {
+    seedLiveSession();
+    render(<ChatStream />);
+    await waitForCatalog(listSkills);
+
+    act(() => {
+      useSessions.getState().beginTurn("s1");
+    });
+    enqueue("queued follow-up", { id: "q-deferred" });
+
+    // Simulate `carryOutDeferredSettle` acquiring the reservation synchronously
+    // inside `turnCompleted` before yielding to `getTask` / `listSkills`.
+    act(() => {
+      beginDeferredSettle("s1");
+      useSessions.getState().turnCompleted("s1", "end_turn");
+    });
+    await flush();
+
+    // Queued prompt must NOT flush while the deferred settle is in flight.
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(queue("s1").map((e) => e.id)).toEqual(["q-deferred"]);
+
+    // Once the deferred settle clears without launching a new turn, the falling
+    // edge of `composerLocked` fires and flushes the queued prompt normally.
+    act(() => {
+      endDeferredSettle("s1");
+    });
+
+    await waitFor(() =>
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "queued follow-up"),
+    );
+    expect(queue("s1")[0]).toMatchObject({ id: "q-deferred", leaving: "sent" });
+  });
+
+  it("keeps a queued prompt held across a deferred keep/compact handoff until the handoff turn completes", async () => {
+    seedLiveSession();
+    render(<ChatStream />);
+    await waitForCatalog(listSkills);
+
+    act(() => {
+      useSessions.getState().beginTurn("s1");
+    });
+    enqueue("after handoff", { id: "q-after-handoff" });
+
+    // Turn settles into a deferred settle reservation.
+    act(() => {
+      beginDeferredSettle("s1");
+      useSessions.getState().turnCompleted("s1", "end_turn");
+    });
+    await flush();
+    expect(sendPrompt).not.toHaveBeenCalled();
+
+    // Deferred settle launches a `keep` handoff (`beginTurn` before `endDeferredSettle`).
+    act(() => {
+      useSessions.getState().beginTurn("s1");
+      endDeferredSettle("s1");
+    });
+    await flush();
+    // Still held while the handoff turn is in flight.
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(queue("s1").map((e) => e.id)).toEqual(["q-after-handoff"]);
+
+    // Handoff turn settles: now the queued prompt flushes.
+    act(() => {
+      useSessions.getState().turnCompleted("s1", "end_turn");
+    });
+    await waitFor(() =>
+      expect(sendPrompt).toHaveBeenCalledWith("s1", "after handoff"),
+    );
   });
 });
 

@@ -1,4 +1,5 @@
 import { sendPrompt, type StopReason } from "../lib/tauri";
+import { isDeferredSettleInFlight } from "../lib/deferredSettleState";
 import { useSessions } from "./sessions";
 import { useInteractive } from "./interactive";
 import { useQueuedPrompts } from "./queuedPrompts";
@@ -31,6 +32,7 @@ function isParentBusy(parentSessionId: string): boolean {
   return (
     Boolean(s.inTurn[parentSessionId]) ||
     Boolean(s.compacting[parentSessionId]) ||
+    isDeferredSettleInFlight(parentSessionId) ||
     agentState === "working" ||
     agentState === "blocked"
   );

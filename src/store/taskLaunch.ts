@@ -23,6 +23,11 @@ import type {
   TaskRow,
   WorkflowGraphDto,
 } from "../lib/tauri";
+import {
+  beginDeferredSettle,
+  clearDeferredSettleState,
+  endDeferredSettle,
+} from "../lib/deferredSettleState";
 import { useSessions } from "./sessions";
 import { useTasks } from "./tasks";
 // The move arm a launch with no board slice needs (D19). The MODE is passed to the
@@ -281,8 +286,20 @@ const turnStartCostUsd = new Map<string, number | null>();
  *  to settle. */
 const deferredClaims = new Map<string, DeferredSettleClaim>();
 
+function evictSessionTracking(sessionId: string): void {
+  sessionTurnSeq.delete(sessionId);
+  launchOwnedTurn.delete(sessionId);
+  turnStartCostUsd.delete(sessionId);
+  deferredClaims.delete(sessionId);
+}
+
 useSessions.subscribe((state, prev) => {
   if (state.inTurn === prev.inTurn) return;
+  for (const sessionId of Object.keys(prev.inTurn)) {
+    if (!(sessionId in state.inTurn)) {
+      evictSessionTracking(sessionId);
+    }
+  }
   for (const sessionId of Object.keys(state.inTurn)) {
     const now = state.inTurn[sessionId];
     const was = prev.inTurn[sessionId];
@@ -321,6 +338,17 @@ export function hasPendingClaim(taskId: string): boolean {
   return pendingClaims.has(taskId);
 }
 
+/** Test-only: whether any per-session deferred-settle tracking map holds an entry
+ *  for `sessionId` (used to verify eviction when a session is closed or deleted). */
+export function hasTrackedSessionState(sessionId: string): boolean {
+  return (
+    sessionTurnSeq.has(sessionId) ||
+    launchOwnedTurn.has(sessionId) ||
+    turnStartCostUsd.has(sessionId) ||
+    deferredClaims.has(sessionId)
+  );
+}
+
 /** Test-only: clear the in-flight guard and the pending-claim registry (a module `Set` and
  *  `Map` are not store state). */
 export function resetTaskLaunchInFlight(): void {
@@ -330,6 +358,7 @@ export function resetTaskLaunchInFlight(): void {
   launchOwnedTurn.clear();
   turnStartCostUsd.clear();
   deferredClaims.clear();
+  clearDeferredSettleState();
 }
 
 /** The destination column this Space actually has, and what to write.
@@ -1294,6 +1323,10 @@ async function carryOutDeferredSettle(
   reason: StopReason,
   pending: DeferredSettleClaim,
 ): Promise<void> {
+  // Reserve synchronously BEFORE the first `await` so `composerLocked` stays true
+  // (blocking `usePromptQueueFlusher`, composer sends, and subagent follow-ups) while
+  // task/catalog/advice reads are in flight.
+  beginDeferredSettle(sessionId);
   try {
     const task = await getTask(pending.taskId);
     if (task === null) {
@@ -1333,6 +1366,8 @@ async function carryOutDeferredSettle(
         "The auto-advance chain could not be checked, so the card was left where it " +
           `is — ${describeIpcError(err)}`,
       );
+  } finally {
+    endDeferredSettle(sessionId);
   }
 }
 
