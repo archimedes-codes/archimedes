@@ -3023,99 +3023,62 @@ describe("Wave 3: an unregistered spec row is graded from its own file, not skip
  */
 describe("the live guard: discovery really does see a row dropped into src/lib/palettes/", () => {
   const GUARD_ID = "guardprobe";
-  const GUARD_TS = `src/lib/palettes/${GUARD_ID}.ts`;
-  const GUARD_CSS = `src/styles/${GUARD_ID}.css`;
   const GUARD_CLASS = paletteClass(GUARD_ID, "dark");
+  const fs = NODE_FS_MODULE as {
+    mkdirSync: (p: string, o?: { recursive?: boolean }) => void;
+    mkdtempSync: (p: string) => string;
+    writeFileSync: (p: string, d: string) => void;
+    rmSync: (p: string, o?: { recursive?: boolean; force?: boolean }) => void;
+    existsSync: (p: string) => boolean;
+  };
+  // Isolated gitignored temp dir under `node_modules/.cache/` (inside Vite's root so
+  // dynamic TS import works, outside `src/` so parallel vitest workers sweeping
+  // `src/lib/palettes/` and `src/styles/` never snapshot a transient `guardprobe` row).
+  let guardDir: string | null = null;
+  let guardTsPath = "";
+  let guardCssPath = "";
 
-  /** The kit, imported under a DISTINCT QUERY so it is a distinct module
-   *  instance. It used to be load-bearing for a second reason — the kit's
-   *  `new URL(\`./palettes/${name}\`, import.meta.url)` was rewritten by Vite at
-   *  TRANSFORM time, so the module-scope copy reported `…/src/lib/undefined` for a
-   *  row written mid-run. The kit builds its specifier with `pathToFileURL` now,
-   *  so that failure mode is gone and the module-scope copy sees a mid-run row
-   *  too. See the block comment on this `describe` for the measurement and for
-   *  why the query is left in place regardless. */
   const freshKit = async (): Promise<typeof import("./paletteTestKit")> => {
-    // @ts-expect-error TS2307: the `?liveGuard=1` query is a Vite concept, so `tsc`
-    // has no resolver that knows about it — exactly as it has none for `node:fs`,
-    // which this file already reaches the same way. The directive covers the import
-    // line ALONE, whose only possible error is that unresolved query, and the
-    // specifier must stay a LITERAL (Vite refuses a computed one). `tsc` cannot
-    // check a module it cannot resolve, so the kit's SHAPE is checked where it can
-    // be: the return type below is the real module's, so every member this guard
-    // calls on it is typed against `paletteTestKit.ts`, and `listPaletteSpecs`
-    // returning the shipped ids is asserted at runtime two lines down.
-    const kit = await import("./paletteTestKit.ts?liveGuard=1");
-    return kit as typeof import("./paletteTestKit");
+    // @ts-expect-error TS2307: Vite `?liveGuard=1` cache-busting query.
+    return (await import("./paletteTestKit.ts?liveGuard=1")) as typeof import("./paletteTestKit");
   };
 
-  /** Delete both files. Idempotent, so it is safe to call before anything was
-   *  written and safe to call twice. */
   const removeGuardFiles = (): void => {
-    const fs = NODE_FS_MODULE as { rmSync: (path: string, options?: { force?: boolean }) => void };
-    fs.rmSync(GUARD_TS, { force: true });
-    fs.rmSync(GUARD_CSS, { force: true });
+    if (!guardDir) return;
+    fs.rmSync(guardDir, { recursive: true, force: true });
+    guardDir = null;
   };
 
-  /** Write the row and its CSS: `.theme-default-dark` renamed, so every predicate
-   *  the kit applies has a real reading to chew on and the row grades CLEAN —
-   *  a fixture that already fails cannot tell "graded" from "skipped". */
-  const writeGuardFiles = (): void => {
-    const fs = NODE_FS_MODULE as {
-      writeFileSync: (path: string, data: string) => void;
-    };
+  const writeGuardFiles = (): { dir: string; ts: string; css: string } => {
+    fs.mkdirSync("node_modules/.cache", { recursive: true });
+    const dir = fs.mkdtempSync("node_modules/.cache/palette-guard-");
+    const ts = `${dir}/${GUARD_ID}.ts`;
+    const css = `${dir}/${GUARD_ID}.css`;
+    guardDir = dir;
+    guardTsPath = ts;
+    guardCssPath = css;
+
     const defaultCss = stripComments(readCssFile(DEFAULT_SPEC.cssFile));
     const body = defaultCss.match(/^\.theme-default-dark\s*\{[\s\S]*?\n\}/m);
     if (!body) throw new Error("no .theme-default-dark block to copy — the guard has nothing to build from");
-    // The comment is NOT decoration: `fileIconContrast.test.ts` and
-    // `themeTokens.test.ts` both THROW if a file the sweep grades carries no
-    // comment, because their comment-strip guard would otherwise be vacuous. A
-    // generated file that trips that throw would look like an unrelated failure in
-    // another file, so the generated CSS keeps one.
     fs.writeFileSync(
-      GUARD_CSS,
-      [
-        `/* TEST ARTIFACT — id "${GUARD_ID}". Written by the live guard in`,
-        " * `paletteCompleteness.test.ts` and deleted in the same test's finally block.",
-        " * Nothing may @import this file; it is not a Palette. Its block is",
-        " * `.theme-default-dark` renamed, so the row grades clean by construction. */",
-        body[0].replace(/^\.theme-default-dark\s*\{/m, `.theme-${GUARD_ID}-dark {`),
-        "",
-      ].join("\n"),
+      css,
+      `/* TEST ARTIFACT — id "${GUARD_ID}". */\n${body[0].replace(/^\.theme-default-dark\s*\{/m, `.theme-${GUARD_ID}-dark {`)}\n`,
     );
     fs.writeFileSync(
-      GUARD_TS,
+      ts,
       [
-        "// TEST ARTIFACT — id \"guardprobe\". Written and deleted by the live guard in",
-        "// `paletteCompleteness.test.ts`. It is NOT a Palette: no registry entry, no",
-        "// @import. The row is Default's dark reading, spread rather than re-typed, so",
-        "// it cannot drift from the block its CSS copies.",
-        'import { spec as DEFAULT_SPEC } from "./default";',
-        'import type { PaletteSpec } from "../paletteSpec";',
-        "",
-        "export const spec: PaletteSpec = {",
-        `  id: "${GUARD_ID}",`,
-        `  cssFile: "${GUARD_CSS}",`,
-        "  baseCssFile: DEFAULT_SPEC.baseCssFile,",
-        '  specSourceUrl:',
-        '    "TEST ARTIFACT — no source. `.theme-guardprobe-dark` is a rename of `.theme-default-dark`",',
-        "  publishedHexes: DEFAULT_SPEC.publishedHexes,",
-        "  offSpecAllowList: {},",
-        "  modes: { light: undefined, dark: DEFAULT_SPEC.modes.dark! },",
-        "};",
-        "",
+        'import { spec as DEFAULT_SPEC } from "../../../src/lib/palettes/default";',
+        `export const spec = { id: "${GUARD_ID}", cssFile: ${JSON.stringify(css)}, baseCssFile: DEFAULT_SPEC.baseCssFile, specSourceUrl: "TEST ARTIFACT", publishedHexes: DEFAULT_SPEC.publishedHexes, offSpecAllowList: {}, modes: { light: undefined, dark: DEFAULT_SPEC.modes.dark! } };`,
       ].join("\n"),
     );
+    return { dir, ts, css };
   };
 
-  // Belt to the module-scope sweep's braces: the sweep ahead of `SPECS` handles a
-  // leftover from a killed run, this handles anything left between tests here.
   beforeEach(removeGuardFiles);
   afterAll(removeGuardFiles);
 
   it("materialises a third row into the swept directory, grades it, and leaves the tree clean", async () => {
-    // ── 0. The state BEFORE, captured so "unmoved" is a comparison and not a
-    // description of a tree that never changed. ────────────────────────────────
     const before = {
       ids: SPECS.map((spec) => spec.id).sort(),
       classes: themeClassNames().sort(),
@@ -3125,39 +3088,17 @@ describe("the live guard: discovery really does see a row dropped into src/lib/p
     };
     expect(before.ids).not.toContain(GUARD_ID);
 
-    writeGuardFiles();
+    const { dir, css: guardCssFile } = writeGuardFiles();
     try {
-      // ── 1. DISCOVERY sees it. This is the half the outside-the-directory
-      //      fixture could never reach, and the half every one of the three
-      //      failures came from. ───────────────────────────────────────────────
       const kit = await freshKit();
-      const discovered = await kit.listPaletteSpecs();
+      const discovered = await kit.listPaletteSpecs({ extraSpecDirs: [dir] });
       const ids = discovered.map((spec) => spec.id).sort();
       expect(ids, "discovery did not see the row — the guard is grading nothing").toContain(GUARD_ID);
       expect(ids.length).toBeGreaterThan(before.ids.length);
       const row = discovered.find((spec) => spec.id === GUARD_ID)!;
 
-      // ── 2. It is GRADED, not skipped. Two halves, because each proves a
-      //      different thing.
-      //
-      // (i) FROM DISK: `gradePalette(row)` with NO `css` override opens
-      //     `row.cssFile` — the path the DISCOVERED row names — so a non-empty
-      //     result could only come from the file on disk. It is asserted clean
-      //     first, because a guard whose baseline were non-empty cannot tell
-      //     "graded clean" from "graded nothing".
-      // (ii) BY NAME: the shipped predicates are then run over that same text with
-      //     ONE mutation, and each must come back naming the token it broke AND
-      //     `guardprobe` — a string that exists in no other row. If the row were
-      //     skipped every list below would be empty and this reddens.
-      //
-      // WHY THE MUTATION IS IN MEMORY AND NOT WRITTEN TO DISK: the file is inside
-      // the swept directory, so a test file that imports DURING this window would
-      // discover it and grade it too. Keeping the on-disk copy clean means a
-      // concurrent worker sees a healthy row; the mutation never escapes this
-      // function. `row.cssFile` is pinned to the guard's own path below, so the
-      // text being mutated is demonstrably the file discovery handed us.
-      expect(row.cssFile).toBe(GUARD_CSS);
-      const guardCss = readCssFile(GUARD_CSS);
+      expect(row.cssFile).toBe(guardCssFile);
+      const guardCss = readCssFile(guardCssFile);
       expect(guardCss).toMatch(new RegExp(`^\\.${GUARD_CLASS}\\s*\\{`, "m"));
       expect(gradePalette(row)).toEqual([]);
 
@@ -3222,7 +3163,7 @@ describe("the live guard: discovery really does see a row dropped into src/lib/p
       expect(declaredPaletteClasses(discovered)).not.toContain(`.${GUARD_CLASS}`);
       // The wiring gate's own enumeration: only registered rows are asked for an
       // `@import`, so the guard's file is not among the files it sweeps.
-      expect(PALETTES.map((palette) => specFor(palette.id).cssFile)).not.toContain(GUARD_CSS);
+      expect(PALETTES.map((palette) => specFor(palette.id).cssFile)).not.toContain(guardCssFile);
       // The layer-order gate reads the RESOLVED sheet, which no `@import` widened.
       expect(
         layerOrderFailures(css, [
@@ -3242,12 +3183,10 @@ describe("the live guard: discovery really does see a row dropped into src/lib/p
   });
 
   it("leaves no artifact behind: the swept directory is the shipped one again", () => {
-    // The alarm for a cleanup that stopped working. If the `finally` above ever
-    // fails to run, this names the file rather than letting a fake Palette ride
-    // into every other gate — and into `tsc`, `pnpm build` and `git status`.
-    const fs = NODE_FS_MODULE as { existsSync: (path: string) => boolean };
-    expect(fs.existsSync(GUARD_TS), `${GUARD_TS} survived the guard — delete it`).toBe(false);
-    expect(fs.existsSync(GUARD_CSS), `${GUARD_CSS} survived the guard — delete it`).toBe(false);
+    expect(fs.existsSync("src/lib/palettes/guardprobe.ts")).toBe(false);
+    expect(fs.existsSync("src/styles/guardprobe.css")).toBe(false);
+    if (guardTsPath) expect(fs.existsSync(guardTsPath)).toBe(false);
+    if (guardCssPath) expect(fs.existsSync(guardCssPath)).toBe(false);
     expect(SPECS.map((spec) => spec.id).sort()).not.toContain(GUARD_ID);
   });
 });

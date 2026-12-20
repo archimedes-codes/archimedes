@@ -299,12 +299,12 @@ export const isResolvable = (
 
 /** The spec-data file names, sorted. Filtered to a lowercase identifier so a
  *  stray helper file in the directory cannot be imported as a spec. */
-const specFileNames = (): string[] => {
+const specFileNames = (dir = SPEC_DIR): string[] => {
   let entries: string[];
   try {
-    entries = readdirSync(SPEC_DIR, { encoding: "utf8" });
+    entries = readdirSync(dir, { encoding: "utf8" });
   } catch {
-    throw new Error(`${SPEC_DIR} does not exist — every Palette ships a spec-data row`);
+    throw new Error(`${dir} does not exist — every Palette ships a spec-data row`);
   }
   return entries.filter((n) => /^[a-z][a-z0-9-]*\.ts$/.test(n)).sort();
 };
@@ -345,61 +345,65 @@ export const skippedSpecFiles = (): VanishedPath[] => sweep.skipped();
  * silent skip — a spec that quietly failed to load would leave its Palette
  * ungraded, which is the failure mode this file exists to close.
  */
-export const listPaletteSpecs = async (): Promise<PaletteSpec[]> => {
+export const listPaletteSpecs = async (options?: {
+  extraSpecDirs?: readonly string[];
+}): Promise<PaletteSpec[]> => {
+  const dirs = [SPEC_DIR, ...(options?.extraSpecDirs ?? [])];
   const specs: PaletteSpec[] = [];
-  for (const name of specFileNames()) {
-    // An ABSOLUTE `file:` URL built from the repo-relative path, NOT
-    // `new URL(\`./palettes/${name}\`, import.meta.url)`. The latter looks like the
-    // natural spelling and it is a platform trap: Vite rewrites a computed
-    // specifier's static part at TRANSFORM time to a glob key that is
-    // ROOT-ABSOLUTE (`/src/lib/palettes/ayu.ts`), and what that resolves to then
-    // depends on the host OS. Against a POSIX base it lands on
-    // `file:///src/lib/palettes/ayu.ts`, which Vite's own resolver maps back to
-    // the project root, so it loads and the hazard is invisible. Against a
-    // Windows base the drive survives the resolution —
-    // `file:///D:/a/archimedes/archimedes/…` + `/src/lib/…` →
-    // `file:///D:/src/lib/palettes/ayu.ts` — no resolver maps that, and every
-    // gate that sweeps the directory dies at import. Measured on CI's
-    // `windows-latest` leg, where it took down five palette files at once.
-    //
-    // `pathToFileURL` over `SPEC_DIR` sidesteps the whole class: the path is
-    // already repo-relative and every test here runs at the repo root, the same
-    // assumption `readdirSync(SPEC_DIR)` above makes, so listing and import agree
-    // by construction on every platform. It also drops the stale-glob failure
-    // mode this used to depend on — the specifier is no longer something a
-    // transform-time glob can miss.
-    const href = pathToFileURL(`${SPEC_DIR}/${name}`).href;
-    // Through the sweep reader, so a row that another worker DELETED between
-    // `specFileNames()` and here is skipped and recorded rather than blowing up a
-    // sibling gate. The distinction `listedModule` draws is the one this function
-    // must keep: a module that EXISTS and fails to load is still a hard error
-    // (see the header above), and so is its STALE-GLOB case. That case can no
-    // longer arise from THIS specifier — `pathToFileURL` is not something a
-    // transform-time glob can miss — but `listedModule` keeps the check, because
-    // `sourceSweep.test.ts` drives it directly and a sweep that skips a file it
-    // can see is the silent-green this whole mechanism exists to prevent. Only a
-    // row that is genuinely gone is skipped.
-    const mod = await sweep.listedModule<Record<string, unknown>>(
-      href,
-      `${SPEC_DIR}/${name}`,
-    );
-    if (mod === null) continue;
-    const candidate = mod["spec"];
-    if (candidate === undefined || typeof candidate !== "object" || candidate === null) {
-      throw new Error(
-        `${SPEC_DIR}/${name} exports no \`spec\` object — a spec-data file must \`export const spec: PaletteSpec\``,
+  for (const dir of dirs) {
+    for (const name of specFileNames(dir)) {
+      const filePath = `${dir}/${name}`;
+      // An ABSOLUTE `file:` URL built from the path, NOT
+      // `new URL(\`./palettes/${name}\`, import.meta.url)`. The latter looks like the
+      // natural spelling and it is a platform trap: Vite rewrites a computed
+      // specifier's static part at TRANSFORM time to a glob key that is
+      // ROOT-ABSOLUTE (`/src/lib/palettes/ayu.ts`), and what that resolves to then
+      // depends on the host OS. Against a POSIX base it lands on
+      // `file:///src/lib/palettes/ayu.ts`, which Vite's own resolver maps back to
+      // the project root, so it loads and the hazard is invisible. Against a
+      // Windows base the drive survives the resolution —
+      // `file:///D:/a/archimedes/archimedes/…` + `/src/lib/…` →
+      // `file:///D:/src/lib/palettes/ayu.ts` — no resolver maps that, and every
+      // gate that sweeps the directory dies at import. Measured on CI's
+      // `windows-latest` leg, where it took down five palette files at once.
+      //
+      // `pathToFileURL` over `filePath` sidesteps the whole class: listing and import
+      // agree by construction on every platform. It also drops the stale-glob failure
+      // mode this used to depend on — the specifier is no longer something a
+      // transform-time glob can miss.
+      const href = pathToFileURL(filePath).href;
+      // Through the sweep reader, so a row that another worker DELETED between
+      // `specFileNames()` and here is skipped and recorded rather than blowing up a
+      // sibling gate. The distinction `listedModule` draws is the one this function
+      // must keep: a module that EXISTS and fails to load is still a hard error
+      // (see the header above), and so is its STALE-GLOB case. That case can no
+      // longer arise from THIS specifier — `pathToFileURL` is not something a
+      // transform-time glob can miss — but `listedModule` keeps the check, because
+      // `sourceSweep.test.ts` drives it directly and a sweep that skips a file it
+      // can see is the silent-green this whole mechanism exists to prevent. Only a
+      // row that is genuinely gone is skipped.
+      const mod = await sweep.listedModule<Record<string, unknown>>(
+        href,
+        filePath,
       );
+      if (mod === null) continue;
+      const candidate = mod["spec"];
+      if (candidate === undefined || typeof candidate !== "object" || candidate === null) {
+        throw new Error(
+          `${filePath} exports no \`spec\` object — a spec-data file must \`export const spec: PaletteSpec\``,
+        );
+      }
+      const spec = candidate as PaletteSpec;
+      if (typeof spec.id !== "string" || spec.id.length === 0) {
+        throw new Error(`${filePath} has a spec with no \`id\``);
+      }
+      if (spec.id !== name.replace(/\.ts$/, "")) {
+        throw new Error(
+          `${filePath} declares id "${spec.id}" — the file name and the id must agree, or discovery and the registry disagree about which Palette a row grades`,
+        );
+      }
+      specs.push(spec);
     }
-    const spec = candidate as PaletteSpec;
-    if (typeof spec.id !== "string" || spec.id.length === 0) {
-      throw new Error(`${SPEC_DIR}/${name} has a spec with no \`id\``);
-    }
-    if (spec.id !== name.replace(/\.ts$/, "")) {
-      throw new Error(
-        `${SPEC_DIR}/${name} declares id "${spec.id}" — the file name and the id must agree, or discovery and the registry disagree about which Palette a row grades`,
-      );
-    }
-    specs.push(spec);
   }
   return specs;
 };

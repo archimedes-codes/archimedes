@@ -255,11 +255,15 @@ describe("CodeBlock language casing (a ```TypeScript fence is highlighted)", () 
       // The same technique as the tsx/jsx tests: Shiki's OWN `<pre>` (a
       // descendant — in the fallback branch the `<pre>` IS the body element and
       // there is no `shiki` class anywhere) with its inline paper colour and
-      // token spans. A regression to the catch-and-fall-back path fails HERE.
-      const pre = body!.querySelector("pre.shiki");
-      expect(pre, "the fence rendered the unhighlighted fallback").not.toBeNull();
-      expect(pre!.getAttribute("style") ?? "").toContain("background-color");
-      expect(pre!.querySelector("span")).not.toBeNull();
+      // token spans. Wait for Shiki's async `codeToHtml` effect to settle —
+      // `code-block-header` renders synchronously on mount before highlighting
+      // finishes, so reading `pre.shiki` synchronously races Shiki under load.
+      await waitFor(() => {
+        const pre = body!.querySelector("pre.shiki");
+        expect(pre, "the fence rendered the unhighlighted fallback").not.toBeNull();
+        expect(pre!.getAttribute("style") ?? "").toContain("background-color");
+        expect(pre!.querySelector("span")).not.toBeNull();
+      });
       expect(document.querySelector("pre.shiki")).not.toBeNull();
     },
   );
@@ -275,7 +279,9 @@ describe("CodeBlock language casing (a ```TypeScript fence is highlighted)", () 
     expect(header.querySelector("svg")?.getAttribute("class") ?? "").toContain(
       "text-file-ts",
     );
-    expect(header.parentElement?.querySelector("pre.shiki")).not.toBeNull();
+    await waitFor(() => {
+      expect(header.parentElement?.querySelector("pre.shiki")).not.toBeNull();
+    });
   });
 });
 

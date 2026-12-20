@@ -278,17 +278,41 @@ describe("resolveReasoningStreamingSummary", () => {
   it("is O(last line), not O(whole text) — the summary runs on every render of the streaming trigger while the thinking text grows unboundedly", () => {
     const line = "x".repeat(1000);
     const small = `a\nb\n${line}`; // ~1KB
-    const big = `y\n`.repeat(500_000) + line; // ~1MB, SAME last line
-    const timeIt = (s: string) => {
-      const t0 = performance.now();
-      for (let i = 0; i < 10; i++) resolveReasoningStreamingSummary(s);
-      return performance.now() - t0;
-    };
-    // A `replace`+`split` over the whole text makes the 1MB input orders of
-    // magnitude slower than the 1KB one (~1000x); a backwards line scan is
-    // ~equal (same last line, ~1-10x under load). The threshold is deliberately
-    // lenient (50) so wall-clock noise under load can't flake it, while a
-    // whole-text regression (~1000x) still fails it with a 20x margin.
-    expect(timeIt(big) / Math.max(0.001, timeIt(small))).toBeLessThan(50);
+    const big = `${"y\n".repeat(500_000)}${line}`; // ~1MB, SAME last line
+
+    // Deterministic algorithmic check instead of wall-clock timing (which flaked
+    // under full-suite load and GC pauses): an O(last line) backwards scan must
+    // neither split/replace the whole string nor touch the 1MB prefix via charCodeAt.
+    const splitSpy = vi.spyOn(String.prototype, "split");
+    const replaceSpy = vi.spyOn(String.prototype, "replace");
+    const charCodeSpy = vi.spyOn(String.prototype, "charCodeAt");
+    let smallRes: ReturnType<typeof resolveReasoningStreamingSummary>;
+    let bigRes: ReturnType<typeof resolveReasoningStreamingSummary>;
+    let smallCalls = 0;
+    let bigCalls = 0;
+    let splitCalls = 0;
+    let replaceCalls = 0;
+    try {
+      smallRes = resolveReasoningStreamingSummary(small);
+      smallCalls = charCodeSpy.mock.calls.length;
+
+      charCodeSpy.mockClear();
+      bigRes = resolveReasoningStreamingSummary(big);
+      bigCalls = charCodeSpy.mock.calls.length;
+      splitCalls = splitSpy.mock.calls.length;
+      replaceCalls = replaceSpy.mock.calls.length;
+    } finally {
+      splitSpy.mockRestore();
+      replaceSpy.mockRestore();
+      charCodeSpy.mockRestore();
+    }
+
+    expect(smallRes).toEqual({ key: "4", text: line });
+    expect(bigRes).toEqual({ key: String(1_000_000), text: line });
+    expect(splitCalls).toBe(0);
+    expect(replaceCalls).toBe(0);
+    // Same last line → exact same character-scan work regardless of prefix size.
+    expect(bigCalls).toBe(smallCalls);
+    expect(bigCalls).toBeLessThan(5_000);
   });
 });

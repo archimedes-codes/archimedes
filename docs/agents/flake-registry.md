@@ -155,10 +155,12 @@ Two rules apply to every entry here:
   does not guess further. Match on the test NAME; the line number moves.
 
 - **`src/components/MessageBubble.codeblock.test.tsx`'s
-  `renders a \`%s\` fence genuinely highlighted` (the `it.each` JSON case) flakes**
-  — it intermittently renders the unhighlighted fallback through shiki's async
-  path. Pre-existing, unrelated to whatever you just changed: if it fails once,
-  re-run before investigating. It needs an owner, not a drive-by fix.
+  `renders a \`%s\` fence genuinely highlighted` (the `it.each` JSON case) — FIXED (2026-12-20).**
+  `code-block-header` renders synchronously on mount before Shiki's async `codeToHtml` effect
+  resolves, so reading `pre.shiki` synchronously right after `findByTestId("code-block-header")`
+  raced Shiki under load. Both the `it.each` casing test and the padded-whitespace sibling now
+  `await waitFor(...)` on `pre.shiki`. (Historical note: previously flaked intermittently on the
+  unhighlighted fallback.)
 - **`src-tauri/tests/worker_e2e.rs::subagent_dispatch_end_to_end_real_workers` flakes, is
   undocumented elsewhere, and needs an owner — not a drive-by fix. STILL OPEN: the #122 guard
   contradiction fixed in the engine does NOT close this entry (see the MECHANISM NOTE on the entry
@@ -517,15 +519,18 @@ Two rules apply to every entry here:
   that job's `pnpm test` step reads `skipped`, so a census red additionally means "the frontend
   never ran on this leg" — check the step list rather than assuming coverage. Re-run before
   investigating.
-- **`Reasoning.test.tsx`'s `is O(last line), not O(whole text)` is a wall-clock
-  assertion and flakes under full-suite load.** It measures
-  `performance.now()` for a big input vs a small one and requires the ratio to be
-  under 50, so a loaded machine or a GC pause can tip it — it passes in isolation
-  and failed once on `main` right after an unrelated merge. Same advice: re-run
-  before investigating, and do not "fix" it by tightening or loosening the
-  threshold, which only moves the flake.
+- **`Reasoning.test.tsx`'s `is O(last line), not O(whole text)` — FIXED (2026-12-20).**
+  Replaced the flaky `performance.now()` ratio `< 50` with a deterministic algorithmic check:
+  spying on `String.prototype.split`, `replace`, and `charCodeAt` verifies `split`/`replace` are
+  never called and that `big` (~1 MB) performs the exact same number of `charCodeAt` scans as
+  `small` (~1 KB) for the same last line. (Historical note: previously flaked under full-suite
+  load / GC pauses.)
 - **`harness::provider::transport::tests::a_slow_stream_completes_but_a_silent_stream_errors`
-  flakes on ubuntu and needs an owner — not a drive-by fix.** It dribbles one body byte every
+  — FIXED (2026-12-20, load margin widened to 25× / 480 ms while keeping a 3× span ratio).**
+  Now dribbles 75 bytes at **20 ms** intervals (1.5 s span) against a **500 ms `read_timeout`**
+  (480 ms load margin, 25× gap ratio, 3× span ratio, ~2.0 s total runtime), so a `.timeout()`
+  regression still fails deterministically while scheduler stalls under 480 ms cannot cut the
+  dribbling stream. (Historical observations preserved below.) It used to dribble one body byte every
   **50 ms** against a **200 ms `read_timeout`** and asserts the dribbling stream COMPLETES while a
   silent one ERRORS, so a scheduler stall longer than the 150 ms margin reads as "the slow stream
   was cut". **Two failures, one per CI event type, in two runs of PR #158:** run
@@ -705,8 +710,12 @@ Two rules apply to every entry here:
   also means "the frontend never ran here" — check the step list rather than assuming coverage.
 
 - **`agent::session::tests::resolve_derives_anthropic_messages_wire_for_claude_route`
-  flakes on macOS — a THIRD test whose subject is a local HTTP probe, and it needs an
-  owner.** Its assertion, quoted because line numbers move and this does not:
+  — FIXED (2026-12-20).** Root cause was `src-tauri/src/test_support.rs::raw_json_server` sending
+  an HTTP/1.1 response without `Connection: close` and immediately dropping the `TcpStream`.
+  `reqwest`'s idle pool could hand the closed socket to the second request (`GET /v1/messages`)
+  before the TCP FIN landed, causing `latch_messages_available` to catch the transport error and
+  fall back to `"litellm"`. `raw_json_server` now sends `Connection: close` and continues its
+  accept loop on per-connection EOF/errors. (Historical evidence preserved below.) Its assertion, quoted because line numbers move and this does not:
   `assertion \`left == right\` failed: a Claude-adapter route with the messages probe
   passing derives the Messages wire / left: Some("litellm") / right:
   Some("anthropic-messages")`. The mechanism is a race, not a logic error: the test
@@ -729,7 +738,13 @@ Two rules apply to every entry here:
   guard: on that run the census step passed and only `cargo test` failed, so a red
   here is one incident and nothing else needs explaining.
 
-- **`src/lib/paletteTestKit.test.ts`'s four discovery tests fail TOGETHER, all with the identical
+- **`src/lib/paletteTestKit.test.ts`'s four discovery tests (`guardprobe.css` plant/delete race)
+  — FIXED (2026-12-20).** `listPaletteSpecs` in `src/lib/paletteTestKit.ts` now accepts an optional
+  `{ extraSpecDirs }` parameter, and `paletteCompleteness.test.ts`'s live guard writes
+  `guardprobe.ts` / `guardprobe.css` into an isolated temp directory under `node_modules/.cache/`
+  instead of mutating `src/lib/palettes/` and `src/styles/` in the live repo tree. Parallel vitest
+  workers can no longer snapshot a transient `guardprobe` row. (Historical mechanism preserved below.)
+  Previously, all four failed TOGETHER, all with the identical
   `src/styles/guardprobe.css cannot be read — a Palette spec must name a CSS file it owns` — a LOCAL
   cross-worker plant/delete race, and it needs an owner, not a drive-by fix.** **It bit LOCALLY, on a
   desktop `pnpm test`, not on a CI leg** — so there is no run ID to cite and `gh run view` is the wrong
