@@ -21,7 +21,8 @@ use uuid::Uuid;
 use super::rows::{stage_row_from, STAGE_COLUMNS};
 use super::stages::seed_default_stages;
 use super::workflow_v2_mirror::{
-    ensure_workflow_edges_seeded_on, sync_stage_mirror_on, sync_stages_pointing_at_action_on,
+    ensure_workflow_edges_seeded_on, sync_stage_mirror_on, sync_stage_mirrors_for_replacement_on,
+    sync_stages_pointing_at_action_on,
 };
 use super::{BoardError, Db, FieldPatch, StageRow};
 
@@ -956,10 +957,7 @@ impl Db {
             )?;
         }
 
-        let stages = load_stages_on(&tx, space_path)?;
-        for s in &stages {
-            sync_stage_mirror_on(&tx, space_path, &s.slug)?;
-        }
+        sync_stage_mirrors_for_replacement_on(&tx, space_path)?;
 
         // COMMITTED BEFORE the guard is dropped, and the drop is not optional: the
         // mutex is not reentrant, so `get_workflow_graph` below acquires it again. An

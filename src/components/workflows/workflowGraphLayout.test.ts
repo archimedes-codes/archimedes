@@ -6,8 +6,16 @@ import {
   deriveWorkflowStageOrder,
   edgeIdOf,
   layoutWorkflowGraph,
+  type WorkflowV2GraphInput,
 } from "./workflowGraphLayout";
-import type { StageDto, StageWithTasks, TaskCardView, TaskRow } from "../../lib/tauri";
+import type {
+  StageDto,
+  StageWithTasks,
+  TaskCardView,
+  TaskRow,
+  WorkflowActionDto,
+  WorkflowEdgeDto,
+} from "../../lib/tauri";
 
 /**
  * The workflow graph's LAYOUT — columns in, positioned nodes and edges out.
@@ -718,6 +726,163 @@ describe("layoutWorkflowGraph — degenerate input", () => {
     expect(edges.map((e) => e.id)).toEqual([edgeIdOf("doing", "done")]);
   });
 });
+
+describe(
+  "layoutWorkflowGraph — the inspected document order: explicit [] vs NULL on Archive",
+  () => {
+    /* This block is the DOCUMENT-ORDER SPECIALIZATION of the generic `[]`/`NULL`
+     * behaviour pinned in "the edges (ADR 0099's three answers)" and
+     * "an INFERRED edge looks unlike a DRAWN one" above — not a newly discovered
+     * layout distinction. The fixture is the inspected `ralph-full` workflow's
+     * shape: `backlog, research, approved, doing, done, archive (sortOrder 5),
+     * worktree (sortOrder 6)`, with a v2 chain `done -> sequence -> archive`.
+     *
+     * WHY EVERY COLUMN GETS AN EXPLICIT sortOrder: the shared `column()` helper
+     * defaults `sortOrder` to `["backlog","todo","doing","done"].indexOf(slug)`,
+     * which is `-1` for `research`, `approved`, `archive` and `worktree`. The
+     * ADR 0099 fallback reads `sortOrder + 1`, so a `-1`-defaulted `archive` would
+     * fall back to the column at sortOrder `0` — and the NULL case could then
+     * pass for the WRONG reason (an edge to `backlog`, not the inferred
+     * `archive -> worktree` the fixture exists to pin). Every column here therefore
+     * carries its real document-order `sortOrder` explicitly.
+     *
+     * The v2 literals are built INLINE in this block: the file's `v2Edge` helper is
+     * scoped to the `deriveWorkflowStageOrder` describes below and is not reusable
+     * here. `WorkflowEdgeDto`/`WorkflowActionDto` are the wire types the canvas
+     * actually loads, so the fixture exercises the same unified layout path.
+     *
+     * Archive has NO outgoing v2 source edge — it is only a TARGET of the
+     * `sequence -> archive` edge. Its legacy `nextSlugs` is therefore the only
+     * thing that could draw a line out of it, and that is exactly the `[]` vs
+     * `NULL` distinction under test. These are PURE-LAYOUT CONTROLS: the Rust
+     * storage tests are the authority for the actual `[]` -> `NULL` transition;
+     * nothing here claims to reproduce that transition end-to-end or to prove the
+     * original vanished-window lifecycle fixed. */
+
+    const documentColumns = (archiveNextSlugs: string[] | null): StageWithTasks[] => [
+      column("backlog", { sortOrder: 0, nextSlugs: null }),
+      column("research", { sortOrder: 1, nextSlugs: null }),
+      column("approved", { sortOrder: 2, nextSlugs: null }),
+      column("doing", { sortOrder: 3, nextSlugs: null }),
+      column("done", { sortOrder: 4, nextSlugs: null }),
+      column("archive", { sortOrder: 5, nextSlugs: archiveNextSlugs }),
+      column("worktree", { sortOrder: 6, nextSlugs: null }),
+    ];
+
+    // The document's v2 action/edge shape, as DTOs. Archive is a target only.
+    const documentV2Graph = (): WorkflowV2GraphInput => {
+      const sequenceAction: WorkflowActionDto = {
+        id: "act_sequence",
+        spacePath: SPACE,
+        kind: "sequence",
+        label: "Then",
+        configJson: "{}",
+        positionX: null,
+        positionY: null,
+      };
+      const edge = (
+        id: string,
+        sourceKind: "stage" | "action",
+        sourceId: string,
+        sourcePort: string,
+        targetKind: "stage" | "action",
+        targetId: string,
+        sortOrder: number,
+      ): WorkflowEdgeDto => ({
+        id,
+        spacePath: SPACE,
+        sourceKind,
+        sourceId,
+        sourcePort,
+        targetKind,
+        targetId,
+        sortOrder,
+        auto: false,
+        outcome: null,
+        sessionMode: "new",
+      });
+      return {
+        actions: [sequenceAction],
+        edges: [
+          // Stage chain through the document order.
+          edge("e_backlog_research", "stage", "backlog", "out", "stage", "research", 0),
+          edge("e_research_approved", "stage", "research", "out", "stage", "approved", 1),
+          edge("e_approved_doing", "stage", "approved", "out", "stage", "doing", 2),
+          edge("e_doing_done", "stage", "doing", "out", "stage", "done", 3),
+          // done -> sequence -> archive. Archive has no outgoing v2 source edge.
+          edge("e_done_sequence", "stage", "done", "out", "action", "act_sequence", 4),
+          edge("e_sequence_archive", "action", "act_sequence", "1", "stage", "archive", 5),
+        ],
+      };
+    };
+
+    const expectFiniteCoordinates = (nodes: { id: string; position: { x: number; y: number } }[]) => {
+      for (const node of nodes) {
+        expect(Number.isFinite(node.position.x), `${node.id} x`).toBe(true);
+        expect(Number.isFinite(node.position.y), `${node.id} y`).toBe(true);
+      }
+    };
+
+    it("with archive.nextSlugs = [] draws NO legacy archive -> worktree edge and marks Archive a dead end", () => {
+      // THE CONFIGURED-EMPTY CASE. `[]` is a person's decision that the column leads
+      // nowhere; with the document's `worktree` at sortOrder 6 sitting one past
+      // `archive`'s 5, a layout that treated `[]` as unconfigured would infer exactly
+      // the `archive -> worktree` edge the fix exists to suppress.
+      const { nodes, edges } = layoutWorkflowGraph(
+        documentColumns([]),
+        documentV2Graph(),
+      );
+
+      expect(
+        edges.some((e) => e.source === "archive" && e.target === "worktree"),
+        "a legacy archive -> worktree edge must not be inferred from []",
+      ).toBe(false);
+      // No edge of any kind leaves Archive: it has no outgoing v2 source edge either.
+      expect(edges.some((e) => e.source === "archive")).toBe(false);
+      const archiveNode = nodes.find((n) => n.id === "archive")!;
+      expect(archiveNode.data.deadEnd).toBe(true);
+
+      // The v2 chain is still drawn: done -> sequence -> archive, and every node
+      // (stages AND the action node) gets a finite coordinate.
+      expect(
+        edges.some(
+          (e) => e.source === "done" && e.target === "act_sequence",
+        ),
+      ).toBe(true);
+      expect(
+        edges.some(
+          (e) => e.source === "act_sequence" && e.target === "archive",
+        ),
+      ).toBe(true);
+      expectFiniteCoordinates(nodes);
+    });
+
+    it("with archive.nextSlugs = null keeps the implicit archive -> worktree fallback, classed and dashed", () => {
+      // THE UNCONFIGURED CASE, otherwise IDENTICAL to the case above: the only
+      // difference between the two fixtures is which of `[]` and `null` Archive's
+      // `nextSlugs` holds. `null` means "no opinion", so the ADR 0099 fallback to
+      // the column at sortOrder + 1 (worktree, at 6) draws an edge — and that edge
+      // must be visibly marked as INFERRED, not pixel-identical to a stored one.
+      const { nodes, edges } = layoutWorkflowGraph(
+        documentColumns(null),
+        documentV2Graph(),
+      );
+
+      const inferred = edges.find(
+        (e) => e.source === "archive" && e.target === "worktree",
+      );
+      expect(inferred, "the NULL fallback must draw archive -> worktree").toBeTruthy();
+      expect(inferred!.className).toBe("workflow-edge-implicit");
+      expect(inferred!.style).toMatchObject({ strokeDasharray: expect.any(String) });
+      expect(String(inferred!.style!.strokeDasharray).length).toBeGreaterThan(0);
+      // The fallback source is unconfigured, so Archive is NOT a dead end here —
+      // the paired assertion to the `[]` case.
+      expect(nodes.find((n) => n.id === "archive")!.data.deadEnd).toBe(false);
+
+      expectFiniteCoordinates(nodes);
+    });
+  },
+);
 
 describe("deriveWorkflowStageOrder — Tasks board order follows the workflow graph", () => {
   it("places a newly wired middle stage (Worktree) in topological order and keeps Archive last", () => {
