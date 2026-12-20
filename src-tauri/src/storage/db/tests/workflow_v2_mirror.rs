@@ -34,12 +34,13 @@
 //! `graph_mirrored` flag, read through
 //! [`super::support::raw_scalar`]. The `[]` state is never created by a raw
 //! write; it is written by `set_stage_next(space, slug, &[], &[])`, the same
-//! call the frontend makes. The `stage`, `edge`, and `sequence_action` helpers
-//! stay local to this child rather than moving into `support.rs`: their bodies
-//! are identical to the copies in [`super::workflow_v2`], and the duplicates are
-//! kept local only to avoid churning a sibling file during this fix — the
-//! fixtures do NOT differ between the two children, and sharing them into
-//! `support.rs` would churn unrelated workflow fixtures.
+//! call the frontend makes. The `stage` and `edge` helpers stay local to this
+//! child rather than moving into `support.rs`: their bodies are identical to the
+//! copies in [`super::workflow_v2`], and the duplicates are kept local only to
+//! avoid churning a sibling file during this fix. The `sequence_action` helper is
+//! this child's own `WorkflowActionInput` literal, with no counterpart helper in
+//! [`super::workflow_v2`]; sharing these fixtures into `support.rs` would churn
+//! unrelated workflow fixtures.
 
 use crate::storage::db::workflow_v2::{
     WorkflowActionInput, WorkflowEdgeInput, ACTION_KIND_SEQUENCE, SESSION_MODE_NEW,

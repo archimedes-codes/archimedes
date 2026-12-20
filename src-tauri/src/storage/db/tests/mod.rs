@@ -7,8 +7,7 @@
 //! child has a production sibling of the same name. `support` holds the fixtures
 //! several subjects share — the raw-SQL probes and the legacy-schema fixtures.
 //!
-//! THREE PRODUCTION SIBLINGS HAVE NO SAME-NAMED TEST CHILD, and MEASURED AT THIS
-//! HEAD the diff is bigger than either paragraph below claims.
+//! THREE PRODUCTION SIBLINGS HAVE NO SAME-NAMED TEST CHILD, measured at this HEAD.
 //!
 //! ONE of them is ADR 0113's own named case rather than a gap: `db/stages.rs` is
 //! mirrored by a PAIR, [`stage_lifecycle`] and [`stage_setters`].
@@ -18,7 +17,9 @@
 //! `DbError`/`BoardError`/`HostToolError` declarations with no test child of the
 //! same name, their coverage arriving through the children that exercise the
 //! verbs they describe. `external_harness.rs` is the sessions harness-binding
-//! subject, covered through the sessions and lever children. The count of
+//! subject: its round-trip pin is inline in `external_harness.rs`, while the
+//! lever child covers only the dirty-marker half; `tests/sessions.rs` does not
+//! cover this subject. The count of
 //! unmatched production names was therefore never stable — it was `1` (`stages`)
 //! until a production sibling shipped with no child, and #262 moving
 //! `db/scratchpad.rs`'s tests OUT of an inline `#[cfg(test)]` module into

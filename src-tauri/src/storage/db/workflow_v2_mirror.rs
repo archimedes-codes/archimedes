@@ -23,7 +23,8 @@
 //!    read `stages` and not `workflow_edges`. The replacement entry point walks the
 //!    WHOLE graph: a stage with outgoing edges derives its mirror from them, and an
 //!    edge-less stage's stored mirror is PRESERVED VERBATIM with only
-//!    `graph_mirrored = 1` stamped — see `replace_workflow_graph`'s policy.
+//!    `graph_mirrored = 1` stamped — see
+//!    [`sync_stage_mirrors_for_replacement_on`]'s policy.
 //!  - **stages → edges** ([`ensure_workflow_edges_seeded_on`]): a lazy migration,
 //!    gated on `stages.graph_mirrored`, for a Space that predates v2. It runs ONCE
 //!    per Space and the first graph write retires it.
