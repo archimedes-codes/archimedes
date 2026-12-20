@@ -157,22 +157,19 @@ Two rules apply to every entry here:
 
 - **`src/components/MessageBubble.codeblock.test.tsx`'s
   `renders a \`%s\` fence genuinely highlighted` (the `it.each` JSON case) and its highlighted-body/paper
-  siblings — FIXED (2026-12-20).**
-  `code-block-header` renders synchronously on mount before Shiki's async `codeToHtml` effect
-  resolves, so reading `pre.shiki` synchronously right after `findByTestId("code-block-header")`
-  raced Shiki under load. Every highlighted-body/paper assertion now waits on the current
-  Shiki output and re-queries the body inside `waitFor`, because highlighting replaces the
-  fallback `<pre>` with a `<div>` and detaches nodes captured earlier. The unknown-language
-  fallback assertion remains synchronous: `bogus` deterministically takes the fallback path.
-  (Historical note: previously flaked intermittently on the unhighlighted fallback.)
+  siblings — DEFERRED / STILL OPEN.**
+  The proposed Shiki race cleanup was removed from this PR; `src/components/MessageBubble.codeblock.test.tsx`
+  is restored to `origin/main`, so the original test coverage remains and no Shiki race fix is claimed
+  in the final diff. (Historical note: previously flaked intermittently on the unhighlighted fallback.)
 - **`src-tauri/tests/worker_e2e.rs::subagent_dispatch_end_to_end_real_workers` — DEFERRED / STILL OPEN.**
   The proposed worker output-ordering fix was removed from this PR during scope reduction.
   `crates/archimedes-codes-harness-worker/src/worker/mod.rs` is restored to `origin/main`;
   the separate deferred temp-census and palette-discovery entries below likewise have
   `scripts/check-temp-dir-census.test.sh`, `src/lib/paletteTestKit.ts`, and
-  `src/lib/paletteCompleteness.test.ts` restored to `origin/main`. None of those deferred
-  files matches `467330f4` (that revision also changed them), and no worker/API, census,
-  or palette fix is claimed here. The earlier biased select/drain variant is not retained.
+  `src/lib/paletteCompleteness.test.ts` restored to `origin/main`. All deferred
+  files are restored to `origin/main`; no worker/API, census, palette,
+  MessageBubble, or Reasoning fix is claimed here. The earlier biased select/drain
+  variant is not retained.
   The original pump-task race remains a candidate mechanism, not a landed fix.
   (Historical observations preserved below.)
   It intermittently failed
@@ -227,7 +224,9 @@ Two rules apply to every entry here:
   tests therefore redden at *different* assertions for different reasons on today's pin; do not
   replay the deny entry's inference chain against 0.12.11.
 - **`src-tauri/tests/worker_e2e.rs::the_definition_permission_deny_refuses_the_child_real_worker`
-  — DEFERRED / STILL OPEN.** The proposed worker output-ordering fix was removed from this PR; no worker fix is claimed for this entry. (Historical investigation preserved below.)
+  — DEFERRED / STILL OPEN.** The proposed worker output-ordering fix was removed from this PR; `worker/mod.rs`
+  is restored to `origin/main`, and `src-tauri/tests/worker_e2e.rs` is restored to `origin/main` as well.
+  No worker fix is claimed for this entry. (Historical investigation preserved below.)
   It failed at `assert!(!sub_is_error, "the dispatch Completed (the refusal is inside the capture),
   got {sub_result:?}")` — the same real-worker rendezvous shape as `subagent_dispatch_end_to_end_real_workers`,
   in a different test, so the file has TWO flaky real-worker dispatch tests and fixing one will not
@@ -527,21 +526,19 @@ Two rules apply to every entry here:
   that job's `pnpm test` step reads `skipped`, so a census red additionally means "the frontend
   never ran on this leg" — check the step list rather than assuming coverage. Re-run before
   investigating.
-- **`Reasoning.test.tsx`'s `is O(last line), not O(whole text)` — FIXED (2026-12-20).**
-  Replaced the flaky `performance.now()` ratio `< 50` with a deterministic algorithmic check:
-  spying on `String.prototype.split`, `replace`, and `charCodeAt` verifies `split`/`replace` are
-  never called and that `big` (~1 MB) performs the exact same number of `charCodeAt` scans as
-  `small` (~1 KB) for the same last line. (Historical note: previously flaked under full-suite
-  load / GC pauses.)
+- **`Reasoning.test.tsx`'s `is O(last line), not O(whole text)` — DEFERRED / STILL OPEN.**
+  The proposed deterministic algorithmic check was removed from this PR; `src/components/Reasoning.test.tsx`
+  is restored to `origin/main`, so the original wall-clock assertion and its load/GC sensitivity remain.
+  No Reasoning test fix is claimed in the final diff.
 - **`harness::provider::transport::tests::a_slow_stream_completes_but_a_silent_stream_errors`
   — FIXED (2026-12-20, load margin widened to 25× while keeping a 3× span ratio).**
   Now dribbles 75 bytes at **20 ms** intervals (1.5 s span) against a **500 ms `read_timeout`**
   (25× gap ratio, 3× span ratio, ~2.0 s total runtime), so a `.timeout()`
   regression still fails deterministically while scheduler stalls shorter than the 500 ms
-  idle timeout cannot cut the dribbling stream between bytes. (Historical observations preserved below.) It used to dribble one body byte every
-  **50 ms** against a **200 ms `read_timeout`** and asserts the dribbling stream COMPLETES while a
-  silent one ERRORS, so a scheduler stall longer than the 150 ms margin reads as "the slow stream
-  was cut". **Two failures, one per CI event type, in two runs of PR #158:** run
+  idle timeout cannot cut the dribbling stream between bytes. (Historical observations preserved below.)
+  The `origin/main` baseline used **80 bytes** at **25 ms** intervals (2 s span) against a
+  **200 ms `read_timeout`**, leaving a **175 ms** scheduler-stall margin (8× gap ratio).
+  The earlier registry description of that baseline was incorrect. **Two failures, one per CI event type, in two runs of PR #158:** run
   **`41944729705`** (a `pull_request` run) failed while its sibling `push` run at the same SHA
   passed; then run **`41947586793`** (a `push` run) failed on **attempt 1** and went green on the
   re-run, while its sibling `pull_request` run `41947592114` passed at that same SHA. **That
@@ -557,9 +554,9 @@ Two rules apply to every entry here:
   `crates/archimedes-codes-harness-core/src/harness/provider/transport.rs`
   (the test `a_slow_stream_completes_but_a_silent_stream_errors` runs from this checkout). The
   measurement stands: **0 differing lines**, only its
-  path moved (in-tree, the engine now lives under `crates/archimedes-codes-harness-core/`). The retained fix now uses the 20 ms/500 ms values described above; re-run before investigating if this test reddens, and do not revert to the old 50/200 ms thresholds without a new measurement.
+  path moved (in-tree, the engine now lives under `crates/archimedes-codes-harness-core/`). The retained fix now uses the 20 ms/500 ms values described above; re-run before investigating if this test reddens, and do not revert to the old 25 ms/200 ms `origin/main` thresholds without a new measurement.
 - **`scripts/check-temp-dir-census.test.sh` case 13 (`--self-test leaves the real
-  census base unchanged`) — DEFERRED / STILL OPEN.** The proposed isolated-`TMPDIR` case was removed from this PR; the script is restored to `origin/main`, so the original real-base assertion and its loaded-Linux-box flake remain. Its metric is `count_entries` — `find /tmp -mindepth 1 -maxdepth 1`,
+  census base unchanged`) — DEFERRED / STILL OPEN.** The proposed isolated-`TMPDIR` case was removed from this PR; `scripts/check-temp-dir-census.test.sh` is restored to `origin/main`, so the original real-base assertion and its loaded-Linux-box flake remain. Its metric is `count_entries` — `find /tmp -mindepth 1 -maxdepth 1`,
   **every** depth-1 entry, not just directories, so on a dev box it is in the
   hundreds (~729 measured here) rather than the ~130 a directory-only count gives.
   `/tmp` here is a **tmpfs** shared with everything else on the machine, so anything
@@ -580,11 +577,17 @@ Two rules apply to every entry here:
   step gets — this test passes with OR without `closed_stdin`."* So its pass/fail depends on the
   inherited handle, and the behaviour proof lives in the `execute_tool` test that re-execs the
   binary with a real pipe. Re-run before investigating.
-- **`src-tauri/tests/provider_gcloud_adc.rs` — FIXED (2026-12-20).** Five tests (including
-  `resolve_bearer_serves_the_minted_adc_token`) dropped their `wiremock::MockServer` handle at
-  the semicolon (`mount_token_server(...).await.uri()`), recycling the pooled server and erasing
-  its mounted token mocks mid-test (the exact `wiremock` 0.6.5 pool hazard fixed in `lever::notify`
-  by `5c2bc66c`). All five sites now keep `_server` alive for the duration of the test.
+- **`src-tauri/tests/provider_gcloud_adc.rs` — FIXED for the five dropped-handle sites (2026-12-20).**
+  The diff changes exactly these five `mount_token_server(...).await.uri()` sites to retain
+  `_server` for the test duration: `ya29.never-persisted` in `minting_a_token_never_writes_the_provider_auth_store`,
+  `ya29.arm-token` in `resolve_bearer_serves_the_minted_adc_token`, `ya29.flag-token` in
+  `the_gcloud_flag_enables_the_arm_on_an_api_key_row`, `ya29.seeded` in
+  `the_adc_arm_runs_even_with_execute_helpers_false`, and `ya29.from-env-var` in
+  `token_discovers_the_adc_file_named_by_the_env_var`. This addresses the pooled
+  `wiremock::MockServer` handle hazard described in `lever::notify` by `5c2bc66c`.
+  **`env_override_beats_the_provider_flag` was not changed or fixed by this diff**: its existing
+  `mount_token_server(...).await` handle was already retained in `origin/main`. The historical
+  observations below include that test, but they are not evidence of a code change here.
   (Historical evidence preserved below.) Two of its
   tests intermittently fail with
   `left: None` where an ADC-minted bearer was expected: `env_override_beats_the_provider_flag`
@@ -747,7 +750,7 @@ Two rules apply to every entry here:
   here is one incident and nothing else needs explaining.
 
 - **`src/lib/paletteTestKit.test.ts`'s four discovery tests (`guardprobe.css` plant/delete race)
-  — DEFERRED / STILL OPEN.** The proposed isolated-directory discovery change was removed from this PR; `paletteTestKit.ts` and `paletteCompleteness.test.ts` are restored to `origin/main`, so live-directory discovery and the original plant/delete race remain. Previously, all four failed TOGETHER, all with the identical
+  — DEFERRED / STILL OPEN.** The proposed isolated-directory discovery change was removed from this PR; `src/lib/paletteTestKit.ts`, `src/lib/paletteCompleteness.test.ts`, and `src/lib/paletteTestKit.test.ts` are restored to `origin/main`, so live-directory discovery and the original plant/delete race remain. Previously, all four failed TOGETHER, all with the identical
   `src/styles/guardprobe.css cannot be read — a Palette spec must name a CSS file it owns` — a LOCAL
   cross-worker plant/delete race, and it needs an owner, not a drive-by fix.** **It bit LOCALLY, on a
   desktop `pnpm test`, not on a CI leg** — so there is no run ID to cite and `gh run view` is the wrong

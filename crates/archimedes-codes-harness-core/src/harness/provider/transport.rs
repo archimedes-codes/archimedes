@@ -328,13 +328,13 @@ mod tests {
     /// the wrong one silently deletes the test:
     ///
     /// 1. **Gap ratio** — `read_timeout / dribble_gap` (500 ms / 20 ms = 25x).
-    ///    This is the LOAD MARGIN: the idle timeout fires only after 500 ms
-    ///    without a body byte, so a scheduler stall shorter than that cannot
-    ///    read as "the slow stream was cut". It was 4x at 50 ms / 200 ms (flaked on ubuntu,
-    ///    CI runs `41944729705` and `41947586793`) and 8x at 25 ms / 200 ms.
+    ///    This is the LOAD MARGIN: `origin/main` used a 25 ms dribble and a
+    ///    200 ms `read_timeout`, leaving a 175 ms scheduler-stall margin; the
+    ///    historical CI runs are `41944729705` and `41947586793`.
     /// 2. **Span ratio** — `span / read_timeout` (75 x 20 ms / 500 ms = 3x).
     ///    This is what makes the pre-fix `.timeout()` shape FAIL: a total
     ///    request bound of 500 ms fires well before the 1.5 s span completes.
+    ///    `origin/main` used 80 bytes at 25 ms (2 s span) against 200 ms.
     ///
     /// MEASURED, because the obvious fix destroys guarantee 2: halving the gap
     /// to 10 ms AND raising the bound to 500 ms (gap ratio 50x) took the test
