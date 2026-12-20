@@ -289,6 +289,33 @@ pub async fn close_workflow_loop(
     .await
 }
 
+/// The fixed terminal outcome of a whole-graph workflow replacement. Callers can
+/// supply ONLY the variant and the two numeric counts — no arbitrary log text,
+/// no error string, no category, no Space path, no IDs, no labels, no config
+/// JSON, no document names, no file paths, no positions, no raw SQL values.
+/// ADR 0110 bounds this to exactly ONE line per user gesture: no start event,
+/// no per-stage events.
+enum ReplacementOutcome {
+    Committed,
+    Failed,
+}
+
+/// Format the fixed diagnostics line for a workflow-graph replacement terminal
+/// event. The line is entirely determined by the enum variant and the two
+/// counts, so callers cannot inject user content into the always-on
+/// diagnostics channel.
+fn workflow_graph_replace_diagnostic(
+    outcome: ReplacementOutcome,
+    actions: usize,
+    edges: usize,
+) -> String {
+    let event = match outcome {
+        ReplacementOutcome::Committed => "committed",
+        ReplacementOutcome::Failed => "failed",
+    };
+    format!("workflow-graph-replace:{event} actions={actions} edges={edges}")
+}
+
 #[tauri::command]
 pub async fn replace_workflow_graph(
     space_path: String,
@@ -296,8 +323,63 @@ pub async fn replace_workflow_graph(
     edges: Vec<WorkflowEdgeInput>,
     db: State<'_, Arc<Db>>,
 ) -> Result<WorkflowGraphRow, String> {
-    run_db(&db, move |db| {
+    // Capture the input counts BEFORE the vectors move into the closure — the
+    // failed terminal event reports these, the committed event reports the
+    // returned graph's counts.
+    let input_actions = actions.len();
+    let input_edges = edges.len();
+    let result = run_db(&db, move |db| {
         db.replace_workflow_graph(&space_path, &actions, &edges)
     })
-    .await
+    .await;
+    // Exactly ONE terminal event per replacement. On success the returned
+    // graph's counts are the authoritative ones; on failure the input counts
+    // are all that is known. The original result is returned unchanged, so
+    // diagnostics never alter success or the frontend's error path.
+    match &result {
+        Ok(graph) => crate::agent::diagnostics::record(&workflow_graph_replace_diagnostic(
+            ReplacementOutcome::Committed,
+            graph.actions.len(),
+            graph.edges.len(),
+        )),
+        Err(_) => crate::agent::diagnostics::record(&workflow_graph_replace_diagnostic(
+            ReplacementOutcome::Failed,
+            input_actions,
+            input_edges,
+        )),
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{workflow_graph_replace_diagnostic, ReplacementOutcome};
+
+    #[test]
+    fn committed_form_is_fixed_with_numeric_counts() {
+        assert_eq!(
+            workflow_graph_replace_diagnostic(ReplacementOutcome::Committed, 2, 8),
+            "workflow-graph-replace:committed actions=2 edges=8"
+        );
+    }
+
+    #[test]
+    fn failed_form_is_fixed_with_numeric_counts() {
+        assert_eq!(
+            workflow_graph_replace_diagnostic(ReplacementOutcome::Failed, 2, 8),
+            "workflow-graph-replace:failed actions=2 edges=8"
+        );
+    }
+
+    #[test]
+    fn counts_interpolate_without_any_other_text() {
+        assert_eq!(
+            workflow_graph_replace_diagnostic(ReplacementOutcome::Committed, 0, 0),
+            "workflow-graph-replace:committed actions=0 edges=0"
+        );
+        assert_eq!(
+            workflow_graph_replace_diagnostic(ReplacementOutcome::Failed, 17, 3),
+            "workflow-graph-replace:failed actions=17 edges=3"
+        );
+    }
 }
