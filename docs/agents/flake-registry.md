@@ -6,8 +6,9 @@ instruction to **re-run before investigating**. None of these is a drive-by fix.
 ## Status: some of these are FIXED, and reading an entry no longer means re-running
 
 The opening rule below is right for an OPEN entry and wrong for a closed one, so
-each entry now says which it is. **Neither `worker_e2e` entry below is one of them** — both stay
-OPEN as of 2026-12-14: a real engine defect behind their error string was found and fixed
+each entry now says which it is. **Neither `worker_e2e` entry below is one of them** — both remain
+OPEN; the 2026-12-20 scope reduction keeps all worker/API rewrite changes out of this PR, so no
+biased select/drain or dedicated-writer fix is claimed here: a real engine defect behind their error string was found and fixed
 (`fulcrum-harness` PR (#59)), but measurement showed that fix does not reach either test, so what
 remains is the unexplained empty-capture trigger (card #116). Their entries carry a MECHANISM NOTE
 saying so; **do not read "a real bug was fixed here" as "this entry is closed".**
@@ -161,15 +162,8 @@ Two rules apply to every entry here:
   raced Shiki under load. Both the `it.each` casing test and the padded-whitespace sibling now
   `await waitFor(...)` on `pre.shiki`. (Historical note: previously flaked intermittently on the
   unhighlighted fallback.)
-- **`src-tauri/tests/worker_e2e.rs::subagent_dispatch_end_to_end_real_workers` — FIXED (2026-12-20).**
-  Root cause (card #116): `crates/archimedes-codes-harness-worker/src/worker/mod.rs` spawned a
-  separate `pump` task reading `events_rx` (`AgentSettled`) that raced the main `select!` loop
-  reading `outbound_rx` (`SinkFrame` / `agent_message_chunk`) for `stdout.lock().await` (and
-  stamped `frameSeq` outside the lock). When `AgentSettled` reached stdout ahead of the queued
-  `SinkFrame`s, the Supervisor settled the child with an empty capture (`"the subagent settled
-  with no output"`). `events_rx` is now polled in the same `biased;` `select!` loop as
-  `outbound_rx` and drains `outbound_rx.try_recv()` before writing every `Outbound::Event`,
-  with `stamp_outbound` moved inside `stdout.lock().await`. (Historical observations preserved below.)
+- **`src-tauri/tests/worker_e2e.rs::subagent_dispatch_end_to_end_real_workers` — DEFERRED / STILL OPEN.**
+  The proposed worker output-ordering fix was removed from this PR during scope reduction; the worker/API rewrite changes are gone, `worker/mod.rs` is restored to `origin/main`, and the other listed files match `467330f4` (which is identical to `origin/main` for those files). The earlier biased select/drain variant is not retained. The original pump-task race remains a candidate mechanism, not a landed fix. (Historical observations preserved below.)
   It intermittently failed
   `the subagent dispatch Completed (not Failed), got {"isError": true, "text": "subagent failed:
   the subagent settled with no output"}` — a real-worker spawn that settles before its output
@@ -222,8 +216,7 @@ Two rules apply to every entry here:
   tests therefore redden at *different* assertions for different reasons on today's pin; do not
   replay the deny entry's inference chain against 0.12.11.
 - **`src-tauri/tests/worker_e2e.rs::the_definition_permission_deny_refuses_the_child_real_worker`
-  — FIXED (2026-12-20, same `worker/mod.rs` `outbound_rx` vs `events_rx` stdout race as the sibling entry above).**
-  (Historical investigation preserved below.)
+  — DEFERRED / STILL OPEN.** The proposed worker output-ordering fix was removed from this PR; no worker fix is claimed for this entry. (Historical investigation preserved below.)
   It failed at `assert!(!sub_is_error, "the dispatch Completed (the refusal is inside the capture),
   got {sub_result:?}")` — the same real-worker rendezvous shape as `subagent_dispatch_end_to_end_real_workers`,
   in a different test, so the file has TWO flaky real-worker dispatch tests and fixing one will not
@@ -553,13 +546,9 @@ Two rules apply to every entry here:
   `crates/archimedes-codes-harness-core/src/harness/provider/transport.rs`
   (the test `a_slow_stream_completes_but_a_silent_stream_errors` runs from this checkout). The
   measurement stands: **0 differing lines**, only its
-  path moved (in-tree, the engine now lives under `crates/archimedes-codes-harness-core/`). Same advice as the two above:
-  re-run before investigating, and do not touch the 50/200 ms thresholds, which only moves the flake.
+  path moved (in-tree, the engine now lives under `crates/archimedes-codes-harness-core/`). The retained fix now uses the 20 ms/500 ms values described above; re-run before investigating if this test reddens, and do not revert to the old 50/200 ms thresholds without a new measurement.
 - **`scripts/check-temp-dir-census.test.sh` case 13 (`--self-test leaves the real
-  census base unchanged`) — FIXED (2026-12-20).** Scoped case 13's `--self-test` to a dedicated
-  `TMPDIR="$tmp_root/selftest-real-base"` so unrelated processes churning `/tmp` on a loaded dev
-  box cannot cause false reds while still proving `--self-test` leaves its resolved census base
-  unchanged. (Historical note preserved below.) Its metric is `count_entries` — `find /tmp -mindepth 1 -maxdepth 1`,
+  census base unchanged`) — DEFERRED / STILL OPEN.** The proposed isolated-`TMPDIR` case was removed from this PR; the script is restored to `origin/main`, so the original real-base assertion and its loaded-Linux-box flake remain. Its metric is `count_entries` — `find /tmp -mindepth 1 -maxdepth 1`,
   **every** depth-1 entry, not just directories, so on a dev box it is in the
   hundreds (~729 measured here) rather than the ~130 a directory-only count gives.
   `/tmp` here is a **tmpfs** shared with everything else on the machine, so anything
@@ -593,12 +582,11 @@ Two rules apply to every entry here:
   is the effective bearer`, `right: Some("ya29.arm-token")`). **Three observations on 2026-11-14,
   two distinct tests.** The run logs were in `/tmp` and are ephemeral, so per the squash-orphan rule
   above the quoted assertions are the durable handle, not the paths or the lines. Match on the test
-  NAME: the file is byte-identical to `main` (below), which is why both
+  NAME: the file was byte-identical to `main` before this PR’s retained mock-lifetime fix, which is why both
   `resolve_bearer_serves_the_minted_adc_token` panics landed on the same `provider_gcloud_adc.rs:337`
   — the line is not evidence of anything and it moves the moment the file is edited.
   **Pre-existing, not this branch's, and no storage change can reach it.** `git log main..HEAD --
-  src-tauri/tests/provider_gcloud_adc.rs` prints nothing and `git diff --stat main...HEAD --` that
-  same path prints nothing — identical to `main` — and the file has zero database contact:
+  src-tauri/tests/provider_gcloud_adc.rs` printed nothing before this PR’s retained mock-lifetime fix, and the file has zero database contact:
   `grep -cE 'Db::open|rusqlite|Connection' src-tauri/tests/provider_gcloud_adc.rs` → **0** (and
   case-insensitive `sqlite` and `\bDb\b`: also 0). So do not go hunting for a storage fix here.
   **The load signature is a correlation, not a discriminator — and the control run refutes it.** The box
@@ -748,12 +736,7 @@ Two rules apply to every entry here:
   here is one incident and nothing else needs explaining.
 
 - **`src/lib/paletteTestKit.test.ts`'s four discovery tests (`guardprobe.css` plant/delete race)
-  — FIXED (2026-12-20).** `listPaletteSpecs` in `src/lib/paletteTestKit.ts` now accepts an optional
-  `{ extraSpecDirs }` parameter, and `paletteCompleteness.test.ts`'s live guard writes
-  `guardprobe.ts` / `guardprobe.css` into an isolated temp directory under `node_modules/.cache/`
-  instead of mutating `src/lib/palettes/` and `src/styles/` in the live repo tree. Parallel vitest
-  workers can no longer snapshot a transient `guardprobe` row. (Historical mechanism preserved below.)
-  Previously, all four failed TOGETHER, all with the identical
+  — DEFERRED / STILL OPEN.** The proposed isolated-directory discovery change was removed from this PR; `paletteTestKit.ts` and `paletteCompleteness.test.ts` are restored to `origin/main`, so live-directory discovery and the original plant/delete race remain. Previously, all four failed TOGETHER, all with the identical
   `src/styles/guardprobe.css cannot be read — a Palette spec must name a CSS file it owns` — a LOCAL
   cross-worker plant/delete race, and it needs an owner, not a drive-by fix.** **It bit LOCALLY, on a
   desktop `pnpm test`, not on a CI leg** — so there is no run ID to cite and `gh run view` is the wrong

@@ -317,7 +317,7 @@ mod tests {
     // ── the idle-based `read_timeout` (finding 4) ────────────────────
 
     /// A raw HTTP server: reads the request, writes the `200` headers, then
-    /// either DRIBBLES a body byte every 25 ms (a healthy slow stream) or
+    /// either DRIBBLES a body byte every 20 ms (a healthy slow stream) or
     /// stays SILENT (a stalled one). The `read_timeout` applies to the time
     /// BETWEEN BYTES on the body, so a dribble under the timeout completes
     /// and a silence over it errors.
@@ -391,11 +391,11 @@ mod tests {
         })
     }
 
-    /// (finding 4) A stream that DRIBBLES a byte every 25 ms (under the
+    /// (finding 4) A stream that DRIBBLES a byte every 20 ms (under the
     /// `read_timeout`) COMPLETES (a healthy slow stream is not cut — the
     /// pre-fix `.timeout()` was a TOTAL request bound that killed it), while
     /// a fully SILENT stream ERRORS (a stalled provider — the `read_timeout`
-    /// fires). A short `read_timeout` (200 ms) is injected via `build_client`
+    /// fires). A short `read_timeout` (500 ms) is injected via `build_client`
     /// (the production 5 min is too slow to test). Read the `raw_http_server`
     /// docblock's TWO RATIOS before touching either number.
     #[tokio::test]

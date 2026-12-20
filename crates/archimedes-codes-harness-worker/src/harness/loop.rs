@@ -49,7 +49,8 @@ use archimedes_codes_harness_coding::tools::ImageRef;
 use archimedes_codes_harness_coding::tools::{ContentBlock, ToolResult};
 use archimedes_codes_harness_coding::trust::TrustSource;
 use archimedes_codes_harness_core::events::CompactionReason;
-use archimedes_codes_harness_core::events::{EventSink, RpcEvent, RpcEventEmitter};
+use archimedes_codes_harness_core::events::EventSink;
+use archimedes_codes_harness_core::events::RpcEvent;
 use archimedes_codes_harness_core::normalize::{ThoughtState, TurnState};
 use archimedes_codes_harness_core::todo::TodoStore;
 use archimedes_codes_harness_mcp::{McpManager, OpenRequester};
@@ -667,7 +668,7 @@ pub struct AgentLoop {
     /// `agent_settled`-adjacent signals, the debug log — a full bounded
     /// channel dropping those frames is unacceptable; the unbounded
     /// `send` never fails, so nothing is dropped).
-    pub events: RpcEventEmitter,
+    pub events: mpsc::UnboundedSender<RpcEvent>,
     /// The SESSION teardown token (`close_session` — `run()` exits on it;
     /// the driver tears the session down when the loop task ends).
     pub cancel: CancellationToken,
@@ -854,7 +855,7 @@ impl AgentLoop {
         provider: Box<dyn Provider>,
         catalog: ModelCatalog,
         store: Arc<dyn Store>,
-        events: impl Into<RpcEventEmitter>,
+        events: mpsc::UnboundedSender<RpcEvent>,
         cancel: CancellationToken,
         turn_cancel: Arc<StdMutex<CancellationToken>>,
         settle_tx: watch::Sender<u64>,
@@ -881,7 +882,6 @@ impl AgentLoop {
         // named from here once `harness` moves (S5b).
         open_requester: Arc<dyn OpenRequester>,
     ) -> Self {
-        let events = events.into();
         let compactor = Compactor::new(catalog.compaction, model.context_window);
         let (control_tx, control_queue) = mpsc::channel(8);
         // The MCP manager (ADR 0018 — the `mcp` tool's machinery): the
@@ -980,6 +980,7 @@ impl AgentLoop {
             cost_acc: 0.0,
         }
     }
+
     /// Seed the session's cost accumulator with the figure already stored for
     /// this session (Fulcrum T2's Resume-seaming seam).
     ///

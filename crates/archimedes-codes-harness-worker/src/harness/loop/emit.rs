@@ -2,7 +2,6 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-#[cfg(test)]
 use tokio::sync::mpsc;
 
 use super::{AgentLoop, PermissionContext};
@@ -10,7 +9,7 @@ use crate::harness::provider::{ChatRole, ToolCall};
 use crate::harness::store::role_str;
 use crate::harness::store::Store;
 pub(super) use crate::harness::turn_primitives::{EmitPipeline, LoopEventSink, TurnAccumulator};
-use archimedes_codes_harness_core::events::{EventSink, RpcEvent, RpcEventEmitter};
+use archimedes_codes_harness_core::events::{EventSink, RpcEvent};
 
 impl PermissionContext {
     /// (B1) The ONE seeding step: `AgentLoop::new` calls this right after
@@ -23,7 +22,7 @@ impl PermissionContext {
         session_id: String,
         sink: Arc<dyn EventSink>,
         store: Arc<dyn Store>,
-        events: impl Into<RpcEventEmitter>,
+        events: mpsc::UnboundedSender<RpcEvent>,
     ) {
         self.tool_event_sink = Some(Arc::new(LoopEventSink::new(
             session_id, sink, store, events,
