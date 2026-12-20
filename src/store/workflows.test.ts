@@ -361,6 +361,199 @@ describe("applyWorkflowToSpace — action ids are LOCAL NAMES, not keys", () => 
     ).toBe(false);
   });
 
+  it("writes the terminal stage's explicit [] BEFORE reorderStages and replaceWorkflowGraph", async () => {
+    // THE APPLY-ORDER PIN FOR THE MIRROR DEFECT. Applying a workflow writes an
+    // explicit terminal node's legacy transitions as `setStageNext(space, slug, [], [])`
+    // and THEN reorders the stages and replaces the whole v2 graph. Rust's whole-graph
+    // replacement is what must preserve that configured-empty pair (Task 1); the
+    // frontend's part of the contract is that the explicit `[]` is written BEFORE the
+    // reorder and the replacement, so the replacement reads a row that already says
+    // "leads nowhere" rather than a NULL the fallback would read as "any successor".
+    // The invocationCallOrder assertions pin the SEQUENCE, not just the presence of the
+    // calls — a fixture that wrote the terminal's `[]` after `replaceWorkflowGraph`
+    // would leave the replacement mirroring a stale row.
+    //
+    // The fixture is the inspected `ralph-full` document's shape: document-order nodes
+    // ending in an explicit terminal (`archive`) plus a v2 action/edge chain, so the
+    // replacement inputs asserted below are the real v2 shape and not an empty graph.
+    const terminalDoc: WorkflowDocument = {
+      format: WORKFLOW_FILE_FORMAT,
+      version: WORKFLOW_FILE_VERSION_V2,
+      name: "Document Order Pipeline",
+      settings: { strict: true, autoMaxSteps: null, autoCeilingUsd: null },
+      nodes: [
+        {
+          id: "backlog",
+          label: "Backlog",
+          skill: null,
+          auto: false,
+          promptPrefix: null,
+          position: null,
+          transitions: "explicit",
+        },
+        {
+          id: "done",
+          label: "Done",
+          skill: null,
+          auto: false,
+          promptPrefix: null,
+          position: null,
+          transitions: "explicit",
+        },
+        {
+          id: "archive",
+          label: "Archive",
+          skill: null,
+          auto: false,
+          promptPrefix: null,
+          position: null,
+          transitions: "explicit",
+        },
+      ],
+      edges: [
+        {
+          from: "backlog",
+          to: "done",
+          outcome: null,
+          sourceKind: "stage",
+          targetKind: "stage",
+        },
+        {
+          from: "done",
+          to: "seq_1",
+          outcome: null,
+          sourceKind: "stage",
+          targetKind: "action",
+        },
+        {
+          from: "seq_1",
+          to: "archive",
+          outcome: null,
+          sourceKind: "action",
+          targetKind: "stage",
+          fromPort: "1",
+        },
+      ],
+      actions: [
+        {
+          id: "seq_1",
+          kind: "sequence",
+          label: "Then",
+          configJson: "{}",
+          position: null,
+        },
+      ],
+    };
+
+    // The destination already holds the document's stages in a DIFFERENT order, with
+    // the terminal configured to NULL — the pre-apply state the import must turn into
+    // an explicit `[]` before the graph is replaced.
+    vi.mocked(getBoard).mockResolvedValue([
+      { stage: makeStage("backlog", { sortOrder: 0, nextSlugs: ["done"] }), tasks: [] },
+      { stage: makeStage("done", { sortOrder: 1, nextSlugs: null }), tasks: [] },
+      { stage: makeStage("archive", { sortOrder: 2, nextSlugs: null }), tasks: [] },
+    ]);
+    vi.mocked(getBoardStrict).mockResolvedValue(false);
+    vi.mocked(getAutoGuards).mockResolvedValue({ maxSteps: null, ceilingUsd: null });
+    vi.mocked(createStage).mockImplementation(async (_s, slug) => makeStage(slug));
+    vi.mocked(renameStage).mockImplementation(async (_s, slug, label) =>
+      makeStage(slug, { label }),
+    );
+    vi.mocked(setStageSkill).mockImplementation(async (_s, slug, skill) =>
+      makeStage(slug, { onEnterSkill: skill }),
+    );
+    vi.mocked(setStageAuto).mockImplementation(async (_s, slug, auto) =>
+      makeStage(slug, { auto }),
+    );
+    vi.mocked(setStagePromptPrefix).mockImplementation(async (_s, slug, p) =>
+      makeStage(slug, { promptPrefix: p }),
+    );
+    vi.mocked(setStagePosition).mockImplementation(async (_s, slug, x, y) =>
+      makeStage(slug, { positionX: x, positionY: y }),
+    );
+    vi.mocked(setStageNext).mockImplementation(async (_s, slug, slugs, outcomes) =>
+      makeStage(slug, { nextSlugs: slugs, nextOutcomes: outcomes }),
+    );
+    vi.mocked(deleteStage).mockResolvedValue(undefined);
+    vi.mocked(reorderStages).mockResolvedValue(undefined);
+    vi.mocked(replaceWorkflowGraph).mockResolvedValue({
+      edges: [],
+      actions: [],
+      activeLoop: null,
+    } as never);
+    vi.mocked(setBoardStrict).mockResolvedValue(undefined);
+    vi.mocked(setAutoGuards).mockResolvedValue(undefined);
+
+    await applyWorkflowToSpace(SPACE, terminalDoc);
+
+    // The terminal node is explicit with NO outgoing stage→stage edge in the document,
+    // so the apply writes its configured-empty legacy mirror: `[]`, not NULL.
+    expect(setStageNext).toHaveBeenCalledWith(SPACE, "archive", [], []);
+
+    const setTerminalEmpty = vi.mocked(setStageNext).mock.invocationCallOrder[
+      vi.mocked(setStageNext).mock.calls.findIndex(
+        (c) => c[0] === SPACE && c[1] === "archive" && c[2].length === 0,
+      )
+    ]!;
+    const reorder = vi.mocked(reorderStages).mock.invocationCallOrder[0]!;
+    const replace = vi.mocked(replaceWorkflowGraph).mock.invocationCallOrder[0]!;
+    expect(setTerminalEmpty).toBeLessThan(reorder);
+    expect(setTerminalEmpty).toBeLessThan(replace);
+
+    // The reorder carries the DOCUMENT's node order (backlog, done, archive), and the
+    // replacement receives the document's v2 shape: one action with a FRESH id (the
+    // document's `seq_1` is a local name, never written as a storage key), and edges
+    // whose action endpoints are rewritten through that same map.
+    expect(reorderStages).toHaveBeenCalledWith(SPACE, ["backlog", "done", "archive"]);
+    expect(replaceWorkflowGraph).toHaveBeenCalledTimes(1);
+    const [spaceArg, actions, edges] = vi.mocked(replaceWorkflowGraph).mock.calls[0]!;
+    expect(spaceArg).toBe(SPACE);
+    expect(actions).toHaveLength(1);
+    expect(actions[0]).toMatchObject({
+      kind: "sequence",
+      label: "Then",
+      configJson: "{}",
+    });
+    expect(actions[0]!.id).toBeTruthy();
+    expect(actions[0]!.id).not.toBe("seq_1");
+
+    expect(edges).toHaveLength(3);
+    const writtenActionId = actions[0]!.id;
+    expect(edges).toContainEqual(
+      expect.objectContaining({
+        sourceKind: "stage",
+        sourceId: "backlog",
+        targetKind: "stage",
+        targetId: "done",
+      }),
+    );
+    expect(edges).toContainEqual(
+      expect.objectContaining({
+        sourceKind: "stage",
+        sourceId: "done",
+        targetKind: "action",
+        targetId: writtenActionId,
+      }),
+    );
+    expect(edges).toContainEqual(
+      expect.objectContaining({
+        sourceKind: "action",
+        sourceId: writtenActionId,
+        sourcePort: "1",
+        targetKind: "stage",
+        targetId: "archive",
+      }),
+    );
+    // No edge may still name the document's local action id — that id is not a
+    // storage key and an edge pointing at it would be a connection to nothing.
+    expect(
+      edges.some(
+        (e: { sourceId: string; targetId: string }) =>
+          e.sourceId === "seq_1" || e.targetId === "seq_1",
+      ),
+    ).toBe(false);
+  });
+
   it("lets a refused graph replacement reach the caller instead of reporting success", async () => {
     // THE SWALLOWED FAILURE. `.catch(() => null)` turned a refused replacement into a
     // success, so a shared workflow that could not be applied left the destination's
