@@ -72,21 +72,30 @@ pub async fn raw_json_server(
             };
             let mut buf = [0u8; 4096];
             let mut data = Vec::new();
+            let mut closed = false;
             while !data.windows(4).any(|w| w == b"\r\n\r\n") {
-                let Ok(n) = stream.read(&mut buf).await else {
-                    return;
-                };
-                if n == 0 {
-                    return;
+                match stream.read(&mut buf).await {
+                    Ok(0) | Err(_) => {
+                        closed = true;
+                        break;
+                    }
+                    Ok(n) => data.extend_from_slice(&buf[..n]),
                 }
-                data.extend_from_slice(&buf[..n]);
+            }
+            if closed {
+                continue;
             }
             if let Some(counter) = counter.clone() {
                 counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             let reason = if status == 200 { "OK" } else { "Unauthorized" };
+            // `Connection: close` is load-bearing: HTTP/1.1 defaults to keep-alive,
+            // and this loop drops `stream` immediately after writing. Without it, a
+            // pooled `reqwest::Client` (e.g. `effective_catalog`'s `/model/info`
+            // followed by its `/v1/messages` probe) can race the TCP FIN and write
+            // the second request onto the closed socket.
             let resp = format!(
-                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             );
             let _ = stream.write_all(resp.as_bytes()).await;

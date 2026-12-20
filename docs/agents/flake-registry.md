@@ -6,8 +6,9 @@ instruction to **re-run before investigating**. None of these is a drive-by fix.
 ## Status: some of these are FIXED, and reading an entry no longer means re-running
 
 The opening rule below is right for an OPEN entry and wrong for a closed one, so
-each entry now says which it is. **Neither `worker_e2e` entry below is one of them** — both stay
-OPEN as of 2026-12-14: a real engine defect behind their error string was found and fixed
+each entry now says which it is. **Neither `worker_e2e` entry below is one of them** — both remain
+OPEN; the 2026-12-20 scope reduction keeps all worker/API rewrite changes out of this PR, so no
+biased select/drain or dedicated-writer fix is claimed here: a real engine defect behind their error string was found and fixed
 (`fulcrum-harness` PR (#59)), but measurement showed that fix does not reach either test, so what
 remains is the unexplained empty-capture trigger (card #116). Their entries carry a MECHANISM NOTE
 saying so; **do not read "a real bug was fixed here" as "this entry is closed".**
@@ -155,14 +156,23 @@ Two rules apply to every entry here:
   does not guess further. Match on the test NAME; the line number moves.
 
 - **`src/components/MessageBubble.codeblock.test.tsx`'s
-  `renders a \`%s\` fence genuinely highlighted` (the `it.each` JSON case) flakes**
-  — it intermittently renders the unhighlighted fallback through shiki's async
-  path. Pre-existing, unrelated to whatever you just changed: if it fails once,
-  re-run before investigating. It needs an owner, not a drive-by fix.
-- **`src-tauri/tests/worker_e2e.rs::subagent_dispatch_end_to_end_real_workers` flakes, is
-  undocumented elsewhere, and needs an owner — not a drive-by fix. STILL OPEN: the #122 guard
-  contradiction fixed in the engine does NOT close this entry (see the MECHANISM NOTE on the entry
-  below), because this test additionally asserts on CAPTURED TEXT.** It intermittently fails
+  `renders a \`%s\` fence genuinely highlighted` (the `it.each` JSON case) and its highlighted-body/paper
+  siblings — DEFERRED / STILL OPEN.**
+  The proposed Shiki race cleanup was removed from this PR; `src/components/MessageBubble.codeblock.test.tsx`
+  is restored to `origin/main`, so the original test coverage remains and no Shiki race fix is claimed
+  in the final diff. (Historical note: previously flaked intermittently on the unhighlighted fallback.)
+- **`src-tauri/tests/worker_e2e.rs::subagent_dispatch_end_to_end_real_workers` — DEFERRED / STILL OPEN.**
+  The proposed worker output-ordering fix was removed from this PR during scope reduction.
+  `crates/archimedes-codes-harness-worker/src/worker/mod.rs` is restored to `origin/main`;
+  the separate deferred temp-census and palette-discovery entries below likewise have
+  `scripts/check-temp-dir-census.test.sh`, `src/lib/paletteTestKit.ts`, and
+  `src/lib/paletteCompleteness.test.ts` restored to `origin/main`. All deferred
+  files are restored to `origin/main`; no worker/API, census, palette,
+  MessageBubble, or Reasoning fix is claimed here. The earlier biased select/drain
+  variant is not retained.
+  The original pump-task race remains a candidate mechanism, not a landed fix.
+  (Historical observations preserved below.)
+  It intermittently failed
   `the subagent dispatch Completed (not Failed), got {"isError": true, "text": "subagent failed:
   the subagent settled with no output"}` — a real-worker spawn that settles before its output
   rendezvous. **Five observations were filed, one per OS leg — but only ONE of the five carries this
@@ -214,11 +224,10 @@ Two rules apply to every entry here:
   tests therefore redden at *different* assertions for different reasons on today's pin; do not
   replay the deny entry's inference chain against 0.12.11.
 - **`src-tauri/tests/worker_e2e.rs::the_definition_permission_deny_refuses_the_child_real_worker`
-  — STILL OPEN, and this entry's ORIGINAL DIAGNOSIS WAS WRONG. It is a load flake, but the mechanism
-  it was filed under is refuted; the real one is unexplained (card #116).** Read the mechanism note
-  at the bottom of this entry BEFORE re-running or investigating. **KEEP RE-RUNNING IT** — the
-  flakiness is real and unresolved; what changes is what you do after the re-run goes green.
-  It fails at `assert!(!sub_is_error, "the dispatch Completed (the refusal is inside the capture),
+  — DEFERRED / STILL OPEN.** The proposed worker output-ordering fix was removed from this PR; `worker/mod.rs`
+  is restored to `origin/main`, and `src-tauri/tests/worker_e2e.rs` is restored to `origin/main` as well.
+  No worker fix is claimed for this entry. (Historical investigation preserved below.)
+  It failed at `assert!(!sub_is_error, "the dispatch Completed (the refusal is inside the capture),
   got {sub_result:?}")` — the same real-worker rendezvous shape as `subagent_dispatch_end_to_end_real_workers`,
   in a different test, so the file has TWO flaky real-worker dispatch tests and fixing one will not
   fix the other. **Two observations, on two different OS legs — read the label per run, it is NOT one
@@ -517,18 +526,19 @@ Two rules apply to every entry here:
   that job's `pnpm test` step reads `skipped`, so a census red additionally means "the frontend
   never ran on this leg" — check the step list rather than assuming coverage. Re-run before
   investigating.
-- **`Reasoning.test.tsx`'s `is O(last line), not O(whole text)` is a wall-clock
-  assertion and flakes under full-suite load.** It measures
-  `performance.now()` for a big input vs a small one and requires the ratio to be
-  under 50, so a loaded machine or a GC pause can tip it — it passes in isolation
-  and failed once on `main` right after an unrelated merge. Same advice: re-run
-  before investigating, and do not "fix" it by tightening or loosening the
-  threshold, which only moves the flake.
+- **`Reasoning.test.tsx`'s `is O(last line), not O(whole text)` — DEFERRED / STILL OPEN.**
+  The proposed deterministic algorithmic check was removed from this PR; `src/components/Reasoning.test.tsx`
+  is restored to `origin/main`, so the original wall-clock assertion and its load/GC sensitivity remain.
+  No Reasoning test fix is claimed in the final diff.
 - **`harness::provider::transport::tests::a_slow_stream_completes_but_a_silent_stream_errors`
-  flakes on ubuntu and needs an owner — not a drive-by fix.** It dribbles one body byte every
-  **50 ms** against a **200 ms `read_timeout`** and asserts the dribbling stream COMPLETES while a
-  silent one ERRORS, so a scheduler stall longer than the 150 ms margin reads as "the slow stream
-  was cut". **Two failures, one per CI event type, in two runs of PR #158:** run
+  — FIXED (2026-12-20, load margin widened to 25× while reducing the span ratio from 10× to 3×).**
+  Now dribbles 75 bytes at **20 ms** intervals (1.5 s span) against a **500 ms `read_timeout`**
+  (25× gap ratio, 3× span ratio, ~2.0 s total runtime), so a `.timeout()`
+  regression still fails deterministically while scheduler stalls shorter than the 500 ms
+  idle timeout cannot cut the dribbling stream between bytes. (Historical observations preserved below.)
+  The `origin/main` baseline used **80 bytes** at **25 ms** intervals (2 s span) against a
+  **200 ms `read_timeout`**, leaving a **175 ms** scheduler-stall margin (8× gap ratio).
+  The earlier registry description of that baseline was incorrect. **Two failures, one per CI event type, in two runs of PR #158:** run
   **`41944729705`** (a `pull_request` run) failed while its sibling `push` run at the same SHA
   passed; then run **`41947586793`** (a `push` run) failed on **attempt 1** and went green on the
   re-run, while its sibling `pull_request` run `41947592114` passed at that same SHA. **That
@@ -544,11 +554,9 @@ Two rules apply to every entry here:
   `crates/archimedes-codes-harness-core/src/harness/provider/transport.rs`
   (the test `a_slow_stream_completes_but_a_silent_stream_errors` runs from this checkout). The
   measurement stands: **0 differing lines**, only its
-  path moved (in-tree, the engine now lives under `crates/archimedes-codes-harness-core/`). Same advice as the two above:
-  re-run before investigating, and do not touch the 50/200 ms thresholds, which only moves the flake.
+  path moved (in-tree, the engine now lives under `crates/archimedes-codes-harness-core/`). The retained fix now uses the 20 ms/500 ms values described above; re-run before investigating if this test reddens, and do not revert to the old 25 ms/200 ms `origin/main` thresholds without a new measurement.
 - **`scripts/check-temp-dir-census.test.sh` case 13 (`--self-test leaves the real
-  census base unchanged`) reddens on a loaded Linux box, and the assertion is
-  correct.** Its metric is `count_entries` — `find /tmp -mindepth 1 -maxdepth 1`,
+  census base unchanged`) — DEFERRED / STILL OPEN.** The proposed isolated-`TMPDIR` case was removed from this PR; `scripts/check-temp-dir-census.test.sh` is restored to `origin/main`, so the original real-base assertion and its loaded-Linux-box flake remain. Its metric is `count_entries` — `find /tmp -mindepth 1 -maxdepth 1`,
   **every** depth-1 entry, not just directories, so on a dev box it is in the
   hundreds (~729 measured here) rather than the ~130 a directory-only count gives.
   `/tmp` here is a **tmpfs** shared with everything else on the machine, so anything
@@ -569,9 +577,18 @@ Two rules apply to every entry here:
   step gets — this test passes with OR without `closed_stdin`."* So its pass/fail depends on the
   inherited handle, and the behaviour proof lives in the `execute_tool` test that re-execs the
   binary with a real pipe. Re-run before investigating.
-- **`src-tauri/tests/provider_gcloud_adc.rs` flakes under concurrent load — this file names it once
-  already, but only as a source-text-lint MOVE HAZARD (the "Moving a file between the two packages"
-  bullet below), never as a flake — and it needs an owner, not a drive-by fix.** Two of its
+- **`src-tauri/tests/provider_gcloud_adc.rs` — FIXED for the five dropped-handle sites (2026-12-20).**
+  The diff changes exactly these five `mount_token_server(...).await.uri()` sites to retain
+  `_server` for the test duration: `ya29.never-persisted` in `minting_a_token_never_writes_the_provider_auth_store`,
+  `ya29.arm-token` in `resolve_bearer_serves_the_minted_adc_token`, `ya29.flag-token` in
+  `the_gcloud_flag_enables_the_arm_on_an_api_key_row`, `ya29.seeded` in
+  `the_adc_arm_runs_even_with_execute_helpers_false`, and `ya29.from-env-var` in
+  `token_discovers_the_adc_file_named_by_the_env_var`. This addresses the pooled
+  `wiremock::MockServer` handle hazard described in `lever::notify` by `5c2bc66c`.
+  **`env_override_beats_the_provider_flag` was not changed or fixed by this diff**: its existing
+  `mount_token_server(...).await` handle was already retained in `origin/main`. The historical
+  observations below include that test, but they are not evidence of a code change here.
+  (Historical evidence preserved below.) Two of its
   tests intermittently fail with
   `left: None` where an ADC-minted bearer was expected: `env_override_beats_the_provider_flag`
   (`assertion \`left == right\` failed: an unrecognised env value defers to the provider flag`,
@@ -579,12 +596,11 @@ Two rules apply to every entry here:
   is the effective bearer`, `right: Some("ya29.arm-token")`). **Three observations on 2026-11-14,
   two distinct tests.** The run logs were in `/tmp` and are ephemeral, so per the squash-orphan rule
   above the quoted assertions are the durable handle, not the paths or the lines. Match on the test
-  NAME: the file is byte-identical to `main` (below), which is why both
+  NAME: the file was byte-identical to `main` before this PR’s retained mock-lifetime fix, which is why both
   `resolve_bearer_serves_the_minted_adc_token` panics landed on the same `provider_gcloud_adc.rs:337`
   — the line is not evidence of anything and it moves the moment the file is edited.
   **Pre-existing, not this branch's, and no storage change can reach it.** `git log main..HEAD --
-  src-tauri/tests/provider_gcloud_adc.rs` prints nothing and `git diff --stat main...HEAD --` that
-  same path prints nothing — identical to `main` — and the file has zero database contact:
+  src-tauri/tests/provider_gcloud_adc.rs` printed nothing before this PR’s retained mock-lifetime fix, and the file has zero database contact:
   `grep -cE 'Db::open|rusqlite|Connection' src-tauri/tests/provider_gcloud_adc.rs` → **0** (and
   case-insensitive `sqlite` and `\bDb\b`: also 0). So do not go hunting for a storage fix here.
   **The load signature is a correlation, not a discriminator — and the control run refutes it.** The box
@@ -705,8 +721,12 @@ Two rules apply to every entry here:
   also means "the frontend never ran here" — check the step list rather than assuming coverage.
 
 - **`agent::session::tests::resolve_derives_anthropic_messages_wire_for_claude_route`
-  flakes on macOS — a THIRD test whose subject is a local HTTP probe, and it needs an
-  owner.** Its assertion, quoted because line numbers move and this does not:
+  — FIXED (2026-12-20).** Root cause was `src-tauri/src/test_support.rs::raw_json_server` sending
+  an HTTP/1.1 response without `Connection: close` and immediately dropping the `TcpStream`.
+  `reqwest`'s idle pool could hand the closed socket to the second request (`GET /v1/messages`)
+  before the TCP FIN landed, causing `latch_messages_available` to catch the transport error and
+  fall back to `"litellm"`. `raw_json_server` now sends `Connection: close` and continues its
+  accept loop on per-connection EOF/errors. (Historical evidence preserved below.) Its assertion, quoted because line numbers move and this does not:
   `assertion \`left == right\` failed: a Claude-adapter route with the messages probe
   passing derives the Messages wire / left: Some("litellm") / right:
   Some("anthropic-messages")`. The mechanism is a race, not a logic error: the test
@@ -729,7 +749,8 @@ Two rules apply to every entry here:
   guard: on that run the census step passed and only `cargo test` failed, so a red
   here is one incident and nothing else needs explaining.
 
-- **`src/lib/paletteTestKit.test.ts`'s four discovery tests fail TOGETHER, all with the identical
+- **`src/lib/paletteTestKit.test.ts`'s four discovery tests (`guardprobe.css` plant/delete race)
+  — DEFERRED / STILL OPEN.** The proposed isolated-directory discovery change was removed from this PR; `src/lib/paletteTestKit.ts`, `src/lib/paletteCompleteness.test.ts`, and `src/lib/paletteTestKit.test.ts` are restored to `origin/main`, so live-directory discovery and the original plant/delete race remain. Previously, all four failed TOGETHER, all with the identical
   `src/styles/guardprobe.css cannot be read — a Palette spec must name a CSS file it owns` — a LOCAL
   cross-worker plant/delete race, and it needs an owner, not a drive-by fix.** **It bit LOCALLY, on a
   desktop `pnpm test`, not on a CI leg** — so there is no run ID to cite and `gh run view` is the wrong

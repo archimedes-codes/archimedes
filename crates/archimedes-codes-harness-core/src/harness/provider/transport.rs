@@ -317,7 +317,7 @@ mod tests {
     // ── the idle-based `read_timeout` (finding 4) ────────────────────
 
     /// A raw HTTP server: reads the request, writes the `200` headers, then
-    /// either DRIBBLES a body byte every 25 ms (a healthy slow stream) or
+    /// either DRIBBLES a body byte every 20 ms (a healthy slow stream) or
     /// stays SILENT (a stalled one). The `read_timeout` applies to the time
     /// BETWEEN BYTES on the body, so a dribble under the timeout completes
     /// and a silence over it errors.
@@ -327,13 +327,14 @@ mod tests {
     /// This pair of numbers carries two INDEPENDENT guarantees, and widening
     /// the wrong one silently deletes the test:
     ///
-    /// 1. **Gap ratio** — `read_timeout / dribble_gap` (200 ms / 25 ms = 8x).
-    ///    This is the LOAD MARGIN: a scheduler stall longer than it reads as
-    ///    "the slow stream was cut". It was 4x at 50 ms, which is what flaked
-    ///    on ubuntu (registry: CI runs `41944729705` and `41947586793`).
-    /// 2. **Span ratio** — `span / read_timeout` (80 x 25 ms / 200 ms = 10x).
+    /// 1. **Gap ratio** — `read_timeout / dribble_gap` (500 ms / 20 ms = 25x).
+    ///    This is the LOAD MARGIN: `origin/main` used a 25 ms dribble and a
+    ///    200 ms `read_timeout`, leaving a 175 ms scheduler-stall margin; the
+    ///    historical CI runs are `41944729705` and `41947586793`.
+    /// 2. **Span ratio** — `span / read_timeout` (75 x 20 ms / 500 ms = 3x).
     ///    This is what makes the pre-fix `.timeout()` shape FAIL: a total
-    ///    request bound fires as soon as it is shorter than the 2 s span.
+    ///    request bound of 500 ms fires well before the 1.5 s span completes.
+    ///    `origin/main` used 80 bytes at 25 ms (2 s span) against 200 ms.
     ///
     /// MEASURED, because the obvious fix destroys guarantee 2: halving the gap
     /// to 10 ms AND raising the bound to 500 ms (gap ratio 50x) took the test
@@ -373,10 +374,10 @@ mod tests {
                 return;
             }
             if dribble {
-                // Dribble a body byte every 25 ms for 2 s (a healthy slow
-                // stream — each byte is well under the 200 ms `read_timeout`).
-                for _ in 0..80 {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
+                // Dribble a body byte every 20 ms for 1.5 s (a healthy slow
+                // stream — each byte is well under the 500 ms `read_timeout`).
+                for _ in 0..75 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
                     if stream.write_all(b"x").await.is_err() {
                         return;
                     }
@@ -391,11 +392,11 @@ mod tests {
         })
     }
 
-    /// (finding 4) A stream that DRIBBLES a byte every 25 ms (under the
+    /// (finding 4) A stream that DRIBBLES a byte every 20 ms (under the
     /// `read_timeout`) COMPLETES (a healthy slow stream is not cut — the
     /// pre-fix `.timeout()` was a TOTAL request bound that killed it), while
     /// a fully SILENT stream ERRORS (a stalled provider — the `read_timeout`
-    /// fires). A short `read_timeout` (200 ms) is injected via `build_client`
+    /// fires). A short `read_timeout` (500 ms) is injected via `build_client`
     /// (the production 5 min is too slow to test). Read the `raw_http_server`
     /// docblock's TWO RATIOS before touching either number.
     #[tokio::test]
@@ -420,14 +421,14 @@ mod tests {
             (body, error)
         }
 
-        // (1) Dribbling: a body byte every 25 ms for 2 s (under the 200 ms
-        //     `read_timeout`). The stream COMPLETES (80 bytes — not cut).
+        // (1) Dribbling: a body byte every 20 ms for 1.5 s (under the 500 ms
+        //     `read_timeout`). The stream COMPLETES (75 bytes — not cut).
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("the listener binds");
         let addr = listener.local_addr().expect("the listener has an address");
         let server = raw_http_server(listener, true).await;
-        let client = build_client(Duration::from_secs(30), Duration::from_millis(200), None);
+        let client = build_client(Duration::from_secs(30), Duration::from_millis(500), None);
         let resp = client
             .post(format!("http://{addr}/chat/completions"))
             .send()
@@ -438,17 +439,17 @@ mod tests {
             error.is_none(),
             "the slow (dribbling) stream completes — it is NOT cut, got {error:?}"
         );
-        assert_eq!(body.len(), 80, "all 80 dribbled bytes were received");
+        assert_eq!(body.len(), 75, "all 75 dribbled bytes were received");
         let _ = server.await;
 
-        // (2) Silent: no body bytes (over the 200 ms `read_timeout`). The
+        // (2) Silent: no body bytes (over the 500 ms `read_timeout`). The
         //     stream ERRORS (a stalled provider — the `read_timeout` fires).
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("the listener binds");
         let addr = listener.local_addr().expect("the listener has an address");
         let server = raw_http_server(listener, false).await;
-        let client = build_client(Duration::from_secs(30), Duration::from_millis(200), None);
+        let client = build_client(Duration::from_secs(30), Duration::from_millis(500), None);
         let resp = client
             .post(format!("http://{addr}/chat/completions"))
             .send()
