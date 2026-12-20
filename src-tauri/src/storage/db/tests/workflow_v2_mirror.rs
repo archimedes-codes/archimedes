@@ -29,15 +29,17 @@
 //!
 //! Every test drives a real `Db` through public verbs — `set_stage_next`,
 //! `reorder_stages`, `upsert_workflow_edge`, `delete_workflow_edge`,
-//! `replace_workflow_graph` — and reads the mirror back through `get_board`
-//! / `list_stages`. Raw SQL appears ONLY where `StageRow` cannot answer the
-//! question: the `graph_mirrored` flag, read through
+//! `replace_workflow_graph` — and reads the mirror back through `get_board`.
+//! Raw SQL appears ONLY where `StageRow` cannot answer the question: the
+//! `graph_mirrored` flag, read through
 //! [`super::support::raw_scalar`]. The `[]` state is never created by a raw
 //! write; it is written by `set_stage_next(space, slug, &[], &[])`, the same
 //! call the frontend makes. The `stage`, `edge`, and `sequence_action` helpers
-//! stay local to this child rather than moving into `support.rs`: their fixtures
-//! are specific to the mirror subject, and sharing them would churn unrelated
-//! workflow fixtures.
+//! stay local to this child rather than moving into `support.rs`: their bodies
+//! are identical to the copies in [`super::workflow_v2`], and the duplicates are
+//! kept local only to avoid churning a sibling file during this fix — the
+//! fixtures do NOT differ between the two children, and sharing them into
+//! `support.rs` would churn unrelated workflow fixtures.
 
 use crate::storage::db::workflow_v2::{
     WorkflowActionInput, WorkflowEdgeInput, ACTION_KIND_SEQUENCE, SESSION_MODE_NEW,
@@ -146,7 +148,8 @@ fn document_order(db: &Db, space: &str) {
 /// The replacement graph carries at least one stage→stage edge (`backlog ->
 /// worktree`) and a `sequence` action, so the edge-bearing stages still derive
 /// their mirror from the edges while the edge-less `archive` keeps its
-/// configured-empty pair.
+/// configured-empty pair and the edge-less `worktree` keeps its `auto = true`
+/// flag verbatim.
 #[test]
 fn replacement_preserves_configured_empty_mirror() {
     let (_dir, db, space) = seeded("replace-empty");
@@ -156,6 +159,16 @@ fn replacement_preserves_configured_empty_mirror() {
     // The frontend's explicit-empty write: archive is configured to lead NOWHERE.
     db.set_stage_next(&space, "archive", &[], &[])
         .expect("set archive next to []");
+    // An edge-less stage's `auto` flag is preserved VERBATIM by a whole-graph
+    // replacement too: the approved policy keeps `next_slugs`, `next_outcomes`
+    // AND `auto` as the row holds them for a stage with no outgoing edges.
+    // `worktree` is created by `document_order` and never configured, so its
+    // mirror is NULL; set its `auto` flag through the public verb (which also
+    // mirrors the flag onto any v2 edges leaving the stage — there are none
+    // here) so the fixture exercises the `auto = true` arm of that preserve
+    // rule without tripping the incremental `[]`→`NULL` clearing arm.
+    db.set_stage_auto(&space, "worktree", true)
+        .expect("set worktree auto to true");
     // Another stage carries a non-empty legacy destination, so the lazy seed has
     // something it could resurrect if the replacement failed to stamp the flag.
     db.set_stage_next(&space, "doing", &["done".to_string()], &[None])
@@ -166,6 +179,15 @@ fn replacement_preserves_configured_empty_mirror() {
         archive_before.next_slugs.as_deref(),
         Some(&[][..]),
         "fixture: archive starts configured-empty"
+    );
+    let worktree_before = stage(&db, &space, "worktree");
+    assert_eq!(
+        worktree_before.next_slugs, None,
+        "fixture: worktree starts unconfigured (NULL mirror)"
+    );
+    assert!(
+        worktree_before.auto,
+        "fixture: worktree starts with auto = true"
     );
 
     let replaced = db
@@ -214,6 +236,23 @@ fn replacement_preserves_configured_empty_mirror() {
         graph_mirrored(&db, &space, "archive"),
         1,
         "every replaced stage is stamped so the lazy seed cannot resurrect"
+    );
+
+    // An edge-less stage's auto = true survives the replacement verbatim.
+    let worktree = stage(&db, &space, "worktree");
+    assert_eq!(
+        worktree.next_slugs, None,
+        "worktree's unconfigured NULL mirror is preserved verbatim"
+    );
+    assert!(
+        worktree.auto,
+        "an edge-less stage's auto = true survives a whole-graph replacement — \
+         the preserve rule keeps the stored flag verbatim, it does not clear it"
+    );
+    assert_eq!(
+        graph_mirrored(&db, &space, "worktree"),
+        1,
+        "the auto=true edge-less stage is stamped too"
     );
 
     // The edge-bearing stages still derive their mirror from the edges.

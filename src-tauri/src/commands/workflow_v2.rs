@@ -293,9 +293,11 @@ pub async fn close_workflow_loop(
 /// supply ONLY the variant and the two numeric counts — no arbitrary log text,
 /// no error string, no category, no Space path, no IDs, no labels, no config
 /// JSON, no document names, no file paths, no positions, no raw SQL values.
-/// ADR 0110 supports the no-user-content rule. The exactly ONE terminal line
-/// per replacement — with no start event and no per-stage events — is this call
-/// site's own bounded policy.
+/// ADR 0110 supports the no-user-content rule. The committed arm deliberately
+/// adds ONE non-error line to the ALWAYS-ON diagnostics channel: it is the
+/// per-gesture replacement outcome signal, and its volume stays bounded to one
+/// line per replacement. The exactly ONE terminal line per replacement — with no
+/// start event and no per-stage events — is this call site's own bounded policy.
 enum ReplacementOutcome {
     Committed,
     Failed,

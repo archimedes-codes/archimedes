@@ -35,9 +35,12 @@
 //! passed ADR 0112's 1,000-code-line gate at 1,042, and the sanctioned answer to that red
 //! is a subject split. [`advise`] keeps the arms and their order, [`advise_cost`] the
 //! settled-cost bank, [`advise_outcome`] the edge the model chose. `db/workflow_v2.rs`
-//! is similarly split into [`workflow_v2`] (the graph), [`workflow_v2_rules`] (the
-//! write-boundary rules and the loop run) and [`workflow_v2_mirror`] (the stage-mirror
-//! derivation and the whole-graph replacement policy). So the name-set diff now shows
+//! is similarly split into TWO subject children, [`workflow_v2`] (the graph) and
+//! [`workflow_v2_rules`] (the write-boundary rules and the loop run). The stage-mirror
+//! child [`workflow_v2_mirror`] is NOT a third arm of that file: it mirrors its OWN
+//! production sibling, `db/workflow_v2_mirror.rs` (the stage-mirror derivation and the
+//! whole-graph replacement policy), under ADR 0113's same-named rule. So the
+//! name-set diff now shows
 //! SEVEN unmatched test names beyond the production set — [`stage_lifecycle`],
 //! [`stage_setters`], [`advise_cost`], [`advise_outcome`], [`workflow_v2_rules`],
 //! plus `open` and [`support`] — against the THREE unmatched production names

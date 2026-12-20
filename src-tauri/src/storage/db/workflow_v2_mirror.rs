@@ -17,9 +17,13 @@
 //! WHY BOTH DIRECTIONS ARE HERE. They are opposites, and both exist:
 //!
 //!  - **edges → stages** ([`sync_stage_mirror_on`],
-//!    [`sync_stages_pointing_at_action_on`]): every graph write ends here, because
+//!    [`sync_stages_pointing_at_action_on`],
+//!    [`sync_stage_mirrors_for_replacement_on`]): every graph write ends here, because
 //!    card launch buttons, the canvas's dead-end marker and Strict-workflow drags all
-//!    read `stages` and not `workflow_edges`;
+//!    read `stages` and not `workflow_edges`. The replacement entry point walks the
+//!    WHOLE graph: a stage with outgoing edges derives its mirror from them, and an
+//!    edge-less stage's stored mirror is PRESERVED VERBATIM with only
+//!    `graph_mirrored = 1` stamped — see `replace_workflow_graph`'s policy.
 //!  - **stages → edges** ([`ensure_workflow_edges_seeded_on`]): a lazy migration,
 //!    gated on `stages.graph_mirrored`, for a Space that predates v2. It runs ONCE
 //!    per Space and the first graph write retires it.
