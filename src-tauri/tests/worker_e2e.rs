@@ -69,13 +69,9 @@ fn wire_model(server: &MockServer, id: &str) -> Model {
         base_url: server.uri(),
         api_key: "sk-test".to_string(),
         context_window: 128_000,
-        max_output_tokens: None,
-        cost_per_mtok_in: 0.0,
-        cost_per_mtok_out: 0.0,
         supports_tools: true,
-        supports_thinking: false,
-        thinking_levels: Vec::new(),
         api: Some("openai-completions".to_string()),
+        ..Default::default()
     }
 }
 
@@ -1055,13 +1051,9 @@ async fn crash_path_on_crash_fires_and_rows_stay_intact() {
         base_url: "http://127.0.0.1:1".to_string(),
         api_key: "sk-test".to_string(),
         context_window: 128_000,
-        max_output_tokens: None,
-        cost_per_mtok_in: 0.0,
-        cost_per_mtok_out: 0.0,
         supports_tools: true,
-        supports_thinking: false,
-        thinking_levels: Vec::new(),
         api: Some("openai-completions".to_string()),
+        ..Default::default()
     };
     let (env, _config_dir) = start_env(
         "e2e-crash",

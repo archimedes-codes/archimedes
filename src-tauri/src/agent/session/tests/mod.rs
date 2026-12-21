@@ -286,13 +286,9 @@ fn native_test_catalog() -> ModelCatalog {
             base_url: "http://fake".to_string(),
             api_key: "k".to_string(),
             context_window: 128000,
-            max_output_tokens: None,
-            cost_per_mtok_in: 0.0,
-            cost_per_mtok_out: 0.0,
             supports_tools: true,
-            supports_thinking: false,
-            thinking_levels: Vec::new(),
             api: Some("openai-completions".to_string()),
+            ..Default::default()
         }],
         default_model: Some("fake/m1".to_string()),
         compaction: crate::agent::harness::catalog::CompactionConfig::default(),
@@ -1171,13 +1167,9 @@ fn chain_test_model(provider: &str, id: &str) -> Model {
         base_url: String::new(),
         api_key: "k".to_string(),
         context_window: 128000,
-        max_output_tokens: None,
-        cost_per_mtok_in: 0.0,
-        cost_per_mtok_out: 0.0,
         supports_tools: true,
-        supports_thinking: false,
-        thinking_levels: Vec::new(),
         api: Some("openai-completions".to_string()),
+        ..Default::default()
     }
 }
 
@@ -1214,13 +1206,11 @@ pub(crate) fn level_test_model(provider: &str, id: &str, levels: &[&str]) -> Mod
         base_url: String::new(),
         api_key: "k".to_string(),
         context_window: 128000,
-        max_output_tokens: None,
-        cost_per_mtok_in: 0.0,
-        cost_per_mtok_out: 0.0,
-        supports_tools: true,
         supports_thinking: !levels.is_empty(),
         thinking_levels: levels.iter().map(|s| s.to_string()).collect(),
+        supports_tools: true,
         api: Some("openai-completions".to_string()),
+        ..Default::default()
     }
 }
 
@@ -2344,13 +2334,9 @@ async fn refresh_model_metadata_applies_live_and_degrades_on_failure() {
             base_url: format!("http://{addr}/v1"),
             api_key: "k".into(),
             context_window: 128000,
-            max_output_tokens: None,
-            cost_per_mtok_in: 0.0,
-            cost_per_mtok_out: 0.0,
             supports_tools: true,
-            supports_thinking: false,
-            thinking_levels: Vec::new(),
             api: Some("openai-completions".into()),
+            ..Default::default()
         }],
         ..Default::default()
     });
@@ -2857,13 +2843,9 @@ async fn refresh_model_metadata_sends_custom_headers() {
             base_url: format!("http://{addr}/v1"),
             api_key: "k".into(),
             context_window: 128000,
-            max_output_tokens: None,
-            cost_per_mtok_in: 0.0,
-            cost_per_mtok_out: 0.0,
             supports_tools: true,
-            supports_thinking: false,
-            thinking_levels: Vec::new(),
             api: Some("openai-completions".into()),
+            ..Default::default()
         }],
         ..Default::default()
     });
@@ -2950,13 +2932,9 @@ fn provider_model(id: &str, provider: &str, base_url: &str) -> Model {
         base_url: base_url.to_string(),
         api_key: "k".to_string(),
         context_window: DEFAULT_CONTEXT_WINDOW,
-        max_output_tokens: None,
-        cost_per_mtok_in: 0.0,
-        cost_per_mtok_out: 0.0,
         supports_tools: true,
-        supports_thinking: false,
-        thinking_levels: Vec::new(),
         api: Some("openai-completions".to_string()),
+        ..Default::default()
     }
 }
 

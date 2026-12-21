@@ -1196,20 +1196,9 @@ impl SessionManager {
         let Some(meta) = entry.models.get(&model.id) else {
             return model.clone();
         };
-        // Apply the fresh metadata (only the `Some` fields — an absent
-        // field keeps the static `models-store.json` value).
-        let mut updated = model.clone();
-        if let Some(cw) = meta.context_window {
-            updated.context_window = cw;
-        }
-        updated.max_output_tokens = meta.max_output_tokens.or(updated.max_output_tokens);
-        if let Some(levels) = meta.thinking_levels.clone() {
-            updated.thinking_levels = levels;
-        }
-        if let Some(st) = meta.supports_thinking {
-            updated.supports_thinking = st;
-        }
-        updated
+        // Apply only fields the provider advertised; absent fields retain the
+        // static `models-store.json` values.
+        model.with_discovered_meta(meta)
     }
 
     /// The effective catalog: the base catalog (the desktop is native-only —

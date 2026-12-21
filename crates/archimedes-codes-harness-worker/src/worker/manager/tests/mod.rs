@@ -130,13 +130,9 @@ fn test_env(session_id: &str, enabled_tools: Option<Vec<String>>) -> StartEnv {
             base_url: "http://fake/v1".to_string(),
             api_key: "k".to_string(),
             context_window: 100_000,
-            max_output_tokens: None,
-            cost_per_mtok_in: 0.0,
-            cost_per_mtok_out: 0.0,
             supports_tools: true,
-            supports_thinking: false,
-            thinking_levels: Vec::new(),
             api: Some("openai-completions".to_string()),
+            ..Default::default()
         }
     }
     StartEnv::from_parts(
@@ -4668,13 +4664,9 @@ async fn a_dropped_advertised_twin_is_absent_from_the_child_s_enabled_tools() {
             base_url: "http://fake/v1".to_string(),
             api_key: "k".to_string(),
             context_window: 100_000,
-            max_output_tokens: None,
-            cost_per_mtok_in: 0.0,
-            cost_per_mtok_out: 0.0,
             supports_tools: true,
-            supports_thinking: false,
-            thinking_levels: Vec::new(),
             api: Some("openai-completions".to_string()),
+            ..Default::default()
         }
     }
 

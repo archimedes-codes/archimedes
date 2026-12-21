@@ -49,7 +49,7 @@ const DEFAULT_RESERVE_TOKENS: u32 = 16384;
 const DEFAULT_KEEP_RECENT_TOKENS: u32 = 20000;
 
 /// A model in the catalog (the model picker's entry, Task 7).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     /// The bare model id (e.g. `Qwen/Qwen3.8-27B` — ids may contain
     /// `/`). The catalog/config-option key is
@@ -92,6 +92,23 @@ pub struct Model {
 }
 
 impl Model {
+    /// Apply freshly discovered metadata without erasing values the provider
+    /// did not advertise. This is the shared merge used by session refresh.
+    pub fn with_discovered_meta(&self, meta: &DiscoveredMeta) -> Self {
+        let mut updated = self.clone();
+        if let Some(context_window) = meta.context_window {
+            updated.context_window = context_window;
+        }
+        updated.max_output_tokens = meta.max_output_tokens.or(updated.max_output_tokens);
+        if let Some(levels) = meta.thinking_levels.clone() {
+            updated.thinking_levels = levels;
+        }
+        if let Some(supports_thinking) = meta.supports_thinking {
+            updated.supports_thinking = supports_thinking;
+        }
+        updated
+    }
+
     /// The thinking-level membership predicate: `true` when the model
     /// advertises NO levels (the empty set soft-passes — the status quo
     /// is never a mismatch) or the level is in `thinking_levels`.

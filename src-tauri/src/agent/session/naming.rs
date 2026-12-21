@@ -627,13 +627,11 @@ mod tests {
             base_url: String::new(),
             api_key: "k".to_string(),
             context_window: 128_000,
-            max_output_tokens: None,
-            cost_per_mtok_in: 0.0,
-            cost_per_mtok_out: 0.0,
-            supports_tools: true,
             supports_thinking: !levels.is_empty(),
             thinking_levels: levels.iter().map(|s| s.to_string()).collect(),
+            supports_tools: true,
             api: Some("openai-completions".to_string()),
+            ..Default::default()
         }
     }
 
