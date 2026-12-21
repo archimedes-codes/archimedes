@@ -12,8 +12,68 @@
 //! closed (Close quits). The cached install-outcome record that used to feed
 //! this table is gone; nothing here reads install history.
 //!
-//! No zbus import lives here: every function is pure data, so the whole table is
-//! unit-tested on any host, including the Windows cross-check build.
+//! No zbus import lives here: every function is pure data, so the whole table and
+//! the structural watcher probe are unit-tested on any host, including the Windows
+//! cross-check build.
+
+/// The bus name owned by a StatusNotifier watcher.
+pub(crate) const STATUS_NOTIFIER_WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
+
+/// The structural answer to one watcher-ownership question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WatcherAnswer {
+    Owned,
+    Unowned,
+    Error(String),
+}
+
+/// What the install-time probe measured, without inferring meaning from prose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InitialWatcherProbe {
+    NotRun,
+    Owned,
+    MeasuredAbsent,
+    ProbeFailed,
+}
+
+/// Keep the boolean answer structural; only the legacy adapter folds it into `()`.
+pub(crate) fn watcher_answer_from_name_has_owner(result: &Result<bool, String>) -> WatcherAnswer {
+    match result {
+        Ok(true) => WatcherAnswer::Owned,
+        Ok(false) => WatcherAnswer::Unowned,
+        Err(reason) => WatcherAnswer::Error(reason.clone()),
+    }
+}
+
+/// Classify the install probe without inspecting an error string.
+pub(crate) fn classify_initial_watcher_probe(probe: Option<&WatcherAnswer>) -> InitialWatcherProbe {
+    match probe {
+        None => InitialWatcherProbe::NotRun,
+        Some(WatcherAnswer::Owned) => InitialWatcherProbe::Owned,
+        Some(WatcherAnswer::Unowned) => InitialWatcherProbe::MeasuredAbsent,
+        Some(WatcherAnswer::Error(_)) => InitialWatcherProbe::ProbeFailed,
+    }
+}
+
+/// The legacy install gate's answer, shared by every platform's pure tests.
+pub(crate) fn host_answer_to_outcome(owned: bool) -> Result<(), String> {
+    if owned {
+        return Ok(());
+    }
+    Err(format!(
+        "no process owns {STATUS_NOTIFIER_WATCHER_NAME} on the session bus \
+         (NameHasOwner answered false)"
+    ))
+}
+
+/// Adapt a structural answer to the legacy gate without matching error prose.
+pub(crate) fn legacy_probe_from_watcher_answer(answer: &WatcherAnswer) -> Result<(), String> {
+    match answer {
+        WatcherAnswer::Owned => host_answer_to_outcome(true),
+        WatcherAnswer::Unowned => host_answer_to_outcome(false),
+        WatcherAnswer::Error(reason) => Err(reason.clone()),
+    }
+}
 
 /// What Close does: quit the app, or hide the window and wait.
 #[derive(Debug, PartialEq, Eq)]
@@ -82,7 +142,64 @@ pub(crate) fn close_action(close_to_tray: bool, tray: ProbeOutcome) -> CloseActi
 
 #[cfg(test)]
 mod tests {
-    use super::{close_action, probe_outcome_from_handle, CloseAction, ProbeOutcome};
+    use super::{
+        classify_initial_watcher_probe, close_action, host_answer_to_outcome,
+        legacy_probe_from_watcher_answer, probe_outcome_from_handle,
+        watcher_answer_from_name_has_owner, CloseAction, InitialWatcherProbe, ProbeOutcome,
+        WatcherAnswer,
+    };
+
+    #[test]
+    fn structured_watcher_answers_preserve_presence_absence_and_errors() {
+        assert!(matches!(
+            watcher_answer_from_name_has_owner(&Ok(true)),
+            WatcherAnswer::Owned
+        ));
+        assert!(matches!(
+            watcher_answer_from_name_has_owner(&Ok(false)),
+            WatcherAnswer::Unowned
+        ));
+        assert!(matches!(
+            watcher_answer_from_name_has_owner(&Err("bus refused".to_string())),
+            WatcherAnswer::Error(reason) if reason == "bus refused"
+        ));
+    }
+
+    #[test]
+    fn only_a_measured_unowned_name_is_measured_absence() {
+        assert!(matches!(
+            classify_initial_watcher_probe(None),
+            InitialWatcherProbe::NotRun
+        ));
+        assert!(matches!(
+            classify_initial_watcher_probe(Some(&WatcherAnswer::Owned)),
+            InitialWatcherProbe::Owned
+        ));
+        assert!(matches!(
+            classify_initial_watcher_probe(Some(&WatcherAnswer::Unowned)),
+            InitialWatcherProbe::MeasuredAbsent
+        ));
+        assert!(matches!(
+            classify_initial_watcher_probe(Some(&WatcherAnswer::Error("bus refused".into()))),
+            InitialWatcherProbe::ProbeFailed
+        ));
+    }
+
+    #[test]
+    fn the_legacy_adapter_preserves_the_old_gate_result_without_parsing_prose() {
+        assert_eq!(
+            legacy_probe_from_watcher_answer(&WatcherAnswer::Owned),
+            host_answer_to_outcome(true)
+        );
+        assert_eq!(
+            legacy_probe_from_watcher_answer(&WatcherAnswer::Unowned),
+            host_answer_to_outcome(false)
+        );
+        assert_eq!(
+            legacy_probe_from_watcher_answer(&WatcherAnswer::Error("bus refused".into())),
+            Err("bus refused".to_string())
+        );
+    }
 
     /// The decision-time handle adapter, in both directions and with nothing
     /// else: a present handle reads as `Present`, a missing one as `Absent`.

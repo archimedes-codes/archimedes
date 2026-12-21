@@ -995,10 +995,7 @@ pub fn run() {
             // full migration set, so a loop that opened its own connection re-ran them
             // against the file the UI is writing on every tick. `state` is the same
             // handle `app.manage(db)` stored above and the retention loop is given.
-            let lever_db = app
-                .state::<std::sync::Arc<crate::storage::Db>>()
-                .inner()
-                .clone();
+            let lever_db = app.state::<Arc<Db>>().inner().clone();
             if let Err(reason) = lever::sync_loop::install(lever_config_dir, lever_db) {
                 crate::agent::debuglog::log(&format!(
                     "lever sync: not started ({reason}) — the app is unaffected"
@@ -1027,16 +1024,16 @@ pub fn run() {
             // baked into the OS entry with at build time, and hides ONLY on the
             // four-way conjunction in `should_hide_at_login` — every failure shows
             // the window, because a feature that cannot be trusted to show is worse
-            // than one that does nothing. AFTER the tray block above on purpose: the
-            // hide reads the tray's cached install answer, and a hide decided before
-            // `install` ran would be reading a `None`.
+            // than one that does nothing. AFTER the tray block above on purpose:
+            // the hide reads the decision-time tray handle.
             //
             // ⚠ `app.handle()`, NOT `app`: the `.setup()` closure binds
             // `&mut App<R>`, and `App<R>` / `AppHandle<R>` have no `Deref` between
             // them. `commands::tray::install(app)` on the line above looks identical
             // and works only because ITS parameter is `&App`.
             commands::autostart_launch::apply_login_launch(app.handle());
-
+            #[cfg(target_os = "linux")]
+            commands::tray_watcher::start_after_login(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())
