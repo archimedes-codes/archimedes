@@ -1,0 +1,305 @@
+//! The provider-aware summary output policy (context-controls Task 2).
+//!
+//! ADR 0047 fixed the summary's output cap at `min(floor(0.8 × reserve),
+//! 8_192)` — a number the `Model` never looked at. Reasoning-enabled models
+//! share that budget between reasoning and the answer, so the summary regularly
+//! came back `FinishReason::Length` and compaction failed (ADR 0077 measured a
+//! 39% failure rate with that cap). This module derives the summary request's
+//! output policy from the MODEL's advertised limits instead:
+//!
+//! - **Known advertised limit** (`Model.max_output_tokens`): the wire
+//!   `max_tokens` is `min(advertised, context_window)` — fitted to what the
+//!   window can actually carry — and that fitted value is the input reserve.
+//! - **Unknown limit**: `max_tokens` is OMITTED (never a fabricated default),
+//!   and 32_768 is reserved for INPUT FITTING only — it is not a wire cap.
+//! - **Reasoning**: the least supported advertised level, case-insensitively,
+//!   in the preference order `off, none, minimal, low, medium, high, xhigh,
+//!   max` (returning the model's spelling); omitted when no recognized level
+//!   is advertised. Anthropic summary requests omit the override entirely —
+//!   the adapter adds its own thinking budget to `max_tokens`.
+//!
+//! The policy is computed ONCE per compaction (`run_compaction`) from the
+//! current `Model` and the compactor's public config; `Compactor::new` and
+//! `ModelCatalog` are unchanged.
+
+use crate::harness::catalog::Model;
+use crate::harness::wire::WireApi;
+
+/// The summary request's output policy, derived from the model's advertised
+/// limits (context-controls Task 2; amends ADR 0047's fixed output cap).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SummaryOutputPolicy {
+    /// The wire `max_tokens` for the summary request. `Some(fitted)` when the
+    /// model advertises an output limit (fitted to `min(advertised,
+    /// context_window)`); `None` when the limit is unknown — the field is then
+    /// omitted from the request, never replaced by a fabricated default.
+    pub wire_max_tokens: Option<u32>,
+    /// The reserve the summary INPUT budget is fitted against. With a known
+    /// limit this is the fitted `wire_max_tokens`; with an unknown limit it is
+    /// 32_768 — an input-fitting reserve only, never a wire cap.
+    pub input_reserve_tokens: u32,
+    /// The `reasoning_effort` for the summary request: the least supported
+    /// advertised level (the model's own spelling). `None` when no recognized
+    /// level is advertised, and always `None` on the AnthropicMessages wire
+    /// (the adapter applies its own thinking-budget arithmetic).
+    pub reasoning_effort: Option<String>,
+}
+
+/// The input-fitting reserve used when the model advertises no output limit.
+/// NOT a wire cap: `wire_max_tokens` stays `None` in that case.
+pub const UNKNOWN_OUTPUT_LIMIT_INPUT_RESERVE: u32 = 32_768;
+
+/// The reasoning-level preference order (least reasoning first), matched
+/// case-insensitively against the model's advertised `thinking_levels`.
+const REASONING_PREFERENCE: [&str; 8] = [
+    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max",
+];
+
+/// The least supported reasoning level the model advertises, in the approved
+/// preference order (`off` before `none` before `minimal` … `max`), matched
+/// case-insensitively. Returns the MODEL'S OWN spelling of the level, or
+/// `None` when no advertised level is recognized.
+pub fn least_summary_reasoning(model: &Model) -> Option<String> {
+    REASONING_PREFERENCE.iter().find_map(|preferred| {
+        model
+            .thinking_levels
+            .iter()
+            .find(|level| level.eq_ignore_ascii_case(preferred))
+            .cloned()
+    })
+}
+
+/// Derive the summary output policy from the model's advertised limits.
+///
+/// - Known limit: `wire_max_tokens = Some(min(advertised, context_window))`
+///   and `input_reserve_tokens` is that fitted value. If the window cannot
+///   afford a positive summary the fitted value saturates to 0 — the caller
+///   preserves the existing `Skipped` path rather than sending a zero cap.
+/// - Unknown limit: `wire_max_tokens = None`; `input_reserve_tokens =
+///   32_768` for input fitting only.
+///
+/// `context_window` and `reserve_tokens` are the CALLER's explicit values
+/// (`model.context_window` and `compactor.config().reserve_tokens`) — the
+/// compactor's private fields are not read here.
+pub fn summary_output_policy(
+    model: &Model,
+    context_window: u32,
+    reserve_tokens: u32,
+) -> SummaryOutputPolicy {
+    let _ = reserve_tokens; // the reserve bounds the input side, not the wire cap
+    let (wire_max_tokens, input_reserve_tokens) = match model.max_output_tokens {
+        Some(advertised) => {
+            let fitted = advertised.min(context_window);
+            (Some(fitted), fitted)
+        }
+        None => (None, UNKNOWN_OUTPUT_LIMIT_INPUT_RESERVE),
+    };
+    // The AnthropicMessages adapter adds its own thinking budget to
+    // `max_tokens`, so a summary `reasoning_effort` override would fight the
+    // adapter's arithmetic; omit it there. Every other wire takes the least
+    // supported advertised level (or nothing when none is recognized).
+    let wire =
+        WireApi::parse(model.api.as_deref().unwrap_or("openai-completions")).unwrap_or_default();
+    let reasoning_effort = if wire == WireApi::AnthropicMessages {
+        None
+    } else {
+        least_summary_reasoning(model)
+    };
+    SummaryOutputPolicy {
+        wire_max_tokens,
+        input_reserve_tokens,
+        reasoning_effort,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model_with(
+        max_output_tokens: Option<u32>,
+        context_window: u32,
+        api: Option<&str>,
+        thinking_levels: &[&str],
+    ) -> Model {
+        Model {
+            id: "m".to_string(),
+            provider: "fake".to_string(),
+            base_url: "http://fake".to_string(),
+            api_key: "k".to_string(),
+            context_window,
+            max_output_tokens,
+            supports_tools: true,
+            api: api.map(str::to_string),
+            thinking_levels: thinking_levels.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    // ── known advertised limit ──────────────────────────────────────────
+
+    #[test]
+    fn a_known_limit_fits_the_wire_cap_to_the_window() {
+        // advertised 8 192 under a 128k window: the fitted cap is the
+        // advertised value itself.
+        let m = model_with(Some(8_192), 128_000, Some("openai-completions"), &[]);
+        let policy = summary_output_policy(&m, m.context_window, 16_384);
+        assert_eq!(policy.wire_max_tokens, Some(8_192));
+        assert_eq!(policy.input_reserve_tokens, 8_192);
+    }
+
+    #[test]
+    fn a_known_limit_larger_than_the_window_is_fitted_down_to_the_window() {
+        // advertised 64 000 over a 32 768 window: the summary may not ask for
+        // more output than the window can carry, so the cap is the window.
+        let m = model_with(Some(64_000), 32_768, Some("openai-completions"), &[]);
+        let policy = summary_output_policy(&m, m.context_window, 16_384);
+        assert_eq!(policy.wire_max_tokens, Some(32_768));
+        assert_eq!(policy.input_reserve_tokens, 32_768);
+    }
+
+    #[test]
+    fn a_window_smaller_than_the_advertised_limit_saturates_to_zero_not_a_wrap() {
+        // advertised 0 (or a window of 0): the fitted cap is 0. The caller
+        // keeps the `Skipped` path rather than sending a zero `max_tokens`.
+        let m = model_with(Some(0), 128_000, Some("openai-completions"), &[]);
+        let policy = summary_output_policy(&m, m.context_window, 16_384);
+        assert_eq!(policy.wire_max_tokens, Some(0));
+        assert_eq!(policy.input_reserve_tokens, 0);
+    }
+
+    // ── unknown limit ───────────────────────────────────────────────────
+
+    #[test]
+    fn an_unknown_limit_omits_the_wire_cap_and_reserves_for_input_fitting_only() {
+        let m = model_with(None, 128_000, Some("openai-completions"), &[]);
+        let policy = summary_output_policy(&m, m.context_window, 16_384);
+        assert_eq!(
+            policy.wire_max_tokens, None,
+            "an unknown limit omits max_tokens — never a fabricated default"
+        );
+        assert_eq!(
+            policy.input_reserve_tokens, 32_768,
+            "the 32_768 reserve is for input fitting only"
+        );
+    }
+
+    // ── reasoning preference ────────────────────────────────────────────
+
+    #[test]
+    fn the_least_supported_advertised_level_wins_regardless_of_advertisement_order() {
+        let m = model_with(
+            Some(8_192),
+            128_000,
+            Some("openai-completions"),
+            &["high", "low", "medium"],
+        );
+        assert_eq!(least_summary_reasoning(&m).as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn off_beats_every_other_advertised_level() {
+        let m = model_with(
+            Some(8_192),
+            128_000,
+            Some("openai-completions"),
+            &["max", "high", "off"],
+        );
+        assert_eq!(least_summary_reasoning(&m).as_deref(), Some("off"));
+    }
+
+    #[test]
+    fn matching_is_case_insensitive_and_returns_the_models_spelling() {
+        let m = model_with(
+            Some(8_192),
+            128_000,
+            Some("openai-responses"),
+            &["LOW", "Medium"],
+        );
+        assert_eq!(
+            least_summary_reasoning(&m).as_deref(),
+            Some("LOW"),
+            "the model's own spelling is returned, not the preference's"
+        );
+    }
+
+    #[test]
+    fn xhigh_and_max_are_recognized_after_high() {
+        let m = model_with(
+            Some(8_192),
+            128_000,
+            Some("openai-completions"),
+            &["max", "xhigh"],
+        );
+        assert_eq!(least_summary_reasoning(&m).as_deref(), Some("xhigh"));
+        let m = model_with(Some(8_192), 128_000, Some("openai-completions"), &["max"]);
+        assert_eq!(least_summary_reasoning(&m).as_deref(), Some("max"));
+    }
+
+    #[test]
+    fn an_unrecognized_vocabulary_omits_the_reasoning_override() {
+        let m = model_with(
+            Some(8_192),
+            128_000,
+            Some("openai-completions"),
+            &["aggressive", "thinking"],
+        );
+        assert_eq!(
+            least_summary_reasoning(&m),
+            None,
+            "no recognized advertised level means no reasoning_effort"
+        );
+        let policy = summary_output_policy(&m, m.context_window, 16_384);
+        assert_eq!(policy.reasoning_effort, None);
+    }
+
+    #[test]
+    fn no_advertised_levels_omit_the_reasoning_override() {
+        let m = model_with(Some(8_192), 128_000, Some("openai-completions"), &[]);
+        assert_eq!(least_summary_reasoning(&m), None);
+    }
+
+    // ── Anthropic omission ──────────────────────────────────────────────
+
+    #[test]
+    fn the_anthropic_wire_omits_the_reasoning_override_even_when_levels_are_advertised() {
+        let m = model_with(
+            Some(8_192),
+            128_000,
+            Some("anthropic-messages"),
+            &["low", "high"],
+        );
+        let policy = summary_output_policy(&m, m.context_window, 16_384);
+        assert_eq!(
+            policy.reasoning_effort, None,
+            "the Anthropic adapter adds its own thinking budget to max_tokens"
+        );
+        // …but the wire cap is still the fitted policy value.
+        assert_eq!(policy.wire_max_tokens, Some(8_192));
+    }
+
+    #[test]
+    fn a_missing_or_unknown_api_defaults_to_a_non_anthropic_wire() {
+        let m = model_with(Some(8_192), 128_000, None, &["low"]);
+        let policy = summary_output_policy(&m, m.context_window, 16_384);
+        assert_eq!(
+            policy.reasoning_effort.as_deref(),
+            Some("low"),
+            "None api parses as the default openai-completions wire"
+        );
+        let m = model_with(Some(8_192), 128_000, Some("google-generative-ai"), &["low"]);
+        let policy = summary_output_policy(&m, m.context_window, 16_384);
+        assert_eq!(
+            policy.reasoning_effort.as_deref(),
+            Some("low"),
+            "an unparseable api also defaults to a non-Anthropic wire"
+        );
+    }
+
+    #[test]
+    fn the_litellm_discovery_wire_takes_the_least_supported_level() {
+        let m = model_with(Some(8_192), 128_000, Some("litellm"), &["none", "high"]);
+        let policy = summary_output_policy(&m, m.context_window, 16_384);
+        assert_eq!(policy.reasoning_effort.as_deref(), Some("none"));
+    }
+}

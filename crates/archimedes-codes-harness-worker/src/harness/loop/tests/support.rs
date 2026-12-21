@@ -744,7 +744,10 @@ pub(super) fn fake_model(id: &str) -> Model {
         base_url: "http://fake".to_string(),
         api_key: "k".to_string(),
         context_window: 128000,
-        max_output_tokens: None,
+        // Advertise an 8 192 output limit so summary compaction tests get a
+        // known, fitted `max_tokens` (context-controls Task 2). Tests that
+        // need an unknown limit override this field explicitly.
+        max_output_tokens: Some(8_192),
         cost_per_mtok_in: 0.0,
         cost_per_mtok_out: 0.0,
         supports_tools: true,

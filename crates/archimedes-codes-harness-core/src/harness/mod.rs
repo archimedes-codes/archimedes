@@ -4,6 +4,7 @@ pub mod agent_loop;
 pub mod ask;
 pub mod catalog;
 pub mod compact;
+pub mod compact_policy;
 pub mod provider;
 pub mod retry;
 pub mod store;
