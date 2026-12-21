@@ -231,7 +231,7 @@ use crate::commands::tray_presence::STATUS_NOTIFIER_WATCHER_NAME;
 
 /// This tray's icon id — the name it is registered under in tauri's resource
 /// table, and the handle [`set_toggle_label`] uses to reach the menu back.
-/// `pub(crate)` so the close gate, the login gate and (Task 2) the watcher
+/// `pub(crate)` so the close gate, the login gate and the watcher
 /// share the same literal.
 pub(crate) const TRAY_ID: &str = "archimedes-tray";
 /// This tray's Show/Hide item id. One id, one label that is SWAPPED at runtime:
@@ -289,7 +289,7 @@ pub fn install(app: &App) -> Result<(), String> {
              no tray icon (the app is unaffected)",
         );
         // No cached record is written: the close and login gates now read the
-        // decision-time tray handle instead of install history (Task 1).
+        // decision-time tray handle instead of install history.
         return Ok(());
     }
 
@@ -869,7 +869,8 @@ fn tray_host_present(cfg_linux: bool, probe: Option<Result<(), String>>) -> bool
         // Fail closed, and note what `Err` now covers: "the bus refused to
         // answer" AND "the bus answered — nobody owns the name". The former is
         // genuinely unknown; the latter is a measured `no` (see
-        // [`host_answer_to_outcome`]), and both are `false` because the cost of
+        // [`crate::commands::tray_presence::host_answer_to_outcome`]), and both
+        // are `false` because the cost of
         // guessing wrong is asymmetric: a tray we should not have built is a
         // broken icon, a tray we should have built is a missing feature the user
         // can work around by opening the window.
@@ -927,7 +928,8 @@ fn status_notifier_host_probe() -> Option<Result<bool, String>> {
 /// `watcher_answer_from_name_has_owner` takes the `Result<bool, String>`, so
 /// `.map(|_| ())` in this chain is `E0308: expected bool, found ()`.
 /// The shipped bug was a silent wrong answer; the same edit today is a compile
-/// error. [`host_answer_to_outcome`] is pure and tested in both directions, and
+/// error. [`crate::commands::tray_presence::host_answer_to_outcome`] is pure
+/// and tested in both directions, and
 /// a source-text pin in this module's tests asserts this body still returns the
 /// bound boolean instead of discarding it.
 #[cfg(target_os = "linux")]

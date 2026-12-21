@@ -29,9 +29,8 @@ enum StartState {
 /// The latest validated answer retained across a failed main-thread dispatch.
 ///
 /// This is NOT a queue-coalescing mechanism: every validated item replaces the
-/// slot and attempts one dispatch, as the approved plan specifies. The
-/// main-thread `tray_by_id` check and the process-wide construction guard are
-/// the duplicate-construction defenses.
+/// slot and attempts one dispatch. The main-thread `tray_by_id` check and the
+/// process-wide construction guard are the duplicate-construction defenses.
 #[derive(Default)]
 struct PendingAnswer(Option<WatcherAnswer>);
 
@@ -295,14 +294,58 @@ mod tests {
     #[test]
     fn the_watcher_source_pins_subscription_order_and_main_thread_guards() {
         let source = include_str!("tray_watcher.rs");
-        let watch = source
-            .split("fn watch(app_handle: AppHandle<Wry>)")
-            .nth(1)
-            .expect("the watcher body exists")
-            .split("fn watcher_match_rule()")
-            .next()
-            .expect("the watcher body ends at the match-rule helper");
-        assert!(!watch.is_empty());
+        let test_boundary = "#[cfg(test)]\nmod tests";
+        assert_eq!(
+            source.matches(test_boundary).count(),
+            1,
+            "the production/test boundary must occur exactly once"
+        );
+        let (production, tests) = source
+            .split_once(test_boundary)
+            .expect("the production/test boundary exists");
+        assert!(!production.trim().is_empty());
+        assert!(!tests.trim().is_empty());
+
+        fn item_body<'a>(production: &'a str, start: &str, end: Option<&str>) -> &'a str {
+            assert_eq!(
+                production.matches(start).count(),
+                1,
+                "the item start must occur exactly once in production: {start}"
+            );
+            let after_start = production
+                .split_once(start)
+                .expect("the item start exists")
+                .1;
+            let body = match end {
+                Some(end) => {
+                    assert_eq!(
+                        production.matches(end).count(),
+                        1,
+                        "the item boundary must occur exactly once in production: {end}"
+                    );
+                    after_start
+                        .split_once(end)
+                        .expect("the item boundary exists after the start")
+                        .0
+                }
+                None => after_start,
+            };
+            assert!(!body.trim().is_empty());
+            body
+        }
+
+        let watch = item_body(
+            production,
+            "fn watch(app_handle: AppHandle<Wry>)",
+            Some("fn watcher_match_rule()"),
+        );
+        assert_eq!(watch.matches("MessageIterator::for_match_rule").count(), 1);
+        assert_eq!(
+            watch
+                .matches("snapshot_watcher_answer(&connection)")
+                .count(),
+            1
+        );
         let subscription = watch
             .find("MessageIterator::for_match_rule")
             .expect("the watcher subscribes through MessageIterator");
@@ -316,14 +359,15 @@ mod tests {
         assert!(watch.contains("args.old_owner().as_ref().is_some()"));
         assert!(!watch.contains("receive_name_owner_changed"));
 
-        let reconcile = source
-            .split("fn reconcile_tray_on_main_thread")
-            .nth(1)
-            .expect("the main-thread reconciliation exists")
-            .split("#[cfg(test)]")
-            .next()
-            .expect("the reconciliation ends before tests");
-        assert!(!reconcile.is_empty());
+        let reconcile = item_body(production, "fn reconcile_tray_on_main_thread", None);
+        assert_eq!(
+            reconcile.matches("tray_by_id(TRAY_ID).is_some()").count(),
+            1
+        );
+        assert_eq!(
+            reconcile.matches("build_tray_guarded(app_handle)").count(),
+            1
+        );
         let handle_check = reconcile
             .find("tray_by_id(TRAY_ID).is_some()")
             .expect("the main thread checks the handle");
