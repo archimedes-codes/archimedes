@@ -52,6 +52,9 @@ pub mod tasks;
 // The system-tray icon (left-click-restore on all three platforms). Alphabetical:
 // `tasks` (`s`) sorts before `tray` (`r`).
 pub mod tray;
+// The pure tray-presence decisions: the decision-time handle adapter and the
+// reduced close table. Alphabetical: `tray` < `tray_presence` < `update`.
+pub mod tray_presence;
 pub mod update;
 pub mod update_install;
 pub mod update_progress;

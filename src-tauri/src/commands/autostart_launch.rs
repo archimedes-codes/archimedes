@@ -67,7 +67,7 @@ pub(crate) fn should_hide_at_login(
     marker_present: bool, // LAUNCH_MARKER is in std::env::args_os()
     setting_on: bool,     // Settings::start_at_login
     platform_ok: bool,    // hidden_launch_supported()
-    tray_present: bool,   // the CACHED tray answer (commands::tray::tray_present)
+    tray_present: bool,   // the decision-time tray handle (handle.tray_by_id(TRAY_ID).is_some())
 ) -> bool {
     marker_present && setting_on && platform_ok && tray_present
 }
@@ -204,10 +204,10 @@ pub(crate) fn apply(handle: &tauri::AppHandle, enabled: bool) -> Result<(), Stri
 ///   MANAGED STATE carries, exactly as `commands::tray::close_to_tray_setting`
 ///   reads it. Never `dirs::config_dir`: that call carries a pin asserting its
 ///   absence, and the two resolvers would have to agree forever;
-/// * the tray — the CACHED [`crate::commands::tray::tray_install_outcome`] answer,
-///   re-derived never. Re-probing is the gap ADR 0141 deferred and this design
-///   leaves open; reading the cache is what makes the answer available at all this
-///   early in startup.
+/// * the tray — the DECISION-TIME handle lookup: `handle.tray_by_id(TRAY_ID)`
+///   asks tauri's resource table whether an icon exists RIGHT NOW. A cached
+///   install answer could outlive removal of the tray resource and still
+///   authorize a hide; the handle cannot.
 ///
 /// ⚠ ORDERING, and it is the one thing here that can go wrong in a way no test in
 /// this repository can see. The window-state plugin's reveal goes through
@@ -274,17 +274,9 @@ pub(crate) fn apply_login_launch(handle: &tauri::AppHandle) {
         }
     }
 
-    // 4. THE HIDE. The conjunction is the ONLY gate on it: with the tray declined,
+    // 4. THE HIDE. The conjunction is the ONLY gate on it: with no tray handle,
     //    `should_hide_at_login` is false and this `hide()` is unreachable.
-    let tray = crate::commands::tray::tray_present(
-        // DATA, not a `#[cfg]` — the same split `install` and `tray_host_present`
-        // use, and for the same reason: `tray_present`'s `(false, _) => false` arm
-        // is fail-closed on non-Linux, so a hard-coded `true` would silently
-        // invert the platform half on macOS and a hard-coded `false` is wrong on
-        // Linux.
-        cfg!(target_os = "linux"),
-        crate::commands::tray::tray_install_outcome(),
-    );
+    let tray = handle.tray_by_id(crate::commands::tray::TRAY_ID).is_some();
     let platform_ok = hidden_launch_supported();
     if !should_hide_at_login(marker_present, setting_on, platform_ok, tray) {
         return;
