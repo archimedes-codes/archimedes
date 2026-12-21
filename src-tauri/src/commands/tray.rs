@@ -1,9 +1,10 @@
-//! The system-tray icon: construct it, gate it on a StatusNotifier host being
-//! present (Linux only), and restore the main window on a left click.
+//! The system-tray icon: construct it once, gate initial creation on a
+//! StatusNotifier host being present (Linux only), and restore the main window
+//! on a left click.
 //!
-//! There is no tray in this app today, in any form, so this module builds one
-//! from nothing. Three measured constraints shape it, and each of them is a trap
-//! an implementer would otherwise walk into:
+//! The app has no declarative tray in `tauri.conf.json`; this module builds the
+//! sole tray. A later Linux recovery path may construct it after an initially
+//! measured watcher absence, through the same guarded builder.
 //!
 //! 1. **Tray creation must never be fatal.** [`install`] logs and returns
 //!    `Err` on every failure path, and there is no `unwrap`/`expect`/panic in any
@@ -254,10 +255,10 @@ const QUIT_ID: &str = "archimedes-tray-quit";
 /// uses for the same reason). Grep for `unwrap`/`expect` in this file: the only
 /// hits are in `#[cfg(test)]` code, where a panic IS the assertion.
 ///
-/// The tray is created HERE and nowhere else, and HERE means inside
-/// `setup()` — tray-icon's docs require the event loop to be running, and
-/// tauri#11462 reports an icon created asynchronously that "does not react to
-/// mouse at all".
+/// Initial construction happens in `install` during `setup()`, and recovery can
+/// call the same guarded builder later on the main thread. The event loop must
+/// be running: tray-icon's docs require it, and tauri#11462 reports an icon
+/// created asynchronously that "does not react to mouse at all".
 pub fn install(app: &App) -> Result<(), String> {
     // THE GATE. Read at INSTALL time, never cached at boot: see
     // [`tray_host_present`] for why the answer is allowed to change under us.
@@ -266,7 +267,7 @@ pub fn install(app: &App) -> Result<(), String> {
     // "linux")` is DATA fed to a decision function whose `(false, _)` arm is
     // `false` BY DESIGN — on macOS and Windows there is no D-Bus session bus, so
     // the probe sibling returns `None` and the function cannot believe a probe
-    // answer there. Left un-gated, that made `install` return BEFORE `build(app)`
+    // answer there. Left un-gated, that made `install` return BEFORE construction
     // on EVERY macOS and Windows launch: no icon, no restore click, no Quit item,
     // on the two platforms that HAVE a tray and need no probe for one. "Does
     // anything own the watcher's bus name" is a LINUX question; on the other two
@@ -389,12 +390,96 @@ fn build_tray<M: tauri::Manager<tauri::Wry>>(
     }
 }
 
+/// The process-wide construction slot, independent of the resource-table lookup.
+///
+/// Tauri 2.12.2 appends the menu callback only after a successful native build;
+/// a native `Err` returns before listener registration, but a panic can occur
+/// after partial registration. The slot records the one successful construction
+/// for the process because removing a tray resource does not remove that callback.
+/// `Building` excludes concurrent attempts, `Registered` suppresses later builds,
+/// and `Panicked` is terminal. Ordinary native-build errors release the claim.
+struct ConstructionSlot(std::sync::atomic::AtomicU8);
+
+impl ConstructionSlot {
+    const UNCLAIMED: u8 = 0;
+    const BUILDING: u8 = 1;
+    const REGISTERED: u8 = 2;
+    const PANICKED: u8 = 3;
+
+    const fn new() -> Self {
+        Self(std::sync::atomic::AtomicU8::new(Self::UNCLAIMED))
+    }
+
+    fn claim(&self) -> Result<bool, String> {
+        use std::sync::atomic::Ordering::SeqCst;
+
+        match self
+            .0
+            .compare_exchange(Self::UNCLAIMED, Self::BUILDING, SeqCst, SeqCst)
+        {
+            Ok(_) => Ok(true),
+            Err(Self::REGISTERED) => Ok(false),
+            Err(Self::BUILDING) => Err("tray construction is already in progress".to_string()),
+            Err(Self::PANICKED) => Err(
+                "tray construction previously panicked; refusing another registration".to_string(),
+            ),
+            Err(_) => Err("tray construction slot is in an unknown state".to_string()),
+        }
+    }
+
+    fn set(&self, state: u8) {
+        self.0.store(state, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+static TRAY_CONSTRUCTION: ConstructionSlot = ConstructionSlot::new();
+
 /// Catch construction panics at the single shared construction seam.
+///
+/// A successful registration is permanent; native-build errors are retryable,
+/// while a panic latches the slot closed because partial registration is possible.
+/// The recovery handle check is a first filter, not the listener guard.
 pub(crate) fn build_tray_guarded<M: tauri::Manager<tauri::Wry>>(manager: &M) -> Result<(), String> {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build_tray(manager))) {
-        Ok(Ok(_tray)) => Ok(()),
-        Ok(Err(reason)) => Err(reason),
+    construct_tray_once(
+        &TRAY_CONSTRUCTION,
+        || build_tray(manager),
+        || manager.app_handle().tray_by_id(TRAY_ID).is_some(),
+    )
+}
+
+/// Run one construction attempt through `slot`, with the process-wide listener
+/// guard around it. The handle query makes duplicate suppression testable without
+/// a Tauri app; a registered slot never builds again and reports a missing handle.
+fn construct_tray_once<T, F, H>(
+    slot: &ConstructionSlot,
+    build: F,
+    handle_present: H,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Result<T, String>,
+    H: FnOnce() -> bool,
+{
+    if !slot.claim()? {
+        return if handle_present() {
+            Ok(())
+        } else {
+            Err(
+                "tray construction already registered, but the tray handle is no longer present; refusing another registration"
+                    .to_string(),
+            )
+        };
+    }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(build)) {
+        Ok(Ok(_tray)) => {
+            slot.set(ConstructionSlot::REGISTERED);
+            Ok(())
+        }
+        Ok(Err(reason)) => {
+            slot.set(ConstructionSlot::UNCLAIMED);
+            Err(reason)
+        }
         Err(panic) => {
+            slot.set(ConstructionSlot::PANICKED);
             let reason = panic_payload_to_string(panic.as_ref());
             debuglog::log(&format!(
                 "tray: icon construction panicked ({reason}) — no tray icon (the app is unaffected)"
@@ -606,8 +691,8 @@ fn quit_app(app: &AppHandle) {
 /// file is authoritative.
 ///
 /// ⚠ THE READ IS FRESH AT EVERY CLOSE, NOT CACHED FROM BOOT. Two reasons, and they
-/// are the same reason [`handle_close_requested`] re-probes for a tray: a person who
-/// has just flipped the switch expects the NEXT close to obey it, and a cached boot
+/// are the same reason [`handle_close_requested`] reads the tray handle at decision time: a person
+/// who has just flipped the switch expects the NEXT close to obey it, and a cached boot
 /// value would make the setting appear to do nothing until a restart. `load_settings`
 /// is a small JSON read of a file the settings page writes, and it runs once per
 /// close request — not per keystroke, not per frame.
@@ -758,9 +843,10 @@ pub(crate) fn hide_to_tray<R: tauri::Runtime>(
 /// ⚠ `Some(Err(_))` carries TWO different facts, and this table deliberately
 /// does not separate them, because the answer is the same for both: the bus
 /// refused to answer (unknown), or `NameHasOwner` answered `false` (measured
-/// absence — a watcher-less desktop). [`probe_status_notifier_host`] folds the
-/// second into `Err` through [`host_answer_to_outcome`]; the reason string keeps
-/// them apart for the log, and the decision does not need to.
+/// absence — a watcher-less desktop). [`probe_status_notifier_host`] preserves
+/// the boolean; [`legacy_probe_from_watcher_answer`] folds it into the legacy
+/// `Result` shape. The reason string keeps the two cases apart for the log, and
+/// the decision does not need to.
 ///
 /// ⚠ `IsStatusNotifierHostRegistered` is NEVER called, and that is the point of
 /// the probe existing at all. KDE Plasma and GNOME's AppIndicator extension
@@ -769,12 +855,12 @@ pub(crate) fn hide_to_tray<R: tauri::Runtime>(
 /// answers "yes" on exactly the desktops where it is wrong. Name presence on
 /// the SESSION bus is the honest question — it is the one `ksni` itself watches.
 ///
-/// ⚠ The probe is read at the moment the tray is installed and is NOT cached
-/// for the process's lifetime, because a watcher can appear LATER — Chromium
-/// #580998950 ("apps started at login have no tray icon") and tray-icon #372
-/// (the same class, fixed for ksni) are both that bug. Re-probing on a later
-/// trigger is the fix this seam leaves open; caching the boot answer would
-/// reintroduce it.
+/// The probe is read at the initial install attempt and is NOT cached for the
+/// process's lifetime. A watcher can appear LATER — Chromium #580998950
+/// ("apps started at login have no tray icon") and tray-icon #372 (the same class,
+/// fixed for ksni) are both that bug. The Linux watcher starts only after a
+/// measured initial absence and supplies later construction; the close gate uses
+/// the decision-time handle rather than re-running this D-Bus probe.
 fn tray_host_present(cfg_linux: bool, probe: Option<Result<(), String>>) -> bool {
     match (cfg_linux, probe) {
         // The platform gate first: on macOS/Windows there is no session bus, so
@@ -938,6 +1024,108 @@ mod tests {
     use super::*;
     #[cfg(target_os = "linux")]
     use crate::commands::tray_presence::host_answer_to_outcome;
+    use std::cell::Cell;
+
+    fn counting_build(attempts: &Cell<usize>) -> impl FnOnce() -> Result<(), String> + '_ {
+        || {
+            attempts.set(attempts.get() + 1);
+            Ok(())
+        }
+    }
+
+    /// A successful construction claims the process-wide slot exactly once;
+    /// later calls do not invoke the builder at all.
+    #[test]
+    fn a_successful_tray_construction_is_a_process_wide_one_shot() {
+        let slot = ConstructionSlot::new();
+        let attempts = Cell::new(0);
+        for _ in 0..2 {
+            assert!(construct_tray_once(&slot, counting_build(&attempts), || true).is_ok());
+        }
+        assert_eq!(attempts.get(), 1, "the second attempt must not build");
+    }
+
+    /// A missing handle after registration is an error, never a rebuild or a
+    /// false success.
+    #[test]
+    fn an_already_registered_attempt_reports_a_missing_handle() {
+        let slot = ConstructionSlot::new();
+        let attempts = Cell::new(0);
+        assert!(construct_tray_once(&slot, counting_build(&attempts), || true).is_ok());
+        let error = construct_tray_once(&slot, counting_build(&attempts), || false).unwrap_err();
+        assert!(error.contains("no longer present"), "{error}");
+        assert_eq!(attempts.get(), 1, "a missing handle must not rebuild");
+    }
+
+    /// An ordinary construction error releases the claim for a later retry.
+    #[test]
+    fn a_retryable_tray_construction_error_can_be_retried() {
+        let slot = ConstructionSlot::new();
+        let attempts = Cell::new(0);
+        let fail = || {
+            attempts.set(attempts.get() + 1);
+            Err::<(), _>("first attempt refused".to_string())
+        };
+        assert!(construct_tray_once(&slot, fail, || true).is_err());
+        assert_eq!(attempts.get(), 1);
+        for _ in 0..2 {
+            assert!(construct_tray_once(&slot, counting_build(&attempts), || true).is_ok());
+        }
+        assert_eq!(attempts.get(), 2, "only the retry should construct");
+    }
+
+    /// A panic after partial registration latches the slot closed.
+    #[test]
+    fn a_panicking_tray_construction_fails_closed_without_a_retry() {
+        let slot = ConstructionSlot::new();
+        let attempts = Cell::new(0);
+        let panic = || -> Result<(), String> {
+            attempts.set(attempts.get() + 1);
+            panic!("construction panic after registration")
+        };
+        assert!(construct_tray_once(&slot, panic, || true).is_err());
+        assert_eq!(attempts.get(), 1);
+        assert!(construct_tray_once(&slot, counting_build(&attempts), || true).is_err());
+        assert_eq!(attempts.get(), 1, "a panic must not be retried");
+    }
+    /// The production wrapper uses the tested transition helper, and the raw
+    /// builder remains the only builder chain. Empty slices fail explicitly.
+    #[test]
+    fn the_shared_builder_uses_the_one_shot_construction_guard() {
+        let production = include_str!("tray.rs");
+        let production = production.split("mod tests").next().unwrap_or_default();
+        assert!(!production.is_empty(), "production source slice must exist");
+        let code = strip_comments(production);
+        let guarded = item_body(&code, "pub(crate) fn build_tray_guarded");
+        assert!(!guarded.is_empty(), "guarded builder anchor must exist");
+        for needle in [
+            "construct_tray_once(",
+            "&TRAY_CONSTRUCTION",
+            "|| build_tray(manager)",
+            "manager.app_handle().tray_by_id(TRAY_ID).is_some()",
+        ] {
+            assert!(guarded.contains(needle), "guarded builder missing {needle}");
+        }
+
+        let helper = item_body(&code, "fn construct_tray_once<T, F, H>(");
+        assert!(!helper.is_empty(), "construction helper anchor must exist");
+        for needle in [
+            "slot.claim()",
+            "slot.set(ConstructionSlot::REGISTERED)",
+            "slot.set(ConstructionSlot::UNCLAIMED)",
+            "slot.set(ConstructionSlot::PANICKED)",
+            "catch_unwind",
+            "handle_present()",
+        ] {
+            assert!(helper.contains(needle), "helper missing {needle}");
+        }
+
+        let builders = production
+            .lines()
+            .filter(|line| line.contains("TrayIconBuilder::with_id(TRAY_ID)"))
+            .count();
+        assert_eq!(builders, 1, "there must remain one raw tray builder");
+    }
 
     /// The shipped tray asset's own alpha channel, read back through the same
     /// decode [`tray_icon_image`] uses.
@@ -1305,7 +1493,7 @@ mod tests {
     /// On those two platforms `cfg!(target_os = "linux")` is `false`, the probe
     /// sibling returns `None` (there is no D-Bus session bus), and
     /// [`tray_host_present`]'s `(false, _)` arm is `false` BY DESIGN — so an
-    /// UNGATED gate returned before `build(app)` on every macOS and Windows launch:
+    /// UNGATED gate returned before construction on every macOS and Windows launch:
     /// no icon, no restore click, no Quit item, on the two platforms that HAVE a
     /// tray and need no probe for one.
     ///
@@ -1339,7 +1527,7 @@ mod tests {
             "`install`'s watcher gate must be gated on `cfg!(target_os = \"linux\")` \
              — ungated, `tray_host_present` answers `false` on macOS and Windows \
              (their probe sibling returns `None`) and `install` returns before \
-             `build(app)`, so neither platform ever gets an icon"
+             `build_tray_guarded(app)`, so neither platform ever gets an icon"
         );
 
         // (b) THE UNGATED CALL IS GONE. `tray_host_present` may still be called —

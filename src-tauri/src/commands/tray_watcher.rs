@@ -20,11 +20,20 @@ static START_STATE: Mutex<StartState> = Mutex::new(StartState::NotStarted);
 enum StartState {
     NotStarted,
     Starting,
-    Running,
+    /// The named thread was spawned successfully. This does NOT mean its D-Bus
+    /// connection or subscription is live; `watch` may exit immediately after
+    /// a terminal setup error, and this state deliberately permits no retry.
+    Spawned,
 }
 
+/// The latest validated answer retained across a failed main-thread dispatch.
+///
+/// This is NOT a queue-coalescing mechanism: every validated item replaces the
+/// slot and attempts one dispatch, as the approved plan specifies. The
+/// main-thread `tray_by_id` check and the process-wide construction guard are
+/// the duplicate-construction defenses.
 #[derive(Default)]
-struct PendingReconciliation(Option<WatcherAnswer>);
+struct PendingAnswer(Option<WatcherAnswer>);
 
 pub(crate) fn start_after_login(app_handle: &AppHandle<Wry>) {
     if !initial_watcher_measured_absent() {
@@ -68,7 +77,7 @@ fn begin_start(state: &mut StartState) -> bool {
 fn finish_start(state: &mut StartState, spawned: Result<(), String>) -> Result<(), String> {
     match spawned {
         Ok(()) => {
-            *state = StartState::Running;
+            *state = StartState::Spawned;
             Ok(())
         }
         Err(error) => {
@@ -82,31 +91,40 @@ fn watch(app_handle: AppHandle<Wry>) {
     let connection = match zbus::blocking::Connection::session() {
         Ok(connection) => connection,
         Err(error) => {
-            debuglog::log(&format!("tray watcher: no session bus: {error}"));
+            debuglog::log(&format!(
+                "tray watcher: no session bus: {error}; recovery is stopped permanently and will not retry"
+            ));
             return;
         }
     };
     let rule = match watcher_match_rule() {
         Ok(rule) => rule,
         Err(error) => {
-            debuglog::log(&format!("tray watcher: invalid match rule: {error}"));
+            debuglog::log(&format!(
+                "tray watcher: invalid match rule: {error}; recovery is stopped permanently and will not retry"
+            ));
             return;
         }
     };
-    let messages =
-        match zbus::blocking::MessageIterator::for_match_rule(rule, &connection, Some(64)) {
-            Ok(messages) => messages,
-            Err(error) => {
-                debuglog::log(&format!("tray watcher: subscription failed: {error}"));
-                return;
-            }
-        };
+    let messages = match zbus::blocking::MessageIterator::for_match_rule(
+        rule,
+        &connection,
+        Some(64),
+    ) {
+        Ok(messages) => messages,
+        Err(error) => {
+            debuglog::log(&format!(
+                    "tray watcher: subscription failed: {error}; recovery is stopped permanently and will not retry"
+                ));
+            return;
+        }
+    };
 
     // Subscription is installed before this snapshot, so an appearance cannot
     // slip between the initial answer and the signal stream.
     let snapshot = snapshot_watcher_answer(&connection);
-    let mut pending = PendingReconciliation::default();
-    coalesce_reconciliation(&mut pending, snapshot, |answer| {
+    let mut pending = PendingAnswer::default();
+    dispatch_pending_answer(&mut pending, snapshot, |answer| {
         dispatch_reconciliation(&app_handle, answer)
     });
 
@@ -143,11 +161,13 @@ fn watch(app_handle: AppHandle<Wry>) {
             ));
             WatcherAnswer::Unowned
         };
-        coalesce_reconciliation(&mut pending, answer, |answer| {
+        dispatch_pending_answer(&mut pending, answer, |answer| {
             dispatch_reconciliation(&app_handle, answer)
         });
     }
-    debuglog::log("tray watcher: message iterator ended; recovery is no longer active");
+    debuglog::log(
+        "tray watcher: message iterator ended permanently; recovery is stopped and will not retry",
+    );
 }
 
 fn watcher_match_rule() -> Result<zbus::MatchRule<'static>, String> {
@@ -179,8 +199,8 @@ fn snapshot_watcher_answer(connection: &zbus::blocking::Connection) -> WatcherAn
     watcher_answer_from_name_has_owner(&result)
 }
 
-fn coalesce_reconciliation<F>(
-    pending: &mut PendingReconciliation,
+fn dispatch_pending_answer<F>(
+    pending: &mut PendingAnswer,
     answer: WatcherAnswer,
     dispatch: F,
 ) -> usize
@@ -243,8 +263,8 @@ fn reconcile_tray_on_main_thread(app_handle: &AppHandle<Wry>, answer: WatcherAns
 #[cfg(test)]
 mod tests {
     use super::{
-        begin_start, coalesce_reconciliation, finish_start, watcher_match_rule,
-        PendingReconciliation, StartState,
+        begin_start, dispatch_pending_answer, finish_start, watcher_match_rule, PendingAnswer,
+        StartState,
     };
     use crate::commands::tray_presence::WatcherAnswer;
 
@@ -317,10 +337,10 @@ mod tests {
     }
 
     #[test]
-    fn latest_valid_answer_wins_and_successful_dispatch_clears_pending() {
-        let mut pending = PendingReconciliation::default();
+    fn every_validated_answer_is_dispatched_and_success_clears_the_retained_answer() {
+        let mut pending = PendingAnswer::default();
         assert_eq!(
-            coalesce_reconciliation(&mut pending, WatcherAnswer::Owned, |answer| {
+            dispatch_pending_answer(&mut pending, WatcherAnswer::Owned, |answer| {
                 assert!(matches!(answer, WatcherAnswer::Owned));
                 Ok(())
             },),
@@ -329,7 +349,7 @@ mod tests {
         assert!(pending.0.is_none());
 
         assert_eq!(
-            coalesce_reconciliation(&mut pending, WatcherAnswer::Unowned, |_| Err(
+            dispatch_pending_answer(&mut pending, WatcherAnswer::Unowned, |_| Err(
                 "dispatch refused".to_string()
             ),),
             1
@@ -337,7 +357,7 @@ mod tests {
         assert!(matches!(pending.0, Some(WatcherAnswer::Unowned)));
 
         assert_eq!(
-            coalesce_reconciliation(&mut pending, WatcherAnswer::Owned, |answer| {
+            dispatch_pending_answer(&mut pending, WatcherAnswer::Owned, |answer| {
                 assert!(matches!(answer, WatcherAnswer::Owned));
                 Ok(())
             },),
@@ -353,7 +373,7 @@ mod tests {
         assert!(matches!(state, StartState::Starting));
         assert!(!begin_start(&mut state));
         assert!(finish_start(&mut state, Ok(())).is_ok());
-        assert!(matches!(state, StartState::Running));
+        assert!(matches!(state, StartState::Spawned));
         assert!(!begin_start(&mut state));
 
         state = StartState::Starting;

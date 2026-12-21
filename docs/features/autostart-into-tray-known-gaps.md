@@ -123,7 +123,10 @@ that classification starts one Linux-only, process-lifetime watcher owner — af
 a dedicated blocking session-bus connection, subscribes to `NameOwnerChanged` for
 `org.kde.StatusNotifierWatcher` before taking its ownership snapshot, and reconciles on the main
 thread through the one shared `build_tray_guarded` builder, which checks `tray_by_id(TRAY_ID)`
-immediately before constructing and constructs only for an `Owned` answer. A panel that appears
+immediately before constructing and constructs only for an `Owned` answer. The shared guard also
+prevents a second construction after a successful registration, even if the tray resource is
+removed, because Tauri retains the global menu listener after a successful native build. A later
+call reports a missing handle rather than returning success. A panel that appears
 after a measured absence can now produce a tray for **later** close decisions. The cached
 `INSTALL_OUTCOME` / `tray_install_outcome` / `tray_present` machinery is gone: both hide gates read
 the decision-time tray handle instead of install history.
@@ -132,15 +135,17 @@ the decision-time tray handle instead of install history.
 `hidden_launch_supported()` is still `cfg!(any(target_os = "macos", windows))`, so a hidden Linux
 login launch is still unrecoverable by construction — late recovery supplies a tray for later close
 decisions, it does not make the current launch's hidden window reachable. And the unit/source pins
-in this repository do **not** prove four things: **watcher loss** (a watcher that disappears without
+in this repository do **not** prove five things: **watcher loss** (a watcher that disappears without
 a corresponding tray-handle removal is not detected by the handle-existence proxy; terminal
 iterator loss is logged, not recovered), **host fallback** (the legacy freedesktop system-tray
-protocol when no StatusNotifier host is registered is outside what this change observes),
-**painted visibility** (`tray_by_id` proves Tauri resource-table handle existence only — not SNI
-registration, host availability, overflow state, or an icon actually painted on screen), and
-**runtime ordering** (no tray daemon, compositor, macOS host, or Windows runtime is driven by these
-checks, so late construction, duplicate suppression under real D-Bus signal bursts, and close/login
-hide behaviour are not runtime-proven). ADR 0141's appended amendment records the same limits.
+protocol when no StatusNotifier host is registered is outside what this change observes), and
+**rebuild after tray removal** (the process-wide successful-construction guard intentionally refuses
+it because Tauri retains the old global listener; a missing handle is reported), **painted visibility**
+(`tray_by_id` proves Tauri resource-table handle existence only — not SNI registration, host
+availability, overflow state, or an icon actually painted on screen), and **runtime ordering** (no
+tray daemon, compositor, macOS host, or Windows runtime is driven by these checks, so late
+construction, duplicate suppression under real D-Bus signal bursts, and close/login hide behaviour
+are not runtime-proven). ADR 0141's appended amendment records the same limits.
 
 ## 7. The switch is not instant — the OS side reconciles at startup
 

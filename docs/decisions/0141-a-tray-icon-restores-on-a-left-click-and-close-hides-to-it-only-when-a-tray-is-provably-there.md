@@ -1914,3 +1914,25 @@ appears, is painted, is visible, or can restore a window. The research record fo
 (committed unchanged); the remaining limitations are tracked in
 `docs/features/autostart-into-tray-known-gaps.md` item 6 and
 `docs/features/macos-cfg-known-gaps.md` §4.
+
+## Amendment (2026-12-21) — review corrections to the recovery guard
+
+This amendment is appended after the preceding amendment and changes no line above it. It supersedes
+the earlier decision-time amendment's `dcision-time` typo (read it as `decision-time`) and its
+description of the main-thread handle check as the duplicate-construction guard. The watcher's handle
+check is only a first filter; the atomic slot in `build_tray_guarded` is the duplicate-construction
+guard. This amendment does not rewrite any earlier text.
+
+The construction guard's listener claim is narrowed to the pinned Tauri behavior: a native `tray-icon`
+build error returns before Tauri appends the global menu listener, but a panic can occur after
+partial registration. The slot therefore permits retry only for ordinary native-build errors and
+latches closed after a panic. After a successful registration, later calls do not rebuild; if the
+resource-table handle is absent, the guarded call returns an error instead of reporting success. The
+main-thread handle check remains a first filter, not the duplicate-construction guard.
+
+The recovery lifecycle and its limits are unchanged: only a measured Linux initial absence starts
+the watcher after the login decision; `Spawned` means the named thread was spawned, not that D-Bus
+is live; terminal setup or iterator loss stops recovery permanently; every validated answer is
+dispatched once and a failed dispatch retains the latest answer. Watcher loss, host fallback,
+rebuild after tray removal, painted visibility, and runtime ordering remain unproven by these
+unit/source checks.
