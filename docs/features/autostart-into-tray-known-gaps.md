@@ -113,19 +113,34 @@ is present on macOS/Windows, `RunEvent::Reopen` answers the Dock, and a second l
 *adds* a hide there — but a stale saved state is still reachable through the close-to-tray path ADR
 0141 shipped, and that path has the same recovery doors.
 
-## 6. A watcher that appears AFTER launch is still not detected
+## 6. A watcher that appears AFTER launch — partially closed, with named limits
 
 ADR 0141 deferred this to card #106 on the theory that autostart and the re-probe are both about
-state that changes after launch. **This feature does not close it.** The hidden path *reads* the
-already-cached `INSTALL_OUTCOME` answer through `commands::tray::tray_install_outcome()` rather than
-re-deriving it, which is the whole point of reading a cache that early in startup — but it also means
-a panel that starts after the app is still invisible for that process's life.
+state that changes after launch. **The `tray-presence-reprobe` work closes part of it.** A structured
+`NameHasOwner == false` at install is now recorded as `InitialWatcherProbe::MeasuredAbsent`, and only
+that classification starts one Linux-only, process-lifetime watcher owner — after
+`apply_login_launch` returns, so the login decision already made cannot be altered. The owner uses
+a dedicated blocking session-bus connection, subscribes to `NameOwnerChanged` for
+`org.kde.StatusNotifierWatcher` before taking its ownership snapshot, and reconciles on the main
+thread through the one shared `build_tray_guarded` builder, which checks `tray_by_id(TRAY_ID)`
+immediately before constructing and constructs only for an `Owned` answer. A panel that appears
+after a measured absence can now produce a tray for **later** close decisions. The cached
+`INSTALL_OUTCOME` / `tray_install_outcome` / `tray_present` machinery is gone: both hide gates read
+the decision-time tray handle instead of install history.
 
-The danger is lower here than it was, because the cached answer is now one of four conjuncts gating a
-hide rather than the only one: a machine where the tray loses the race gets *register-at-login and a
-visible window*, which is the safe direction, not a stranded user. **The re-probe remains owed** —
-a tray-icon menu open, a `NameOwnerChanged` subscription, or a retry on first close would each be a
-trigger, and none is built.
+**What remains, stated honestly.** The Linux hidden-launch limitation is unchanged:
+`hidden_launch_supported()` is still `cfg!(any(target_os = "macos", windows))`, so a hidden Linux
+login launch is still unrecoverable by construction — late recovery supplies a tray for later close
+decisions, it does not make the current launch's hidden window reachable. And the unit/source pins
+in this repository do **not** prove four things: **watcher loss** (a watcher that disappears without
+a corresponding tray-handle removal is not detected by the handle-existence proxy; terminal
+iterator loss is logged, not recovered), **host fallback** (the legacy freedesktop system-tray
+protocol when no StatusNotifier host is registered is outside what this change observes),
+**painted visibility** (`tray_by_id` proves Tauri resource-table handle existence only — not SNI
+registration, host availability, overflow state, or an icon actually painted on screen), and
+**runtime ordering** (no tray daemon, compositor, macOS host, or Windows runtime is driven by these
+checks, so late construction, duplicate suppression under real D-Bus signal bursts, and close/login
+hide behaviour are not runtime-proven). ADR 0141's appended amendment records the same limits.
 
 ## 7. The switch is not instant — the OS side reconciles at startup
 

@@ -155,8 +155,8 @@ arms are then reachable on the host:
 | Seam | Decision | Platform arrives as |
 |---|---|---|
 | `commands/key_focus.rs::key_focus_grab_needed` | the ADR 0061 template itself | `cfg!(windows)` at `lib.rs`'s call site |
-| `commands/tray.rs::tray_present` | whether a tray is present | `cfg!(target_os = "linux")` at `commands/autostart_launch.rs`'s call site |
-| `commands/autostart_launch.rs::should_hide_at_login` | whether a login launch hides into the tray | via `hidden_launch_supported()`'s `cfg!(any(target_os = "macos", windows))` **and** the row above |
+| `commands/autostart_launch.rs::apply_login_launch` + `commands::tray::probe_outcome_from_handle` | whether a tray handle exists at decision time (login-launch hide gate and close gate) | `handle.tray_by_id(TRAY_ID).is_some()` read at the call site — the platform no longer arrives as a `cfg_linux` parameter; the deleted `commands/tray.rs::tray_present` row is replaced by this decision-time handle read |
+| `commands/autostart_launch.rs::should_hide_at_login` | whether a login launch hides into the tray | via `hidden_launch_supported()`'s `cfg!(any(target_os = "macos", windows))` **and** the decision-time `handle.tray_by_id(TRAY_ID).is_some()` conjunct (the row above) — not the deleted cached `tray_present` answer |
 | `commands/window_state.rs::reopen_action` | the Dock reveal's reveal-or-ignore | nothing — `has_visible_windows: bool`, no platform at all |
 | `build.rs`'s manifest choice | whether to embed the manifest unscoped | `CARGO_CFG_TARGET_OS` / `CARGO_CFG_TARGET_ENV` read from the environment |
 
@@ -164,9 +164,12 @@ arms are then reachable on the host:
 
 - The research report says the repo has **two** prior applications (ADR 0061's own, `build.rs`,
   `autostart_launch.rs`) and that the incident site was the un-converted one. That list is not wrong
-  about any site it names — `tray.rs::tray_present`'s `cfg_linux: bool` parameter is right there in
-  the signature — it is **incomplete**: the report never examined `tray.rs`. Any figure quoted from
-  the report is a figure about the report.
+  about any site it names — the old `tray.rs::tray_present`'s `cfg_linux: bool` parameter was right
+  there in the signature at the time, but that function is **deleted**: the `tray-presence-reprobe`
+  work replaced it with a decision-time `handle.tray_by_id(TRAY_ID).is_some()` read in
+  `commands/autostart_launch.rs::apply_login_launch` (login gate) and
+  `commands::tray_presence::probe_outcome_from_handle` (close gate) — it is **incomplete**: the
+  report never examined `tray.rs`. Any figure quoted from the report is a figure about the report.
 - The newest application is the one that takes **no platform at all** — not the "strongest" one, a
   word this file used to spend on it and has withdrawn, because a stronger application exists in the
   table above: `build.rs`'s manifest choice reads `CARGO_CFG_TARGET_OS` at run time and so answers

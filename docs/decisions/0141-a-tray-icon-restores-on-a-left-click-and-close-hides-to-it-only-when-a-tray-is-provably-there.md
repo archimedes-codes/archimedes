@@ -1856,3 +1856,61 @@ cache-writer argument, and the placeholder for the observation — is
 This amendment is append-only and changes no line above it: `git diff --numstat` on this file shows
 **0 deletions**. It is not renumbered and the file is not renamed, so every `:LINE` anchor and every
 `ADR 0141` citation into it still resolves.
+
+## Amendment (2026-12-21) — decision-time tray handles, and what the Linux recovery does and does not prove
+
+This amendment is append-only and changes no line above it. It records what the
+`tray-presence-reprobe` work changed about this decision's inputs, and — just as importantly —
+what it does **not** prove. The merged body above is the decision as written on 2026-12-11; this
+amendment is the decision as it now stands.
+
+**Decision-time handles replaced the cached install answer.** The Close gate and the login-launch
+gate no longer read a cached install record. `handle_close_requested` now adapts
+`handle.tray_by_id(TRAY_ID).is_some()` through `commands::tray_presence::probe_outcome_from_handle`
+and feeds the unchanged pure `close_action` table; `apply_login_launch` passes the same
+dcision-time handle boolean into the unchanged four-way `should_hide_at_login` conjunction. The
+cached `InstallOutcome` / `INSTALL_OUTCOME` / `tray_install_outcome` / `tray_present` /
+`ProbeOutcome::Failed` machinery is deleted. The question each gate now answers is
+"does a tray handle exist **right now**", not "did install succeed at boot".
+
+**Linux recovery starts only on a measured absence, and only after the login decision.** A
+structured `NameHasOwner == false` at install is recorded as `InitialWatcherProbe::MeasuredAbsent`
+on the event-loop thread; only that classification starts one process-lifetime watcher owner, and
+`lib.rs` starts it immediately **after** `apply_login_launch` returns. An owned watcher, a probe
+error, a successful install, and every non-Linux platform start nothing. The owner uses one
+dedicated blocking session-bus connection, subscribes to `NameOwnerChanged` for
+`org.kde.StatusNotifierWatcher` **before** taking its ownership snapshot, handles every zbus and
+Tauri `Result`, and requests reconciliation through `AppHandle::run_on_main_thread`. The
+main-thread closure checks `tray_by_id(TRAY_ID)` immediately before calling the one shared
+`build_tray_guarded` builder, and constructs only for an `Owned` answer. Recovery never shows the
+window, never removes a tray, and never changes the login decision already made.
+
+**Handle existence is not painted visibility.** `tray_by_id(TRAY_ID)` proves only that Tauri's
+resource table holds a tray handle. It does not prove SNI registration, host availability,
+overflow state, menu-bar space, or that an icon is painted on screen. `NameOwnerChanged` proves
+watcher bus-name ownership transitions only; it does not prove an item registered or a host
+rendered it. Every hide gate in this app therefore runs on a **handle-existence proxy**, and this
+amendment records that explicitly rather than letting the word "present" carry a stronger meaning.
+
+**Watcher-loss limits are documented, not closed.** If the watcher disappears without a
+corresponding tray-handle removal, the agreed handle proxy does not detect it; a cached `Built`
+state could previously outlive the tray, and the decision-time handle narrows that window but does
+not eliminate watcher-loss blindness. If the watcher iterator ends, the owner logs terminal watcher
+loss and claims no recovery. Queued reconciliation closures cannot be cancelled, so the
+main-thread handle check remains the duplicate-construction guard. Host fallback (the legacy
+freedesktop system-tray protocol when no StatusNotifier host is registered) is outside what this
+change observes.
+
+**The login-decision cutoff is deliberate.** The watcher starts only after
+`apply_login_launch` returns, so late recovery **cannot** change the login decision already made,
+and it does not make a hidden Linux login launch recoverable: `hidden_launch_supported()` remains
+`cfg!(any(target_os = "macos", windows))`, false on Linux. Recovery can supply a tray for **later**
+close decisions; it does not retroactively alter the current launch's hide/show outcome.
+
+**No runtime proof is claimed.** The repository's checks contain no tray daemon, compositor,
+macOS host, or Windows runtime. Passing unit tests and source pins do not prove that an icon
+appears, is painted, is visible, or can restore a window. The research record for this question is
+`docs/research/tray-presence-reprobe.md` and `docs/research/tray-presence-reprobe-design.md`
+(committed unchanged); the remaining limitations are tracked in
+`docs/features/autostart-into-tray-known-gaps.md` item 6 and
+`docs/features/macos-cfg-known-gaps.md` §4.
