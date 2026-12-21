@@ -1,4 +1,5 @@
 mod codemode;
+mod codemode_fetch_content;
 mod compaction_overflow;
 mod context_usage;
 mod cost;
