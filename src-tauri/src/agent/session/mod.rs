@@ -643,6 +643,7 @@ impl EffectiveCatalog {
                     // and never learns about helpers/OAuth).
                     api_key: effective_key.clone(),
                     context_window: meta.context_window.unwrap_or(DEFAULT_CONTEXT_WINDOW),
+                    max_output_tokens: meta.max_output_tokens,
                     cost_per_mtok_in: meta.cost_per_mtok_in.unwrap_or(0.0),
                     cost_per_mtok_out: meta.cost_per_mtok_out.unwrap_or(0.0),
                     supports_tools: meta.supports_tools.unwrap_or(true),
@@ -1201,6 +1202,7 @@ impl SessionManager {
         if let Some(cw) = meta.context_window {
             updated.context_window = cw;
         }
+        updated.max_output_tokens = meta.max_output_tokens.or(updated.max_output_tokens);
         if let Some(levels) = meta.thinking_levels.clone() {
             updated.thinking_levels = levels;
         }
@@ -2873,12 +2875,15 @@ impl SessionManager {
                         .find(|m| m.provider == state.model.provider && m.id == state.model.id)?;
                     // The metadata that matters for the bar and the threshold —
                     // an unchanged window must not produce a frame.
-                    (fresh.context_window != state.model.context_window).then(|| {
+                    let metadata_changed = fresh.context_window != state.model.context_window
+                        || fresh.max_output_tokens != state.model.max_output_tokens;
+                    metadata_changed.then(|| {
                         // Keep the session's OWN fields where the refresh is not
                         // the authority (an empty `api_key` / `base_url` on a
                         // discovery-derived model must not wipe a configured one).
                         let mut next = state.model.clone();
                         next.context_window = fresh.context_window;
+                        next.max_output_tokens = fresh.max_output_tokens;
                         next.supports_thinking = fresh.supports_thinking;
                         next.thinking_levels = fresh.thinking_levels.clone();
                         (session_id.clone(), next)

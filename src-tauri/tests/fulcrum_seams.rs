@@ -1022,6 +1022,7 @@ fn test_model_shape() -> Model {
         base_url: "https://example/v1".to_string(),
         api_key: String::new(),
         context_window: 8192,
+        max_output_tokens: None,
         cost_per_mtok_in: 0.0,
         cost_per_mtok_out: 0.0,
         supports_tools: true,

@@ -369,6 +369,7 @@ fn completion_model(base_url: &str, api: &str) -> Model {
         base_url: base_url.to_string(),
         api_key: "sk-test".to_string(),
         context_window: 128000,
+        max_output_tokens: None,
         cost_per_mtok_in: 0.0,
         cost_per_mtok_out: 0.0,
         supports_tools: true,

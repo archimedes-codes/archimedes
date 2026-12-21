@@ -64,6 +64,11 @@ pub struct Model {
     /// none — a local gateway).
     pub api_key: String,
     pub context_window: u32,
+    /// The advertised maximum output tokens (`None` = unknown; never a
+    /// fabricated default). Populated from LiteLLM `model_info.max_output_tokens`;
+    /// OpenAI/Anthropic/ACP discovery expose no such field and stay `None`.
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
     /// USD per 1M input tokens.
     pub cost_per_mtok_in: f64,
     /// USD per 1M output tokens.
@@ -257,6 +262,11 @@ pub struct ProviderDiscovery {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DiscoveredMeta {
     pub context_window: Option<u32>,
+    /// The advertised maximum output tokens (`None` = unknown). Populated from
+    /// LiteLLM `model_info.max_output_tokens` (the route minimum); every other
+    /// discovery shape leaves it `None` — no fabricated default.
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
     pub thinking_levels: Option<Vec<String>>,
     pub supports_thinking: Option<bool>,
     /// The derived wire for a LiteLLM route (the pure computation over the
@@ -309,6 +319,7 @@ mod tests {
             base_url: String::new(),
             api_key: String::new(),
             context_window: 1000,
+            max_output_tokens: None,
             cost_per_mtok_in: 0.0,
             cost_per_mtok_out: 0.0,
             supports_tools: true,

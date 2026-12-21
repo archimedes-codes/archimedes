@@ -580,6 +580,7 @@ mod tests {
             base_url: "http://localhost".to_string(),
             api_key: String::new(),
             context_window: DEFAULT_CONTEXT_WINDOW,
+            max_output_tokens: None,
             cost_per_mtok_in: 0.0,
             cost_per_mtok_out: 0.0,
             supports_tools: true,

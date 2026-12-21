@@ -94,6 +94,7 @@ fn test_model(id: &str) -> Model {
         base_url: String::new(),
         api_key: "k".to_string(),
         context_window: 128000,
+        max_output_tokens: None,
         cost_per_mtok_in: 0.0,
         cost_per_mtok_out: 0.0,
         supports_tools: true,

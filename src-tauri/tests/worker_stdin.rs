@@ -40,6 +40,7 @@ fn model() -> Model {
         base_url: "http://127.0.0.1:1/v1".to_string(),
         api_key: "k".to_string(),
         context_window: 100_000,
+        max_output_tokens: None,
         cost_per_mtok_in: 0.0,
         cost_per_mtok_out: 0.0,
         supports_tools: true,

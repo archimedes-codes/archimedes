@@ -100,6 +100,7 @@ fn test_model(context_window: u32) -> Model {
         base_url: "http://localhost/v1".to_string(),
         api_key: "k".to_string(),
         context_window,
+        max_output_tokens: None,
         cost_per_mtok_in: 0.0,
         cost_per_mtok_out: 0.0,
         supports_tools: true,

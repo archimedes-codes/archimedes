@@ -1113,6 +1113,7 @@ mod tests {
             base_url: "https://tama.wizards.town/v1".into(),
             api_key: "k".into(),
             context_window: 99999,
+            max_output_tokens: None,
             cost_per_mtok_in: 0.0,
             cost_per_mtok_out: 0.0,
             supports_tools: true,

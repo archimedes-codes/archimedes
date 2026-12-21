@@ -449,10 +449,7 @@ fn expand_v1_models(data: &[DiscoveredModel]) -> HashMap<String, DiscoveredMeta>
                     context_window: m.max_model_len,
                     thinking_levels: m.reasoning_levels.clone(),
                     supports_thinking: m.supports_reasoning_effort,
-                    api: None,
-                    supports_tools: None,
-                    cost_per_mtok_in: None,
-                    cost_per_mtok_out: None,
+                    ..Default::default()
                 },
             )
         })
@@ -917,8 +914,8 @@ impl LiteLLMDeployment {
 }
 
 /// The route row → the cached metadata. The reduction's conservative truth rides
-/// the four additive fields; `max_output_tokens` stays a window FALLBACK only
-/// (never the primary window — it is an output cap).
+/// the additive fields; `max_output_tokens` is the window fallback and the
+/// carried output cap.
 fn aart_to_meta(route: &Aart) -> DiscoveredMeta {
     // `supports_thinking` keeps the pre-ladder shape for a route that advertised
     // NOTHING about reasoning (`None`, not a fabricated `false`) — the gate only
@@ -929,6 +926,7 @@ fn aart_to_meta(route: &Aart) -> DiscoveredMeta {
         .any(|d| d.supports_reasoning.is_some());
     DiscoveredMeta {
         context_window: route.context_window.or(route.max_output_tokens),
+        max_output_tokens: route.max_output_tokens,
         // An empty intersection is `None` (the soft-pass), matching the
         // pre-grouping shape.
         thinking_levels: (!route.thinking_levels.is_empty()).then(|| route.thinking_levels.clone()),
@@ -974,6 +972,7 @@ mod tests {
             base_url: "https://x/v1".to_string(),
             api_key: String::new(),
             context_window: 128000,
+            max_output_tokens: None,
             cost_per_mtok_in: 0.0,
             cost_per_mtok_out: 0.0,
             supports_tools,
@@ -1381,6 +1380,7 @@ mod tests {
             base_url: "https://x/v1".to_string(),
             api_key: "k".to_string(),
             context_window: DEFAULT_CONTEXT_WINDOW,
+            max_output_tokens: None,
             cost_per_mtok_in: 0.0,
             cost_per_mtok_out: 0.0,
             supports_tools: true,

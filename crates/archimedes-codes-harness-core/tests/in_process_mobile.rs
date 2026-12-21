@@ -142,6 +142,7 @@ fn mobile_model() -> Model {
         base_url: "https://api.example.invalid".into(),
         api_key: "sk-mobile".into(),
         context_window: 200_000,
+        max_output_tokens: None,
         cost_per_mtok_in: 0.0,
         cost_per_mtok_out: 0.0,
         supports_tools: true,
