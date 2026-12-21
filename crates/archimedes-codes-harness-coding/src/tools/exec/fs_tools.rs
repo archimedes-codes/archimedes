@@ -6,11 +6,10 @@ use serde_json::{json, Value};
 use super::access::{read_backend, read_rule_refusal, write_backend, write_rule_refusal};
 use crate::tools::types::{ContentBlock, ImageRef, ToolCtx, ToolResult};
 
-/// The max lines `exec_read` returns for a text file with no `limit`.
-pub(crate) const MAX_READ_LINES: usize = 2000;
-
-/// Read a file (text, with a 1-indexed `offset`/`limit` line range capped at
-/// [`MAX_READ_LINES`]) or return an image `ContentBlock` (image extensions).
+/// Read a file (text, streamed as a bounded window — one-based `offset`,
+/// optional `limit` defaulting to 2,000 lines, and a
+/// 64,000 JSON-escaped-byte content cap with continuation metadata in
+/// `details`) or return an image `ContentBlock` (image extensions).
 /// The path is validated against `ctx.cwd` via `FsBackend`.
 ///
 /// `params`: `{ path: String, offset?: u64, limit?: u64 }`.
@@ -51,23 +50,21 @@ pub async fn exec_read(ctx: &ToolCtx, params: &Value) -> ToolResult {
         };
     }
 
-    let text = match backend.read(&resolved) {
-        Ok(t) => t,
-        Err(e) => return ToolResult::fail(format!("read: {e}"), None),
-    };
-    let lines: Vec<&str> = text.lines().collect();
-    let start = (offset.saturating_sub(1)) as usize;
-    let end = limit
-        .map(|l| (start + l as usize).min(lines.len()))
-        .unwrap_or_else(|| (start + MAX_READ_LINES).min(lines.len()));
-    let slice: Vec<String> = lines
-        .get(start..end)
-        .map(|s| s.iter().map(|l| l.to_string()).collect())
-        .unwrap_or_default();
-    ToolResult::ok_text(
-        slice.join("\n"),
-        Some(json!({ "path": path, "lines": slice.len() })),
-    )
+    let text_window =
+        match super::read_windows::stream_text_window(backend, resolved, offset, limit).await {
+            Ok(w) => w,
+            Err(super::read_windows::WindowError::Failed(msg)) => {
+                return ToolResult::fail(msg, None)
+            }
+            Err(super::read_windows::WindowError::OversizedFirstLine { line }) => {
+                return ToolResult::fail(
+                    super::read_windows::oversized_first_line_message(line),
+                    None,
+                )
+            }
+        };
+    let details = super::read_windows::window_details(&path, &text_window);
+    ToolResult::ok_text(text_window.content, Some(details))
 }
 
 /// The MIME type for an image file extension (`None` for non-images).

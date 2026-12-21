@@ -8,6 +8,7 @@
 pub mod access;
 pub mod bash;
 pub mod fs_tools;
+pub mod read_windows;
 pub mod registry;
 pub mod search;
 pub mod skills;
@@ -36,9 +37,7 @@ pub(crate) use bash::{
 };
 #[cfg(test)]
 #[allow(unused_imports)]
-pub(crate) use fs_tools::{
-    exec_edit, exec_ls, exec_read, exec_write, image_mime, unified_diff, MAX_READ_LINES,
-};
+pub(crate) use fs_tools::{exec_edit, exec_ls, exec_read, exec_write, image_mime, unified_diff};
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use search::{exec_find, exec_grep, glob_match, DEFAULT_MAX_RESULTS};

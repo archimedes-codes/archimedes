@@ -206,7 +206,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "read".into(),
-            description: "Read a file (or an image, as a base64 content block).".into(),
+            description: "Read a file (or an image, as a base64 content block). Text files are streamed as a bounded window: `offset` is one-based (default 1), `limit` caps the returned lines (default 2000), and the content is capped at 64000 JSON-escaped bytes — a line is never cut; when the next line would exceed the cap the result stops before it and `details` carries `next_offset` (one-based next unread line, null at EOF), `was_truncated`, `lines_read`, and `total_lines` (null until EOF is known), so page on with `offset = next_offset`. If the first requested line alone exceeds the cap, use `grep` or a narrower `read`. Prefer targeted reads over whole-file loads.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
