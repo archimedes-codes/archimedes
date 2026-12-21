@@ -351,7 +351,7 @@ use futures_util::StreamExt;
 use tokio_util::sync::CancellationToken;
 
 use crate::harness::catalog::Model;
-use crate::harness::compact_policy::summary_output_policy;
+use crate::harness::compact_policy::{summary_output_policy, SummaryOutputPolicy};
 use crate::harness::provider::{
     FinishReason, ModelOptions, ModelRequest, Provider, ProviderError, ProviderEvent,
 };
@@ -467,6 +467,11 @@ pub async fn run_compaction(
     // RECORDED, an unmarked summary would be a fabricated memory.
     let reserve_tokens = ctx.compactor.config().reserve_tokens;
     let policy = summary_output_policy(ctx.model, ctx.model.context_window, reserve_tokens);
+    if policy.wire_max_tokens == Some(0) {
+        // The window cannot afford a positive summary. Preserve the existing
+        // `Skipped` path rather than sending a zero output cap.
+        return CompactionOutcome::Skipped;
+    }
     let budget = ctx
         .model
         .context_window
@@ -481,7 +486,7 @@ pub async fn run_compaction(
         // provider nothing.)
         return CompactionOutcome::Skipped;
     }
-    match summarize(ctx, &summarized, dropped, turn).await {
+    match summarize(ctx, &summarized, dropped, policy, turn).await {
         Ok((summary, cost)) => {
             // The record of the trim travels IN the summary (ADR 0047): the
             // harness knows the exact count, so the stored row states it —
@@ -656,6 +661,7 @@ pub(crate) async fn summarize(
     ctx: &CompactionCtx<'_>,
     older: &[ChatMessage],
     dropped: usize,
+    policy: SummaryOutputPolicy,
     turn: &CancellationToken,
 ) -> Result<(String, Option<f64>), ProviderError> {
     let system = ChatMessage {
@@ -678,13 +684,6 @@ pub(crate) async fn summarize(
         tool_calls: None,
     };
     let messages = vec![system, user];
-    // (context-controls Task 2, amending ADR 0047) The summary's output
-    // policy is derived from the model's ADVERTISED limits, not a fixed
-    // formula: a known limit produces a fitted positive `max_tokens`; an
-    // unknown limit omits it. The reasoning override is the least supported
-    // advertised level on non-Anthropic wires, omitted on AnthropicMessages.
-    let reserve_tokens = ctx.compactor.config().reserve_tokens;
-    let policy = summary_output_policy(ctx.model, ctx.model.context_window, reserve_tokens);
     let req = ModelRequest {
         model: ctx.model.id.clone(),
         messages,
@@ -848,31 +847,6 @@ mod tests {
         }
     }
 
-    /// Records the WHOLE summary `ModelRequest` — the input size and the output
-    /// cap are what ADR 0047 pins.
-    struct RequestRecordingProvider {
-        recorded: Arc<std::sync::Mutex<Vec<crate::harness::provider::ModelRequest>>>,
-    }
-
-    #[async_trait::async_trait]
-    impl Provider for RequestRecordingProvider {
-        async fn complete(
-            &self,
-            req: &ModelRequest,
-        ) -> Result<futures_util::stream::BoxStream<'static, ProviderEvent>, ProviderError>
-        {
-            self.recorded
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(req.clone());
-            Ok(futures_util::stream::iter(vec![
-                ProviderEvent::TextDelta("ok".to_string()),
-                ProviderEvent::Done(FinishReason::Stop),
-            ])
-            .boxed())
-        }
-    }
-
     /// A `Model` for a given bare id (the `loop.rs` test fixture, copied).
     /// Advertises an 8 192 output limit so the summary request carries a
     /// known, fitted `max_tokens` (context-controls Task 2).
@@ -888,6 +862,14 @@ mod tests {
             api: Some("openai-completions".to_string()),
             ..Default::default()
         }
+    }
+
+    fn test_policy(model: &Model) -> SummaryOutputPolicy {
+        summary_output_policy(
+            model,
+            model.context_window,
+            CompactionConfig::default().reserve_tokens,
+        )
     }
 
     /// The summary system prompt, byte for byte (`/compact <args>` APPENDS a
@@ -951,7 +933,8 @@ mod tests {
                 instructions,
                 compactor: &mut compactor,
             };
-            summarize(&ctx, &older, 0, &CancellationToken::new())
+            let policy = test_policy(&model);
+            summarize(&ctx, &older, 0, policy, &CancellationToken::new())
                 .await
                 .expect("summarize succeeds")
         };
@@ -1925,79 +1908,6 @@ mod tests {
         assert_eq!(sessions[0], Some("s1".to_string()));
     }
 
-    /// (context-controls Task 2) Request-recording tests for the summary
-    /// output policy: `max_tokens` and `reasoning_effort` on the wire.
-    /// Each case builds a model with specific advertised limits and asserts
-    /// what the summary request carries.
-    async fn recorded_summary_options(model: &Model) -> crate::harness::provider::ModelOptions {
-        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let provider = RequestRecordingProvider {
-            recorded: recorded.clone(),
-        };
-        let (_dir, _db, store) = temp_store();
-        let mut compactor = Compactor::new(CompactionConfig::default(), model.context_window);
-        let ctx = CompactionCtx {
-            session_id: "s1",
-            model,
-            provider: &provider,
-            store: &store,
-            keep_recent_tokens: 1,
-            instructions: None,
-            compactor: &mut compactor,
-        };
-        summarize(&ctx, &[text_msg("history")], 0, &CancellationToken::new())
-            .await
-            .expect("summarize succeeds");
-        let reqs = recorded.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        assert_eq!(reqs.len(), 1);
-        reqs[0].options.clone()
-    }
-
-    #[tokio::test]
-    async fn the_summary_request_carries_the_fitted_output_policy() {
-        // Known limit under the window: fitted cap = the advertised value.
-        let mut m = fake_model("m1");
-        m.max_output_tokens = Some(4_096);
-        let opts = recorded_summary_options(&m).await;
-        assert_eq!(opts.max_tokens, Some(4_096));
-
-        // Known limit over the window: fitted down to the window.
-        let mut m = fake_model("m1");
-        m.context_window = 16_384;
-        m.max_output_tokens = Some(64_000);
-        let opts = recorded_summary_options(&m).await;
-        assert_eq!(opts.max_tokens, Some(16_384));
-
-        // Unknown limit: max_tokens omitted.
-        let mut m = fake_model("m1");
-        m.max_output_tokens = None;
-        let opts = recorded_summary_options(&m).await;
-        assert_eq!(opts.max_tokens, None);
-    }
-
-    #[tokio::test]
-    async fn the_summary_request_carries_the_least_reasoning_unless_anthropic() {
-        // Non-Anthropic with advertised levels: least supported level.
-        let mut m = fake_model("m1");
-        m.thinking_levels = vec!["high".to_string(), "low".to_string()];
-        let opts = recorded_summary_options(&m).await;
-        assert_eq!(opts.reasoning_effort.as_deref(), Some("low"));
-
-        // Anthropic wire: reasoning_effort omitted even with levels.
-        let mut m = fake_model("m1");
-        m.api = Some("anthropic-messages".to_string());
-        m.thinking_levels = vec!["low".to_string(), "high".to_string()];
-        let opts = recorded_summary_options(&m).await;
-        assert_eq!(opts.reasoning_effort, None);
-        assert_eq!(opts.max_tokens, Some(8_192), "the fitted cap still applies");
-
-        // Unrecognized vocabulary: omitted.
-        let mut m = fake_model("m1");
-        m.thinking_levels = vec!["aggressive".to_string()];
-        let opts = recorded_summary_options(&m).await;
-        assert_eq!(opts.reasoning_effort, None);
-    }
-
     /// (issue #106) `summarize` reads the provider's `Usage` cost off the
     /// stream and returns it ALONGSIDE the summary — the summariser's call is
     /// a priced call like any other, and its money reaches the cost channel
@@ -2150,7 +2060,8 @@ mod tests {
             instructions: None,
             compactor: &mut compactor,
         };
-        summarize(&ctx, older, 0, &CancellationToken::new()).await
+        let policy = test_policy(&model);
+        summarize(&ctx, older, 0, policy, &CancellationToken::new()).await
     }
 
     /// The moved tests' fixture: the ctx's inputs + the mutable transcript
@@ -2290,7 +2201,8 @@ mod tests {
                 tool_calls: None,
             },
         ];
-        let (summary, _) = summarize(&ctx, &older, 0, &CancellationToken::new())
+        let policy = test_policy(&model);
+        let (summary, _) = summarize(&ctx, &older, 0, policy, &CancellationToken::new())
             .await
             .unwrap();
         assert_eq!(summary, "clean summary");

@@ -115,6 +115,135 @@ pub fn summary_output_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use tokio_util::sync::CancellationToken;
+
+    use crate::harness::catalog::CompactionConfig;
+    use crate::harness::compact::{
+        run_compaction, summarize, CompactionCtx, CompactionOutcome, Compactor,
+    };
+    use crate::harness::provider::{
+        ChatMessage, ChatRole, FinishReason, MessageContent, ModelOptions, ModelRequest, Provider,
+        ProviderError, ProviderEvent,
+    };
+    use crate::harness::store::Store;
+    use crate::test_support::MemoryStore;
+
+    struct RequestRecordingProvider {
+        calls: Arc<AtomicU32>,
+        requests: Arc<Mutex<Vec<ModelRequest>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for RequestRecordingProvider {
+        async fn complete(
+            &self,
+            req: &ModelRequest,
+        ) -> Result<futures_util::stream::BoxStream<'static, ProviderEvent>, ProviderError>
+        {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.requests.lock().unwrap().push(req.clone());
+            Ok(Box::pin(futures_util::stream::iter(vec![
+                ProviderEvent::TextDelta("summary".to_string()),
+                ProviderEvent::Done(FinishReason::Stop),
+            ])))
+        }
+    }
+
+    fn message(text: &str) -> ChatMessage {
+        ChatMessage {
+            role: ChatRole::User,
+            content: MessageContent::Text(text.to_string()),
+            tool_call_id: None,
+            tool_calls: None,
+        }
+    }
+
+    async fn recorded_summary_options(model: &Model) -> ModelOptions {
+        recorded_summary_options_with(model, false).await
+    }
+
+    async fn recorded_summary_options_with(model: &Model, direct: bool) -> ModelOptions {
+        let calls = Arc::new(AtomicU32::new(0));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let provider = RequestRecordingProvider {
+            calls: calls.clone(),
+            requests: requests.clone(),
+        };
+        let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
+        let mut compactor = Compactor::new(CompactionConfig::default(), model.context_window);
+        let reserve_tokens = compactor.config().reserve_tokens;
+        let mut messages = vec![message("older"), message("recent")];
+        let mut ctx = CompactionCtx {
+            session_id: "s1",
+            model,
+            provider: &provider,
+            store: &store,
+            keep_recent_tokens: 1,
+            instructions: None,
+            compactor: &mut compactor,
+        };
+        if direct {
+            let policy = summary_output_policy(model, model.context_window, reserve_tokens);
+            summarize(
+                &ctx,
+                &[message("history")],
+                0,
+                policy,
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("the private summary seam succeeds");
+        } else {
+            let outcome = run_compaction(&mut ctx, &mut messages, &CancellationToken::new()).await;
+            assert!(matches!(outcome, CompactionOutcome::Compacted { .. }));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        requests[0].options.clone()
+    }
+
+    #[tokio::test]
+    async fn the_summary_request_carries_the_fitted_output_policy() {
+        let mut model = model_with(Some(4_096), 128_000, Some("openai-completions"), &[]);
+        let options = recorded_summary_options(&model).await;
+        assert_eq!(options.max_tokens, Some(4_096));
+
+        model.context_window = 16_384;
+        model.max_output_tokens = Some(64_000);
+        let options = recorded_summary_options_with(&model, true).await;
+        assert_eq!(options.max_tokens, Some(16_384));
+
+        model.context_window = 128_000;
+        model.max_output_tokens = None;
+        let options = recorded_summary_options(&model).await;
+        assert_eq!(options.max_tokens, None);
+    }
+
+    #[tokio::test]
+    async fn the_summary_request_carries_the_least_reasoning_unless_anthropic() {
+        let mut model = model_with(
+            Some(8_192),
+            128_000,
+            Some("openai-completions"),
+            &["high", "low"],
+        );
+        let options = recorded_summary_options(&model).await;
+        assert_eq!(options.reasoning_effort.as_deref(), Some("low"));
+
+        model.api = Some("anthropic-messages".to_string());
+        let options = recorded_summary_options(&model).await;
+        assert_eq!(options.reasoning_effort, None);
+        assert_eq!(options.max_tokens, Some(8_192));
+
+        model.api = Some("openai-completions".to_string());
+        model.thinking_levels = vec!["aggressive".to_string()];
+        let options = recorded_summary_options(&model).await;
+        assert_eq!(options.reasoning_effort, None);
+    }
 
     fn model_with(
         max_output_tokens: Option<u32>,
@@ -301,5 +430,57 @@ mod tests {
         let m = model_with(Some(8_192), 128_000, Some("litellm"), &["none", "high"]);
         let policy = summary_output_policy(&m, m.context_window, 16_384);
         assert_eq!(policy.reasoning_effort.as_deref(), Some("none"));
+    }
+
+    /// A zero advertised output limit cannot afford a positive summary even
+    /// when the context window is large. The compaction must keep the existing
+    /// `Skipped` path: no provider request and no transcript rewrite.
+    #[tokio::test]
+    async fn a_zero_output_limit_skips_without_a_request_or_transcript_rewrite() {
+        let calls = Arc::new(AtomicU32::new(0));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let provider = RequestRecordingProvider {
+            calls: calls.clone(),
+            requests,
+        };
+        let store: Arc<MemoryStore> = Arc::new(MemoryStore::new());
+        let store_trait: Arc<dyn Store> = store.clone();
+        let model = model_with(Some(0), 128_000, Some("openai-completions"), &[]);
+        let mut compactor = Compactor::new(CompactionConfig::default(), model.context_window);
+        let mut messages = vec![message("one"), message("two")];
+        let before = messages.clone();
+        let store_rows = messages
+            .iter()
+            .enumerate()
+            .map(|(seq, message)| {
+                (
+                    seq as u64,
+                    "user".to_string(),
+                    serde_json::to_string(message).unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        store.replace_messages("s1", &store_rows).unwrap();
+        let before_rows = store.transcript("s1");
+        let mut ctx = CompactionCtx {
+            session_id: "s1",
+            model: &model,
+            provider: &provider,
+            store: &store_trait,
+            keep_recent_tokens: 0,
+            instructions: None,
+            compactor: &mut compactor,
+        };
+
+        let outcome = run_compaction(&mut ctx, &mut messages, &CancellationToken::new()).await;
+
+        assert!(matches!(outcome, CompactionOutcome::Skipped));
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "no summary request");
+        assert_eq!(messages, before, "the in-memory transcript is unchanged");
+        assert_eq!(
+            store.transcript("s1"),
+            before_rows,
+            "the store was not rewritten"
+        );
     }
 }
