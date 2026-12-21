@@ -106,7 +106,11 @@ async fn script_fetch_content_returns_readable_html_and_metadata() {
          JSON.stringify({{ isError: result.isError, text: result.text, details: result.details }});"
     );
     let result = run_fetch_script(&mut loop_, "fc1", &script).await;
-    assert!(!result.is_error, "the parent script succeeded: {}", text(&result));
+    assert!(
+        !result.is_error,
+        "the parent script succeeded: {}",
+        text(&result)
+    );
 
     // The script's completion value is the JSON the script itself stringified.
     let payload: Value = serde_json::from_str(&text(&result)).unwrap_or_else(|e| {
