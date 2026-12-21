@@ -228,7 +228,14 @@ fn read_window_blocking(
 
         // The candidate content is the returned lines plus this one, joined
         // with `\n`; its escaped length is measured on the WHOLE string.
-        let candidate = if content.is_empty() {
+        // The separator decision keys off `lines_read`, NOT `content`
+        // emptiness: a returned line can be EMPTY (a blank line in the
+        // file), which leaves `content` empty after `lines_read = 1`. Using
+        // `content.is_empty()` there would omit the required `\n` separator,
+        // dropping the empty first line from the join and measuring the
+        // candidate without the separator's escaped bytes — so a window could
+        // be returned whose true escaped length exceeds the cap.
+        let candidate = if lines_read == 0 {
             line.to_string()
         } else {
             let mut c = content.clone();
@@ -267,10 +274,15 @@ fn read_line(reader: &mut impl BufRead, buf: &mut String) -> Result<usize, Strin
 }
 
 /// Strip the line ending the way `str::lines` does: a trailing `\n`, and a
-/// trailing `\r` before it (CRLF files yield the same lines as LF files).
+/// trailing `\r` ONLY as part of a CRLF pair. A final standalone `\r` (no
+/// `\n` after it) is CONTENT, not a line ending — `str::lines` preserves it,
+/// and so must this: stripping it unconditionally would silently drop a
+/// content byte the old `read_to_string` path kept.
 fn strip_line_ending(raw: &str) -> &str {
-    let line = raw.strip_suffix('\n').unwrap_or(raw);
-    line.strip_suffix('\r').unwrap_or(line)
+    match raw.strip_suffix('\n') {
+        Some(without_lf) => without_lf.strip_suffix('\r').unwrap_or(without_lf),
+        None => raw,
+    }
 }
 
 #[cfg(test)]
@@ -337,6 +349,22 @@ mod tests {
         assert_eq!(strip_line_ending("\r\n"), "");
         // A \r NOT before the \n is content, not a line ending.
         assert_eq!(strip_line_ending("a\rb\n"), "a\rb");
+    }
+
+    #[test]
+    fn strip_line_ending_preserves_a_final_standalone_carriage_return() {
+        // `str::lines` parity: a final standalone `\r` (no `\n` after it) is
+        // CONTENT, not a line ending — only a `\r` that is part of a CRLF
+        // pair is stripped. Stripping a trailing `\r` unconditionally would
+        // silently drop a content byte the old `read_to_string` path kept.
+        assert_eq!(strip_line_ending("a\r"), "a\r");
+        assert_eq!(strip_line_ending("\r"), "\r");
+        assert_eq!(strip_line_ending("a\rb\r"), "a\rb\r");
+        // The CRLF cases still strip the pair.
+        assert_eq!(strip_line_ending("a\r\n"), "a");
+        assert_eq!(strip_line_ending("\r\n"), "");
+        assert_eq!(strip_line_ending("a\n"), "a");
+        assert_eq!(strip_line_ending("a"), "a");
     }
 
     // ── default and explicit windows through the read tool ──────────────
@@ -597,6 +625,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn read_preserves_a_final_standalone_carriage_return() {
+        // `str::lines` parity end-to-end: a final `\r` with no `\n` is
+        // CONTENT, not a line ending, so the old `read_to_string` path kept
+        // it and the streaming path must too. Only a `\r` that is part of a
+        // CRLF pair is stripped.
+        let r = read_file("rw-final-cr", "f.txt", "a\r", json!({})).await;
+        assert!(!r.is_error, "{}", text_of(&r));
+        assert_eq!(text_of(&r), "a\r", "the final standalone \\r is content");
+        assert_eq!(r.details.as_ref().unwrap()["lines"], 1);
+        assert_eq!(r.details.as_ref().unwrap()["total_lines"], 1);
+
+        // A CRLF-terminated line still has its ending stripped.
+        let r2 = read_file("rw-crlf-end", "f.txt", "a\r\n", json!({})).await;
+        assert!(!r2.is_error, "{}", text_of(&r2));
+        assert_eq!(text_of(&r2), "a");
+
+        // A standalone \r in the MIDDLE of a line is content too.
+        let r3 = read_file("rw-mid-cr", "f.txt", "a\rb\n", json!({})).await;
+        assert!(!r3.is_error, "{}", text_of(&r3));
+        assert_eq!(text_of(&r3), "a\rb");
+    }
+
+    #[tokio::test]
     async fn read_byte_cap_counts_newline_separators() {
         // Each line is tiny; the cap is reached because of the CUMULATIVE
         // escaped length including the `\n` separators (each costs 2).
@@ -633,6 +684,90 @@ mod tests {
         let lines_only: usize = lines.iter().map(|l| escaped_len(l)).sum();
         assert_eq!(lines_only, 64 * per_line);
         assert!(lines_only <= MAX_ESCAPED_BYTES);
+    }
+
+    #[tokio::test]
+    async fn read_byte_cap_counts_the_separator_after_an_empty_first_line() {
+        // REGRESSION: the candidate-construction bug. When the FIRST returned
+        // line is EMPTY, `content` stays empty after `lines_read = 1`, so the
+        // next candidate was built as `line` alone — the `\n` separator was
+        // OMITTED. Two corruptions follow: (a) the empty first line is
+        // silently DROPPED from the returned content, and (b) the escaped
+        // length is measured without the separator, so a line that does NOT
+        // fit with its predecessor is accepted and the window boundary and
+        // continuation metadata are wrong.
+        //
+        // Arm 1 — the separator is preserved and the empty line survives.
+        // File: an empty line 1, then a 63,996-byte line 2 (no trailing
+        // newline). The correct two-line candidate "\n<line2>" escapes to
+        // 2 + 63,996 = 63,998 — under the cap — so BOTH lines are returned,
+        // joined with the separator, and EOF is known.
+        let near_cap = "n".repeat(63_996);
+        let content = format!("\n{near_cap}");
+        assert!(escaped_len(&format!("\n{near_cap}")) <= MAX_ESCAPED_BYTES);
+        let r = read_file("rw-empty-first", "f.txt", &content, json!({})).await;
+        assert!(!r.is_error, "{}", text_of(&r));
+        assert_eq!(
+            text_of(&r),
+            format!("\n{near_cap}"),
+            "the empty first line is preserved as the leading separator"
+        );
+        let d = r.details.as_ref().unwrap();
+        assert_eq!(d["lines"], 2);
+        assert_eq!(d["lines_read"], 2);
+        assert_eq!(d["offset"], 1);
+        assert_eq!(d["total_lines"], 2, "EOF reached: both lines are known");
+        assert_eq!(d["next_offset"], serde_json::Value::Null);
+        assert_eq!(d["was_truncated"], false);
+        assert!(
+            escaped_len(text_of(&r)) <= MAX_ESCAPED_BYTES,
+            "the returned content never exceeds the escaped byte cap"
+        );
+
+        // Arm 2 — the separator is COUNTED, so a line that fits alone but
+        // not with its separator is stopped BEFORE, and the continuation
+        // metadata names it. File: empty line 1, then a 63,999-byte line 2,
+        // then a tail line. "\n" + line2 escapes to 2 + 63,999 = 64,001 —
+        // one byte OVER the cap — while line2 alone is 63,999, under it.
+        // The window must stop after the empty first line: next_offset = 2.
+        let over_cap = "o".repeat(63_999);
+        let content2 = format!("\n{over_cap}\ntail");
+        assert!(escaped_len(&over_cap) <= MAX_ESCAPED_BYTES);
+        assert!(escaped_len(&format!("\n{over_cap}")) > MAX_ESCAPED_BYTES);
+        let r2 = read_file("rw-empty-first-cap", "f.txt", &content2, json!({})).await;
+        assert!(!r2.is_error, "{}", text_of(&r2));
+        // Only the empty first line is returned (the returned content of a
+        // single empty line is the empty string); the over-budget line is
+        // NOT included.
+        assert_eq!(text_of(&r2), "");
+        let d2 = r2.details.as_ref().unwrap();
+        assert_eq!(d2["lines"], 1, "only the empty first line is returned");
+        assert_eq!(d2["lines_read"], 1);
+        assert_eq!(d2["offset"], 1);
+        assert_eq!(d2["next_offset"], 2, "the over-budget line is line 2");
+        assert_eq!(d2["was_truncated"], true);
+        assert_eq!(d2["total_lines"], serde_json::Value::Null);
+        assert!(escaped_len(text_of(&r2)) <= MAX_ESCAPED_BYTES);
+
+        // Arm 3 — the continuation call at next_offset = 2 returns the
+        // over-budget line IN FULL (it fits alone) and reaches EOF. A fresh
+        // file with just the two lines keeps the arithmetic simple.
+        let content3 = format!("\n{over_cap}");
+        let r3 = read_file(
+            "rw-empty-first-cont",
+            "f.txt",
+            &content3,
+            json!({ "offset": 2 }),
+        )
+        .await;
+        assert!(!r3.is_error, "{}", text_of(&r3));
+        assert_eq!(text_of(&r3), over_cap, "the continuation line is whole");
+        let d3 = r3.details.as_ref().unwrap();
+        assert_eq!(d3["offset"], 2);
+        assert_eq!(d3["lines_read"], 1);
+        assert_eq!(d3["total_lines"], 2, "EOF is known on the continuation");
+        assert_eq!(d3["next_offset"], serde_json::Value::Null);
+        assert_eq!(d3["was_truncated"], false);
     }
 
     // ── invalid UTF-8 and images keep their existing behavior ───────────
