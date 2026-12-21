@@ -2,7 +2,7 @@
 status: live
 last-verified: 2026-12-21
 verified-by: >-
-  written while shipping the codemode family, from the approved spec (revision 2, fetched from the owner-designated gist to `docs/roadmap/codemode.md` during the run) reconciled line by line against this tree on PR #151 (at that branch's pre-squash tip commit, which the squash orphans — cite the PR number, as ADR 0125 §2 ranks it). Claims re-checked here rather than copied — the MinGW compiler, the mingw build dir, `LOOP_INTERNAL_TOOLS`, the census tables, the exclusion list and the four limits. Single-line `verified-by` with no interior colon so this parses as strict YAML, which several other files in this directory do not. 2026-12-21 documentation review for the codemode HTML-fetch scope (docs/research/codemode-html-fetch-scope.md): added the "Network fetch from scripts" section showing the existing `tools.fetch_content({ url })` readable route and the raw `fetch(url)` global, checked against ADR 0146 and codemode-known-gaps.md §11. Documentation-only change — no tests were run and no production code was modified.
+  written while shipping the codemode family, from the approved spec (revision 2, fetched from the owner-designated gist to `docs/roadmap/codemode.md` during the run) reconciled line by line against this tree on PR #151 (at that branch's pre-squash tip commit, which the squash orphans — cite the PR number, as ADR 0125 §2 ranks it). Claims re-checked here rather than copied — the MinGW compiler, the mingw build dir, `LOOP_INTERNAL_TOOLS`, the census tables, the exclusion list and the four limits. Single-line `verified-by` with no interior colon so this parses as strict YAML, which several other files in this directory do not. 2026-12-21 documentation review for the codemode HTML-fetch scope (docs/research/codemode-html-fetch-scope.md): added the "Network fetch from scripts" section showing the existing `tools.fetch_content({ url })` readable route and the raw `fetch(url)` global, checked against ADR 0146 and codemode-known-gaps.md §11. This documentation edit is documentation-only: no tests were run for this edit. The integrated branch separately adds the test-only pin `script_fetch_content_returns_readable_html_and_metadata` in `crates/archimedes-codes-harness-worker/src/harness/loop/tests/codemode_fetch_content.rs`; no production code was modified.
 ---
 
 # Codemode — the design
@@ -80,9 +80,13 @@ records them so the callable-set description above is not read as "no network ac
   ```
 
   A successful raw fetch resolves to exactly `{ status, url, contentType, body }`, with the
-  raw response content in `body`. It does NOT perform readable extraction: no Markdown
-  conversion, no special-site routing, no render escalation — the request goes straight to
-  the host's `safe_fetch`. ADR 0146
+  raw response content in `body`. A refusal instead resolves uniformly to
+  `{ text, isError: true, details }`, not the four success keys, and never throws; check
+  `isError` before reading `body`. The cancelled-turn shape is
+  `{ text: "cancelled", isError: true, details: {} }`, as summarized in
+  `docs/features/codemode-known-gaps.md` §11; other refusal details are not always empty.
+  It does NOT perform readable extraction: no Markdown conversion, no special-site routing,
+  no render escalation — the request goes straight to the host's `safe_fetch`. ADR 0146
   (`docs/decisions/0146-a-fetch-global-is-a-second-door-into-the-codemode-host-and-0089-only-door-sentence-narrows.md`)
   is the controlling decision for this global's existence and shape.
 
@@ -90,9 +94,10 @@ Both routes follow `enabled_tools`, but the mechanism differs and the refusal sh
 identical. Disabling `fetch_content` removes the `tools.fetch_content` binding from the
 script's callable set entirely, whereas the raw `fetch()` global remains installed and is
 refused by its network proxy (`network_gate_tool()` names `fetch_content` on this host),
-which settles as an `isError` refusal. A script should branch on `isError` rather than expect
-one shared refusal object. The accepted limitations of the raw global — discoverability,
-compression, the un-awaited-call window — are recorded in
+which settles as a `{ text, isError: true, details }` refusal. Check `isError` before reading
+`body`; the cancelled-turn shape is `{ text: "cancelled", isError: true, details: {} }`, while
+other refusal details are not always empty. The accepted limitations of the raw global —
+discoverability, compression, the un-awaited-call window — are recorded in
 `docs/features/codemode-known-gaps.md` §11.
 
 ## Where the spec was wrong about the tree
