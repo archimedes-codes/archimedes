@@ -656,6 +656,7 @@ mod tests {
             base_url: base_url.to_string(),
             api_key: "k".to_string(),
             context_window: 128000,
+            supports_tools: true,
             api: api.map(str::to_string),
             ..Default::default()
         }
