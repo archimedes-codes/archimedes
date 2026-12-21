@@ -964,14 +964,15 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             commands::window_state::install_gtk_bridge(app);
 
-            // The system tray, and its ONLY construction site. HERE means inside
-            // `setup()`: tray-icon's docs require the event loop to be running,
-            // and tauri#11462 reports an icon created asynchronously that "does
-            // not react to mouse at all".
+            // The system tray's initial construction site. Initial creation happens
+            // in `setup()`; a Linux recovery path later reuses the same guarded
+            // builder after a measured watcher absence. The event loop must be
+            // running: tray-icon's docs require it, and tauri#11462 reports an
+            // icon created asynchronously that "does not react to mouse at all".
             //
             // An `Err` is "no tray", never fatal — `install` logs the reason and
             // the app runs on. A desktop with no StatusNotifier watcher owns no
-            // tray icon, and that is a normal state, not a failure of startup.
+            // initial tray icon, and that is a normal state, not a startup failure.
             if let Err(reason) = commands::tray::install(app) {
                 crate::agent::debuglog::log(&format!(
                     "tray: not installed ({reason}) — the app is unaffected"
@@ -995,10 +996,7 @@ pub fn run() {
             // full migration set, so a loop that opened its own connection re-ran them
             // against the file the UI is writing on every tick. `state` is the same
             // handle `app.manage(db)` stored above and the retention loop is given.
-            let lever_db = app
-                .state::<std::sync::Arc<crate::storage::Db>>()
-                .inner()
-                .clone();
+            let lever_db = app.state::<Arc<Db>>().inner().clone();
             if let Err(reason) = lever::sync_loop::install(lever_config_dir, lever_db) {
                 crate::agent::debuglog::log(&format!(
                     "lever sync: not started ({reason}) — the app is unaffected"
@@ -1024,19 +1022,19 @@ pub fn run() {
             );
 
             // The login launch (card #106). Reads the marker `LAUNCH_MARKER` was
-            // baked into the OS entry with at build time, and hides ONLY on the
-            // four-way conjunction in `should_hide_at_login` — every failure shows
-            // the window, because a feature that cannot be trusted to show is worse
-            // than one that does nothing. AFTER the tray block above on purpose: the
-            // hide reads the tray's cached install answer, and a hide decided before
-            // `install` ran would be reading a `None`.
+            // baked into the OS entry with at build time, and hides only when
+            // every clause of `should_hide_at_login` holds. A false conjunction
+            // returns without either hiding or explicitly showing the window;
+            // existing window state is left alone. AFTER the tray block above
+            // on purpose: the hide reads the decision-time tray handle.
             //
             // ⚠ `app.handle()`, NOT `app`: the `.setup()` closure binds
             // `&mut App<R>`, and `App<R>` / `AppHandle<R>` have no `Deref` between
             // them. `commands::tray::install(app)` on the line above looks identical
             // and works only because ITS parameter is `&App`.
             commands::autostart_launch::apply_login_launch(app.handle());
-
+            #[cfg(target_os = "linux")]
+            commands::tray_watcher::start_after_login(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())

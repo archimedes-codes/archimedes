@@ -13,7 +13,8 @@ verified-by: >-
   list --installed` lists `aarch64-apple-darwin` (four targets, so it reads as usable), and
   `rustc --version` inside the repo is 1.99.0 while the same binary outside it is 1.95.0 — the pin
   the pin is what makes the first measurement mean anything. Also read at this tree, not assumed:
-  the five seam applications §4's table lists and each of their `cfg!`/env call sites; `ci.yml`'s
+  the five §4 audited rows and each of their `cfg!`/env call sites; only the key-focus row is a
+  direct `cfg!` hand-off under §4's definition; `ci.yml`'s
   three-OS matrix; `release.yml`'s hand-added apple targets and its `universal-apple-darwin`;
   AGENTS.md's macOS passages. NOT re-run: `cargo check --target aarch64-apple-darwin`, the `DOCS_RS=1`
   and stub-`cc` attempts, the `cargo tree` graph read, the CI run ids and the ruleset — all CITED
@@ -148,28 +149,34 @@ bool, …)` takes the platform as an argument."* The reason is structural, not s
 `match` compiles the platform's branch out of the test binary, and that branch is the thing under
 test.
 
-**Counted at this tree**, by the only test that can decide it — a decision is a *seam* application if
+**Re-counted at this tree**, by the section's definition: a decision is a *seam* application if
 and only if a `cfg!` (or a `CARGO_CFG_*` read) is handed in as **data** to a decision function whose
-arms are then reachable on the host:
+arms are then reachable on the host. The five audited rows below are not all seams under that
+definition. Only the key-focus row is a direct `cfg!` hand-off; the other rows are retained to
+record the decision-time handle replacement and the surrounding platform/environment inputs.
 
-| Seam | Decision | Platform arrives as |
+| Audited decision | Direct `cfg!`/`CARGO_CFG_*` hand-off? | Platform arrives as |
 |---|---|---|
-| `commands/key_focus.rs::key_focus_grab_needed` | the ADR 0061 template itself | `cfg!(windows)` at `lib.rs`'s call site |
-| `commands/tray.rs::tray_present` | whether a tray is present | `cfg!(target_os = "linux")` at `commands/autostart_launch.rs`'s call site |
-| `commands/autostart_launch.rs::should_hide_at_login` | whether a login launch hides into the tray | via `hidden_launch_supported()`'s `cfg!(any(target_os = "macos", windows))` **and** the row above |
-| `commands/window_state.rs::reopen_action` | the Dock reveal's reveal-or-ignore | nothing — `has_visible_windows: bool`, no platform at all |
-| `build.rs`'s manifest choice | whether to embed the manifest unscoped | `CARGO_CFG_TARGET_OS` / `CARGO_CFG_TARGET_ENV` read from the environment |
+| `commands/key_focus.rs::key_focus_grab_needed` | **Yes — the one direct seam** | `cfg!(windows)` at `lib.rs`'s call site |
+| `commands/autostart_launch.rs::apply_login_launch` + `commands::tray_presence::probe_outcome_from_handle` | **No** | `handle.tray_by_id(TRAY_ID).is_some()` read at the call site — the deleted `commands/tray.rs::tray_present` row was replaced by this decision-time handle read; the platform is not handed to either decision function |
+| `commands/autostart_launch.rs::should_hide_at_login` | **No — one indirect platform input** | `hidden_launch_supported()`'s `cfg!(any(target_os = "macos", windows))` supplies `platform_ok`; the tray conjunct is the decision-time `handle.tray_by_id(TRAY_ID).is_some()` read, not the deleted cached `tray_present` answer |
+| `commands/window_state.rs::reopen_action` | **No** | nothing — `has_visible_windows: bool`, no platform at all |
+| `src-tauri/build.rs`'s manifest choice | **Environment read, not a `cfg!` hand-off** | `CARGO_CFG_TARGET_OS` / `CARGO_CFG_TARGET_ENV` read directly in the build script |
 
-**Five, and the count is not the point.** Two things in it are worth more than the number:
+**One direct seam, five audited rows.** Two things are worth more than the number:
 
 - The research report says the repo has **two** prior applications (ADR 0061's own, `build.rs`,
   `autostart_launch.rs`) and that the incident site was the un-converted one. That list is not wrong
-  about any site it names — `tray.rs::tray_present`'s `cfg_linux: bool` parameter is right there in
-  the signature — it is **incomplete**: the report never examined `tray.rs`. Any figure quoted from
-  the report is a figure about the report.
-- The newest application is the one that takes **no platform at all** — not the "strongest" one, a
+  about any site it names — the old `tray.rs::tray_present`'s `cfg_linux: bool` parameter was right
+  there in the signature at the time, but that function is **deleted**: the `tray-presence-reprobe`
+  work replaced it with a decision-time `handle.tray_by_id(TRAY_ID).is_some()` read in
+  `commands/autostart_launch.rs::apply_login_launch` (login gate) and
+  `commands/tray.rs::handle_close_requested` (close gate), adapted by
+  `commands::tray_presence::probe_outcome_from_handle` — it is **incomplete**: the
+  report never examined `tray.rs`. Any figure quoted from the report is a figure about the report.
+- The newest audited decision is the one that takes **no platform at all** — not the "strongest" one, a
   word this file used to spend on it and has withdrawn, because a stronger application exists in the
-  table above: `build.rs`'s manifest choice reads `CARGO_CFG_TARGET_OS` at run time and so answers
+  table above: `src-tauri/build.rs`'s manifest choice reads `CARGO_CFG_TARGET_OS` at run time and so answers
   for a platform it was never run on. `reopen_action(has_visible_windows: bool)` is still the shape
   to imitate, for the reason that is measurable: ADR 0061's seam converts a `cfg` into data; this one
   deletes the question, because the decision turned out never to depend on the platform. That is

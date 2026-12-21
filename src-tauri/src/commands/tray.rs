@@ -1,9 +1,10 @@
-//! The system-tray icon: construct it, gate it on a StatusNotifier host being
-//! present (Linux only), and restore the main window on a left click.
+//! The system-tray icon: construct it once, gate initial creation on a
+//! StatusNotifier host being present (Linux only), and restore the main window
+//! on a left click.
 //!
-//! There is no tray in this app today, in any form, so this module builds one
-//! from nothing. Three measured constraints shape it, and each of them is a trap
-//! an implementer would otherwise walk into:
+//! The app has no declarative tray in `tauri.conf.json`; this module builds the
+//! sole tray. A later Linux recovery path may construct it after an initially
+//! measured watcher absence, through the same guarded builder.
 //!
 //! 1. **Tray creation must never be fatal.** [`install`] logs and returns
 //!    `Err` on every failure path, and there is no `unwrap`/`expect`/panic in any
@@ -51,15 +52,19 @@
 //! ## The close-to-tray gate, and the seam that keeps it off
 //!
 //! [`handle_close_requested`] answers one question — when the user closes the
-//! window, does the app hide it or quit? — and the answer is fail-closed in the
-//! same shape [`tray_host_present`] is:
+//! window, does the app hide it or quit? — and the answer is fail-closed:
 //!
-//! | `close_to_tray_setting` | tray present | action   | why                                    |
-//! |-------------------------|--------------|----------|----------------------------------------|
-//! | `false`                 | anything     | `Quit`   | the DEFAULT (D5): today's behaviour    |
-//! | `true`                  | no watcher   | `Quit`   | hiding would strand the user           |
-//! | `true`                  | probe error  | `Quit`   | FAIL CLOSED: unknown is not present    |
-//! | `true`                  | `Present`    | `Hide`   | the ONE pair that hides                |
+//! | `close_to_tray_setting` | tray handle | action   | why                                    |
+//! |-------------------------|-------------|----------|----------------------------------------|
+//! | `false`                 | anything    | `Quit`   | the DEFAULT (D5): today's behaviour    |
+//! | `true`                  | absent      | `Quit`   | hiding would strand the user           |
+//! | `true`                  | `Present`   | `Hide`   | the ONE pair that hides                |
+//!
+//! The tray half enters as a DECISION-TIME handle lookup —
+//! `handle.tray_by_id(TRAY_ID).is_some()`, adapted by
+//! [`crate::commands::tray_presence::probe_outcome_from_handle`] — not as `install`'s
+//! cached answer. A cached `Built` record can outlive removal of the Tauri tray
+//! resource and still authorize a hide; the handle cannot.
 //!
 //! ⚠ THE SETTING IS NOW REAL, AND THE HIDE PATH IS NOW REACHABLE — but only for a
 //! person who has turned it on. [`close_to_tray_setting`] reads
@@ -99,6 +104,30 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{App, AppHandle};
 
 use crate::agent::debuglog;
+use crate::commands::tray_presence::{
+    classify_initial_watcher_probe, legacy_probe_from_watcher_answer,
+    watcher_answer_from_name_has_owner, InitialWatcherProbe,
+};
+use crate::commands::tray_presence::{close_action, probe_outcome_from_handle, CloseAction};
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    static INITIAL_WATCHER_PROBE: std::cell::Cell<InitialWatcherProbe> =
+        const { std::cell::Cell::new(InitialWatcherProbe::NotRun) };
+}
+
+#[cfg(target_os = "linux")]
+fn record_initial_watcher_probe(probe: InitialWatcherProbe) {
+    INITIAL_WATCHER_PROBE.with(|cell| cell.set(probe));
+}
+
+#[cfg(not(target_os = "linux"))]
+fn record_initial_watcher_probe(_probe: InitialWatcherProbe) {}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn initial_watcher_measured_absent() -> bool {
+    INITIAL_WATCHER_PROBE.with(|cell| matches!(cell.get(), InitialWatcherProbe::MeasuredAbsent))
+}
 
 /// The tray icon's asset: a 36×36 white glyph on transparency, generated from
 /// the bundle master `icons/icon.png` — a WHITE-ON-DARK BADGE with an opaque
@@ -198,11 +227,13 @@ static TRAY_ICON_PNG: &[u8] = include_bytes!("../../icons/tray-icon.png");
 /// the CONSTANT too is what keeps `cargo check --target x86_64-pc-windows-gnu`
 /// at zero warnings — measured: ungated, it is `dead_code` there.
 #[cfg(target_os = "linux")]
-const STATUS_NOTIFIER_WATCHER_NAME: &str = "org.kde.StatusNotifierWatcher";
+use crate::commands::tray_presence::STATUS_NOTIFIER_WATCHER_NAME;
 
 /// This tray's icon id — the name it is registered under in tauri's resource
 /// table, and the handle [`set_toggle_label`] uses to reach the menu back.
-const TRAY_ID: &str = "archimedes-tray";
+/// `pub(crate)` so the close gate, the login gate and the watcher
+/// share the same literal.
+pub(crate) const TRAY_ID: &str = "archimedes-tray";
 /// This tray's Show/Hide item id. One id, one label that is SWAPPED at runtime:
 /// `muda`'s `set_text` is live on all three platforms, so a single item beats
 /// two items with a visibility dance.
@@ -224,10 +255,10 @@ const QUIT_ID: &str = "archimedes-tray-quit";
 /// uses for the same reason). Grep for `unwrap`/`expect` in this file: the only
 /// hits are in `#[cfg(test)]` code, where a panic IS the assertion.
 ///
-/// The tray is created HERE and nowhere else, and HERE means inside
-/// `setup()` — tray-icon's docs require the event loop to be running, and
-/// tauri#11462 reports an icon created asynchronously that "does not react to
-/// mouse at all".
+/// Initial construction happens in `install` during `setup()`, and recovery can
+/// call the same guarded builder later on the main thread. The event loop must
+/// be running: tray-icon's docs require it, and tauri#11462 reports an icon
+/// created asynchronously that "does not react to mouse at all".
 pub fn install(app: &App) -> Result<(), String> {
     // THE GATE. Read at INSTALL time, never cached at boot: see
     // [`tray_host_present`] for why the answer is allowed to change under us.
@@ -236,13 +267,17 @@ pub fn install(app: &App) -> Result<(), String> {
     // "linux")` is DATA fed to a decision function whose `(false, _)` arm is
     // `false` BY DESIGN — on macOS and Windows there is no D-Bus session bus, so
     // the probe sibling returns `None` and the function cannot believe a probe
-    // answer there. Left un-gated, that made `install` return BEFORE `build(app)`
+    // answer there. Left un-gated, that made `install` return BEFORE construction
     // on EVERY macOS and Windows launch: no icon, no restore click, no Quit item,
     // on the two platforms that HAVE a tray and need no probe for one. "Does
     // anything own the watcher's bus name" is a LINUX question; on the other two
     // the platform owns the tray, so there is nothing to gate on.
+    let probe = status_notifier_host_probe();
+    let answer = probe.as_ref().map(watcher_answer_from_name_has_owner);
+    let initial = classify_initial_watcher_probe(answer.as_ref());
+    record_initial_watcher_probe(initial);
     let host_present = if cfg!(target_os = "linux") {
-        tray_host_present(true, status_notifier_host_probe())
+        tray_host_present(true, answer.as_ref().map(legacy_probe_from_watcher_answer))
     } else {
         true
     };
@@ -253,61 +288,21 @@ pub fn install(app: &App) -> Result<(), String> {
             "tray: no StatusNotifier host owns its bus name on the session bus — \
              no tray icon (the app is unaffected)",
         );
-        // Recorded for the close gate (see [`tray_install_outcome`]): the install
-        // did not FAIL, it declined — there is no icon to restore from, so a
-        // close-to-tray hide must not be offered. `InstallOutcome::Declined`, NOT
-        // the same record a built icon writes: the two used to be the same
-        // `Ok(())`, and that is how a watcher-less desktop came to hide a window
-        // with no icon to bring it back.
-        INSTALL_OUTCOME.with(|cell| *cell.borrow_mut() = Some(tray_declined()));
+        // No cached record is written: the close and login gates now read the
+        // decision-time tray handle instead of install history.
         return Ok(());
     }
 
-    // THE WRAP. See the module docs, constraint 1: `libappindicator-sys`
-    // panics inside a `Lazy` initialiser when its `.so` is absent, and that is
-    // an exit-101 the `Result` below could never carry. Caught, logged, and
-    // reported as "no tray" like every other failure here.
-    let installed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(app)));
-    // THE RECORD THE CLOSE GATE READS, written on every path out of here — the
-    // `Ok`, the build `Err`, and the caught panic alike. A later close request has
-    // no other way to ask whether an icon exists: `app.tray_by_id` is a lookup into
-    // the resource table, and this is the process's own answer about what it put
-    // there. See [`tray_install_outcome`].
-    match &installed {
-        Ok(Ok(())) => INSTALL_OUTCOME.with(|cell| *cell.borrow_mut() = Some(InstallOutcome::Built)),
-        Ok(Err(reason)) => INSTALL_OUTCOME
-            .with(|cell| *cell.borrow_mut() = Some(InstallOutcome::Failed(reason.clone()))),
-        Err(_) => INSTALL_OUTCOME.with(|cell| {
-            *cell.borrow_mut() = Some(InstallOutcome::Failed(
-                "the tray construction panicked".to_string(),
-            ))
-        }),
-    }
-    match installed {
-        Ok(result) => result,
-        Err(panic) => {
-            let reason = panic_payload_to_string(panic.as_ref());
-            debuglog::log(&format!(
-                "tray: icon construction panicked ({reason}) — no tray icon (the app \
-                 is unaffected)"
-            ));
-            Err(format!("tray construction panicked: {reason}"))
-        }
-    }
+    build_tray_guarded(app)
 }
 
-/// The real construction, behind [`install`]'s `catch_unwind`.
-fn build(app: &App) -> Result<(), String> {
-    let menu = build_menu(app)?;
-
-    // `Image` takes RAW RGBA, not encoded bytes — and the encoded form is what
-    // `tray-icon` wants downstream (macOS re-encodes to PNG for `NSImage`;
-    // Windows hands the handle to `Shell_NotifyIcon`). So the asset is decoded
-    // HERE, once, at install time. See [`tray_icon_image`] for the decode's own
-    // trap — the alpha has to survive it, and it almost did not.
+/// Build the one tray through the raw, generic builder.
+fn build_tray<M: tauri::Manager<tauri::Wry>>(
+    manager: &M,
+) -> Result<tauri::tray::TrayIcon<tauri::Wry>, String> {
+    let menu = build_menu(manager)?;
     let icon = tray_icon_image()?;
-
-    let handle = app.handle().clone();
+    let handle = manager.app_handle().clone();
     let built = TrayIconBuilder::with_id(TRAY_ID)
         // THE MENU IS MANDATORY ON LINUX IN PRACTICE — the builder documents
         // "Sometimes the icon won't be visible unless a menu is set".
@@ -376,17 +371,14 @@ fn build(app: &App) -> Result<(), String> {
                 quit_app(handle);
             }
         })
-        .build(app);
+        .build(manager);
 
     match built {
-        Ok(_tray) => {
-            // Deliberately NOT `app.manage(tray)`: `build_inner` already put an
-            // owning clone in the resource table, so the icon outlives this
-            // local. The `_tray` binding is dropped on purpose — dropping the
-            // LAST handle would remove the icon, and the resource-table clone is
-            // the one that keeps it.
+        Ok(tray) => {
+            // The resource table owns the registered clone; this local is only
+            // returned so callers can prove registration succeeded.
             debuglog::log("tray: icon installed — left click restores the window");
-            Ok(())
+            Ok(tray)
         }
         Err(e) => {
             debuglog::log(&format!(
@@ -398,12 +390,111 @@ fn build(app: &App) -> Result<(), String> {
     }
 }
 
+/// The process-wide construction slot, independent of the resource-table lookup.
+///
+/// Tauri 2.12.2 appends the menu callback only after a successful native build;
+/// a native `Err` returns before listener registration, but a panic can occur
+/// after partial registration. The slot records the one successful construction
+/// for the process because removing a tray resource does not remove that callback.
+/// `Building` excludes concurrent attempts, `Registered` suppresses later builds,
+/// and `Panicked` is terminal. Ordinary native-build errors release the claim.
+struct ConstructionSlot(std::sync::atomic::AtomicU8);
+
+impl ConstructionSlot {
+    const UNCLAIMED: u8 = 0;
+    const BUILDING: u8 = 1;
+    const REGISTERED: u8 = 2;
+    const PANICKED: u8 = 3;
+
+    const fn new() -> Self {
+        Self(std::sync::atomic::AtomicU8::new(Self::UNCLAIMED))
+    }
+
+    fn claim(&self) -> Result<bool, String> {
+        use std::sync::atomic::Ordering::SeqCst;
+
+        match self
+            .0
+            .compare_exchange(Self::UNCLAIMED, Self::BUILDING, SeqCst, SeqCst)
+        {
+            Ok(_) => Ok(true),
+            Err(Self::REGISTERED) => Ok(false),
+            Err(Self::BUILDING) => Err("tray construction is already in progress".to_string()),
+            Err(Self::PANICKED) => Err(
+                "tray construction previously panicked; refusing another registration".to_string(),
+            ),
+            Err(_) => Err("tray construction slot is in an unknown state".to_string()),
+        }
+    }
+
+    fn set(&self, state: u8) {
+        self.0.store(state, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+static TRAY_CONSTRUCTION: ConstructionSlot = ConstructionSlot::new();
+
+/// Catch construction panics at the single shared construction seam.
+///
+/// A successful registration is permanent; native-build errors are retryable,
+/// while a panic latches the slot closed because partial registration is possible.
+/// The recovery handle check is a first filter, not the listener guard.
+pub(crate) fn build_tray_guarded<M: tauri::Manager<tauri::Wry>>(manager: &M) -> Result<(), String> {
+    construct_tray_once(
+        &TRAY_CONSTRUCTION,
+        || build_tray(manager),
+        || manager.app_handle().tray_by_id(TRAY_ID).is_some(),
+    )
+}
+
+/// Run one construction attempt through `slot`, with the process-wide listener
+/// guard around it. The handle query makes duplicate suppression testable without
+/// a Tauri app; a registered slot never builds again and reports a missing handle.
+fn construct_tray_once<T, F, H>(
+    slot: &ConstructionSlot,
+    build: F,
+    handle_present: H,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Result<T, String>,
+    H: FnOnce() -> bool,
+{
+    if !slot.claim()? {
+        return if handle_present() {
+            Ok(())
+        } else {
+            Err(
+                "tray construction already registered, but the tray handle is no longer present; refusing another registration"
+                    .to_string(),
+            )
+        };
+    }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(build)) {
+        Ok(Ok(_tray)) => {
+            slot.set(ConstructionSlot::REGISTERED);
+            Ok(())
+        }
+        Ok(Err(reason)) => {
+            slot.set(ConstructionSlot::UNCLAIMED);
+            Err(reason)
+        }
+        Err(panic) => {
+            slot.set(ConstructionSlot::PANICKED);
+            let reason = panic_payload_to_string(panic.as_ref());
+            debuglog::log(&format!(
+                "tray: icon construction panicked ({reason}) — no tray icon (the app is unaffected)"
+            ));
+            Err(format!("tray construction panicked: {reason}"))
+        }
+    }
+}
+
 /// The tray menu: Show/Hide and Quit, and nothing else.
 ///
 /// NO SEPARATORS beyond the one there is not: ayatana's dbusmenu truncates
 /// around them (a known trouble spot), and two items need none anyway.
-fn build_menu(app: &App) -> Result<Menu<tauri::Wry>, String> {
-    build_menu_for(app, "Show window")
+fn build_menu<M: tauri::Manager<tauri::Wry>>(manager: &M) -> Result<Menu<tauri::Wry>, String> {
+    build_menu_for(manager, "Show window")
 }
 
 /// [`build_menu`], with the Show/Hide label chosen by the caller — the same body
@@ -591,201 +682,6 @@ fn quit_app(app: &AppHandle) {
     app.exit(0);
 }
 
-// What [`install`] decided, recorded for the close gate to read.
-//
-// ⚠ A `//` BLOCK, NOT `///`, AND THAT IS LOAD-BEARING. This documents a
-// `thread_local!` INVOCATION, and rustdoc generates no docs for a macro expansion,
-// so a `///` block here is an `unused_doc_comments` WARNING — which CI's
-// `-D warnings` makes red. Measured, twice: the first version of this block was
-// `///` and warned. Do not "restore" it to doc comments; the item it describes is
-// documented at its own definition, [`tray_install_outcome`].
-//
-// A `thread_local` rather than managed state because the reader runs on the event
-// loop's thread and the writer runs on the same thread inside `setup()` — no
-// sharing is needed, and a `RefCell` is neither `Sync` nor cheap to clone into
-// tauri's resource table. `Option` is the third state the table needs: `None`
-// means `install` never ran (a `tauri::test` app, or a build where the tray was
-// skipped), which is NOT the same as "install said no".
-//
-// `RefCell` and NOT `Cell`: `Cell::get` requires `T: Copy`, and the payload carries
-// a `String` reason (measured — `Cell` gave E0599 here). `Cell::take` would also
-// work but would leave the reader unable to ask twice.
-thread_local! {
-    static INSTALL_OUTCOME: std::cell::RefCell<Option<InstallOutcome>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// What [`install`] recorded, in the three states the close gate has to tell
-/// apart.
-///
-/// A named `enum` rather than a third `Result` variant, and the reason is the bug
-/// it exists to close: `Result<(), String>` cannot express "succeeded by building
-/// nothing", so the declined path wrote the SAME `Ok(())` a built icon wrote and
-/// [`tray_present`] read either one as a tray. A variant cannot be confused with
-/// the success sitting beside it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum InstallOutcome {
-    /// The watcher gate declined: no icon was built, and there is no watcher for
-    /// one to live in. **Linux only** — `install` gates on
-    /// `cfg!(target_os = "linux")`, so macOS and Windows can never produce it.
-    Declined,
-    /// An icon was built and registered.
-    Built,
-    /// An icon was NOT built and something went wrong trying. The reason reaches
-    /// the log.
-    Failed(String),
-}
-
-/// [`install`]'s record of a DECLINED install — one constructor, so the declined
-/// path and [`ProbeOutcome::from_install`]'s fold cannot drift apart.
-pub(crate) fn tray_declined() -> InstallOutcome {
-    InstallOutcome::Declined
-}
-
-/// What [`install`] decided about this process's tray icon, if it ran at all.
-pub(crate) fn tray_install_outcome() -> Option<InstallOutcome> {
-    INSTALL_OUTCOME.with(|cell| cell.borrow().clone())
-}
-
-/// What Close does: quit the app, or hide the window and wait.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum CloseAction {
-    /// Let the close proceed — today's behaviour, unchanged.
-    Quit,
-    /// Refuse the close and hide the window.
-    Hide,
-}
-
-/// Did a tray icon actually end up on this desktop?
-///
-/// The tray half of [`close_action`]'s table, and the platform half enters as
-/// DATA — the split [`tray_host_present`] uses, and for the same reason: `zbus` is
-/// a Linux-target dependency, so an ungated call to the probe is `E0433` on macOS
-/// and Windows.
-///
-/// ⚠ THE ASYMMETRY WITH [`tray_host_present`] IS DELIBERATE, and it is the one
-/// fact here a reader gets wrong. At INSTALL time the platform gate answers "may
-/// we even build a tray on this OS", and on Linux the answer is decided by a
-/// D-Bus probe. At CLOSE time the question is "is there an icon for the user to
-/// click", and on macOS/Windows the tray is the platform's own, so presence IS the
-/// managed-resource lookup succeeding — the plan's instruction, and the honest
-/// reading, because `install` returns `Ok(())` when there is no watcher and its
-/// `Err` alone therefore cannot answer this question on Linux.
-///
-/// Note also that `install`'s no-watcher branch records [`InstallOutcome::
-/// Declined`] and NOT [`InstallOutcome::Built`] — a success with nothing to show
-/// is a DIFFERENT sentence from an icon that exists, and the whole point of the
-/// record being an `enum` is that the two cannot be confused. A declined install
-/// is `false` here on every platform, and an install that FAILED is `false` too.
-/// Neither can hide.
-pub(crate) fn tray_present(cfg_linux: bool, install_result: Option<InstallOutcome>) -> bool {
-    match (cfg_linux, install_result) {
-        // macOS/Windows: the platform owns the tray, so a build that succeeded IS
-        // the presence. No `None` arm conflates "no install" with "no tray".
-        //
-        // [`InstallOutcome::Declined`] is UNREACHABLE on these two platforms —
-        // `install` gates the watcher probe on `cfg!(target_os = "linux")`, so the
-        // declined branch cannot run there — and this arm does NOT special-case it
-        // for that reason. `cfg_linux` is DATA rather than a `#[cfg]` precisely so
-        // this table stays testable on a host that is not Linux, and a `false`
-        // platform answering "present" for a record it can never produce would put
-        // an unreachable `true` behind a reachable signature. `false` is the
-        // fail-closed reading, and
-        // `a_declined_install_is_an_absence_and_not_a_tray_to_hide_into` pins that
-        // the Linux arm DOES distinguish them.
-        (false, Some(InstallOutcome::Built)) => true,
-        (false, _) => false,
-        // Linux: only a build that got past the watcher probe can have produced an
-        // icon. `None` (no probe ran) is `false` for the same reason it is in
-        // [`tray_host_present`], a `Declined` record is a measured "no watcher",
-        // and the probe's own failure is already folded into the `Failed` reason.
-        (true, Some(InstallOutcome::Built)) => true,
-        (true, _) => false,
-    }
-}
-
-/// The pure decision: does a close request hide the window, or quit the app?
-///
-/// PURE — no `App`, no window, no bus, no settings file — so the whole
-/// fail-closed contract is unit-tested, in the same data-passing shape
-/// [`tray_host_present`] uses.
-///
-/// `Hide` is reached by exactly ONE of the four input pairs. The other three are
-/// `Quit`, which is what the app does today, so a bug in any of them ships the
-/// status quo rather than a broken app: the cost of guessing wrong toward
-/// `Hide` is a user with no window and no tray icon, and the cost of guessing
-/// wrong toward `Quit` is a window that closed.
-pub(crate) fn close_action(close_to_tray: bool, tray: ProbeOutcome) -> CloseAction {
-    match (close_to_tray, tray) {
-        // THE DEFAULT (D5). Off means the setting was never opted into, so the
-        // close is a quit and nothing below is consulted.
-        (false, _) => CloseAction::Quit,
-        // On, and there is no icon to come back to.
-        (true, ProbeOutcome::Absent) => CloseAction::Quit,
-        // On, and the presence question could not be answered. FAIL CLOSED —
-        // "the probe refused" is not "there is a tray", and this is the same
-        // reasoning [`tray_host_present`] applies to `Some(Err(_))`.
-        (true, ProbeOutcome::Failed(reason)) => {
-            debuglog::log(&format!(
-                "tray: close-to-tray refused — the tray could not be confirmed \
-                 ({reason}); the window will close and the app will quit (fail \
-                 closed)"
-            ));
-            CloseAction::Quit
-        }
-        (true, ProbeOutcome::Present) => CloseAction::Hide,
-    }
-}
-
-/// The tray half of [`close_action`], with the probe's three answers made
-/// explicit.
-///
-/// A three-way `enum` rather than reusing `tray_present`'s `bool`, because
-/// collapsing "no tray" and "the probe failed" into one `false` would make the
-/// fail-closed arm of the table untestable — the plan asks for a test that a
-/// probe ERROR quits, and a `bool` cannot express that it was an error.
-/// [`ProbeOutcome::from_install`] is where the folding happens, and it folds
-/// conservatively: anything other than a confirmed build is `Absent`.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ProbeOutcome {
-    /// A tray icon is on this desktop.
-    Present,
-    /// There is none, and nothing went wrong establishing that.
-    Absent,
-    /// The question could not be answered.
-    Failed(String),
-}
-
-impl ProbeOutcome {
-    /// Fold [`install`]'s recorded result into the outcome the table reads.
-    ///
-    /// `None` — `install` never ran — is `Failed`, not `Absent`: an unanswered
-    /// question must fail closed, and treating "we never asked" as "we know
-    /// there is none" would hide the difference between the two in a log a
-    /// supporter reads.
-    fn from_install(cfg_linux: bool, install_result: Option<InstallOutcome>) -> ProbeOutcome {
-        match install_result {
-            Some(InstallOutcome::Built) => {
-                // Belt AND braces: `tray_present` asks the same question directly,
-                // so a fold that ever disagreed with it would be a contradiction
-                // inside one module rather than a subtle policy.
-                if tray_present(cfg_linux, Some(InstallOutcome::Built)) {
-                    ProbeOutcome::Present
-                } else {
-                    ProbeOutcome::Absent
-                }
-            }
-            // `install` declined: it asked, measured no watcher, and built
-            // nothing. A MEASURED absence, so `Absent` and not `Failed` — the
-            // `Failed` arm is for a question that could not be ANSWERED.
-            Some(InstallOutcome::Declined) => ProbeOutcome::Absent,
-            // `install` ran and refused.
-            Some(InstallOutcome::Failed(reason)) => ProbeOutcome::Failed(reason),
-            None => ProbeOutcome::Failed("the tray was never installed".to_string()),
-        }
-    }
-}
-
 /// Does the user want Close to hide the window instead of quitting?
 ///
 /// THE ONE PLACE Close learns the answer, and it reads it from the settings
@@ -795,8 +691,8 @@ impl ProbeOutcome {
 /// file is authoritative.
 ///
 /// ⚠ THE READ IS FRESH AT EVERY CLOSE, NOT CACHED FROM BOOT. Two reasons, and they
-/// are the same reason [`handle_close_requested`] re-probes for a tray: a person who
-/// has just flipped the switch expects the NEXT close to obey it, and a cached boot
+/// are the same reason [`handle_close_requested`] reads the tray handle at decision time: a person
+/// who has just flipped the switch expects the NEXT close to obey it, and a cached boot
 /// value would make the setting appear to do nothing until a restart. `load_settings`
 /// is a small JSON read of a file the settings page writes, and it runs once per
 /// close request — not per keystroke, not per frame.
@@ -868,22 +764,21 @@ pub(crate) fn handle_close_requested<R: tauri::Runtime>(
         debuglog::log("tray: no window labelled \"main\" — the close was not intercepted");
         return false;
     };
-    // THE GATE. Two halves, and they do NOT behave the same way: the SETTING
-    // (`close_to_tray_setting`) is re-read from settings.json on every close, which
-    // is right — a person who just flipped the switch expects the NEXT close to
-    // obey it. The TRAY-PRESENCE half is `install`'s answer, cached in
-    // `INSTALL_OUTCOME` for the process's lifetime, so `ProbeOutcome::from_install`
-    // here is re-DERIVED, not re-PROBED. A watcher appearing after launch is
-    // therefore still invisible — Chromium #580998950 and tray-icon #372 are that
-    // bug class and this design does NOT fix it; see ADR 0141's Known gaps.
-    let outcome = ProbeOutcome::from_install(cfg!(target_os = "linux"), tray_install_outcome());
+    // THE GATE. Two halves: the SETTING (`close_to_tray_setting`) is re-read from
+    // settings.json on every close, which is right — a person who just flipped
+    // the switch expects the NEXT close to obey it. The TRAY-PRESENCE half is the
+    // DECISION-TIME handle lookup: `handle.tray_by_id(TRAY_ID)` asks the resource
+    // table "is there an icon right now?", adapted by
+    // [`probe_outcome_from_handle`]. A cached install answer could outlive
+    // removal of the tray resource and still authorize a hide; the handle
+    // cannot.
+    let outcome = probe_outcome_from_handle(handle.tray_by_id(TRAY_ID).is_some());
     match close_action(true, outcome) {
         CloseAction::Hide => {
             hide_to_tray(api, &window);
             true
         }
-        // Setting on, tray absent or unconfirmed: the close proceeds. `close_action`
-        // has already logged why for the `Failed` arm.
+        // Setting on, tray absent: the close proceeds.
         CloseAction::Quit => false,
     }
 }
@@ -948,9 +843,10 @@ pub(crate) fn hide_to_tray<R: tauri::Runtime>(
 /// ⚠ `Some(Err(_))` carries TWO different facts, and this table deliberately
 /// does not separate them, because the answer is the same for both: the bus
 /// refused to answer (unknown), or `NameHasOwner` answered `false` (measured
-/// absence — a watcher-less desktop). [`probe_status_notifier_host`] folds the
-/// second into `Err` through [`host_answer_to_outcome`]; the reason string keeps
-/// them apart for the log, and the decision does not need to.
+/// absence — a watcher-less desktop). [`probe_status_notifier_host`] preserves
+/// the boolean; [`legacy_probe_from_watcher_answer`] folds it into the legacy
+/// `Result` shape. The reason string keeps the two cases apart for the log, and
+/// the decision does not need to.
 ///
 /// ⚠ `IsStatusNotifierHostRegistered` is NEVER called, and that is the point of
 /// the probe existing at all. KDE Plasma and GNOME's AppIndicator extension
@@ -959,12 +855,12 @@ pub(crate) fn hide_to_tray<R: tauri::Runtime>(
 /// answers "yes" on exactly the desktops where it is wrong. Name presence on
 /// the SESSION bus is the honest question — it is the one `ksni` itself watches.
 ///
-/// ⚠ The probe is read at the moment the tray is installed and is NOT cached
-/// for the process's lifetime, because a watcher can appear LATER — Chromium
-/// #580998950 ("apps started at login have no tray icon") and tray-icon #372
-/// (the same class, fixed for ksni) are both that bug. Re-probing on a later
-/// trigger is the fix this seam leaves open; caching the boot answer would
-/// reintroduce it.
+/// The probe is read at the initial install attempt and is NOT cached for the
+/// process's lifetime. A watcher can appear LATER — Chromium #580998950
+/// ("apps started at login have no tray icon") and tray-icon #372 (the same class,
+/// fixed for ksni) are both that bug. The Linux watcher starts only after a
+/// measured initial absence and supplies later construction; the close gate uses
+/// the decision-time handle rather than re-running this D-Bus probe.
 fn tray_host_present(cfg_linux: bool, probe: Option<Result<(), String>>) -> bool {
     match (cfg_linux, probe) {
         // The platform gate first: on macOS/Windows there is no session bus, so
@@ -973,7 +869,8 @@ fn tray_host_present(cfg_linux: bool, probe: Option<Result<(), String>>) -> bool
         // Fail closed, and note what `Err` now covers: "the bus refused to
         // answer" AND "the bus answered — nobody owns the name". The former is
         // genuinely unknown; the latter is a measured `no` (see
-        // [`host_answer_to_outcome`]), and both are `false` because the cost of
+        // [`crate::commands::tray_presence::host_answer_to_outcome`]), and both
+        // are `false` because the cost of
         // guessing wrong is asymmetric: a tray we should not have built is a
         // broken icon, a tray we should have built is a missing feature the user
         // can work around by opening the window.
@@ -992,7 +889,7 @@ fn tray_host_present(cfg_linux: bool, probe: Option<Result<(), String>>) -> bool
 /// The real probe: does anything own `org.kde.StatusNotifierWatcher` on the
 /// SESSION bus?
 ///
-/// `Some(Ok(()))` out of here means a watcher was MEASURED to own the name —
+/// `Some(Ok(true))` out of here means a watcher was MEASURED to own the name —
 /// not merely that the call succeeded. The distinction is the bug this probe
 /// had: see [`probe_status_notifier_host`].
 ///
@@ -1003,9 +900,7 @@ fn tray_host_present(cfg_linux: bool, probe: Option<Result<(), String>>) -> bool
 /// Linux only, because `zbus` is a Linux-target dependency
 /// (`src-tauri/Cargo.toml`): nothing outside this `#[cfg]` names `zbus`.
 #[cfg(target_os = "linux")]
-fn status_notifier_host_probe() -> Option<Result<(), String>> {
-    // One `Result`-shaped body, wrapped in `Some` at the end: the function's
-    // `Option` means "did a probe run at all", and on Linux it always did.
+fn status_notifier_host_probe() -> Option<Result<bool, String>> {
     Some(probe_status_notifier_host())
 }
 
@@ -1027,16 +922,18 @@ fn status_notifier_host_probe() -> Option<Result<(), String>> {
 /// on EVERY desktop with a session bus at all. The gate reported "host present"
 /// exactly where it should have reported absence.
 ///
-/// The fold now sits behind a named function, and that is a second line of
-/// defence rather than decoration: with the `bool` BOUND and handed on, the
-/// discarded-answer shape no longer type-checks — `host_answer_to_outcome` takes
-/// a `bool`, so `.map(|_| ())` in this chain is `E0308: expected bool, found ()`.
+/// The structural answer now sits behind the named legacy adapter, and that is
+/// a second line of defence rather than decoration: with the `bool` BOUND and
+/// handed on, the discarded-answer shape no longer type-checks —
+/// `watcher_answer_from_name_has_owner` takes the `Result<bool, String>`, so
+/// `.map(|_| ())` in this chain is `E0308: expected bool, found ()`.
 /// The shipped bug was a silent wrong answer; the same edit today is a compile
-/// error. [`host_answer_to_outcome`] is pure and tested in both directions, and
-/// a source-text pin in this module's tests asserts this body still routes
-/// through it.
+/// error. [`crate::commands::tray_presence::host_answer_to_outcome`] is pure
+/// and tested in both directions, and
+/// a source-text pin in this module's tests asserts this body still returns the
+/// bound boolean instead of discarding it.
 #[cfg(target_os = "linux")]
-fn probe_status_notifier_host() -> Result<(), String> {
+fn probe_status_notifier_host() -> Result<bool, String> {
     let connection = zbus::blocking::Connection::session()
         .map_err(|e| format!("no session bus could be opened: {e}"))?;
     let proxy = zbus::blocking::fdo::DBusProxy::new(&connection)
@@ -1054,49 +951,14 @@ fn probe_status_notifier_host() -> Result<(), String> {
     let owned = proxy
         .name_has_owner(bus_name)
         .map_err(|e| format!("NameHasOwner was refused: {e}"))?;
-    host_answer_to_outcome(owned)
-}
-
-/// The `NameHasOwner` ANSWER folded into the probe's `Result<(), String>`.
-///
-/// PURE — one `bool` in, no bus, no `App` — so the fold is unit-testable on any
-/// host and in CI with no D-Bus session at all. That is the whole point: the
-/// probe body above cannot be tested without a desktop, and this bug lived
-/// precisely in the seam between the two. Same platform-facts-as-data shape
-/// [`tray_host_present`] uses.
-///
-/// `false` → `Err`, NOT a second `Ok` shape. [`tray_host_present`]'s four-shape
-/// table already routes `Some(Err(_))` to `false`, so "no owner" needs no new
-/// arm there — and that is correct rather than convenient: an unowned name is a
-/// measured `no`, while `Err` at that seam means "no tray", which is the same
-/// answer. What is NOT collapsed is the log line: the reason distinguishes
-/// "refused" from "refused to have an answer" for whoever reads it.
-///
-/// `#[cfg(target_os = "linux")]` for the same reason
-/// [`STATUS_NOTIFIER_WATCHER_NAME`] carries it, and for the same measured
-/// reason: the fold names that constant, and ungated it is `dead_code` on macOS
-/// and Windows — which `cargo clippy --all-targets -- -D warnings` and
-/// `cargo check --target x86_64-pc-windows-gnu` both turn into an error. Gating
-/// it also costs nothing at the gate that matters: this module's tests run on the
-/// host, and a Windows CI job cannot exercise a Linux D-Bus probe either way.
-#[cfg(target_os = "linux")]
-fn host_answer_to_outcome(owned: bool) -> Result<(), String> {
-    if owned {
-        return Ok(());
-    }
-    Err(format!(
-        "no process owns {STATUS_NOTIFIER_WATCHER_NAME} on the session bus \
-         (NameHasOwner answered false)"
-    ))
+    Ok(owned)
 }
 
 /// The non-Linux sibling: no probe, because there is no D-Bus session bus.
 ///
-/// `None` (NOT `Some(Ok(()))`): the decision function reads `None` as "no probe
-/// ran", and on macOS/Windows the tray is built without a gate at all — the
-/// platform has its own tray and no watcher to ask about.
+/// `None` means no probe ran; the legacy gate still fails closed on Linux.
 #[cfg(not(target_os = "linux"))]
-fn status_notifier_host_probe() -> Option<Result<(), String>> {
+fn status_notifier_host_probe() -> Option<Result<bool, String>> {
     None
 }
 
@@ -1162,6 +1024,110 @@ fn tray_icon_image() -> Result<Image<'static>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::commands::tray_presence::host_answer_to_outcome;
+    use std::cell::Cell;
+
+    fn counting_build(attempts: &Cell<usize>) -> impl FnOnce() -> Result<(), String> + '_ {
+        || {
+            attempts.set(attempts.get() + 1);
+            Ok(())
+        }
+    }
+
+    /// A successful construction claims the process-wide slot exactly once;
+    /// later calls do not invoke the builder at all.
+    #[test]
+    fn a_successful_tray_construction_is_a_process_wide_one_shot() {
+        let slot = ConstructionSlot::new();
+        let attempts = Cell::new(0);
+        for _ in 0..2 {
+            assert!(construct_tray_once(&slot, counting_build(&attempts), || true).is_ok());
+        }
+        assert_eq!(attempts.get(), 1, "the second attempt must not build");
+    }
+
+    /// A missing handle after registration is an error, never a rebuild or a
+    /// false success.
+    #[test]
+    fn an_already_registered_attempt_reports_a_missing_handle() {
+        let slot = ConstructionSlot::new();
+        let attempts = Cell::new(0);
+        assert!(construct_tray_once(&slot, counting_build(&attempts), || true).is_ok());
+        let error = construct_tray_once(&slot, counting_build(&attempts), || false).unwrap_err();
+        assert!(error.contains("no longer present"), "{error}");
+        assert_eq!(attempts.get(), 1, "a missing handle must not rebuild");
+    }
+
+    /// An ordinary construction error releases the claim for a later retry.
+    #[test]
+    fn a_retryable_tray_construction_error_can_be_retried() {
+        let slot = ConstructionSlot::new();
+        let attempts = Cell::new(0);
+        let fail = || {
+            attempts.set(attempts.get() + 1);
+            Err::<(), _>("first attempt refused".to_string())
+        };
+        assert!(construct_tray_once(&slot, fail, || true).is_err());
+        assert_eq!(attempts.get(), 1);
+        for _ in 0..2 {
+            assert!(construct_tray_once(&slot, counting_build(&attempts), || true).is_ok());
+        }
+        assert_eq!(attempts.get(), 2, "only the retry should construct");
+    }
+
+    /// A panic after partial registration latches the slot closed.
+    #[test]
+    fn a_panicking_tray_construction_fails_closed_without_a_retry() {
+        let slot = ConstructionSlot::new();
+        let attempts = Cell::new(0);
+        let panic = || -> Result<(), String> {
+            attempts.set(attempts.get() + 1);
+            panic!("construction panic after registration")
+        };
+        assert!(construct_tray_once(&slot, panic, || true).is_err());
+        assert_eq!(attempts.get(), 1);
+        assert!(construct_tray_once(&slot, counting_build(&attempts), || true).is_err());
+        assert_eq!(attempts.get(), 1, "a panic must not be retried");
+    }
+    /// The production wrapper uses the tested transition helper, and the raw
+    /// builder remains the only builder chain. Empty slices fail explicitly.
+    #[test]
+    fn the_shared_builder_uses_the_one_shot_construction_guard() {
+        let production = include_str!("tray.rs");
+        let production = production.split("mod tests").next().unwrap_or_default();
+        assert!(!production.is_empty(), "production source slice must exist");
+        let code = strip_comments(production);
+        let guarded = item_body(&code, "pub(crate) fn build_tray_guarded");
+        assert!(!guarded.is_empty(), "guarded builder anchor must exist");
+        for needle in [
+            "construct_tray_once(",
+            "&TRAY_CONSTRUCTION",
+            "|| build_tray(manager)",
+            "manager.app_handle().tray_by_id(TRAY_ID).is_some()",
+        ] {
+            assert!(guarded.contains(needle), "guarded builder missing {needle}");
+        }
+
+        let helper = item_body(&code, "fn construct_tray_once<T, F, H>(");
+        assert!(!helper.is_empty(), "construction helper anchor must exist");
+        for needle in [
+            "slot.claim()",
+            "slot.set(ConstructionSlot::REGISTERED)",
+            "slot.set(ConstructionSlot::UNCLAIMED)",
+            "slot.set(ConstructionSlot::PANICKED)",
+            "catch_unwind",
+            "handle_present()",
+        ] {
+            assert!(helper.contains(needle), "helper missing {needle}");
+        }
+
+        let builders = production
+            .lines()
+            .filter(|line| line.contains("TrayIconBuilder::with_id(TRAY_ID)"))
+            .count();
+        assert_eq!(builders, 1, "there must remain one raw tray builder");
+    }
 
     /// The shipped tray asset's own alpha channel, read back through the same
     /// decode [`tray_icon_image`] uses.
@@ -1325,7 +1291,7 @@ mod tests {
     /// have checked the fold's arithmetic on a platform that never calls it.
     #[cfg(target_os = "linux")]
     #[test]
-    fn the_probe_folds_a_missing_watcher_into_err_and_a_present_one_into_ok() {
+    fn the_probe_preserves_structured_absence_and_legacy_gate_behavior() {
         // (a) A WATCHER IS PRESENT: `Ok(())` is the only thing
         //     [`tray_host_present`] believes as "a watcher owns its bus name".
         assert_eq!(
@@ -1363,11 +1329,15 @@ mod tests {
             "an owned watcher name must pass the gate"
         );
 
-        // (e) THE WIRING PIN. The probe's body must hand `name_has_owner`'s
-        //     `bool` to the fold and return the fold's result — not discard the
-        //     `bool` and answer `Ok(())` itself. Comments stripped, as above.
-        let source = include_str!("tray.rs");
-        let body = item_body(source, "fn probe_status_notifier_host()");
+        // (e) THE WIRING PIN. The probe binds and returns the structural boolean;
+        //     classification happens in `install`, not inside the D-Bus body.
+        let body = item_body(
+            strip_comments(include_str!("tray.rs"))
+                .split("mod tests")
+                .next()
+                .unwrap_or_default(),
+            "fn probe_status_notifier_host()",
+        );
         assert!(
             !body.is_empty(),
             "the pin found no `fn probe_status_notifier_host()` — the slice is \
@@ -1375,10 +1345,8 @@ mod tests {
         );
         let code = strip_comments(&body);
         assert!(
-            code.contains("host_answer_to_outcome(owned)"),
-            "the probe must route `name_has_owner`'s bool through \
-             `host_answer_to_outcome` — discarding it is the bug this test exists \
-             for. Body was:\n{body}"
+            code.contains("Ok(owned)"),
+            "the probe must return the bound boolean as `Ok(owned)` without discarding it. Body was:\n{body}"
         );
         assert!(
             code.contains("let owned = proxy"),
@@ -1406,6 +1374,10 @@ mod tests {
         let code = strip_comments(source);
 
         let menu_body = item_body(&code, "fn build_menu_for<M: tauri::Manager<tauri::Wry>>(");
+        assert!(
+            !menu_body.is_empty(),
+            "the menu-item anchor must be non-empty"
+        );
 
         // (a) Quit is a PLAIN `MenuItem`. ksni renders a predefined item
         //     permanently disabled, so `PredefinedMenuItem::quit()` would be dead
@@ -1434,7 +1406,19 @@ mod tests {
         //     `send_mouse_event` either way — what it buys is the doubled menu:
         //     a nested `performClick` on macOS, a second menu over a restored
         //     window on Windows.
-        let install_body = item_body(&code, "fn build(app: &App)");
+        let install_body = item_body(&code, "fn build_tray<M: tauri::Manager<tauri::Wry>>(");
+        assert!(
+            !install_body.is_empty(),
+            "the raw builder anchor must be non-empty"
+        );
+        let guarded_body = item_body(
+            &code,
+            "pub(crate) fn build_tray_guarded<M: tauri::Manager<tauri::Wry>>(",
+        );
+        assert!(
+            !guarded_body.is_empty() && guarded_body.contains("build_tray(manager)"),
+            "the guarded wrapper must call the one raw builder"
+        );
 
         assert!(
             install_body.contains(".show_menu_on_left_click(false)"),
@@ -1505,167 +1489,13 @@ mod tests {
         }));
     }
 
-    /// Close's whole decision, asserted with no `App`, no tray and no bus.
-    ///
-    /// The load-bearing half is the NEGATIVE half: `Hide` is the one answer, and
-    /// it is reached by exactly ONE input pair. The other three are `Quit`, which
-    /// is today's behaviour verbatim — so a bug in any of them ships the status
-    /// quo rather than a broken app.
-    ///
-    /// ⚠ There is deliberately NO test that the app hides at RUNTIME. The setting
-    /// is real now — [`close_to_tray_setting`] reads `Settings::close_to_tray` from
-    /// disk — but there is no tray daemon in this repository's checks, so a runtime
-    /// assertion would be asserting something nobody can observe. What is testable
-    /// here is the decision, the same way [`tray_host_present`]'s table is.
-    #[test]
-    fn close_hides_only_when_the_setting_is_on_and_a_tray_is_provably_there() {
-        // (a) THE DEFAULT, and the state a default install actually runs in: the
-        //     setting is off. Quit, whatever the tray is doing.
-        assert_eq!(
-            close_action(false, ProbeOutcome::Present),
-            CloseAction::Quit,
-            "the setting off must leave Close as a quit — that is today's behaviour \
-             and D5's default-OFF"
-        );
-        assert_eq!(close_action(false, ProbeOutcome::Absent), CloseAction::Quit);
-        // (b) The setting is on but NO watcher owns the bus name. Hiding here
-        //     would strand the user: no window and no icon to bring it back.
-        assert_eq!(
-            close_action(true, ProbeOutcome::Absent),
-            CloseAction::Quit,
-            "a setting-on close with no tray must NOT hide — there would be nothing \
-             to restore it from"
-        );
-        // (c) The setting is on and the PROBE FAILED. Fail closed: "the bus
-        //     refused to answer" is not "there is a tray".
-        assert_eq!(
-            close_action(true, ProbeOutcome::Failed("session bus refused".into())),
-            CloseAction::Quit,
-            "a probe error must NOT hide (fail closed) — an unknown tray is no tray"
-        );
-        // (d) The ONE pair that hides.
-        assert_eq!(
-            close_action(true, ProbeOutcome::Present),
-            CloseAction::Hide,
-            "hide is reachable only with the setting on AND a tray provably there"
-        );
-    }
-
-    /// The folding from [`install`]'s recorded result into the table's input, with
-    /// the fail-closed arm reached directly rather than through a `bool`.
-    ///
-    /// This is the test the acceptance criterion "setting on with a probe error"
-    /// asks for, spelled at the layer where "an error" is still visible:
-    /// [`close_action`]'s `Failed` arm is the fail-closed one, and
-    /// [`ProbeOutcome::from_install`] is what produces it.
-    #[test]
-    fn an_install_that_never_ran_or_refused_is_not_a_tray_to_hide_into() {
-        // `install` never ran (a `tauri::test` app, or a build that skipped it):
-        // FAIL CLOSED as `Failed`, NOT silently as `Absent`. "We never asked" and
-        // "we know there is none" are different sentences in a log a supporter
-        // reads, and only one of them may hide.
-        assert_eq!(
-            ProbeOutcome::from_install(true, None),
-            ProbeOutcome::Failed("the tray was never installed".to_string())
-        );
-        assert_eq!(
-            close_action(true, ProbeOutcome::from_install(true, None)),
-            CloseAction::Quit
-        );
-        // `install` refused: the reason it carried becomes the `Failed` reason.
-        let refused = InstallOutcome::Failed("the tray icon could not be built".to_string());
-        assert_eq!(
-            ProbeOutcome::from_install(true, Some(refused.clone())),
-            ProbeOutcome::Failed("the tray icon could not be built".to_string())
-        );
-        assert_eq!(
-            close_action(true, ProbeOutcome::from_install(true, Some(refused))),
-            CloseAction::Quit
-        );
-        // A build that got past the watcher probe IS a tray, on both platforms.
-        assert_eq!(
-            ProbeOutcome::from_install(true, Some(InstallOutcome::Built)),
-            ProbeOutcome::Present
-        );
-        assert_eq!(
-            ProbeOutcome::from_install(false, Some(InstallOutcome::Built)),
-            ProbeOutcome::Present,
-            "macOS/Windows: the managed lookup succeeding IS the tray being there"
-        );
-        assert_eq!(
-            close_action(
-                true,
-                ProbeOutcome::from_install(true, Some(InstallOutcome::Built))
-            ),
-            CloseAction::Hide,
-            "the one pair that hides, reached through the folding rather than a \
-             hand-written `Present`"
-        );
-    }
-
-    /// The DECLINED install — the one `install` path that returns `Ok(())` without
-    /// building anything — must read as `Absent`, never as `Present`.
-    ///
-    /// THE BUG THIS IS WRITTEN AGAINST, and the reason the record is an explicit
-    /// `InstallOutcome` rather than another `Result` variant: `install` recorded
-    /// `Ok(())` on BOTH the "no watcher, declined" path and the "icon built" path,
-    /// so `Some(Ok(()))` alone could not answer "is there an icon for the user to
-    /// click". `tray_present` said `true` for either, which meant a Linux desktop
-    /// with no StatusNotifier watcher AND `closeToTray: true` reached
-    /// `CloseAction::Hide` — a window that hid itself with no icon to bring it
-    /// back, the one outcome this module's fail-closed table exists to prevent.
-    ///
-    /// The mutation that reddens it: fold `InstallOutcome::Declined` into the same
-    /// record shape a built icon uses, or drop the declined arm out of
-    /// [`ProbeOutcome::from_install`]. Both leave `close_action`'s table untouched,
-    /// which is the point: the table was right, the folding above it was not.
-    #[test]
-    fn a_declined_install_is_an_absence_and_not_a_tray_to_hide_into() {
-        // (a) THE DECLINED RECORD IS AN ABSENCE ON LINUX — the path that shipped
-        //     the bug. Setting ON, no watcher, so `install` declined; Close quits.
-        let declined = tray_declined();
-        assert!(
-            !tray_present(true, Some(declined.clone())),
-            "a declined install must not read as a tray being present on Linux"
-        );
-        assert_eq!(
-            ProbeOutcome::from_install(true, Some(declined.clone())),
-            ProbeOutcome::Absent,
-            "a declined install is a measured absence, not an unanswerable question"
-        );
-        assert_eq!(
-            close_action(true, ProbeOutcome::from_install(true, Some(declined))),
-            CloseAction::Quit,
-            "THE BUG'S END TO END: setting on, no watcher, Close must not hide"
-        );
-        // (b) THE PLATFORM ASYMMETRY IS STILL TRUE. On macOS/Windows the watcher
-        //     gate never runs, so `install` cannot take the declined branch at all
-        //     and a successful install IS the icon.
-        assert!(
-            tray_present(false, Some(InstallOutcome::Built)),
-            "macOS/Windows: a successful install is still the platform's tray"
-        );
-        assert_eq!(
-            ProbeOutcome::from_install(false, Some(InstallOutcome::Built)),
-            ProbeOutcome::Present
-        );
-        // (c) A DECLINED RECORD IS NOT A REFUSAL EITHER. `Failed` would log a
-        //     reason this desktop never produced — "no watcher" is a measured `no`,
-        //     and `Absent` is the arm that says so.
-        assert_ne!(
-            ProbeOutcome::from_install(true, Some(tray_declined())),
-            ProbeOutcome::Failed("the tray was never installed".to_string()),
-            "a declined install is a measured absence, not the unanswered question"
-        );
-    }
-
     /// THE WATCHER GATE MUST NOT RUN ON macOS OR WINDOWS, pinned against this
     /// file's own text — because the failure is silent and no test can reach it.
     ///
     /// On those two platforms `cfg!(target_os = "linux")` is `false`, the probe
     /// sibling returns `None` (there is no D-Bus session bus), and
     /// [`tray_host_present`]'s `(false, _)` arm is `false` BY DESIGN — so an
-    /// UNGATED gate returned before `build(app)` on every macOS and Windows launch:
+    /// UNGATED gate returned before construction on every macOS and Windows launch:
     /// no icon, no restore click, no Quit item, on the two platforms that HAVE a
     /// tray and need no probe for one.
     ///
@@ -1699,7 +1529,7 @@ mod tests {
             "`install`'s watcher gate must be gated on `cfg!(target_os = \"linux\")` \
              — ungated, `tray_host_present` answers `false` on macOS and Windows \
              (their probe sibling returns `None`) and `install` returns before \
-             `build(app)`, so neither platform ever gets an icon"
+             `build_tray_guarded(app)`, so neither platform ever gets an icon"
         );
 
         // (b) THE UNGATED CALL IS GONE. `tray_host_present` may still be called —
@@ -1715,13 +1545,15 @@ mod tests {
         );
 
         // (c) AND THE DECLINE IS STILL REACHABLE ON LINUX, which is the other half
-        //     of the same bug: scoping the gate must not delete it.
+        //     of the same bug: scoping the gate must not delete it. The decline
+        //     path returns `Ok(())` WITHOUT building — there is no icon to build
+        //     on a watcher-less desktop.
         let decline_at = install
-            .find("tray_declined()")
-            .expect("the Linux decline branch must still record `tray_declined()`");
+            .find("return Ok(())")
+            .expect("the Linux decline branch must still return `Ok(())` early");
         let build_at = install
-            .find("build(app)")
-            .expect("`install` must still call `build(app)` for the tray itself");
+            .find("build_tray_guarded(app)")
+            .expect("`install` must still call `build_tray_guarded(app)` for the tray itself");
         assert!(
             decline_at < build_at,
             "the decline must return before the build, got decline at {decline_at} \
@@ -1834,63 +1666,14 @@ mod tests {
         //     and no getter, so there is no other route to the item.
         let setter = item_body(&code, "fn set_toggle_label(app: &AppHandle");
         assert!(
+            !setter.is_empty(),
+            "the label setter anchor must be non-empty"
+        );
+        assert!(
             setter.contains("tray_by_id(TRAY_ID)") && setter.contains("set_menu(Some(menu))"),
             "`set_toggle_label` must rebuild the menu and re-assign it through \
              `tray_by_id(TRAY_ID)` + `set_menu`"
         );
-    }
-
-    /// [`tray_present`] is the tray half of the table, and the platform half of it
-    /// enters as DATA — the same split [`tray_host_present`] uses, and for the
-    /// same reason: `zbus` is a Linux-target dependency, so an ungated probe call
-    /// is `E0433` on macOS and Windows.
-    ///
-    /// Note the asymmetry with the `install`-time gate, which is the one fact here
-    /// a reader gets wrong: `tray_present(false, Some(Ok(())))` is `true`, while
-    /// `tray_host_present(false, Some(Ok(())))` is `false`. At INSTALL time the
-    /// platform gate asks "may we even build a tray on this OS" and the answer on
-    /// Linux is decided by a D-Bus probe. At CLOSE time the question is "is there
-    /// an icon for the user to click", and on macOS/Windows the tray is the
-    /// platform's own — so presence IS the managed-resource lookup succeeding
-    /// (the plan's instruction, and the honest reading: `install` returns `Ok(())`
-    /// when there is no watcher, so its `Err` alone cannot answer this question).
-    #[test]
-    fn tray_presence_is_the_managed_lookup_on_macos_and_windows_and_a_probe_on_linux() {
-        // `assert!` and NOT `assert_eq!(.., true)` — `clippy::bool_assert_comparison`
-        // rejects the latter under CI's `-D warnings` (measured: six of them here).
-        // The other two platforms: `install` succeeded means the tray is there.
-        assert!(tray_present(false, Some(InstallOutcome::Built)));
-        // `install` refused → there is no icon, whatever the platform.
-        assert!(
-            !tray_present(
-                false,
-                Some(InstallOutcome::Failed("the icon could not be built".into()))
-            ),
-            "a refused install means no icon exists"
-        );
-        // Linux, the watcher owns its bus name.
-        assert!(tray_present(true, Some(InstallOutcome::Built)));
-        // Linux, THE WATCHER GATE DECLINED — a measured absence, and the arm that
-        // closed the hide-without-an-icon hole.
-        assert!(
-            !tray_present(true, Some(tray_declined())),
-            "a declined install must not be read as a tray being present"
-        );
-        // Linux, the PROBE failed. Note this is a different failure from the line
-        // above and the answer is the same for a different reason: `install`'s own
-        // gate failed closed and built nothing.
-        assert!(
-            !tray_present(
-                true,
-                Some(InstallOutcome::Failed(
-                    "the StatusNotifier probe failed".into()
-                ))
-            ),
-            "a failed probe must not be read as a tray being present"
-        );
-        // No `install` result recorded at all: nothing says a tray exists.
-        assert!(!tray_present(true, None));
-        assert!(!tray_present(false, None));
     }
 
     /// The seam's CONTRACT, pinned against this file's own text — now the
@@ -2037,7 +1820,14 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let handler = item_body(&code, "pub(crate) fn handle_close_requested<");
+        assert!(
+            !handler.is_empty()
+                && handler
+                    .contains("probe_outcome_from_handle(handle.tray_by_id(TRAY_ID).is_some())"),
+            "the close gate must use the decision-time handle adapter"
+        );
         let hide = item_body(&code, "pub(crate) fn hide_to_tray<");
+        assert!(!hide.is_empty(), "the hide-path anchor must be non-empty");
 
         // (c) The refusal is real and it is in the hide path.
         assert!(
