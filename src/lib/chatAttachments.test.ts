@@ -182,6 +182,49 @@ describe("chatAttachments", () => {
         markerStart: 3,
       });
     });
+
+    test("never reuses a line break as a separator (caret stays before the break)", () => {
+      // Greptile P2: `"ab\\n\\ncd"` with the caret after `"ab"` used to count the
+      // two newlines as reusable separator whitespace, emit NO separator, and
+      // restore the caret one character INTO the suffix — past the first line
+      // break — so the next typed character landed on the following line.
+      // Measured before the fix: caret 13 (the second newline). Now the caret
+      // stays on the marker's line, before the break.
+      expect(insertAtCaret("ab\n\ncd", 2, "[image-1]")).toEqual({
+        text: "ab [image-1] \n\ncd",
+        caret: 13,
+        markerStart: 3,
+      });
+      // Typing at the restored caret continues on the marker's line, separated
+      // from both the marker and the existing suffix.
+      const r = insertAtCaret("ab\n\ncd", 2, "[image-1]");
+      expect(r.text.slice(0, r.caret) + "x" + r.text.slice(r.caret)).toBe(
+        "ab [image-1] x\n\ncd",
+      );
+      // A single leading newline is the same shape: one space, caret before it.
+      expect(insertAtCaret("ab\ncd", 2, "[image-1]")).toEqual({
+        text: "ab [image-1] \ncd",
+        caret: 13,
+        markerStart: 3,
+      });
+      // A carriage-return line break is never separator material either.
+      expect(insertAtCaret("ab\r\ncd", 2, "[image-1]")).toEqual({
+        text: "ab [image-1] \r\ncd",
+        caret: 13,
+        markerStart: 3,
+      });
+      // Horizontal whitespace is still reused exactly as before the fix.
+      expect(insertAtCaret("ab  cd", 2, "[image-1]")).toEqual({
+        text: "ab [image-1]  cd",
+        caret: 13,
+        markerStart: 3,
+      });
+      expect(insertAtCaret("ab cd", 2, "[image-1]")).toEqual({
+        text: "ab [image-1]  cd",
+        caret: 13,
+        markerStart: 3,
+      });
+    });
   });
 
   describe("renumberImageMarkers", () => {

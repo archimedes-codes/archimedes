@@ -199,8 +199,10 @@ export function imageMarker(n: number): string {
  * is inserted before existing text, a second space is appended and the caret is
  * restored before it. Typing there therefore stays separated from both the marker
  * and the existing suffix. At the end of a draft, one trailing space is appended
- * after the markers. Returns the caret and the index where the inserted markers
- * start.
+ * after the markers. Only HORIZONTAL whitespace counts as a reusable separator —
+ * a suffix that starts with a line break gets one added space so the restored
+ * caret stays BEFORE the break. Returns the caret and the index where the inserted
+ * markers start.
  */
 export function insertAtCaret(
   text: string,
@@ -217,16 +219,30 @@ export function insertAtCaret(
   const markerEnd = at + markers.length + (needsLeadingSpace ? 1 : 0);
   // The restored caret is one character past the marker. When a suffix exists,
   // ensure whitespace on BOTH sides of it: reuse a run of at least two existing
-  // whitespace characters, add one beside a one-space run, or add two before a
-  // non-whitespace suffix. At end-of-draft, the one trailing space precedes it.
-  const suffixWhitespace = after.match(/^\s*/)?.[0].length ?? 0;
+  // HORIZONTAL whitespace characters, add one beside a one-space run, or add two
+  // before a non-whitespace suffix. At end-of-draft, the one trailing space
+  // precedes it.
+  //
+  // NEWLINES ARE NEVER SEPARATOR MATERIAL. `\s` would count a line break as a
+  // reusable blank, and a suffix of two or more newlines then yields an EMPTY
+  // separator — the restored caret lands one character INTO the suffix, i.e.
+  // after the first line break, so the next typed character lands on the
+  // following line. Measured: `"ab\n\ncd"` with the caret after `"ab"` used to
+  // produce caret 13, the position of the SECOND newline; typing there moved
+  // the user to the next line. Only `[ \t]` may be reused, and a suffix that
+  // STARTS with a line break gets exactly one added space, which puts the
+  // restored caret BEFORE the break — typing continues on the marker's line.
+  const suffixHorizontal = after.match(/^[ \t]*/)?.[0].length ?? 0;
+  const startsWithLineBreak = /^[\r\n]/.test(after);
   const separator = after === ""
     ? " "
-    : suffixWhitespace === 0
-      ? "  "
-      : suffixWhitespace === 1
-        ? " "
-        : "";
+    : startsWithLineBreak
+      ? " "
+      : suffixHorizontal === 0
+        ? "  "
+        : suffixHorizontal === 1
+          ? " "
+          : "";
   const inserted = (needsLeadingSpace ? " " : "") + markers + separator;
   return {
     text: before + inserted + after,
