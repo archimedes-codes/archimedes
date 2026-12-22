@@ -769,6 +769,27 @@ pub struct SessionManager {
     /// is the pre-0.4.2 behaviour and what keeps the suite from writing into the
     /// real data dir. Do not arm the fixtures to make a test pass.
     diagnostics_dir: Arc<OnceLock<PathBuf>>,
+    /// (Context-controls Task 4) The Supervisor's app-data root
+    /// (`dirs::data_dir()/archimedes`), injected onto every `start` envelope as
+    /// [`StartEnv::with_app_data_dir`]. Late-wired (`set_app_data_dir`), for
+    /// the same reasons `diagnostics_dir` is: a router that resolved
+    /// `dirs::data_dir()` itself could neither be tested over a temp dir nor
+    /// be kept out of the data-dir-resolving business — and the Worker MAY NOT
+    /// resolve one either, so the value MUST travel on the envelope from a host
+    /// that already resolved it. The Worker joins `tool-results/<session-id>`
+    /// onto this root to get the session's saved-output directory.
+    ///
+    /// **DELIBERATELY THE SAME DIRECTORY THE SUPERVISOR USES FOR EVERYTHING
+    /// ELSE**: `lib.rs`'s `setup()` resolves `dirs::data_dir()/archimedes`
+    /// once and passes that one value to `with_crash_log_dir`,
+    /// `with_diagnostics_dir`, `with_chat_workspace`, and here — one
+    /// resolution per process, never a second `dirs::data_dir()` call.
+    ///
+    /// `None` (never set — every test's shape) leaves the envelope's
+    /// `app_data_dir` as `None`, which is the pre-Task-4 posture: the
+    /// large-output receipt policy falls back to a bounded inline excerpt.
+    /// Do not arm the fixtures to make a test pass.
+    app_data_dir: Arc<OnceLock<PathBuf>>,
     /// Every per-session registry the Supervisor keeps, merged into ONE map
     /// behind ONE `StdMutex` (finding 13). One map holder, one lock
     /// discipline, one removal path:
@@ -918,6 +939,8 @@ impl SessionManager {
             batched: Arc::new(OnceLock::new()),
             crash_log_dir: Arc::new(OnceLock::new()),
             diagnostics_dir: Arc::new(OnceLock::new()),
+            // (Context-controls Task 4) The app-data root for saved outputs.
+            app_data_dir: Arc::new(OnceLock::new()),
             sessions: Arc::new(StdMutex::new(HashMap::new())),
             app_handle: Arc::new(OnceLock::new()),
             chat_app_data_dir: Arc::new(OnceLock::new()),
@@ -1054,6 +1077,19 @@ impl SessionManager {
     /// never a guessed path and never a `dirs::data_dir()` resolved here.
     pub fn set_diagnostics_dir(&self, dir: PathBuf) {
         let _ = self.diagnostics_dir.set(dir);
+    }
+
+    /// (Context-controls Task 4) Inject the Supervisor's app-data root — the
+    /// SAME `app_data_dir` (`…/archimedes`) the `diagnostics_dir` and
+    /// `crash_log_dir` setters receive, from the ONE `dirs::data_dir()`
+    /// resolution `setup()` performs. Late-wired for the same reasons:
+    /// `&self` (the `OnceLock` `set` needs no exclusive access) so it stays
+    /// callable on an `Arc<SessionManager>`, and unset = the envelope carries
+    /// `None` = the large-output receipt policy stays in its bounded
+    /// inline-excerpt fallback, never a guessed path and never a
+    /// `dirs::data_dir()` resolved here.
+    pub fn set_app_data_dir(&self, dir: PathBuf) {
+        let _ = self.app_data_dir.set(dir);
     }
 
     /// Inject the `WorkerManager` (the late-wire — the `setup_dirs` wiring
@@ -1649,6 +1685,19 @@ impl SessionManager {
         // (`scripts/check-test-data-dir.sh` now fails the run if a
         // `diagnostics.log` appears in the redirected data dir).
         .with_diagnostics_dir(self.diagnostics_dir.get().cloned());
+        // (Context-controls Task 4) The Supervisor's app-data root rides the
+        // SAME envelope, so the Worker can resolve the session's saved-output
+        // directory `<app_data_dir>/tool-results/<session-id>/` WITHOUT calling
+        // `dirs::data_dir()` itself. The value is the app data dir the
+        // Supervisor itself uses for everything else (`lib.rs`'s `setup()`
+        // resolves `dirs::data_dir()/archimedes` once and passes that one value
+        // to `with_crash_log_dir`, `with_diagnostics_dir`,
+        // `with_chat_workspace`, and here). `subagent_flow` inherits the
+        // parent's root, so CHILD Workers derive their OWN session directory
+        // from it. `None` (unset — every test fixture's shape) is the
+        // pre-Task-4 posture: the receipt policy falls back to a bounded
+        // inline excerpt with a save-failure note.
+        let env = env.with_app_data_dir(self.app_data_dir.get().cloned());
         // (Fulcrum T3) THE packaging hop for the FIVE desktop-config fields.
         // `settings` above is `load_settings(&self.config_dir)`'s output, so
         // this is the Supervisor reading its own config — the ONE reader left,

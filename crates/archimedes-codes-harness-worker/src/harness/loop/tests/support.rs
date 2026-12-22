@@ -870,3 +870,18 @@ impl Tmp {
         self.0.path()
     }
 }
+
+/// The tool result's text (the first text block). TEST-ONLY — moved here from
+/// `harness/loop.rs` to keep that baselined file within its size ratchet
+/// (context-controls Task 4). The production `tool` message keeps the result's
+/// FULL `Blocks`; this is the assertion helper for the `dispatch_tool` results.
+pub(super) fn result_text(result: &ToolResult) -> String {
+    result
+        .content
+        .iter()
+        .find_map(|b| match b {
+            ContentBlock::Text { text } => Some(text.clone()),
+            ContentBlock::Image { .. } => None,
+        })
+        .unwrap_or_default()
+}

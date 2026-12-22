@@ -127,13 +127,30 @@ pub async fn exec_find(ctx: &ToolCtx, params: &Value) -> ToolResult {
             .collect::<Vec<_>>()
             .join("\n");
         let matches = stdout.lines().filter(|l| !l.is_empty()).count();
-        return ToolResult::ok_text(
-            stdout,
-            Some(json!({
-                "matches": matches,
-                "truncated": matches as u32 >= max,
-            })),
+        let search_truncated = matches as u32 >= max;
+        // (Context-controls Task 4) The large-output receipt policy: save the
+        // output produced under the existing `max_results` behaviour and
+        // return a bounded receipt. `search_truncated` marks output that was
+        // already bounded by `max_results` — the saved file is never claimed
+        // to be a complete search result.
+        let receipt = super::saved_outputs::save_or_receipt(
+            ctx.tool_results_dir.as_deref(),
+            stdout.as_bytes(),
+            false,
+            search_truncated,
         );
+        let (text, mut details) = match receipt {
+            Some(r) => (r.text, r.details),
+            None => (
+                stdout.clone(),
+                json!({ "matches": matches, "truncated": search_truncated }),
+            ),
+        };
+        if let Some(obj) = details.as_object_mut() {
+            obj.insert("matches".to_string(), json!(matches));
+            obj.insert("truncated".to_string(), json!(search_truncated));
+        }
+        return ToolResult::ok_text(text, Some(details));
     }
 
     // Fallback: walk the tree (skip hidden entries, like `fd`'s default)
@@ -179,10 +196,29 @@ pub async fn exec_find(ctx: &ToolCtx, params: &Value) -> ToolResult {
             )
         }
     };
-    ToolResult::ok_text(
-        matches.join("\n"),
-        Some(json!({ "matches": matches.len(), "truncated": truncated })),
-    )
+    let output = matches.join("\n");
+    // (Context-controls Task 4) The large-output receipt policy, same as the
+    // `fd` fast path above: save exactly the output produced under the
+    // existing `max_results` behaviour and return a bounded receipt.
+    // `truncated` marks output already bounded by `max_results`.
+    let receipt = super::saved_outputs::save_or_receipt(
+        ctx.tool_results_dir.as_deref(),
+        output.as_bytes(),
+        false,
+        truncated,
+    );
+    let (text, mut details) = match receipt {
+        Some(r) => (r.text, r.details),
+        None => (
+            output,
+            json!({ "matches": matches.len(), "truncated": truncated }),
+        ),
+    };
+    if let Some(obj) = details.as_object_mut() {
+        obj.insert("matches".to_string(), json!(matches.len()));
+        obj.insert("truncated".to_string(), json!(truncated));
+    }
+    ToolResult::ok_text(text, Some(details))
 }
 
 /// Build the `Command` the `fd` fast path of [`exec_find`] spawns — everything
@@ -394,10 +430,26 @@ pub async fn exec_grep(ctx: &ToolCtx, params: &Value) -> ToolResult {
                 .copied()
                 .collect::<Vec<_>>()
                 .join("\n");
-            ToolResult::ok_text(
-                shown,
-                Some(json!({ "matches": matches, "truncated": truncated })),
-            )
+            // (Context-controls Task 4) The large-output receipt policy:
+            // save exactly the output produced under the existing `-m` /
+            // `max_results` behaviour and return a bounded receipt.
+            // `truncated` marks output already bounded by `max_results` —
+            // the saved file is never claimed to be a complete search.
+            let receipt = super::saved_outputs::save_or_receipt(
+                ctx.tool_results_dir.as_deref(),
+                shown.as_bytes(),
+                false,
+                truncated,
+            );
+            let (text, mut details) = match receipt {
+                Some(r) => (r.text, r.details),
+                None => (shown, json!({ "matches": matches, "truncated": truncated })),
+            };
+            if let Some(obj) = details.as_object_mut() {
+                obj.insert("matches".to_string(), json!(matches));
+                obj.insert("truncated".to_string(), json!(truncated));
+            }
+            ToolResult::ok_text(text, Some(details))
         }
         Err(e) => ToolResult::fail(format!("grep: ripgrep (rg) is not available: {e}"), None),
     }

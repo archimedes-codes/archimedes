@@ -357,19 +357,9 @@ async fn bash_cancel_kills_child() {
     let cwd = temp_cwd("bash-cancel");
     let token = CancellationToken::new();
     let c = ToolCtx {
-        cwd: cwd.to_path_buf(),
         cancel: token.clone(),
-        skill_roots: None,
-        boundary: vec![cwd.to_path_buf()],
         file_policy: crate::policy::FilePolicy::default(),
-        protected: Vec::new(),
-        // (T03) The two new `ToolCtx` fields (churn-only): no rules, no home.
-        rules: Vec::new(),
-        home: None,
-        web: Default::default(),
-        render_requester: None,
-        // (B1) No event sink: emitting is a silent no-op here.
-        event_sink: None,
+        ..ctx(&cwd)
     };
     let handle = tokio::spawn(async move {
         let start = std::time::Instant::now();
@@ -522,19 +512,9 @@ async fn bash_cancel_kills_a_child_that_closed_its_pipes() {
     let cwd = temp_cwd("bash-closed-pipes-cancel");
     let token = CancellationToken::new();
     let c = ToolCtx {
-        cwd: cwd.to_path_buf(),
         cancel: token.clone(),
-        skill_roots: None,
-        boundary: vec![cwd.to_path_buf()],
         file_policy: crate::policy::FilePolicy::default(),
-        protected: Vec::new(),
-        // (T03) The two new `ToolCtx` fields (churn-only): no rules, no home.
-        rules: Vec::new(),
-        home: None,
-        web: Default::default(),
-        render_requester: None,
-        // (B1) No event sink: emitting is a silent no-op here.
-        event_sink: None,
+        ..ctx(&cwd)
     };
     let handle = tokio::spawn(async move {
         execute_tool(

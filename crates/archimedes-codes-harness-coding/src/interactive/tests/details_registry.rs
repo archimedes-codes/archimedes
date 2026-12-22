@@ -15,8 +15,11 @@
 //! to keep that baselined file within its file-size ratchet while integrating
 //! the context-controls Task 3 bounded-read details contract (the five
 //! continuation-metadata keys `offset`, `lines_read`, `total_lines`,
-//! `next_offset`, `was_truncated`). Behavior is unchanged: the same frozen
-//! list, the same fixtures, the same three guards.
+//! `next_offset`, `was_truncated`) and the context-controls Task 4
+//! saved-output receipt contract (the keys `saved`, `saved_path`,
+//! `saved_bytes`, `capture_truncated`, `search_truncated`, `save_failed`).
+//! Behavior is unchanged: the same frozen list, the same fixtures, the same
+//! three guards.
 
 use serde_json::{json, Value};
 
@@ -24,7 +27,7 @@ use archimedes_codes_harness_core::core_types::{ContentBlock, ToolResult};
 
 use super::tool_result_response_value;
 
-// THE details wire vocabulary — producer side. 39 keys. FROZEN in
+// THE details wire vocabulary — producer side. 45 keys. FROZEN in
 // task07b's plan §"The frozen producer list" (re-derived from the tree
 // ONCE at HEAD 29b16df, vet round 2); re-verified against this tree at
 // HEAD 1483d94 by the harness-loop grounding (indexed-assignment
@@ -39,9 +42,18 @@ use super::tool_result_response_value;
 // existing meaning (the returned line count) and the binary-image arm keeps
 // its `{path, lines}` shape. Landed in the same commit as the producer,
 // per the frozen-list rule: a new emitter is a wire change to report.
-pub(crate) const PRODUCER_KEYS: [&str; 39] = [
+//
+// The context-controls Task 4 saved-output receipt grew it from 39 to 45:
+// `saved`, `saved_path`, `saved_bytes`, `capture_truncated`,
+// `search_truncated`, and `save_failed` — the receipt metadata
+// `tools/exec/saved_outputs.rs`'s `save_or_receipt` merges into the bash /
+// find / grep details envelopes. `truncated` keeps its existing meaning
+// (capture/search truncation) and is NOT overloaded. Landed in the same
+// commit as the producer, per the frozen-list rule.
+pub(crate) const PRODUCER_KEYS: [&str; 45] = [
     "bytes",
     "cancelled",
+    "capture_truncated",
     "command",
     "customInput",
     "description",
@@ -66,7 +78,12 @@ pub(crate) const PRODUCER_KEYS: [&str; 39] = [
     "responseId",
     "resultCount",
     "results",
+    "save_failed",
+    "saved",
+    "saved_bytes",
+    "saved_path",
     "scope",
+    "search_truncated",
     "skill",
     "skills",
     "status",
@@ -174,6 +191,54 @@ pub(crate) fn producer_details_fixtures() -> Vec<(&'static str, Value, bool)> {
         (
             "bash",
             json!({ "exitCode": 0, "truncated": false, "cancelled": false }),
+            false,
+        ),
+        // The bash saved-output receipt shape (`tools/exec/saved_outputs.rs`
+        // merged into the bash details by `exec_bash`): the receipt keys
+        // `saved`, `saved_path`, `saved_bytes`, `capture_truncated` join the
+        // existing `{exitCode, truncated, cancelled}` envelope. `save_failed`
+        // appears instead of `saved_path` when the save could not complete.
+        (
+            "bash saved-output receipt (saved)",
+            json!({
+                "exitCode": 0,
+                "truncated": false,
+                "cancelled": false,
+                "saved": true,
+                "saved_path": "/tmp/tool-results/s1/output-123-0.txt",
+                "saved_bytes": 40000,
+                "capture_truncated": false,
+            }),
+            false,
+        ),
+        (
+            "bash saved-output receipt (save failed)",
+            json!({
+                "exitCode": 0,
+                "truncated": true,
+                "cancelled": false,
+                "saved": false,
+                "saved_path": Value::Null,
+                "saved_bytes": 102400,
+                "capture_truncated": true,
+                "save_failed": true,
+            }),
+            false,
+        ),
+        // The find / grep saved-output receipt shape: the receipt keys join
+        // the existing `{matches, truncated}` envelope, and `search_truncated`
+        // marks output already bounded by `max_results` / `-m`.
+        (
+            "find / grep saved-output receipt",
+            json!({
+                "matches": 600,
+                "truncated": true,
+                "saved": true,
+                "saved_path": "/tmp/tool-results/s1/output-123-1.txt",
+                "saved_bytes": 12000,
+                "capture_truncated": false,
+                "search_truncated": true,
+            }),
             false,
         ),
         // The sudo shapes (`interactive/mod.rs`'s eight sudo_exec arms):
@@ -324,8 +389,8 @@ fn details_producer_key_union_equals_the_frozen_list() {
     );
     assert_eq!(
         PRODUCER_KEYS.len(),
-        39,
-        "the frozen producer list is the declared 39 keys — a member added or \
+        45,
+        "the frozen producer list is the declared 45 keys — a member added or \
          removed here is a WIRE change to report, not a list edit"
     );
     let frozen: BTreeSet<&str> = PRODUCER_KEYS.into_iter().collect();
@@ -372,8 +437,8 @@ fn details_producer_key_union_equals_the_frozen_list() {
     );
     assert_eq!(
         union.len(),
-        39,
-        "the fixture union is exactly the 39-key producer vocabulary, got {}",
+        45,
+        "the fixture union is exactly the 45-key producer vocabulary, got {}",
         union.len()
     );
 }

@@ -41,7 +41,7 @@ import { normalizeToolOutput } from "./toolOutput";
  * THE ONE AGREED PRODUCER LIST — FROZEN, NOT RE-DERIVED
  * ---------------------------------------------------------------------------
  *
- * `PRODUCER_KEYS` (Part 1) is the FROZEN copy of the 45-key producer union that
+ * `PRODUCER_KEYS` (Part 1) is the FROZEN copy of the 51-key producer union that
  * the plan re-derived from the tree ONCE, at plan time, by enumerating every
  * production `details: Some(json!({...}))` / `ToolResult::ok_text(.., Some(json!(..)))`
  * site. Those producers have since moved OUT of this repository — the agent engine
@@ -186,7 +186,7 @@ import { normalizeToolOutput } from "./toolOutput";
  *     silently contributing zero keys;
  *  2. the collected key sets must be NON-EMPTY: the envelope-frame reader set, and
  *     `PRODUCER_KEYS`;
- *  3. `PRODUCER_KEYS`' `as const` TYPE must stay exactly the frozen 45-name tuple
+ *  3. `PRODUCER_KEYS`' `as const` TYPE must stay exactly the frozen 51-name tuple
  *     (`FROZEN_TUPLE_PIN`) — a dropped, added or reordered key, or a collapse to
  *     `string[]`, fails `pnpm build` (tsc typechecks test files) rather than
  *     shrinking the contract silently;
@@ -224,13 +224,16 @@ const stripJsComments = (source: string): string =>
 // no producer emits (it must appear in Part 2b's legacy envelope, likewise with a
 // reason). Copy byte-for-byte.
 
-// THE details wire vocabulary — producer side. 45 keys (the frozen 34 below,
+// THE details wire vocabulary — producer side. 51 keys (the frozen 34 below,
 // plus `calls`, the codemode nested-call list, plus the FOUR keys issue #180's D2
 // task seam adds — `board`, `task`, `moveOutcome`, `artifactMeta` — plus
 // `advanceAdvice`, the launch instruction the mark-done node signal adds to
 // `mark_done`'s answer, plus FIVE keys the context-controls Task 3 bounded read
 // adds to the text-details envelope — `offset`, `lines_read`, `total_lines`,
-// `next_offset`, `was_truncated`). Re-derived from
+// `next_offset`, `was_truncated` — plus SIX keys the context-controls Task 4
+// saved-output receipt adds to the bash / find / grep details envelopes —
+// `saved`, `saved_path`, `saved_bytes`, `capture_truncated`,
+// `search_truncated`, `save_failed`). Re-derived from
 // the tree ONCE at plan time (vet round 2) by enumerating EVERY production
 // `details: Some(json!({...}))` / `ok_text(.., Some(json!))` site — 39 sites, 7
 // files, the tree as it stood THEN; that enumeration now belongs to the `fulcrum`
@@ -247,24 +250,35 @@ const stripJsComments = (source: string): string =>
 // the key. The reverse direction (enumerate what the producers emit, demand this list
 // cover it) has no owner in this file; the follow-ups record carries it.
 const PRODUCER_KEYS = [
-  "advanceAdvice", "artifactMeta", "board", "bytes", "calls", "cancelled", "command",
-  "customInput", "description", "diff", "dir", "entries", "error", "exitCode",
-  "extractor", "lines", "lines_read", "matches", "moveOutcome", "next_offset",
-  "occurrences", "offset", "operation", "path", "provider", "reason", "renderer",
-  "rendererNote", "responseId", "resultCount", "results", "scope", "skill", "skills",
-  "status", "stderr", "stdout", "task", "title", "todos", "total_lines", "truncated",
-  "url", "was_truncated", "wordCount",
+  "advanceAdvice", "artifactMeta", "board", "bytes", "calls", "cancelled",
+  "capture_truncated", "command", "customInput", "description", "diff", "dir",
+  "entries", "error", "exitCode", "extractor", "lines", "lines_read", "matches",
+  "moveOutcome", "next_offset", "occurrences", "offset", "operation", "path",
+  "provider", "reason", "renderer", "rendererNote", "responseId", "resultCount",
+  "results", "save_failed", "saved", "saved_bytes", "saved_path", "scope",
+  "search_truncated", "skill", "skills", "status", "stderr", "stdout", "task",
+  "title", "todos", "total_lines", "truncated", "url", "was_truncated",
+  "wordCount",
 ] as const;
 
 type ProducerKey = (typeof PRODUCER_KEYS)[number];
 
-/** The compile-time half of vacuity guard 3. `PRODUCER_KEYS` is a 40-element
- *  `as const` tuple and must STAY one: this alias spells the frozen 45 names in
+/** The compile-time half of vacuity guard 3. `PRODUCER_KEYS` is a 51-element
+ *  `as const` tuple and must STAY one: this alias spells the frozen 51 names in
  *  the frozen order, and `FROZEN_TUPLE_PIN` is only assignable to `true` while the
  *  two types are mutually assignable. Drop a key, add a key, reorder, or widen the
  *  const to `string[]` and `pnpm build` fails HERE — the contract cannot shrink
- *  silently. (The 45 names are spelled a second time on purpose: this is the
+ *  silently. (The 51 names are spelled a second time on purpose: this is the
  *  tamper seal on the copy above, not a second consumer of it.)
+ *
+ *  The context-controls Task 4 saved-output receipt grew it from 45 to 51 —
+ *  `saved`, `saved_path`, `saved_bytes`, `capture_truncated`,
+ *  `search_truncated`, and `save_failed`, the receipt metadata
+ *  `tools/exec/saved_outputs.rs`'s `save_or_receipt` merges into the bash /
+ *  find / grep details envelopes. `truncated` keeps its existing meaning
+ *  (capture/search truncation) and is NOT overloaded. Each new key went to
+ *  Part 2c's exception table with a reason and to Part 3 with a fixture group
+ *  spelling the full key set, landed in the same commit as the producer.
  *
  *  The context-controls Task 3 bounded read grew it from 40 to 45 — `offset`,
  *  `lines_read`, `total_lines`, `next_offset` and `was_truncated`, the continuation
@@ -292,13 +306,15 @@ type ProducerKey = (typeof PRODUCER_KEYS)[number];
  *  entered because a reviewer noticed the producer had already shipped without it.
  *  No guard in this file would have noticed. See §THE HOLE THIS ENTRY EXPOSES. */
 type FrozenProducerTuple = readonly [
-  "advanceAdvice", "artifactMeta", "board", "bytes", "calls", "cancelled", "command",
-  "customInput", "description", "diff", "dir", "entries", "error", "exitCode",
-  "extractor", "lines", "lines_read", "matches", "moveOutcome", "next_offset",
-  "occurrences", "offset", "operation", "path", "provider", "reason", "renderer",
-  "rendererNote", "responseId", "resultCount", "results", "scope", "skill", "skills",
-  "status", "stderr", "stdout", "task", "title", "todos", "total_lines", "truncated",
-  "url", "was_truncated", "wordCount",
+  "advanceAdvice", "artifactMeta", "board", "bytes", "calls", "cancelled",
+  "capture_truncated", "command", "customInput", "description", "diff", "dir",
+  "entries", "error", "exitCode", "extractor", "lines", "lines_read", "matches",
+  "moveOutcome", "next_offset", "occurrences", "offset", "operation", "path",
+  "provider", "reason", "renderer", "rendererNote", "responseId", "resultCount",
+  "results", "save_failed", "saved", "saved_bytes", "saved_path", "scope",
+  "search_truncated", "skill", "skills", "status", "stderr", "stdout", "task",
+  "title", "todos", "total_lines", "truncated", "url", "was_truncated",
+  "wordCount",
 ];
 
 type AssertEqual<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
@@ -806,6 +822,7 @@ const UNREAD_BY_NAME_REASONS: Readonly<Record<UnreadProducerKey, string>> = {
   artifactMeta: "write_artifact (agent/host_tools/exec.rs, the `artifactMeta` envelope) — the host tool's write answer {key,updatedAt,bytes}; no TS card names it, so it rides normalizeToolOutput's JSON dump. D2 deliberately ships NO reader: the artifact chip list comes from the board's `artifactKeys`, not from a tool result",
   board: "list_board (agent/host_tools/exec.rs — both the empty-board and the populated arm) — the host tool's row payload `[{spacePath,number,title,stageSlug,artifactKeys,…}]`; the board UI renders `get_board`, never a tool result, so the rows are dumped as opaque text",
   cancelled: "bash (bash.rs:427) — the cancelled fact is carried to the UI by the tool-call status, not by a details read",
+  capture_truncated: "bash (saved_outputs.rs save_or_receipt, merged by exec_bash) — whether the 100 KiB capture ceiling was hit; the saved file then holds only the captured prefix and is never claimed complete. No TS reader names it, so it rides normalizeToolOutput's JSON dump",
   command: "bash/sudo (bash.rs, interactive/mod.rs sudo arms) — the header's `command` comes from RAW INPUT (summarizeToolCall), a different frame; details.command is dumped, never named",
   customInput: "ask (harness/ask.rs:336-340) — always serialised null; the answer card reads the ask REQUEST payload, not the result details",
   description: "ask (harness/ask.rs:336-340) — always serialised null; same reason as customInput",
@@ -827,7 +844,12 @@ const UNREAD_BY_NAME_REASONS: Readonly<Record<UnreadProducerKey, string>> = {
   rendererNote: "fetch_content (web/tools.rs:318, optional) — dumped",
   responseId: "web_search/fetch_content/get_search_content (web/tools.rs) — the handle the model passes BACK as an argument; the header reads it from RAW INPUT (response_id/responseId), never from details",
   resultCount: "web_search (web/tools.rs:183) — a count; the results are the content text",
+  saved: "bash/find/grep (saved_outputs.rs save_or_receipt, merged by the executors) — whether the large output was saved to the session's tool-results directory; no TS reader names it, so it rides normalizeToolOutput's JSON dump",
+  saved_bytes: "bash/find/grep (saved_outputs.rs save_or_receipt) — the byte count of the captured output that was saved; no TS reader names it, so it rides normalizeToolOutput's JSON dump",
+  saved_path: "bash/find/grep (saved_outputs.rs save_or_receipt) — the path of the saved output file under the session's tool-results directory; the header's path comes from RAW INPUT, never from details.saved_path, so it is dumped",
+  save_failed: "bash/find/grep (saved_outputs.rs save_or_receipt) — true when storage could not be created safely and the model got a bounded inline excerpt instead; no TS reader names it, so it rides normalizeToolOutput's JSON dump",
   scope: "read_skill (skills.rs:162) — provenance, dumped",
+  search_truncated: "find/grep (saved_outputs.rs save_or_receipt) — true when the search output was already bounded by max_results / -m before saving; the saved file is never claimed to be a complete search result. No TS reader names it, so it rides normalizeToolOutput's JSON dump",
   skill: "read_skill (skills.rs:162,196) — the header's skill name comes from RAW INPUT `name`",
   skills: "list_skills (skills.rs:54,65) — a count; the catalog is the content text",
   task: "get_task / create_task / edit_task (agent/host_tools/exec.rs — `get_task`'s `TaskDetail` arm and the `row_result` helper the two write verbs share) — the host tool's ROW payload on the details ENVELOPE, dumped. NOTE the frame collision this row exists to name: the reader union's `task` is read off a subagent `results[i]` / `progress[i]` ENTRY (the subagent's task description) — a nested frame, which the file's nesting rule charges to its CONTAINER, not to a key. Same spelling, different frame, different meaning, so this producer key is unread and NOT spanning; see `ENVELOPE_READER_FIELDS`",
@@ -869,14 +891,14 @@ describe("Part 1 — the frozen producer list (the contract task08 copies)", () 
     expect(new Set(PRODUCER_KEYS).size).toBe(PRODUCER_KEYS.length);
   });
 
-  it("PRODUCER_KEYS' as-const TYPE is exactly the frozen 45-name tuple (vacuity guard 3)", () => {
+  it("PRODUCER_KEYS' as-const TYPE is exactly the frozen 51-name tuple (vacuity guard 3)", () => {
     // `FROZEN_TUPLE_PIN` is typed `true` only while the const's type matches the
     // frozen tuple — a deleted/added/reordered key or a collapse to `string[]`
     // fails `pnpm build` before this line ever runs. The runtime reads below pin the
     // LENGTH, so a list that shrank to something the tuple alias does not describe
     // cannot pass by being merely non-empty.
     expect(FROZEN_TUPLE_PIN).toBe(true);
-    expect(PRODUCER_KEYS.length).toBe(45);
+    expect(PRODUCER_KEYS.length).toBe(51);
     expect([...PRODUCER_KEYS].sort()).toEqual([...PRODUCER_KEYS]);
   });
 });
@@ -1198,6 +1220,45 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
     payload: { exitCode: 0, truncated: false, cancelled: false },
   },
   {
+    // The bash saved-output receipt shape: the receipt keys
+    // `saved`, `saved_path`, `saved_bytes`, `capture_truncated` join the
+    // existing bash envelope. `save_failed` appears instead of a real
+    // `saved_path` when the save could not complete.
+    group: "{exitCode, truncated, cancelled, saved, saved_path, saved_bytes, capture_truncated} — bash saved-output receipt",
+    emittedBy: ["exec/saved_outputs.rs save_or_receipt, merged by exec_bash"],
+    registerKeys: [
+      "exitCode", "truncated", "cancelled", "saved", "saved_path",
+      "saved_bytes", "capture_truncated",
+    ],
+    payload: {
+      exitCode: 0,
+      truncated: false,
+      cancelled: false,
+      saved: true,
+      saved_path: "/tmp/tool-results/s1/output-123-0.txt",
+      saved_bytes: 40000,
+      capture_truncated: false,
+    },
+  },
+  {
+    group: "{exitCode, truncated, cancelled, saved, saved_path, saved_bytes, capture_truncated, save_failed} — bash saved-output receipt (save failed)",
+    emittedBy: ["exec/saved_outputs.rs save_or_receipt fallback, merged by exec_bash"],
+    registerKeys: [
+      "exitCode", "truncated", "cancelled", "saved", "saved_path",
+      "saved_bytes", "capture_truncated", "save_failed",
+    ],
+    payload: {
+      exitCode: 0,
+      truncated: true,
+      cancelled: false,
+      saved: false,
+      saved_path: null,
+      saved_bytes: 102400,
+      capture_truncated: true,
+      save_failed: true,
+    },
+  },
+  {
     group: "{path, lines} — read (the binary image read at lines 0)",
     emittedBy: ["exec/fs_tools.rs (binary image arm)"],
     registerKeys: ["path", "lines"],
@@ -1253,6 +1314,26 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
     emittedBy: ["exec/search.rs:130,182 (find), exec/search.rs:403 (grep)"],
     registerKeys: ["matches", "truncated"],
     payload: { matches: 3, truncated: true },
+  },
+  {
+    // The find / grep saved-output receipt shape: the receipt keys join the
+    // existing search envelope, and `search_truncated` marks output already
+    // bounded by max_results / -m before saving.
+    group: "{matches, truncated, saved, saved_path, saved_bytes, capture_truncated, search_truncated} — find / grep saved-output receipt",
+    emittedBy: ["exec/saved_outputs.rs save_or_receipt, merged by exec_find / exec_grep"],
+    registerKeys: [
+      "matches", "truncated", "saved", "saved_path", "saved_bytes",
+      "capture_truncated", "search_truncated",
+    ],
+    payload: {
+      matches: 600,
+      truncated: true,
+      saved: true,
+      saved_path: "/tmp/tool-results/s1/output-123-1.txt",
+      saved_bytes: 12000,
+      capture_truncated: false,
+      search_truncated: true,
+    },
   },
   {
     group: "{skills} — list_skills (a COUNT)",

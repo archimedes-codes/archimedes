@@ -1,9 +1,12 @@
 use super::*;
 use crate::policy::{AccessPolicy, FilePolicy};
-use crate::tools::{execute_tool, ContentBlock, ToolCtx, ToolResult};
+use crate::tools::{execute_tool, ToolCtx};
 use serde_json::json;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio_util::sync::CancellationToken;
+
+mod helpers;
+use helpers::{confined_ctx, run, text_of};
 
 // ── skip visibility ──────────────────────────────────────────────────
 
@@ -164,44 +167,8 @@ impl Drop for PinnedHome {
     }
 }
 
-/// The test ctx: `shell: Sandboxed` (the tier under test). HERMETIC —
-/// single-root boundary and an empty deny-list, NEVER the `$HOME`-
-/// reading boundary helpers (the `exec.rs` test-module rule).
-fn confined_ctx(cwd: &Path, reads: AccessPolicy) -> ToolCtx {
-    ToolCtx {
-        cwd: cwd.to_path_buf(),
-        cancel: CancellationToken::new(),
-        skill_roots: None,
-        boundary: vec![cwd.to_path_buf()],
-        file_policy: FilePolicy {
-            reads,
-            writes: AccessPolicy::Sandboxed,
-            shell: AccessPolicy::Sandboxed,
-            rules: Vec::new(),
-        },
-        protected: Vec::new(),
-        // (T03) HERMETIC: no rules, no home (see `confined_ctx`'s doc).
-        rules: Vec::new(),
-        home: None,
-        web: Default::default(),
-        render_requester: None,
-        // (B1) No event sink: emitting is a silent no-op here.
-        event_sink: None,
-    }
-}
-
-/// Run `command` confined to `cwd`.
-async fn run(ctx: &ToolCtx, command: &str) -> ToolResult {
-    execute_tool(ctx, "bash", &json!({ "command": command })).await
-}
-
-/// The first text block's text.
-fn text_of(r: &ToolResult) -> String {
-    match &r.content[0] {
-        ContentBlock::Text { text } => text.clone(),
-        other => panic!("expected a text block, got {other:?}"),
-    }
-}
+// (The `confined_ctx` / `run` / `text_of` helpers live in `helpers.rs`
+// to keep this file within its file-size baseline — Task 4.)
 
 // ── the constant table (the bug class this module existed to hide) ───
 

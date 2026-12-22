@@ -397,10 +397,27 @@ pub async fn exec_bash(ctx: &ToolCtx, params: &Value) -> ToolResult {
     let truncated = collector.is_truncated();
     let out = collector.into_bytes();
 
+    // (Context-controls Task 4) The large-output receipt policy: when the
+    // captured output is above the estimated save threshold, save the
+    // captured bytes under the session's tool-results directory and return a
+    // bounded head/tail receipt instead of the full text. `capture_truncated`
+    // marks when the capture hit the 100 KiB ceiling — the saved file then
+    // holds only the captured PREFIX and is never claimed complete. The
+    // existing `details.truncated` semantics are preserved.
+    let receipt = super::saved_outputs::save_or_receipt(
+        ctx.tool_results_dir.as_deref(),
+        &out,
+        truncated,
+        false,
+    );
+
     // The note goes into the text the MODEL reads: a `null` exit code on
     // the wire is invisible to it, and "unknown — check before re-running"
     // is exactly the thing it must not have to guess.
-    let mut text = String::from_utf8_lossy(&out).into_owned();
+    let mut text = match &receipt {
+        Some(r) => r.text.clone(),
+        None => String::from_utf8_lossy(&out).into_owned(),
+    };
     // (issue #79 residual (a)) translate cmd's bare "Input redirection is not supported" into
     // the documented no-console-input policy BEFORE the report note: the sentence they see
     // now carries the cause and the workaround. PURE — see the unit test.
@@ -422,13 +439,24 @@ pub async fn exec_bash(ctx: &ToolCtx, params: &Value) -> ToolResult {
         text.push('\n');
     }
 
+    let mut details = json!({
+        "exitCode": exit_code,
+        "truncated": truncated,
+        "cancelled": cancelled,
+    });
+    if let Some(r) = &receipt {
+        if let Some(obj) = details.as_object_mut() {
+            if let Some(recv) = r.details.as_object() {
+                for (k, v) in recv {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+
     ToolResult {
         content: vec![ContentBlock::Text { text }],
-        details: Some(json!({
-            "exitCode": exit_code,
-            "truncated": truncated,
-            "cancelled": cancelled,
-        })),
+        details: Some(details),
         is_error,
     }
 }

@@ -97,6 +97,17 @@ pub struct ToolCtx {
     /// derived `Clone` SHARES the sink: the codemode bridge clones the ctx it
     /// was given and the clone must keep streaming.
     pub event_sink: Option<std::sync::Arc<dyn ToolEventSink>>,
+    /// (Context-controls Task 4) The current session's SAVED-OUTPUT directory:
+    /// `<app_data_dir>/tool-results/<session-id>/`. `None` (every direct
+    /// fixture, and an old Supervisor envelope) means the large-output receipt
+    /// policy falls back to a bounded inline excerpt with a save-failure note.
+    ///
+    /// This is the RESOLVED session-specific directory, NEVER the parent
+    /// `tool-results/` root: only this one directory is added to the read
+    /// boundary (`boundary`), so a sibling session's saved outputs and the
+    /// parent root stay unreadable. The Supervisor supplies the app-data root
+    /// on the `StartEnv` envelope; the Worker never calls `dirs::data_dir()`.
+    pub tool_results_dir: Option<PathBuf>,
 }
 
 impl ToolCtx {

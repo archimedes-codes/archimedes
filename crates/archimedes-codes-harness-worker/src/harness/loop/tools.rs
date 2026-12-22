@@ -475,3 +475,34 @@ impl AgentLoop {
         (kept, dropped)
     }
 }
+
+impl AgentLoop {
+    /// (Context-controls Task 4) Set the session's saved-output directory
+    /// (`<app_data_dir>/tool-results/<session-id>/`) and append it to the
+    /// read boundary so `read`/`grep` can recover saved output under
+    /// Sandboxed reads. Called by `default_build_loop` before the first
+    /// dispatch (setter pattern, no new positional parameter).
+    ///
+    /// ONLY this session directory is added — never the parent `tool-results/`
+    /// root. The directory is canonicalized with symlink-escape rejection; an
+    /// uncanonicalizable path is not added (fail closed). Sandboxed Bash is
+    /// NOT granted saved-output access — recovery uses `read`/`grep`.
+    ///
+    /// `None` leaves the boundary unchanged and the receipt policy falls back
+    /// to a bounded inline excerpt (the fixture / old-envelope posture).
+    pub fn set_tool_results_dir(&mut self, dir: Option<std::path::PathBuf>) {
+        let canonical = dir.and_then(|d| {
+            let canon = d.canonicalize().ok()?;
+            if canon != d {
+                return None;
+            }
+            Some(canon)
+        });
+        if let Some(ref c) = canonical {
+            if !self.permissions.read_boundary.contains(c) {
+                self.permissions.read_boundary.push(c.clone());
+            }
+        }
+        self.permissions.tool_results_dir = canonical;
+    }
+}

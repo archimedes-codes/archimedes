@@ -467,6 +467,10 @@ pub fn default_build_loop(
         // and a file's `deny` / `ask` narrows nothing — the confident no-op #101
         // exists to close. `None` here is the honest "the file is silent".
         loop_.set_permission(env.permission.clone());
+        // (Context-controls Task 4) The session's saved-output directory,
+        // resolved from the envelope's app-data root. Set before the first
+        // dispatch.
+        loop_.set_tool_results_dir(env.tool_results_dir());
         if let Some(level) = &env.thinking {
             loop_.set_thinking_level(Some(level.clone()));
         }
@@ -1185,6 +1189,10 @@ mod tests {
         // without it the stub-based tests would measure a loop that never saw the
         // ruleset — the dormant-enforcement class this round exists to kill.
         loop_.set_permission(env.permission.clone());
+        // (Context-controls Task 4) The session's saved-output directory,
+        // resolved from the envelope's app-data root. Set before the first
+        // dispatch.
+        loop_.set_tool_results_dir(env.tool_results_dir());
         if let Some(level) = &env.thinking {
             loop_.set_thinking_level(Some(level.clone()));
         }

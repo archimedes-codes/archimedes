@@ -312,6 +312,28 @@ pub struct StartEnv {
     /// `pump.rs`'s lag line), never prompt text, tool arguments or model output.
     #[serde(default)]
     pub diagnostics_dir: Option<std::path::PathBuf>,
+    /// (Context-controls Task 4) The Supervisor's app-data root
+    /// (`dirs::data_dir()/archimedes`), carried so the Worker can resolve the
+    /// current session's saved-output directory
+    /// `<app_data_dir>/tool-results/<session-id>/` WITHOUT calling
+    /// `dirs::data_dir()` itself (the one-resolver invariant).
+    ///
+    /// ADDITIVE and camelCase (`appDataDir`) like every other field here,
+    /// with `#[serde(default)]` so an old Supervisor's envelope decodes to
+    /// `None` — the large-output receipt policy then falls back to a bounded
+    /// inline excerpt with a save-failure note, exactly the pre-Task-4
+    /// posture. The value is the RESOLVED app-data root, NOT a
+    /// session-specific directory: `default_build_loop` joins
+    /// `tool-results/<session-id>` onto it and calls
+    /// `AgentLoop::set_tool_results_dir` before the first dispatch.
+    ///
+    /// The Supervisor supplies this from the ONE `app_data_dir` `setup()`
+    /// resolves (the same value it passes to `with_diagnostics_dir` and
+    /// `with_crash_log_dir`); a child session derives its OWN directory from
+    /// the parent envelope's root plus the child's session id, never
+    /// inheriting the parent's session directory.
+    #[serde(default)]
+    pub app_data_dir: Option<std::path::PathBuf>,
     /// (ADR 0102 / issue #183 F2) The specs of the tools whose SUBSTANCE lives in
     /// the SUPERVISOR, arriving as DATA. The wire key is camelCase `hostTools`
     /// (`StartEnv`'s own `rename_all`).
@@ -476,6 +498,13 @@ impl StartEnv {
             // every `cargo test`. The Supervisor opts a Worker in explicitly with
             // [`StartEnv::with_diagnostics_dir`].
             diagnostics_dir: None,
+            // (Context-controls Task 4) No app-data root at construction —
+            // the same load-bearing default as `diagnostics_dir`: every
+            // fixture in both repos builds through `from_parts`, and an armed
+            // default would write into the developer's real data dir. The
+            // Supervisor opts a session in with
+            // [`StartEnv::with_app_data_dir`].
+            app_data_dir: None,
             // (ADR 0102 F2) No host tools, and that is the load-bearing default, not
             // an omission — the same argument `diagnostics_dir` above makes. Every
             // fixture in both repos builds through `from_parts`, and a fixture that
@@ -566,6 +595,37 @@ impl StartEnv {
     pub fn with_diagnostics_dir(mut self, dir: Option<std::path::PathBuf>) -> Self {
         self.diagnostics_dir = dir;
         self
+    }
+
+    /// Attach the Supervisor's app-data root to an already-built `StartEnv`
+    /// (context-controls Task 4). The Supervisor's only edit of this field,
+    /// and the sibling of [`StartEnv::with_diagnostics_dir`] for the same
+    /// reason: a builder, not a new `from_parts` parameter.
+    ///
+    /// The value is the RESOLVED app-data root (`dirs::data_dir()/archimedes`
+    /// as the Supervisor's `setup()` resolves it) — NOT a session-specific
+    /// directory. `default_build_loop` joins `tool-results/<session-id>` onto
+    /// it and calls `AgentLoop::set_tool_results_dir` before the first tool
+    /// dispatch, so the Worker never resolves `dirs::data_dir()` itself and
+    /// never stores only the parent path.
+    ///
+    /// `None` (the default, an old envelope, and a host's off switch all look
+    /// like this) leaves the large-output receipt policy in its bounded
+    /// inline-excerpt fallback — the pre-Task-4 posture.
+    pub fn with_app_data_dir(mut self, dir: Option<std::path::PathBuf>) -> Self {
+        self.app_data_dir = dir;
+        self
+    }
+
+    /// (Context-controls Task 4) Resolve the session's saved-output directory
+    /// from the app-data root: `<app_data_dir>/tool-results/<session-id>/`.
+    /// The Worker never calls `dirs::data_dir()` — the Supervisor supplies
+    /// the root. Returns `None` for an old envelope or fixture, leaving the
+    /// receipt policy in its bounded inline-excerpt fallback.
+    pub fn tool_results_dir(&self) -> Option<std::path::PathBuf> {
+        self.app_data_dir
+            .as_ref()
+            .map(|r| r.join("tool-results").join(&self.session_id))
     }
 }
 

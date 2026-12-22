@@ -245,7 +245,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "find".into(),
-            description: "Find files by name (a glob).".into(),
+            description: "Find files by name (a glob). Large output is saved to the session's tool-results directory and returned as a bounded excerpt — recover the rest with the `read` tool (page with `offset`/`limit`) or `grep`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -258,7 +258,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "grep".into(),
-            description: "Search file contents (a regex).".into(),
+            description: "Search file contents (a regex). Large output is saved to the session's tool-results directory and returned as a bounded excerpt — recover the rest with the `read` tool (page with `offset`/`limit`) or `grep`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
