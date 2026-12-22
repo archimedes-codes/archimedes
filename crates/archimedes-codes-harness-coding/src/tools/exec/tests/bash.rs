@@ -4,6 +4,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use super::support::*;
+use crate::tools::exec::bash::bash_exit_report_with_kill_status;
 use crate::tools::exec::{
     bash_exit_report, clamp_timeout_ms, execute_tool, DEFAULT_BASH_TIMEOUT, MAX_BASH_TIMEOUT,
     MAX_OUTPUT_BYTES,
@@ -1466,6 +1467,24 @@ fn bash_exit_report_pipe_held_nonzero_exit_reports_its_real_code_and_never_says_
     );
 }
 
+/// A status observed only after the executor's timeout kill is not the
+/// command's own failure. Windows can report exit code 1 for that kill; the
+/// model must still receive the deadline explanation, not R2's claim that the
+/// command failed before a background process held its pipe open.
+#[test]
+fn bash_exit_report_timeout_kill_status_is_not_a_command_failure() {
+    let (code, is_error, note) =
+        bash_exit_report_with_kill_status(false, true, Some(exit_status_of(1)), true, false);
+    assert!(is_error);
+    assert_eq!(code, Some(1), "the observed code is still reported");
+    let note = note.expect("the timeout explanation must be present");
+    assert!(note.contains("timed out"), "got {note:?}");
+    assert!(
+        !note.contains("that is the command's own exit code"),
+        "the kill result must not be mislabeled as the command's own failure: {note:?}"
+    );
+}
+
 /// R3: pipes held + NO observed status → unchanged. Held pipes never rescue
 /// an exit we never saw — the run is still the unknown the UNKNOWN text
 /// describes.
@@ -1585,7 +1604,7 @@ fn bash_exit_report_non_error_rows_are_exactly_two() {
     let ok: Vec<usize> = rows
         .iter()
         .enumerate()
-        .filter(|(_, (c, t, s, p))| !bash_exit_report(*c, *t, *s, *p).1)
+        .filter(|(_, (c, t, s, p))| !bash_exit_report_with_kill_status(*c, *t, *s, *p, *t).1)
         .map(|(i, _)| i)
         .collect();
     assert_eq!(

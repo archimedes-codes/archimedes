@@ -246,6 +246,7 @@ async fn run_sudo_real(argv: Vec<String>, password: String, timeout: Duration) -
     // with it — and a status the child had already delivered was discarded
     // with it. The `wait` now retires INDEPENDENTLY of the reads.
     let mut status: Option<std::process::ExitStatus> = None;
+    let mut status_was_observed = false;
     // A failed `wait` means the status can never be learned, so the arm is
     // retired (re-polling a permanently failing wait would spin the loop).
     let mut await_status = true;
@@ -300,7 +301,10 @@ async fn run_sudo_real(argv: Vec<String>, password: String, timeout: Duration) -
                 // cancel-safe, so re-polling it per iteration is safe; the arm
                 // is retired once the status lands (or once it fails).
                 match s {
-                    Ok(s) => status = Some(s),
+                    Ok(s) => {
+                        status = Some(s);
+                        status_was_observed = true;
+                    }
                     Err(e) => {
                         if transport_error.is_none() {
                             transport_error = Some(e.to_string());
@@ -337,6 +341,7 @@ async fn run_sudo_real(argv: Vec<String>, password: String, timeout: Duration) -
     // identify. Reading the live pair at the report is the silent-no-op trap
     // this line exists to close (#94, and the same trap for `sudo -S`).
     let pipes_held = stdout_open || stderr_open;
+    let status_was_observed = status_was_observed || status.is_some();
 
     // Convert the buffers to text NOW: the PARTIAL data must survive every path
     // below (the kill and the drain only ever ADD to the buffers).
@@ -435,8 +440,13 @@ async fn run_sudo_real(argv: Vec<String>, password: String, timeout: Duration) -
     // sampling-point contract, as `exec_bash`. `cancelled` is `false` because
     // the sudo run has no cancel arm; the fourth fact is the LATCHED
     // `pipes_held`, never the live pair the kill and drain just cleared.
-    let (exit_code, is_error, note) =
-        crate::tools::exec::bash::bash_exit_report(false, timed_out, status, pipes_held);
+    let (exit_code, is_error, note) = crate::tools::exec::bash::bash_exit_report_with_kill_status(
+        false,
+        timed_out,
+        status,
+        pipes_held,
+        status_was_observed || status.is_some(),
+    );
     // The run is settled (the child was reaped by the loop, by the kill + reap,
     // or by the bounded reap above) — disarm the guard: a backgrounded
     // grandchild the user wanted to keep running survives a normal completion,
