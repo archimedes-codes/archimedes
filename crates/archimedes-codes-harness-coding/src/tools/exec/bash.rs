@@ -254,6 +254,7 @@ pub async fn exec_bash(ctx: &ToolCtx, params: &Value) -> ToolResult {
     // SIGKILLed a child that had closed its pipes but not yet exited and
     // reported that self-inflicted signal death as a failed command).
     let mut status: Option<std::process::ExitStatus> = None;
+    let mut status_was_observed = false;
     // A failed `wait` means the status can never be learned, so the arm is
     // retired (re-polling a permanently failing wait would spin the loop).
     let mut await_status = true;
@@ -297,6 +298,7 @@ pub async fn exec_bash(ctx: &ToolCtx, params: &Value) -> ToolResult {
                 // once the status lands.
                 if let Ok(s) = s {
                     status = Some(s);
+                    status_was_observed = true;
                 }
                 await_status = false;
             },
@@ -331,6 +333,7 @@ pub async fn exec_bash(ctx: &ToolCtx, params: &Value) -> ToolResult {
     // produced and clears both flags — so by the time the report is built the
     // pair reads `false` for the exact run this fact exists to identify (#94).
     let pipes_held = stdout_open || stderr_open;
+    let status_was_observed = status_was_observed || status.is_some();
 
     // Kill the WHOLE process group whenever anything may still be alive:
     // the loop broke on cancel/timeout with the child's exit unobserved
@@ -392,7 +395,13 @@ pub async fn exec_bash(ctx: &ToolCtx, params: &Value) -> ToolResult {
     // The fourth fact is the LATCHED one (`pipes_held`, above the kill gate) —
     // never the live `stdout_open || stderr_open` pair, which the kill and the
     // drain have already cleared by this point (#94).
-    let (exit_code, is_error, note) = bash_exit_report(cancelled, timed_out, status, pipes_held);
+    let (exit_code, is_error, note) = bash_exit_report_with_kill_status(
+        cancelled,
+        timed_out,
+        status,
+        pipes_held,
+        status_was_observed,
+    );
 
     let truncated = collector.is_truncated();
     let out = collector.into_bytes();
@@ -515,6 +524,23 @@ pub fn bash_exit_report(
     status: Option<std::process::ExitStatus>,
     pipes_held: bool,
 ) -> (Option<i32>, bool, Option<String>) {
+    // Existing callers predate the kill-status fact. Preserve their historical
+    // classification; the executor passes the observed fact explicitly through
+    // `bash_exit_report_with_kill_status`.
+    bash_exit_report_with_kill_status(cancelled, timed_out, status, pipes_held, true)
+}
+
+/// Classify a run with the additional fact needed on Windows: whether the
+/// exit status was observed before the executor issued its kill. A status
+/// obtained only after that kill can be the kill's own exit code, not the
+/// command's failure.
+pub fn bash_exit_report_with_kill_status(
+    cancelled: bool,
+    timed_out: bool,
+    status: Option<std::process::ExitStatus>,
+    pipes_held: bool,
+    status_observed_before_kill: bool,
+) -> (Option<i32>, bool, Option<String>) {
     /// The warning for an outcome that cannot be known: the model must not
     /// read silence as success, and must not re-run blind.
     const UNKNOWN: &str = "The command's exit status is unknown (the process was never reaped): it may have SUCCEEDED, and its side effects may already have landed — inspect the resulting state before re-running this command.";
@@ -592,14 +618,14 @@ pub fn bash_exit_report(
         // is a tautology this far down but stays in the guard as the safety
         // argument made explicit: what distinguishes "it finished, we watched
         // it" from "we ended it" is that we did NOT end it.
-        if pipes_held && code == Some(0) && signal.is_none() {
+        if pipes_held && status_observed_before_kill && code == Some(0) && signal.is_none() {
             return (Some(0), false, Some(PIPE_HELD_SUCCESS.to_string()));
         }
         // R2: held pipes rescue an exit 0 and NOTHING ELSE. A non-zero exit is
         // still an error carrying its real code, and its note must not read as
         // a hang — that is #94 wearing the other mask, and it makes the model
         // retry a command that genuinely failed.
-        if pipes_held {
+        if pipes_held && status_observed_before_kill {
             if let Some(n) = code {
                 return (
                     Some(n),

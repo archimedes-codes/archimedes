@@ -33,6 +33,21 @@ fn ctx_saved(
 
 // ── bash receipts ─────────────────────────────────────────────────────
 
+/// A prewritten 40,000-character input for the large-output bash fixtures.
+/// Reading the file is deterministic on both shells; generating the padding
+/// with a Windows `for /L` loop can consume the fixtures' deadline before
+/// enough output reaches the capture buffer. The file is written before the
+/// child starts, so output generation cannot race the timeout.
+fn large_output_file_command(cwd: &std::path::Path) -> String {
+    let padding = cwd.join("large-output.txt");
+    std::fs::write(&padding, "x".repeat(40_000)).unwrap();
+    if cfg!(windows) {
+        format!("type \"{}\"", padding.display())
+    } else {
+        format!("cat \"{}\"", padding.display())
+    }
+}
+
 #[tokio::test]
 async fn bash_large_output_with_cmd_redirect_diagnostic_keeps_the_diagnostic() {
     let cwd = temp_cwd("bash-saved-diag");
@@ -48,18 +63,17 @@ async fn bash_large_output_with_cmd_redirect_diagnostic_keeps_the_diagnostic() {
     // to cross the threshold. The expected diagnostic is the function's
     // literal return value — pinned in full, not just by prefix.
     let separator = if cfg!(windows) { "&" } else { ";" };
-    let padding = if cfg!(windows) {
-        "for /L %i in (1,1,400) do @echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx".to_string()
-    } else {
-        "head -c 40000 /dev/zero | tr '\\0' 'x'".to_string()
-    };
     let command = format!(
-        "echo ERROR: Input redirection is not supported, exiting the process immediately {separator} {padding}"
+        "echo ERROR: Input redirection is not supported, exiting the process immediately {separator} {}",
+        large_output_file_command(&cwd)
     );
     let r = execute_tool(&c, "bash", &json!({ "command": command })).await;
     assert!(!r.is_error, "a saved large output is not an error: {r:?}");
     let details = r.details.as_ref().unwrap();
-    assert_eq!(details["saved"], true, "the large output was saved");
+    assert_eq!(
+        details["saved"], true,
+        "the large output must be saved before the timeout: {r:?}"
+    );
     assert!(
         details["saved_bytes"].as_u64().unwrap() >= 40_000,
         "the saved file holds the full capture, above the threshold"
@@ -102,32 +116,30 @@ async fn bash_large_output_with_exit_note_keeps_the_note_after_the_receipt() {
     let cwd = temp_cwd("bash-saved-note");
     let (_results, c) = ctx_saved(&cwd, "bash-note");
     // 40,000 chars of output (above the 16,000-char save threshold) followed
-    // by a `sleep 5` that outlasts the 500 ms deadline. The deadline fires
+    // by a `sleep 10` that outlasts the 5 s deadline. The deadline fires
     // while `sleep` holds the process group, so the group kill produces a
     // signal death and `bash_exit_report` emits a note naming the deadline
     // and the signal (R5). The receipt replaces the full text; the note must
     // STILL be appended AFTER the receipt.
-    let padding = if cfg!(windows) {
-        "for /L %i in (1,1,400) do @echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-    } else {
-        "head -c 40000 /dev/zero | tr '\\0' 'x'"
-    };
     let wait = if cfg!(windows) {
-        "ping -n 6 127.0.0.1 > NUL"
+        "ping -n 11 127.0.0.1 > NUL"
     } else {
-        "sleep 5"
+        "sleep 10"
     };
     let separator = if cfg!(windows) { "&" } else { ";" };
-    let command = format!("{padding} {separator} {wait}");
+    let command = format!("{} {separator} {wait}", large_output_file_command(&cwd));
     let r = execute_tool(
         &c,
         "bash",
-        &json!({ "command": command, "timeout_ms": 500 }),
+        &json!({ "command": command, "timeout_ms": 5_000 }),
     )
     .await;
     assert!(r.is_error, "a timed-out run is an error: {r:?}");
     let details = r.details.as_ref().unwrap();
-    assert_eq!(details["saved"], true, "the large output was saved");
+    assert_eq!(
+        details["saved"], true,
+        "the large output must be saved before the timeout: {r:?}"
+    );
     assert!(
         details["saved_bytes"].as_u64().unwrap() >= 40_000,
         "the saved file is above the threshold on both shells"
@@ -176,26 +188,27 @@ async fn bash_large_output_orders_diagnostic_then_receipt_then_exit_note() {
     } else {
         "printf 'ERROR: Input redirection is not supported, exiting the process immediately\\n'"
     };
-    let padding = if cfg!(windows) {
-        "for /L %i in (1,1,400) do @echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-    } else {
-        "head -c 40000 /dev/zero | tr '\\0' 'x'"
-    };
     let wait = if cfg!(windows) {
-        "ping -n 6 127.0.0.1 > NUL"
+        "ping -n 11 127.0.0.1 > NUL"
     } else {
-        "sleep 5"
+        "sleep 10"
     };
-    let command = format!("{diagnostic} {separator} {padding} {separator} {wait}");
+    let command = format!(
+        "{diagnostic} {separator} {} {separator} {wait}",
+        large_output_file_command(&cwd)
+    );
     let r = execute_tool(
         &c,
         "bash",
-        &json!({ "command": command, "timeout_ms": 500 }),
+        &json!({ "command": command, "timeout_ms": 5_000 }),
     )
     .await;
     assert!(r.is_error, "a timed-out run is an error: {r:?}");
     let details = r.details.as_ref().unwrap();
-    assert_eq!(details["saved"], true, "the large output was saved");
+    assert_eq!(
+        details["saved"], true,
+        "the large output must be saved before the timeout: {r:?}"
+    );
     let text = text_of(&r);
 
     let diag_pos = text

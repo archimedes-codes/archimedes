@@ -53,8 +53,8 @@
 764	src-tauri/src/lever/sync/engine.rs
 758	crates/archimedes-codes-harness-core/src/provider_auth/litellm_oauth.rs
 756	src/components/chat/MessageList.tsx
+753	crates/archimedes-codes-harness-coding/src/interactive/sudo_exec.rs
 749	crates/archimedes-codes-harness-coding/src/hostenv.rs
-743	crates/archimedes-codes-harness-coding/src/interactive/sudo_exec.rs
 742	src-tauri/src/agent/session/chat_memory.rs
 735	src-tauri/src/commands/tasks.rs
 733	src-tauri/src/commands/update.rs
