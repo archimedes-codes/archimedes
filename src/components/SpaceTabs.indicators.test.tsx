@@ -78,15 +78,18 @@ describe("SpaceTabs — traffic-light status dots", () => {
     const betaDot = markOf("beta")!;
     const alphaClose = screen.getByRole("button", { name: "Close alpha" });
     const betaClose = screen.getByRole("button", { name: "Close beta" });
-    // Both tabs hide ✕ at rest and reveal it on hover/focus while hiding the dot.
+    // At rest both tabs hide the ✕ and show the dot. Pointer hover or keyboard
+    // focus reveals the ✕ and hides the dot; a mouse click's focus alone does not.
     for (const close of [alphaClose, betaClose]) {
       expect(close.className).toContain("invisible");
       expect(close.className).toContain("group-hover:visible");
-      expect(close.className).toContain("group-focus-within:visible");
+      expect(close.className).toContain("group-has-[:focus-visible]:visible");
+      expect(close.className).not.toContain("group-focus-within:visible");
     }
     for (const dot of [alphaDot, betaDot]) {
       expect(dot.className).toContain("group-hover:hidden");
-      expect(dot.className).toContain("group-focus-within:hidden");
+      expect(dot.className).toContain("group-has-[:focus-visible]:hidden");
+      expect(dot.className).not.toContain("group-focus-within:hidden");
     }
     expect(alphaDot.getAttribute("data-indicator")).toBe("idle");
     expect(betaDot.getAttribute("data-indicator")).toBe("working");

@@ -273,6 +273,14 @@ describe("SpaceTabs (the Spaces as browser-style tabs at the top of the chat)", 
       ["active", active],
       ["inactive", inactive],
     ] as const) {
+      // The pill reveals the ✕ for a pointer, not for a click's lingering
+      // focus. Without this distinction, clicking the tab label leaves the
+      // active tab's close control visible after the pointer moves to the
+      // editor.
+      expect(
+        close.className,
+        `${label} tab's ✕ must not stay visible after mouse focus`,
+      ).not.toContain("group-focus-within:visible");
       // No opacity machinery at all: the old shape drew the control
       // TRANSPARENT until the pointer arrived, so a tab you were not hovering
       // looked un-closable — and an invisible-but-focusable control is its own

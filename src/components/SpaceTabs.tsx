@@ -601,9 +601,12 @@ export default function SpaceTabs() {
               // rule is that no assertion moves.
               // At rest every tab displays its traffic-light dot in this trailing
               // slot (`space-tab-mark` below); the ✕ stays in layout via
-              // `invisible` (zero width jump) and always reveals on hover or
-              // keyboard focus (`group-hover:visible group-focus-within:visible`).
-              className="ml-1 mr-1.5 grid size-5 shrink-0 place-items-center rounded-full text-current/75 hover:bg-current/15 focus-visible:bg-current/15 hover:text-current focus-visible:text-current invisible group-hover:visible group-focus-within:visible"
+              // `invisible` (zero width jump) and reveals on pointer hover or
+              // keyboard focus. `:focus-visible` is essential here: a mouse click
+              // also focuses the tab, and broad `group-focus-within:visible`
+              // would leave the active tab's ✕ on screen after the pointer moves
+              // to the editor. The dot follows the same rule.
+              className="ml-1 mr-1.5 grid size-5 shrink-0 place-items-center rounded-full text-current/75 hover:bg-current/15 focus-visible:bg-current/15 hover:text-current focus-visible:text-current invisible group-hover:visible group-has-[:focus-visible]:visible"
             >
               <XIcon className="size-3.5" />
             </button>
@@ -614,7 +617,7 @@ export default function SpaceTabs() {
               className={cn(
                 // Centred on the ✕'s 20px box: 6px margin + 10px = 16px from the
                 // right edge, minus half the 8px dot.
-                "pointer-events-none absolute right-3 top-1/2 size-2 -translate-y-1/2 rounded-full group-hover:hidden group-focus-within:hidden",
+                "pointer-events-none absolute right-3 top-1/2 size-2 -translate-y-1/2 rounded-full group-hover:hidden group-has-[:focus-visible]:hidden",
                 tabIndicator !== null
                   ? TRAFFIC_LIGHT_BG_CLASS[tabIndicator]
                   : "bg-current/30",
