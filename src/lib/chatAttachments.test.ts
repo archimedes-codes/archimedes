@@ -90,41 +90,97 @@ describe("chatAttachments", () => {
   });
 
   describe("insertAtCaret", () => {
+    test("adds a space after the inserted markers so typing continues cleanly", () => {
+      expect(insertAtCaret("", 0, "[image-1]")).toEqual({
+        text: "[image-1] ",
+        caret: 10,
+        markerStart: 0,
+      });
+      expect(insertAtCaret("hello", 5, "[image-1]")).toEqual({
+        text: "hello [image-1] ",
+        caret: 16,
+        markerStart: 6,
+      });
+    });
+
     test("inserts at the caret and returns the caret AFTER the inserted text", () => {
-      const r = insertAtCaret("hello", 5, "image-1");
-      expect(r.text).toBe("hello image-1");
-      expect(r.caret).toBe(13); // 5 + " " + 7 chars of marker (`image-1`)
-    });
-
-    test("inserts MID-string, keeping the text after the caret", () => {
-      const r = insertAtCaret("ab cd", 2, "image-1");
-      expect(r.text).toBe("ab image-1 cd");
-      expect(r.caret).toBe(10); // 2 + " " + 7
-    });
-
-    test("adds NO space when the character before the caret is whitespace", () => {
-      expect(insertAtCaret("a ", 2, "image-1").text).toBe("a image-1");
-      // The reachable no-space branch: a caret that follows a NEWLINE (the
-      // user pasted on a fresh line of a multi-line draft).
-      expect(insertAtCaret("a\n", 2, "image-1")).toEqual({
-        text: "a\nimage-1",
-        caret: 9, // 2 + 7, no separator added
+      const r = insertAtCaret("hello", 5, "[image-1]");
+      expect(r).toEqual({
+        text: "hello [image-1] ",
+        caret: 16,
+        markerStart: 6,
       });
     });
 
-    test("adds NO space at the start of the draft (no stray leading blank)", () => {
-      expect(insertAtCaret("", 0, "image-1")).toEqual({
-        text: "image-1",
-        caret: 7,
+    test("inserts MID-string without duplicating an existing separator", () => {
+      const r = insertAtCaret("ab cd", 2, "[image-1]");
+      expect(r).toEqual({
+        text: "ab [image-1]  cd",
+        caret: 13,
+        markerStart: 3,
       });
-      expect(insertAtCaret("draft", 0, "image-1")).toEqual({
-        text: "image-1draft",
-        caret: 7,
+      expect(insertAtCaret("ab  cd", 2, "[image-1]")).toEqual({
+        text: "ab [image-1]  cd",
+        caret: 13,
+        markerStart: 3,
+      });
+      expect(insertAtCaret("ab\ncd", 2, "[image-1]")).toEqual({
+        text: "ab [image-1] \ncd",
+        caret: 13,
+        markerStart: 3,
+      });
+    });
+
+    test("keeps typing separated from an existing suffix", () => {
+      expect(insertAtCaret("draft", 0, "[image-1]")).toEqual({
+        text: "[image-1]  draft",
+        caret: 10,
+        markerStart: 0,
+      });
+      const mid = insertAtCaret("ab cd", 2, "[image-1]");
+      expect(mid).toEqual({
+        text: "ab [image-1]  cd",
+        caret: 13,
+        markerStart: 3,
+      });
+      expect(mid.text.slice(0, mid.caret) + "x" + mid.text.slice(mid.caret)).toBe(
+        "ab [image-1] x cd",
+      );
+    });
+
+    test("adds no leading space when the character before the caret is whitespace", () => {
+      expect(insertAtCaret("a ", 2, "[image-1]")).toEqual({
+        text: "a [image-1] ",
+        caret: 12,
+        markerStart: 2,
+      });
+      // A caret that follows a NEWLINE still gets no leading blank.
+      expect(insertAtCaret("a\n", 2, "[image-1]")).toEqual({
+        text: "a\n[image-1] ",
+        caret: 12,
+        markerStart: 2,
+      });
+    });
+
+    test("adds no leading blank at the start of the draft", () => {
+      expect(insertAtCaret("", 0, "[image-1]")).toEqual({
+        text: "[image-1] ",
+        caret: 10,
+        markerStart: 0,
+      });
+      expect(insertAtCaret("draft", 0, "[image-1]")).toEqual({
+        text: "[image-1]  draft",
+        caret: 10,
+        markerStart: 0,
       });
     });
 
     test("clamps a caret outside the string (a stale caret is not a crash)", () => {
-      expect(insertAtCaret("ab", 9, "image-1").text).toBe("ab image-1");
+      expect(insertAtCaret("ab", 9, "[image-1]")).toEqual({
+        text: "ab [image-1] ",
+        caret: 13,
+        markerStart: 3,
+      });
     });
   });
 

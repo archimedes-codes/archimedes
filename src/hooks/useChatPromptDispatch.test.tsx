@@ -505,7 +505,7 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
     render(<ChatStream />);
     pasteToComposer([png("s.png", 1)]);
     expect(composerThumbs()).toEqual(["s.png"]);
-    expect(composerValue()).toBe("[image-1]");
+    expect(composerValue()).toBe("[image-1] ");
     await act(async () => {
       useSessions.setState({
         sessions: [
@@ -539,7 +539,7 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
     expect(messages.some((m) => m.kind === "user")).toBe(false);
     expect(useSessions.getState().inTurn["s1"]).toBeUndefined();
     // THE DRAFT IS LEFT ALONE — the user must not lose their text.
-    expect(composerValue()).toBe("[image-1]");
+    expect(composerValue()).toBe("[image-1] ");
   });
 
   it("THE TWO CAUSES ARE DISTINGUISHABLE AT THIS SITE — one session says (a), the twin says (b)", async () => {
@@ -621,7 +621,7 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
     seedLiveSessionWithImages();
     render(<ChatStream />);
     pasteToComposer([png("s.png", 1)]);
-    expect(composerValue()).toBe("[image-1]");
+    expect(composerValue()).toBe("[image-1] ");
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
     await flush();
@@ -671,7 +671,7 @@ describe("useChatPromptDispatch — send() forks to the prompt queue while the c
     useSessions.getState().beginTurn("s1");
     render(<ChatStream />);
     pasteToComposer([png("s.png", 1)]);
-    expect(composerValue()).toBe("[image-1]");
+    expect(composerValue()).toBe("[image-1] ");
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
     expect(sendPrompt).not.toHaveBeenCalled();
     expect(queue()).toHaveLength(1);
@@ -917,7 +917,7 @@ describe("useChatPromptDispatch — the resume arm's re-derived marker guard", (
       [new File([new Uint8Array([1, 2, 3])], "s.png", { type: "image/png" })],
     );
     expect(composerThumbs()).toEqual(["s.png"]);
-    expect(composerValue()).toBe("[image-1]");
+    expect(composerValue()).toBe("[image-1] ");
 
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
@@ -937,7 +937,7 @@ describe("useChatPromptDispatch — the resume arm's re-derived marker guard", (
     // No user row: the refusal consumed nothing.
     expect(messages.some((m) => m.kind === "user")).toBe(false);
     // THE DRAFT IS LEFT ALONE, and so is the staged attachment.
-    expect(composerValue()).toBe("[image-1]");
+    expect(composerValue()).toBe("[image-1] ");
     expect(composerThumbs()).toEqual(["s.png"]);
   });
 });

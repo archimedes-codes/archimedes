@@ -89,7 +89,7 @@ function removeEdits(
   survivors: readonly MarkerSpan[],
 ): MarkerEdit[] {
   return [
-    { ...seamAwareRange(draft, doomed), replacement: "" },
+    { ...seamAwareRange(draft, doomed, survivors), replacement: "" },
     ...survivors.map((s) => ({
       start: s.start,
       end: s.end,
@@ -641,6 +641,75 @@ describe("seamAwareRange", () => {
       start: 4,
       end: 14,
     });
+  });
+
+  test("rule 7: deleting the only marker after prose consumes the staging trailing space", () => {
+    // The caret append shape: `insertAtCaret` prepends a separator before the
+    // marker and appends one after it when the draft ends. Removing the only
+    // marker must therefore remove both staging spaces, not just the marker.
+    const draft = "tail [image-1] ";
+    const spans = recordBatch([], "tail ".length, 1, 1);
+    expect(
+      applyMarkerEdits(
+        draft,
+        removeEdits(draft, spans[0]!, removeMarker(spans, 1)),
+      ),
+    ).toBe("tail");
+  });
+
+  test("rule 7: deleting the last of two markers preserves the survivor's trailing space", () => {
+    // The staging insert appends a space after the batch, so the final marker is
+    // followed by whitespace even though another marker survives before it.
+    const draft = "[image-1] [image-2] ";
+    const spans = recordBatch([], 0, 1, 2);
+    const survivors = removeMarker(spans, 2);
+    const rewritten = applyMarkerEdits(
+      draft,
+      removeEdits(draft, spans[1]!, survivors),
+    );
+    expect(rewritten).toBe("[image-1] ");
+  });
+
+  test("rule 7: prose between markers means the survivor does not own the trailing space", () => {
+    // The markers were staged in separate batches with prose typed between them.
+    // The earlier survivor is before the deletion, but it is not adjacent to the
+    // deleted marker's separator, so the staging space at the end goes too.
+    const draft = "prose [image-1] and [image-2] ";
+    const spans = recordBatch(
+      recordBatch([], "prose ".length, 1, 1),
+      draft.indexOf("[image-2]"),
+      2,
+      1,
+    );
+    const survivors = removeMarker(spans, 2);
+    expect(
+      applyMarkerEdits(
+        draft,
+        removeEdits(draft, spans[1]!, survivors),
+      ),
+    ).toBe("prose [image-1] and");
+  });
+
+  test("rule 7: deleting the only marker consumes its surrounding spaces", () => {
+    const draft = "[image-1] ";
+    const spans = recordBatch([], 0, 1, 1);
+    expect(
+      applyMarkerEdits(
+        draft,
+        removeEdits(draft, spans[0]!, removeMarker(spans, 1)),
+      ),
+    ).toBe("");
+  });
+
+  test("rule 7: marker-shaped prose is not a surviving marker", () => {
+    const draft = "look [image-2] [image-3] ";
+    const spans = recordBatch([], 15, 3, 1);
+    expect(
+      applyMarkerEdits(
+        draft,
+        removeEdits(draft, spans[0]!, removeMarker(spans, 3)),
+      ),
+    ).toBe("look [image-2]");
   });
 
   test("rule 7 / branch 3: a marker BETWEEN words keeps exactly ONE of its spaces", () => {

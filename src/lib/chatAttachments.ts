@@ -195,25 +195,43 @@ export function imageMarker(n: number): string {
  * `#3 #2 #1` and the marker→image mapping inverts).
  *
  * A single space is prepended when the character BEFORE the caret is not
- * already whitespace, so a marker never welds itself to a word; at position 0
- * there is no character to separate, so nothing is added. Returns the caret
- * immediately AFTER the inserted text — the caller restores it, because a
- * controlled textarea loses both focus and caret on a programmatic `setDraft`.
+ * already whitespace, so a marker never welds itself to a word; when the marker
+ * is inserted before existing text, a second space is appended and the caret is
+ * restored before it. Typing there therefore stays separated from both the marker
+ * and the existing suffix. At the end of a draft, one trailing space is appended
+ * after the markers. Returns the caret and the index where the inserted markers
+ * start.
  */
 export function insertAtCaret(
   text: string,
   caret: number,
   markers: string,
-): { text: string; caret: number } {
+): { text: string; caret: number; markerStart: number } {
   // Clamp: a stale caret (a draft edited between the read and the insert) must
   // not splice outside the string.
   const at = Math.min(Math.max(caret, 0), text.length);
   const before = text.slice(0, at);
-  const needsSpace = before !== "" && !/\s/.test(before.charAt(before.length - 1));
-  const inserted = needsSpace ? ` ${markers}` : markers;
+  const after = text.slice(at);
+  const needsLeadingSpace =
+    before !== "" && !/\s/.test(before.charAt(before.length - 1));
+  const markerEnd = at + markers.length + (needsLeadingSpace ? 1 : 0);
+  // The restored caret is one character past the marker. When a suffix exists,
+  // ensure whitespace on BOTH sides of it: reuse a run of at least two existing
+  // whitespace characters, add one beside a one-space run, or add two before a
+  // non-whitespace suffix. At end-of-draft, the one trailing space precedes it.
+  const suffixWhitespace = after.match(/^\s*/)?.[0].length ?? 0;
+  const separator = after === ""
+    ? " "
+    : suffixWhitespace === 0
+      ? "  "
+      : suffixWhitespace === 1
+        ? " "
+        : "";
+  const inserted = (needsLeadingSpace ? " " : "") + markers + separator;
   return {
-    text: before + inserted + text.slice(at),
-    caret: at + inserted.length,
+    text: before + inserted + after,
+    caret: markerEnd + 1,
+    markerStart: at + (needsLeadingSpace ? 1 : 0),
   };
 }
 

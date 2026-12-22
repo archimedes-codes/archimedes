@@ -434,7 +434,11 @@ export function applyMarkerEdits(text: string, edits: readonly MarkerEdit[]): st
  *  - NO space at either boundary of the draft, or where there was no separator to
  *    begin with — otherwise the deletion leaves a leading or trailing blank behind.
  */
-export function seamAwareRange(text: string, span: MarkerSpan): { start: number; end: number } {
+export function seamAwareRange(
+  text: string,
+  span: MarkerSpan,
+  survivors: readonly MarkerSpan[] = [],
+): { start: number; end: number } {
   // Carry pass 1 EXACTLY, which means covering both FULL space runs rather than
   // one space per side. The shipped function trims the left run entirely
   // (`left.replace(/ +$/, "")`) and consumes the right run entirely (`while
@@ -451,7 +455,11 @@ export function seamAwareRange(text: string, span: MarkerSpan): { start: number;
   while (end < text.length && text.charAt(end) === " ") end++;
   const hadRight = end !== span.end;
   const atStart = start === 0;
-  const atEnd = end === text.length;
+  // Only a surviving marker immediately before the deletion's left space run
+  // owns that separator. An earlier marker separated by prose does not: its
+  // presence must not preserve a trailing staging space.
+  const hasMarkerBefore = survivors.some((survivor) => survivor.end === start);
+  const atEnd = end === text.length && (!hasMarkerBefore || !hadRight);
   const hadSeparator = hadLeft || hadRight;
   // One space survives the seam only when the marker sat BETWEEN words; at either
   // boundary of the draft the exposed blank goes with it, and where there was no

@@ -9,7 +9,60 @@ describe("SidePaneGitSection", () => {
     resetStores();
   });
 
-  it("renders branch, worktree badge, total +N/-M, and staged/unstaged/untracked breakdown", async () => {
+  it("renders the worktree name above the branch when the repo is a linked worktree", async () => {
+    const fetchSummary = vi.fn().mockResolvedValue({
+      branch: "feat/sidebar-polish",
+      isWorktree: true,
+      worktreeName: "wt-sidebar",
+      staged: { additions: 0, deletions: 0, files: 0 },
+      unstaged: { additions: 0, deletions: 0, files: 0 },
+      untracked: 0,
+    });
+
+    render(
+      <SidePaneGitSection
+        cwd="/tmp/wt-sidebar"
+        sessionId="s-1"
+        fetchSummary={fetchSummary}
+      />,
+    );
+
+    const worktree = await screen.findByTestId("side-pane-git-worktree-name");
+    const branch = screen.getByTestId("side-pane-git-branch");
+    expect(worktree.textContent).toBe("wt-sidebar");
+    expect(worktree.compareDocumentPosition(branch)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+  });
+
+  it.each([null, ""])(
+    "falls back to a worktree indication when worktreeName is %s",
+    async (worktreeName) => {
+      const fetchSummary = vi.fn().mockResolvedValue({
+        branch: "feat/sidebar-polish",
+        isWorktree: true,
+        worktreeName,
+        staged: { additions: 0, deletions: 0, files: 0 },
+        unstaged: { additions: 0, deletions: 0, files: 0 },
+        untracked: 0,
+      });
+
+      render(
+        <SidePaneGitSection
+          cwd="/tmp/linked-worktree"
+          sessionId="s-1"
+          fetchSummary={fetchSummary}
+        />,
+      );
+
+      const worktree = await screen.findByTestId("side-pane-git-worktree-name");
+      expect(worktree.textContent).toBe("worktree");
+      expect(worktree.getAttribute("title")).toBe("Git worktree");
+      expect(screen.getByTestId("side-pane-git-branch")).toBeTruthy();
+    },
+  );
+
+  it("renders branch, worktree name, total +N/-M, and staged/unstaged/untracked breakdown", async () => {
     const summary: GitSummary = {
       branch: "feat/sidebar-polish",
       isWorktree: true,
@@ -34,7 +87,9 @@ describe("SidePaneGitSection", () => {
     expect(screen.getByTestId("side-pane-git-branch").textContent).toBe(
       "feat/sidebar-polish",
     );
-    expect(screen.getByTestId("side-pane-git-worktree-badge")).toBeTruthy();
+    expect(screen.getByTestId("side-pane-git-worktree-name").textContent).toBe(
+      "wt-sidebar",
+    );
     expect(screen.getByTestId("side-pane-git-totals").textContent).toBe(
       "+55-47",
     );
@@ -44,7 +99,7 @@ describe("SidePaneGitSection", () => {
     expect(breakdown.textContent).toContain("1 untracked");
   });
 
-  it("renders Clean when repo has no changes and hides worktree badge on main checkout", async () => {
+  it("renders Clean when repo has no changes and hides the worktree row on a main checkout", async () => {
     const fetchSummary = vi.fn().mockResolvedValue({
       branch: "main",
       isWorktree: false,
@@ -66,7 +121,7 @@ describe("SidePaneGitSection", () => {
       expect(screen.getByTestId("side-pane-git")).toBeTruthy();
     });
     expect(screen.getByText("Clean")).toBeTruthy();
-    expect(screen.queryByTestId("side-pane-git-worktree-badge")).toBeNull();
+    expect(screen.queryByTestId("side-pane-git-worktree-name")).toBeNull();
     expect(screen.queryByTestId("side-pane-git-breakdown")).toBeNull();
   });
 

@@ -15,7 +15,7 @@ export interface SidePaneGitSectionProps {
 
 /**
  * Compact git status summary for the right-hand inspector (`SidePane`):
- * - Current branch name, plus a `worktree` badge when the Space is a linked git worktree.
+ * - Worktree name above the current branch name when the Space is a linked git worktree.
  * - Total line delta (`+N -M`) across staged + unstaged changes.
  * - Staged, modified (unstaged), and untracked breakdown when non-zero.
  *
@@ -96,38 +96,35 @@ export function SidePaneGitSection({
       className="flex flex-col gap-1.5 rounded-2xl border border-card-border bg-panel/70 px-3 py-2.5"
     >
       <div className="flex min-w-0 items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5">
-          {summary.isWorktree ? (
-            <GitForkIcon
-              className="size-3.5 shrink-0 text-primary"
-              aria-hidden="true"
-            />
-          ) : (
+        <div className="flex min-w-0 flex-col gap-0.5">
+          {summary.isWorktree && (
+            <div className="flex min-w-0 items-center gap-1.5">
+              <GitForkIcon
+                className="size-3.5 shrink-0 text-primary"
+                aria-hidden="true"
+              />
+              <span
+                data-testid="side-pane-git-worktree-name"
+                title={summary.worktreeName || "Git worktree"}
+                className="min-w-0 truncate font-mono text-ui-xs font-medium text-foreground-subtle"
+              >
+                {summary.worktreeName || "worktree"}
+              </span>
+            </div>
+          )}
+          <div className="flex min-w-0 items-center gap-1.5">
             <GitBranchIcon
               className="size-3.5 shrink-0 text-foreground-subtle"
               aria-hidden="true"
             />
-          )}
-          <span
-            data-testid="side-pane-git-branch"
-            title={
-              summary.isWorktree && summary.worktreeName
-                ? `${summary.branch} (worktree: ${summary.worktreeName})`
-                : summary.branch
-            }
-            className="min-w-0 truncate font-mono text-ui-sm font-medium text-foreground"
-          >
-            {summary.branch}
-          </span>
-          {summary.isWorktree && (
             <span
-              data-testid="side-pane-git-worktree-badge"
-              title={summary.worktreeName ?? "Git worktree"}
-              className="shrink-0 rounded-full bg-m3-primary-container px-2 py-0.5 text-ui-xs font-medium text-m3-on-primary-container"
+              data-testid="side-pane-git-branch"
+              title={summary.branch}
+              className="min-w-0 truncate font-mono text-ui-sm font-medium text-foreground"
             >
-              worktree
+              {summary.branch}
             </span>
-          )}
+          </div>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {totalAdditions > 0 || totalDeletions > 0 ? (

@@ -88,7 +88,7 @@ export function renumberQueuedPromptText(
   const survivors = removeMarker(reconciled, removedAt);
   return applyMarkerEdits(text, [
     // The deleted marker's range, extended over its seam.
-    { ...seamAwareRange(text, doomed), replacement: "" },
+    { ...seamAwareRange(text, doomed, survivors), replacement: "" },
     // Every survivor above the removed one, renumbered. Their ranges are the
     // MARKER ALONE: seam-extending them would walk into the separator the doomed
     // span's own extended range claims, the two would overlap, and the overlap
