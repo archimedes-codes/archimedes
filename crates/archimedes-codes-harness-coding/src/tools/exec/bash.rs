@@ -411,26 +411,34 @@ pub async fn exec_bash(ctx: &ToolCtx, params: &Value) -> ToolResult {
         false,
     );
 
-    // The note goes into the text the MODEL reads: a `null` exit code on
-    // the wire is invisible to it, and "unknown — check before re-running"
-    // is exactly the thing it must not have to guess.
+    // (issue #79 residual (a)) translate cmd's bare "Input redirection is not supported" into
+    // the documented no-console-input policy. The diagnostic is computed from the CAPTURED
+    // output (`out`), NOT from the receipt text — a receipt's bounded excerpt may not contain
+    // cmd's sentence, and keying the diagnostic on the receipt would silently disable it for
+    // every large-output run. PURE — see the unit test.
+    let diagnostic = cmd_input_redirection_diagnostic(&String::from_utf8_lossy(&out));
+
+    // Compose the model-facing text in the intended order: diagnostic (if any) + receipt
+    // (or captured text) + exit note (if any). The diagnostic leads because it is the FIRST
+    // thing the model reads; the receipt (or full captured text) follows; the exit note —
+    // which explains an outcome the bare exit code cannot — comes last.
     let mut text = match &receipt {
         Some(r) => r.text.clone(),
         None => String::from_utf8_lossy(&out).into_owned(),
     };
-    // (issue #79 residual (a)) translate cmd's bare "Input redirection is not supported" into
-    // the documented no-console-input policy BEFORE the report note: the sentence they see
-    // now carries the cause and the workaround. PURE — see the unit test.
-    if let Some(diagnostic) = cmd_input_redirection_diagnostic(&text) {
-        // The diagnostic leads (it is the FIRST thing the model reads) and the captured text is
-        // KEPT, never replaced. The newline after the diagnostic is what makes it a LINE rather
-        // than a prefix glued onto cmd's sentence (pinned by
+    if let Some(diagnostic) = diagnostic {
+        // The diagnostic leads (it is the FIRST thing the model reads) and the captured text
+        // (or the receipt) is KEPT, never replaced. The newline after the diagnostic is what
+        // makes it a LINE rather than a prefix glued onto cmd's sentence (pinned by
         // `a_run_whose_text_carries_the_cmd_redirect_error_gets_the_diagnostic_as_its_first_line`).
         // Built by re-assignment rather than `insert_str(0, …)` + an index-based insert: no byte
         // index is computed, so a non-ASCII character in the diagnostic could never panic on a
         // char boundary.
         text = format!("{diagnostic}\n{text}\n");
     }
+    // The note goes into the text the MODEL reads: a `null` exit code on
+    // the wire is invisible to it, and "unknown — check before re-running"
+    // is exactly the thing it must not have to guess.
     if let Some(note) = note {
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');

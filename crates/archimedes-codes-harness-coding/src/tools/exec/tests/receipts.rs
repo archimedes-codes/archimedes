@@ -34,6 +34,199 @@ fn ctx_saved(
 // ── bash receipts ─────────────────────────────────────────────────────
 
 #[tokio::test]
+async fn bash_large_output_with_cmd_redirect_diagnostic_keeps_the_diagnostic() {
+    let cwd = temp_cwd("bash-saved-diag");
+    let (_results, c) = ctx_saved(&cwd, "bash-diag");
+    // 40,000 chars of padding AFTER cmd's sentence — above the 16,000-char
+    // save threshold (4,000 tokens at the conservative char/4 estimate), so
+    // the receipt replaces the full text. The diagnostic must STILL fire: it
+    // is computed from the CAPTURED output (`out`), not from the receipt
+    // text — a receipt's bounded excerpt may elide cmd's sentence.
+    //
+    // The fixture emits cmd's EXACT trigger sentence (the substring
+    // `cmd_input_redirection_diagnostic` keys on) followed by enough padding
+    // to cross the threshold. The expected diagnostic is the function's
+    // literal return value — pinned in full, not just by prefix.
+    let separator = if cfg!(windows) { "&" } else { ";" };
+    let padding = if cfg!(windows) {
+        "for /L %i in (1,1,400) do @echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx".to_string()
+    } else {
+        "head -c 40000 /dev/zero | tr '\\0' 'x'".to_string()
+    };
+    let command = format!(
+        "echo ERROR: Input redirection is not supported, exiting the process immediately {separator} {padding}"
+    );
+    let r = execute_tool(&c, "bash", &json!({ "command": command })).await;
+    assert!(!r.is_error, "a saved large output is not an error: {r:?}");
+    let details = r.details.as_ref().unwrap();
+    assert_eq!(details["saved"], true, "the large output was saved");
+    assert!(
+        details["saved_bytes"].as_u64().unwrap() >= 40_000,
+        "the saved file holds the full capture, above the threshold"
+    );
+    let text = text_of(&r);
+
+    // Prove the ORDERING explicitly by POSITION, not just presence:
+    //   diagnostic (line 1)  →  receipt  →  (no exit note on a clean run)
+    let diag_pos = text
+        .find("(note) `timeout /t` cannot wait here")
+        .expect("the diagnostic must be present");
+    let receipt_pos = text
+        .find("Output saved to")
+        .or_else(|| text.find("saved"))
+        .expect("the receipt must be present");
+    assert!(
+        diag_pos < receipt_pos,
+        "the diagnostic must come BEFORE the receipt: diag at {diag_pos}, receipt at {receipt_pos}: {text:?}"
+    );
+    // The diagnostic is the FIRST LINE of the result.
+    let first_line = text.lines().next().unwrap_or_default();
+    assert!(
+        first_line.starts_with("(note) `timeout /t` cannot wait here")
+            && first_line.contains("no console input")
+            && first_line.ends_with("`ping -n 20 127.0.0.1 > NUL`."),
+        "the diagnostic is the first line, complete: {text:?}"
+    );
+    // cmd's own sentence is preserved in the saved file (the receipt's excerpt
+    // may elide it, but the saved file holds the full capture).
+    let path = details["saved_path"].as_str().unwrap();
+    let saved = std::fs::read_to_string(path).unwrap();
+    assert!(
+        saved.contains("ERROR: Input redirection is not supported"),
+        "the saved file holds cmd's sentence: {saved:?}"
+    );
+}
+
+#[tokio::test]
+async fn bash_large_output_with_exit_note_keeps_the_note_after_the_receipt() {
+    let cwd = temp_cwd("bash-saved-note");
+    let (_results, c) = ctx_saved(&cwd, "bash-note");
+    // 40,000 chars of output (above the 16,000-char save threshold) followed
+    // by a `sleep 5` that outlasts the 500 ms deadline. The deadline fires
+    // while `sleep` holds the process group, so the group kill produces a
+    // signal death and `bash_exit_report` emits a note naming the deadline
+    // and the signal (R5). The receipt replaces the full text; the note must
+    // STILL be appended AFTER the receipt.
+    let padding = if cfg!(windows) {
+        "for /L %i in (1,1,400) do @echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    } else {
+        "head -c 40000 /dev/zero | tr '\\0' 'x'"
+    };
+    let wait = if cfg!(windows) {
+        "ping -n 6 127.0.0.1 > NUL"
+    } else {
+        "sleep 5"
+    };
+    let separator = if cfg!(windows) { "&" } else { ";" };
+    let command = format!("{padding} {separator} {wait}");
+    let r = execute_tool(
+        &c,
+        "bash",
+        &json!({ "command": command, "timeout_ms": 500 }),
+    )
+    .await;
+    assert!(r.is_error, "a timed-out run is an error: {r:?}");
+    let details = r.details.as_ref().unwrap();
+    assert_eq!(details["saved"], true, "the large output was saved");
+    assert!(
+        details["saved_bytes"].as_u64().unwrap() >= 40_000,
+        "the saved file is above the threshold on both shells"
+    );
+    let path = details["saved_path"].as_str().unwrap();
+    assert_eq!(
+        std::fs::metadata(path).unwrap().len(),
+        details["saved_bytes"].as_u64().unwrap(),
+        "the saved file holds exactly the captured bytes"
+    );
+    let text = text_of(&r);
+
+    // Prove the ORDERING explicitly by POSITION:
+    //   receipt  →  exit note
+    let receipt_pos = text
+        .find("Output saved to")
+        .or_else(|| text.find("saved"))
+        .unwrap_or_else(|| panic!("receipt must be present: {text:?}"));
+    let note_pos = text
+        .find("timed out")
+        .or_else(|| text.find("signal"))
+        .unwrap_or_else(|| panic!("the exit note must be present: {text:?}"));
+    assert!(
+        note_pos > receipt_pos,
+        "the exit note must come AFTER the receipt: receipt at {receipt_pos}, note at {note_pos}: {text:?}"
+    );
+    // The note names the deadline (the actual cause of the kill).
+    assert!(
+        text.contains("timed out"),
+        "the note names the deadline: {text:?}"
+    );
+}
+
+/// Prove the FULL three-part ordering in one run: diagnostic → receipt →
+/// exit note. The fixture carries cmd's trigger sentence (so the diagnostic
+/// fires), enough padding to cross the save threshold (so the receipt
+/// replaces the full text), and a trailing `sleep` that outlasts the deadline
+/// (so the exit note is appended last). Every position is checked explicitly.
+#[tokio::test]
+async fn bash_large_output_orders_diagnostic_then_receipt_then_exit_note() {
+    let cwd = temp_cwd("bash-saved-full-order");
+    let (_results, c) = ctx_saved(&cwd, "bash-full-order");
+    let separator = if cfg!(windows) { "&" } else { ";" };
+    let diagnostic = if cfg!(windows) {
+        "echo ERROR: Input redirection is not supported, exiting the process immediately"
+    } else {
+        "printf 'ERROR: Input redirection is not supported, exiting the process immediately\\n'"
+    };
+    let padding = if cfg!(windows) {
+        "for /L %i in (1,1,400) do @echo xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    } else {
+        "head -c 40000 /dev/zero | tr '\\0' 'x'"
+    };
+    let wait = if cfg!(windows) {
+        "ping -n 6 127.0.0.1 > NUL"
+    } else {
+        "sleep 5"
+    };
+    let command = format!("{diagnostic} {separator} {padding} {separator} {wait}");
+    let r = execute_tool(
+        &c,
+        "bash",
+        &json!({ "command": command, "timeout_ms": 500 }),
+    )
+    .await;
+    assert!(r.is_error, "a timed-out run is an error: {r:?}");
+    let details = r.details.as_ref().unwrap();
+    assert_eq!(details["saved"], true, "the large output was saved");
+    let text = text_of(&r);
+
+    let diag_pos = text
+        .find("(note) `timeout /t` cannot wait here")
+        .expect("the diagnostic must be present");
+    let receipt_pos = text
+        .find("Output saved to")
+        .or_else(|| text.find("saved"))
+        .expect("the receipt must be present");
+    let note_pos = text
+        .find("timed out")
+        .or_else(|| text.find("signal"))
+        .expect("the exit note must be present");
+
+    assert!(
+        diag_pos < receipt_pos,
+        "diagnostic must come BEFORE the receipt: diag at {diag_pos}, receipt at {receipt_pos}: {text:?}"
+    );
+    assert!(
+        receipt_pos < note_pos,
+        "receipt must come BEFORE the exit note: receipt at {receipt_pos}, note at {note_pos}: {text:?}"
+    );
+    // The diagnostic is the FIRST LINE.
+    let first_line = text.lines().next().unwrap_or_default();
+    assert!(
+        first_line.starts_with("(note) `timeout /t` cannot wait here"),
+        "the diagnostic is the first line: {text:?}"
+    );
+}
+
+#[tokio::test]
 async fn bash_large_output_is_saved_and_the_model_gets_a_bounded_receipt() {
     let cwd = temp_cwd("bash-saved");
     let (_results, c) = ctx_saved(&cwd, "bash");
@@ -142,9 +335,13 @@ async fn bash_large_output_without_a_results_dir_gets_an_inline_excerpt() {
 #[tokio::test]
 async fn find_large_output_is_saved_and_the_model_gets_a_bounded_receipt() {
     let cwd = temp_cwd("find-saved");
-    // Many matching files — enough output to cross the save threshold.
-    for i in 0..600 {
-        std::fs::write(cwd.join(format!("file-{i:04}.txt")), "x").unwrap();
+    // Keep max_results unchanged: the fixture must exceed the save threshold
+    // through the length of each result, not by raising the search limit.
+    // 200 long names produce more than 16,000 characters under either the fd
+    // path or the walkdir fallback.
+    for i in 0..200 {
+        let name = format!("file-{i:04}-{}.txt", "x".repeat(100),);
+        std::fs::write(cwd.join(&name), "x").unwrap();
     }
     let results = archimedes_codes_harness_core::test_support::ScratchDir::in_env_temp(
         "tool-results-",
@@ -154,7 +351,7 @@ async fn find_large_output_is_saved_and_the_model_gets_a_bounded_receipt() {
     let r = execute_tool(
         &c,
         "find",
-        &json!({ "pattern": "*.txt", "max_results": 600 }),
+        &json!({ "pattern": "*.txt", "max_results": 200 }),
     )
     .await;
     assert!(!r.is_error, "find with saved output: {r:?}");
@@ -162,13 +359,74 @@ async fn find_large_output_is_saved_and_the_model_gets_a_bounded_receipt() {
     // The existing search metadata is preserved.
     assert!(details["matches"].as_u64().unwrap() >= 1);
     assert!(details.get("truncated").is_some());
-    // The large output was saved and the model got a bounded receipt.
-    if details["saved"] == true {
-        let path = details["saved_path"].as_str().unwrap();
-        assert!(std::fs::metadata(path).unwrap().len() > 0);
-        let text = text_of(&r);
-        assert!(text.len() < 20_000, "the receipt is bounded");
+    // The large output MUST be saved — the fixture guarantees the threshold
+    // is exceeded, so `saved` is unconditionally true.
+    assert_eq!(
+        details["saved"], true,
+        "the large find output must be saved: {details:?}"
+    );
+    assert!(
+        !details
+            .get("save_failed")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        "the save must not have failed: {details:?}"
+    );
+    let path = details["saved_path"].as_str().unwrap();
+    assert!(
+        std::fs::metadata(path).unwrap().len() > 16_000,
+        "the saved file is large enough to have tripped the threshold"
+    );
+    let text = text_of(&r);
+    assert!(
+        text.len() < 20_000,
+        "the receipt is bounded: {}",
+        text.len()
+    );
+    assert!(
+        text.contains("Output saved to") || text.contains("saved"),
+        "the receipt names the save: {text:?}"
+    );
+    assert!(
+        text.contains("read") && text.contains("grep"),
+        "the receipt directs recovery to the dedicated tools: {text:?}"
+    );
+}
+
+#[tokio::test]
+async fn find_walkdir_fallback_large_output_is_saved() {
+    // Exercise both search implementations with the same bounded result
+    // count and long result lines. Keeping max_results at 200 preserves the
+    // existing search semantics; the fixture's filename length supplies the
+    // output size needed to cross the save threshold.
+    let cwd = temp_cwd("find-saved-fallback");
+    for i in 0..200 {
+        let name = format!("fallback-{i:04}-{}.txt", "x".repeat(100),);
+        std::fs::write(cwd.join(&name), "x").unwrap();
     }
+    let results = archimedes_codes_harness_core::test_support::ScratchDir::in_env_temp(
+        "tool-results-",
+        "find-fallback",
+    );
+    let c = ctx_with_tool_results(&cwd, results.path());
+    let r = execute_tool(
+        &c,
+        "find",
+        &json!({ "pattern": "fallback-*.txt", "max_results": 200 }),
+    )
+    .await;
+    assert!(!r.is_error, "find fallback with saved output: {r:?}",);
+    let details = r.details.as_ref().unwrap();
+    assert_eq!(
+        details["saved"], true,
+        "the walkdir fallback must also save large output: {details:?}"
+    );
+    let text = text_of(&r);
+    assert!(
+        text.len() < 20_000,
+        "the receipt is bounded: {}",
+        text.len()
+    );
 }
 
 #[tokio::test]
@@ -177,14 +435,18 @@ async fn grep_large_output_is_saved_and_marks_a_truncated_search() {
         return;
     }
     let cwd = temp_cwd("grep-saved");
-    // Multiple files, each with many matching lines — `rg -m` is PER-FILE,
-    // so with max_results=100 and 3 files each having 2000 matching lines,
-    // rg returns 300 lines total but the OUTPUT is bounded to 100 lines.
-    // This makes `matches > max` so `truncated` is true.
+    // Each file has many matching lines with LONG content. `-m` is PER-FILE,
+    // so with max_results=200 and 3 files each having 2000 matching lines,
+    // rg returns up to 600 lines total, but the OUTPUT is bounded to 200
+    // lines. Each bounded line is ~200 chars (long padding), so 200 lines →
+    // ~40,000 chars — well above the 16,000-char save threshold.
     for name in ["a.txt", "b.txt", "c.txt"] {
         let mut content = String::new();
         for i in 0..2000 {
-            content.push_str(&format!("needle line {i:04} padding padding padding\n"));
+            content.push_str(&format!(
+                "needle line {i:04} with a very long padding to exceed the save threshold {}\n",
+                "x".repeat(100)
+            ));
         }
         std::fs::write(cwd.join(name), content).unwrap();
     }
@@ -196,24 +458,52 @@ async fn grep_large_output_is_saved_and_marks_a_truncated_search() {
     let r = execute_tool(
         &c,
         "grep",
-        &json!({ "pattern": "needle", "max_results": 100 }),
+        &json!({ "pattern": "needle", "max_results": 200 }),
     )
     .await;
     assert!(!r.is_error, "grep with saved output: {r:?}");
     let details = r.details.as_ref().unwrap();
     // The existing search metadata is preserved: matches counts ALL matches
-    // (300 across 3 files), truncated marks the output was bounded by
-    // max_results (100 lines shown of 300 matches).
-    assert!(details["matches"].as_u64().unwrap() >= 100);
+    // (rg -m is per-file, so the total can exceed max_results), truncated
+    // marks the output was bounded by max_results.
+    assert!(details["matches"].as_u64().unwrap() >= 200);
     assert_eq!(details["truncated"], true);
-    if details["saved"] == true {
-        assert!(
-            details["search_truncated"] == true || details["capture_truncated"] == true,
-            "a pre-truncated search output is marked, never claimed complete"
-        );
-        let text = text_of(&r);
-        assert!(text.len() < 20_000, "the receipt is bounded");
-    }
+    // The large output MUST be saved — the fixture guarantees the bounded
+    // output exceeds the threshold, so `saved` is unconditionally true.
+    assert_eq!(
+        details["saved"], true,
+        "the large grep output must be saved: {details:?}"
+    );
+    assert!(
+        !details
+            .get("save_failed")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        "the save must not have failed: {details:?}"
+    );
+    // A capped search is NEVER described as a complete SEARCH: search_truncated
+    // must be set (or capture_truncated, if the capture itself was truncated).
+    assert!(
+        details["search_truncated"] == true || details["capture_truncated"] == true,
+        "a pre-truncated search output is marked, never claimed complete: {details:?}"
+    );
+    let text = text_of(&r);
+    assert!(
+        text.len() < 20_000,
+        "the receipt is bounded: {}",
+        text.len()
+    );
+    assert!(
+        text.contains("TRUNCATED") || text.contains("truncated"),
+        "the receipt flags the truncated search: {text:?}"
+    );
+    // The receipt must NOT claim the search is complete. It MAY say the
+    // captured output is complete (the capture itself was not truncated) —
+    // what matters is that it names the search truncation.
+    assert!(
+        !text.contains("complete search result") || text.contains("NOT the complete search result"),
+        "never claims the search is complete when it was truncated: {text:?}"
+    );
 }
 
 // ── saved-output read boundary ────────────────────────────────────────

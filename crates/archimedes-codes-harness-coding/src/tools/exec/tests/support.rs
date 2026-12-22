@@ -69,9 +69,14 @@ pub(crate) fn ctx_policy(cwd: &Path, policy: crate::policy::FilePolicy) -> ToolC
 /// root. `tool_results_dir` is the RESOLVED session-specific directory
 /// (`<app_data_dir>/tool-results/<session-id>/`), NOT the parent.
 pub(crate) fn ctx_with_tool_results(cwd: &Path, dir: &Path) -> ToolCtx {
+    // Production hands the executor a resolved session directory. Mirror that
+    // shape in the fixture: raw temp paths can contain a system symlink (for
+    // example `/var` on macOS), which must not be mistaken for the fixture's
+    // own symlink-escape case.
+    let resolved = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
     ToolCtx {
-        tool_results_dir: Some(dir.to_path_buf()),
-        boundary: vec![cwd.to_path_buf(), dir.to_path_buf()],
+        tool_results_dir: Some(resolved.clone()),
+        boundary: vec![cwd.to_path_buf(), resolved],
         ..ctx(cwd)
     }
 }

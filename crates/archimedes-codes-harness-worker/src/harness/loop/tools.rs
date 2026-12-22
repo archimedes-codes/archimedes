@@ -484,25 +484,313 @@ impl AgentLoop {
     /// dispatch (setter pattern, no new positional parameter).
     ///
     /// ONLY this session directory is added — never the parent `tool-results/`
-    /// root. The directory is canonicalized with symlink-escape rejection; an
-    /// uncanonicalizable path is not added (fail closed). Sandboxed Bash is
-    /// NOT granted saved-output access — recovery uses `read`/`grep`.
+    /// root. The directory is CREATED (owner-only modes where supported) if
+    /// missing, then canonicalized with symlink-escape rejection. An
+    /// uncanonicalizable or symlinked path is not added (fail closed).
+    /// Sandboxed Bash is NOT granted saved-output access — recovery uses
+    /// `read`/`grep`.
+    ///
+    /// The directory is created HERE (not lazily in `write_unique`) so that
+    /// the boundary and the save path agree: if the directory cannot be
+    /// created and canonicalized safely, `tool_results_dir` stays `None` and
+    /// the receipt policy falls back to a bounded inline excerpt. This
+    /// prevents the inconsistent state where `write_unique` later creates a
+    /// directory that is NOT in the read boundary — producing a saved file
+    /// that `read`/`grep` cannot recover.
     ///
     /// `None` leaves the boundary unchanged and the receipt policy falls back
     /// to a bounded inline excerpt (the fixture / old-envelope posture).
     pub fn set_tool_results_dir(&mut self, dir: Option<std::path::PathBuf>) {
-        let canonical = dir.and_then(|d| {
-            let canon = d.canonicalize().ok()?;
-            if canon != d {
-                return None;
-            }
-            Some(canon)
-        });
+        let canonical = dir.and_then(|d| resolve_tool_results_dir(&d));
         if let Some(ref c) = canonical {
             if !self.permissions.read_boundary.contains(c) {
                 self.permissions.read_boundary.push(c.clone());
             }
         }
         self.permissions.tool_results_dir = canonical;
+    }
+}
+
+/// Resolve a tool-results directory to a canonical, symlink-safe path.
+///
+/// SECURITY ORDER (fail closed at every step — no write occurs through an
+/// untrusted symlinked ancestor):
+///
+/// 1. Make the path absolute and normalize `.`/`..` lexically (no filesystem
+///    access — `canonicalize()` would follow symlinks and is NOT safe here).
+/// 2. Walk UP from the target to find the nearest EXISTING ancestor. That
+///    ancestor must not itself be a symlink (`symlink_metadata` does not
+///    follow links). Canonicalize the ancestor and require the canonical
+///    form to equal the lexical form — if any ancestor of the ancestor is a
+///    symlink, the paths differ and we reject.
+/// 3. For every component between the existing ancestor and the target,
+///    verify it does not exist OR exists and is not a symlink. If any
+///    existing component is a symlink, reject — we must not create the
+///    missing directories through it.
+/// 4. ONLY NOW create the missing directories (owner-only modes).
+/// 5. Re-canonicalize the full path and require it to equal the lexical
+///    form. If it differs, a symlink was introduced — reject.
+///
+/// Returns `None` on any failure (fail closed: the caller leaves
+/// `tool_results_dir` unset and the receipt policy falls back to a bounded
+/// inline excerpt).
+fn resolve_tool_results_dir(d: &std::path::Path) -> Option<std::path::PathBuf> {
+    // Step 1: absolute + lexical normalization of `.` and `..`.
+    let absolute = if d.is_absolute() {
+        d.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(d)
+    };
+    let normalized = normalize_lexically(&absolute);
+
+    // Step 2: find the nearest existing ancestor, collecting the missing
+    // components on the way up.
+    let mut ancestor = normalized.clone();
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        match ancestor.symlink_metadata() {
+            Ok(meta) => {
+                // The ancestor exists and must NOT be a symlink itself.
+                if meta.file_type().is_symlink() {
+                    return None;
+                }
+                // Canonicalize the ancestor. Since we verified it is not a
+                // symlink, this is safe — but we still require the canonical
+                // form to match, which detects symlinked ancestors ABOVE it.
+                let canon = ancestor.canonicalize().ok()?;
+                if canon != ancestor {
+                    return None;
+                }
+                break;
+            }
+            Err(_) => {
+                // Does not exist — pop it and record the component name.
+                let name = ancestor.file_name()?.to_os_string();
+                if !ancestor.pop() {
+                    return None; // reached filesystem root with nothing existing
+                }
+                missing.push(name);
+            }
+        }
+    }
+
+    // Step 3: verify every existing component between the ancestor and the
+    // target is not a symlink. Walk DOWN from the ancestor, re-building the
+    // path component by component.
+    let mut current = ancestor.clone();
+    for name in missing.iter().rev() {
+        current.push(name);
+        if let Ok(meta) = current.symlink_metadata() {
+            if meta.file_type().is_symlink() {
+                // An existing component is a symlink — we must not create
+                // anything through it.
+                return None;
+            }
+        }
+        // If it doesn't exist, that's fine — we'll create it below.
+    }
+
+    // Step 4: create the missing directories (owner-only where supported).
+    // At this point we have verified no existing component is a symlink, so
+    // create_dir_all cannot be tricked into writing through one.
+    create_owner_dir_for_tool_results(&normalized).ok()?;
+
+    // Step 5: re-canonicalize the full path and require it to match the
+    // lexical form exactly. Any difference means a symlink was introduced
+    // (e.g. a race) — reject.
+    let canon = normalized.canonicalize().ok()?;
+    if canon != normalized {
+        return None;
+    }
+    Some(canon)
+}
+
+/// Normalize a path lexically: resolve `.` and `..` components WITHOUT
+/// touching the filesystem. This is safe to call on paths that may not
+/// exist and does not follow symlinks.
+fn normalize_lexically(p: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let mut out = std::path::PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Create a directory (and parents) with owner-only permissions where
+/// supported, for the session's tool-results directory. Shares the
+/// owner-only mode policy with `saved_outputs::create_owner_dir`.
+///
+/// CALLER CONTRACT: the caller must have already verified (via
+/// [`resolve_tool_results_dir`]) that no existing ancestor or component of
+/// `dir` is a symlink. Calling this directly on an untrusted path can write
+/// through a symlinked ancestor.
+fn create_owner_dir_for_tool_results(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Best-effort: chmod the leaf dir to owner-only. Failure to chmod is
+        // not fatal (the dir may be shared), but the FILE mode is still 0600.
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> archimedes_codes_harness_core::test_support::ScratchDir {
+        // Use a canonical temp root: on macOS the raw `temp_dir()` can contain
+        // the system `/var` symlink, which is unrelated to the fixture under
+        // test and would otherwise make the resolver reject before it reaches
+        // the intended leaf or ancestor link.
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .expect("the temporary directory exists");
+        archimedes_codes_harness_core::test_support::ScratchDir::in_dir(
+            &base,
+            "tool-results-test-",
+            tag,
+        )
+        .expect("a scratch directory can be created below the canonical temp root")
+    }
+
+    #[test]
+    fn resolve_creates_a_nonexistent_directory_and_returns_canonical_path() {
+        let base = scratch("nonexistent");
+        let target = base.path().join("tool-results").join("session-abc");
+        assert!(!target.exists(), "the target must not exist yet");
+
+        let resolved = resolve_tool_results_dir(&target).expect("should resolve");
+        assert!(target.exists(), "the directory was created");
+        assert_eq!(resolved, target.canonicalize().unwrap());
+        // The resolved path equals the lexical path (no symlinks involved).
+        assert_eq!(resolved, target);
+    }
+
+    #[test]
+    fn resolve_existing_real_directory_returns_its_canonical_form() {
+        let base = scratch("existing");
+        let target = base.path().join("session-abc");
+        std::fs::create_dir_all(&target).unwrap();
+        let resolved = resolve_tool_results_dir(&target).expect("should resolve");
+        assert_eq!(resolved, target.canonicalize().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_rejects_a_symlinked_leaf() {
+        let base = scratch("symlink-leaf");
+        let real = base.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = base.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        assert!(
+            resolve_tool_results_dir(&link).is_none(),
+            "a symlinked leaf must be rejected (fail closed)"
+        );
+        // The real directory was NOT modified and no directory was created
+        // through the symlink.
+        assert!(!real.join("session-abc").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_rejects_a_symlinked_ancestor_and_creates_nothing_through_it() {
+        let base = scratch("symlink-ancestor");
+        let real_parent = base.path().join("real-parent");
+        std::fs::create_dir_all(&real_parent).unwrap();
+        let link_parent = base.path().join("link-parent");
+        std::os::unix::fs::symlink(&real_parent, &link_parent).unwrap();
+        let target = link_parent.join("session-abc");
+
+        assert!(
+            resolve_tool_results_dir(&target).is_none(),
+            "a symlinked ancestor must be rejected — we must not create \
+             directories through it"
+        );
+        // CRITICAL: the directory must NOT have been created through the
+        // symlink (i.e. under real-parent).
+        assert!(
+            !real_parent.join("session-abc").exists(),
+            "no directory was created through the symlinked ancestor"
+        );
+        assert!(!target.exists(), "the target was never created");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_rejects_a_symlinked_intermediate_component() {
+        let base = scratch("symlink-intermediate");
+        // base/real/session exists; base/link -> base/real
+        let real = base.path().join("real");
+        std::fs::create_dir_all(real.join("session-abc")).unwrap();
+        let link = base.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // target goes THROUGH the symlinked intermediate: link/session-xyz
+        let target = link.join("session-xyz");
+
+        assert!(
+            resolve_tool_results_dir(&target).is_none(),
+            "a symlinked intermediate component must be rejected"
+        );
+        assert!(
+            !real.join("session-xyz").exists(),
+            "nothing was created through the symlink"
+        );
+    }
+
+    #[test]
+    fn resolve_handles_dotdot_and_dot_lexically() {
+        let base = scratch("dotdot");
+        let target = base
+            .path()
+            .join("a")
+            .join("..")
+            .join("b")
+            .join(".")
+            .join("session-abc");
+        // The lexical path normalizes to base/b/session-abc.
+        let resolved = resolve_tool_results_dir(&target).expect("should resolve");
+        let expected = base.path().join("b").join("session-abc");
+        assert!(expected.exists(), "the normalized directory was created");
+        assert_eq!(resolved, expected.canonicalize().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_sets_owner_only_mode_on_created_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = scratch("mode");
+        let target = base.path().join("session-abc");
+        let _ = resolve_tool_results_dir(&target).expect("should resolve");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode & 0o077,
+            0,
+            "group/other have no permissions on the tool-results dir: {mode:o}"
+        );
+    }
+
+    #[test]
+    fn create_owner_dir_for_tool_results_creates_parents() {
+        let base = scratch("parents");
+        let nested = base.path().join("a").join("b").join("c");
+        assert!(!nested.exists());
+        let result = create_owner_dir_for_tool_results(&nested);
+        assert!(
+            result.is_ok(),
+            "create_dir_all should create parents: {result:?}"
+        );
+        assert!(nested.exists(), "the nested directory now exists");
     }
 }

@@ -75,8 +75,17 @@ pub fn save_or_receipt(
 
     let (text, details) = match &saved_path {
         Some(path) => {
-            let completeness = if capture_truncated || search_truncated {
+            // Distinguish the two truncation causes honestly. `capture_truncated`
+            // means the executor's 100 KiB capture ceiling was hit — the saved
+            // file holds only a PREFIX of what the process produced. `search_truncated`
+            // means the tool's own `max_results`/`-m` behaviour bounded the output
+            // BEFORE saving — the capture itself is complete; the SEARCH is not.
+            // Conflating them into one "capture was TRUNCATED" sentence misleads
+            // the model about which half is missing.
+            let completeness = if capture_truncated {
                 "The capture was TRUNCATED before saving: the saved file holds only the captured prefix and is NOT the complete output."
+            } else if search_truncated {
+                "The search output was TRUNCATED by max_results before saving: the saved file holds the complete captured output, but it is NOT the complete search result."
             } else {
                 "The saved file holds the complete captured output."
             };
@@ -126,21 +135,22 @@ pub fn save_or_receipt(
 /// The directory is created (owner-only modes where supported) if missing.
 /// The file name carries a counter + pid so concurrent savers never collide;
 /// `create_new(true)` makes any collision an error rather than an overwrite.
+///
+/// RACE NOTE (reviewer TOCTOU): the `symlink_metadata` pre-check on the target
+/// path is a TOCTOU-vulnerable check — an attacker could swap in a symlink
+/// between the check and the `open()` call. The REAL race defense is
+/// `create_new(true)` (O_EXCL on Unix): the open either creates a NEW file
+/// atomically or fails with `AlreadyExists`. A symlink planted between the
+/// pre-check and the open would cause `create_new` to fail (the path exists),
+/// not to be followed. The pre-check is a fast-path optimization, NOT a
+/// complete race defense — the O_EXCL semantics are what actually prevent
+/// following a planted symlink. Do not rely on the pre-check alone.
 fn write_unique(dir: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
     // Reject a symlinked output DIRECTORY BEFORE creating anything: a
-    // pre-existing symlink at `dir` must never be followed. Check with
-    // `symlink_metadata` (which does NOT follow links) before
-    // `create_dir_all` (which would silently follow one).
-    if dir
-        .symlink_metadata()
-        .map(|m| m.file_type().is_symlink())
-        .unwrap_or(false)
-    {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "refusing a symlinked output directory",
-        ));
-    }
+    // pre-existing symlink at `dir` must never be followed. Check every
+    // existing component, not just the leaf: `create_dir_all` follows a
+    // symlinked ancestor when it creates the missing directories below it.
+    reject_symlinked_ancestors(dir)?;
     create_owner_dir(dir)?;
     for attempt in 0u32..1000 {
         let name = format!("output-{}-{attempt}.txt", std::process::id());
@@ -179,6 +189,30 @@ fn write_unique(dir: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
     ))
 }
 
+/// Reject a symlink anywhere in `dir`'s existing path before `create_dir_all`.
+///
+/// `create_dir_all` follows a symlinked ancestor while creating missing
+/// components. Walking from the filesystem root down, and using
+/// `symlink_metadata` (which does not follow links), makes that write-through
+/// impossible without changing the normal creation path.
+fn reject_symlinked_ancestors(dir: &Path) -> std::io::Result<()> {
+    let mut current = PathBuf::new();
+    for component in dir.components() {
+        current.push(component.as_os_str());
+        if current
+            .symlink_metadata()
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "refusing a symlinked output directory or ancestor",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Create `dir` (and parents) with owner-only permissions where supported.
 fn create_owner_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
@@ -195,6 +229,17 @@ fn create_owner_dir(dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(prefix: &str, tag: &str) -> archimedes_codes_harness_core::test_support::ScratchDir {
+        // `in_env_temp` preserves the raw spelling of `temp_dir()`. On macOS
+        // that can include the system `/var` symlink, while these tests need a
+        // canonical root so only the fixture's own link is rejected.
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .expect("the temporary directory exists");
+        archimedes_codes_harness_core::test_support::ScratchDir::in_dir(&base, prefix, tag)
+            .expect("a scratch directory can be created below the canonical temp root")
+    }
 
     fn big_output() -> Vec<u8> {
         // ~40,000 chars — well above the 4,000-token (16,000-char) threshold.
@@ -224,10 +269,7 @@ mod tests {
 
     #[test]
     fn save_writes_a_unique_file_and_returns_a_bounded_receipt() {
-        let dir = archimedes_codes_harness_core::test_support::ScratchDir::in_env_temp(
-            "saved-outputs-",
-            "save",
-        );
+        let dir = scratch("saved-outputs-", "save");
         let out =
             save_or_receipt(Some(dir.path()), &big_output(), false, false).expect("a receipt");
         assert!(out.details["saved"].as_bool().unwrap());
@@ -251,10 +293,7 @@ mod tests {
 
     #[test]
     fn capture_truncated_is_marked_and_never_claimed_complete() {
-        let dir = archimedes_codes_harness_core::test_support::ScratchDir::in_env_temp(
-            "saved-outputs-",
-            "trunc",
-        );
+        let dir = scratch("saved-outputs-", "trunc");
         let out = save_or_receipt(Some(dir.path()), &big_output(), true, false).expect("a receipt");
         assert_eq!(out.details["capture_truncated"], true);
         assert!(
@@ -270,15 +309,26 @@ mod tests {
 
     #[test]
     fn search_truncated_is_marked_without_claiming_a_complete_search() {
-        let dir = archimedes_codes_harness_core::test_support::ScratchDir::in_env_temp(
-            "saved-outputs-",
-            "search-trunc",
-        );
+        let dir = scratch("saved-outputs-", "search-trunc");
         let out = save_or_receipt(Some(dir.path()), &big_output(), false, true).expect("a receipt");
         assert_eq!(out.details["search_truncated"], true);
         assert!(
             out.text.contains("TRUNCATED"),
             "the receipt flags the pre-truncated search output"
+        );
+        // The capture itself was NOT truncated (capture_truncated=false), so
+        // the receipt must NOT say "the capture was TRUNCATED". It should say
+        // the SEARCH was truncated and correctly distinguish that from the
+        // capture being complete.
+        assert!(
+            !out.text.contains("The capture was TRUNCATED"),
+            "the capture was NOT truncated — the receipt must not claim it was: {}",
+            out.text
+        );
+        assert!(
+            out.text.contains("NOT the complete search result"),
+            "the receipt names the search truncation explicitly: {}",
+            out.text
         );
     }
 
@@ -286,10 +336,7 @@ mod tests {
     fn a_symlinked_output_directory_is_rejected() {
         #[cfg(unix)]
         {
-            let base = archimedes_codes_harness_core::test_support::ScratchDir::in_env_temp(
-                "saved-outputs-",
-                "symlink",
-            );
+            let base = scratch("saved-outputs-", "symlink");
             let real = base.path().join("real");
             std::fs::create_dir_all(&real).unwrap();
             let link = base.path().join("link");
@@ -301,14 +348,26 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_output_ancestor_is_rejected_before_creating_anything() {
+        let base = scratch("saved-outputs-", "symlink-ancestor");
+        let real = base.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = base.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let target = link.join("missing").join("session");
+
+        assert!(write_unique(&target, b"data").is_err());
+        assert!(!real.join("missing").exists());
+        assert!(!target.exists());
+    }
+
     #[test]
     fn a_symlinked_output_file_is_rejected() {
         #[cfg(unix)]
         {
-            let dir = archimedes_codes_harness_core::test_support::ScratchDir::in_env_temp(
-                "saved-outputs-",
-                "symlink-file",
-            );
+            let dir = scratch("saved-outputs-", "symlink-file");
             // Pre-create the exact name the first attempt would use.
             let target = dir
                 .path()
@@ -332,10 +391,7 @@ mod tests {
     #[test]
     fn saved_file_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = archimedes_codes_harness_core::test_support::ScratchDir::in_env_temp(
-            "saved-outputs-",
-            "modes",
-        );
+        let dir = scratch("saved-outputs-", "modes");
         let out =
             save_or_receipt(Some(dir.path()), &big_output(), false, false).expect("a receipt");
         let path = PathBuf::from(out.details["saved_path"].as_str().unwrap());
