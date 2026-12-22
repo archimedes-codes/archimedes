@@ -27,8 +27,10 @@ pub const SAVE_THRESHOLD_TOKENS: usize = 4_000;
 pub const EXCERPT_BUDGET_TOKENS: usize = 2_000;
 
 /// The omission marker between the head and the tail of an excerpt. It is a
-/// single line so the receipt reads as "middle elided" at a glance.
-pub const OMISSION_MARKER: &str = "\n… [middle omitted; full output saved] …\n";
+/// single line so the receipt reads as "middle elided" at a glance. It is
+/// deliberately neutral about storage: saved and unsaved receipts share the
+/// same excerpt, so it must not claim that a full copy was saved.
+pub const OMISSION_MARKER: &str = "\n… [middle omitted] …\n";
 
 /// The conservative token estimate for a byte slice: characters / 4,
 /// rounded UP so the estimate never under-reports. Invalid UTF-8 bytes count
@@ -124,7 +126,14 @@ mod tests {
         // 40,000 chars — far over the 8,000-char visible budget.
         let big = "x".repeat(40_000);
         let out = head_tail_excerpt(big.as_bytes());
-        assert!(out.contains("omitted"), "the excerpt names the omission");
+        assert!(
+            out.contains("[middle omitted]"),
+            "the excerpt names the omission"
+        );
+        assert!(
+            !out.contains("full output saved"),
+            "the excerpt must not claim that the full output was saved"
+        );
         // The visible characters stay within the budget (plus the marker).
         // Strip the marker first, then count the content characters.
         let content = out.replace(OMISSION_MARKER, "");

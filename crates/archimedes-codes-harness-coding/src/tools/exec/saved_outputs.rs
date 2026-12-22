@@ -41,6 +41,47 @@ pub struct SavedOutput {
     pub details: Value,
 }
 
+/// Build the completeness disclosure shared by saved and fallback receipts.
+///
+/// `capture_truncated` means the executor's capture ceiling was hit, so only
+/// a prefix was captured. `search_truncated` means the tool's own
+/// `max_results`/`-m` behaviour bounded the output before saving; that is a
+/// different cause and must not be conflated with capture truncation.
+fn completeness(capture_truncated: bool, search_truncated: bool, saved: bool) -> String {
+    if saved {
+        // Keep the saved-path wording stable: capture truncation takes
+        // precedence, while search truncation is called out separately when
+        // the capture itself is complete.
+        if capture_truncated {
+            return "The capture was TRUNCATED before saving: the saved file holds only the captured prefix and is NOT the complete output.".to_string();
+        }
+        if search_truncated {
+            return "The search output was TRUNCATED by max_results before saving: the saved file holds the complete captured output, but it is NOT the complete search result.".to_string();
+        }
+        return "The saved file holds the complete captured output.".to_string();
+    }
+
+    // A fallback excerpt is bounded even when the capture was complete, so it
+    // must never be described as the complete captured output. Disclose each
+    // truncation cause independently; a capture-ceiling failure can also hide
+    // a search that was already limited by max_results.
+    let mut disclosures = Vec::new();
+    if capture_truncated {
+        disclosures.push(
+            "The capture was TRUNCATED before saving: only the captured prefix is available, and the bounded excerpt is NOT the complete output.",
+        );
+    }
+    if search_truncated {
+        disclosures.push(
+            "The search output was TRUNCATED by max_results before saving: the captured output was complete, but the bounded excerpt is NOT the complete search result.",
+        );
+    }
+    if !disclosures.is_empty() {
+        return disclosures.join(" ");
+    }
+    "The captured output was complete, but only a bounded excerpt is shown because the full output was not saved.".to_string()
+}
+
 /// Save `bytes` under `dir` and build the bounded receipt the model sees.
 ///
 /// `capture_truncated` tells the receipt whether the capture itself hit the
@@ -75,20 +116,7 @@ pub fn save_or_receipt(
 
     let (text, details) = match &saved_path {
         Some(path) => {
-            // Distinguish the two truncation causes honestly. `capture_truncated`
-            // means the executor's 100 KiB capture ceiling was hit — the saved
-            // file holds only a PREFIX of what the process produced. `search_truncated`
-            // means the tool's own `max_results`/`-m` behaviour bounded the output
-            // BEFORE saving — the capture itself is complete; the SEARCH is not.
-            // Conflating them into one "capture was TRUNCATED" sentence misleads
-            // the model about which half is missing.
-            let completeness = if capture_truncated {
-                "The capture was TRUNCATED before saving: the saved file holds only the captured prefix and is NOT the complete output."
-            } else if search_truncated {
-                "The search output was TRUNCATED by max_results before saving: the saved file holds the complete captured output, but it is NOT the complete search result."
-            } else {
-                "The saved file holds the complete captured output."
-            };
+            let completeness = completeness(capture_truncated, search_truncated, true);
             let text = format!(
                 "Output saved to {} ({saved_bytes} bytes). {completeness}\n\n{excerpt}\n{RECOVERY_INSTRUCTION}",
                 path.display()
@@ -109,8 +137,9 @@ pub fn save_or_receipt(
                 None => "no session tool-results directory is configured",
                 Some(_) => "the save could not be completed safely",
             };
+            let completeness = completeness(capture_truncated, search_truncated, false);
             let text = format!(
-                "Could not save the large output: {reason}. Here is a bounded excerpt ({saved_bytes} bytes captured):\n\n{excerpt}\n{RECOVERY_INSTRUCTION}"
+                "Could not save the large output: {reason}. The full output was not saved and is unavailable. Re-running may be necessary if the missing output is needed. Here is a bounded excerpt ({saved_bytes} bytes captured). {completeness}\n\n{excerpt}"
             );
             let mut details = json!({
                 "saved": false,
@@ -259,11 +288,91 @@ mod tests {
         assert!(out.details["saved_path"].is_null());
         assert!(out.text.contains("Could not save"));
         assert!(out.text.contains("bounded excerpt"));
+        // Without a saved file there is nothing to read or grep: the fallback
+        // must say the full output is unavailable rather than directing the
+        // model to a nonexistent saved path.
+        assert!(
+            out.text.contains("full output was not saved"),
+            "the fallback states that nothing was saved: {}",
+            out.text
+        );
+        assert!(
+            out.text.contains("unavailable"),
+            "the fallback says the full output is unavailable: {}",
+            out.text
+        );
+        assert!(
+            out.text.contains("Re-running may be necessary"),
+            "the fallback does not rule out re-running: {}",
+            out.text
+        );
+        assert!(
+            !out.text.contains("full output saved"),
+            "the fallback excerpt must not claim that the full output was saved: {}",
+            out.text
+        );
+        assert!(
+            !out.text.contains(RECOVERY_INSTRUCTION),
+            "no recovery path is invented for a nonexistent saved file: {}",
+            out.text
+        );
         // The excerpt is bounded, not the full 40,000 chars.
         assert!(
             out.text.len() < 20_000,
             "receipt is bounded: {}",
             out.text.len()
+        );
+    }
+
+    #[test]
+    fn unsaved_fallback_discloses_capture_truncation() {
+        let out = save_or_receipt(None, &big_output(), true, false).expect("a receipt");
+        assert_eq!(out.details["capture_truncated"], true);
+        assert_eq!(out.details["save_failed"], true);
+        assert!(out.details["saved_path"].is_null());
+        assert!(
+            out.text.contains("captured prefix"),
+            "the fallback distinguishes capture-prefix truncation: {}",
+            out.text
+        );
+        assert!(
+            out.text.contains("TRUNCATED"),
+            "the fallback flags capture truncation: {}",
+            out.text
+        );
+        assert!(
+            !out.text.contains(RECOVERY_INSTRUCTION),
+            "capture truncation does not make recovery to a nonexistent file valid: {}",
+            out.text
+        );
+    }
+
+    #[test]
+    fn unsaved_fallback_discloses_search_truncation() {
+        let out = save_or_receipt(None, &big_output(), false, true).expect("a receipt");
+        assert_eq!(out.details["search_truncated"], true);
+        assert_eq!(out.details["capture_truncated"], false);
+        assert_eq!(out.details["save_failed"], true);
+        assert!(out.details["saved_path"].is_null());
+        assert!(
+            out.text.contains("max_results"),
+            "the fallback names search max_results truncation: {}",
+            out.text
+        );
+        assert!(
+            out.text.contains("NOT the complete search result"),
+            "the fallback says the search result is incomplete: {}",
+            out.text
+        );
+        assert!(
+            !out.text.contains("The capture was TRUNCATED"),
+            "search truncation is not misreported as capture truncation: {}",
+            out.text
+        );
+        assert!(
+            !out.text.contains(RECOVERY_INSTRUCTION),
+            "search truncation does not make recovery to a nonexistent file valid: {}",
+            out.text
         );
     }
 
@@ -328,6 +437,48 @@ mod tests {
         assert!(
             out.text.contains("NOT the complete search result"),
             "the receipt names the search truncation explicitly: {}",
+            out.text
+        );
+    }
+
+    #[test]
+    fn unsaved_fallback_discloses_both_truncation_causes() {
+        let out = save_or_receipt(None, &big_output(), true, true).expect("a receipt");
+        assert_eq!(out.details["capture_truncated"], true);
+        assert_eq!(out.details["search_truncated"], true);
+        assert_eq!(out.details["save_failed"], true);
+        assert!(out.details["saved_path"].is_null());
+        assert!(
+            out.text.contains("captured prefix"),
+            "capture-prefix truncation is disclosed: {}",
+            out.text
+        );
+        assert!(
+            out.text.contains("NOT the complete search result"),
+            "search max_results truncation is disclosed independently: {}",
+            out.text
+        );
+        assert!(
+            !out.text.contains(RECOVERY_INSTRUCTION),
+            "neither truncation flag justifies recovery from a nonexistent path: {}",
+            out.text
+        );
+    }
+
+    #[test]
+    fn saved_capture_truncation_keeps_the_saved_path_recovery_route() {
+        let dir = scratch("saved-outputs-", "trunc-recovery");
+        let out = save_or_receipt(Some(dir.path()), &big_output(), true, true).expect("a receipt");
+        assert_eq!(out.details["saved"], true);
+        assert!(out.details["saved_path"].is_string());
+        assert!(
+            out.text.contains(RECOVERY_INSTRUCTION),
+            "a real saved path retains the dedicated read/grep recovery route: {}",
+            out.text
+        );
+        assert!(
+            out.text.contains("captured prefix"),
+            "capture truncation takes precedence in the saved receipt: {}",
             out.text
         );
     }
