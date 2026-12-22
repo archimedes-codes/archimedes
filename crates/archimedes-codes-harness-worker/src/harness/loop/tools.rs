@@ -534,6 +534,15 @@ impl AgentLoop {
 /// Returns `None` on any failure (fail closed: the caller leaves
 /// `tool_results_dir` unset and the receipt policy falls back to a bounded
 /// inline excerpt).
+///
+/// WINDOWS VERBATIM PREFIX: `canonicalize()` on Windows returns paths with
+/// the `\\?\` prefix (e.g. `\\?\C:\Users\…`), while the lexical forms
+/// (`normalized`, `ancestor`) are ordinary paths (`C:\Users\…`). A raw
+/// `canon != lexical` comparison would therefore ALWAYS differ on Windows,
+/// rejecting every legitimate directory. [`canonical_paths_equal`] strips
+/// the verbatim prefix from the canonical side before comparing, so the
+/// symlink-detection semantics (differ ⇒ symlinked ancestor ⇒ reject) are
+/// preserved on every platform.
 fn resolve_tool_results_dir(d: &std::path::Path) -> Option<std::path::PathBuf> {
     // Step 1: absolute + lexical normalization of `.` and `..`.
     let absolute = if d.is_absolute() {
@@ -558,7 +567,7 @@ fn resolve_tool_results_dir(d: &std::path::Path) -> Option<std::path::PathBuf> {
                 // symlink, this is safe — but we still require the canonical
                 // form to match, which detects symlinked ancestors ABOVE it.
                 let canon = ancestor.canonicalize().ok()?;
-                if canon != ancestor {
+                if !canonical_paths_equal(&canon, &ancestor) {
                     return None;
                 }
                 break;
@@ -599,10 +608,46 @@ fn resolve_tool_results_dir(d: &std::path::Path) -> Option<std::path::PathBuf> {
     // lexical form exactly. Any difference means a symlink was introduced
     // (e.g. a race) — reject.
     let canon = normalized.canonicalize().ok()?;
-    if canon != normalized {
+    if !canonical_paths_equal(&canon, &normalized) {
         return None;
     }
     Some(canon)
+}
+
+/// Compare a canonicalized path against a lexical form, tolerating the
+/// Windows verbatim (`\\?\`) prefix that `canonicalize()` prepends.
+///
+/// On Windows, `Path::canonicalize()` returns verbatim paths
+/// (`\\?\C:\Users\…`, `\\?\UNC\server\share\…`) while the lexical forms
+/// built by `normalize_lexically` are ordinary (`C:\Users\…`,
+/// `\\server\share\…`). A raw `==` would report a difference on EVERY
+/// Windows path, turning the symlink check into a permanent rejection.
+/// Strip the verbatim prefix from the canonical side's string form before
+/// comparing. On Unix the prefix never appears and this is a plain
+/// equality check.
+fn canonical_paths_equal(canon: &std::path::Path, lexical: &std::path::Path) -> bool {
+    if canon == lexical {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let canon_str = canon.to_string_lossy();
+        // Strip the verbatim prefix: `\\?\` for drive paths,
+        // `\\?\UNC\` for UNC paths (which maps to `\\`).
+        let stripped = canon_str
+            .strip_prefix("\\\\?\\UNC\\")
+            .map(|rest| format!("\\\\{rest}"))
+            .or_else(|| canon_str.strip_prefix("\\\\?\\").map(str::to_string));
+        match stripped {
+            Some(s) => lexical.to_string_lossy() == s,
+            None => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (canon, lexical);
+        false
+    }
 }
 
 /// Normalize a path lexically: resolve `.` and `..` components WITHOUT
@@ -792,5 +837,57 @@ mod tests {
             "create_dir_all should create parents: {result:?}"
         );
         assert!(nested.exists(), "the nested directory now exists");
+    }
+
+    // ── canonical_paths_equal: Windows verbatim prefix tolerance ───────
+
+    #[test]
+    fn canonical_paths_equal_plain_equality_on_all_platforms() {
+        let p = std::path::PathBuf::from("/tmp/foo");
+        assert!(canonical_paths_equal(&p, &p));
+    }
+
+    #[test]
+    fn canonical_paths_equal_difference_is_not_tolerated() {
+        // A genuine difference (symlink, different directory) must still
+        // be detected — the tolerance is ONLY for the verbatim prefix.
+        let a = std::path::PathBuf::from("/tmp/real");
+        let b = std::path::PathBuf::from("/tmp/link");
+        assert!(!canonical_paths_equal(&a, &b));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_paths_equal_strips_the_verbatim_prefix() {
+        // Windows canonicalize() returns \\?\C:\… while the lexical form
+        // is C:\…. The comparison must tolerate that difference.
+        let canon = std::path::PathBuf::from("\\\\?\\C:\\Users\\test\\dir");
+        let lexical = std::path::PathBuf::from("C:\\Users\\test\\dir");
+        assert!(
+            canonical_paths_equal(&canon, &lexical),
+            "the verbatim prefix must be stripped before comparing"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_paths_equal_strips_the_verbatim_unc_prefix() {
+        let canon = std::path::PathBuf::from("\\\\?\\UNC\\server\\share\\dir");
+        let lexical = std::path::PathBuf::from("\\\\server\\share\\dir");
+        assert!(
+            canonical_paths_equal(&canon, &lexical),
+            "the UNC verbatim prefix must map to \\\\"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_paths_equal_still_rejects_a_real_difference_on_windows() {
+        let canon = std::path::PathBuf::from("\\\\?\\C:\\Users\\test\\real");
+        let lexical = std::path::PathBuf::from("C:\\Users\\test\\link");
+        assert!(
+            !canonical_paths_equal(&canon, &lexical),
+            "a genuine path difference must still be detected"
+        );
     }
 }

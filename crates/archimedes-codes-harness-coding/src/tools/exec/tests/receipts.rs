@@ -546,9 +546,18 @@ async fn current_session_saved_outputs_are_readable_under_sandboxed_reads() {
 async fn sibling_session_saved_outputs_are_denied() {
     use crate::policy::{AccessPolicy, FilePolicy};
     let cwd = temp_cwd("t4-sibling-cwd");
-    let parent = cwd.parent().unwrap().to_path_buf();
-    let mine = parent.join("tool-results").join("session-a");
-    let sibling = parent.join("tool-results").join("session-b");
+    // The parent must be a ScratchDir-OWNED directory, not `cwd.parent()`:
+    // `temp_cwd` mints directly under the env temp root, so `cwd.parent()` IS
+    // that root (`/tmp` on Linux) and joining `tool-results` onto it would
+    // mint an UNGUARDED `/tmp/tool-results/` — the exact leak the temp-dir
+    // census guards against (#96). A ScratchDir here owns the whole
+    // `tool-results/` tree and removes it on drop.
+    let parent = archimedes_codes_harness_core::test_support::ScratchDir::in_env_temp(
+        "t4-sibling-",
+        "parent",
+    );
+    let mine = parent.path().join("tool-results").join("session-a");
+    let sibling = parent.path().join("tool-results").join("session-b");
     std::fs::create_dir_all(&mine).unwrap();
     std::fs::create_dir_all(&sibling).unwrap();
     std::fs::write(sibling.join("output-1.txt"), "SIBLING").unwrap();
@@ -578,7 +587,7 @@ async fn sibling_session_saved_outputs_are_denied() {
     let r = execute_tool(
         &c,
         "read",
-        &json!({ "path": parent.join("tool-results").display().to_string() }),
+        &json!({ "path": parent.path().join("tool-results").display().to_string() }),
     )
     .await;
     assert!(r.is_error, "the parent tool-results dir is not readable");

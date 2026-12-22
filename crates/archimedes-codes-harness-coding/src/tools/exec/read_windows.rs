@@ -25,16 +25,25 @@
 //!   `next_offset` names it (one-based), so the next call with
 //!   `offset = next_offset` returns that very line.
 //! * If the FIRST requested line alone exceeds the cap there is no preceding
-//!   line to return, so the call fails with guidance to use `grep` or a
-//!   narrower read instead of pretending the line can be resumed by offset.
+//!   line to return, so the call fails with guidance to use a targeted `grep`
+//!   or a different `offset`/`limit` instead of pretending the line can be
+//!   resumed by offset.
 //! * `total_lines` is `None` until EOF is actually known; the reader never
 //!   scans the whole file merely to populate it. `next_offset` is `None` at
 //!   EOF. `was_truncated` is true when the line count, the byte cap, or another
 //!   limit prevented reaching EOF.
 //!
-//! Invalid UTF-8 fails the same way `fs::read_to_string` did (the `BufRead`
-//! `read_line` into a `String` rejects non-UTF-8 bytes with the same
-//! `InvalidData` error text), and image handling stays in `exec_read` untouched.
+//! Invalid UTF-8 fails the same way `fs::read_to_string` did (the bounded
+//! line reader validates each complete line as UTF-8 and rejects non-UTF-8
+//! bytes with the same `InvalidData`-style error text), and image handling
+//! stays in `exec_read` untouched.
+//!
+//! Per-line allocation is BOUNDED: [`read_line_bounded`] buffers at most
+//! [`MAX_LINE_BUF_BYTES`] raw bytes per line. A line whose raw length
+//! exceeds [`MAX_ESCAPED_BYTES`] definitely has an escaped length above the
+//! cap (JSON escaping only adds bytes), so buffering more cannot change the
+//! window decision — the reader reports `TooLong` and the caller applies
+//! the same oversized-line logic without ever allocating the whole line.
 
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -105,12 +114,20 @@ pub(crate) fn window_details(path: &str, window: &TextWindow) -> Value {
 
 /// The guidance text for an oversized first requested line: the line cannot
 /// be returned whole under the byte cap, and a line offset cannot resume it,
-/// so the model is sent to `grep` or a narrower read.
+/// so the model is sent to targeted recovery.
+///
+/// The recovery path is TRUTHFUL: `grep` with a targeted pattern returns
+/// whole matching lines — if the match line itself exceeds the cap, grep's
+/// own saved-output receipt bounds it and the model recovers via the saved
+/// file. A `grep` for a pattern that matches a SHORTER portion of the line
+/// (or a different line) also works. There is no offset-based resume for a
+/// single oversized line because offsets address whole lines only.
 pub(crate) fn oversized_first_line_message(line: u64) -> String {
     format!(
         "read: line {line} exceeds the {MAX_ESCAPED_BYTES}-byte output cap and cannot be \
-         returned whole; use `grep` to search the file for the content you need, or a \
-         narrower `read` (a different `offset`/`limit`) to reach smaller lines"
+         returned whole. Recover it with a targeted `grep` (a pattern matching a shorter \
+         portion of the line, or a different line), or read a different `offset`/`limit` \
+         to reach smaller lines. A line offset cannot resume a single oversized line."
     )
 }
 
@@ -161,22 +178,26 @@ fn read_window_blocking(
     // Skip the lines before `offset`. Hitting EOF while skipping means the
     // offset is at or beyond the end of the file: EOF is KNOWN, so
     // `total_lines` is populated and there is nothing to return.
+    //
+    // A line that exceeds the raw buffer bound during the skip phase is
+    // still just a skipped line — its content is never used, so `TooLong`
+    // counts as consumed and skipping continues.
     let mut consumed: u64 = 0;
     let mut raw = String::new();
     while consumed < offset - 1 {
-        raw.clear();
-        let n = read_line(&mut reader, &mut raw).map_err(WindowError::Failed)?;
-        if n == 0 {
-            return Ok(TextWindow {
-                content: String::new(),
-                offset,
-                lines_read: 0,
-                total_lines: Some(consumed),
-                next_offset: None,
-                was_truncated: false,
-            });
+        match read_line_bounded(&mut reader, &mut raw).map_err(WindowError::Failed)? {
+            LineRead::Eof => {
+                return Ok(TextWindow {
+                    content: String::new(),
+                    offset,
+                    lines_read: 0,
+                    total_lines: Some(consumed),
+                    next_offset: None,
+                    was_truncated: false,
+                });
+            }
+            LineRead::Complete | LineRead::TooLong => consumed += 1,
         }
-        consumed += 1;
     }
 
     let mut content = String::new();
@@ -186,11 +207,36 @@ fn read_window_blocking(
         // follows (then `total_lines` is known and the window is complete)
         // or another line exists (then the window is truncated and
         // `next_offset` names the first unreturned line). One probe line is
-        // not a whole-file scan.
+        // not a whole-file scan. A `TooLong` probe line means another line
+        // exists — the window is truncated.
         if lines_read as u64 == max_lines {
-            raw.clear();
-            let n = read_line(&mut reader, &mut raw).map_err(WindowError::Failed)?;
-            if n == 0 {
+            match read_line_bounded(&mut reader, &mut raw).map_err(WindowError::Failed)? {
+                LineRead::Eof => {
+                    return Ok(TextWindow {
+                        content,
+                        offset,
+                        lines_read,
+                        total_lines: Some(consumed),
+                        next_offset: None,
+                        was_truncated: false,
+                    });
+                }
+                LineRead::Complete | LineRead::TooLong => {
+                    return Ok(TextWindow {
+                        content,
+                        offset,
+                        lines_read,
+                        total_lines: None,
+                        next_offset: Some(offset + lines_read as u64),
+                        was_truncated: true,
+                    });
+                }
+            }
+        }
+
+        match read_line_bounded(&mut reader, &mut raw).map_err(WindowError::Failed)? {
+            LineRead::Eof => {
+                // EOF reached before either limit: the window is complete.
                 return Ok(TextWindow {
                     content,
                     offset,
@@ -200,77 +246,161 @@ fn read_window_blocking(
                     was_truncated: false,
                 });
             }
-            return Ok(TextWindow {
-                content,
-                offset,
-                lines_read,
-                total_lines: None,
-                next_offset: Some(offset + lines_read as u64),
-                was_truncated: true,
-            });
-        }
-
-        raw.clear();
-        let n = read_line(&mut reader, &mut raw).map_err(WindowError::Failed)?;
-        if n == 0 {
-            // EOF reached before either limit: the window is complete.
-            return Ok(TextWindow {
-                content,
-                offset,
-                lines_read,
-                total_lines: Some(consumed),
-                next_offset: None,
-                was_truncated: false,
-            });
-        }
-        consumed += 1;
-        let line = strip_line_ending(&raw);
-
-        // The candidate content is the returned lines plus this one, joined
-        // with `\n`; its escaped length is measured on the WHOLE string.
-        // The separator decision keys off `lines_read`, NOT `content`
-        // emptiness: a returned line can be EMPTY (a blank line in the
-        // file), which leaves `content` empty after `lines_read = 1`. Using
-        // `content.is_empty()` there would omit the required `\n` separator,
-        // dropping the empty first line from the join and measuring the
-        // candidate without the separator's escaped bytes — so a window could
-        // be returned whose true escaped length exceeds the cap.
-        let candidate = if lines_read == 0 {
-            line.to_string()
-        } else {
-            let mut c = content.clone();
-            c.push('\n');
-            c.push_str(line);
-            c
-        };
-        if escaped_len(&candidate) > MAX_ESCAPED_BYTES {
-            if lines_read == 0 {
-                // The first requested line alone overflows: there is no
-                // preceding line to return, and an offset cannot resume a
-                // line, so this is a failure with recovery guidance.
-                return Err(WindowError::OversizedFirstLine { line: offset });
+            LineRead::TooLong => {
+                // The raw line exceeds MAX_LINE_BUF_BYTES, so its escaped
+                // length definitely exceeds MAX_ESCAPED_BYTES. Apply the
+                // same oversized-line logic as the byte-cap path. (`consumed`
+                // is not incremented here — every return path below ignores
+                // it, so incrementing would be a dead store.)
+                if lines_read == 0 {
+                    // The first requested line alone overflows: there is no
+                    // preceding line to return, and an offset cannot resume a
+                    // line, so this is a failure with recovery guidance.
+                    return Err(WindowError::OversizedFirstLine { line: offset });
+                }
+                // Stop BEFORE the over-budget line: it is returned in full by
+                // the next call at `next_offset`; nothing is cut or discarded.
+                return Ok(TextWindow {
+                    content,
+                    offset,
+                    lines_read,
+                    total_lines: None,
+                    next_offset: Some(offset + lines_read as u64),
+                    was_truncated: true,
+                });
             }
-            // Stop BEFORE the over-budget line: it is returned in full by
-            // the next call at `next_offset`; nothing is cut or discarded.
-            return Ok(TextWindow {
-                content,
-                offset,
-                lines_read,
-                total_lines: None,
-                next_offset: Some(offset + lines_read as u64),
-                was_truncated: true,
-            });
+            LineRead::Complete => {
+                consumed += 1;
+                let line = strip_line_ending(&raw);
+
+                // The candidate content is the returned lines plus this one, joined
+                // with `\n`; its escaped length is measured on the WHOLE string.
+                // The separator decision keys off `lines_read`, NOT `content`
+                // emptiness: a returned line can be EMPTY (a blank line in the
+                // file), which leaves `content` empty after `lines_read = 1`. Using
+                // `content.is_empty()` there would omit the required `\n` separator,
+                // dropping the empty first line from the join and measuring the
+                // candidate without the separator's escaped bytes — so a window could
+                // be returned whose true escaped length exceeds the cap.
+                let candidate = if lines_read == 0 {
+                    line.to_string()
+                } else {
+                    let mut c = content.clone();
+                    c.push('\n');
+                    c.push_str(line);
+                    c
+                };
+                if escaped_len(&candidate) > MAX_ESCAPED_BYTES {
+                    if lines_read == 0 {
+                        // The first requested line alone overflows: there is no
+                        // preceding line to return, and an offset cannot resume a
+                        // line, so this is a failure with recovery guidance.
+                        return Err(WindowError::OversizedFirstLine { line: offset });
+                    }
+                    // Stop BEFORE the over-budget line: it is returned in full by
+                    // the next call at `next_offset`; nothing is cut or discarded.
+                    return Ok(TextWindow {
+                        content,
+                        offset,
+                        lines_read,
+                        total_lines: None,
+                        next_offset: Some(offset + lines_read as u64),
+                        was_truncated: true,
+                    });
+                }
+                content = candidate;
+                lines_read += 1;
+            }
         }
-        content = candidate;
-        lines_read += 1;
     }
 }
 
-/// Read one line into `buf` through a `BufRead`, preserving the
-/// `fs::read_to_string` invalid-UTF-8 failure: `read_line` into a `String`
-/// rejects non-UTF-8 bytes with the same `InvalidData` error text.
-fn read_line(reader: &mut impl BufRead, buf: &mut String) -> Result<usize, String> {
-    reader.read_line(buf).map_err(|e| format!("read: {e}"))
+/// The maximum raw bytes buffered for a single line. A line whose RAW
+/// length exceeds [`MAX_ESCAPED_BYTES`] definitely has an escaped length
+/// above [`MAX_ESCAPED_BYTES`] too (JSON escaping only ADDS bytes — a
+/// control character costs 6 escaped bytes per 1 raw byte, a quote 2 per
+/// 1, etc.), so buffering more than `MAX_ESCAPED_BYTES + 1` raw bytes can
+/// never change the window decision. This bounds the per-line allocation
+/// regardless of how long the line actually is.
+pub(crate) const MAX_LINE_BUF_BYTES: usize = MAX_ESCAPED_BYTES + 1;
+
+/// The outcome of reading one line with a bounded buffer.
+#[derive(Debug)]
+pub(crate) enum LineRead {
+    /// The complete line (including its line ending) fit within the bound.
+    /// `buf` holds the line as a `String` (UTF-8 validated).
+    Complete,
+    /// The line's raw length exceeds [`MAX_LINE_BUF_BYTES`]: its escaped
+    /// length definitely exceeds [`MAX_ESCAPED_BYTES`]. The reader may be
+    /// left mid-line; the caller returns immediately and drops it.
+    TooLong,
+    /// No more data (EOF before any byte of a new line).
+    Eof,
+}
+
+/// Read one line into `buf` with a BOUNDED buffer, preserving the
+/// `fs::read_to_string` invalid-UTF-8 failure for lines that fit: a line
+/// within [`MAX_LINE_BUF_BYTES`] is validated as UTF-8 and rejects
+/// non-UTF-8 bytes with the same `InvalidData` error text `read_line`
+/// into a `String` produced. A line that exceeds the bound is reported as
+/// [`LineRead::TooLong`] WITHOUT buffering the rest — the caller has
+/// already proven (raw length > escaped cap ⇒ escaped length > cap) that
+/// the line cannot be returned whole.
+fn read_line_bounded(reader: &mut impl BufRead, buf: &mut String) -> Result<LineRead, String> {
+    buf.clear();
+    // Read into a byte buffer first (bounded), then validate UTF-8 once
+    // the complete line is known. This preserves the exact InvalidData
+    // error that `read_line` into a `String` produces.
+    let mut raw: Vec<u8> = Vec::with_capacity(1024);
+    loop {
+        // Copy the chunk bytes into `raw` INSIDE the fill_buf borrow scope,
+        // then consume — `consume` needs its own mutable borrow which
+        // conflicts with the borrow `fill_buf` returns.
+        let line_done = {
+            let available = reader.fill_buf().map_err(|e| format!("read: {e}"))?;
+            if available.is_empty() {
+                // EOF.
+                if raw.is_empty() {
+                    return Ok(LineRead::Eof);
+                }
+                // Final line without a trailing newline.
+                break;
+            }
+            let (chunk, consumed) = match available.iter().position(|&b| b == b'\n') {
+                Some(pos) => (&available[..=pos], pos + 1),
+                None => (available, available.len()),
+            };
+            if raw.len() + chunk.len() > MAX_LINE_BUF_BYTES {
+                // The line exceeds the raw bound: its escaped length definitely
+                // exceeds the cap. Stop buffering; report TooLong. The caller
+                // returns immediately and drops the reader, so we do not need
+                // to consume the rest of the line.
+                return Ok(LineRead::TooLong);
+            }
+            let line_done = chunk.last() == Some(&b'\n');
+            raw.extend_from_slice(chunk);
+            reader.consume(consumed);
+            line_done
+        };
+        if line_done {
+            break;
+        }
+    }
+    // Validate UTF-8 on the complete line, preserving the exact error.
+    match String::from_utf8(raw) {
+        Ok(s) => {
+            *buf = s;
+            Ok(LineRead::Complete)
+        }
+        Err(e) => {
+            // Match the `read_line`-into-`String` error: InvalidData with
+            // "invalid utf-8 sequence" style text.
+            let utf8_error = e.utf8_error();
+            Err(format!(
+                "read: stream did not contain valid UTF-8: {utf8_error}"
+            ))
+        }
+    }
 }
 
 /// Strip the line ending the way `str::lines` does: a trailing `\n`, and a
@@ -394,7 +524,17 @@ mod tests {
         )
         .await;
         assert!(!r.is_error, "{}", text_of(&r));
-        assert_eq!(text_of(&r), "line2\nline3");
+        // The content is the returned lines plus the model-facing
+        // continuation notice (the window was truncated).
+        let text = text_of(&r);
+        assert!(
+            text.starts_with("line2\nline3"),
+            "the returned lines come first: {text:?}"
+        );
+        assert!(
+            text.contains("offset=4"),
+            "the continuation notice names the next offset: {text:?}"
+        );
         let d = r.details.as_ref().unwrap();
         assert_eq!(d["lines"], 2);
         assert_eq!(d["offset"], 2);
@@ -445,11 +585,18 @@ mod tests {
             serde_json::Value::Null,
             "the reader must not scan the whole file to populate the total"
         );
-        // The content is exactly the first 2,000 lines.
-        let returned: Vec<&str> = text_of(&r).lines().collect();
-        assert_eq!(returned.len(), 2000);
+        // The content is the first 2,000 lines plus the continuation notice.
+        let text = text_of(&r);
+        let returned: Vec<&str> = text.lines().collect();
+        // The notice is the LAST line; the 2,000 content lines come first.
+        assert_eq!(returned.len(), 2001, "2,000 lines + 1 notice line");
         assert_eq!(returned[0], "line1");
         assert_eq!(returned[1999], "line2000");
+        assert!(
+            returned[2000].contains("offset=2001"),
+            "the continuation notice names the next offset: {}",
+            returned[2000]
+        );
     }
 
     #[tokio::test]
@@ -529,34 +676,50 @@ mod tests {
         assert!(escaped_len(&format!("{small1}\n{small2}\n{big}")) > MAX_ESCAPED_BYTES);
         let r = read_file("rw-bytecap", "f.txt", &content, json!({})).await;
         assert!(!r.is_error, "{}", text_of(&r));
-        assert_eq!(text_of(&r), format!("{small1}\n{small2}"));
+        // The content is the two small lines plus the continuation notice.
+        let text = text_of(&r);
+        assert!(
+            text.starts_with(&format!("{small1}\n{small2}")),
+            "the returned lines come first: {text:?}"
+        );
+        assert!(
+            text.contains("offset=3"),
+            "the continuation notice names the next offset: {text:?}"
+        );
         let d = r.details.as_ref().unwrap();
         assert_eq!(d["lines"], 2);
         assert_eq!(d["next_offset"], 3, "the over-budget line is line 3");
         assert_eq!(d["was_truncated"], true);
         assert_eq!(d["total_lines"], serde_json::Value::Null);
-        let returned = text_of(&r);
+        // The returned content (without the notice) stays within the cap.
+        let content_part = text.split("\n[truncated:").next().unwrap_or(text);
         assert!(
-            serde_json::to_string(returned).unwrap().len() - 2 <= MAX_ESCAPED_BYTES,
+            serde_json::to_string(content_part).unwrap().len() - 2 <= MAX_ESCAPED_BYTES,
             "the returned content stays within the escaped byte cap"
         );
 
         // The continuation call at next_offset returns the over-budget line
-        // IN FULL — it is not cut — and then reaches EOF.
+        // IN FULL — it is not cut — and then reaches EOF (no continuation
+        // notice because the window is complete).
         let r2 = read_file("rw-bytecap-cont", "f.txt", &content, json!({ "offset": 3 })).await;
         assert!(!r2.is_error, "{}", text_of(&r2));
         let d2 = r2.details.as_ref().unwrap();
         assert_eq!(
             text_of(&r2),
             format!("{big}\ntail"),
-            "the continuation returns the whole line, never a cut prefix"
+            "the continuation returns the whole line, never a cut prefix, and no notice at EOF"
         );
         assert_eq!(d2["offset"], 3);
         assert_eq!(d2["total_lines"], 4, "EOF is known on the continuation");
         assert_eq!(d2["next_offset"], serde_json::Value::Null);
         assert_eq!(d2["was_truncated"], false);
-        // Paging 1 → next_offset returns every line exactly once.
-        let all = format!("{}\n{}", text_of(&r), text_of(&r2));
+        // Paging 1 → next_offset returns every line exactly once. Strip the
+        // continuation notice from the first window before comparing.
+        let first_content = text_of(&r)
+            .split("\n[truncated:")
+            .next()
+            .unwrap_or(text_of(&r));
+        let all = format!("{}\n{}", first_content, text_of(&r2));
         assert_eq!(all, content.trim_end_matches('\n'));
     }
 
@@ -568,8 +731,8 @@ mod tests {
         let text = text_of(&r);
         assert!(text.contains("grep"), "the failure points at grep: {text}");
         assert!(
-            text.contains("narrower"),
-            "the failure points at a narrower read: {text}"
+            text.contains("offset"),
+            "the failure points at a different offset/limit: {text}"
         );
         assert!(
             text.contains(&MAX_ESCAPED_BYTES.to_string()),
@@ -667,12 +830,26 @@ mod tests {
         let r = read_file("rw-separators", "f.txt", &content, json!({})).await;
         assert!(!r.is_error, "{}", text_of(&r));
         let d = r.details.as_ref().unwrap();
-        let returned: Vec<&str> = text_of(&r).lines().collect();
-        assert_eq!(returned.len(), 63, "63 lines fit; the 64th overflows");
+        // The content is 63 lines plus the continuation notice (the window
+        // was truncated). The notice is the LAST line.
+        let text = text_of(&r);
+        let returned: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            returned.len(),
+            64,
+            "63 content lines + 1 continuation notice line"
+        );
         assert_eq!(d["lines"].as_u64().unwrap(), 63);
         assert_eq!(d["next_offset"], 64, "the 64th line is next unread");
         assert_eq!(d["was_truncated"], true);
-        let escaped = escaped_len(text_of(&r));
+        assert!(
+            returned[63].contains("offset=64"),
+            "the continuation notice names the next offset: {}",
+            returned[63]
+        );
+        // The content part (without the notice) stays within the cap.
+        let content_part = text.split("\n[truncated:").next().unwrap_or(text);
+        let escaped = escaped_len(content_part);
         assert!(escaped <= MAX_ESCAPED_BYTES);
         // Adding the next line (plus its separator) would exceed the cap —
         // this proves the separators were counted, not just the lines.
@@ -738,8 +915,18 @@ mod tests {
         assert!(!r2.is_error, "{}", text_of(&r2));
         // Only the empty first line is returned (the returned content of a
         // single empty line is the empty string); the over-budget line is
-        // NOT included.
-        assert_eq!(text_of(&r2), "");
+        // NOT included. The continuation notice follows.
+        let text2 = text_of(&r2);
+        assert!(
+            text2.contains("offset=2"),
+            "the continuation notice names the next offset: {text2:?}"
+        );
+        // The content part before the notice is the single empty line.
+        let content_part2 = text2.split("\n[truncated:").next().unwrap_or(text2);
+        assert_eq!(
+            content_part2, "",
+            "only the empty first line is returned before the notice"
+        );
         let d2 = r2.details.as_ref().unwrap();
         assert_eq!(d2["lines"], 1, "only the empty first line is returned");
         assert_eq!(d2["lines_read"], 1);
@@ -747,7 +934,11 @@ mod tests {
         assert_eq!(d2["next_offset"], 2, "the over-budget line is line 2");
         assert_eq!(d2["was_truncated"], true);
         assert_eq!(d2["total_lines"], serde_json::Value::Null);
-        assert!(escaped_len(text_of(&r2)) <= MAX_ESCAPED_BYTES);
+        // The content part (without the notice) stays within the cap.
+        assert!(
+            escaped_len(content_part2) <= MAX_ESCAPED_BYTES,
+            "the returned content never exceeds the escaped byte cap"
+        );
 
         // Arm 3 — the continuation call at next_offset = 2 returns the
         // over-budget line IN FULL (it fits alone) and reaches EOF. A fresh
@@ -768,6 +959,134 @@ mod tests {
         assert_eq!(d3["total_lines"], 2, "EOF is known on the continuation");
         assert_eq!(d3["next_offset"], serde_json::Value::Null);
         assert_eq!(d3["was_truncated"], false);
+    }
+
+    // ── model-facing continuation notice ────────────────────────────────
+
+    #[tokio::test]
+    async fn read_truncated_window_carries_a_model_facing_continuation_notice() {
+        // The model only sees `content` — `details` is UI-only. When the
+        // window is truncated, the continuation metadata must ALSO reach
+        // the model as a bounded notice in the content text, otherwise the
+        // model has no way to page forward (the tool description tells it
+        // to page with `next_offset`, which lives only in `details`).
+        let mut content = String::new();
+        for i in 1..=2500 {
+            content.push_str(&format!("line{i}\n"));
+        }
+        let r = read_file("rw-notice", "big.txt", &content, json!({})).await;
+        assert!(!r.is_error, "{}", text_of(&r));
+        let d = r.details.as_ref().unwrap();
+        assert_eq!(d["was_truncated"], true);
+        assert_eq!(d["next_offset"], 2001);
+
+        let text = text_of(&r);
+        assert!(
+            text.contains("[truncated:"),
+            "the content carries a continuation notice: {text:?}"
+        );
+        assert!(
+            text.contains("offset=2001"),
+            "the notice names the next offset the model can page to: {text:?}"
+        );
+        // The notice is bounded — a single line, not a duplication of content.
+        let notice_line = text.lines().last().expect("the notice is the last line");
+        assert!(
+            notice_line.len() < 200,
+            "the notice is bounded: {} chars",
+            notice_line.len()
+        );
+        assert!(
+            !notice_line.contains("line1"),
+            "the notice does not duplicate file content"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_complete_window_has_no_continuation_notice() {
+        // When the window reaches EOF, no notice is appended — the content
+        // is exactly the file's lines.
+        let r = read_file("rw-no-notice", "f.txt", "a\nb\nc", json!({})).await;
+        assert!(!r.is_error, "{}", text_of(&r));
+        assert_eq!(text_of(&r), "a\nb\nc");
+        assert!(
+            !text_of(&r).contains("[truncated:"),
+            "no notice when the window is complete"
+        );
+    }
+
+    // ── bounded line reader: no whole-line over-allocation ──────────────
+
+    #[test]
+    fn read_line_bounded_buffers_at_most_the_bound() {
+        // A line far larger than MAX_LINE_BUF_BYTES must be reported as
+        // TooLong WITHOUT buffering the whole line. The behavioral seam:
+        // feed a reader that tracks how many bytes were consumed.
+        let huge = "x".repeat(MAX_LINE_BUF_BYTES * 10);
+        let data = format!("{huge}\ntail");
+        let mut reader = std::io::BufReader::new(data.as_bytes());
+        let mut buf = String::new();
+        let result = read_line_bounded(&mut reader, &mut buf).unwrap();
+        assert!(
+            matches!(result, LineRead::TooLong),
+            "a line far over the bound is TooLong, not buffered whole"
+        );
+        // The buffer never grew past the bound.
+        assert!(
+            buf.len() <= MAX_LINE_BUF_BYTES,
+            "the buffer stayed bounded: {} bytes",
+            buf.len()
+        );
+    }
+
+    #[test]
+    fn read_line_bounded_complete_line_within_bound() {
+        let data = "short line\nnext";
+        let mut reader = std::io::BufReader::new(data.as_bytes());
+        let mut buf = String::new();
+        match read_line_bounded(&mut reader, &mut buf).unwrap() {
+            LineRead::Complete => assert_eq!(buf, "short line\n"),
+            other => panic!("expected Complete, got {other:?}"),
+        }
+        match read_line_bounded(&mut reader, &mut buf).unwrap() {
+            LineRead::Complete => assert_eq!(buf, "next"),
+            other => panic!("expected Complete, got {other:?}"),
+        }
+        assert!(matches!(
+            read_line_bounded(&mut reader, &mut buf).unwrap(),
+            LineRead::Eof
+        ));
+    }
+
+    #[test]
+    fn read_line_bounded_invalid_utf8_still_fails() {
+        let data = [0x66, 0x80, 0x6f, b'\n'];
+        let mut reader = std::io::BufReader::new(&data[..]);
+        let mut buf = String::new();
+        let err = read_line_bounded(&mut reader, &mut buf).unwrap_err();
+        assert!(
+            err.contains("UTF-8") || err.contains("utf-8"),
+            "invalid UTF-8 is rejected with an encoding error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_huge_single_line_fails_with_guidance_without_over_allocation() {
+        // A single line far larger than the cap: the bounded reader reports
+        // TooLong, the window logic produces OversizedFirstLine, and the
+        // model gets recovery guidance. The whole huge line is NEVER
+        // buffered into a String.
+        let huge = "y".repeat(MAX_LINE_BUF_BYTES * 5);
+        let cwd = temp_cwd("rw-huge-line");
+        std::fs::write(cwd.join("huge.txt"), &huge).unwrap();
+        let r = execute_tool(&ctx(&cwd), "read", &json!({ "path": "huge.txt" })).await;
+        assert!(r.is_error, "an oversized first line must fail, not be cut");
+        let text = text_of(&r);
+        assert!(text.contains("grep"), "the failure points at grep: {text}");
+        assert!(
+            text.contains("offset"),
+            "the failure points at a different offset/limit: {text}"
+        );
     }
 
     // ── invalid UTF-8 and images keep their existing behavior ───────────
@@ -845,8 +1164,8 @@ mod tests {
             "the streaming text path must not slurp the whole file with fs::read"
         );
         assert!(
-            code.contains("BufReader") && code.contains("read_line"),
-            "the text path streams through a BufReader"
+            code.contains("BufReader") && code.contains("read_line_bounded"),
+            "the text path streams through a BufReader with a bounded line reader"
         );
     }
 

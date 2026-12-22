@@ -64,7 +64,26 @@ pub async fn exec_read(ctx: &ToolCtx, params: &Value) -> ToolResult {
             }
         };
     let details = super::read_windows::window_details(&path, &text_window);
-    ToolResult::ok_text(text_window.content, Some(details))
+    // The model only sees `content` — `details` is UI-only (see
+    // `core_types::ToolResult`'s doc: "`content` (the LLM sees this),
+    // `details` (the UI sees it)"). When the window was truncated, the
+    // continuation metadata (`next_offset`, `was_truncated`) lives ONLY in
+    // `details`, so the model would have no way to page forward. Append a
+    // bounded model-facing notice to the content text naming the next
+    // offset. The notice is small (a single line) and never duplicates the
+    // file content.
+    let content = if text_window.was_truncated {
+        match text_window.next_offset {
+            Some(next) => format!(
+                "{}\n[truncated: more lines follow — continue with offset={next}]",
+                text_window.content
+            ),
+            None => text_window.content,
+        }
+    } else {
+        text_window.content
+    };
+    ToolResult::ok_text(content, Some(details))
 }
 
 /// The MIME type for an image file extension (`None` for non-images).

@@ -12,7 +12,8 @@ async fn read_happy_and_offset_limit() {
     assert!(!r.is_error);
     assert_eq!(text_of(&r), "line1\nline2\nline3\nline4\nline5");
     assert_eq!(r.details.as_ref().unwrap()["lines"], 5);
-    // 1-indexed offset + limit.
+    // 1-indexed offset + limit. The window is truncated (lines 4-5 remain),
+    // so the content carries the model-facing continuation notice.
     let r = execute_tool(
         &ctx(&cwd),
         "read",
@@ -20,7 +21,15 @@ async fn read_happy_and_offset_limit() {
     )
     .await;
     assert!(!r.is_error);
-    assert_eq!(text_of(&r), "line2\nline3");
+    let text = text_of(&r);
+    assert!(
+        text.starts_with("line2\nline3"),
+        "the returned lines come first: {text:?}"
+    );
+    assert!(
+        text.contains("offset=4"),
+        "the continuation notice names the next offset: {text:?}"
+    );
     assert_eq!(r.details.as_ref().unwrap()["lines"], 2);
 }
 
