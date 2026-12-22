@@ -72,7 +72,7 @@ is not weak evidence — it is no evidence, because the macOS arm is not present
 unit that went green. The same sentence applies to a green `cargo test`: the host strips the arm
 before it can be examined, so a green suite says nothing about code that is not in the suite.
 
-The rule that follows: **a macOS-only change is not done until CI's `macos-latest` leg is green.**
+The rule that follows: **a macOS-only change is not done until CI's macOS leg is green.**
 Not "until the local bar is green" — the local bar is green by construction on this question, and
 that is the trap.
 

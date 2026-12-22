@@ -272,7 +272,7 @@ See **`docs/agents/publishing-crates.md`**. Three rules before you open it:
   installed rustup target and is NOT a usable one — `cargo check --target aarch64-apple-darwin`
   exits 101 in a C build script (GCC rejects Darwin's `-arch`; `ring` has no escape hatch; Apple's
   SDK agreement forbids the SDK on non-Apple hardware). **So a macOS-only change is not done until
-  CI's `macos-latest` leg is green** — and a decision that lives inside a macOS `cfg` is in the
+  CI's macOS leg is green** — and a decision that lives inside a macOS `cfg` is in the
   wrong place: ADR 0061's `cfg`-free seam is the fix, `commands/window_state.rs::reopen_action` is
   the newest application of it, and the rule is that **if your macOS code holds a decision, the
   decision does not belong behind the cfg.** `docs/features/macos-cfg-known-gaps.md` carries the
@@ -364,9 +364,9 @@ See **`docs/agents/publishing-crates.md`**. Three rules before you open it:
   this is a LOCAL-GATE trap: a run that validates "the components" and reports
   green has not touched the registry. Run that file explicitly alongside the
   glob.
-- **`make check` runs ZERO of the eight `scripts/*.test.sh` harnesses, and CI has a
-  `Shell scripts` job whose entire content is those eight** — so CI is strictly
-  stronger than the local bar in a direction nothing advertises. Run all eight before
+- **`make check` runs ZERO of the `scripts/*.test.sh` harnesses, and CI has a
+  `Shell scripts` job whose content includes those harnesses** — so CI is strictly
+  stronger than the local bar in a direction nothing advertises. Run all harnesses before
   pushing, **branching on exit codes and never on a grep of the output** (the size
   guard says "broke", not "over" — grepping for the wrong word turns a real exit 1
   into a green you invented). `check-file-size.test.sh` additionally REDS while a

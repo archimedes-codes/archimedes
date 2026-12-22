@@ -71,123 +71,28 @@ concurrency:
 jobs:
   lint-test-build:
     name: Lint, test, and build (${{ matrix.os }})
-    # Every OS this app ships on runs the FULL AGENTS.md bar, not just Linux.
-    # A platform whose compiler has never been run is an untested platform:
-    # `src-tauri` carries deliberate `#[cfg(unix)]`/`#[cfg(target_os = "linux")]`
-    # hygiene that only a Windows/macOS compile proves, and finding it on the
-    # first release tag would mean the tag is the test. `macos-latest` is the
-    # standard (free for a public repo) runner — never an `-xlarge`-class
-    # label (charged even here) and never a pinned `macos-14` (deprecated
-    # upstream, so the label dies under us).
-    #
-    # `#[cfg(target_os = "macos")]` hygiene is the case NO local check proves: the host strips it
-    # and the mingw check sets `unix = false`, so this leg is the only compile the macOS arm ever
-    # gets. It is a required status check for exactly that reason.
-    # `docs/features/macos-cfg-known-gaps.md` carries the measurements.
-    # ── THE MACOS LEG, AND THE ONE PROBLEM STILL OPEN ───────────────────────────────
-    # GitHub's free MacCloud arm64 pool does not always hand out a runner. The job
-    # sits Queued and GitHub gives up after ~15 minutes with:
-    #
-    #   The job was not acquired by Runner of type hosted even after multiple attempts
-    #   Due to capacity constraints, jobs targeting macOS arm64 runners may experience
-    #   longer queue times.
-    #
-    # Zero steps run, `runner_id` is 0, and the run is `cancelled`. MEASURED HERE:
-    # run `49844666543` queued at 16:20:25Z, its macOS leg started 17:04:45Z — a
-    # **44-minute** wait — and was then cancelled. Because this leg is a REQUIRED
-    # check, that is not a slow build, it is a BLOCKED MERGE.
-    #
-    # ⚠ THIS IS AN OPEN DEFECT AND NOTHING HERE FIXES IT. Every leg runs on
-    # GITHUB-HOSTED RUNNERS ONLY — no third-party pool, no vendor label. The
-    # acquisition failure is ACCEPTED, not solved, and the honest state is recorded
-    # rather than worked around:
-    #
-    #   - **Retry does NOT fix it.** That same run's macOS leg was cancelled at
-    #     15m01s / 15m01s / 14m04s across THREE attempts.
-    #   - **A different macOS version does NOT fix it.** `macos-latest` is already
-    #     arm64 (only `macos-13`/`macos-15-intel` are X64), and the capacity notice
-    #     names the arm64 pool as a whole. Reports from other repos cluster across
-    #     `macos-latest`, `macos-15` AND `macos-26` alike, with one project pinned to
-    #     `macos-15` and cancelled eight more times.
-    #   - **A larger label does NOT fix it.** `-xlarge` is charged even on a public
-    #     repo, and the constraint is pool availability, not machine size.
-    #   - **No job-level `timeout-minutes`.** Queue time counts against the job
-    #     budget, so a job-level 15 minutes is indistinguishable from the acquisition
-    #     cancel — same annotation, same 15m01s, and a reader who then "fixes" the
-    #     wrong number. (STEP-level timeouts DO exist on the three `cargo test` steps;
-    #     those guard a HUNG test, a different problem. Read the note at the first.)
-    #
-    # `runs-on: ${{ matrix.os }}` is therefore the whole story: every OS takes
-    # GitHub's own label, and the required-check name `Lint, test, and build
-    # (macos-latest)` is unchanged — see the name guard in the `scripts` job, and
-    # `docs/features/macos-cfg-known-gaps.md` §7.3 for what happens if it moves.
-    #
-    # If this leg starts blocking merges in practice, the fix worth looking for is a
-    # SELF-HOSTED macOS runner under the owner's control. A third-party pool is not
-    # the answer this repo wants. And do not conflate this with the flake in
-    # `docs/agents/flake-registry.md`: that one is a real test on a real runner
-    # (re-run it), this one is a job that never got a machine at all.
-    runs-on: ${{ matrix.os }}
+    # Every supported platform runs the full AGENTS.md bar on every pull request
+    # and push. `matrix.os` retains the existing job/artifact names for required
+    # checks; `matrix.runner` selects the Depot image without renaming them.
+    # Build legs use 8-vCPU Debian/Ubuntu, Windows Server 2025, and macOS 26
+    # images from Depot. See https://depot.dev/docs/github-actions/runner-types.
+    runs-on: ${{ matrix.runner }}
     strategy:
       # One platform's red must not cancel the other two: a Windows-only
       # compile error hiding a macOS-only one costs a second full round-trip
       # to discover, which is the slowest possible way to read the list.
       fail-fast: false
-      # ── WHICH OSes RUN, AND IT DEPENDS ON THE TRIGGER ──────────────────────────
-      # `pull_request` runs the LINUX LEG ONLY. The `push` to `main` still runs all
-      # three. Owner's decision 2026-12-19, and the shape is one expression, not two
-      # jobs: `strategy` may read `github` (NOT `matrix` — that pairing is rejected
-      # in GitHub's own availability table, `jobs.<job_id>.strategy` row), so the
-      # matrix size is the trigger's.
-      #
-      # WHY NOT TWO JOBS: the split would fork the ~370-line step list below into a
-      # second copy, which is the refactor `scripts`'s name guard says was DECLINED
-      # for a different reason. One expression keeps the step list single, keeps the
-      # job name byte-identical (so the required-check name does not move — see the
-      # guard in the `scripts` job), and keeps `runner.os` as every step's gate. No
-      # step needed touching: each one keys on `runner.os` / `matrix.os`, never on
-      # the trigger, so a narrower matrix is a narrower matrix and nothing else.
-      #
-      # WHAT THIS DOES AND DOES NOT BUY, MEASURED BEFORE THE EDIT (12 CI runs,
-      # `gh run view --json jobs`):
-      #
-      #   - **macOS is NOT the expensive leg it looks like.** PR #318 (Blacksmith's
-      #     migration wizard, merged 2026-12-17, one line per workflow) replaced
-      #     `macos-latest` with `blacksmith-6vcpu-macos-26`, which is billed to the
-      #     Blacksmith app, NOT to GitHub's macOS 10x multiplier. Measured wall
-      #     clock: macOS ~4 min, ubuntu ~9.5 min, Windows ~16–19 min. On a PUBLIC
-      #     repo both GitHub-hosted legs are already 0x, so the GitHub-side saving
-      #     of this edit is ~0 minutes of BILLABLE time — the real wins are the two
-      #     below, and the Blacksmith minutes are a separate invoice either way.
-      #   - **Windows is the slowest leg** (~16–19 min, more than ubuntu + macOS
-      #     combined on the GitHub side), so it is where the wall-clock saving
-      #     actually is.
-      #   - **Every PR currently starts TWO full runs** — one `pull_request` and one
-      #     `push` when the branch also has an open PR. That duplication is closed
-      #     for the feature-branch case by `on.push.branches: [main]` above; this
-      #     edit closes the OS half of it for the whole `pull_request` trigger.
-      #
-      # WHAT IS GIVEN UP, and it is not nothing — stated here so a red `main` push
-      # reads as the expected cost rather than a surprise:
-      #
-      #   1. **The `#[cfg(target_os = "macos")]` arm gets no compile on a PR.** It
-      #      still gets one before merge, on the `push` to `main`. The blind spot
-      #      this repo already documents (`docs/features/macos-cfg-known-gaps.md`)
-      #      widens from "never locally provable" to "also never on a PR".
-      #   2. **The `#[cfg(windows)]` TESTS do not run on a PR at all, and the
-      #      release is not their substitute.** `bash_timeout_t_reports_a_no_console
-      #      _input_diagnostic` and siblings execute only in this job —
-      #      `release.yml` builds a release bundle and never runs that suite, so
-      #      "the release process will catch it" is not true of them. There is also
-      #      no `workflow_dispatch` on this workflow, so there is no manual way to
-      #      ask for them pre-merge; add one before widening this further.
-      #   3. **The post-merge net is the `main` push**, which is one commit later
-      #      than a red PR. A mac/Windows break now lands and is then caught.
-      #
-      # Rollback is this one expression back to the flat list — the three OS labels
-      # are unchanged, so nothing else moves either way.
+      # All three supported platforms run on every pull request, not only after
+      # a push to main. `os` keeps the existing job/artifact names stable for
+      # required checks; `runner` selects the Depot image without renaming them.
       matrix:
-        os: ${{ github.event_name == 'pull_request' && fromJSON('["ubuntu-latest"]') || fromJSON('["ubuntu-latest","windows-latest","blacksmith-6vcpu-macos-26"]') }}
+        include:
+          - os: ubuntu-latest
+            runner: depot-ubuntu-24.04-8
+          - os: windows-latest
+            runner: depot-windows-2025-8
+          - os: depot-macos-26
+            runner: depot-macos-26
 
     steps:
       - name: Checkout
@@ -406,12 +311,12 @@ jobs:
       # 1.9 / 2.0 min on macOS across two green runs, so 20 is a 5–10x ceiling that
       # never fires on a slow runner but does fire on a worker that blocks forever.
       #
-      # WHY A TIMEOUT AND NOT A CENSUS: a leaked process on a GitHub-hosted runner
-      # is not a leak anybody has to clean up — the runner is ephemeral and tears
-      # the whole VM down when the job ends, and this repo has no self-hosted
-      # runner where a stray pid could outlive the job. What a leaked worker DOES
-      # cause is a HANG, and a hang is exactly what this catches, with a message
-      # that says "timed out" rather than "I found a pid".
+      # WHY A TIMEOUT AND NOT A CENSUS: a leaked process on a hosted runner
+      # is not a leak anybody has to clean up — the runner is ephemeral and
+      # tears the whole VM down when the job ends. This remains true for
+      # Depot's ephemeral runners; a leaked worker can still HANG the job,
+      # which is exactly what this catches, with a message that says
+      # "timed out" rather than "I found a pid".
       - name: cargo test
         if: runner.os == 'linux'
         timeout-minutes: 20
@@ -423,8 +328,8 @@ jobs:
       # The same step, macOS-shaped: `HOME` is the only variable `dirs` consults
       # there. ⚠ A redirected `HOME` can make rustup auto-install the pinned
       # toolchain into the fake home (measured locally: 1.5 GB, 12.8 s, with
-      # `RUSTUP_HOME` unset). On GitHub-hosted runners `RUSTUP_HOME` and
-      # `CARGO_HOME` are runner env vars OUTSIDE `HOME`, so this is instant; if
+      # `RUSTUP_HOME` unset). On hosted runners `RUSTUP_HOME` and `CARGO_HOME`
+      # are runner env vars OUTSIDE `HOME`, so this is normally instant; if
       # this step ever turns slow, that is the first thing to look at.
       - name: cargo test (data dir redirected via HOME)
         if: runner.os == 'macos'
@@ -533,10 +438,9 @@ jobs:
       #
       #   1. **The runner is ephemeral.** A leaked process dies with the VM when the
       #      job ends. There is nothing to clean up and nothing to attribute.
-      #   2. **This repo has no self-hosted runner** (zero `runs-on: self-hosted`
-      #      anywhere in `.github/`). The script's own header names "a self-hosted
-      #      Windows runner" as the one thing that would change the calculus — so by
-      #      its own terms it was written for a world this repo is not in.
+      #   2. **No operator-owned self-hosted runner** is configured. Depot's
+      #      runners are also ephemeral; they do not provide a persistent
+      #      process-inspection target.
       #   3. **On Windows it was advisory already**: it reported every match and
       #      killed nothing, because no bash-accessible mechanism there reads
       #      another process's environment. And on macOS/Windows the self-test ran
@@ -546,8 +450,8 @@ jobs:
       # WHAT A LEAKED WORKER ACTUALLY COSTS IS A HANG, NOT A LEFTOVER. That is now
       # covered by `timeout-minutes` on the three `cargo test` steps above, sized
       # from measurement, with a message that says "timed out" instead of "I found a
-      # pid". If this ever needs coming back, the precondition is a self-hosted
-      # runner — not a slow CI leg.
+      # pid". If a persistent operator-owned runner is introduced later, the
+      # stray-process census may need to come back.
 
       - name: pnpm test
         run: pnpm test --reporter=default --reporter=junit --outputFile=vitest-results.xml
@@ -588,7 +492,7 @@ jobs:
   # one answer.
   scripts:
     name: Shell scripts
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -711,6 +615,9 @@ jobs:
       # the job testing its own runner image.
       - name: Test the version check
         run: bash scripts/check-versions.test.sh
+
+      - name: Test the Depot runner configuration
+        run: bash scripts/check-depot-runners.test.sh
 
       # The size ratchet's own fixture harness, HERE for the same reason the census
       # and crash-log harnesses are: the guard is a shell script, and the cases that

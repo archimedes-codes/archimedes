@@ -158,7 +158,7 @@ half, and there are three of them:
 
 What each of the seven checks means:
 
-1. **The eight `scripts/*.test.sh` harnesses.** `make check` runs *zero* of them,
+1. **The `scripts/*.test.sh` harnesses.** `make check` runs *zero* of them,
    so this is the only moment the operator sees them run. A missing or empty
    `scripts/` is a refusal, never an empty pass.
 2. **The seven engine crates agree on one version** — delegated to
