@@ -68,7 +68,7 @@ replace_first "$tmp/.github/workflows/release.yml" 'runs-on: depot-ubuntu-24.04'
 run_refused "a non-Depot release job is refused"
 
 reset_fixtures
-replace_first "$tmp/.github/workflows/ci.yml" '- os: blacksmith-6vcpu-macos-26' '- os: depot-macos-26'
+replace_first "$tmp/.github/workflows/ci.yml" '- os: depot-macos-26' '- os: blacksmith-6vcpu-macos-26'
 run_refused "the logical macOS OS name cannot change the required-check context"
 
 reset_fixtures

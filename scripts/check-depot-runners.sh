@@ -41,7 +41,7 @@ check_matrix() {
     case "$os" in
       ubuntu-latest) [[ "$runner" == depot-ubuntu-24.04-8 ]] || fail "$workflow: wrong Linux runner" ;;
       windows-latest) [[ "$runner" == depot-windows-2025-8 ]] || fail "$workflow: wrong Windows runner" ;;
-      blacksmith-6vcpu-macos-26) [[ "$runner" == depot-macos-26 ]] || fail "$workflow: wrong macOS runner" ;;
+      depot-macos-26) [[ "$runner" == depot-macos-26 ]] || fail "$workflow: wrong macOS runner" ;;
       *) fail "$workflow: logical OS name changed: $os" ;;
     esac
   done < <(awk '

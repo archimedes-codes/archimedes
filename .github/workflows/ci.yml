@@ -91,7 +91,7 @@ jobs:
             runner: depot-ubuntu-24.04-8
           - os: windows-latest
             runner: depot-windows-2025-8
-          - os: blacksmith-6vcpu-macos-26
+          - os: depot-macos-26
             runner: depot-macos-26
 
     steps:
