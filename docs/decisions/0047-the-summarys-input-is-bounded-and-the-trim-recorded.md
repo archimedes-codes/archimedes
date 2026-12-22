@@ -36,7 +36,10 @@ policy derived from the model's advertised limits:
   window can actually carry — and that fitted value is the input reserve.
 - **Unknown limit**: `max_tokens` is OMITTED from the request (never a
   fabricated default); 32 768 is reserved for INPUT FITTING only — it is not
-  a wire cap.
+  a wire cap. Here "omitted" refers to ModelOptions and to
+  OpenAI-completions/Responses request construction; AnthropicMessages always
+  sends its adapter ceiling (`ANTHROPIC_OUTPUT_CEILING_TOKENS`, 64 000) when
+  the caller cap is `None`.
 - **Reasoning**: on OpenAI-completions and OpenAI Responses summary requests,
   the least supported advertised level is requested (preference order
   `off, none, minimal, low, medium, high, xhigh, max`, matched
