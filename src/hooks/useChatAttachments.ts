@@ -292,25 +292,12 @@ export function useChatAttachments(
       // before this event.
       const count = next.length - stagedBefore.length;
       const first = stagedBefore.length + 1;
-      // WHY THE RETURNED CARET AND NOT A SEARCH: `insertAtCaret` returns
-      // `caret = at + inserted.length`, the index JUST PAST the run it wrote, so
-      // `caret - markers.length` is the batch's exact start by arithmetic — no
-      // search, no assumption about what else the draft says. (It is one
-      // character RIGHT of the caller's `caret` exactly when a space is
-      // prepended, which is the case this expression absorbs for free.)
-      //
-      // THE OLD FORM WAS `indexOf(markers, caret - added)` off a length diff, on
-      // the argument that a search from the insert point was safe. IT WAS NOT:
-      // with the user's own `[image-1]` already on the page in front of the
-      // caret, the search landed on THAT occurrence — a span recorded at index 6
-      // against a run inserted at 17 — and the ✕ on the new thumbnail deleted the
-      // user's quoted text instead. The search only ever finds the NEAREST
-      // identical marker at or after the floor, and identical prose is precisely
-      // what the user is expected to have.
-      const batchStart = inserted.caret - markers.length;
+      // Use the insertion helper's explicit start rather than searching for
+      // marker text: identical prose may already be in the draft. Both the
+      // trailing separator and the restored caret sit outside the marker spans.
       markerSpansRef.current = recordBatch(
         markerSpansRef.current,
-        batchStart,
+        inserted.markerStart,
         first,
         count,
       );
@@ -497,7 +484,7 @@ export function useChatAttachments(
       const edits = [
         // The deleted marker's range, extended over its seam (D7) — dropping the
         // repair would leave the strip and the draft disagreeing.
-        { ...seamAwareRange(before, doomed), replacement: "" },
+        { ...seamAwareRange(before, doomed, survivors), replacement: "" },
         // Every survivor above the removed one, renumbered. Their ranges are the
         // MARKER ALONE: seam-extending them would walk into the separator the
         // doomed span's own extended range claims, the two would overlap, and the

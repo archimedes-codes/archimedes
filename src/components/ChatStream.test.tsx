@@ -2293,7 +2293,7 @@ describe("ChatStream — the failed-send attachment restore", () => {
       vi.mocked(sendPrompt).mockImplementationOnce(() => inflight.promise);
       render(<ChatStream />);
       pasteToComposer([png("a.png", 1)]);
-      expect(composerValue()).toBe("[image-1]");
+      expect(composerValue()).toBe("[image-1] ");
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
       // Wait until the send is genuinely IN FLIGHT: only then has the draft
       // been cleared and A moved to the held map (pasting earlier would edit
@@ -2304,7 +2304,7 @@ describe("ChatStream — the failed-send attachment restore", () => {
       pasteToComposer([png("b.png", 4)]);
       // B is numbered against the list as it stands NOW (empty — A is held),
       // so it is `#1`. This is the premise of the bug, not a bug itself.
-      expect(composerValue()).toBe("[image-1]");
+      expect(composerValue()).toBe("[image-1] ");
       await act(async () => {
         inflight.reject(new Error("boom"));
       });
@@ -2312,7 +2312,7 @@ describe("ChatStream — the failed-send attachment restore", () => {
       // Both pictures are back, A first (the restore prepends).
       expect(composerThumbs()).toEqual(["a.png", "b.png"]);
       // …so B — still the picture the draft names — is position 2.
-      expect(composerValue()).toBe("[image-2]");
+      expect(composerValue()).toBe("[image-2] ");
       // And the contract end to end: the NEXT send ships the pictures in list
       // order with the marker naming the right one.
       fireEvent.click(screen.getByRole("button", { name: "Send" }));

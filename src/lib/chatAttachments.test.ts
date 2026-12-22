@@ -90,41 +90,140 @@ describe("chatAttachments", () => {
   });
 
   describe("insertAtCaret", () => {
+    test("adds a space after the inserted markers so typing continues cleanly", () => {
+      expect(insertAtCaret("", 0, "[image-1]")).toEqual({
+        text: "[image-1] ",
+        caret: 10,
+        markerStart: 0,
+      });
+      expect(insertAtCaret("hello", 5, "[image-1]")).toEqual({
+        text: "hello [image-1] ",
+        caret: 16,
+        markerStart: 6,
+      });
+    });
+
     test("inserts at the caret and returns the caret AFTER the inserted text", () => {
-      const r = insertAtCaret("hello", 5, "image-1");
-      expect(r.text).toBe("hello image-1");
-      expect(r.caret).toBe(13); // 5 + " " + 7 chars of marker (`image-1`)
-    });
-
-    test("inserts MID-string, keeping the text after the caret", () => {
-      const r = insertAtCaret("ab cd", 2, "image-1");
-      expect(r.text).toBe("ab image-1 cd");
-      expect(r.caret).toBe(10); // 2 + " " + 7
-    });
-
-    test("adds NO space when the character before the caret is whitespace", () => {
-      expect(insertAtCaret("a ", 2, "image-1").text).toBe("a image-1");
-      // The reachable no-space branch: a caret that follows a NEWLINE (the
-      // user pasted on a fresh line of a multi-line draft).
-      expect(insertAtCaret("a\n", 2, "image-1")).toEqual({
-        text: "a\nimage-1",
-        caret: 9, // 2 + 7, no separator added
+      const r = insertAtCaret("hello", 5, "[image-1]");
+      expect(r).toEqual({
+        text: "hello [image-1] ",
+        caret: 16,
+        markerStart: 6,
       });
     });
 
-    test("adds NO space at the start of the draft (no stray leading blank)", () => {
-      expect(insertAtCaret("", 0, "image-1")).toEqual({
-        text: "image-1",
-        caret: 7,
+    test("inserts MID-string without duplicating an existing separator", () => {
+      const r = insertAtCaret("ab cd", 2, "[image-1]");
+      expect(r).toEqual({
+        text: "ab [image-1]  cd",
+        caret: 13,
+        markerStart: 3,
       });
-      expect(insertAtCaret("draft", 0, "image-1")).toEqual({
-        text: "image-1draft",
-        caret: 7,
+      expect(insertAtCaret("ab  cd", 2, "[image-1]")).toEqual({
+        text: "ab [image-1]  cd",
+        caret: 13,
+        markerStart: 3,
+      });
+      expect(insertAtCaret("ab\ncd", 2, "[image-1]")).toEqual({
+        text: "ab [image-1] \ncd",
+        caret: 13,
+        markerStart: 3,
+      });
+    });
+
+    test("keeps typing separated from an existing suffix", () => {
+      expect(insertAtCaret("draft", 0, "[image-1]")).toEqual({
+        text: "[image-1]  draft",
+        caret: 10,
+        markerStart: 0,
+      });
+      const mid = insertAtCaret("ab cd", 2, "[image-1]");
+      expect(mid).toEqual({
+        text: "ab [image-1]  cd",
+        caret: 13,
+        markerStart: 3,
+      });
+      expect(mid.text.slice(0, mid.caret) + "x" + mid.text.slice(mid.caret)).toBe(
+        "ab [image-1] x cd",
+      );
+    });
+
+    test("adds no leading space when the character before the caret is whitespace", () => {
+      expect(insertAtCaret("a ", 2, "[image-1]")).toEqual({
+        text: "a [image-1] ",
+        caret: 12,
+        markerStart: 2,
+      });
+      // A caret that follows a NEWLINE still gets no leading blank.
+      expect(insertAtCaret("a\n", 2, "[image-1]")).toEqual({
+        text: "a\n[image-1] ",
+        caret: 12,
+        markerStart: 2,
+      });
+    });
+
+    test("adds no leading blank at the start of the draft", () => {
+      expect(insertAtCaret("", 0, "[image-1]")).toEqual({
+        text: "[image-1] ",
+        caret: 10,
+        markerStart: 0,
+      });
+      expect(insertAtCaret("draft", 0, "[image-1]")).toEqual({
+        text: "[image-1]  draft",
+        caret: 10,
+        markerStart: 0,
       });
     });
 
     test("clamps a caret outside the string (a stale caret is not a crash)", () => {
-      expect(insertAtCaret("ab", 9, "image-1").text).toBe("ab image-1");
+      expect(insertAtCaret("ab", 9, "[image-1]")).toEqual({
+        text: "ab [image-1] ",
+        caret: 13,
+        markerStart: 3,
+      });
+    });
+
+    test("never reuses a line break as a separator (caret stays before the break)", () => {
+      // Greptile P2: `"ab\\n\\ncd"` with the caret after `"ab"` used to count the
+      // two newlines as reusable separator whitespace, emit NO separator, and
+      // restore the caret one character INTO the suffix — past the first line
+      // break — so the next typed character landed on the following line.
+      // Measured before the fix: caret 13 (the second newline). Now the caret
+      // stays on the marker's line, before the break.
+      expect(insertAtCaret("ab\n\ncd", 2, "[image-1]")).toEqual({
+        text: "ab [image-1] \n\ncd",
+        caret: 13,
+        markerStart: 3,
+      });
+      // Typing at the restored caret continues on the marker's line, separated
+      // from both the marker and the existing suffix.
+      const r = insertAtCaret("ab\n\ncd", 2, "[image-1]");
+      expect(r.text.slice(0, r.caret) + "x" + r.text.slice(r.caret)).toBe(
+        "ab [image-1] x\n\ncd",
+      );
+      // A single leading newline is the same shape: one space, caret before it.
+      expect(insertAtCaret("ab\ncd", 2, "[image-1]")).toEqual({
+        text: "ab [image-1] \ncd",
+        caret: 13,
+        markerStart: 3,
+      });
+      // A carriage-return line break is never separator material either.
+      expect(insertAtCaret("ab\r\ncd", 2, "[image-1]")).toEqual({
+        text: "ab [image-1] \r\ncd",
+        caret: 13,
+        markerStart: 3,
+      });
+      // Horizontal whitespace is still reused exactly as before the fix.
+      expect(insertAtCaret("ab  cd", 2, "[image-1]")).toEqual({
+        text: "ab [image-1]  cd",
+        caret: 13,
+        markerStart: 3,
+      });
+      expect(insertAtCaret("ab cd", 2, "[image-1]")).toEqual({
+        text: "ab [image-1]  cd",
+        caret: 13,
+        markerStart: 3,
+      });
     });
   });
 
