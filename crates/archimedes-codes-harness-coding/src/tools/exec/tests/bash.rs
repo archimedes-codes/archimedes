@@ -1468,21 +1468,31 @@ fn bash_exit_report_pipe_held_nonzero_exit_reports_its_real_code_and_never_says_
 }
 
 /// A status observed only after the executor's timeout kill is not the
-/// command's own failure. Windows can report exit code 1 for that kill; the
-/// model must still receive the deadline explanation, not R2's claim that the
-/// command failed before a background process held its pipe open.
+/// command's own outcome. Windows can report exit code 1 for that kill, and
+/// an exit 0 must not rescue the run either.
 #[test]
 fn bash_exit_report_timeout_kill_status_is_not_a_command_failure() {
-    let (code, is_error, note) =
-        bash_exit_report_with_kill_status(false, true, Some(exit_status_of(1)), true, false);
-    assert!(is_error);
-    assert_eq!(code, Some(1), "the observed code is still reported");
-    let note = note.expect("the timeout explanation must be present");
-    assert!(note.contains("timed out"), "got {note:?}");
-    assert!(
-        !note.contains("that is the command's own exit code"),
-        "the kill result must not be mislabeled as the command's own failure: {note:?}"
-    );
+    for status_code in [0, 1] {
+        let (code, is_error, note) = bash_exit_report_with_kill_status(
+            false,
+            true,
+            Some(exit_status_of(status_code)),
+            true,
+            false,
+        );
+        assert!(is_error);
+        assert_eq!(
+            code,
+            Some(status_code),
+            "the observed code is still reported"
+        );
+        let note = note.expect("the timeout explanation must be present");
+        assert!(note.contains("timed out"), "got {note:?}");
+        assert!(
+            !note.contains("COMPLETED") && !note.contains("that is the command's own exit code"),
+            "the kill result must not be mislabeled as the command's own outcome: {note:?}"
+        );
+    }
 }
 
 /// R3: pipes held + NO observed status → unchanged. Held pipes never rescue
@@ -1562,9 +1572,13 @@ fn bash_exit_report_unknown_status_says_so_and_claims_no_code() {
 
 /// THE NON-ERROR ROWS OF THE TABLE ARE EXACTLY TWO: (not cancelled, not timed
 /// out, exited 0) and the pipe-held completion — a deadline run whose exit
-/// status was OBSERVED as 0 while a pipe was still held (issue #94).
-/// Everything else is an error. Asserted as a table so a future edit cannot
-/// widen the success case.
+/// status was OBSERVED BEFORE THE KILL as 0 while a pipe was still held
+/// (issue #94). Everything else is an error. Asserted as a table so a future
+/// edit cannot widen the success case.
+///
+/// The fifth input distinguishes a status watched before the executor's kill
+/// from one obtained by the post-kill reap. A post-kill exit 0 or 1 is still
+/// a timeout, never a completion or a command failure note.
 ///
 /// WHY THE TABLE GREW: the report gained a fourth input (`pipes_held`), which
 /// adds a SUB-TABLE inside the `timed_out` arm — so a one-row census could no
@@ -1588,23 +1602,29 @@ fn bash_exit_report_unknown_status_says_so_and_claims_no_code() {
 #[test]
 fn bash_exit_report_non_error_rows_are_exactly_two() {
     let rows = [
-        (false, false, Some(exit_status_of(0)), false),
-        (false, false, Some(exit_status_of(1)), false),
-        (false, false, Some(a_death_with_no_exit_code()), false),
-        (false, false, None, false),
-        (true, false, Some(exit_status_of(0)), false),
+        (false, false, Some(exit_status_of(0)), false, true),
+        (false, false, Some(exit_status_of(1)), false, true),
+        (false, false, Some(a_death_with_no_exit_code()), false, true),
+        (false, false, None, false, false),
+        (true, false, Some(exit_status_of(0)), false, true),
         // exit 0 inside a deadline run, pipes NOT held — a real timeout.
-        (false, true, Some(exit_status_of(0)), false),
-        // …the same run with a pipe still held: the new success row (#94).
-        (false, true, Some(exit_status_of(0)), true),
-        (false, true, Some(exit_status_of(3)), true),
-        (false, true, Some(a_death_with_no_exit_code()), true),
-        (true, false, Some(exit_status_of(0)), true),
+        (false, true, Some(exit_status_of(0)), false, true),
+        // …the same run with a pipe still held and an exit OBSERVED BEFORE
+        // the kill: the new success row (#94).
+        (false, true, Some(exit_status_of(0)), true, true),
+        (false, true, Some(exit_status_of(3)), true, true),
+        (false, true, Some(a_death_with_no_exit_code()), true, false),
+        (true, false, Some(exit_status_of(0)), true, true),
+        // A status first obtained by the post-kill reap is not a completion.
+        (false, true, Some(exit_status_of(0)), true, false),
+        (false, true, Some(exit_status_of(1)), true, false),
     ];
     let ok: Vec<usize> = rows
         .iter()
         .enumerate()
-        .filter(|(_, (c, t, s, p))| !bash_exit_report_with_kill_status(*c, *t, *s, *p, *t).1)
+        .filter(|(_, (c, t, s, p, observed))| {
+            !bash_exit_report_with_kill_status(*c, *t, *s, *p, *observed).1
+        })
         .map(|(i, _)| i)
         .collect();
     assert_eq!(

@@ -618,7 +618,7 @@ pub fn bash_exit_report_with_kill_status(
         // is a tautology this far down but stays in the guard as the safety
         // argument made explicit: what distinguishes "it finished, we watched
         // it" from "we ended it" is that we did NOT end it.
-        if pipes_held && code == Some(0) && signal.is_none() {
+        if pipes_held && status_observed_before_kill && code == Some(0) && signal.is_none() {
             return (Some(0), false, Some(PIPE_HELD_SUCCESS.to_string()));
         }
         // R2: held pipes rescue an exit 0 and NOTHING ELSE. A non-zero exit is

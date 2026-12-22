@@ -445,7 +445,7 @@ async fn run_sudo_real(argv: Vec<String>, password: String, timeout: Duration) -
         timed_out,
         status,
         pipes_held,
-        status_was_observed || status.is_some(),
+        status_was_observed,
     );
     // The run is settled (the child was reaped by the loop, by the kill + reap,
     // or by the bounded reap above) — disarm the guard: a backgrounded

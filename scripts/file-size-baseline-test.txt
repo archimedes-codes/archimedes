@@ -28,7 +28,7 @@
 1151	src-tauri/src/storage/batching/tests/mod.rs
 1123	crates/archimedes-codes-harness-worker/src/harness/loop/tests/cost.rs
 1109	src-tauri/tests/provider_oauth_flow.rs
-1085	crates/archimedes-codes-harness-coding/src/tools/exec/tests/bash.rs
+1098	crates/archimedes-codes-harness-coding/src/tools/exec/tests/bash.rs
 1083	crates/archimedes-codes-harness-worker/src/harness/loop/tests/compaction_overflow.rs
 1078	crates/archimedes-codes-harness-worker/src/harness/loop/tests/tool_row_settle.rs
 1072	src/store/tasks.test.ts
