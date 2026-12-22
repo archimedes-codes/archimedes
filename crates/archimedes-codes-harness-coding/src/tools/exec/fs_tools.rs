@@ -70,14 +70,27 @@ pub async fn exec_read(ctx: &ToolCtx, params: &Value) -> ToolResult {
     // continuation metadata (`next_offset`, `was_truncated`) lives ONLY in
     // `details`, so the model would have no way to page forward. Append a
     // bounded model-facing notice to the content text naming the next
-    // offset. The notice is small (a single line) and never duplicates the
-    // file content.
+    // offset.
+    //
+    // The reader reserved [`CONTINUATION_NOTICE_RESERVED_BYTES`] escaped
+    // bytes of the 64,000 cap for exactly this notice (see
+    // `read_windows::CONTENT_BUDGET`), so the TOTAL model-facing text —
+    // content plus notice — stays within the cap. The notice is a single
+    // line and never duplicates the file content.
     let content = if text_window.was_truncated {
         match text_window.next_offset {
-            Some(next) => format!(
-                "{}\n[truncated: more lines follow — continue with offset={next}]",
-                text_window.content
-            ),
+            Some(next) => {
+                let notice =
+                    format!("\n[truncated: more lines follow — continue with offset={next}]");
+                // The notice is bounded by the reservation; this debug
+                // assertion pins the invariant in test builds.
+                debug_assert!(
+                    super::read_windows::escaped_len(&notice)
+                        <= super::read_windows::CONTINUATION_NOTICE_RESERVED_BYTES,
+                    "the continuation notice exceeds its reserved budget"
+                );
+                format!("{}{}", text_window.content, notice)
+            }
             None => text_window.content,
         }
     } else {

@@ -615,7 +615,8 @@ fn resolve_tool_results_dir(d: &std::path::Path) -> Option<std::path::PathBuf> {
 }
 
 /// Compare a canonicalized path against a lexical form, tolerating the
-/// Windows verbatim (`\\?\`) prefix that `canonicalize()` prepends.
+/// Windows verbatim (`\\?\`) prefix that `canonicalize()` prepends and
+/// Windows path-case normalization.
 ///
 /// On Windows, `Path::canonicalize()` returns verbatim paths
 /// (`\\?\C:\Users\…`, `\\?\UNC\server\share\…`) while the lexical forms
@@ -623,8 +624,12 @@ fn resolve_tool_results_dir(d: &std::path::Path) -> Option<std::path::PathBuf> {
 /// `\\server\share\…`). A raw `==` would report a difference on EVERY
 /// Windows path, turning the symlink check into a permanent rejection.
 /// Strip the verbatim prefix from the canonical side's string form before
-/// comparing. On Unix the prefix never appears and this is a plain
-/// equality check.
+/// comparing. Windows filesystem paths are case-insensitive, so the
+/// comparison after prefix stripping is case-insensitive on Windows —
+/// this tolerates the case normalization that `canonicalize()` may apply
+/// (e.g. a lowercase drive letter) without tolerating arbitrary
+/// differences. On Unix the prefix never appears and this is a plain
+/// case-sensitive equality check.
 fn canonical_paths_equal(canon: &std::path::Path, lexical: &std::path::Path) -> bool {
     if canon == lexical {
         return true;
@@ -639,7 +644,12 @@ fn canonical_paths_equal(canon: &std::path::Path, lexical: &std::path::Path) -> 
             .map(|rest| format!("\\\\{rest}"))
             .or_else(|| canon_str.strip_prefix("\\\\?\\").map(str::to_string));
         match stripped {
-            Some(s) => lexical.to_string_lossy() == s,
+            // Windows paths are case-insensitive: compare case-insensitively
+            // after prefix stripping. This tolerates the case normalization
+            // `canonicalize()` may apply (e.g. lowercase drive letter) but
+            // does NOT tolerate arbitrary differences (different path
+            // components still compare unequal).
+            Some(s) => lexical.to_string_lossy().eq_ignore_ascii_case(&s),
             None => false,
         }
     }
@@ -871,6 +881,32 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn canonical_paths_equal_tolerates_lowercase_drive_letter() {
+        // Windows canonicalize() may normalize the drive letter to
+        // lowercase (c:\… instead of C:\…). The comparison must tolerate
+        // this case difference after prefix stripping.
+        let canon = std::path::PathBuf::from("\\\\?\\c:\\Users\\test\\dir");
+        let lexical = std::path::PathBuf::from("C:\\Users\\test\\dir");
+        assert!(
+            canonical_paths_equal(&canon, &lexical),
+            "a lowercase drive letter must be tolerated after prefix stripping"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_paths_equal_tolerates_case_difference_in_unc_path() {
+        // UNC paths are also case-insensitive on Windows.
+        let canon = std::path::PathBuf::from("\\\\?\\UNC\\SERVER\\share\\dir");
+        let lexical = std::path::PathBuf::from("\\\\server\\share\\dir");
+        assert!(
+            canonical_paths_equal(&canon, &lexical),
+            "UNC path case differences must be tolerated after prefix stripping"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn canonical_paths_equal_strips_the_verbatim_unc_prefix() {
         let canon = std::path::PathBuf::from("\\\\?\\UNC\\server\\share\\dir");
         let lexical = std::path::PathBuf::from("\\\\server\\share\\dir");
@@ -888,6 +924,20 @@ mod tests {
         assert!(
             !canonical_paths_equal(&canon, &lexical),
             "a genuine path difference must still be detected"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_paths_equal_still_rejects_a_different_path_despite_case_tolerance() {
+        // Case tolerance must NOT broaden to arbitrary differences: a
+        // different directory name still compares unequal even though
+        // the comparison is case-insensitive.
+        let canon = std::path::PathBuf::from("\\\\?\\C:\\Users\\test\\real");
+        let lexical = std::path::PathBuf::from("C:\\Users\\test\\other");
+        assert!(
+            !canonical_paths_equal(&canon, &lexical),
+            "a different path component must still be detected despite case tolerance"
         );
     }
 }

@@ -552,10 +552,12 @@ async fn sibling_session_saved_outputs_are_denied() {
     // mint an UNGUARDED `/tmp/tool-results/` — the exact leak the temp-dir
     // census guards against (#96). A ScratchDir here owns the whole
     // `tool-results/` tree and removes it on drop.
-    let parent = archimedes_codes_harness_core::test_support::ScratchDir::in_env_temp(
-        "t4-sibling-",
-        "parent",
-    );
+    //
+    // The prefix is `exec-` (the existing `temp_cwd` prefix used throughout
+    // `exec/tests/support.rs`), so the directory is attributed to the
+    // `exec/tests/` minter in the census attribution table — NOT a new
+    // `t4-sibling-` prefix, which would report UNATTRIBUTED.
+    let parent = temp_cwd("t4-sibling-parent");
     let mine = parent.path().join("tool-results").join("session-a");
     let sibling = parent.path().join("tool-results").join("session-b");
     std::fs::create_dir_all(&mine).unwrap();

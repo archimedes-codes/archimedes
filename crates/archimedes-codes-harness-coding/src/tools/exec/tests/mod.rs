@@ -2,6 +2,7 @@ mod bash;
 mod bash_hostenv;
 mod fs_tools;
 mod policy;
+mod read_windows;
 mod receipts;
 mod registry;
 mod search;
