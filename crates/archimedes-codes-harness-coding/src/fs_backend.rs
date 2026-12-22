@@ -63,6 +63,26 @@ impl FsBackend {
         })
     }
 
+    /// Open a text file for STREAMING reads, rejecting any path that
+    /// escapes the sandbox.
+    ///
+    /// This is the seam the `read` tool's bounded window reader
+    /// (`tools::exec::read_windows`) uses: the file is opened here (after the
+    /// same `resolve` containment check every other backend operation runs)
+    /// and then consumed line by line through a `BufReader`, so the text read
+    /// path never allocates the whole file the way [`FsBackend::read`]
+    /// (`fs::read_to_string`) does. [`FsBackend::read`] is preserved unchanged
+    /// for `edit` and the other existing callers. Invalid UTF-8 is NOT
+    /// detected here — it surfaces when the caller reads a line into a
+    /// `String`, with the same `InvalidData` error text `read_to_string`
+    /// produced.
+    pub fn open_text(&self, path: &Path) -> Result<fs::File, FsError> {
+        let resolved = self.resolve(path)?;
+        fs::File::open(&resolved).map_err(|e| FsError::Io {
+            detail: e.to_string(),
+        })
+    }
+
     /// Write a text file, rejecting any path that escapes the sandbox.
     ///
     /// Parent directories that do not yet exist are created (still inside the

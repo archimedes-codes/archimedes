@@ -601,12 +601,9 @@ mod tests {
             base_url: "http://fake/v1".to_string(),
             api_key: "k".to_string(),
             context_window: 100_000,
-            cost_per_mtok_in: 0.0,
-            cost_per_mtok_out: 0.0,
             supports_tools: true,
-            supports_thinking: false,
-            thinking_levels: Vec::new(),
             api: Some("openai-completions".to_string()),
+            ..Default::default()
         }
     }
 
@@ -756,6 +753,13 @@ mod tests {
             // camelCase WIRE NAME is pinned byte-wise by
             // `the_start_env_carries_the_diagnostics_dir_as_diagnostics_dir`.
             diagnostics_dir: Some(std::path::PathBuf::from("/home/u/.local/share/archimedes")),
+            // (Context-controls Task 4) The app-data root, NON-`None` ON
+            // PURPOSE for the same reason as the fields above: this literal is
+            // what `every_inbound_variant_round_trips` encodes and DECODES, so
+            // the `Deserialize` half of the `PathBuf` is exercised on every
+            // run, and the camelCase WIRE NAME (`appDataDir`) is pinned
+            // byte-wise. The absence half (an old envelope) decodes to `None`.
+            app_data_dir: Some(std::path::PathBuf::from("/home/u/.local/share/archimedes")),
             // (ADR 0102 F2) The HOST tool specs, NON-empty ON PURPOSE for the same
             // reason as the seven fields above: this literal is what
             // `every_inbound_variant_round_trips` encodes and DECODES, so the

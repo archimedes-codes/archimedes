@@ -148,32 +148,6 @@ impl Compactor {
         u64::from(self.config.keep_recent_tokens).min(affordable) as u32
     }
 
-    /// The summary's OWN output cap (ADR 0047): `min(floor(0.8 ×
-    /// reserve_tokens), 8_192)`. The summary is a model CALL, and a call needs
-    /// an output budget it can afford — pi's rule, same shape. The harness's
-    /// own model calls stay uncapped: their output is the point.
-    pub fn summary_output_cap(&self) -> u32 {
-        const SUMMARY_OUTPUT_CAP: u32 = 8_192;
-        let reserve = u64::from(self.config.reserve_tokens);
-        (reserve * 8 / 10).min(u64::from(SUMMARY_OUTPUT_CAP)) as u32
-    }
-
-    /// The Summary input budget (ADR 0047): what the summary call may CARRY —
-    /// the window minus its own output cap minus the same headroom
-    /// [`Compactor::keep_budget`] charges a small window. A summary built from
-    /// the WHOLE summarized range is a call that overflows on its own way in,
-    /// and the mechanism that fixes an overflow must not need fixing itself.
-    ///
-    /// Zero is a real answer (a window already spent on its reserve), and the
-    /// caller reads it as "no summary is possible", not as "unbounded".
-    pub fn summary_input_budget(&self) -> u32 {
-        const SUMMARY_HEADROOM_CAP: u32 = 4_096;
-        let headroom = self.config.reserve_tokens.min(SUMMARY_HEADROOM_CAP);
-        u64::from(self.context_window)
-            .saturating_sub(u64::from(self.summary_output_cap()))
-            .saturating_sub(u64::from(headroom)) as u32
-    }
-
     /// Re-estimate the context from the (post-compaction) messages — the
     /// RESET path (after a compaction the transcript genuinely shrank, and
     /// a resume has no provider anchor to keep, so the estimate
@@ -377,6 +351,7 @@ use futures_util::StreamExt;
 use tokio_util::sync::CancellationToken;
 
 use crate::harness::catalog::Model;
+use crate::harness::compact_policy::{summary_output_policy, SummaryOutputPolicy};
 use crate::harness::provider::{
     FinishReason, ModelOptions, ModelRequest, Provider, ProviderError, ProviderEvent,
 };
@@ -485,10 +460,23 @@ pub async fn run_compaction(
     if older.is_empty() {
         return CompactionOutcome::Skipped;
     }
-    // (ADR 0047) The summary's own call is bounded: the summarized range is
-    // trimmed to the budget this window affords, and the trim is RECORDED —
-    // an unmarked summary would be a fabricated memory.
-    let budget = ctx.compactor.summary_input_budget();
+    // (ADR 0047, amended by context-controls Task 2) The summary's own call
+    // is bounded: the policy is derived ONCE from the current model's
+    // advertised output limit, and the summarized range is trimmed to the
+    // input budget this window affords after that reserve — the trim is
+    // RECORDED, an unmarked summary would be a fabricated memory.
+    let reserve_tokens = ctx.compactor.config().reserve_tokens;
+    let policy = summary_output_policy(ctx.model, ctx.model.context_window, reserve_tokens);
+    if policy.wire_max_tokens == Some(0) {
+        // The window cannot afford a positive summary. Preserve the existing
+        // `Skipped` path rather than sending a zero output cap.
+        return CompactionOutcome::Skipped;
+    }
+    let budget = ctx
+        .model
+        .context_window
+        .saturating_sub(policy.input_reserve_tokens)
+        .saturating_sub(reserve_tokens.min(4096));
     let (summarized, dropped) = trim_for_summary_budget(&older, budget);
     if summarized.is_empty() {
         // The budget fits nothing, so there is no honest summary to ask for
@@ -498,7 +486,7 @@ pub async fn run_compaction(
         // provider nothing.)
         return CompactionOutcome::Skipped;
     }
-    match summarize(ctx, &summarized, dropped, turn).await {
+    match summarize(ctx, &summarized, dropped, policy, turn).await {
         Ok((summary, cost)) => {
             // The record of the trim travels IN the summary (ADR 0047): the
             // harness knows the exact count, so the stored row states it —
@@ -673,6 +661,7 @@ pub(crate) async fn summarize(
     ctx: &CompactionCtx<'_>,
     older: &[ChatMessage],
     dropped: usize,
+    policy: SummaryOutputPolicy,
     turn: &CancellationToken,
 ) -> Result<(String, Option<f64>), ProviderError> {
     let system = ChatMessage {
@@ -701,13 +690,12 @@ pub(crate) async fn summarize(
         tools: Vec::new(),
         options: ModelOptions {
             temperature: Some(0.0),
-            // (ADR 0047) The summary's OWN output budget. Uncapped, an
-            // ambitious summary runs to the provider's own default and comes
-            // back `Done(Length)` — which the tail of this function correctly
-            // rejects as a truncated summary. `.max(1)` because a reserve of
-            // 0 must not produce a request that cannot answer with a byte.
-            max_tokens: Some(ctx.compactor.summary_output_cap().max(1)),
-            reasoning_effort: None,
+            // A known advertised limit yields a fitted positive cap; an
+            // unknown limit yields `None` (omitted from the wire). A fitted
+            // 0 means the window cannot afford any summary — the caller
+            // preserves the `Skipped` path rather than sending a zero cap.
+            max_tokens: policy.wire_max_tokens,
+            reasoning_effort: policy.reasoning_effort,
             stream: true,
         },
         session_id: Some(ctx.session_id.to_string()),
@@ -859,32 +847,9 @@ mod tests {
         }
     }
 
-    /// Records the WHOLE summary `ModelRequest` — the input size and the output
-    /// cap are what ADR 0047 pins.
-    struct RequestRecordingProvider {
-        recorded: Arc<std::sync::Mutex<Vec<crate::harness::provider::ModelRequest>>>,
-    }
-
-    #[async_trait::async_trait]
-    impl Provider for RequestRecordingProvider {
-        async fn complete(
-            &self,
-            req: &ModelRequest,
-        ) -> Result<futures_util::stream::BoxStream<'static, ProviderEvent>, ProviderError>
-        {
-            self.recorded
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(req.clone());
-            Ok(futures_util::stream::iter(vec![
-                ProviderEvent::TextDelta("ok".to_string()),
-                ProviderEvent::Done(FinishReason::Stop),
-            ])
-            .boxed())
-        }
-    }
-
     /// A `Model` for a given bare id (the `loop.rs` test fixture, copied).
+    /// Advertises an 8 192 output limit so the summary request carries a
+    /// known, fitted `max_tokens` (context-controls Task 2).
     fn fake_model(id: &str) -> Model {
         Model {
             id: id.to_string(),
@@ -892,13 +857,19 @@ mod tests {
             base_url: "http://fake".to_string(),
             api_key: "k".to_string(),
             context_window: 128000,
-            cost_per_mtok_in: 0.0,
-            cost_per_mtok_out: 0.0,
+            max_output_tokens: Some(8_192),
             supports_tools: true,
-            supports_thinking: false,
-            thinking_levels: Vec::new(),
             api: Some("openai-completions".to_string()),
+            ..Default::default()
         }
+    }
+
+    fn test_policy(model: &Model) -> SummaryOutputPolicy {
+        summary_output_policy(
+            model,
+            model.context_window,
+            CompactionConfig::default().reserve_tokens,
+        )
     }
 
     /// The summary system prompt, byte for byte (`/compact <args>` APPENDS a
@@ -962,7 +933,8 @@ mod tests {
                 instructions,
                 compactor: &mut compactor,
             };
-            summarize(&ctx, &older, 0, &CancellationToken::new())
+            let policy = test_policy(&model);
+            summarize(&ctx, &older, 0, policy, &CancellationToken::new())
                 .await
                 .expect("summarize succeeds")
         };
@@ -1432,59 +1404,6 @@ mod tests {
         );
     }
 
-    /// (ADR 0047) The summary's two numbers: an output cap of
-    /// `min(floor(0.8 × reserve), 8_192)` and an input budget of the window
-    /// minus that cap minus the headroom `keep_budget` charges.
-    #[test]
-    fn the_summary_budget_is_the_window_minus_its_own_output_and_headroom() {
-        // reserve 16 384 → cap min(13 107, 8 192) = 8 192; headroom min(16 384, 4 096).
-        let c = Compactor::new(
-            CompactionConfig {
-                reserve_tokens: 16_384,
-                ..Default::default()
-            },
-            32_000,
-        );
-        assert_eq!(c.summary_output_cap(), 8_192);
-        assert_eq!(c.summary_input_budget(), 32_000 - 8_192 - 4_096);
-    }
-
-    /// A reserve below the ceiling caps the summary at 80% of itself — pi's rule.
-    #[test]
-    fn a_small_reserve_caps_the_summary_output_at_eighty_percent() {
-        let c = Compactor::new(
-            CompactionConfig {
-                reserve_tokens: 1_000,
-                ..Default::default()
-            },
-            32_000,
-        );
-        assert_eq!(c.summary_output_cap(), 800);
-    }
-
-    /// A window already spent on its own reserve has NOTHING left for a
-    /// summary, and `saturating_*` makes that ZERO rather than a wrap-around
-    /// that reads as a huge budget. A reserve of 0 affords no output at all.
-    #[test]
-    fn a_window_below_its_own_reserve_has_no_summary_budget() {
-        let c = Compactor::new(
-            CompactionConfig {
-                reserve_tokens: 16_384,
-                ..Default::default()
-            },
-            12_000,
-        );
-        assert_eq!(c.summary_input_budget(), 0);
-        let none = Compactor::new(
-            CompactionConfig {
-                reserve_tokens: 0,
-                ..Default::default()
-            },
-            128_000,
-        );
-        assert_eq!(none.summary_output_cap(), 0);
-    }
-
     #[test]
     fn split_keeps_the_recent_tail() {
         let msgs = vec![
@@ -1931,6 +1850,11 @@ mod tests {
         // A 32k model: 32 768 − 16 384 reserve − 4 096 headroom = 12 288 of the
         // configured 20 000, read from the COMPACTOR — where production reads
         // it (`keep = None` would run the fixture's budget 1 and pin nothing).
+        // The model's window must match the compactor's (run_compaction reads
+        // the window from ctx.model, context-controls Task 2). The model keeps
+        // its 8 192 advertised output limit, so the summary input budget is
+        // 32 768 − 8 192 − 4 096 = 20 480 — enough for the older head.
+        harness.model.context_window = 32_768;
         harness.compactor = Compactor::new(CompactionConfig::default(), 32_768);
         harness.keep = Some(harness.compactor.keep_budget());
         // 9 × (8 000 chars / 4 + 1) = 18 009 tokens — the BAND that makes this a
@@ -1982,25 +1906,6 @@ mod tests {
         let sessions = recorded.lock().unwrap_or_else(|p| p.into_inner()).clone();
         assert_eq!(sessions.len(), 1, "expected 1 model call for summarize");
         assert_eq!(sessions[0], Some("s1".to_string()));
-    }
-
-    /// (ADR 0047) The summary is a call with an output budget: `max_tokens` is
-    /// the cap the Compactor derived, not the provider's own default.
-    #[tokio::test]
-    async fn the_summary_call_carries_its_own_output_cap() {
-        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let provider = RequestRecordingProvider {
-            recorded: recorded.clone(),
-        };
-        let (summary, _cost) = call_summarize(&provider, &[text_msg("history")])
-            .await
-            .expect("summarize succeeds");
-        assert_eq!(summary, "ok");
-        let reqs = recorded.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        assert_eq!(reqs.len(), 1);
-        // `call_summarize` builds its Compactor with `CompactionConfig::default()`
-        // (reserve 16 384) → min(floor(0.8 × 16 384), 8 192).
-        assert_eq!(reqs[0].options.max_tokens, Some(8_192));
     }
 
     /// (issue #106) `summarize` reads the provider's `Usage` cost off the
@@ -2071,8 +1976,10 @@ mod tests {
         ])]);
         let (_dir, _db, store) = temp_store();
         let mut harness = Harness::new(&provider, store.clone());
-        // The budget is the binding constraint: 16 384 − 8 192 output − 4 096
-        // headroom = 4 096.
+        // The budget is the binding constraint. The model has an 8 192
+        // advertised output limit (fake_model), a 16 384 window, and the
+        // default 16 384 reserve: input budget = 16 384 − 8 192 − 4 096 = 4 096.
+        harness.model.context_window = 16_384;
         harness.compactor = Compactor::new(CompactionConfig::default(), 16_384);
         harness.keep = Some(1);
         // 8 × (4 000 chars / 4 + 1) = 8 × 1_001 tokens. A keep-budget of 1 keeps
@@ -2111,7 +2018,11 @@ mod tests {
         ])]);
         let (_dir, _db, store) = temp_store();
         let mut harness = Harness::new(&provider, store);
-        // The window is already inside its own reserve: budget 0.
+        // The window is already inside its own reserve: the input budget
+        // saturates to 0 (16 384 window − 8 192 output reserve − 4 096 headroom
+        // would be 4 096, but the window is 12 000, so 12 000 − 8 192 − 4 096
+        // saturates to 0).
+        harness.model.context_window = 12_000;
         harness.compactor = Compactor::new(
             CompactionConfig {
                 reserve_tokens: 16_384,
@@ -2149,7 +2060,8 @@ mod tests {
             instructions: None,
             compactor: &mut compactor,
         };
-        summarize(&ctx, older, 0, &CancellationToken::new()).await
+        let policy = test_policy(&model);
+        summarize(&ctx, older, 0, policy, &CancellationToken::new()).await
     }
 
     /// The moved tests' fixture: the ctx's inputs + the mutable transcript
@@ -2289,7 +2201,8 @@ mod tests {
                 tool_calls: None,
             },
         ];
-        let (summary, _) = summarize(&ctx, &older, 0, &CancellationToken::new())
+        let policy = test_policy(&model);
+        let (summary, _) = summarize(&ctx, &older, 0, policy, &CancellationToken::new())
             .await
             .unwrap();
         assert_eq!(summary, "clean summary");

@@ -84,7 +84,7 @@ fn glob_match_basics() {
 // ── grep ─────────────────────────────────────────────────────────────
 
 /// `ripgrep` is available (spawn `rg --version`).
-fn rg_available() -> bool {
+pub(crate) fn rg_available() -> bool {
     std::process::Command::new("rg")
         .arg("--version")
         .output()

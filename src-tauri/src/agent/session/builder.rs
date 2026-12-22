@@ -63,6 +63,12 @@ pub struct SessionManagerBuilder {
     /// documents). Mirror of `crash_log_dir`'s shape, deliberately a SEPARATE
     /// field: two owners, two reasons, one directory.
     diagnostics_dir: Option<PathBuf>,
+    /// (Context-controls Task 4) The Supervisor's app-data root, injected onto
+    /// every `start` envelope as [`StartEnv::with_app_data_dir`] so the Worker
+    /// can resolve `<app_data_dir>/tool-results/<session-id>/` without calling
+    /// `dirs::data_dir()` itself. Mirror of `diagnostics_dir`'s shape — a
+    /// SEPARATE field, two owners, one directory.
+    app_data_dir: Option<PathBuf>,
     subagent_manager: Option<Arc<crate::agent::subagent::SubagentSessionManager>>,
     app_handle: Option<tauri::AppHandle>,
     worker_factory: Option<Arc<dyn WorkerFactory>>,
@@ -94,6 +100,9 @@ impl SessionManagerBuilder {
             sink,
             crash_log_dir: None,
             diagnostics_dir: None,
+            // (Context-controls Task 4) No app-data root at builder
+            // construction; `lib.rs` supplies it via `with_app_data_dir`.
+            app_data_dir: None,
             subagent_manager: None,
             app_handle: None,
             worker_factory: None,
@@ -128,6 +137,20 @@ impl SessionManagerBuilder {
     /// sameness is what the tests pin.
     pub fn with_diagnostics_dir(mut self, dir: PathBuf) -> Self {
         self.diagnostics_dir = Some(dir);
+        self
+    }
+
+    /// (Context-controls Task 4) The Supervisor's app-data root — the SAME
+    /// `app_data_dir` the `with_crash_log_dir`, `with_diagnostics_dir`, and
+    /// `with_chat_workspace` setters receive. `lib.rs` resolves
+    /// `dirs::data_dir()` once in `setup()` and passes that one value to all
+    /// four, so a session never resolves a data directory itself. The Worker
+    /// joins `tool-results/<session-id>` onto this root for the session's
+    /// saved-output directory. Unset leaves the envelope's `app_data_dir` as
+    /// `None` (the bounded inline-excerpt fallback), which is the shape every
+    /// test fixture keeps.
+    pub fn with_app_data_dir(mut self, dir: PathBuf) -> Self {
+        self.app_data_dir = Some(dir);
         self
     }
 
@@ -206,6 +229,17 @@ impl SessionManagerBuilder {
             }
             if let Some(dir) = self.diagnostics_dir {
                 sm.set_diagnostics_dir(dir);
+            }
+            // (Context-controls Task 4) The Supervisor's app-data root, the
+            // SAME `app_data_dir` `lib.rs` passes to `with_crash_log_dir`,
+            // `with_diagnostics_dir`, and `with_chat_workspace` — one
+            // `dirs::data_dir()` resolution per process. The Worker joins
+            // `tool-results/<session-id>` onto it for the session's
+            // saved-output directory; an unset builder leaves the envelope's
+            // `app_data_dir` as `None` (the pre-Task-4 inline-excerpt
+            // fallback), which is what every test fixture keeps.
+            if let Some(dir) = self.app_data_dir {
+                sm.set_app_data_dir(dir);
             }
             // The Chat tenant's workspace parent (ADR 0135). THIS line is what makes
             // `with_chat_workspace` mean anything: `start_chat_session` resolves

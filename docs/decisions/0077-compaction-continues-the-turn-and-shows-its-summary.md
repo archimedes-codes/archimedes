@@ -123,3 +123,22 @@ the summary hitting ADR 0047's output cap. That is the common case, not an edge 
   being too small for the range it is asked to summarize. What changed is that the failure is now
   survivable and legible: the turn continues, and the card says why. Widening the cap is a separate
   decision with its own cost (a longer summary costs more of the window it is trying to save).
+
+---
+
+## Amendment — 2026-12-21 (context-controls Task 2)
+
+The old deferral in the last Consequence — "The 39%-failure rate this
+surfaced is NOT fixed here" — is now RESOLVED. The summary hitting its own
+output cap was ADR 0047's fixed formula (`min(0.8 × reserve_tokens, 8192)`);
+the cap is now provider-aware (see the amendment to ADR 0047): a known
+advertised output limit produces a fitted positive `max_tokens`
+(`min(advertised, context_window)`), an unknown limit omits `max_tokens`, and
+non-Anthropic summary requests request the least supported reasoning level.
+This directly addresses the "summary hit the output token limit" failures
+that made up 39% of compaction outcomes in the measured live database.
+
+The failure-handling behavior of this ADR is UNCHANGED: a
+`FinishReason::Length` summary is still a retryable failure, the transcript
+is never rewritten on failure, and partial summaries are never persisted.
+The turn-continuation and summary-card behavior described above stands.

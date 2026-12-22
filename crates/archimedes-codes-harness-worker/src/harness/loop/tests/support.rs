@@ -744,6 +744,10 @@ pub(super) fn fake_model(id: &str) -> Model {
         base_url: "http://fake".to_string(),
         api_key: "k".to_string(),
         context_window: 128000,
+        // Advertise an 8 192 output limit so summary compaction tests get a
+        // known, fitted `max_tokens` (context-controls Task 2). Tests that
+        // need an unknown limit override this field explicitly.
+        max_output_tokens: Some(8_192),
         cost_per_mtok_in: 0.0,
         cost_per_mtok_out: 0.0,
         supports_tools: true,
@@ -865,4 +869,19 @@ impl Tmp {
     pub(super) fn path(&self) -> &Path {
         self.0.path()
     }
+}
+
+/// The tool result's text (the first text block). TEST-ONLY — moved here from
+/// `harness/loop.rs` to keep that baselined file within its size ratchet
+/// (context-controls Task 4). The production `tool` message keeps the result's
+/// FULL `Blocks`; this is the assertion helper for the `dispatch_tool` results.
+pub(super) fn result_text(result: &ToolResult) -> String {
+    result
+        .content
+        .iter()
+        .find_map(|b| match b {
+            ContentBlock::Text { text } => Some(text.clone()),
+            ContentBlock::Image { .. } => None,
+        })
+        .unwrap_or_default()
 }

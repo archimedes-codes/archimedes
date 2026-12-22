@@ -1113,12 +1113,11 @@ mod tests {
             base_url: "https://tama.wizards.town/v1".into(),
             api_key: "k".into(),
             context_window: 99999,
-            cost_per_mtok_in: 0.0,
-            cost_per_mtok_out: 0.0,
             supports_tools: true,
             supports_thinking: true,
             thinking_levels: vec!["low".to_string()],
             api: Some("openai-completions".into()),
+            ..Default::default()
         };
         let dto = ModelDto::from(&model);
         let v = serde_json::to_value(&dto).unwrap();

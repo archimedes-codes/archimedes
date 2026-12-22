@@ -6,11 +6,10 @@ use serde_json::{json, Value};
 use super::access::{read_backend, read_rule_refusal, write_backend, write_rule_refusal};
 use crate::tools::types::{ContentBlock, ImageRef, ToolCtx, ToolResult};
 
-/// The max lines `exec_read` returns for a text file with no `limit`.
-pub(crate) const MAX_READ_LINES: usize = 2000;
-
-/// Read a file (text, with a 1-indexed `offset`/`limit` line range capped at
-/// [`MAX_READ_LINES`]) or return an image `ContentBlock` (image extensions).
+/// Read a file (text, streamed as a bounded window — one-based `offset`,
+/// optional `limit` defaulting to 2,000 lines, and a
+/// 64,000 JSON-escaped-byte content cap with continuation metadata in
+/// `details`) or return an image `ContentBlock` (image extensions).
 /// The path is validated against `ctx.cwd` via `FsBackend`.
 ///
 /// `params`: `{ path: String, offset?: u64, limit?: u64 }`.
@@ -51,23 +50,55 @@ pub async fn exec_read(ctx: &ToolCtx, params: &Value) -> ToolResult {
         };
     }
 
-    let text = match backend.read(&resolved) {
-        Ok(t) => t,
-        Err(e) => return ToolResult::fail(format!("read: {e}"), None),
+    let text_window =
+        match super::read_windows::stream_text_window(backend, resolved, offset, limit).await {
+            Ok(w) => w,
+            Err(super::read_windows::WindowError::Failed(msg)) => {
+                return ToolResult::fail(msg, None)
+            }
+            Err(super::read_windows::WindowError::OversizedFirstLine { line }) => {
+                return ToolResult::fail(
+                    super::read_windows::oversized_first_line_message(line),
+                    None,
+                )
+            }
+        };
+    let details = super::read_windows::window_details(&path, &text_window);
+    // The model only sees `content` — `details` is UI-only (see
+    // `core_types::ToolResult`'s doc: "`content` (the LLM sees this),
+    // `details` (the UI sees it)"). When the window was truncated, the
+    // continuation metadata (`next_offset`, `was_truncated`) lives ONLY in
+    // `details`, so the model would have no way to page forward. Append a
+    // bounded model-facing notice to the content text naming the next
+    // offset.
+    //
+    // The reader reserved [`CONTINUATION_NOTICE_RESERVED_BYTES`] escaped
+    // bytes of the 64,000 cap for exactly this notice whenever the window is
+    // truncated (see `read_windows::CONTENT_BUDGET`). A window that reaches
+    // EOF needs no notice, so its content may use the full cap — the reader
+    // proves EOF with a bounded one-line lookahead before accepting a
+    // near-cap line. The TOTAL model-facing text — content plus notice —
+    // therefore stays within the cap in every case.
+    let content = if text_window.was_truncated {
+        match text_window.next_offset {
+            Some(next) => {
+                let notice =
+                    format!("\n[truncated: more lines follow — continue with offset={next}]");
+                // The notice is bounded by the reservation; this debug
+                // assertion pins the invariant in test builds.
+                debug_assert!(
+                    super::read_windows::escaped_len(&notice)
+                        <= super::read_windows::CONTINUATION_NOTICE_RESERVED_BYTES,
+                    "the continuation notice exceeds its reserved budget"
+                );
+                format!("{}{}", text_window.content, notice)
+            }
+            None => text_window.content,
+        }
+    } else {
+        text_window.content
     };
-    let lines: Vec<&str> = text.lines().collect();
-    let start = (offset.saturating_sub(1)) as usize;
-    let end = limit
-        .map(|l| (start + l as usize).min(lines.len()))
-        .unwrap_or_else(|| (start + MAX_READ_LINES).min(lines.len()));
-    let slice: Vec<String> = lines
-        .get(start..end)
-        .map(|s| s.iter().map(|l| l.to_string()).collect())
-        .unwrap_or_default();
-    ToolResult::ok_text(
-        slice.join("\n"),
-        Some(json!({ "path": path, "lines": slice.len() })),
-    )
+    ToolResult::ok_text(content, Some(details))
 }
 
 /// The MIME type for an image file extension (`None` for non-images).

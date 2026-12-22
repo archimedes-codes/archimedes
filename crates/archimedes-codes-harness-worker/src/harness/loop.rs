@@ -240,6 +240,15 @@ pub(crate) struct PermissionContext {
     /// fixture, where emitting is a silent no-op).
     pub(super) tool_event_sink:
         Option<Arc<dyn archimedes_codes_harness_coding::tools::ToolEventSink>>,
+    /// (Context-controls Task 4) The session's saved-output directory:
+    /// `<app_data_dir>/tool-results/<session-id>/`. Set by
+    /// [`AgentLoop::set_tool_results_dir`] from the `StartEnv` envelope's
+    /// app-data root before the first dispatch. `None` (fixtures, old
+    /// envelopes) means the receipt policy falls back to an inline excerpt.
+    /// Appended to `read_boundary` so `read`/`grep` can recover saved output
+    /// under Sandboxed reads; only THIS session directory, never the parent
+    /// `tool-results/` root.
+    pub(super) tool_results_dir: Option<PathBuf>,
 }
 
 impl PermissionContext {
@@ -289,6 +298,10 @@ impl PermissionContext {
             // (B1) `None` until `AgentLoop::new` attaches the loop's sink
             // (this constructor cannot see the loop's sink/store/events).
             tool_event_sink: None,
+            // (Task 4) No session tool-results directory at construction;
+            // `AgentLoop::set_tool_results_dir` sets it before the first
+            // dispatch, appending it to `read_boundary`.
+            tool_results_dir: None,
         }
     }
 
@@ -375,6 +388,12 @@ impl PermissionContext {
             // Arc handle is COPIED so every ctx — and every clone of one —
             // streams through the SAME sink.
             event_sink: self.tool_event_sink.clone(),
+            // (Task 4) The session's saved-output directory. When set, it is
+            // ALSO in `read_boundary` (appended by
+            // `AgentLoop::set_tool_results_dir`), so the dedicated `read`/
+            // `grep` tools can recover saved output under Sandboxed reads —
+            // and ONLY this session directory, never the parent root.
+            tool_results_dir: self.tool_results_dir.clone(),
         }
     }
 }
@@ -2327,22 +2346,6 @@ impl AgentLoop {
             })
             .collect()
     }
-}
-
-/// The tool result's text (the first text block). TEST-ONLY (the
-/// production `tool` message keeps the result's FULL `Blocks` — the
-/// provider's `to_wire` is the wire shape; this is the assertion
-/// helper for the `dispatch_tool` results).
-#[cfg(test)]
-pub(crate) fn result_text(result: &ToolResult) -> String {
-    result
-        .content
-        .iter()
-        .find_map(|b| match b {
-            ContentBlock::Text { text } => Some(text.clone()),
-            ContentBlock::Image { .. } => None,
-        })
-        .unwrap_or_default()
 }
 
 // (Step A.3) RAISED from `pub(crate)`: the STAYING desktop

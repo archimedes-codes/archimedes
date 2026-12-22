@@ -28,9 +28,15 @@ use archimedes_codes_harness_core::provider_types::{ToolCall, MAX_DEFECT_RAW_BYT
 ///
 /// The Unix literal is byte-identical to the single literal this replaced
 /// (pinned by `the_bash_description_names_the_shell_this_platform_actually_runs`).
+///
+/// (context-controls Task 5) The saved-output receipt sentence was appended to
+/// BOTH platform literals: large captured output is saved under the session's
+/// tool-results directory and the model gets a bounded excerpt, so the
+/// description must say how to recover the rest. The wording obeys the
+/// `read`/`subagent` substring ban — "the dedicated file-access tools" rather
+/// than naming `read` — and tells the model not to re-run the command.
 #[cfg(unix)]
-const BASH_DESCRIPTION: &str =
-    "Run a shell command (sh -c; NOT re-parsed), capturing interleaved stdout+stderr.";
+const BASH_DESCRIPTION: &str = "Run a shell command (sh -c; NOT re-parsed), capturing interleaved stdout+stderr. Large output is saved to the session's tool-results directory and returned as a bounded excerpt — recover the rest with the dedicated file-access tools (`offset`/`limit` paging) or `grep`; do not re-run the command.";
 
 /// The Windows sibling — see [`BASH_DESCRIPTION`]'s doc for why there are two.
 ///
@@ -124,7 +130,7 @@ const BASH_DESCRIPTION: &str = "Run a shell command (cmd.exe /d /s /c; the strin
     `Start-Process`) leaves a detached descendant holding the output pipe open, \
     so the call burns its whole timeout on the pipe instead of your build; \
     `timeout /t` cannot run here (this child has no console input) — wait with \
-    `ping -n 20 127.0.0.1 > NUL`.";
+    `ping -n 20 127.0.0.1 > NUL`. Large output is saved to the session's tool-results directory and returned as a bounded excerpt — recover the rest with the dedicated file-access tools (`offset`/`limit` paging) or `grep`; do not re-run the command.";
 
 /// The `codemode` tool description — the ONE literal (ADR 0017: the prompt's
 /// `<tools>` section and the API `tools[]` both render `advertised_specs`, so
@@ -206,7 +212,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "read".into(),
-            description: "Read a file (or an image, as a base64 content block).".into(),
+            description: "Read a file (or an image, as a base64 content block). Text files are streamed as a bounded window: `offset` is one-based (default 1), `limit` caps the returned lines (default 2000), and the content is capped at 64000 JSON-escaped bytes — a line is never cut; when the next line would exceed the cap the result stops before it and a continuation notice in the content names the next `offset` to page on (the same values also appear in `details`: `next_offset`, `was_truncated`, `lines_read`, `total_lines`). If the first requested line alone exceeds the cap, it cannot be returned whole by the line-oriented `read` or `grep` tools — a single oversized line cannot be retrieved whole; use a different `offset`/`limit` to reach smaller lines, or recover from the saved-output path if the line came from a large saved tool output. Prefer targeted reads over whole-file loads.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -245,7 +251,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "find".into(),
-            description: "Find files by name (a glob).".into(),
+            description: "Find files by name (a glob). Large output is saved to the session's tool-results directory and returned as a bounded excerpt — recover the rest with the `read` tool (page with `offset`/`limit`) or `grep`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -258,7 +264,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "grep".into(),
-            description: "Search file contents (a regex).".into(),
+            description: "Search file contents (a regex). Large output is saved to the session's tool-results directory and returned as a bounded excerpt — recover the rest with the `read` tool (page with `offset`/`limit`) or `grep`.".into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -1270,7 +1276,7 @@ mod tests {
         {
             assert_eq!(
                 d,
-                "Run a shell command (sh -c; NOT re-parsed), capturing interleaved stdout+stderr.",
+                "Run a shell command (sh -c; NOT re-parsed), capturing interleaved stdout+stderr. Large output is saved to the session's tool-results directory and returned as a bounded excerpt — recover the rest with the dedicated file-access tools (`offset`/`limit` paging) or `grep`; do not re-run the command.",
                 "the Unix description is byte-frozen (it is printed into every \
                  Unix session prompt and persisted as seq 0 of every session)"
             );

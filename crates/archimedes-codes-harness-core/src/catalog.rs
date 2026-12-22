@@ -49,7 +49,7 @@ const DEFAULT_RESERVE_TOKENS: u32 = 16384;
 const DEFAULT_KEEP_RECENT_TOKENS: u32 = 20000;
 
 /// A model in the catalog (the model picker's entry, Task 7).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     /// The bare model id (e.g. `Qwen/Qwen3.8-27B` — ids may contain
     /// `/`). The catalog/config-option key is
@@ -64,6 +64,11 @@ pub struct Model {
     /// none — a local gateway).
     pub api_key: String,
     pub context_window: u32,
+    /// The advertised maximum output tokens (`None` = unknown; never a
+    /// fabricated default). Populated from LiteLLM `model_info.max_output_tokens`;
+    /// OpenAI/Anthropic/ACP discovery expose no such field and stay `None`.
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
     /// USD per 1M input tokens.
     pub cost_per_mtok_in: f64,
     /// USD per 1M output tokens.
@@ -87,6 +92,23 @@ pub struct Model {
 }
 
 impl Model {
+    /// Apply freshly discovered metadata without erasing values the provider
+    /// did not advertise. This is the shared merge used by session refresh.
+    pub fn with_discovered_meta(&self, meta: &DiscoveredMeta) -> Self {
+        let mut updated = self.clone();
+        if let Some(context_window) = meta.context_window {
+            updated.context_window = context_window;
+        }
+        updated.max_output_tokens = meta.max_output_tokens.or(updated.max_output_tokens);
+        if let Some(levels) = meta.thinking_levels.clone() {
+            updated.thinking_levels = levels;
+        }
+        if let Some(supports_thinking) = meta.supports_thinking {
+            updated.supports_thinking = supports_thinking;
+        }
+        updated
+    }
+
     /// The thinking-level membership predicate: `true` when the model
     /// advertises NO levels (the empty set soft-passes — the status quo
     /// is never a mismatch) or the level is in `thinking_levels`.
@@ -257,6 +279,11 @@ pub struct ProviderDiscovery {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DiscoveredMeta {
     pub context_window: Option<u32>,
+    /// The advertised maximum output tokens (`None` = unknown). Populated from
+    /// LiteLLM `model_info.max_output_tokens` (the route minimum); every other
+    /// discovery shape leaves it `None` — no fabricated default.
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
     pub thinking_levels: Option<Vec<String>>,
     pub supports_thinking: Option<bool>,
     /// The derived wire for a LiteLLM route (the pure computation over the
@@ -309,6 +336,7 @@ mod tests {
             base_url: String::new(),
             api_key: String::new(),
             context_window: 1000,
+            max_output_tokens: None,
             cost_per_mtok_in: 0.0,
             cost_per_mtok_out: 0.0,
             supports_tools: true,

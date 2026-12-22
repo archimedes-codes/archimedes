@@ -184,6 +184,14 @@ fn init_dir_deps<R: tauri::Runtime>(
             // half-logs). A separate field from `crash_log_dir` on purpose — the
             // two share a VALUE, not a MEANING.
             .with_diagnostics_dir(app_data_dir.clone())
+            // (Context-controls Task 4) The Supervisor's app-data root rides
+            // every `start` envelope (`StartEnv::with_app_data_dir`) so the
+            // Worker can resolve the session's saved-output directory
+            // `<app_data_dir>/tool-results/<session-id>/` WITHOUT calling
+            // `dirs::data_dir()` itself. The SAME `app_data_dir` the lines
+            // above take — a fourth USE of the one value `setup()` resolved,
+            // never a second `dirs::data_dir()` call.
+            .with_app_data_dir(app_data_dir.clone())
             // The Chat tenant's workspace parent (ADR 0135): the SAME
             // `app_data_dir` again — `chat-workspace/` is joined onto it by
             // `agent/session/chat_workspace.rs`. This is a third USE of the one

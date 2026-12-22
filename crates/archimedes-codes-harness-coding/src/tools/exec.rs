@@ -8,7 +8,10 @@
 pub mod access;
 pub mod bash;
 pub mod fs_tools;
+pub mod output_policy;
+pub mod read_windows;
 pub mod registry;
+pub mod saved_outputs;
 pub mod search;
 pub mod skills;
 
@@ -36,8 +39,12 @@ pub(crate) use bash::{
 };
 #[cfg(test)]
 #[allow(unused_imports)]
-pub(crate) use fs_tools::{
-    exec_edit, exec_ls, exec_read, exec_write, image_mime, unified_diff, MAX_READ_LINES,
+pub(crate) use fs_tools::{exec_edit, exec_ls, exec_read, exec_write, image_mime, unified_diff};
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use read_windows::{
+    drain_line_remainder, escaped_len, read_line_bounded, strip_line_ending, LineRead,
+    CONTENT_BUDGET, CONTINUATION_NOTICE_RESERVED_BYTES, MAX_ESCAPED_BYTES, MAX_LINE_BUF_BYTES,
 };
 #[cfg(test)]
 #[allow(unused_imports)]

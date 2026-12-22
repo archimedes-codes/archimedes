@@ -98,6 +98,8 @@ fn ctx(cwd: &Path) -> ToolCtx {
         render_requester: None,
         // No event sink: emitting is a silent no-op here.
         event_sink: None,
+        // (Task 4) No session tool-results directory.
+        tool_results_dir: None,
     }
 }
 

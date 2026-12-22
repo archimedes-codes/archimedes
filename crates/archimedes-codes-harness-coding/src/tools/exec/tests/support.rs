@@ -50,6 +50,9 @@ pub(crate) fn ctx(cwd: &Path) -> ToolCtx {
         render_requester: None,
         // (B1) No event sink: emitting is a silent no-op here.
         event_sink: None,
+        // (Task 4) No session tool-results directory: the large-output
+        // receipt policy falls back to a bounded inline excerpt.
+        tool_results_dir: None,
     }
 }
 
@@ -57,6 +60,23 @@ pub(crate) fn ctx(cwd: &Path) -> ToolCtx {
 pub(crate) fn ctx_policy(cwd: &Path, policy: crate::policy::FilePolicy) -> ToolCtx {
     ToolCtx {
         file_policy: policy,
+        ..ctx(cwd)
+    }
+}
+
+/// The ctx with a session tool-results directory attached — the shape a
+/// production session carries once the Supervisor supplies the app-data
+/// root. `tool_results_dir` is the RESOLVED session-specific directory
+/// (`<app_data_dir>/tool-results/<session-id>/`), NOT the parent.
+pub(crate) fn ctx_with_tool_results(cwd: &Path, dir: &Path) -> ToolCtx {
+    // Production hands the executor a resolved session directory. Mirror that
+    // shape in the fixture: raw temp paths can contain a system symlink (for
+    // example `/var` on macOS), which must not be mistaken for the fixture's
+    // own symlink-escape case.
+    let resolved = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    ToolCtx {
+        tool_results_dir: Some(resolved.clone()),
+        boundary: vec![cwd.to_path_buf(), resolved],
         ..ctx(cwd)
     }
 }

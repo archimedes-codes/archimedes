@@ -125,6 +125,8 @@ fn ctx(cwd: &Path, roots: &[&Path]) -> ToolCtx {
         render_requester: None,
         // (B1) No event sink: emitting is a silent no-op here.
         event_sink: None,
+        // (Task 4) No session tool-results directory.
+        tool_results_dir: None,
     }
 }
 
@@ -622,6 +624,8 @@ THE-SKILL-BODY",
         render_requester: None,
         // (B1) No event sink: emitting is a silent no-op here.
         event_sink: None,
+        // (Task 4) No session tool-results directory.
+        tool_results_dir: None,
     };
     let via_link = home_link.join(".agents/skills/alpha/SKILL.md");
     let r = execute_tool(

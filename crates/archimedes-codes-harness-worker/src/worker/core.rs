@@ -467,6 +467,10 @@ pub fn default_build_loop(
         // and a file's `deny` / `ask` narrows nothing — the confident no-op #101
         // exists to close. `None` here is the honest "the file is silent".
         loop_.set_permission(env.permission.clone());
+        // (Context-controls Task 4) The session's saved-output directory,
+        // resolved from the envelope's app-data root. Set before the first
+        // dispatch.
+        loop_.set_tool_results_dir(env.tool_results_dir());
         if let Some(level) = &env.thinking {
             loop_.set_thinking_level(Some(level.clone()));
         }
@@ -1078,12 +1082,9 @@ mod tests {
             base_url: "http://fake/v1".to_string(),
             api_key: "k".to_string(),
             context_window: 100_000,
-            cost_per_mtok_in: 0.0,
-            cost_per_mtok_out: 0.0,
             supports_tools: true,
-            supports_thinking: false,
-            thinking_levels: Vec::new(),
             api: Some("openai-completions".to_string()),
+            ..Default::default()
         }
     }
 
@@ -1188,6 +1189,10 @@ mod tests {
         // without it the stub-based tests would measure a loop that never saw the
         // ruleset — the dormant-enforcement class this round exists to kill.
         loop_.set_permission(env.permission.clone());
+        // (Context-controls Task 4) The session's saved-output directory,
+        // resolved from the envelope's app-data root. Set before the first
+        // dispatch.
+        loop_.set_tool_results_dir(env.tool_results_dir());
         if let Some(level) = &env.thinking {
             loop_.set_thinking_level(Some(level.clone()));
         }

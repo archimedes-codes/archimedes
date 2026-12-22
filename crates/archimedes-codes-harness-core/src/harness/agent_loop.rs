@@ -509,8 +509,7 @@ impl CoreAgentLoop {
                     while self.prompt_queue.try_recv().is_ok() {
                         drained += 1;
                     }
-                    *self.turn_cancel.lock().unwrap_or_else(|p| p.into_inner()) =
-                        CancellationToken::new();
+                    *self.turn_cancel.lock().unwrap_or_else(|p| p.into_inner()) = CancellationToken::new();
                     if drained > 0 {
                         self.emit(RpcEvent::agent_settled);
                     }
@@ -1373,6 +1372,7 @@ mod tests {
             base_url: "http://127.0.0.1:0".into(),
             api_key: "sk-test".into(),
             context_window: 128_000,
+            max_output_tokens: None,
             cost_per_mtok_in: 0.0,
             cost_per_mtok_out: 0.0,
             supports_tools: true,
