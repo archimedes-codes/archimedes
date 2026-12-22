@@ -26,6 +26,14 @@ const TODO_GUIDANCE: &str = "Use manage_todo_list to track multi-step work — w
 /// weakens that test.
 const SUBAGENT_GUIDANCE: &str = "Delegate independent subtasks with subagent — pass a discovered agent's name in `agentName` (`list_agents`) and put your constraints in the task text; do NOT pass a `systemPrompt` alongside `agentName`, it replaces the agent's own prompt";
 
+/// (context-controls Task 5) The focused-investigation guidance, appended to
+/// `<rules>` AFTER the two pi lines (their relative order is unchanged). The
+/// wording supplements — never replaces — the bounded-read and saved-output
+/// enforcement in the executors; no runtime token reduction is claimed without
+/// an A/B measurement. The child's reduced system message
+/// (`build_child_system_message`) deliberately does NOT carry this guidance.
+const INVESTIGATION_GUIDANCE: &str = "Read with a purpose: read small files or targeted sections (`offset`/`limit`), search with `grep`/`find` before sequential reads, bound noisy command output, reuse saved-output paths and evidence already settled, and stop once the requested outcome and appropriate checks are satisfied";
+
 const CONTEXT_CANDIDATES: &[&str] = &[
     "AGENTS.override.md",
     "AGENTS.md",
@@ -73,7 +81,8 @@ pub fn build_main_prompt(ctx: &PromptContext) -> String {
     sections.push(format!("<tools>\n{tools_body}\n</tools>"));
 
     // `<rules>`: the EXACT order — TODO_GUIDANCE (if the tool is advertised),
-    // SUBAGENT_GUIDANCE (if the tool is advertised), then the two pi lines.
+    // SUBAGENT_GUIDANCE (if the tool is advertised), the two pi lines, then the
+    // focused-investigation guidance (Task 5).
     let mut rules: Vec<&str> = Vec::new();
     if ctx.tools.iter().any(|t| t.name == "manage_todo_list") {
         rules.push(TODO_GUIDANCE);
@@ -83,6 +92,7 @@ pub fn build_main_prompt(ctx: &PromptContext) -> String {
     }
     rules.push("Be concise in your responses");
     rules.push("Show file paths clearly when working with files");
+    rules.push(INVESTIGATION_GUIDANCE);
     let rules_body = rules
         .iter()
         .map(|r| format!("- {r}"))
@@ -382,6 +392,22 @@ mod tests {
         fs::write(path, content).unwrap();
     }
 
+    /// A `PromptContext` with no global context dir (`agent_dir` empty) — the
+    /// fixture shape nearly every prompt test uses. Deduplicating the literal
+    /// keeps this baselined file from growing past its recorded code-line count.
+    fn bare_ctx<'a>(
+        cwd: &'a Path,
+        tools: &'a [ToolSpec],
+        skills: &'a [SkillInfo],
+    ) -> PromptContext<'a> {
+        PromptContext {
+            cwd,
+            agent_dir: Path::new(""),
+            tools,
+            skills,
+        }
+    }
+
     /// Canonicalize for path comparisons (on macOS `std::env::temp_dir()`
     /// is a symlinked path).
     fn canon(p: &Path) -> PathBuf {
@@ -441,6 +467,7 @@ mod tests {
 - {SUBAGENT_GUIDANCE}
 - Be concise in your responses
 - Show file paths clearly when working with files
+- {INVESTIGATION_GUIDANCE}
 </rules>"#
             ),
             format!(
@@ -492,12 +519,7 @@ When a skill file references a relative path, resolve it against the skill direc
         // WITHOUT manage_todo_list / subagent → both guidance lines absent,
         // the two pi lines present.
         let tools = vec![spec("read", "Read a file.")];
-        let ctx = PromptContext {
-            cwd: &cwd,
-            agent_dir: Path::new(""),
-            tools: &tools,
-            skills: &[],
-        };
+        let ctx = bare_ctx(&cwd, &tools, &[]);
         let prompt = build_main_prompt(&ctx);
         assert!(
             !prompt.contains("manage_todo_list to track"),
@@ -512,23 +534,19 @@ When a skill file references a relative path, resolve it against the skill direc
                 "<rules>\n\
                  - Be concise in your responses\n\
                  - Show file paths clearly when working with files\n\
+                 - Read with a purpose: read small files or targeted sections (`offset`/`limit`), search with `grep`/`find` before sequential reads, bound noisy command output, reuse saved-output paths and evidence already settled, and stop once the requested outcome and appropriate checks are satisfied\n\
                  </rules>"
             ),
-            "the two pi lines, alone, in order: {prompt}"
+            "the two pi lines then the investigation guidance, in order: {prompt}"
         );
 
-        // WITH both → all 4 lines in the exact order.
+        // WITH both → all 4 lines in the exact order, investigation last.
         let tools = vec![
             spec("manage_todo_list", "Manage the todo list."),
             spec("subagent", "Launch a subagent."),
             spec("read", "Read a file."),
         ];
-        let ctx = PromptContext {
-            cwd: &cwd,
-            agent_dir: Path::new(""),
-            tools: &tools,
-            skills: &[],
-        };
+        let ctx = bare_ctx(&cwd, &tools, &[]);
         let prompt = build_main_prompt(&ctx);
         assert!(
             prompt.contains(&format!(
@@ -537,9 +555,10 @@ When a skill file references a relative path, resolve it against the skill direc
                  - {SUBAGENT_GUIDANCE}\n\
                  - Be concise in your responses\n\
                  - Show file paths clearly when working with files\n\
+                 - {INVESTIGATION_GUIDANCE}\n\
                  </rules>"
             )),
-            "all 4 lines in the exact order: {prompt}"
+            "all 5 lines in the exact order: {prompt}"
         );
     }
 
@@ -552,12 +571,7 @@ When a skill file references a relative path, resolve it against the skill direc
         let cwd = root.join("proj");
         fs::create_dir_all(&cwd).unwrap();
         let tools = vec![spec("subagent", "Launch a subagent.")];
-        let ctx = PromptContext {
-            cwd: &cwd,
-            agent_dir: Path::new(""),
-            tools: &tools,
-            skills: &[],
-        };
+        let ctx = bare_ctx(&cwd, &tools, &[]);
         let prompt = build_main_prompt(&ctx);
         assert!(
             prompt.contains("`agentName` (`list_agents`)"),
@@ -569,6 +583,48 @@ When a skill file references a relative path, resolve it against the skill direc
         );
     }
 
+    // 2c — (context-controls Task 5) the investigation guidance carries every
+    // required element: focused reads, search-before-sequential-reads, bounded
+    // noisy output, saved-output recovery, evidence reuse, and stopping.
+    #[test]
+    fn the_investigation_guidance_covers_focused_reads_and_stopping() {
+        let root = scratch();
+        let cwd = root.join("proj");
+        fs::create_dir_all(&cwd).unwrap();
+        let tools = vec![spec("read", "Read a file.")];
+        let ctx = bare_ctx(&cwd, &tools, &[]);
+        let prompt = build_main_prompt(&ctx);
+        for needle in [
+            "Read with a purpose",
+            "targeted sections",
+            "search with `grep`/`find` before sequential reads",
+            "bound noisy command output",
+            "saved-output paths",
+            "evidence already settled",
+            "stop once the requested outcome and appropriate checks are satisfied",
+        ] {
+            assert!(
+                prompt.contains(needle),
+                "the investigation guidance must contain {needle:?}: {prompt}"
+            );
+        }
+    }
+
+    // 2d — the child's reduced system message is INTENTIONALLY unchanged by
+    // Task 5: the investigation guidance lives in the MAIN prompt's `<rules>`
+    // only, so a child never inherits it through `build_child_system_message`.
+    #[test]
+    fn the_child_message_does_not_inherit_the_investigation_guidance() {
+        for (sp, has_todo) in [(Some("Do X."), true), (Some("Do X."), false), (None, true)] {
+            let msg = build_child_system_message(sp, has_todo).unwrap();
+            assert!(
+                !msg.contains("Read with a purpose"),
+                "the child message must stay unchanged: {msg}"
+            );
+        }
+        assert_eq!(build_child_system_message(None, false), None);
+    }
+
     // 3 — omitted sections leave NO trace (no empty `<x></x>`, no
     // dangling blank lines).
     #[test]
@@ -577,24 +633,21 @@ When a skill file references a relative path, resolve it against the skill direc
         let cwd = root.join("proj");
         fs::create_dir_all(&cwd).unwrap();
         let tools = vec![spec("read", "Read a file.")];
-        let ctx = PromptContext {
-            cwd: &cwd,
-            agent_dir: Path::new(""),
-            tools: &tools,
-            skills: &[],
-        };
+        let ctx = bare_ctx(&cwd, &tools, &[]);
         let prompt = build_main_prompt(&ctx);
         assert!(
             !prompt.contains("<project_context>"),
             "no <project_context>: {prompt}"
         );
         assert!(!prompt.contains("<skills>"), "no <skills>: {prompt}");
-        // The `<rules>` block is immediately followed by `<cwd>`.
+        // The `<rules>` block is immediately followed by `<cwd>` (the
+        // investigation guidance is the last rules line).
         assert!(
             prompt.contains(
                 "<rules>\n\
                  - Be concise in your responses\n\
                  - Show file paths clearly when working with files\n\
+                 - Read with a purpose: read small files or targeted sections (`offset`/`limit`), search with `grep`/`find` before sequential reads, bound noisy command output, reuse saved-output paths and evidence already settled, and stop once the requested outcome and appropriate checks are satisfied\n\
                  </rules>\n\
                  \n\
                  <cwd>"
@@ -614,12 +667,7 @@ When a skill file references a relative path, resolve it against the skill direc
         let skills = vec![skill("alpha", "Does alpha.", &skill_md)];
 
         let with_tools = |tools: &[ToolSpec]| -> String {
-            let ctx = PromptContext {
-                cwd: &cwd,
-                agent_dir: Path::new(""),
-                tools,
-                skills: &skills,
-            };
+            let ctx = bare_ctx(&cwd, tools, &skills);
             build_main_prompt(&ctx)
         };
 
@@ -673,12 +721,7 @@ When a skill file references a relative path, resolve it against the skill direc
         let skills = vec![skill("alpha", "Does alpha.", &skill_md)];
 
         let with_tools = |tools: &[ToolSpec]| -> String {
-            let ctx = PromptContext {
-                cwd: &cwd,
-                agent_dir: Path::new(""),
-                tools,
-                skills: &skills,
-            };
+            let ctx = bare_ctx(&cwd, tools, &skills);
             build_main_prompt(&ctx)
         };
 
@@ -729,12 +772,7 @@ When a skill file references a relative path, resolve it against the skill direc
             spec("bash", "Run a command."),
             spec("edit", "Edit a file."),
         ];
-        let ctx = PromptContext {
-            cwd: &cwd,
-            agent_dir: Path::new(""),
-            tools: &tools,
-            skills: &[],
-        };
+        let ctx = bare_ctx(&cwd, &tools, &[]);
         let prompt = build_main_prompt(&ctx);
         assert!(
             prompt.contains(
@@ -747,12 +785,7 @@ When a skill file references a relative path, resolve it against the skill direc
             "one line per spec, in order: {prompt}"
         );
 
-        let ctx = PromptContext {
-            cwd: &cwd,
-            agent_dir: Path::new(""),
-            tools: &[],
-            skills: &[],
-        };
+        let ctx = bare_ctx(&cwd, &[], &[]);
         let prompt = build_main_prompt(&ctx);
         assert!(
             prompt.contains("<tools>\n(none)\n</tools>"),
@@ -959,12 +992,7 @@ When a skill file references a relative path, resolve it against the skill direc
         );
         let skills = vec![s1.clone(), s2.clone()];
         let tools = vec![spec("read", "Read a file.")];
-        let ctx = PromptContext {
-            cwd: &cwd,
-            agent_dir: Path::new(""),
-            tools: &tools,
-            skills: &skills,
-        };
+        let ctx = bare_ctx(&cwd, &tools, &skills);
         let prompt = build_main_prompt(&ctx);
 
         // Extract the `<skills>` body.
@@ -1019,12 +1047,7 @@ When a skill file references a relative path, resolve it against the skill direc
             ),
         ];
         let tools = vec![spec("read_skill", "Load a skill by name.")];
-        let ctx = PromptContext {
-            cwd: &cwd,
-            agent_dir: Path::new(""),
-            tools: &tools,
-            skills: &skills,
-        };
+        let ctx = bare_ctx(&cwd, &tools, &skills);
         let prompt = build_main_prompt(&ctx);
         assert!(
             prompt.contains("<name>alpha</name>"),
@@ -1052,12 +1075,7 @@ When a skill file references a relative path, resolve it against the skill direc
         );
         let tools = vec![spec("read_skill", "Load a skill by name.")];
         let build = |skills: &[SkillInfo]| {
-            let ctx = PromptContext {
-                cwd: &cwd,
-                agent_dir: Path::new(""),
-                tools: &tools,
-                skills,
-            };
+            let ctx = bare_ctx(&cwd, &tools, skills);
             build_main_prompt(&ctx)
         };
 
@@ -1085,12 +1103,8 @@ When a skill file references a relative path, resolve it against the skill direc
         fs::create_dir_all(&cwd).unwrap();
         let s = skill("a&b", "x<y>\"z'w", "/tmp/loc");
         let tools = vec![spec("read", "Read a file.")];
-        let ctx = PromptContext {
-            cwd: &cwd,
-            agent_dir: Path::new(""),
-            tools: &tools,
-            skills: &[s],
-        };
+        let skills = [s];
+        let ctx = bare_ctx(&cwd, &tools, &skills);
         let prompt = build_main_prompt(&ctx);
         assert!(
             prompt.contains("<name>a&amp;b</name>"),
@@ -1119,12 +1133,7 @@ When a skill file references a relative path, resolve it against the skill direc
         let d = root.join("we&ird'dir");
         write_file(&d.join("AGENTS.md"), "x");
         let tools = vec![spec("read", "Read a file.")];
-        let ctx = PromptContext {
-            cwd: &d,
-            agent_dir: Path::new(""),
-            tools: &tools,
-            skills: &[],
-        };
+        let ctx = bare_ctx(&d, &tools, &[]);
         let prompt = build_main_prompt(&ctx);
         let escaped = escape_xml(&d.join("AGENTS.md").to_string_lossy());
         assert!(
@@ -1141,12 +1150,7 @@ When a skill file references a relative path, resolve it against the skill direc
         {
             let d = root.join("we\"ird<>&dir");
             write_file(&d.join("AGENTS.md"), "x");
-            let ctx = PromptContext {
-                cwd: &d,
-                agent_dir: Path::new(""),
-                tools: &tools,
-                skills: &[],
-            };
+            let ctx = bare_ctx(&d, &tools, &[]);
             let prompt = build_main_prompt(&ctx);
             assert!(
                 prompt.contains(&format!(

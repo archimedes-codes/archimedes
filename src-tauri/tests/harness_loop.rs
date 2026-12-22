@@ -670,7 +670,18 @@ async fn context_threshold_triggers_compaction() {
             reserve_tokens: 10,
             keep_recent_tokens: 1,
         },
-        test_model(50),
+        // (context-controls Task 5 integration fix, DEVIATION) The fixture
+        // predates Task 2's provider-aware output policy: with an UNKNOWN
+        // output limit the policy reserves 32_768 tokens for input fitting,
+        // which a 50-token window cannot afford, so the summary is honestly
+        // `Skipped` and this test could never observe one. Advertising a
+        // known limit (fitted to min(limit, window) = 10) leaves a positive
+        // input budget (50 − 10 − 10 = 30) so the fixture exercises a REAL
+        // compaction under the new policy.
+        Model {
+            max_output_tokens: Some(10),
+            ..test_model(50)
+        },
     )
     .await;
     h.prompt_tx
