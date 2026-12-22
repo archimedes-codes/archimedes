@@ -38,7 +38,7 @@ jobs:
   create-release:
     name: Create the draft release
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     # Explicit, not the runner's implicit default: `gh` inside a `run:` step only
     # finds a token when one is in its environment, and the implicit
     # `GITHUB_TOKEN` that `actions/checkout` and the toolkit injects for us is a
@@ -103,7 +103,7 @@ jobs:
     name: Build (${{ matrix.os }})
     needs: create-release
     if: always() && (github.event_name == 'workflow_dispatch' || needs.create-release.result == 'success')
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     # MEASURED, on two green releases: this job took 19.5 / 27.4 min on macOS,
     # 8.9 / 15.4 on ubuntu and 9.5 / 14.2 on Windows. 60 is a ceiling with room for
     # the 27.4 case to slow down further, so it cannot fire on a legitimately slow
@@ -127,13 +127,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # `ubuntu-latest` matches ci.yml's runner on purpose: validate and
-          # ship on one glibc baseline. The shipped AppImage's minimum glibc is
-          # the BUILD runner's — there is no auto-compat magic, so building on a
-          # newer image than CI tests on would ship something CI never proved.
+          # CI and release deliberately share the same Debian/Ubuntu 24.04
+          # baseline. The logical `os` value preserves existing build-job names;
+          # `runner` selects the matching Depot image.
           - os: windows-latest
+            runner: depot-windows-2025-8
             args: ""
           - os: ubuntu-latest
+            runner: depot-ubuntu-24.04-8
             args: ""
 
           # ----------------------------------------------------------------
@@ -184,6 +185,7 @@ jobs:
           #     rehearsal proves the universal COMPILE and not the signature; on
           #     the tag path nothing is appended and signing stays on.
           - os: blacksmith-6vcpu-macos-26
+            runner: depot-macos-26
             args: "--target universal-apple-darwin"
           # ----------------------------------------------------------------
     env:
@@ -649,7 +651,7 @@ jobs:
     # `== 'success'` for BOTH jobs: nothing may go public unless the release
     # object exists and every platform's bundles were uploaded.
     if: always() && needs.create-release.result == 'success' && needs.build.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: depot-ubuntu-24.04
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: ${{ needs.create-release.outputs.tag }}
