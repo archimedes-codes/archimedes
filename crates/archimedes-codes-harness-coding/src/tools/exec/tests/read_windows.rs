@@ -360,6 +360,201 @@ async fn read_oversized_first_line_at_a_later_offset_fails_too() {
     assert!(text_of(&r).contains("cannot be returned whole"));
 }
 
+// ── gray-zone lookahead: full-capacity reads at EOF ─────────────────
+
+#[tokio::test]
+async fn read_63900_byte_line_at_eof_succeeds() {
+    // REGRESSION (Greptile PRRT_kwDOUl7Qls7HvMv0): a 63,900-byte line at EOF
+    // exceeds CONTENT_BUDGET (63,872) but fits the full 64,000-byte cap, and
+    // EOF is known so NO continuation notice is needed. The old code rejected
+    // it with OversizedFirstLine because it compared against CONTENT_BUDGET
+    // unconditionally. The fix uses a bounded one-line lookahead: EOF follows,
+    // so the full cap is available and the line is accepted.
+    let line = "x".repeat(63_900);
+    assert!(
+        escaped_len(&line) > CONTENT_BUDGET,
+        "the line must be in the gray zone (above CONTENT_BUDGET)"
+    );
+    assert!(
+        escaped_len(&line) <= MAX_ESCAPED_BYTES,
+        "the line must fit the full cap"
+    );
+    let r = read_file("rw-gray-eof", "f.txt", &line, json!({})).await;
+    assert!(
+        !r.is_error,
+        "a 63,900-byte line at EOF must succeed: {}",
+        text_of(&r)
+    );
+    assert_eq!(text_of(&r), line, "the full line is returned, uncut");
+    let d = r.details.as_ref().unwrap();
+    assert_eq!(d["lines"], 1);
+    assert_eq!(d["lines_read"], 1);
+    assert_eq!(d["total_lines"], 1, "EOF is known: the total is populated");
+    assert_eq!(d["next_offset"], serde_json::Value::Null);
+    assert_eq!(d["was_truncated"], false);
+    assert!(
+        !text_of(&r).contains("[truncated:"),
+        "no continuation notice at EOF"
+    );
+    assert!(
+        escaped_len(text_of(&r)) <= MAX_ESCAPED_BYTES,
+        "the returned content never exceeds the cap"
+    );
+}
+
+#[tokio::test]
+async fn read_full_64000_byte_line_at_eof_succeeds() {
+    // The boundary case: a line that escapes to exactly MAX_ESCAPED_BYTES
+    // (64,000) at EOF. It fits the cap exactly and no notice is needed, so it
+    // must succeed. (A line of 64,000 'x' characters escapes to exactly 64,000
+    // bytes since 'x' needs no escaping.)
+    let line = "x".repeat(MAX_ESCAPED_BYTES);
+    assert_eq!(escaped_len(&line), MAX_ESCAPED_BYTES);
+    let r = read_file("rw-gray-full", "f.txt", &line, json!({})).await;
+    assert!(
+        !r.is_error,
+        "a 64,000-byte line at EOF must succeed: {}",
+        text_of(&r)
+    );
+    assert_eq!(text_of(&r), line, "the full line is returned, uncut");
+    let d = r.details.as_ref().unwrap();
+    assert_eq!(d["lines"], 1);
+    assert_eq!(d["total_lines"], 1);
+    assert_eq!(d["next_offset"], serde_json::Value::Null);
+    assert_eq!(d["was_truncated"], false);
+    assert!(
+        escaped_len(text_of(&r)) <= MAX_ESCAPED_BYTES,
+        "the returned content never exceeds the cap"
+    );
+}
+
+#[tokio::test]
+async fn read_near_cap_line_with_following_line_preserves_continuation() {
+    // A near-cap line (in the gray zone) WITH a following line: the
+    // continuation notice IS required, so the content must leave room for it.
+    // The window stops BEFORE the near-cap line (non-first), preserving the
+    // exact next_offset. The continuation call at next_offset then faces the
+    // near-cap line as the FIRST requested line with a following line — it
+    // cannot fit with its notice, so it fails honestly with guidance.
+    let near_cap = "n".repeat(63_900);
+    assert!(escaped_len(&near_cap) > CONTENT_BUDGET);
+    assert!(escaped_len(&near_cap) <= MAX_ESCAPED_BYTES);
+    let content = format!("first\n{near_cap}\nlast");
+
+    // First window: "first" fits within CONTENT_BUDGET and is accepted. The
+    // near-cap line is the candidate; it exceeds CONTENT_BUDGET. The lookahead
+    // reads "last" (Complete), proving another line follows, so the window
+    // stops BEFORE the near-cap line.
+    let r1 = read_file("rw-gray-follow-1", "f.txt", &content, json!({})).await;
+    assert!(!r1.is_error, "{}", text_of(&r1));
+    let d1 = r1.details.as_ref().unwrap();
+    assert_eq!(d1["lines"], 1, "only the first small line is returned");
+    assert_eq!(d1["next_offset"], 2, "the near-cap line is line 2");
+    assert_eq!(d1["was_truncated"], true);
+    assert_eq!(d1["total_lines"], serde_json::Value::Null);
+    let text1 = text_of(&r1);
+    assert!(
+        text1.contains("offset=2"),
+        "the continuation notice names the next offset: {text1:?}"
+    );
+    assert!(
+        escaped_len(text1) <= MAX_ESCAPED_BYTES,
+        "content + notice stays within the cap"
+    );
+
+    // Continuation at next_offset=2: the near-cap line is now the FIRST
+    // requested line, and another line ("last") follows it. It cannot fit
+    // together with its required notice, so the call fails honestly.
+    let r2 = read_file(
+        "rw-gray-follow-2",
+        "f.txt",
+        &content,
+        json!({ "offset": 2 }),
+    )
+    .await;
+    assert!(
+        r2.is_error,
+        "a near-cap first line with a following line must fail honestly"
+    );
+    let text2 = text_of(&r2);
+    assert!(
+        text2.contains("cannot be returned whole"),
+        "the failure states the line cannot be returned whole: {text2}"
+    );
+    assert!(
+        text2.contains("offset"),
+        "the failure points at a different offset/limit: {text2}"
+    );
+
+    // The "last" line is still reachable directly by offset.
+    let r3 = read_file(
+        "rw-gray-follow-3",
+        "f.txt",
+        &content,
+        json!({ "offset": 3 }),
+    )
+    .await;
+    assert!(!r3.is_error, "{}", text_of(&r3));
+    assert_eq!(text_of(&r3), "last");
+    assert_eq!(r3.details.as_ref().unwrap()["total_lines"], 3);
+}
+
+#[tokio::test]
+async fn read_near_cap_line_at_eof_after_small_line_succeeds() {
+    // A near-cap line at EOF that is NOT the first line: the small first line
+    // is accepted, then the near-cap line's candidate exceeds CONTENT_BUDGET
+    // but the lookahead proves EOF follows, so the full cap is available and
+    // the line is accepted. The total (small line + separator + near-cap
+    // line) must stay within MAX_ESCAPED_BYTES.
+    //
+    // Arithmetic: CONTENT_BUDGET = 63,872, MAX_ESCAPED_BYTES = 64,000.
+    // near_cap = 63,900 'n' chars escapes to 63,900 (gray zone: > 63,872,
+    // <= 64,000). The candidate "s\n<near_cap>" escapes to 1 + 2 + 63,900 =
+    // 63,903, which is > CONTENT_BUDGET (gray zone) and <= MAX_ESCAPED_BYTES.
+    let small = "s";
+    let near_cap = "n".repeat(63_900);
+    // Sanity: the near-cap line alone is in the gray zone.
+    assert!(escaped_len(&near_cap) > CONTENT_BUDGET);
+    assert!(escaped_len(&near_cap) <= MAX_ESCAPED_BYTES);
+    // But the CANDIDATE (small + separator + near_cap) must fit the full cap.
+    let candidate = format!("{small}\n{near_cap}");
+    assert!(
+        escaped_len(&candidate) <= MAX_ESCAPED_BYTES,
+        "the candidate must fit the full cap: {}",
+        escaped_len(&candidate)
+    );
+    assert!(
+        escaped_len(&candidate) > CONTENT_BUDGET,
+        "the candidate must be in the gray zone"
+    );
+    let content = format!("{small}\n{near_cap}");
+    let r = read_file("rw-gray-eof-after", "f.txt", &content, json!({})).await;
+    assert!(!r.is_error, "{}", text_of(&r));
+    assert_eq!(text_of(&r), content, "both lines are returned at EOF");
+    let d = r.details.as_ref().unwrap();
+    assert_eq!(d["lines"], 2);
+    assert_eq!(d["total_lines"], 2, "EOF is known");
+    assert_eq!(d["next_offset"], serde_json::Value::Null);
+    assert_eq!(d["was_truncated"], false);
+    assert!(
+        escaped_len(text_of(&r)) <= MAX_ESCAPED_BYTES,
+        "the returned content never exceeds the cap"
+    );
+}
+
+#[tokio::test]
+async fn read_line_just_over_full_cap_at_eof_still_fails() {
+    // A line that exceeds the FULL cap (not just the budget) at EOF still
+    // fails — the gray-zone lookahead only helps lines that FIT the cap.
+    // MAX_LINE_BUF_BYTES = MAX_ESCAPED_BYTES + 1, so a line of
+    // MAX_ESCAPED_BYTES + 1 raw bytes is reported TooLong by the bounded
+    // reader and produces OversizedFirstLine.
+    let too_big = "y".repeat(MAX_ESCAPED_BYTES + 1);
+    let r = read_file("rw-over-full", "f.txt", &too_big, json!({})).await;
+    assert!(r.is_error, "a line over the full cap must fail even at EOF");
+    assert!(text_of(&r).contains("cannot be returned whole"));
+}
+
 // ── escaping: quotes, backslashes, control chars, Unicode, CRLF ─────
 
 #[tokio::test]

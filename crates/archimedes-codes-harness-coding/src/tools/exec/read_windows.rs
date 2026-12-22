@@ -24,10 +24,15 @@
 //!   the remaining byte budget the window stops BEFORE that line and
 //!   `next_offset` names it (one-based), so the next call with
 //!   `offset = next_offset` returns that very line.
-//! * If the FIRST requested line alone exceeds the cap there is no preceding
-//!   line to return, so the call fails with guidance to use a targeted `grep`
-//!   or a different `offset`/`limit` instead of pretending the line can be
-//!   resumed by offset.
+//! * A line whose escaped length is in the "gray zone" — above
+//!   [`CONTENT_BUDGET`] but within [`MAX_ESCAPED_BYTES`] — is accepted at the
+//!   full cap only when EOF is known to follow it (a bounded one-line
+//!   lookahead proves EOF, so no continuation notice is needed). When another
+//!   line follows instead, the notice is required and the content must stay
+//!   within [`CONTENT_BUDGET`]: a non-first over-budget line stops the window
+//!   BEFORE it (exact `next_offset` continuation), and a FIRST requested line
+//!   that cannot fit together with its notice fails honestly with recovery
+//!   guidance rather than violating the cap or losing the line.
 //! * `total_lines` is `None` until EOF is actually known; the reader never
 //!   scans the whole file merely to populate it. `next_offset` is `None` at
 //!   EOF. `was_truncated` is true when the line count, the byte cap, or another
@@ -67,14 +72,16 @@ pub(crate) const MAX_ESCAPED_BYTES: usize = 64_000;
 /// margin.
 pub(crate) const CONTINUATION_NOTICE_RESERVED_BYTES: usize = 128;
 
-/// The effective content budget used by the reader: [`MAX_ESCAPED_BYTES`]
-/// minus the space reserved for the continuation notice. The reader stops
-/// before a line that would exceed this budget. When the window is
-/// truncated, the notice (at most [`CONTINUATION_NOTICE_RESERVED_BYTES`]
-/// escaped bytes) is appended, keeping the total within
-/// [`MAX_ESCAPED_BYTES`]. When the window reaches EOF, no notice is
-/// appended and the content is still within the budget (hence within the
-/// cap).
+/// The effective content budget used by the reader when a continuation
+/// notice WILL be appended: [`MAX_ESCAPED_BYTES`] minus the space reserved
+/// for the notice. The reader stops before a line that would exceed this
+/// budget when another line follows (or the line limit truncates).
+///
+/// A line whose escaped length is in the gray zone — above this budget but
+/// within [`MAX_ESCAPED_BYTES`] — is accepted at the FULL cap only when a
+/// bounded one-line lookahead proves EOF follows it, so no notice is needed.
+/// When another line follows, the notice budget applies: a non-first line
+/// stops the window BEFORE it and a first requested line fails honestly.
 pub(crate) const CONTENT_BUDGET: usize = MAX_ESCAPED_BYTES - CONTINUATION_NOTICE_RESERVED_BYTES;
 
 /// A returned text window plus the continuation metadata the model needs to
@@ -99,9 +106,11 @@ pub(crate) enum WindowError {
     /// The read failed (I/O, invalid UTF-8, sandbox escape). The message is
     /// ready to prefix with `read: ` and return as a tool failure.
     Failed(String),
-    /// The first requested line alone exceeds [`MAX_ESCAPED_BYTES`]: there is
-    /// no preceding complete line to return, so the call fails with recovery
-    /// guidance instead of cutting the line.
+    /// The first requested line alone cannot be returned within the cap —
+    /// either its escaped length exceeds [`MAX_ESCAPED_BYTES`], or it fits the
+    /// full cap but cannot fit together with the continuation notice its
+    /// following line requires. There is no preceding complete line to return,
+    /// so the call fails with recovery guidance instead of cutting the line.
     OversizedFirstLine { line: u64 },
 }
 
@@ -132,26 +141,30 @@ pub(crate) fn window_details(path: &str, window: &TextWindow) -> Value {
 }
 
 /// The guidance text for an oversized first requested line: the line cannot
-/// be returned whole under the byte cap, and a line offset cannot resume it,
-/// so the model is sent to targeted recovery.
+/// be returned whole under the byte cap — either it exceeds the full
+/// [`MAX_ESCAPED_BYTES`] cap, or it fits the full cap but cannot fit together
+/// with the continuation notice its following line requires. A line offset
+/// cannot resume it, so the model is sent to targeted recovery.
 ///
 /// The recovery path is HONEST about the limitation: a single oversized line
 /// cannot be returned whole by the line-oriented `read` or `grep` tools,
-/// because both return whole lines and the line exceeds the cap. There is
-/// no offset-based or partial-line resume. The model is directed to the
-/// saved-output path: if the oversized line came from a large tool output
-/// that was saved, the saved file holds the full bytes and targeted recovery
-/// can be done against that file with `grep`/`read` on OTHER lines. For a
-/// line that is oversized in the file itself, the model must accept that it
-/// cannot be retrieved whole through the line-oriented tools.
+/// because both return whole lines and the line cannot fit within the output
+/// cap together with what must follow it. There is no offset-based or
+/// partial-line resume. The model is directed to the saved-output path: if
+/// the oversized line came from a large tool output that was saved, the saved
+/// file holds the full bytes and targeted recovery can be done against that
+/// file with `grep`/`read` on OTHER lines. For a line that is oversized in
+/// the file itself, the model must accept that it cannot be retrieved whole
+/// through the line-oriented tools.
 pub(crate) fn oversized_first_line_message(line: u64) -> String {
     format!(
-        "read: line {line} exceeds the {MAX_ESCAPED_BYTES}-byte output cap and cannot be \
-         returned whole by the line-oriented `read` or `grep` tools — a single oversized \
-         line cannot be retrieved whole. A line offset cannot resume a single oversized \
-         line. If this line came from a large saved tool output, recover it from the saved \
-         file path named in the receipt; otherwise read a different `offset`/`limit` to \
-         reach smaller lines."
+        "read: line {line} cannot be returned whole within the {MAX_ESCAPED_BYTES}-byte \
+         output cap (it exceeds the cap, or it cannot fit together with the continuation \
+         notice its following line requires) — a single oversized line cannot be retrieved \
+         whole by the line-oriented `read` or `grep` tools. A line offset cannot resume a \
+         single oversized line. If this line came from a large saved tool output, recover \
+         it from the saved file path named in the receipt; otherwise read a different \
+         `offset`/`limit` to reach smaller lines."
     )
 }
 
@@ -323,7 +336,74 @@ fn read_window_blocking(
                     c.push_str(line);
                     c
                 };
-                if escaped_len(&candidate) > CONTENT_BUDGET {
+                let candidate_len = escaped_len(&candidate);
+                if candidate_len <= CONTENT_BUDGET {
+                    // Fits within the notice-reserved budget: accept unconditionally.
+                    content = candidate;
+                    lines_read += 1;
+                } else if candidate_len <= MAX_ESCAPED_BYTES {
+                    // GRAY ZONE: the candidate fits the full 64,000-byte cap but NOT
+                    // with the 128-byte notice reservation. Whether it may be
+                    // accepted depends on whether a continuation notice is needed,
+                    // which depends on whether EOF follows this line. A bounded
+                    // ONE-LINE lookahead decides — it never scans the whole file to
+                    // populate `total_lines`.
+                    //
+                    // EOF follows: no notice is needed, so the full cap is available
+                    // and the line is accepted (this is the fix for the regression
+                    // where a 63,900-byte line at EOF was rejected).
+                    //
+                    // Another line follows: the notice IS required, so the content
+                    // must stay within CONTENT_BUDGET. A non-first line stops the
+                    // window BEFORE it (exact next_offset continuation — nothing is
+                    // cut or skipped); a FIRST requested line cannot fit together
+                    // with its required notice, so the call fails honestly with
+                    // recovery guidance rather than violating the cap or losing data.
+                    //
+                    // A TooLong lookahead line still proves another line exists (it
+                    // is merely too long to buffer), so it takes the same branch.
+                    // A lookahead UTF-8/I-O failure propagates: the file cannot be
+                    // read as text, matching the old read_to_string behavior.
+                    match read_line_bounded(&mut reader, &mut raw).map_err(WindowError::Failed)? {
+                        LineRead::Eof => {
+                            content = candidate;
+                            lines_read += 1;
+                            return Ok(TextWindow {
+                                content,
+                                offset,
+                                lines_read,
+                                total_lines: Some(consumed),
+                                next_offset: None,
+                                was_truncated: false,
+                            });
+                        }
+                        LineRead::Complete | LineRead::TooLong => {
+                            if lines_read == 0 {
+                                // The first requested line alone cannot fit together
+                                // with its required continuation notice: there is no
+                                // preceding line to return, and an offset cannot
+                                // resume a single line, so this is a failure with
+                                // recovery guidance.
+                                return Err(WindowError::OversizedFirstLine { line: offset });
+                            }
+                            // Stop BEFORE the over-budget line: it is returned in
+                            // full by the next call at `next_offset`; nothing is cut
+                            // or discarded. (The lookahead line was consumed from the
+                            // reader, but the reader is dropped on return and the next
+                            // call re-reads from `next_offset`, so no line is lost.)
+                            return Ok(TextWindow {
+                                content,
+                                offset,
+                                lines_read,
+                                total_lines: None,
+                                next_offset: Some(offset + lines_read as u64),
+                                was_truncated: true,
+                            });
+                        }
+                    }
+                } else {
+                    // The candidate exceeds the FULL cap, even at EOF: it can never
+                    // be returned whole. Apply the oversized-line logic.
                     if lines_read == 0 {
                         // The first requested line alone overflows: there is no
                         // preceding line to return, and an offset cannot resume a
@@ -341,8 +421,6 @@ fn read_window_blocking(
                         was_truncated: true,
                     });
                 }
-                content = candidate;
-                lines_read += 1;
             }
         }
     }

@@ -73,10 +73,12 @@ pub async fn exec_read(ctx: &ToolCtx, params: &Value) -> ToolResult {
     // offset.
     //
     // The reader reserved [`CONTINUATION_NOTICE_RESERVED_BYTES`] escaped
-    // bytes of the 64,000 cap for exactly this notice (see
-    // `read_windows::CONTENT_BUDGET`), so the TOTAL model-facing text —
-    // content plus notice — stays within the cap. The notice is a single
-    // line and never duplicates the file content.
+    // bytes of the 64,000 cap for exactly this notice whenever the window is
+    // truncated (see `read_windows::CONTENT_BUDGET`). A window that reaches
+    // EOF needs no notice, so its content may use the full cap — the reader
+    // proves EOF with a bounded one-line lookahead before accepting a
+    // near-cap line. The TOTAL model-facing text — content plus notice —
+    // therefore stays within the cap in every case.
     let content = if text_window.was_truncated {
         match text_window.next_offset {
             Some(next) => {
