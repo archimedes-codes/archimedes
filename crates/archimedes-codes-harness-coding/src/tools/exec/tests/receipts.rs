@@ -597,6 +597,7 @@ async fn sibling_session_saved_outputs_are_denied() {
 
 /// A symlinked path escaping the session's saved-output directory is denied,
 /// even when the link sits inside the boundary.
+#[cfg(unix)]
 #[tokio::test]
 async fn symlink_escape_from_saved_outputs_is_denied() {
     use crate::policy::{AccessPolicy, FilePolicy};
@@ -604,10 +605,7 @@ async fn symlink_escape_from_saved_outputs_is_denied() {
     let results = temp_cwd("t4-symlink-results");
     let outside = temp_cwd("t4-symlink-outside");
     std::fs::write(outside.join("secret.txt"), "SECRET").unwrap();
-    #[cfg(unix)]
     std::os::unix::fs::symlink(outside.path(), results.join("escape")).unwrap();
-    #[cfg(not(unix))]
-    return;
     let c = ToolCtx {
         tool_results_dir: Some(results.to_path_buf()),
         boundary: vec![cwd.to_path_buf(), results.to_path_buf()],
