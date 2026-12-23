@@ -29,7 +29,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use crate::lever::client::http::LeverClient;
 use crate::lever::ids;
 use crate::lever::sync::cursor::DEFAULT_PULL_LIMIT_BYTES;
-use crate::lever::sync::fresh_nonce;
 use crate::lever::sync::{SyncEngine, SyncError};
 
 use crate::lever::crypto::VAULT_KEY_SIZE;
@@ -1110,23 +1109,6 @@ async fn the_echo_guard_compares_against_the_stored_cursor_and_not_the_one_it_ju
          have the guard compare against a value it just wrote, and lever's bug would be \
          reproduced on the client"
     );
-}
-
-/// A [`crate::lever::client::types::PulledRecord`] as the wire's JSON, for a fixture
-/// that has to be SERIALIZED into a response body — `PulledRecord` derives only
-/// `Deserialize`, and a test that hand-wrote the keys would be testing its own spelling.
-fn bad_json(record: &crate::lever::client::types::PulledRecord) -> serde_json::Value {
-    serde_json::json!({
-        "record_id": record.record_id,
-        "payload": record.payload,
-        "version": record.version,
-        "updated_at": record.updated_at,
-    })
-}
-
-/// [`bad_json`], named for the good record so the two read as a pair at the call site.
-fn good_json(record: &crate::lever::client::types::PulledRecord) -> serde_json::Value {
-    bad_json(record)
 }
 
 /// ⚠ A PAGE WHOSE RECORD'S WRITE **FAILED IN STORAGE** PROPAGATES — and the STORED
