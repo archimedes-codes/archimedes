@@ -719,9 +719,14 @@ if [[ -n "$rpm_sig" ]]; then
     # `rpm -Kv` DOES discriminate, and unambiguously — the signed package prints an
     # RSA/SHA256 signature line, the unsigned one does not print any:
     #
-    #   signed:    Header OpenPGP V4 RSA/SHA256 signature, key ID 42bc78dd4db3549a: NOKEY
-    #              Header OpenPGP signature: NOTFOUND
-    #   unsigned:  Header OpenPGP signature: NOTFOUND
+    #   signed (RPM 6): Header OpenPGP V4 RSA/SHA256 signature, key ID 42bc78dd4db3549a: NOKEY
+    #                   Header OpenPGP signature: NOTFOUND
+    #   signed (RPM 4): Header V4 RSA/SHA256 Signature, key ID 42bc78dd4db3549a: NOKEY
+    #   unsigned:      Header OpenPGP signature: NOTFOUND
+    #
+    # RPM 4 and RPM 6 differ in the capitalization of `Signature`; accept both
+    # spellings, while still requiring the signature-line shape rather than
+    # treating an arbitrary `OK` or `NOKEY` as proof of a signature.
     #
     # `NOKEY` is NOT a failure here — it means "signed by a key this keyring does not
     # have", which is exactly right for a build machine that signs with a key the
@@ -729,11 +734,11 @@ if [[ -n "$rpm_sig" ]]; then
     # status: both read NOKEY as failure, so both would reject a correctly signed rpm.
     # The discriminator is the PRESENCE OF THE SIGNATURE LINE, nothing else.
     rpm_kv_output="$(rpm -Kv "$require_rpm_payload" 2>/dev/null || true)"
-    if ! printf '%s\n' "$rpm_kv_output" | grep -qE 'Header (OpenPGP )?[A-Za-z0-9/ ]*signature, key (ID|fingerprint)'; then
+    if ! printf '%s\n' "$rpm_kv_output" | grep -qEi 'Header (OpenPGP )?[A-Za-z0-9/ ]*signature, key (ID|fingerprint)'; then
       fail "$require_rpm_payload is UNSIGNED (rpm -Kv reports no signature line) — Fedora 45+ sets %_pkgverify_level all, so \`rpm -U\`, which is what the in-app updater runs, refuses it with \"does not verify: no signature\" and every rpm install of this release fails. Sign it at build time by setting TAURI_SIGNING_RPM_KEY (the ASCII-armored OpenPGP PRIVATE key) in the build environment; see docs/agents/releasing.md."
     fi
     printf 'rpm: %s carries an OpenPGP signature (%s)\n' "$require_rpm_payload" \
-      "$(printf '%s\n' "$rpm_kv_output" | grep -oE 'Header [A-Za-z0-9/ .]*signature, key (ID|fingerprint):? ?[A-Za-z0-9]+' | head -1)" >&2
+      "$(printf '%s\n' "$rpm_kv_output" | grep -oiE 'Header [A-Za-z0-9/ .]*signature, key (ID|fingerprint):? ?[A-Za-z0-9]+' | head -1)" >&2
     # ⚠ THE DISPLAY PATTERN IS NOT THE GATE'S PATTERN, and they have to be read as
     # two things. The gate above tests for the PRESENCE of a signature line and
     # decides pass/fail; this line only prints what it found. They used to share a
