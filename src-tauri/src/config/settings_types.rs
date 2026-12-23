@@ -114,12 +114,20 @@ pub struct FontSettings {
     pub code_family: Option<String>,
 }
 
-fn default_font_size() -> u32 { 14 }
-fn default_chat_reads_policy() -> AccessPolicy { AccessPolicy::Sandboxed }
+fn default_font_size() -> u32 {
+    14
+}
+fn default_chat_reads_policy() -> AccessPolicy {
+    AccessPolicy::Sandboxed
+}
 
-fn default_chat_writes_policy() -> AccessPolicy { AccessPolicy::Sandboxed }
+fn default_chat_writes_policy() -> AccessPolicy {
+    AccessPolicy::Sandboxed
+}
 
-fn default_chat_shell_policy() -> AccessPolicy { AccessPolicy::Ask }
+fn default_chat_shell_policy() -> AccessPolicy {
+    AccessPolicy::Ask
+}
 
 /// Dedicated file & shell access policy for Chat Sessions (Settings → Chat).
 ///
@@ -295,7 +303,9 @@ impl ChatSettings {
     }
 }
 
-fn default_theme() -> String { "dark".to_string() }
+fn default_theme() -> String {
+    "dark".to_string()
+}
 
 /// Linux-only compatibility switches (Settings → General, shown on Linux only).
 ///
@@ -322,9 +332,13 @@ pub struct LinuxSettings {
     pub disable_compositing: bool,
 }
 
-fn default_display_backend() -> String { "auto".to_string() }
+fn default_display_backend() -> String {
+    "auto".to_string()
+}
 
-fn default_webkit_renderer() -> String { "default".to_string() }
+fn default_webkit_renderer() -> String {
+    "default".to_string()
+}
 
 impl Default for LinuxSettings {
     fn default() -> Self {
@@ -339,28 +353,38 @@ impl Default for LinuxSettings {
 /// The serde missing-field default for `primary_mode`: `"spaces"`. A named
 /// function for the same reason as `default_theme` — `#[serde(default)]` on a
 /// `String` would mean the EMPTY string, which is neither mode.
-fn default_primary_mode() -> String { "spaces".to_string() }
+fn default_primary_mode() -> String {
+    "spaces".to_string()
+}
 
 /// The serde missing-field default for `attention_alert_sound`: `"alert"`. A named
 /// function for the same reason as `default_primary_mode` — `#[serde(default)]` on a
 /// `String` would mean the EMPTY string, which is no preset at all.
-fn default_attention_sound() -> String { "alert".to_string() }
+fn default_attention_sound() -> String {
+    "alert".to_string()
+}
 
 /// The serde missing-field default for a `true`-by-default bool (the shape of
 /// `default_theme` / `default_font_size`: a non-`false` default needs a
 /// named function, `#[serde(default)]` alone would mean `false`).
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
 
 /// The serde missing-field default for `attention_alert_delay_secs`: 15 s —
 /// half of pi-archimedes' 30 s terminal default, affordable here because the
 /// desktop also gates the alert on window focus (ADR 0038). SECONDS, not
 /// millis: the value crosses the IPC boundary as `delaySecs`.
-fn default_attention_delay_secs() -> u64 { 15 }
+fn default_attention_delay_secs() -> u64 {
+    15
+}
 
 /// The serde missing-field default for `subagent_dead_bound_secs`: 1800 s (the
 /// 30 minutes the ADR 0055 **Dead bound** shipped with). SECONDS, not millis —
 /// the same unit rule as `attention_alert_delay_secs`.
-fn default_subagent_dead_bound_secs() -> u64 { 1800 }
+fn default_subagent_dead_bound_secs() -> u64 {
+    1800
+}
 
 /// The persisted app settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

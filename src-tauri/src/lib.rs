@@ -177,7 +177,7 @@ fn init_dir_deps<R: tauri::Runtime>(
     let batched = Arc::new(crate::storage::BatchingPersistence::new(db.clone()));
     app.manage(batched.clone());
     let persister = Arc::new(TranscriptPersister::new(
-        batched.clone() as Arc<dyn FulcrumPersistence>,
+        batched.clone() as Arc<dyn FulcrumPersistence>
     ));
     // Cloned for the retention loop's deps BEFORE `batched` is MOVED into the
     // builder below (the same window the refresher's clone sits in).
@@ -245,7 +245,9 @@ fn init_dir_deps<R: tauri::Runtime>(
     // `Arc<Db>` is enough: sweep, VACUUM and the latch are all its methods).
     let retention_db = db.clone();
     app.manage(db);
-    app.manage(commands::skill_remotes::SkillRemotesState::new(app_data_dir.join("skill-remotes")));
+    app.manage(commands::skill_remotes::SkillRemotesState::new(
+        app_data_dir.join("skill-remotes"),
+    ));
     // The attention countdown (ADR 0038/0039): the renderer decides WHEN and
     // WHAT, Rust only counts down — a backgrounded webview is throttled
     // (tauri-apps/tauri#5250) and a hidden window is this feature's whole
@@ -288,7 +290,9 @@ fn init_dir_deps<R: tauri::Runtime>(
     // vanish (ADR 0103, superseding the per-alert retention ADR 0038 measured) —
     // and macOS/Windows go through the plugin.
     let deliver = attention::delivery::production(app.handle());
-    app.manage(std::sync::Arc::new(attention::AttentionTimer::new(focus, deliver)));
+    app.manage(std::sync::Arc::new(attention::AttentionTimer::new(
+        focus, deliver,
+    )));
 
     // The provider-credential refresher (issue #125): the slot is managed so the
     // handle stays REACHABLE — a test that started a loop can `stop()` it, and
