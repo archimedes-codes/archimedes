@@ -54,6 +54,7 @@ export default function TargetSwitcher() {
   const switching = useRemoteTarget((s) => s.switching);
   const switchToRemote = useRemoteTarget((s) => s.switchToRemote);
   const switchToLocal = useRemoteTarget((s) => s.switchToLocal);
+  const error = useRemoteTarget((s) => s.error);
   const [open, setOpen] = useState(false);
   const [freshTargets, setFreshTargets] =
     useState<RemoteTargetSummary[] | null>(null);
@@ -61,7 +62,12 @@ export default function TargetSwitcher() {
   // On open, fetch a FRESH target list. The cached store list is the
   // backstop, not the source: presence beats land while the menu is closed.
   useEffect(() => {
-    if (!open) return;
+    if (switching || !open) {
+      // A switch invalidates the list fetched for the previous target. Do not
+      // keep showing freshTargets after the store's cached list was cleared.
+      setFreshTargets(null);
+      return;
+    }
     let cancelled = false;
     void remoteListTargets()
       .then((list) => {
@@ -75,7 +81,7 @@ export default function TargetSwitcher() {
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, switching]);
 
   const shown = freshTargets ?? targets;
   const online = shown.filter((t) => t.will !== "offline" && !t.isSelf);
@@ -173,6 +179,11 @@ export default function TargetSwitcher() {
           )}
         </DropdownMenuContent>
       </DropdownMenu>
+      {error !== null && (
+        <p role="alert" data-testid="target-switcher-error" className="px-1 text-ui-xs text-destructive">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

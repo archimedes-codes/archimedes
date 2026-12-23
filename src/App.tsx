@@ -191,11 +191,17 @@ function App() {
     // back to Local so the ordinary fresh-install rule applies again.
     unlistenPromises.push(
       listenRemoteTargetDisconnected((payload) => {
-        setRemoteDropNotice({
-          deviceId: payload.deviceId,
-          reason: payload.reason,
-        });
-        void useRemoteTarget.getState().switchToLocal();
+        void useRemoteTarget
+          .getState()
+          .handleDisconnected(payload.deviceId)
+          .then((handled) => {
+            if (handled) {
+              setRemoteDropNotice({
+                deviceId: payload.deviceId,
+                reason: payload.reason,
+              });
+            }
+          });
       }),
     );
     unlistenPromises.push(
@@ -645,37 +651,27 @@ function App() {
     // There is deliberately no `.catch` any more: with a resolved boolean there is
     // no rejection to catch, and a store that ever DID rethrow would surface as a
     // failed mount effect rather than being silently read as a success.
-    void useAppBoot
-      .getState()
-      .retryBoot()
-      .then(setBootSpacesLoaded);
-    //
-    // (#85) The model catalog, for the surfaces that read model METADATA (the
-    // subagent card's context %). Boot loads it once, through the store so the
-    // sidebar and the settings page share one fetch rather than one each — and
-    // so a provider refresh has a single place to replace it. ONLY on the first
-    // run, for the same reason the retry must not re-arm it: the catalog's own
-    // `loadModels()` early-returns once `loadedOk` is set, so this is belt-and-
-    // braces rather than the mechanism, and a catalog re-read is not what a
-    // person pressing Retry asked for.
-    if (bootAttempted.current === false) {
-      bootAttempted.current = true;
-      void useModelCatalog.getState().loadModels();
-    }
-    // The Task badge map (spec D9): deliberately NOT a fourth `Promise.all` arm. A
-    // rejection there would take `setHistorySessions` / `setSessionRecency` /
-    // `setSpaces` down with it and land the sidebar empty, so this reads like the
-    // model catalog below it — its own fetch, its own `.catch`, no shared fate.
-    // No ordering constraint either: a late arrival paints a badge a tick later and
-    // the Landing Session decision never reads it.
-    //
-    // The fetch lives in the store now (`refreshTaskNumbers`), because the launch
-    // path reads the SAME map and the two must not each carry their own staleness
-    // rule: a whole-map replace whose replies can land in either order needs one
-    // owner for "which reply is still current". `refreshTaskNumbers` never rejects,
-    // so the no-shared-fate property holds by construction, not by this call site
-    // remembering to attach a `.catch`.
-    void useSessions.getState().refreshTaskNumbers();
+    void (async () => {
+      // Rust is authoritative for ActiveTarget. Hydrate before the boot trio so
+      // a Remote launch resets target-scoped stores before their reads are
+      // re-seeded. The Tauri internals object is present in the real webview and
+      // absent in jsdom; guarding it keeps DOM-only renders from issuing IPC.
+      if ("__TAURI_INTERNALS__" in window) {
+        await useRemoteTarget.getState().hydrate();
+      }
+      const booted = await useAppBoot.getState().retryBoot();
+      if (booted !== null) setBootSpacesLoaded(booted);
+      if (booted === null) return;
+
+      // The model catalog and Task badge map are auxiliary reads, not boot-trio
+      // arms. Keep their existing one-shot behavior, but do not start them before
+      // hydration has had a chance to reset target-scoped state.
+      if (bootAttempted.current === false) {
+        bootAttempted.current = true;
+        void useModelCatalog.getState().loadModels();
+      }
+      void useSessions.getState().refreshTaskNumbers();
+    })();
   }, [bootRunNonce]);
 
   // First-run onboarding trigger: once boot spaces AND settings have loaded

@@ -23,7 +23,7 @@ import { useChat } from "./chat";
 import { useChatMemories } from "./chatMemories";
 import { useScratchpad } from "./scratchpad";
 import { useModelCatalog } from "./modelCatalog";
-import { useAppBoot } from "./appBoot";
+import { useAppBoot, invalidateAppBoot } from "./appBoot";
 import { resetTaskLaunchInFlight } from "./taskLaunch";
 import type { StoreApi } from "zustand";
 
@@ -79,15 +79,26 @@ export interface RemoteTargetState {
   /** True while a connect/disconnect is in flight; the dropdown disables its
    *  actions so a double click cannot race two switches. */
   switching: boolean;
+  /** Which switch owns the in-flight operation, if any. */
+  switchKind: "remote" | "local" | null;
+  /** Device whose replacement connect is in flight, if any. */
+  connectingDeviceId: string | null;
   /** `describeIpcError(err)` for the last failed switch or fetch, or `null`. */
   error: string | null;
 
-  /** Re-read the active target and the discoverable list from Rust. */
+  /** Re-read the active target and the discoverable list from Rust.
+   *  A target change also resets target-scoped stores; App performs the boot
+   *  re-seed afterwards so there is only one boot fetch per hydration. */
   hydrate: () => Promise<void>;
   /** Connect to a paired target, then reset every target-scoped store. */
   switchToRemote: (target: RemoteTargetSummary) => Promise<void>;
-  /** Disconnect back to Local, then reset every target-scoped store. */
-  switchToLocal: () => Promise<void>;
+  /** Disconnect back to Local, then reset every target-scoped store.
+   *  `force` is used by a disconnect event: Rust has already left the remote,
+   *  so the renderer must reset even if a replacement connect is in flight. */
+  switchToLocal: (force?: boolean) => Promise<void>;
+  /** Handle a disconnect event for the currently active remote device.
+   *  Returns true only when this call performed the Local reset. */
+  handleDisconnected: (deviceId: string) => Promise<boolean>;
 }
 
 /** Every target-scoped Zustand store, reset wholesale on a target switch.
@@ -141,15 +152,34 @@ const TARGET_SCOPED_STORES: readonly StoreApi<unknown>[] = [
  *     are fire-and-forget: a late arrival paints a badge or a catalog a tick
  *     later, and neither has an ordering constraint against the boot trio.
  */
-async function resetTargetScopedStores(): Promise<void> {
+async function resetTargetScopedStores(): Promise<boolean | null> {
+  invalidateAppBoot();
   resetTaskLaunchInFlight();
   raiseReadyFence();
   for (const store of TARGET_SCOPED_STORES) {
     store.setState(store.getInitialState(), true);
   }
-  await useAppBoot.getState().retryBoot();
+  const booted = await useAppBoot.getState().retryBoot();
   void useSessions.getState().refreshTaskNumbers();
   void useModelCatalog.getState().loadModels();
+  return booted;
+}
+
+/** A monotonic operation token. Every switch/hydrate response checks it before
+ *  painting, so a late IPC response cannot overwrite a newer target or reset. */
+let targetGeneration = 0;
+
+function nextTargetGeneration(): number {
+  targetGeneration += 1;
+  return targetGeneration;
+}
+
+function isCurrentTargetGeneration(generation: number): boolean {
+  return generation === targetGeneration;
+}
+
+function targetDeviceId(target: ActiveTarget): string | null {
+  return target.kind === "remote" ? target.deviceId : null;
 }
 
 /** Map the Rust `ActiveTargetInfo` onto the store's discriminated union. */
@@ -171,61 +201,140 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
   activeTarget: { kind: "local" },
   targets: [],
   switching: false,
+  switchKind: null,
+  connectingDeviceId: null,
   error: null,
 
   hydrate: async () => {
+    // A switch owns the target and its boot re-seed. Starting hydration during
+    // one must not invalidate that switch's generation and strand `switching`.
+    if (get().switching) return;
+    const generation = nextTargetGeneration();
     try {
       const [info, list] = await Promise.all([
         remoteGetActiveTarget(),
         remoteListTargets(),
       ]);
-      set({
-        activeTarget: activeTargetFromInfo(info),
-        targets: list.targets,
-        error: null,
-      });
+      if (!isCurrentTargetGeneration(generation)) return;
+      const activeTarget = activeTargetFromInfo(info);
+      const changed =
+        activeTarget.kind !== get().activeTarget.kind ||
+        targetDeviceId(activeTarget) !== targetDeviceId(get().activeTarget);
+      if (get().switching) {
+        return;
+      }
+      set({ activeTarget, targets: list.targets, error: null });
+      // App re-runs its ordinary boot fetch after hydration. Reset the
+      // target-scoped stores here so the old target's rows cannot paint while
+      // that fetch is in flight; do not persist Rust's state ourselves.
+      if (activeTarget.kind === "remote" || changed) {
+        invalidateAppBoot();
+        resetTaskLaunchInFlight();
+        raiseReadyFence();
+        for (const store of TARGET_SCOPED_STORES) {
+          store.setState(store.getInitialState(), true);
+        }
+      }
     } catch (err) {
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        set({ error: describeIpcError(err) });
+      }
     }
+  },
+
+  handleDisconnected: async (deviceId) => {
+    const state = get();
+    const isActiveDevice =
+      targetDeviceId(state.activeTarget) === deviceId ||
+      state.connectingDeviceId === deviceId;
+    if (!isActiveDevice) return false;
+    if (state.switching && state.switchKind === "local") return false;
+    // Rust has already flipped ActiveTarget to Local. A drop during a remote
+    // switch must still force the renderer back to Local, but a stale event
+    // for another device must never clear the newer target.
+    await useRemoteTarget.getState().switchToLocal(true);
+    return targetDeviceId(get().activeTarget) === null;
   },
 
   switchToRemote: async (target) => {
     if (get().switching) return;
-    set({ switching: true, error: null });
+    const generation = nextTargetGeneration();
+    set({
+      switching: true,
+      switchKind: "remote",
+      connectingDeviceId: target.deviceId,
+      targets: [],
+      error: null,
+    });
     try {
       // The preferred LAN candidate: the first address the summary carries.
       // Rust re-resolves the full ordered candidate list itself, so an empty
       // `lanAddrs` is passed as an empty string and the dial still runs.
       const lanAddr = target.lanAddrs[0] ?? "";
       await remoteConnect(target.deviceId, lanAddr);
-      await resetTargetScopedStores();
+      if (!isCurrentTargetGeneration(generation)) return;
       set({
         activeTarget: {
           kind: "remote",
           deviceId: target.deviceId,
           name: target.name,
         },
-        switching: false,
-        error: null,
       });
+      const booted = await resetTargetScopedStores();
+      if (!isCurrentTargetGeneration(generation) || booted === null) return;
+      if (!booted) {
+        throw new Error(useAppBoot.getState().error ?? "failed to load target data");
+      }
+      set({ error: null });
     } catch (err) {
-      set({ switching: false, error: describeIpcError(err) });
+      if (!isCurrentTargetGeneration(generation)) return;
+      const message = describeIpcError(err);
+      set({ error: message });
+    } finally {
+      if (isCurrentTargetGeneration(generation)) {
+        set({ switching: false, switchKind: null, connectingDeviceId: null });
+      }
     }
   },
 
-  switchToLocal: async () => {
-    if (get().switching) return;
-    set({ switching: true, error: null });
+  switchToLocal: async (force = false) => {
+    const state = get();
+    if ((state.switching && !force) || (state.activeTarget.kind === "local" && !state.switching)) return;
+    const generation = nextTargetGeneration();
+    set({
+      switching: true,
+      switchKind: "local",
+      connectingDeviceId: null,
+      targets: [],
+      error: null,
+    });
+    let disconnectError: unknown = null;
     try {
-      await remoteDisconnect();
-      await resetTargetScopedStores();
-      set({
-        activeTarget: { kind: "local" },
-        switching: false,
-        error: null,
-      });
+      try {
+        // Rust has already left the remote for a forced event; avoid a duplicate
+        // disconnect write while still performing the renderer reset.
+        if (!force) await remoteDisconnect();
+      } catch (err) {
+        if (!force) throw err;
+        disconnectError = err;
+      }
+      if (!isCurrentTargetGeneration(generation)) return;
+      set({ activeTarget: { kind: "local" } });
+      const booted = await resetTargetScopedStores();
+      if (!isCurrentTargetGeneration(generation) || booted === null) return;
+      if (!booted) {
+        throw new Error(useAppBoot.getState().error ?? "failed to load target data");
+      }
+      if (disconnectError !== null) throw disconnectError;
+      set({ error: null });
     } catch (err) {
-      set({ switching: false, error: describeIpcError(err) });
+      if (!isCurrentTargetGeneration(generation)) return;
+      const message = describeIpcError(err);
+      set({ error: message });
+    } finally {
+      if (isCurrentTargetGeneration(generation)) {
+        set({ switching: false, switchKind: null, connectingDeviceId: null });
+      }
     }
   },
 }));

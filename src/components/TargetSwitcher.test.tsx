@@ -33,8 +33,10 @@ vi.mock("../lib/tauri", async () => {
 });
 
 import {
+  listSpaces,
   remoteConnect,
   remoteDisconnect,
+  remoteGetActiveTarget,
   remoteListTargets,
 } from "../lib/tauri";
 import { useRemoteTarget } from "../store/remoteTarget";
@@ -47,8 +49,10 @@ import { useOnboarding } from "../store/onboarding";
 import TargetSwitcher from "./TargetSwitcher";
 
 const mockedRemoteListTargets = vi.mocked(remoteListTargets);
+const mockedRemoteGetActiveTarget = vi.mocked(remoteGetActiveTarget);
 const mockedRemoteConnect = vi.mocked(remoteConnect);
 const mockedRemoteDisconnect = vi.mocked(remoteDisconnect);
+const mockedListSpaces = vi.mocked(listSpaces);
 
 const pairedTarget = (
   overrides: Partial<RemoteTargetSummary> = {},
@@ -74,6 +78,7 @@ function dirtyTargetScopedStores(): void {
 beforeEach(() => {
   vi.clearAllMocks();
   mockedRemoteListTargets.mockResolvedValue({ targets: [] });
+  mockedRemoteGetActiveTarget.mockResolvedValue({ isRemote: false, target: null });
   mockedRemoteConnect.mockResolvedValue(undefined);
   mockedRemoteDisconnect.mockResolvedValue(undefined);
   useRemoteTarget.setState(useRemoteTarget.getInitialState(), true);
@@ -241,5 +246,140 @@ describe("TargetSwitcher — the remote-target-disconnected fallback", () => {
     expect(useModelCatalog.getState().models).toEqual([]);
     expect(retryBoot).toHaveBeenCalled();
     retryBoot.mockRestore();
+  });
+});
+
+describe("TargetSwitcher — hydration and target-switch races", () => {
+  it("hydrates a Remote active target and resets target-scoped stores", async () => {
+    const target = pairedTarget();
+    mockedRemoteGetActiveTarget.mockResolvedValue({ isRemote: true, target });
+    mockedRemoteListTargets.mockResolvedValue({ targets: [target] });
+    dirtyTargetScopedStores();
+
+    await useRemoteTarget.getState().hydrate();
+
+    expect(useRemoteTarget.getState().activeTarget).toEqual({
+      kind: "remote",
+      deviceId: "dev-1",
+      name: "Workstation",
+    });
+    expect(useRemoteTarget.getState().targets).toEqual([target]);
+    expect(useSessions.getState().spaces).toEqual([]);
+    expect(usePermissions.getState().prompts).toEqual({});
+    expect(useInteractive.getState().todos).toEqual({});
+    expect(useModelCatalog.getState().models).toEqual([]);
+  });
+
+  it("ignores a disconnect event for a different active device", async () => {
+    useRemoteTarget.setState({
+      activeTarget: { kind: "remote", deviceId: "dev-2", name: "Laptop" },
+    });
+
+    await expect(
+      useRemoteTarget.getState().handleDisconnected("dev-1"),
+    ).resolves.toBe(false);
+
+    expect(useRemoteTarget.getState().activeTarget).toEqual({
+      kind: "remote",
+      deviceId: "dev-2",
+      name: "Laptop",
+    });
+    expect(mockedRemoteDisconnect).not.toHaveBeenCalled();
+  });
+
+  it("forces Local for a drop during a remote switch", async () => {
+    let finishConnect!: () => void;
+    mockedRemoteConnect.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishConnect = resolve;
+        }),
+    );
+    useRemoteTarget.setState({
+      activeTarget: { kind: "remote", deviceId: "dev-1", name: "Workstation" },
+    });
+    const switching = useRemoteTarget.getState().switchToRemote(pairedTarget());
+    await act(async () => {
+      await useRemoteTarget.getState().handleDisconnected("dev-1");
+      finishConnect();
+      await switching;
+    });
+
+    expect(useRemoteTarget.getState().activeTarget).toEqual({ kind: "local" });
+    expect(useRemoteTarget.getState().switching).toBe(false);
+    expect(mockedRemoteDisconnect).not.toHaveBeenCalled();
+  });
+
+  it("forces Local for a drop on the device being connected from Local", async () => {
+    let finishConnect!: () => void;
+    mockedRemoteConnect.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishConnect = resolve;
+        }),
+    );
+    const switching = useRemoteTarget.getState().switchToRemote(pairedTarget());
+    await act(async () => {
+      await useRemoteTarget.getState().handleDisconnected("dev-1");
+      finishConnect();
+      await switching;
+    });
+
+    expect(useRemoteTarget.getState().activeTarget).toEqual({ kind: "local" });
+    expect(useRemoteTarget.getState().switching).toBe(false);
+    expect(mockedRemoteDisconnect).not.toHaveBeenCalled();
+  });
+
+  it("does not let a late hydration response overwrite a newer target", async () => {
+    let finishHydration!: (
+      value: { isRemote: boolean; target: RemoteTargetSummary | null },
+    ) => void;
+    mockedRemoteGetActiveTarget.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishHydration = resolve;
+        }),
+    );
+    useRemoteTarget.setState({
+      activeTarget: { kind: "remote", deviceId: "dev-1", name: "Workstation" },
+    });
+    const hydrating = useRemoteTarget.getState().hydrate();
+    const switching = useRemoteTarget.getState().switchToLocal();
+    finishHydration({ isRemote: false, target: null });
+    await Promise.all([hydrating, switching]);
+
+    expect(useRemoteTarget.getState().activeTarget).toEqual({ kind: "local" });
+  });
+
+  it("does not let hydration cancel a newer switch", async () => {
+    let finishHydration!: (
+      value: { isRemote: boolean; target: RemoteTargetSummary | null },
+    ) => void;
+    mockedRemoteGetActiveTarget.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishHydration = resolve;
+        }),
+    );
+    const hydrating = useRemoteTarget.getState().hydrate();
+    const switching = useRemoteTarget.getState().switchToRemote(pairedTarget());
+    finishHydration({ isRemote: false, target: null });
+    await Promise.all([hydrating, switching]);
+
+    expect(useRemoteTarget.getState().activeTarget).toEqual({
+      kind: "remote",
+      deviceId: "dev-1",
+      name: "Workstation",
+    });
+    expect(useRemoteTarget.getState().switching).toBe(false);
+  });
+
+  it("surfaces a failed boot re-seed as a switch error", async () => {
+    mockedListSpaces.mockRejectedValue("the spaces table is locked");
+
+    await useRemoteTarget.getState().switchToRemote(pairedTarget());
+
+    expect(useRemoteTarget.getState().error).toBe("the spaces table is locked");
+    expect(useRemoteTarget.getState().switching).toBe(false);
   });
 });
