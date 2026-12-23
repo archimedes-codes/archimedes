@@ -94,6 +94,22 @@ pub(super) const PATH_SYNC_MANIFEST: &str = "/v1/sync/manifest";
 pub(super) const PATH_SYNC_VAULT: &str = "/v1/sync/vault";
 pub(super) const PATH_NOTIFICATIONS: &str = "/v1/notifications";
 
+// ── the control-plane routes ──────────────────────────────────────────────────
+//
+// These are FLAT paths with NO trailing slash, exactly like the routes above —
+// the same 503-to-a-valid-credential rule applies. They live HERE (the sibling
+// that owns the wire's route table) rather than in `control.rs` because
+// `tests/types.rs`'s `every_path_constant_has_no_trailing_slash` reads them from
+// `http`, and a path constant is a thing the WIRE sibling spends, not a thing the
+// control sibling declares. The control METHODS that use them live in
+// [`super::control`].
+pub(super) const PATH_CONTROL_BEAT: &str = "/v1/control/beat";
+pub(super) const PATH_CONTROL_RELEASE: &str = "/v1/control/release";
+pub(super) const PATH_CONTROL_TARGETS: &str = "/v1/control/targets";
+pub(super) const PATH_CONTROL_STREAM: &str = "/v1/control/stream";
+pub(super) const PATH_CONTROL_COMMANDS: &str = "/v1/control/commands";
+pub(super) const PATH_CONTROL_RECENT_COMMANDS: &str = "/v1/control/commands/recent";
+
 /// The typed edge over lever v1.
 ///
 /// Construct it from a stored credential's two halves
@@ -105,9 +121,9 @@ pub(super) const PATH_NOTIFICATIONS: &str = "/v1/notifications";
 /// read-only request in this API, and a poll loop is a write loop against one column.
 #[derive(Clone)]
 pub struct LeverClient {
-    http: Client,
-    base_url: Url,
-    token: String,
+    pub(super) http: Client,
+    pub(super) base_url: Url,
+    pub(super) token: String,
 }
 
 impl LeverClient {
@@ -601,17 +617,17 @@ impl LeverClient {
     // ── the three private helpers every authenticated request goes through ────
 
     /// `GET` on `path` against this client's base URL, carrying the bearer token.
-    fn get(&self, path: &str) -> RequestBuilder {
+    pub(super) fn get(&self, path: &str) -> RequestBuilder {
         self.authorised(Method::GET, path)
     }
 
     /// `PUT` on `path`, carrying the bearer token.
-    fn put(&self, path: &str) -> RequestBuilder {
+    pub(super) fn put(&self, path: &str) -> RequestBuilder {
         self.authorised(Method::PUT, path)
     }
 
     /// `POST` on `path`, carrying the bearer token.
-    fn post(&self, path: &str) -> RequestBuilder {
+    pub(super) fn post(&self, path: &str) -> RequestBuilder {
         self.authorised(Method::POST, path)
     }
 
@@ -621,7 +637,7 @@ impl LeverClient {
     /// (`internal/auth/pairing.go:362-368`), so a token in a query parameter or a
     /// second header is not merely ignored — it is a token in a URL, and lever's request
     /// logger keeps the path out of the journal precisely so one cannot reach it.
-    fn authorised(&self, method: Method, path: &str) -> RequestBuilder {
+    pub(super) fn authorised(&self, method: Method, path: &str) -> RequestBuilder {
         let url = join(&self.base_url, path);
         let token = format!("Bearer {}", self.token);
         self.http
@@ -648,6 +664,36 @@ fn build_client() -> Client {
         .unwrap_or_default()
 }
 
+/// The CONNECT timeout for the control plane's streaming client: 15 s.
+///
+/// A control stream is LONG-LIVED — it stays open for the life of the session and
+/// carries frames as they arrive. A TOTAL timeout on it would kill a healthy stream
+/// after 30 s, which is exactly the failure the streaming client exists to avoid.
+/// So the streaming client carries NO total timeout at all, and the only bound is
+/// the CONNECT timeout: 15 s to establish the connection, then the stream is open
+/// until lever closes it or the process does.
+pub(super) const STREAM_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// A `reqwest::Client` for the control plane's LONG-LIVED stream.
+///
+/// ⚠ **NO TOTAL TIMEOUT, BY DESIGN.** [`build_client`] carries the 30 s
+/// [`REQUEST_TIMEOUT`] because a sync request that never answers would park a loop
+/// forever. A control STREAM is the opposite shape: it is SUPPOSED to stay open and
+/// carry frames for as long as the session lives. A total timeout on it would kill
+/// a healthy stream at 30 s — the exact failure this client exists to prevent. So
+/// the only bound here is the CONNECT timeout ([`STREAM_CONNECT_TIMEOUT`]): 15 s to
+/// establish the connection, then the stream is open until lever closes it.
+///
+/// Redirects are refused exactly as in [`build_client`]: a bearer token rides a
+/// redirect, and lever never redirects an authenticated route.
+pub(super) fn build_streaming_client() -> Client {
+    Client::builder()
+        .connect_timeout(STREAM_CONNECT_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap_or_default()
+}
+
 /// `base` with one route path appended, preserving a base URL's own path prefix.
 ///
 /// `trim_end_matches('/')` on the BASE is what makes a caller-supplied
@@ -669,7 +715,7 @@ pub(super) fn join(base: &Url, path: &str) -> Url {
 /// A body that cannot be read at all is a transport failure and not a malformed body:
 /// the status has already been classified by the caller at this point, and a truncated
 /// body is the same class of event as a dropped connection.
-async fn read_body(response: Response) -> Result<Vec<u8>, LeverError> {
+pub(super) async fn read_body(response: Response) -> Result<Vec<u8>, LeverError> {
     response
         .bytes()
         .await
@@ -682,7 +728,7 @@ async fn read_body(response: Response) -> Result<Vec<u8>, LeverError> {
 /// The result is for [`LeverError::message`] and for a log line, and NOTHING branches
 /// on it: lever v1 has no machine-readable code, so the message is prose
 /// (`docs/api-v1.md:118-123`).
-fn error_message(body: &[u8]) -> String {
+pub(super) fn error_message(body: &[u8]) -> String {
     serde_json::from_slice::<ErrorBody>(body)
         .map(|parsed| parsed.error)
         .unwrap_or_default()
@@ -711,12 +757,12 @@ fn header_string(response: &Response, name: &reqwest::header::HeaderName) -> Opt
 }
 
 /// An unexpected status, carrying the status and whatever message arrived with it.
-fn unexpected(status: StatusCode, message: String) -> LeverError {
+pub(super) fn unexpected(status: StatusCode, message: String) -> LeverError {
     LeverError::Unexpected(status.as_u16(), message)
 }
 
 /// A body that is not the shape the status promises.
-fn malformed(route: &str, error: serde_json::Error) -> LeverError {
+pub(super) fn malformed(route: &str, error: serde_json::Error) -> LeverError {
     LeverError::MalformedBody(format!("{route}: {error}"))
 }
 /// The body of `POST /v1/pairing/claim`. ONE field: the device name is supplied at mint

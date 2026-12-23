@@ -25,11 +25,14 @@ fn test_db(dir: &std::path::Path) -> Arc<crate::storage::Db> {
 }
 
 /// The three flags a test turns on, so no assertion can pass on the default.
+/// `control_enabled` is LOCAL-ONLY and stays `false` here: the change-trigger
+/// tests below assert it never reads as a sync change.
 fn on() -> LeverSettings {
     LeverSettings {
         enabled: true,
         notify_questions: true,
         notify_finished: false,
+        control_enabled: false,
     }
 }
 
@@ -67,6 +70,36 @@ fn only_a_change_to_the_lever_sub_document_is_a_change() {
 
     // And the same document again is not.
     assert!(!watcher.note(&document(&on())));
+}
+
+/// ⚠ **A LOCAL-ONLY FIELD IS NOT A SYNC CHANGE.** `control_enabled` configures this
+/// device's control plane and is excluded from the wire projection, so toggling it
+/// must not push a document and must not read as a sync change. This test pins that
+/// against `lever_changed`'s projection — a comparison over the raw sub-document
+/// would redden here.
+#[test]
+fn a_control_enabled_toggle_is_not_a_sync_change() {
+    let mut watcher = SettingsWatcher::new();
+    assert!(!watcher.note(&document(&on())));
+
+    let control_on = LeverSettings {
+        control_enabled: true,
+        ..on()
+    };
+    assert!(
+        !watcher.note(&document(&control_on)),
+        "toggling the local-only control plane must not push the lever document"
+    );
+
+    // And a change to a SYNCED flag still is one, beside it.
+    let notify_on = LeverSettings {
+        notify_finished: true,
+        ..control_on
+    };
+    assert!(
+        watcher.note(&document(&notify_on)),
+        "a synced flag moving is still the change that matters"
+    );
 }
 
 /// ⚠ THE DEFAULT ON A FRESH INSTALL SENDS NOTHING, and the gate is the first thing

@@ -114,21 +114,12 @@ pub struct FontSettings {
     pub code_family: Option<String>,
 }
 
-fn default_font_size() -> u32 {
-    14
-}
+fn default_font_size() -> u32 { 14 }
+fn default_chat_reads_policy() -> AccessPolicy { AccessPolicy::Sandboxed }
 
-fn default_chat_reads_policy() -> AccessPolicy {
-    AccessPolicy::Sandboxed
-}
+fn default_chat_writes_policy() -> AccessPolicy { AccessPolicy::Sandboxed }
 
-fn default_chat_writes_policy() -> AccessPolicy {
-    AccessPolicy::Sandboxed
-}
-
-fn default_chat_shell_policy() -> AccessPolicy {
-    AccessPolicy::Ask
-}
+fn default_chat_shell_policy() -> AccessPolicy { AccessPolicy::Ask }
 
 /// Dedicated file & shell access policy for Chat Sessions (Settings → Chat).
 ///
@@ -304,9 +295,7 @@ impl ChatSettings {
     }
 }
 
-fn default_theme() -> String {
-    "dark".to_string()
-}
+fn default_theme() -> String { "dark".to_string() }
 
 /// Linux-only compatibility switches (Settings → General, shown on Linux only).
 ///
@@ -333,13 +322,9 @@ pub struct LinuxSettings {
     pub disable_compositing: bool,
 }
 
-fn default_display_backend() -> String {
-    "auto".to_string()
-}
+fn default_display_backend() -> String { "auto".to_string() }
 
-fn default_webkit_renderer() -> String {
-    "default".to_string()
-}
+fn default_webkit_renderer() -> String { "default".to_string() }
 
 impl Default for LinuxSettings {
     fn default() -> Self {
@@ -354,38 +339,28 @@ impl Default for LinuxSettings {
 /// The serde missing-field default for `primary_mode`: `"spaces"`. A named
 /// function for the same reason as `default_theme` — `#[serde(default)]` on a
 /// `String` would mean the EMPTY string, which is neither mode.
-fn default_primary_mode() -> String {
-    "spaces".to_string()
-}
+fn default_primary_mode() -> String { "spaces".to_string() }
 
 /// The serde missing-field default for `attention_alert_sound`: `"alert"`. A named
 /// function for the same reason as `default_primary_mode` — `#[serde(default)]` on a
 /// `String` would mean the EMPTY string, which is no preset at all.
-fn default_attention_sound() -> String {
-    "alert".to_string()
-}
+fn default_attention_sound() -> String { "alert".to_string() }
 
 /// The serde missing-field default for a `true`-by-default bool (the shape of
 /// `default_theme` / `default_font_size`: a non-`false` default needs a
 /// named function, `#[serde(default)]` alone would mean `false`).
-fn default_true() -> bool {
-    true
-}
+fn default_true() -> bool { true }
 
 /// The serde missing-field default for `attention_alert_delay_secs`: 15 s —
 /// half of pi-archimedes' 30 s terminal default, affordable here because the
 /// desktop also gates the alert on window focus (ADR 0038). SECONDS, not
 /// millis: the value crosses the IPC boundary as `delaySecs`.
-fn default_attention_delay_secs() -> u64 {
-    15
-}
+fn default_attention_delay_secs() -> u64 { 15 }
 
 /// The serde missing-field default for `subagent_dead_bound_secs`: 1800 s (the
 /// 30 minutes the ADR 0055 **Dead bound** shipped with). SECONDS, not millis —
 /// the same unit rule as `attention_alert_delay_secs`.
-fn default_subagent_dead_bound_secs() -> u64 {
-    1800
-}
+fn default_subagent_dead_bound_secs() -> u64 { 1800 }
 
 /// The persisted app settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -800,8 +775,13 @@ pub struct Settings {
 
 /// The lever client's sync preferences — the sub-document that travels.
 ///
-/// THREE FLAGS AND NOTHING ELSE, on purpose: the payload a second device receives
-/// is decided here, and "which model did I pick" is not part of syncing a client.
+/// THE SYNCED FLAGS AND NOTHING ELSE, on purpose: the payload a second device
+/// receives is decided here, and "which model did I pick" is not part of syncing
+/// a client. [`LeverSettings::control_enabled`] is a FOURTH field of the struct
+/// but is NOT one of the synced flags — it is a LOCAL-ONLY switch for the control
+/// plane (the remote event stream and command routes) and is deliberately left
+/// out of [`crate::lever::settings::SettingsSync::project`], so toggling it never
+/// pushes a document and never reads as a sync change.
 /// See [`Settings::lever`] for why the whole `Settings` struct is not the payload.
 ///
 /// ⚠ **`enabled: false` IS THE SHIPPING DEFAULT AND IT IS THE PROPERTY THIS WHOLE
@@ -825,6 +805,21 @@ pub struct LeverSettings {
     /// Notify on this device when another device finishes a session. Same argument.
     #[serde(default)]
     pub notify_finished: bool,
+    /// LOCAL-ONLY opt-in for the lever control plane: the remote event stream
+    /// (`RemoteEventBus`) and the control routes (`beat`, `release`, `targets`,
+    /// `stream`, `commands`, `commands/recent`). **`false` by default**, like
+    /// [`Self::enabled`], because opening a control stream is a second channel to
+    /// the same server and must be a separate, explicit choice.
+    ///
+    /// ⚠ **NOT SYNCED.** This field is excluded from
+    /// [`crate::lever::settings::SettingsSync::project`] on purpose: it configures
+    /// THIS device's control-plane behaviour, not the corpus a second device
+    /// receives. A document that carried `controlEnabled` would either leak a
+    /// local preference to the far side or turn the control plane on there without
+    /// that device's person having chosen it. The field still round-trips through
+    /// `settings.json` like every other local preference.
+    #[serde(default)]
+    pub control_enabled: bool,
 }
 
 /// HAND-WRITTEN (do NOT `#[derive(Default)]`).
@@ -843,6 +838,7 @@ impl Default for LeverSettings {
             enabled: false,
             notify_questions: false,
             notify_finished: false,
+            control_enabled: false,
         }
     }
 }
@@ -1527,10 +1523,15 @@ mod tests {
         assert!(!lever.enabled, "the lever integration is opt-in");
         assert!(!lever.notify_questions);
         assert!(!lever.notify_finished);
+        assert!(
+            !lever.control_enabled,
+            "the control plane is a second opt-in"
+        );
         // The field on the document reads the same `false`: the hand-written
         // `impl Default for Settings` must reach `LeverSettings::default()` and not
         // a hand-rolled `LeverSettings { enabled: true, … }`.
         assert!(!Settings::default().lever.enabled);
+        assert!(!Settings::default().lever.control_enabled);
     }
 
     /// A pre-feature file — no `lever` key at all — parses to OFF, and the key is
@@ -1546,18 +1547,24 @@ mod tests {
                 enabled: true,
                 notify_questions: false,
                 notify_finished: true,
+                control_enabled: true,
             },
             ..Settings::default()
         };
         let json = serde_json::to_string(&on).unwrap();
         assert!(json.contains("\"lever\""), "missing key in {json}");
         assert!(
-            json.contains("\"enabled\":true") && json.contains("\"notifyFinished\":true"),
+            json.contains("\"enabled\":true")
+                && json.contains("\"notifyFinished\":true")
+                && json.contains("\"controlEnabled\":true"),
             "the sub-document must serialize camelCase: {json}"
         );
         // ⚠ Only the sub-document is here — this is the "only the `lever` sub-document
         // syncs" claim read from the SERIALIZED shape, and it is what makes the
         // projection in `lever/settings.rs` a projection rather than a passthrough.
+        // `controlEnabled` is part of the LOCAL document (it round-trips through
+        // `settings.json`) but is NOT part of the synced projection — the projection
+        // pin lives in `lever/settings.rs`'s own tests.
         let document: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(
             document["lever"],
@@ -1565,10 +1572,28 @@ mod tests {
                 "enabled": true,
                 "notifyQuestions": false,
                 "notifyFinished": true,
+                "controlEnabled": true,
             }),
-            "the synced sub-document is exactly these three keys"
+            "the local sub-document is exactly these four keys"
         );
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, on);
+    }
+
+    /// A pre-`controlEnabled` file — a `lever` sub-document carrying only the three
+    /// synced flags — parses with the control plane OFF. The field is
+    /// `#[serde(default)]`, so an older `settings.json` never turns the control
+    /// plane on under an upgrade.
+    #[test]
+    fn a_lever_document_without_control_enabled_parses_to_control_off() {
+        let legacy: Settings = serde_json::from_str(
+            r#"{ "lever": { "enabled": true, "notifyQuestions": false, "notifyFinished": true } }"#,
+        )
+        .unwrap();
+        assert!(legacy.lever.enabled);
+        assert!(
+            !legacy.lever.control_enabled,
+            "a pre-field document keeps the control plane off"
+        );
     }
 }

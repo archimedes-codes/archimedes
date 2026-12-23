@@ -142,6 +142,14 @@ impl SettingsSync {
     /// and the payload a second device receives is a decision, not a side effect of
     /// a field being added. `a_projection_carries_exactly_three_keys` pins the key
     /// set.
+    ///
+    /// ⚠ **`control_enabled` IS DELIBERATELY ABSENT.** It is a LOCAL-ONLY switch for
+    /// this device's control plane (the remote event stream and the control routes),
+    /// not a preference a second device receives. A `to_value` projection would have
+    /// carried it to the far side and — worse — turned the control plane on there
+    /// without that device's person having chosen it. The hand-written `json!` is
+    /// what keeps the field out: adding it to `LeverSettings` cannot add it to the
+    /// wire, which is the entire point of not using `to_value` here.
     pub fn project(lever: &LeverSettings) -> serde_json::Value {
         serde_json::json!({
             "enabled": lever.enabled,
@@ -400,11 +408,14 @@ mod tests {
     }
 
     /// The three flags a test turns on, so no assertion can pass on the default.
+    /// `control_enabled` is LOCAL-ONLY and stays `false` here on purpose: the
+    /// projection tests below assert it never reaches the wire.
     fn on() -> LeverSettings {
         LeverSettings {
             enabled: true,
             notify_questions: true,
             notify_finished: false,
+            control_enabled: false,
         }
     }
 
@@ -448,6 +459,33 @@ mod tests {
                 "the projection leaked {leaked}: {text}"
             );
         }
+    }
+
+    /// ⚠ **`control_enabled` NEVER REACHES THE WIRE, EVEN WHEN SET.** It is a
+    /// LOCAL-ONLY switch for this device's control plane. A projection that grew to
+    /// include it would leak a local preference to the far side and turn the control
+    /// plane on there without that device's person having chosen it — which is exactly
+    /// why `project` is a hand-written `json!` and not a `to_value`.
+    #[test]
+    fn control_enabled_is_excluded_from_the_projection_even_when_set() {
+        let lever = LeverSettings {
+            control_enabled: true,
+            ..on()
+        };
+        let document = SettingsSync::project(&lever);
+        assert_eq!(
+            document.as_object().map_or(0, serde_json::Map::len),
+            3,
+            "the projection stays at three keys no matter what the struct carries"
+        );
+        assert!(
+            document.get("controlEnabled").is_none() && document.get("control_enabled").is_none(),
+            "the local-only switch must not appear on the wire: {document}"
+        );
+        assert!(
+            !document.to_string().contains("controlEnabled"),
+            "no spelling of the field may leak: {document}"
+        );
     }
 
     // ── the first push and the chain ───────────────────────────────────────────

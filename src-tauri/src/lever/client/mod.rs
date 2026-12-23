@@ -47,6 +47,7 @@
 //! module's own doc is the ONE place the lever source table is written, and a
 //! caller who wants a type does not have to know which sibling declares it.
 
+pub mod control;
 pub mod http;
 pub mod types;
 
@@ -57,6 +58,7 @@ pub mod types;
 #[cfg(test)]
 mod tests;
 
+pub use control::{ControlCommand, ControlTarget, RecentCommand};
 pub use types::{
     CurrentDevice, LeverError, Manifest, NotificationKind, NotificationOutcome, PullPage,
     PushRecord, PushResult, SettingsRead, SettingsWrite, VaultPut, VaultRead, PAIRING_CODE_LEN,

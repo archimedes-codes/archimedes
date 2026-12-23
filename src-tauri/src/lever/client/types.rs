@@ -353,6 +353,18 @@ pub struct CurrentDevice {
     /// honest shape — a missing key is a `MalformedBody` from `serde`, which is a failed
     /// pairing rather than a device that happens to be unowned.
     pub owner_id: String,
+    /// The device's own id on lever, or `None` when the route predates it.
+    ///
+    /// ⚠ **OPTIONAL WITH A SERDE DEFAULT, SO OLD FIXTURES STILL DESERIALIZE.** lever
+    /// added the `id` key after `0c02770`; a body from an older lever — or a test
+    /// fixture written before the key existed — has no `id`, and must still parse.
+    /// A `#[serde(default)]` on an `Option<String>` is the honest shape: "absent"
+    /// and "present but null" are the same fact here (the device has no id this
+    /// client can read), and a missing key is NOT a contract disagreement the way
+    /// a missing `owner_id` is — `owner_id` is the AAD's user half and a missing
+    /// one is a failed pairing, whereas `id` is a convenience handle.
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 /// What happened to a notification.

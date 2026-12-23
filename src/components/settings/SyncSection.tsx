@@ -161,11 +161,13 @@ export default function SyncSection({
     enabled: false,
     notifyQuestions: false,
     notifyFinished: false,
+    controlEnabled: false,
   };
 
   return (
     <div className="space-y-3">
       <EnableCard lever={lever} onSave={onSave} />
+      <ControlCard lever={lever} onSave={onSave} />
       <PairingCard />
       <EnrolmentCard />
       <SyncCard />
@@ -203,6 +205,57 @@ function EnableCard({
               aria-label="Sync this device"
               onCheckedChange={(checked) =>
                 onSave({ lever: { ...lever, enabled: checked } })
+              }
+            />
+          </div>
+        </SettingsDataRow>
+      </SettingsGroupCard>
+    </div>
+  );
+}
+
+/**
+ * The LOCAL-ONLY control-plane switch.
+ *
+ * ⚠ **THIS IS NOT A SYNCED PREFERENCE.** `controlEnabled` configures THIS device's
+ * control plane — the remote event stream and the control routes (beat, release,
+ * targets, stream, commands) — and is deliberately excluded from the wire
+ * projection (`lever/settings.rs`'s `SettingsSync::project`). Toggling it must not
+ * push a document and must not read as a sync change on any other device. The
+ * caption says so in the user's language: this switch is about THIS device only.
+ *
+ * It is a separate switch from "Sync this device" because opening a control stream
+ * is a second channel to the same server and must be a separate, explicit choice —
+ * a person who wants the corpus but not the remote-control surface can say so.
+ */
+function ControlCard({
+  lever,
+  onSave,
+}: {
+  lever: NonNullable<AppSettings["lever"]>;
+  onSave: (patch: Partial<AppSettings>) => void;
+}): ReactElement {
+  return (
+    <div data-testid="sync-control-card">
+      <SettingsGroupCard>
+        <SettingsDataRow>
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 text-ui-base font-medium text-foreground">
+                <span>Remote control (this device only)</span>
+                {!lever.controlEnabled && <SettingsBadge>Off</SettingsBadge>}
+              </div>
+              <MutedCaption as="p" className="mt-1">
+                Opens this device&apos;s remote event stream and control routes on the
+                lever deployment. Local only: it is not synced to other devices and
+                does not change what gets synced. Off by default.
+              </MutedCaption>
+            </div>
+            <Switch
+              checked={lever.controlEnabled}
+              aria-label="Remote control (this device only)"
+              onCheckedChange={(checked) =>
+                onSave({ lever: { ...lever, controlEnabled: checked } })
               }
             />
           </div>

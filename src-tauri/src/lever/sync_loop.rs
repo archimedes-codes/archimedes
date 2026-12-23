@@ -129,8 +129,8 @@ pub const MAX_BACKOFF_ATTEMPTS: u64 = 60;
 
 /// Whether the `lever` sub-document of two settings documents is the same.
 ///
-/// ⚠ THE COMPARISON IS OVER THE PROJECTION AND NOT OVER `Settings`. Two reasons, and
-/// the second is the one that matters:
+/// ⚠ THE COMPARISON IS OVER THE PROJECTION AND NOT OVER `Settings` OR THE RAW
+/// SUB-DOCUMENT. Three reasons, and the last is the one that matters now:
 ///
 /// 1. Comparing all of `Settings` would fire a push on an unrelated preference change —
 ///    a theme toggle would push the `lever` document, which is not what the user asked
@@ -139,10 +139,27 @@ pub const MAX_BACKOFF_ATTEMPTS: u64 = 60;
 ///    to `LeverSettings` but not to the wire projection, and would MISS a change to a
 ///    key the projection renames. The projection is what travels, so the projection is
 ///    what is compared.
+/// 3. Comparing the RAW `lever` sub-document would fire a push when a LOCAL-ONLY field
+///    changes — `control_enabled` configures THIS device's control plane and is
+///    deliberately excluded from [`crate::lever::settings::SettingsSync::project`].
+///    Toggling it must not push a document and must not read as a sync change, so the
+///    comparison projects each side down to the three synced keys before comparing.
 pub fn lever_changed(before: &Value, after: &Value) -> bool {
-    let before_lever = before.get("lever").cloned().unwrap_or(Value::Null);
-    let after_lever = after.get("lever").cloned().unwrap_or(Value::Null);
-    before_lever != after_lever
+    // Project each side down to the SYNCED keys only. A local-only field such as
+    // `control_enabled` lives in the sub-document but not in the projection, so it
+    // cannot move this predicate — which is the whole of "a local switch is not a
+    // sync change".
+    let project = |doc: &Value| {
+        let lever = doc.get("lever").cloned().unwrap_or(Value::Null);
+        let mut projected = serde_json::Map::new();
+        for key in ["enabled", "notifyQuestions", "notifyFinished"] {
+            if let Some(value) = lever.get(key) {
+                projected.insert(key.to_string(), value.clone());
+            }
+        }
+        Value::Object(projected)
+    };
+    project(before) != project(after)
 }
 
 /// The observed settings documents, newest last.
