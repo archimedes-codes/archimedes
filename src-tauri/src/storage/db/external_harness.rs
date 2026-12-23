@@ -11,10 +11,6 @@
 
 use rusqlite::params;
 
-use crate::lever::schema::RecordKind;
-
-use super::lever_dirty::{session_record_id, LeverMarker};
-use super::messages::lever_marker_error;
 use super::{Db, DbError};
 
 /// Persisted external-harness binding for a session row.
@@ -51,9 +47,7 @@ impl Db {
     ///
     /// A missing session row is a no-op; returns `Ok(())`.
     ///
-    /// A MARKED WRITE: both columns are columns `apply_session` writes back, so an
-    /// unmarked binding leaves the server's resume pointer stale forever — the marker
-    /// is consumed by `take_dirty` and no rescan path exists to find the edit.
+    /// NOT MARKED DIRTY: coding sessions never enter the Lever corpus.
     pub fn set_session_harness(
         &self,
         id: &str,
@@ -61,39 +55,26 @@ impl Db {
         external_session_id: Option<&str>,
     ) -> Result<(), DbError> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        let changed = guard.execute(
+        guard.execute(
             "UPDATE sessions SET harness_id = ?2, external_session_id = ?3 WHERE id = ?1",
             params![id, harness_id, external_session_id],
         )?;
-        if changed > 0 {
-            // THE SYNC MARKER, under the same guard as the UPDATE — a missing row
-            // (zero rows changed) marks nothing.
-            let record = session_record_id(id).map_err(lever_marker_error)?;
-            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Session))
-                .map_err(lever_marker_error)?;
-        }
         Ok(())
     }
 
     /// Update only the external ACP session id for a session row.
     ///
-    /// A MARKED WRITE, for the same reason [`Self::set_session_harness`] gives:
-    /// `external_session_id` is a column `apply_session` writes back.
+    /// NOT MARKED DIRTY: coding sessions never enter the Lever corpus.
     pub fn set_session_external_id(
         &self,
         id: &str,
         external_session_id: Option<&str>,
     ) -> Result<(), DbError> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        let changed = guard.execute(
+        guard.execute(
             "UPDATE sessions SET external_session_id = ?2 WHERE id = ?1",
             params![id, external_session_id],
         )?;
-        if changed > 0 {
-            let record = session_record_id(id).map_err(lever_marker_error)?;
-            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Session))
-                .map_err(lever_marker_error)?;
-        }
         Ok(())
     }
 }

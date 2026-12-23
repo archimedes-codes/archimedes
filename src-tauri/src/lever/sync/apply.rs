@@ -1,17 +1,21 @@
 //! The WRITE-BACK: a pulled record becomes a row in this machine's corpus.
 //!
+//! Coding sessions (`Session`, `Message`, `NativeMessage`) are machine-local and are
+//! NEVER written from a pull: `is_synced_kind` answers `false` for them and
+//! `apply_pulled` counts such records and tombstones as `skipped`, acknowledging any
+//! legacy `lever_dirty` row so old queues drain instead of wedging. The variants stay
+//! in `RecordKind` so historical Lever blobs remain deserializable.
+//!
 //! This is the defect the pull had and this file closes: `open_payload` →
 //! [`OpenedRecord`] had ZERO non-test callers, so a pull downloaded the corpus,
 //! advanced the cursor, and threw every record away — permanently, because the pull
 //! is forward-only and the cursor had already moved past them.
 //!
-//! ⚠ THE ORDER IS **KIND** ORDER AND NOT SERVER VERSION ORDER: `sessions` →
-//! `messages` → `native_messages` → `stages` → `tasks` → `task_artifacts`. The
-//! constraint is real and not a preference: `create_task` ERRORS on an absent
-//! `stage_slug`, `messages` and `native_messages` carry `REFERENCES sessions(id)`
-//! with the `foreign_keys` pragma live, and `task_artifacts` keys on a `task_id` that
-//! must exist. Sorting by version would put a message before its session and every
-//! such record would be a constraint error.
+//! ⚠ THE ORDER IS **KIND** ORDER AND NOT SERVER VERSION ORDER: `stages` → `tasks` →
+//! `task_artifacts`. The constraint is real and not a preference: `create_task` ERRORS
+//! on an absent `stage_slug`, and `task_artifacts` keys on a `task_id` that must exist.
+//! Sorting by version would put a child before its parent and every such record would
+//! be a constraint error.
 //!
 //! ⚠ A RECORD WHOSE PARENT IS MISSING IS PARKED, NOT REFUSED AND NOT DROPPED. The pull
 //! is strictly forward-only (`pull_pages` persists `next_cursor` on `Ok`), so a record
@@ -29,13 +33,12 @@
 //! THE CONFLICT RULE IS DECISION 3, and it applies to TWO KINDS ONLY. `tasks` and
 //! `task_artifacts` have `updated_at` on both sides, so lever's RFC 3339 stamp is
 //! parsed into epoch millis and compared: an OLDER pull keeps the local row, appends
-//! to `conflicts`, and marks the local version dirty so it goes back out. The other
-//! four kinds have NO local `updated_at` — `sessions`, `messages` and
-//! `native_messages` carry `created_at` only, and `stages` carries NEITHER — so they
-//! are last-write-wins with NO conflict entry, and that is a fact about the columns
-//! rather than a policy choice. See [`rfc3339_to_epoch_millis`] for the parse's
-//! failure arm, which is stated there and is the difference between "no conflict" and
-//! "every local edit conflicts forever".
+//! to `conflicts`, and marks the local version dirty so it goes back out. `stages`
+//! carries NEITHER `created_at` nor `updated_at`, so it is last-write-wins with NO
+//! conflict entry, and that is a fact about the columns rather than a policy choice.
+//! See [`rfc3339_to_epoch_millis`] for the parse's failure arm, which is stated there
+//! and is the difference between "no conflict" and "every local edit conflicts
+//! forever".
 
 use base64::Engine as _;
 
@@ -46,6 +49,18 @@ use crate::storage::{ApplyWrite, Db};
 
 use super::seal::{open_payload, SealError};
 use super::SyncError;
+
+/// Whether `kind` belongs to the synced corpus — `Stage`, `Task`, `TaskArtifact`.
+///
+/// Coding sessions (`Session`, `Message`, `NativeMessage`) are machine-local and are
+/// never synced. The variants remain in `RecordKind` so historical Lever blobs stay
+/// deserializable; `apply_pulled` skips and acknowledges them instead of writing.
+pub(super) const fn is_synced_kind(kind: RecordKind) -> bool {
+    matches!(
+        kind,
+        RecordKind::Stage | RecordKind::Task | RecordKind::TaskArtifact
+    )
+}
 
 /// How one batch of pulled records landed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -126,8 +141,26 @@ pub fn apply_pulled(
     let mut outcome = ApplyOutcome::default();
     for record in records {
         match open_sealed(user_id, vault_key, record) {
-            Ok(Opened::Record(row)) => opened.push(*row),
-            Ok(Opened::Tombstone) => {
+            Ok(Opened::Record(row)) => {
+                if !is_synced_kind(row.kind) {
+                    // A legacy coding-session record: counted as SKIPPED (not refused —
+                    // the blob opened fine), and its record id is ACKNOWLEDGED so any
+                    // legacy `lever_dirty` row is cleared. Nothing is written to SQLite.
+                    outcome.skipped += 1;
+                    acknowledged.push(row.record_id.clone());
+                    continue;
+                }
+                opened.push(*row);
+            }
+            Ok(Opened::Tombstone(kind)) => {
+                if !is_synced_kind(kind) {
+                    // A legacy coding-session tombstone: counted as SKIPPED and its id
+                    // ACKNOWLEDGED, and `db.apply_tombstone` is NOT called — protecting
+                    // local coding sessions from old Lever tombstones.
+                    outcome.skipped += 1;
+                    acknowledged.push(record.record_id.clone());
+                    continue;
+                }
                 // ⚠ THE DELETE HAPPENS HERE AND NOT IN A LATER PASS, and the reason is
                 // the one this whole function exists for: the row this tombstone names is
                 // a LIVE LOCAL ROW on this device, it is in the dirty queue, and a pull
@@ -312,11 +345,9 @@ pub fn apply_pulled(
     Ok(outcome)
 }
 
-/// The apply order: parents before children, and the six kinds in dependency order.
-const KIND_ORDER: [RecordKind; 6] = [
-    RecordKind::Session,
-    RecordKind::Message,
-    RecordKind::NativeMessage,
+/// The apply order: parents before children, and the three synced kinds in
+/// dependency order. Coding sessions are excluded — see [`is_synced_kind`].
+const KIND_ORDER: [RecordKind; 3] = [
     RecordKind::Stage,
     RecordKind::Task,
     RecordKind::TaskArtifact,
@@ -342,9 +373,11 @@ struct OpenedRecord {
 }
 
 /// What [`open_sealed`] answered with: a row, or a tombstone that has no row.
+/// `Tombstone` carries the kind the envelope named, so the caller can skip legacy
+/// coding-session tombstones without calling `db.apply_tombstone`.
 enum Opened {
     Record(Box<OpenedRecord>),
-    Tombstone,
+    Tombstone(RecordKind),
 }
 
 /// Open one sealed blob, or say why it could not be opened.
@@ -370,7 +403,7 @@ fn open_sealed(
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if deleted {
-        return Ok(Opened::Tombstone);
+        return Ok(Opened::Tombstone(opened.kind));
     }
     let cells = match opened.row.as_object() {
         Some(map) => map
@@ -389,11 +422,12 @@ fn open_sealed(
 }
 
 /// Land one opened record through the writer for its kind.
+///
+/// Only the three synced kinds reach here — `apply_pulled` filters legacy
+/// coding-session records through [`is_synced_kind`] before they are pushed into
+/// `opened`. The session/message arms of the writers remain for historical calls.
 fn land(db: &Db, row: &OpenedRecord) -> Result<ApplyWrite, SyncError> {
     match row.kind {
-        RecordKind::Session => db.apply_session(&row.cells).map_err(SyncError::from),
-        RecordKind::Message => db.apply_message(&row.cells).map_err(SyncError::from),
-        RecordKind::NativeMessage => db.apply_native_message(&row.cells).map_err(SyncError::from),
         RecordKind::Stage => db.apply_stage(&row.cells).map_err(SyncError::from),
         RecordKind::Task => db
             .apply_task(&row.cells, row.updated_at)
@@ -401,6 +435,15 @@ fn land(db: &Db, row: &OpenedRecord) -> Result<ApplyWrite, SyncError> {
         RecordKind::TaskArtifact => db
             .apply_task_artifact(&row.cells, row.updated_at)
             .map_err(SyncError::from),
+        // LEGACY KINDS ARE UNREACHABLE HERE: `apply_pulled` skips them through
+        // `is_synced_kind` before they enter `opened`. Answered rather than
+        // ignored, because a new arm that silently counted as "written" would be
+        // the resurrection again.
+        kind @ (RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage) => Err(
+            SyncError::Seal(SealError::Json(serde::de::Error::custom(format!(
+                "a legacy {kind:?} record reached the writer — is_synced_kind must filter it first"
+            )))),
+        ),
     }
 }
 

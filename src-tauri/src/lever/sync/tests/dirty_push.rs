@@ -240,68 +240,48 @@ fn fixture(db: &Db) -> FixtureIds {
     }
 }
 
-/// The fixture's four identifiers, as one value rather than a four-tuple.
+/// The fixture's identifiers, as one value rather than a tuple. `session` is kept for
+/// the fixture's own premise measurements even though no marker names it any more.
 #[derive(Clone)]
 struct FixtureIds {
+    #[allow(dead_code)]
     session: String,
     task_earlier: String,
     task_later: String,
     task_id: String,
 }
 
-/// The SIX MARKERS, each built by the producer that would have built it, and each naming a
-/// row that is NOT FIRST in its own table's ordering — the fixture both cycle cases share,
-/// and the reason it is one function is that the second case needs the same six rows with
-/// one of them made unpushable.
+/// The THREE BOARD MARKERS, each built by the producer that would have built it, and each
+/// naming a row that is NOT FIRST in its own table's ordering — the fixture both cycle
+/// cases share.
 ///
-/// THE EMPTY KEY AND THE DERIVED PREDECESSOR, per kind, because they are the whole subject:
-/// `session`, `task`, `task_artifact` and `stage` are marked with an EMPTY subject, so the
-/// read's `after` value is the empty string and its page starts at the head of the table;
-/// `message` and `native_message` carry a session, so their `after` value is whatever the
-/// marker's own key implies — and for `native_message` that is `seq`, the row's OWN seq,
-/// which is the value the read used to subtract one from.
-fn mark_six_rows_past_the_head_of_their_tables(db: &Db, ids: &FixtureIds) -> Vec<String> {
-    let mut wanted: Vec<String> = Vec::with_capacity(6);
+/// Coding sessions (`Session`, `Message`, `NativeMessage`) are NOT marked here: they
+/// never enter the corpus, and `sync_once` clears any legacy rows for them without
+/// pushing (pinned by `legacy_dirty_rows_are_cleared_without_pushing` below).
+fn mark_board_rows_past_the_head_of_their_tables(db: &Db, ids: &FixtureIds) -> Vec<String> {
+    let mut wanted: Vec<String> = Vec::with_capacity(3);
     let mut push = |record: String, kind: RecordKind| {
         mark(db, &record, kind);
         wanted.push(record);
     };
-    // (1) `session`: subject EMPTY, id as the sole component — and the id sorts AFTER the
-    // row the table already held.
-    let record = session_record_id(&ids.session).expect("a session id yields a record id");
-    push(record, RecordKind::Session);
-    // (2) `message`, KEYED: subject is the session, then `kind`, then the key.
-    let record = ids::record_id(RecordKind::Message, &[&ids.session, "agent-text", "k2"])
-        .expect("the keyed message's id builds");
-    push(record, RecordKind::Message);
-    // (3) `native_message`: ⚠ THE ONE KIND WHOSE PREDECESSOR A MARKER CANNOT DERIVE. Its
-    // read-all takes `(session, seq)` and its marker carries the row's OWN `seq`, so the
-    // only key a marker hands a caller is `seq` itself.
-    let record =
-        native_message_record_id(&ids.session, 7).expect("a native message id yields a record id");
-    push(record, RecordKind::NativeMessage);
-    // (4) `task`: subject is the SPACE and the id is a `tsk_<uuid>`, whose position in the
+    // (1) `task`: subject is the SPACE and the id is a `tsk_<uuid>`, whose position in the
     // table's ordering is not knowable in advance — the measurement in [`fixture`] is what
     // says this one has a predecessor.
     let record = task_record_id(SPACE, &ids.task_later).expect("a task id yields a record id");
     push(record, RecordKind::Task);
-    // (5) `task_artifact`: an artifact row on the later card, marked by `(task_id, key)`.
+    // (2) `task_artifact`: an artifact row on the later card, marked by `(task_id, key)`.
     db.write_artifact(&ids.task_id, "notes", "# Notes")
         .expect("the artifact writes");
     let record =
         artifact_record_id(&ids.task_id, "notes").expect("an artifact id yields a record id");
     push(record, RecordKind::TaskArtifact);
-    // (6) `stage`: `triage`, the slug that sorts LAST in this Space.
+    // (3) `stage`: `triage`, the slug that sorts LAST in this Space.
     let record = stage_record_id(SPACE, "triage").expect("a stage id yields a record id");
     push(record, RecordKind::Stage);
 
     // ⚠ THE PREMISE, as figures rather than as prose: the row the markers name is past the
     // head of its table's ordering, so a read that started AT the marker's key could not
     // answer it by accident.
-    assert!(
-        ids.session.as_str() > "arch_dirty_first",
-        "the `session` premise: its id sorts after the row the table already held"
-    );
     assert!(
         ids.task_later > ids.task_earlier,
         "the `task` premise: the marked card is the LATER of the two in the table's own \
@@ -322,19 +302,14 @@ fn drain_queue(db: &Db) {
     );
 }
 
-/// ⚠ **A DIRTY ROW THAT SITS PAST THE HEAD OF ITS TABLE IS FOUND AND PUSHED — for all six
-/// kinds**, and the witness is THE WIRE rather than the cycle's own count.
+/// ⚠ **A DIRTY ROW THAT SITS PAST THE HEAD OF ITS TABLE IS FOUND AND PUSHED — for the
+/// three board kinds**, and the witness is THE WIRE rather than the cycle's own count.
 ///
 /// THE COUNT IS NOT THE CLAIM, and this test says so out loud because the count is exactly
 /// what let the defect ship: `cycle.pushed` counted rows the engine SEALED OR DROPPED
 /// alike, so a cycle that pushed nothing at all still reported a push for every row it had
 /// dropped. The ids read off `server.received_requests()` are the only honest witness, and
-/// they are compared for
-/// EQUALITY against the six markers' own ids — so a dropped row, a duplicated row or a
-/// phantom id all redden.
-///
-/// EACH PRECONDITION IS ALSO MEASURED, so "not first in its table" is a figure in this
-/// file rather than a claim about it.
+/// they are compared for EQUALITY against the markers' own ids.
 #[tokio::test]
 async fn a_dirty_row_that_is_not_first_in_its_table_is_still_found_and_pushed() {
     let server = sync_server().await;
@@ -342,9 +317,9 @@ async fn a_dirty_row_that_is_not_first_in_its_table_is_still_found_and_pushed() 
     let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
     let fixture_ids = fixture(&db);
     // ⚠ THE FIXTURE'S OWN PRODUCERS ALREADY MARKED THEIR ROWS, so the queue is emptied
-    // first and the cycle drives exactly the six markers this test names.
+    // first and the cycle drives exactly the markers this test names.
     drain_queue(&db);
-    let wanted = mark_six_rows_past_the_head_of_their_tables(&db, &fixture_ids);
+    let wanted = mark_board_rows_past_the_head_of_their_tables(&db, &fixture_ids);
 
     let lever = client(&server);
     let key = test_key();
@@ -354,7 +329,7 @@ async fn a_dirty_row_that_is_not_first_in_its_table_is_still_found_and_pushed() 
     assert_eq!(
         sent.len(),
         wanted.len(),
-        "⚠ THE WIRE CARRIED EXACTLY THE SIX MARKED ROWS, no more and no fewer. The \
+        "⚠ THE WIRE CARRIED EXACTLY THE MARKED BOARD ROWS, no more and no fewer. The \
          cycle's own counts are NOT the witness here: `pushed: {}` counts what the engine \
          decided, and a row it could not find is no longer on the queue, so a count alone \
          cannot say whether anything was SENT. Sent {sent:?} wanted {wanted:?}",
@@ -378,7 +353,61 @@ async fn a_dirty_row_that_is_not_first_in_its_table_is_still_found_and_pushed() 
     let queue = db.take_dirty(10).expect("the queue reads");
     assert!(
         queue.is_empty(),
-        "the six rows were ACKNOWLEDGED, so none goes out twice: {queue:?}"
+        "the rows were ACKNOWLEDGED, so none goes out twice: {queue:?}"
+    );
+}
+
+/// ⚠ PRE-INSERTED LEGACY `Session`/`Message`/`NativeMessage` `lever_dirty` ROWS ARE
+/// CLEARED WITHOUT PUSHING — they are never sealed, never sent, and the queue drains
+/// instead of wedging on rows from an older build.
+#[tokio::test]
+async fn legacy_dirty_rows_are_cleared_without_pushing() {
+    let server = sync_server().await;
+    let dir = tempfile::TempDir::new().expect("a temp dir");
+    let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+    db.record_session(&session_info("arch_legacy_dirty"))
+        .expect("the session writes");
+    db.record_message("arch_legacy_dirty", "agent-text", Some("k1"), "{}")
+        .expect("the message writes");
+    db.insert_native_message("arch_legacy_dirty", 7, "assistant", "{}")
+        .expect("the native message writes");
+
+    // PRE-INSERT legacy markers as an older build would have left them.
+    let session_id =
+        session_record_id("arch_legacy_dirty").expect("a session id yields a record id");
+    let message_id = ids::record_id(
+        RecordKind::Message,
+        &["arch_legacy_dirty", "agent-text", "k1"],
+    )
+    .expect("the keyed message's id builds");
+    let native_id = native_message_record_id("arch_legacy_dirty", 7).expect("a native message id");
+    for (record, kind) in [
+        (session_id.clone(), RecordKind::Session),
+        (message_id.clone(), RecordKind::Message),
+        (native_id.clone(), RecordKind::NativeMessage),
+    ] {
+        mark(&db, &record, kind);
+    }
+    assert_eq!(
+        db.take_dirty(10).expect("the queue reads").len(),
+        3,
+        "the premise: three legacy rows are on the queue"
+    );
+
+    let lever = client(&server);
+    let key = test_key();
+    let engine = SyncEngine::new(&db, &lever, USER, key);
+    let cycle: SyncCycle = engine.sync_once().await.expect("the cycle ran");
+    let sent = pushed_ids(&server.received_requests().await.expect("requests"));
+    assert!(
+        sent.is_empty(),
+        "no legacy coding-session row was pushed — the wire carried {sent:?}"
+    );
+    assert_eq!(cycle.pushed, 0, "nothing was pushed");
+    let queue = db.take_dirty(10).expect("the queue reads");
+    assert!(
+        queue.is_empty(),
+        "the legacy rows were CLEARED without pushing, so the queue drains: {queue:?}"
     );
 }
 
@@ -723,11 +752,12 @@ async fn a_full_page_with_a_retained_head_still_reaches_the_pull() {
     }
     mark(&db, &unpushable, RecordKind::Stage);
     for index in 0..1_999 {
-        let filler = format!(
-            "session{d}{d}filler-{index:04}",
-            d = ids::RECORD_ID_DELIMITER
-        );
-        mark(&db, &filler, RecordKind::Session);
+        // FILLERS USE A SYNCED KIND (`task`) WITH MALFORMED IDS, so they still go
+        // through `seal_row_for_push` and fail as `RowGone` (cleared and counted
+        // `gone`). Legacy coding-session kinds would be filtered by `is_synced_kind`
+        // and cleared silently, which would change the counts this test pins.
+        let filler = format!("task{d}{d}filler-{index:04}", d = ids::RECORD_ID_DELIMITER);
+        mark(&db, &filler, RecordKind::Task);
     }
     let queued = db.take_dirty(2_000).expect("the queue reads");
     assert_eq!(

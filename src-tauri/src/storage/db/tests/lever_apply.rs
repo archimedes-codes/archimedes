@@ -369,13 +369,17 @@ fn a_pulled_stage_and_session_write_their_content_and_not_their_layout() {
 
 // ── the producers: the nine writers ──────────────────────────────────────────
 
-/// ⚠ EVERY LOCAL WRITE THAT OTHER DEVICES CAN USE PRODUCES A `lever_dirty` ROW —
+/// ⚠ EVERY LOCAL BOARD WRITE THAT OTHER DEVICES CAN USE PRODUCES A `lever_dirty` ROW —
 /// including the one the plan's first draft missed, `set_task_tags`, and EXCLUDING
 /// `reorder_tasks`, which used to mark too and was unmarked deliberately: a marker
 /// carries no ordering (the sealed payload has no `sort_order` cell and the pull
 /// never writes one), and the push-before-pull cycle would ship the reordered card's
 /// stale local body over another device's newer edit. Pinned negative-side by
 /// `a_sort_only_reorder_marks_nothing_dirty` in `tests/lever_dirty.rs`.
+///
+/// Coding-session writers (`record_session`, `record_message`, `insert_native_message`)
+/// produce NO row — sessions never enter the Lever corpus (pinned by
+/// `session_and_message_writes_enqueue_zero_dirty_rows` in `tests/lever_dirty.rs`).
 ///
 /// ONE TEST AND NOT NINE, because the claim is a SET: a producer that was forgotten is a
 /// row missing from the set, and nine tests that each assert one id would each pass while
@@ -459,6 +463,8 @@ fn every_local_write_produces_a_dirty_row_and_the_reorder_deliberately_does_not(
     ));
 
     // (9) the SESSION and TRANSCRIPT writers — `sessions.rs` and `messages.rs`.
+    // Coding sessions never enter the Lever corpus, so these writes produce NO
+    // `lever_dirty` row. They are exercised here to pin that ABSENCE.
     let session_id = "arch_producer_session";
     db.record_session(&SessionInfo {
         session_id: session_id.to_string(),
@@ -472,24 +478,10 @@ fn every_local_write_produces_a_dirty_row_and_the_reorder_deliberately_does_not(
         is_subagent: false,
     })
     .expect("a session writes");
-    expected.push((
-        session_record_id(session_id).expect("an id"),
-        RecordKind::Session,
-    ));
     db.record_message(session_id, "user", Some("k1"), "{}")
         .expect("a message writes");
-    expected.push((
-        message_record_id(session_id, "user", Some("k1"), None)
-            .expect("an id")
-            .expect("a keyed message has an id"),
-        RecordKind::Message,
-    ));
     db.insert_native_message(session_id, 3, "assistant", "{}")
         .expect("a native message writes");
-    expected.push((
-        native_message_record_id(session_id, 3).expect("an id"),
-        RecordKind::NativeMessage,
-    ));
 
     let got = db
         .take_dirty(i64::MAX)
@@ -524,6 +516,16 @@ fn every_local_write_produces_a_dirty_row_and_the_reorder_deliberately_does_not(
         "every marked row is in the queue — got {} rows for {} expected",
         got.len(),
         expected.len()
+    );
+    // ⚠ THE SESSION-WRITER ABSENCE: the fixture wrote a session, a message and a native
+    // message in (9), and NONE of them may be in the queue — coding sessions never enter
+    // the Lever corpus.
+    assert!(
+        !got.iter().any(|(_, kind)| matches!(
+            kind,
+            RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage
+        )),
+        "no coding-session kind is in the dirty set — sessions never sync. Got: {got:?}"
     );
 }
 

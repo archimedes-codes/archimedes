@@ -431,9 +431,18 @@ impl<'a> SyncEngine<'a> {
         if !dirty.is_empty() {
             let mut batch = PushBatch::with_budget(DEFAULT_PUSH_BUDGET);
             let mut landed: Vec<String> = Vec::with_capacity(dirty.len());
+            let mut legacy: Vec<String> = Vec::new();
             let mut failed = 0usize;
             let mut gone = 0usize;
             for (record_id, kind) in &dirty {
+                if !super::apply::is_synced_kind(*kind) {
+                    // LEGACY CODING-SESSION ROW: never sealed or pushed. Its record id
+                    // is cleared so legacy dirty queues from older builds drain
+                    // automatically instead of wedging — and it is NOT counted as
+                    // `pushed`, because nothing was sent.
+                    legacy.push(record_id.clone());
+                    continue;
+                }
                 match self.seal_row_for_push(record_id, *kind) {
                     SealOutcome::Sealed(sealed) => {
                         if let Some((flushed, _kept)) = batch.push(sealed) {
@@ -477,11 +486,14 @@ impl<'a> SyncEngine<'a> {
                     .push_records(&into_push_records(flushed))
                     .await?;
             }
+            let legacy_count = legacy.len();
+            landed.extend(legacy);
             let ids: Vec<&str> = landed.iter().map(String::as_str).collect();
             self.db.clear_dirty(&ids)?;
             // ⚠ THE COUNTS ARE PER FACT, and `pushed` counts ONLY what was SENT — a row
-            // acknowledged because its local row is gone is `gone`, not a push.
-            cycle.pushed += landed.len() - gone;
+            // acknowledged because its local row is gone is `gone`, not a push; a legacy
+            // coding-session row is cleared silently and counted in NEITHER.
+            cycle.pushed += landed.len() - gone - legacy_count;
             cycle.gone += gone;
             cycle.failed += failed;
         }
@@ -549,36 +561,18 @@ impl<'a> SyncEngine<'a> {
 
     /// One dirty row's cells, read by its primary key through the reader for its kind.
     ///
-    /// ⚠ **THE PAGE STARTS BEFORE THE ROW AND THE ROW IS MATCHED INSIDE IT, and the reason is
-    /// that these six reads are KEYSET reads and not lookups.** Every one of them is
-    /// `WHERE <key> > ? … ORDER BY <key> ASC LIMIT ?`, so a caller that passed the row's OWN
-    /// key as the `after` value asked for the rows that sort AFTER it, and a one-row page
-    /// answered with a NEIGHBOUR that a post-filter then rejected. Four of the six kinds were
-    /// marked with a key that is not the empty string — `session`, `message`,
-    /// `native_message` and `task` — so for those the row a dirty marker named could
-    /// essentially never be found; that read as "the row is gone", which cleared the marker,
-    /// and the local edit was lost with no server-side repair.
+    /// Only the three synced kinds (`Stage`, `Task`, `TaskArtifact`) reach here —
+    /// `sync_once` filters legacy coding-session rows through `is_synced_kind` before
+    /// calling `seal_row_for_push`.
     ///
-    /// ⚠ **AND A MARKER'S SUBJECT IS NOT ALWAYS THE ROW'S KEY**, which is the second half of
-    /// the same defect and the one a page-size fix would not have caught: a `session` marker
-    /// is `parts = ["", id]`, a `stage` marker is `["", space_path, slug]` and a
-    /// `task_artifact` marker is `["", task_id, key]` (ADR 0147 §2), so for those three the
-    /// SUBJECT is the EMPTY STRING and the key is in the COMPONENTS. The old code compared
-    /// the read's key against `subject` for `session` and `stage` and against `first`/`second`
-    /// for the rest — four different rules, three of them wrong.
+    /// ⚠ **THE PAGE STARTS BEFORE THE ROW AND THE ROW IS MATCHED INSIDE IT**, because these
+    /// reads are KEYSET reads and not lookups: a caller that passed the row's OWN key as
+    /// the `after` value asked for the rows that sort AFTER it.
     ///
-    /// THE SPELLINGS NOW, each the read's own surface and no new verb in `storage/db`:
-    ///
-    ///   * **`sessions`, `messages`, `tasks`** are paged from the head of the table —
-    ///     `None`, `0`, `""` — because a marker for `session` carries no position at all, and
-    ///     a `task`'s id is a `tsk_<uuid>` whose place in the ordering is not derivable from
-    ///     the marker;
-    ///   * **the three composite-key kinds** are paged from the smallest key their own kind
-    ///     can name — `(task_id, "")` for an artifact and `(space_path, "")` for a stage, both
-    ///     read off the COMPONENTS — and for `native_messages` from `(subject, i64::MIN)`,
-    ///     which is before every seq the table holds, `seq = 0` included;
-    ///   * **`messages` matches on the row's own cells**, because its record id carries
-    ///     `(session, kind, message_key)` and, for the NULL-key majority, the row's own rowid.
+    /// ⚠ **AND A MARKER'S SUBJECT IS NOT ALWAYS THE ROW'S KEY**: a `stage` marker is
+    /// `["", space_path, slug]` and a `task_artifact` marker is `["", task_id, key]`
+    /// (ADR 0147 §2), so for those the SUBJECT is the EMPTY STRING and the key is in the
+    /// COMPONENTS; a `task` marker's subject IS its `space_path`.
     ///
     /// `Ok(None)` IS "THE READ REACHED ITS OWN END AND THE ROW IS NOT IN IT" — the one answer
     /// that may be read as the row being gone. `Err` IS "THE ROW MAY SIT PAST A FULL PAGE" or
@@ -588,101 +582,12 @@ impl<'a> SyncEngine<'a> {
         kind: RecordKind,
         parts: &ids::RecordIdParts,
     ) -> Result<Option<Vec<(String, serde_json::Value)>>, SyncError> {
-        let subject = parts.subject.as_str();
         let first = parts.components.first().map(String::as_str).unwrap_or("");
         let second = parts.components.get(1).map(String::as_str).unwrap_or("");
         let cells_of = |rows: Vec<(String, Vec<(String, serde_json::Value)>)>| {
             rows.into_iter().next().map(|(_, cells)| cells)
         };
         match kind {
-            // ⚠ PAGED FROM THE HEAD OF THE TABLE AND MATCHED ON `first`: a `session` marker's
-            // subject is the EMPTY STRING and its id is the sole COMPONENT.
-            RecordKind::Session => {
-                let rows = self.db.sessions_page_for_sync(None, self.page_rows)?;
-                if rows.len() >= self.page_rows as usize {
-                    return Err(past_the_page("session", rows.len()));
-                }
-                Ok(cells_of(
-                    rows.into_iter().filter(|(id, _)| id == first).collect(),
-                ))
-            }
-            RecordKind::Message => {
-                // `message_key` is NULLABLE, so the pair is compared as OPTIONS: a row whose
-                // key is absent is the row `walk.rs` names with its own rowid, and comparing
-                // `""` against `None` would miss it.
-                let wanted_key: Option<&str> = if second.is_empty() {
-                    None
-                } else {
-                    Some(second)
-                };
-                let rows = self.db.messages_page_for_sync(0, self.page_rows)?;
-                if rows.len() >= self.page_rows as usize {
-                    return Err(past_the_page("message", rows.len()));
-                }
-                Ok(cells_of(
-                    rows.into_iter()
-                        .map(|(id, cells)| (id.to_string(), cells))
-                        .filter(|(_, cells)| {
-                            let session = cells
-                                .iter()
-                                .find(|(name, _)| name == "session_id")
-                                .and_then(|(_, value)| value.as_str());
-                            let message_kind = cells
-                                .iter()
-                                .find(|(name, _)| name == "kind")
-                                .and_then(|(_, value)| value.as_str());
-                            let message_key = cells
-                                .iter()
-                                .find(|(name, _)| name == "message_key")
-                                .and_then(|(_, value)| value.as_str());
-                            session == Some(subject)
-                                && message_kind == Some(first)
-                                && message_key == wanted_key
-                                && (wanted_key.is_some()
-                                    || cells
-                                        .iter()
-                                        .find(|(name, _)| name == "id")
-                                        .and_then(|(_, value)| value.as_i64())
-                                        .map(|row_id| row_id.to_string())
-                                        .as_deref()
-                                        == parts.components.get(2).map(String::as_str))
-                        })
-                        .collect(),
-                ))
-            }
-            // ⚠ PAGED FROM `(subject, i64::MIN)` AND NOT FROM `seq - 1`, which is the one
-            // spelling that CANNOT reach a row at seq 0: the read's second disjunct is
-            // `session_id = ?1 AND seq > ?2`, so at seq 0 the derived keyset is `seq > -1`
-            // over a column whose values start at zero, and no page size makes the row
-            // reachable. `i64::MIN` is at or before every seq a marker can name, so the page
-            // starts before the row at EVERY seq — which is what "fetch exactly this row" has
-            // to mean over a keyset read whose equality the read cannot express.
-            RecordKind::NativeMessage => {
-                let Some(wanted_seq) = first.parse::<i64>().ok() else {
-                    // ⚠ A SEQ THAT IS NOT A NUMBER IS A MALFORMED ID, and the answer may NOT
-                    // be `Ok(None)`: that reads as "the row is gone", which clears a marker
-                    // whose row may well exist. The refusal is the caller's `SealFailed`, and
-                    // the sentence names the part that would not parse rather than the id.
-                    return Err(SyncError::Seal(SealError::Json(serde::de::Error::custom(
-                        "a `native_message` record id's seq component is not a number",
-                    ))));
-                };
-                let rows =
-                    self.db
-                        .native_messages_page_for_sync(subject, i64::MIN, self.page_rows)?;
-                // ⚠ A SHORT PAGE IS THE SUBJECT'S RUN ENDING INSIDE IT, and that is what
-                // makes `Ok(None)` an honest "the row is not here" rather than "this build
-                // did not look far enough".
-                if rows.len() >= self.page_rows as usize {
-                    return Err(past_the_page("native_message", rows.len()));
-                }
-                Ok(cells_of(
-                    rows.into_iter()
-                        .filter(|((session, seq), _)| session == subject && *seq == wanted_seq)
-                        .map(|((_, _), cells)| (String::new(), cells))
-                        .collect(),
-                ))
-            }
             // ⚠ PAGED FROM THE HEAD OF THE TABLE: a `task` marker's subject is the Space's
             // path and its id is a `tsk_<uuid>`, whose place in the ordering is not derivable
             // from the marker at all.
@@ -715,8 +620,7 @@ impl<'a> SyncEngine<'a> {
             // ⚠ `(first, "")` AND NOT `(subject, first)`: a `stage` marker's subject is the
             // EMPTY STRING and BOTH key columns are components, so the predecessor of
             // `(space_path, slug)` is `(space_path, "")` — before every real slug of this
-            // Space. The old call passed `(subject, slug)`, which is the row ITSELF as an
-            // exclusive bound, so the read answered the next stage in the table.
+            // Space.
             RecordKind::Stage => {
                 let rows = self.db.stages_page_for_sync(first, "", self.page_rows)?;
                 if rows.len() >= self.page_rows as usize {
@@ -728,6 +632,13 @@ impl<'a> SyncEngine<'a> {
                         .map(|((_, _), cells)| (String::new(), cells))
                         .collect(),
                 ))
+            }
+            // LEGACY KINDS ARE UNREACHABLE HERE: `sync_once` clears them through
+            // `is_synced_kind` before `seal_row_for_push` is called.
+            kind @ (RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage) => {
+                Err(SyncError::Seal(SealError::Json(serde::de::Error::custom(
+                    format!("a legacy {kind:?} dirty row reached cells_for — is_synced_kind must filter it first"),
+                ))))
             }
         }
     }
@@ -891,6 +802,13 @@ impl<'a> SyncEngine<'a> {
         // never-write columns and the same conflict rule as one that arrived today.
         let mut applied = 0usize;
         for (record_id, kind, payload) in parked {
+            if !super::apply::is_synced_kind(kind) {
+                // LEGACY CODING-SESSION ROW: cleared via `clear_parked` without
+                // applying, so legacy parked rows from older builds drain instead of
+                // wedging. The blob is never re-opened.
+                self.db.clear_parked(&[record_id.as_str()])?;
+                continue;
+            }
             let attempts = self.db.parked_attempts(&record_id)?.unwrap_or(0);
             // THE CAP ARM RETIRES AND DOES NOT DELETE: `retire_parked_row` LOGS the
             // record's cap and leaves the row where it is, so the row a parent may still
@@ -978,9 +896,6 @@ impl<'a> SyncEngine<'a> {
                 continue;
             }
             let write = match opened.kind {
-                RecordKind::Session => self.db.apply_session(&cells),
-                RecordKind::Message => self.db.apply_message(&cells),
-                RecordKind::NativeMessage => self.db.apply_native_message(&cells),
                 RecordKind::Stage => self.db.apply_stage(&cells),
                 RecordKind::Task | RecordKind::TaskArtifact => {
                     // THE PARK CARRIES NO WIRE `updated_at`, so the conflict comparison has no
@@ -1008,6 +923,16 @@ impl<'a> SyncEngine<'a> {
                     } else {
                         self.db.apply_task_artifact(&cells, conflict_clock)
                     }
+                }
+                // LEGACY KINDS ARE UNREACHABLE HERE: the loop's head filters them through
+                // `is_synced_kind` before the blob is re-opened.
+                kind @ (RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage) => {
+                    Err(crate::storage::DbError::Sqlite(
+                        rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!("a legacy {kind:?} parked row reached the writer"),
+                        ))),
+                    ))
                 }
             };
             match write {
@@ -1074,12 +999,12 @@ impl<'a> SyncEngine<'a> {
         Ok(applied)
     }
 
-    /// Walk the six corpus tables, keyset-paged, ONE PAGE AT A TIME — see [`walk`].
+    /// Walk the three corpus tables, keyset-paged, ONE PAGE AT A TIME — see [`walk`].
     ///
     /// A page iterator and not a row iterator, because the memory bound is the point, and
-    /// the tables are walked in dependency order: `sessions` first, because its id is the
-    /// subject of two other kinds' record ids and the `session_id` of the two message
-    /// tables.
+    /// the tables are walked in dependency order: `stages` and `tasks` before
+    /// `task_artifacts`, whose rows key on a `task_id` that must exist.
+    /// Coding sessions are excluded — see [`walk`].
     fn corpus(&self) -> walk::CorpusWalk<'_> {
         walk::CorpusWalk::new(self.db, self.page_rows)
     }
@@ -1087,8 +1012,9 @@ impl<'a> SyncEngine<'a> {
 
 #[cfg(test)]
 mod tests {
-    //! The ENGINE's tests: `seed` walks all six tables and pushes every row, in one
-    //! batch, under the record ids ADR 0147 §2 fixes.
+    //! The ENGINE's tests: `seed` walks the three board tables and pushes every row,
+    //! in one batch, under the record ids ADR 0147 §2 fixes. Coding sessions are
+    //! excluded even when the fixture populates those tables.
     use super::*;
     use crate::types::SessionInfo;
     use rand::Rng as _;
@@ -1114,8 +1040,8 @@ mod tests {
         )
     }
 
-    /// Write one row into each of the six corpus tables, plus a second session so the
-    /// page bound is exercised.
+    /// Write one row into each of the three board tables, plus session/message rows
+    /// that must stay OUT of the corpus (coding sessions never sync).
     fn seed_corpus(db: &Db) {
         // A CUSTOM SPACE, and not the repo's own path: `create_task` seeds a default
         // stage set for the Space it is given, so pointing the fixture at a real
@@ -1202,10 +1128,8 @@ mod tests {
 
         // ── `seed`'s call site ──────────────────────────────────────────────────
         let page = 2;
-        let expected = db.sessions_page_for_sync(None, page).unwrap().len()
-            + db.messages_page_for_sync(0, page).unwrap().len()
-            + db.native_messages_page_for_sync("", 0, page).unwrap().len()
-            + db.tasks_page_for_sync("", page).unwrap().len()
+        // ONLY THE THREE BOARD TABLES: sessions/messages/native_messages are excluded.
+        let expected = db.tasks_page_for_sync("", page).unwrap().len()
             + db.task_artifacts_page_for_sync("", "", page).unwrap().len()
             + db.stages_page_for_sync("", "", page).unwrap().len();
         let engine = SyncEngine::new(&db, &lever, USER, test_key()).with_page_rows(page);
@@ -1294,10 +1218,11 @@ mod tests {
             .collect()
     }
 
-    /// `seed` walks all six tables, seals every row, and pushes it in ONE batch because
-    /// the fixture is tiny — under the record ids ADR 0147 §2 fixes.
+    /// `seed` walks the three board tables, seals every row, and pushes it in ONE batch
+    /// because the fixture is tiny — under the record ids ADR 0147 §2 fixes. Coding
+    /// sessions/messages are excluded even though `seed_corpus` populates them.
     #[tokio::test]
-    async fn seed_pushes_every_row_of_all_six_tables() {
+    async fn seed_pushes_only_board_kinds_and_zero_session_rows() {
         let server = MockServer::start().await;
         let dir = tempfile::TempDir::new().expect("a temp dir");
         let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
@@ -1315,17 +1240,11 @@ mod tests {
         let engine = SyncEngine::new(&db, &lever, USER, test_key()).with_page_rows(2);
         // THE FIGURE IS SUMMED OVER **THE SAME PAGE BOUND THE WALK USES**, and that is
         // not a detail: the readers clamp their limit, so a probe that asked for 100 and
-        // a walk that pages at 2 would count different corpora. The first spelling of
-        // this assertion summed at 100 and reddened against a walk that had (correctly)
-        // walked the smaller figure — the walk was right and the probe was not.
+        // a walk that pages at 2 would count different corpora.
         let page = engine.page_rows();
         // ⚠ `stages` IS PAGED, NOT READ IN ONE GO, and the probe has to say so. The
         // fixture's Space carries `create_task`'s FIVE default stages plus the custom
         // `triage` = SIX rows, and the bound is 2, so the stage table takes three pages.
-        // A single-page probe read 2 and the walk used to return 2 as well — the two
-        // agreed, and both were wrong, which is why this test never reddened on the
-        // truncation. Draining the table to exhaustion is the honest figure: it counts
-        // the table's ROWS rather than its first page.
         let stage_rows = {
             let mut after = (String::new(), String::new());
             let mut total = 0usize;
@@ -1344,15 +1263,13 @@ mod tests {
             }
             total
         };
-        let expected = db.sessions_page_for_sync(None, page).unwrap().len()
-            + db.messages_page_for_sync(0, page).unwrap().len()
-            + db.native_messages_page_for_sync("", 0, page).unwrap().len()
-            + db.tasks_page_for_sync("", page).unwrap().len()
+        // ONLY THE THREE BOARD TABLES: sessions/messages/native_messages are excluded.
+        let expected = db.tasks_page_for_sync("", page).unwrap().len()
             + db.task_artifacts_page_for_sync("", "", page).unwrap().len()
             + stage_rows;
         assert!(
-            expected >= 6,
-            "the fixture has at least one row in each of the six tables: {expected}"
+            expected >= 3,
+            "the fixture has at least one row in each of the three board tables: {expected}"
         );
         assert!(
             stage_rows
@@ -1366,7 +1283,7 @@ mod tests {
         let pushed = engine.seed().await.expect("the seed pushes");
         assert_eq!(
             pushed, expected,
-            "every row of all six tables, counted by the readers at the walk's own bound"
+            "every row of the three board tables, counted by the readers at the walk's own bound"
         );
         let received = server.received_requests().await.expect("requests");
         assert_eq!(received.len(), 1, "one batch, because the corpus is tiny");
@@ -1377,28 +1294,27 @@ mod tests {
             .iter()
             .map(|record| record["record_id"].as_str().expect("an id").to_string())
             .collect();
-        let session_id = format!(
-            "session{}{}arch_seed",
-            ids::RECORD_ID_DELIMITER,
-            ids::RECORD_ID_DELIMITER
+        // ZERO session/message/native_message rows on the wire, even though the fixture
+        // populated those tables.
+        assert!(
+            !ids.iter().any(|id| id.starts_with("session")),
+            "no `session` record is pushed — coding sessions never enter the corpus: {ids:?}"
         );
         assert!(
-            ids.contains(&session_id),
-            "the session's id is ADR §2's three-part form: {ids:?}"
-        );
-        let message_id = format!(
-            "message{}arch_seed{}agent-text{}k1",
-            ids::RECORD_ID_DELIMITER,
-            ids::RECORD_ID_DELIMITER,
-            ids::RECORD_ID_DELIMITER
+            !ids.iter().any(|id| id.starts_with("message")),
+            "no `message` record is pushed: {ids:?}"
         );
         assert!(
-            ids.contains(&message_id),
-            "the message's id is the FOUR-part form: {ids:?}"
+            !ids.iter().any(|id| id.starts_with("native_message")),
+            "no `native_message` record is pushed: {ids:?}"
         );
         assert!(
             ids.iter().any(|id| id.starts_with("task_artifact")),
             "and the artifact's is the composite-key form: {ids:?}"
+        );
+        assert!(
+            ids.iter().any(|id| id.starts_with("stage")),
+            "and a stage row is present: {ids:?}"
         );
         // The corpus is pushed and NOTHING is pulled, so no cursor exists to speak of.
         assert_eq!(
