@@ -6,6 +6,28 @@ superseded-by:
 
 # The lever client fixes TWO conventions it inherits from a server that fixes neither — the `record_id` delimiter and the payload's `v` byte — and both are irreversible, because lever has no delete verb and no GC
 
+## Current amendment — the synced corpus and tombstone rollout
+
+The authority table below historically described six `RecordKind` variants. The current sync
+corpus and deletion rollout are:
+
+- **Five kinds are synced:** `stage`, `task`, `task_artifact`, `workflow_action`, and
+  `workflow_edge`. The other three variants (`session`, `message`, `native_message`) are legacy
+  spellings retained for historical blob compatibility and are skipped by the sync apply path.
+- **`lever_dirty.deleted` is a real migrated column.** `storage/db/lever_dirty.rs::init_schema`
+  adds `deleted INTEGER NOT NULL DEFAULT 0` to existing databases when absent; fresh databases
+  create it in `SCHEMA`.
+- **Production tombstone sites now exist** for Stage and Workflows v2 deletes, including
+  Workflows v2 cascade deletions. Task and TaskArtifact local deletes do not currently enqueue
+  tombstones, and coding-session kinds do not propagate deletes.
+- **Dirty tombstones are validated before sealing.** The engine checks the stored kind, key
+  shape, canonical record id, and `RECORD_ID_MAX_BYTES`; invalid tombstone markers remain dirty
+  and are counted as `failed`, while valid rows behind them still push. This avoids both a wrong
+  wire record and silently clearing a valid deletion marker.
+- **Vault-key delivery uses the existing unlock route.** This tree’s unlock flow calls
+  `GET /v1/sync/vault/key`, which must provide an authenticated, owner-scoped wrapped key.
+  There is no WK lock path by design/process-memory ADR 0149.
+
 ## Status
 
 Accepted. Written BEFORE the first record is pushed, which is not ceremony: the two conventions this

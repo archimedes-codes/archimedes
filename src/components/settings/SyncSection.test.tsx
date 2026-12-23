@@ -635,7 +635,7 @@ describe("SyncSection — persisted status and vault unlock", () => {
   it.each([
     ["lever_wrong_password", "That password does not open this vault."],
     ["lever_bad_password", "Enter a password of at least 8 characters."],
-    ["lever_not_enrolled", "This account has not enrolled an encryption password."],
+    ["lever_not_enrolled", "This account has not enrolled an encryption password — enrol one above."],
     ["lever_unreachable", "The deployment could not be reached."],
   ])("renders %s distinctly and does not retain the password", async (kind, heading) => {
     mockedStatus.mockResolvedValue({
@@ -765,6 +765,26 @@ describe("the trigger card", () => {
     const alert = await waitFor(() => screen.getByTestId("sync-now-error"));
     expect(alert.getAttribute("data-kind")).toBe("lever_not_enrolled");
     expect(alert.textContent).toMatch(/enrol one above/i);
+  });
+
+  it("points a locked, already-enrolled device at unlock instead of re-enrolment", async () => {
+    mockedStatus.mockResolvedValue({
+      paired: true,
+      baseUrl: "https://lever.example",
+      enrolled: true,
+      unlocked: false,
+    });
+    mockedSync.mockRejectedValue(
+      refusal("lever_not_enrolled", "this process is locked"),
+    );
+    renderSection();
+    await screen.findByTestId("sync-unlock-card");
+
+    fireEvent.click(screen.getByRole("button", { name: /seed this device/i }));
+    const alert = await screen.findByTestId("sync-unlock-error");
+    expect(alert.getAttribute("data-kind")).toBe("lever_not_enrolled");
+    expect(alert.textContent).toMatch(/locked|unlock/i);
+    expect(screen.queryByTestId("sync-now-error")).toBeNull();
   });
 
   it("an UNKNOWN kind still gets Rust's sentence — a refusal is never silent", async () => {

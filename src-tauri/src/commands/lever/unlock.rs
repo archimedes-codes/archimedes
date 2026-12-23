@@ -40,7 +40,10 @@ pub struct LeverUnlockOutcome {
 /// The structured refusals returned by [`lever_unlock`].
 #[derive(Debug, thiserror::Error)]
 pub enum LeverUnlockError {
-    #[error("lever_unlock: the password is too short to unlock the vault (at least 8 characters)")]
+    #[error(
+        "lever_unlock: the password is too short to unlock the vault (at least {} characters)",
+        MIN_PASSWORD_RUNES
+    )]
     BadPassword,
     #[error("lever_unlock: this device is not paired with a lever deployment, so pair it first")]
     NotPaired,

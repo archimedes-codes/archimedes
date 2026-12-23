@@ -436,9 +436,10 @@ function EnrolmentCard(): ReactElement | null {
     setRefusal(null);
     try {
       const outcome = await leverEnrol(typed);
-      // ⚠ THE KEY IS NOT IN THIS OBJECT AND MUST NOT BE ASKED FOR. `new_vault_key()`
+      // The key is not in this object and must not be asked for. `new_vault_key()`
       // runs once per install and Rust holds the fresh key in the process's memory for
-      // the session (ADR 0149); a restart means this form prompts again.
+      // the session (ADR 0149). After a restart, an already-enrolled device uses the
+      // Unlock card below; this form is for first-time enrolment only.
       setEnrolled(outcome.enrolled);
       await refresh();
     } catch (error) {
@@ -663,11 +664,20 @@ function UnlockCard(): ReactElement | null {
   );
 }
 
-function UnlockRefusal({ refusal }: { refusal: IpcRefusal }): ReactElement {
+function UnlockRefusal({
+  refusal,
+  locked = false,
+}: {
+  refusal: IpcRefusal;
+  /** Whether the refusal describes an enrolled device whose key is not held. */
+  locked?: boolean;
+}): ReactElement {
   const headings: Record<string, string> = {
     lever_wrong_password: "That password does not open this vault.",
     lever_bad_password: "Enter a password of at least 8 characters.",
-    lever_not_enrolled: "This account has not enrolled an encryption password.",
+    lever_not_enrolled: locked
+      ? "This device is locked. Unlock the vault above."
+      : "This account has not enrolled an encryption password — enrol one above.",
     lever_unreachable: "The deployment could not be reached.",
   };
   const kind = refusal.kind ?? "";
@@ -693,10 +703,9 @@ function UnlockRefusal({ refusal }: { refusal: IpcRefusal }): ReactElement {
  * surface that says so the symptom is "sync is on and nothing happens".
  *
  * ⚠ **NO PASSWORD AND NO KEY IS ASKED FOR HERE, and that is the whole point of the card's
- * shape.** The vault key lives in Rust's process memory for the session (ADR 0149), so a
- * device that has not enrolled IN THIS SESSION cannot sync until the enrolment form above
- * runs again — and this card says exactly that rather than offering a field that would
- * write a secret down.
+ * shape.** The vault key lives in Rust's process memory for the session (ADR 0149), so an
+ * already-enrolled device that is locked must use the Unlock card above. First-time
+ * enrolment remains a separate flow; this card does not ask for or persist a secret.
  */
 function SyncCard(): ReactElement {
   const { status } = useContext(SyncStatusContext);
@@ -754,7 +763,13 @@ function SyncCard(): ReactElement {
             </Button>
           </div>
           {refusal !== null && (
-            <EnrolmentRefusal refusal={refusal} testId="sync-now-error" />
+            refusal.kind === "lever_not_enrolled" &&
+            status?.enrolled === true &&
+            !status.unlocked ? (
+              <UnlockRefusal refusal={refusal} locked />
+            ) : (
+              <EnrolmentRefusal refusal={refusal} testId="sync-now-error" />
+            )
           )}
           {ran !== null && (
             <p

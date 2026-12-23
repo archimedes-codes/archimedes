@@ -279,6 +279,13 @@ fn a_pulled_tombstone_deletes_the_local_row_for_every_synced_kind() {
         // run of this file read it that way and reported two `message` deletes that were two
         // no-ops.
         let present_before = row_present(&db, row);
+        assert!(
+            present_before,
+            "{kind:?}: THE PREMISE — the row `{record_id}` is in its own table before the \
+             delete. This direct probe is intentionally independent of the corpus walk: a \
+             wrong per-kind binding (notably Stage's empty subject plus two components) must \
+             fail here rather than make the delete look successful"
+        );
         let payload = tombstone_for(*kind, row, &key);
         let record = crate::lever::client::types::PulledRecord {
             record_id: record_id.clone(),
@@ -308,12 +315,6 @@ fn a_pulled_tombstone_deletes_the_local_row_for_every_synced_kind() {
                 report.join("\n")
             );
         }
-        assert!(
-            present_before,
-            "{kind:?}: THE PREMISE — the row `{record_id}` was in its table BEFORE the delete, \
-             so the delete below is a change and not the absence of a row that was never \
-             there"
-        );
         assert_eq!(
             outcome.deleted_records,
             vec![record_id.as_str()],
@@ -699,20 +700,20 @@ fn sealed_stage_record(
     }
 }
 
-/// Is the row `row` still in its OWN TABLE? ONE statement per kind, and the predicate is the
-/// one `tombstone_key` builds for the same parts — which is the point: the probe and the
-/// delete have to agree about what "the row" is, or the premise measures a different fact from
-/// the one the delete acts on.
-///
-/// Only the three synced board kinds reach here — the walk never yields a coding-session
-/// row, so the `Session`/`Message`/`NativeMessage` arms are unreachable.
+/// Is the row `row` still in its OWN TABLE? Read the parts from the row's record id,
+/// but prove the fixture really contains the row before any tombstone arrives. The
+/// corpus-walk membership check alone would hide a wrong per-kind SQL binding: a stage
+/// fixture can be present in the walk while this probe binds `subject` instead of the
+/// two `Stage` components. Keep the direct table probe as the premise for every kind.
 fn row_present(db: &Db, row: &CorpusRow) -> bool {
     let target = row.record_id().expect("the row's own id");
-    if corpus_ids(db).contains(&target) {
-        return true;
-    }
     let parts = crate::lever::ids::split_record_id(&target)
         .unwrap_or_else(|error| panic!("the record id splits: {error}"));
+    assert_eq!(
+        parts.kind,
+        row.kind(),
+        "the record id's kind must agree with the corpus row"
+    );
     let (table, where_sql, values) = match parts.kind {
         // ⚠ THE SUBJECT IS PART OF A `task`'S KEY, and that is not redundancy: `tasks` is
         // keyed by `id` ALONE, so naming the Space too is what makes the probe and the delete
@@ -730,7 +731,9 @@ fn row_present(db: &Db, row: &CorpusRow) -> bool {
         RecordKind::Stage => (
             "stages",
             "space_path = ?1 AND slug = ?2",
-            vec![parts.subject.clone(), parts.components[0].clone()],
+            // Stage has an EMPTY subject and TWO components:
+            // `["", space_path, slug]`.
+            vec![parts.components[0].clone(), parts.components[1].clone()],
         ),
         RecordKind::WorkflowAction => (
             "workflow_actions",

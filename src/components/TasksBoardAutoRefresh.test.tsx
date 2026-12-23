@@ -643,6 +643,19 @@ describe("lever-sync-applied auto-refresh", () => {
     load.mockRestore();
   });
 
+  it("reloads only workflows for a workflow-only event", async () => {
+    vi.mocked(getBoard).mockResolvedValue(boardWith(1));
+    const refresh = vi
+      .spyOn(useTasks.getState(), "refresh")
+      .mockResolvedValue(undefined);
+    const load = vi.spyOn(useWorkflowGraph.getState(), "load").mockResolvedValue(null);
+    await emitApplied({ spacePaths: [SPACE], tasks: false, workflows: true });
+    await waitFor(() => expect(load).toHaveBeenCalledWith(SPACE), SETTLE_WAIT);
+    expect(refresh).not.toHaveBeenCalled();
+    refresh.mockRestore();
+    load.mockRestore();
+  });
+
   it("cleans up an unresolved listener without requiring a mocked unlisten", async () => {
     vi.mocked(getBoard).mockResolvedValue(boardWith(1));
     let resolveSubscription: ((cleanup: (() => void) | undefined) => void) | undefined;

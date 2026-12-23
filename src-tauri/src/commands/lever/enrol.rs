@@ -18,10 +18,11 @@
 //! in `crypto::new_vault_key`'s and `seal::vault_wrap_request`'s own docs):
 //! *"`new_vault_key()`'s output must reach the session store in the SAME command
 //! that seals it."* `new_vault_key` runs EXACTLY ONCE per install and its output is
-//! NEVER re-derived: the sealed row is the only durable copy, no lever route
-//! returns a wrapped key (`VaultRead`'s four fields are `kdf_params`, `kdf_version`,
-//! `kdf_salt`, `has_vault_key`), and [`seal::vault_unwrap`] needs the very password
-//! whose whole point is that this machine did not keep it. An enrolment that sealed
+//! NEVER re-derived: the sealed row is the only durable copy written by first-time
+//! enrolment. The separate unlock flow reads the existing wrapped key through lever's
+//! authenticated key-delivery route (`GET /v1/sync/vault/key`) and unwraps it with the
+//! user's password; it does not mint another key. [`seal::vault_unwrap`] needs the very
+//! password whose whole point is that this machine did not keep it. An enrolment that sealed
 //! `WK`, returned, and kept no local copy would leave the enrol-then-enable path
 //! deadlocked on a password prompt it cannot satisfy.
 //!
@@ -75,10 +76,10 @@ use crate::lever::sync::{seal, VaultInputs, SUPPORTED_KDF_VERSION};
 /// rather than derived, because a derived one would print 32 raw key bytes into any
 /// log that rendered it.
 ///
-/// A PROCESS RESTART LOSES EVERY KEY AND THE PANEL PROMPTS AGAIN. That is the honest
-/// cost of the shape, it is stated in [`lever_enrol`]'s doc, and it is why Task 5's
-/// reader answers `Option` rather than blocking: a restart is a re-enrol, not a
-/// silent hang.
+/// A PROCESS RESTART LOSES EVERY KEY AND THE PANEL ASKS FOR THE PASSWORD AGAIN. That is
+/// the honest cost of the shape, it is stated in [`lever_enrol`]'s doc, and it is why
+/// this reader answers `Option` rather than blocking: an already-enrolled device uses
+/// the unlock flow, while a device with no stored wrap still needs first-time enrolment.
 #[derive(Default)]
 pub struct VaultKeyStore {
     keys: Mutex<HashMap<String, [u8; VAULT_KEY_SIZE]>>,
@@ -138,9 +139,11 @@ impl VaultKeyStore {
     /// ⚠ **AND A POISONED LOCK IS A PANIC AND NEVER A `None`** — the same rule as
     /// [`Self::put`] and for a sharper reason. `None` is this store's "this process
     /// never held a key" answer, the one `commands/lever::sync` reads to decide the
-    /// device is at a restart and the enrolment form has to run again; a poisoned map
-    /// says something else happened, and answering `None` for it would send the caller
-    /// down a path whose remedy is to re-enrol forever.
+    /// device is at a restart and the vault is locked; the panel offers unlock for an
+    /// already-enrolled account, while first-time enrolment remains available when no wrap
+    /// exists. A poisoned map says something else happened, and answering `None` for it would
+    /// send the caller down a path whose remedy is to unlock or complete first-time enrolment,
+    /// depending on whether the account already has a wrapped key.
     pub fn get(&self, user_id: &str) -> Option<[u8; VAULT_KEY_SIZE]> {
         self.keys_locked().get(user_id).copied()
     }
@@ -187,11 +190,11 @@ impl VaultKeyStore {
     /// ⚠ **AND THE RECOVERING SHAPE IS NOT MERELY QUIET, it is WRONG HERE.** `get`'s old
     /// `if let Ok(…)` answered `None` on a poisoned lock, and `None` is this store's
     /// "never enrolled in this process" answer — the one `commands/lever::sync` branches
-    /// on to say "this is a restart, run the enrolment form again". A poisoned map is a
+    /// on to say "this is a restart, unlock the vault". A poisoned map is a
     /// DIFFERENT fact, and answering `None` for it sends the caller down a path whose
-    /// remedy is to re-enrol forever. `put`'s old shape was worse: it returned `Ok` with
-    /// the key NOT stored, so an enrolment reported success and the caller sealed records
-    /// under no key at all.
+    /// remedy is to unlock the existing vault (or enrol first if none exists). `put`'s old
+    /// shape was worse: it returned `Ok` with the key NOT stored, so an enrolment reported
+    /// success and the caller sealed records under no key at all.
     ///
     /// `len`, `Debug` and the test-only `forget` deliberately stay poison-TOLERANT, and
     /// the reason is stated rather than left to a reader to infer: `len` reads
@@ -592,17 +595,16 @@ pub enum LeverEnrolError {
     /// ⚠ **THE REFUSAL IS THE FIX FOR A DATA-LOSS DEFECT, not a convenience.**
     /// `seal_and_store_wrap` used to mint a fresh vault key unconditionally and
     /// `PUT` it over the old wrap, so a second enrolment at a new password
-    /// replaced the key every existing record was sealed under. Lever never
-    /// returns `wrapped_key` (ADR 0149's first limit: `VaultRead` has four
-    /// fields and none of them is the blob), so there is no route back — not for
-    /// another device, not for this one, and lever has no delete verb and no GC.
-    /// What the old copy on screen called "the previous password no longer opens
-    /// it" was really "the corpus is gone".
+    /// replaced the key every existing record was sealed under. The first enrolment route
+    /// does not return the blob (`VaultRead` has four fields and none is the blob), while
+    /// the separate unlock route delivers the existing wrapped key. Password changes still
+    /// need the old password to unwrap and re-seal the same key, so replacing an existing
+    /// wrap remains a data-loss risk rather than a supported operation.
     ///
     /// A real password CHANGE is a separate feature: it needs the OLD password
-    /// to unwrap the existing blob and re-seal the SAME key under the new one,
-    /// and it needs lever's key-delivery route before any OTHER device could
-    /// read either wrap. Until both exist, refusing is the only honest answer.
+    /// to unwrap the existing blob and re-seal the SAME key under the new one.
+    /// The existing wrapped key is available through lever's key-delivery route;
+    /// refusing a replacement here keeps that operation explicit and safe.
     #[error(
         "lever_enrol: this account already has an encryption password, and this build cannot \
          replace it without losing access to everything sealed under it"
@@ -739,18 +741,18 @@ fn is_definitive_write_refusal(error: &LeverEnrolError) -> bool {
 ///
 /// ⚠ **WHERE THE KEY WENT — read this before changing anything below.**
 /// [`crypto::new_vault_key`] runs EXACTLY ONCE per install and its output is never
-/// re-derived, so the sealed row on lever is the ONLY durable copy of it: no lever
-/// route returns a wrapped key, and [`seal::vault_unwrap`] needs the password whose
-/// whole point is that this machine did not keep it. So the fresh key is written
-/// into this process's [`VaultKeyStore`] by [`enrol_with_vaulter`], under the
+/// re-derived, so the sealed row on lever is the only durable copy written by
+/// first-time enrolment. The separate unlock route can read that existing wrapped key
+/// and [`seal::vault_unwrap`] needs the password this machine did not keep. The fresh key
+/// is written into this process's [`VaultKeyStore`] by [`enrol_with_vaulter`], under the
 /// credential's `owner_hint` — the lever `users.id`, which is also the AAD's user
 /// half — BEFORE this command returns, and Task 5's reader [`take_vault_key`] is
 /// what hands it to `lever_sync_now` and to `sync_loop`'s corpus cycle.
 ///
 /// **It is in memory for the life of the process and nowhere else**: not on disk,
 /// not in the settings document, not in a log line, and NOT in this command's return
-/// value. A process restart loses it and the panel prompts again; that is the honest
-/// cost of never writing a key down.
+/// value. A process restart locks the already-enrolled vault; the panel offers unlock
+/// for that account, while first-time enrolment remains available when no wrap exists.
 ///
 /// THE FLOW, and every step's refusal is named on the wire:
 ///
@@ -864,8 +866,8 @@ pub fn enrol_with_vaulter(
             // NOT the password, NOT the key and NOT the blob.
             debuglog::log(&format!(
                 "lever: enrolled — a fresh vault key was sealed under owner {} and is held in \
-                 this process for the session (the sealed row is the only durable copy; a \
-                 restart re-prompts)",
+                 this process for the session (the sealed row is the durable copy; an \
+                 already-enrolled device uses unlock after a restart)",
                 credential.owner_hint
             ));
             Ok(outcome)
@@ -935,11 +937,9 @@ fn seal_and_store_wrap(
     // line that stops a silent, permanent loss of the corpus. Sealing is one-way
     // and `kdf_salt` is never rotated: a second enrolment would mint a DIFFERENT
     // random key and PUT it over the wrap every existing record was sealed under.
-    // Lever never returns `wrapped_key` (ADR 0149's first limit), so nothing could
-    // ever recover the old key — and lever has no delete verb and no GC, so the
-    // records stay on the server unreadable by anyone. A real password CHANGE
-    // needs the old password and lever's delivery route; until both exist this is
-    // a refusal, not a replacement.
+    // The first enrolment route does not return the wrapped blob, while the separate unlock
+    // route delivers the existing wrapped key. A real password CHANGE still needs the old
+    // password to unwrap and re-seal the same key, so replacement remains a refusal here.
     if read.has_vault_key {
         debuglog::log(
             "lever: enrolment REFUSED — this account already has a wrapped key, and replacing \

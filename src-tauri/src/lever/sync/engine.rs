@@ -30,6 +30,7 @@ use crate::storage::{ApplyWrite, Db};
 use super::apply::apply_pulled;
 use super::batch::{PushBatch, SealedRecord, DEFAULT_PUSH_BUDGET};
 use super::cursor::{Page, PullSummary, DEFAULT_PULL_LIMIT_BYTES};
+use super::dirty_cells::validated_tombstone_parts;
 use super::events::{merge_cycle_event, DrainParkOutcome, LeverSyncApplied};
 use super::seal::{fresh_nonce, open_payload, CorpusRow, SealError};
 use super::walk;
@@ -378,54 +379,52 @@ impl<'a> SyncEngine<'a> {
                     continue;
                 }
                 if entry.deleted {
-                    // THE TOMBSTONE ARM: the local row was DELETED, so there is no row
-                    // to seal — the push is an ADR 0150 tombstone under the row's OWN
-                    // record id, rebuilt from the id's own parts. `split_record_id`
-                    // hands back `[subject, ...components]`, which is exactly the
-                    // parts list `schema::tombstone` and `ids::record_id` join, so the
-                    // tombstone lands on the deleted row's own id.
-                    match ids::split_record_id(record_id) {
-                        Ok(parts) => {
-                            let borrowed: Vec<&str> = std::iter::once(parts.subject.as_str())
-                                .chain(parts.components.iter().map(String::as_str))
-                                .collect();
-                            let plaintext = serde_json::to_vec(&schema::tombstone(kind, &borrowed))
-                                .map_err(SealError::Json);
-                            match plaintext {
-                                Ok(plaintext) => {
-                                    let nonce = fresh_nonce();
-                                    let aad = crypto::build_record_aad(self.user_id, record_id);
-                                    let payload =
-                                        crypto::seal(&self.vault_key, &nonce, &aad, &plaintext)
-                                            .map_err(SealError::Crypto);
-                                    match payload {
-                                        Ok(payload) => {
-                                            let sealed = SealedRecord {
-                                                record_id: record_id.clone(),
-                                                payload,
-                                            };
-                                            if let Some((flushed, _kept)) = batch.push(sealed) {
-                                                self.client
-                                                    .push_records(&into_push_records(flushed))
-                                                    .await?;
-                                            }
-                                            landed.push(record_id.clone());
-                                        }
-                                        Err(error) => {
-                                            crate::agent::debuglog::log(&format!(
-                                                "lever: tombstone `{record_id}` could not be \
-                                                 sealed ({error}) — it stays dirty and is retried \
-                                                 on the next cycle"
-                                            ));
-                                            failed += 1;
-                                        }
+                    // A dirty tombstone must name the same row it seals. Validate the
+                    // queue row before constructing the envelope: a malformed id, a
+                    // kind disagreement, a wrong key shape, or an over-bound id is a
+                    // local queue failure. Retain it and count it as failed, matching
+                    // the other unsealable dirty rows; the one-page loop still lets
+                    // valid rows behind it proceed and reach the pull.
+                    let parts = match validated_tombstone_parts(record_id, kind) {
+                        Ok(parts) => parts,
+                        Err(error) => {
+                            crate::agent::debuglog::log(&format!(
+                                "lever: tombstone `{record_id}` has an invalid record id \
+                                 ({error}) — it stays dirty and is retried on the next cycle"
+                            ));
+                            failed += 1;
+                            continue;
+                        }
+                    };
+                    let borrowed: Vec<&str> = std::iter::once(parts.subject.as_str())
+                        .chain(parts.components.iter().map(String::as_str))
+                        .collect();
+                    let plaintext = serde_json::to_vec(&schema::tombstone(kind, &borrowed))
+                        .map_err(SealError::Json);
+                    match plaintext {
+                        Ok(plaintext) => {
+                            let nonce = fresh_nonce();
+                            let aad = crypto::build_record_aad(self.user_id, record_id);
+                            let payload = crypto::seal(&self.vault_key, &nonce, &aad, &plaintext)
+                                .map_err(SealError::Crypto);
+                            match payload {
+                                Ok(payload) => {
+                                    let sealed = SealedRecord {
+                                        record_id: record_id.clone(),
+                                        payload,
+                                    };
+                                    if let Some((flushed, _kept)) = batch.push(sealed) {
+                                        self.client
+                                            .push_records(&into_push_records(flushed))
+                                            .await?;
                                     }
+                                    landed.push(record_id.clone());
                                 }
                                 Err(error) => {
                                     crate::agent::debuglog::log(&format!(
-                                        "lever: tombstone `{record_id}` could not be sealed \
-                                         ({error}) — it stays dirty and is retried on the next \
-                                         cycle"
+                                        "lever: tombstone `{record_id}` could not be \
+                                         sealed ({error}) — it stays dirty and is retried \
+                                         on the next cycle"
                                     ));
                                     failed += 1;
                                 }
@@ -433,8 +432,9 @@ impl<'a> SyncEngine<'a> {
                         }
                         Err(error) => {
                             crate::agent::debuglog::log(&format!(
-                                "lever: tombstone `{record_id}` has a malformed record id \
-                                 ({error}) — it stays dirty and is retried on the next cycle"
+                                "lever: tombstone `{record_id}` could not be sealed \
+                                 ({error}) — it stays dirty and is retried on the next \
+                                 cycle"
                             ));
                             failed += 1;
                         }

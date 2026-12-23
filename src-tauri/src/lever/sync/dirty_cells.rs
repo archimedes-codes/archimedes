@@ -20,13 +20,55 @@
 //!   answer and it is what [`crate::storage::db::workflow_v2_sync`]'s
 //!   `workflow_action_cells_for_sync` / `workflow_edge_cells_for_sync` provide.
 
-use crate::lever::ids;
+use crate::lever::ids::{self, RecordIdError};
 use crate::lever::schema::RecordKind;
 use crate::storage::Db;
 
 use super::engine::past_the_page;
 use super::seal::SealError;
 use super::SyncError;
+
+/// Validate a dirty tombstone's identity before it can be sealed or sent.
+///
+/// A queue row is durable local state, not a trusted wire value. Rebuilding its parts
+/// without checking the result could authenticate a tombstone under a different id or
+/// send an id lever rejects. Keep the checks beside the dirty-push read so a bad row
+/// follows the existing `failed`/retain path instead of being acknowledged.
+pub(super) fn validated_tombstone_parts(
+    record_id: &str,
+    kind: RecordKind,
+) -> Result<ids::RecordIdParts, RecordIdError> {
+    let parts = ids::split_record_id(record_id)?;
+    if parts.kind != kind {
+        return Err(RecordIdError::Malformed(record_id.len()));
+    }
+    let borrowed: Vec<&str> = std::iter::once(parts.subject.as_str())
+        .chain(parts.components.iter().map(String::as_str))
+        .collect();
+    let canonical = ids::record_id(kind, &borrowed)?;
+    if canonical != record_id {
+        return Err(RecordIdError::Malformed(record_id.len()));
+    }
+    let expected_components = match kind {
+        RecordKind::Stage | RecordKind::TaskArtifact => 2,
+        RecordKind::Task | RecordKind::WorkflowAction | RecordKind::WorkflowEdge => 1,
+        RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage => return Ok(parts),
+    };
+    if parts.components.len() != expected_components {
+        return Err(RecordIdError::Malformed(record_id.len()));
+    }
+    let empty_subject = matches!(
+        kind,
+        RecordKind::Stage
+            | RecordKind::TaskArtifact
+            | RecordKind::WorkflowAction
+            | RecordKind::WorkflowEdge
+    );
+    if empty_subject != parts.subject.is_empty() {
+        return Err(RecordIdError::Malformed(record_id.len()));
+    }
+    Ok(parts)
+}
 
 /// One dirty row's cells, read by its primary key through the reader for its kind.
 ///

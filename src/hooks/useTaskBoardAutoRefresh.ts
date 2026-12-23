@@ -277,7 +277,7 @@ export function useTaskBoardAutoRefresh(spacePath: string | null): void {
     if (spacePath === null) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
-    const subscription = listenLeverSyncApplied?.((payload) => {
+    const subscription = listenLeverSyncApplied((payload) => {
       if (disposed) return;
       if (payload.spacePaths.length > 0 && !payload.spacePaths.includes(spacePath)) return;
       if (payload.tasks) void useTasks.getState().refresh(spacePath).catch(() => undefined);

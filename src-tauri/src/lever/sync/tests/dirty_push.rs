@@ -43,6 +43,7 @@ use crate::lever::client::http::LeverClient;
 use crate::lever::crypto;
 use crate::lever::ids;
 use crate::lever::schema::RecordKind;
+use crate::lever::sync::dirty_cells::validated_tombstone_parts;
 use crate::lever::sync::engine::{SyncCycle, SyncEngine};
 // ⚠ THE MARKER'S OWN BUILDERS, reached through `storage`'s re-export rather than through
 // `storage::db`, which is a private module — and through the re-export rather than spelled
@@ -135,6 +136,101 @@ fn mark(db: &Db, record: &str, kind: RecordKind) {
     let marker = LeverMarker::of(record, kind);
     db.mark_dirty(&marker)
         .expect("the marker writes, which is the ordinary local-write path");
+}
+
+/// Mark a row as a local delete through the same durable queue used by the writers.
+fn mark_tombstone(db: &Db, record: &str, kind: RecordKind) {
+    let marker = LeverMarker::of(record, kind);
+    let mut conn = rusqlite::Connection::open(db.path()).expect("an independent connection");
+    let tx = conn.transaction().expect("a transaction for the marker");
+    Db::mark_tombstone_many_on(&tx, &[marker]).expect("the tombstone marker writes");
+    tx.commit().expect("the tombstone marker commits");
+}
+
+/// ⚠ A DIRTY TOMBSTONE MUST BE ADDRESSABLE BEFORE IT GOES ON THE WIRE.
+///
+/// `lever_dirty` is durable local state, so a row can outlive a correct writer or be
+/// written by an older build. The push arm must not turn its split parts into a
+/// different record id, or send an id lever cannot address. Invalid rows stay in the
+/// queue and are counted as failed; a valid tombstone behind them still pushes.
+#[tokio::test]
+async fn invalid_dirty_tombstones_stay_dirty_without_blocking_valid_tombstones() {
+    let server = sync_server().await;
+    let dir = tempfile::TempDir::new().expect("a temp dir");
+    let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+    drain_queue(&db);
+
+    let wrong_kind = format!("task{d}{d}tsk_wrong_kind", d = ids::RECORD_ID_DELIMITER);
+    let wrong_stage_key = format!(
+        "stage{d}{d}only-one-component",
+        d = ids::RECORD_ID_DELIMITER
+    );
+    let overlong = format!(
+        "stage{d}{d}{}{d}too-long",
+        "x".repeat(ids::RECORD_ID_MAX_BYTES),
+        d = ids::RECORD_ID_DELIMITER
+    );
+    assert!(overlong.len() > ids::RECORD_ID_MAX_BYTES);
+    for (record, kind) in [
+        (wrong_kind.clone(), RecordKind::Stage),
+        (wrong_stage_key.clone(), RecordKind::Stage),
+        (overlong.clone(), RecordKind::Stage),
+    ] {
+        mark_tombstone(&db, &record, kind);
+    }
+
+    let valid = stage_record_id(SPACE, "valid-tombstone").expect("a valid stage id builds");
+    mark_tombstone(&db, &valid, RecordKind::Stage);
+
+    let lever = client(&server);
+    let engine = SyncEngine::new(&db, &lever, USER, test_key());
+    let cycle = engine.sync_once().await.expect("the cycle runs");
+    let sent = pushed_ids(&server.received_requests().await.expect("requests"));
+    assert_eq!(
+        sent,
+        vec![valid.clone()],
+        "only the valid tombstone may be pushed; bad queue rows must not reach the wire"
+    );
+    assert_eq!(cycle.pushed, 1);
+    assert_eq!(cycle.failed, 3);
+    assert_eq!(cycle.gone, 0);
+
+    let held = db.take_dirty_entries(10).expect("the queue reads");
+    let held_ids: Vec<&str> = held.iter().map(|entry| entry.record_id.as_str()).collect();
+    for bad in [&wrong_kind, &wrong_stage_key, &overlong] {
+        assert!(
+            held_ids.contains(&bad.as_str()),
+            "invalid tombstone `{bad}` must remain dirty: {held_ids:?}"
+        );
+    }
+    assert!(
+        !held_ids.contains(&valid.as_str()),
+        "the valid tombstone is acknowledged after it is sent"
+    );
+}
+
+/// ⚠ THE CANONICAL ID CHECK IS ALSO A UNIT PIN: a parsed id with the wrong kind or key
+/// shape cannot be accepted merely because `split_record_id` returned `Ok`.
+#[test]
+fn dirty_tombstone_identity_validation_rejects_wrong_kind_and_key_shapes() {
+    let valid = stage_record_id(SPACE, "doing").expect("a stage id builds");
+    assert!(validated_tombstone_parts(&valid, RecordKind::Stage).is_ok());
+
+    let wrong_kind = format!("task{d}{d}tsk_one", d = ids::RECORD_ID_DELIMITER);
+    assert!(validated_tombstone_parts(&wrong_kind, RecordKind::Stage).is_err());
+
+    let missing_component = format!(
+        "stage{d}{d}only-one-component",
+        d = ids::RECORD_ID_DELIMITER
+    );
+    assert!(validated_tombstone_parts(&missing_component, RecordKind::Stage).is_err());
+
+    let overlong = format!(
+        "stage{d}{d}{}{d}too-long",
+        "x".repeat(ids::RECORD_ID_MAX_BYTES),
+        d = ids::RECORD_ID_DELIMITER
+    );
+    assert!(validated_tombstone_parts(&overlong, RecordKind::Stage).is_err());
 }
 
 /// ⚠ **THE PREMISE EVERY CASE BELOW RESTS ON: the row it is about is NOT FIRST in its
