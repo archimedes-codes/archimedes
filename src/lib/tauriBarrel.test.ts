@@ -282,6 +282,26 @@ const TAURI_PUBLIC_API = [
   // runtime, so `TAURI_RUNTIME_API` does NOT gain it; its wrapper
   // `listenAttentionAlertSound` DOES, among the `listen*` entries below.
   "AttentionAlertSoundPayload",
+  // (Task 5, remote switcher) The `remote-target-disconnected` payload — the
+  // SSE stream to the connected target dropped. TYPE-ONLY: it vanishes at
+  // runtime, so `TAURI_RUNTIME_API` does NOT gain it (the
+  // `AccessRule`/`AccessDirection` precedent); its wrapper
+  // `listenRemoteTargetDisconnected` DOES, among the `listen*` entries below.
+  // Declared in `tauri/commands/remote.ts`, NOT in `types.ts` (at its ledger
+  // row with zero headroom — the `leverPair` deviation).
+  "RemoteTargetDisconnectedPayload",
+  // (Task 5, remote switcher) The three DTO types the four remote controller
+  // commands traffics in — `RemoteTargetSummary` (one discoverable target),
+  // `RemoteTargetList` (the `remote_list_targets` answer) and `ActiveTargetInfo`
+  // (the `remote_get_active_target` answer). ALL THREE are TYPE-ONLY: they
+  // vanish at runtime, so `TAURI_RUNTIME_API` does NOT gain them (the
+  // `AccessRule`/`AccessDirection` precedent), while the four wrappers below
+  // enter BOTH lists. Declared in `tauri/commands/remote.ts`, not in
+  // `types.ts` (at its ledger row with zero headroom — the `leverPair`
+  // deviation recorded above).
+  "RemoteTargetSummary",
+  "RemoteTargetList",
+  "ActiveTargetInfo",
   // (issue #180 D1, spec §1, ADR 0100) The two Task-artifact wire shapes, added ON
   // PURPOSE per the header above. TYPE-ONLY — they vanish at runtime, so
   // `TAURI_RUNTIME_API` does NOT gain them (the `AccessRule`/`AccessDirection`
@@ -803,6 +823,19 @@ const TAURI_PUBLIC_API = [
   // wrapper. It adds no new TYPE name — `DraftInput` is already pinned above — but
   // `SavedDraft` gains a `cleanupWarning` MEMBER (FIX-5), which likewise does not
   // move a pinned name.
+  // (Task 5, remote switcher) The `remote-target-disconnected` listener and the
+  // four controller command wrappers — every one a RUNTIME value, so every one
+  // enters BOTH lists in the same commit as its `src/lib/tauri.ts` re-export
+  // line and its Rust registration. The TYPE names they traffics in
+  // (`RemoteTargetDisconnectedPayload`, `RemoteTargetSummary`,
+  // `RemoteTargetList`, `ActiveTargetInfo`) are in `TAURI_PUBLIC_API` ONLY —
+  // they vanish at runtime, so they never enter `TAURI_RUNTIME_API` (the
+  // `AccessRule`/`AccessDirection` precedent).
+  "listenRemoteTargetDisconnected",
+  "remoteListTargets",
+  "remoteGetActiveTarget",
+  "remoteConnect",
+  "remoteDisconnect",
 ];
 
 /** The RUNTIME values of the surface above (the rest are type-only and vanish
@@ -1113,6 +1146,22 @@ const TAURI_RUNTIME_API = [
   // wrapper. It adds no new TYPE name — `DraftInput` is already pinned above — but
   // `SavedDraft` gains a `cleanupWarning` MEMBER (FIX-5), which likewise does not
   // move a pinned name.
+  // (Task 5, remote switcher) The `remote-target-disconnected` listener and the
+  // four controller command wrappers — every one a RUNTIME value, so every one
+  // enters BOTH lists in the same commit as its `src/lib/tauri.ts` re-export
+  // line and its Rust registration. The TYPE names they traffics in
+  // (`RemoteTargetDisconnectedPayload`, `RemoteTargetSummary`,
+  // `RemoteTargetList`, `ActiveTargetInfo`) are in `TAURI_PUBLIC_API` ONLY —
+  // they vanish at runtime, so they never enter this list (the
+  // `AccessRule`/`AccessDirection` precedent). The literal `invoke("…")` call
+  // sites inside `commands/remote.ts` are what `check-commands.sh` counts as
+  // each command's consumer, so a registration and an entry here are one
+  // change and not two.
+  "listenRemoteTargetDisconnected",
+  "remoteListTargets",
+  "remoteGetActiveTarget",
+  "remoteConnect",
+  "remoteDisconnect",
 ];
 
 describe("the scanner actually reads the tree", () => {
@@ -1819,12 +1868,20 @@ describe("the scanner actually reads the tree", () => {
     // rebase onto the total-sync commit and 98/96 is what it reported.
     // And 98 -> 99 for `src/store/transcriptPins.test.ts` (mocking the barrel with
     // `vi.importActual` to verify live tenant sessions survive `releaseUnseenTranscripts`).
-    expect(mockers).toHaveLength(99);
+    // And 99 -> 100 (spread 97 -> 98) for Task 5's remote switcher:
+    // `src/components/TargetSwitcher.test.tsx` mocks the barrel the documented way
+    // and SPREADS `vi.importActual` — its subject is the dropdown over the real
+    // `useRemoteTarget` store, and the `remoteListTargets`/`remoteConnect`/
+    // `remoteDisconnect` wrappers it drives are exactly the calls a real
+    // `invoke` would reject in jsdom. NO mocker is REMOVED. ⚠ THE CENSUS IS THE
+    // MEASUREMENT, not the arithmetic: the walk was run with the file in place
+    // and 100/98 is what it reported.
+    expect(mockers).toHaveLength(100);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(97);
+    ).toBe(98);
   });
 });
 

@@ -62,6 +62,9 @@ const TAURI_EVENT_NAMES = [
   // Rust decided the alert survived while the window was unfocused; the app
   // owns the noise (ADR 0133). Kebab-case like its neighbours.
   "attention-alert-sound",
+  // The SSE stream to the connected remote target dropped; Rust emits it from
+  // `read_sse_stream` and the renderer falls back to Local.
+  "remote-target-disconnected",
   "update://progress",
 ] as const;
 
@@ -80,6 +83,7 @@ describe("IPC_EVENTS — the Tauri event names (wire values, exact)", () => {
     ["windowStateChanged", "window-state-changed"],
     ["attentionAlertClicked", "attention-alert-clicked"],
     ["attentionAlertSound", "attention-alert-sound"],
+    ["remoteTargetDisconnected", "remote-target-disconnected"],
   ] as const)(
     "%s is the wire string %s",
     (key, wire) => {
@@ -148,7 +152,7 @@ describe("the exported types describe the wire names", () => {
     const interactive: InteractiveEventName[] = Object.values(
       INTERACTIVE_EVENTS,
     );
-    expect(names).toHaveLength(15);
+    expect(names).toHaveLength(16);
     expect(interactive).toHaveLength(5);
   });
 });

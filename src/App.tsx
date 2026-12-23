@@ -10,6 +10,7 @@ import {
   listenSessionUpdate,
   listenSubagentClosed,
   listenSubagentSessionStarted,
+  listenRemoteTargetDisconnected,
 } from "./lib/tauri";
 import { createBatchedSessionUpdate } from "./lib/batchSessionUpdates";
 import { INTERACTIVE_EVENTS } from "./lib/ipc/events";
@@ -27,6 +28,7 @@ import {
   useAppMode,
 } from "./store/appMode";
 import { useAppBoot } from "./store/appBoot";
+import { useRemoteTarget } from "./store/remoteTarget";
 import { useModelCatalog } from "./store/modelCatalog";
 import { usePermissions } from "./store/permissions";
 import { useInteractive } from "./store/interactive";
@@ -60,6 +62,8 @@ import { useModeIndicators } from "./hooks/useModeIndicators";
 import { useAttentionAlertClick } from "./hooks/useAttentionAlertClick";
 import { useAttentionAlertSound } from "./hooks/useAttentionAlertSound";
 import { useAppShortcuts } from "./hooks/useAppShortcuts";
+import { Button } from "./components/ui/button";
+import { X } from "lucide-react";
 import {
   getAutoCheck,
   startAutoUpdateCheck,
@@ -79,6 +83,15 @@ import { useWindowMaximized } from "./hooks/useWindowMaximized";
 import type { AppView } from "./lib/appView";
 
 function App() {
+  // The remote target's SSE stream dropped (`remote-target-disconnected`, Task
+  // 5): the notice the listener effect above records, rendered as a banner at
+  // this root so it survives every view. `null` while no drop has been
+  // reported this run.
+  const [remoteDropNotice, setRemoteDropNotice] = useState<{
+    deviceId: string;
+    reason: string;
+  } | null>(null);
+
   // Attention alerts (ADR 0038/0039): arm the OS notification when a Session
   // has been paused on the user, disarm on the evidence or on their input.
   // VIEW-INDEPENDENT like the listeners below — mounted with the app, not with
@@ -165,6 +178,25 @@ function App() {
           update: payload.update,
         }),
       ),
+    );
+    // The remote target's SSE stream dropped (Task 5, remote switcher): Rust
+    // emits `remote-target-disconnected` with `deviceId`/`reason` and has
+    // ALREADY flipped the ActiveTarget state back to Local, so the command
+    // proxy serves this install's own database again. The renderer's half is
+    // to say so out loud (the banner below) and to return cleanly to Local —
+    // reset every target-scoped store and re-run the boot trio, exactly the
+    // orchestration `switchToLocal` performs after a deliberate disconnect.
+    // A remote with zero spaces must never auto-open the first-run onboarding
+    // wizard; the guard above reads `isRemoteTarget`, and this reset flips it
+    // back to Local so the ordinary fresh-install rule applies again.
+    unlistenPromises.push(
+      listenRemoteTargetDisconnected((payload) => {
+        setRemoteDropNotice({
+          deviceId: payload.deviceId,
+          reason: payload.reason,
+        });
+        void useRemoteTarget.getState().switchToLocal();
+      }),
     );
     unlistenPromises.push(
       listenSessionClosed((payload) => {
@@ -526,6 +558,11 @@ function App() {
     setBootRunNonce((n) => n + 1);
   };
   const onboardingOpen = useOnboarding((s) => s.open);
+  // The ACTIVE TARGET (Task 5, remote switcher): Local, or one paired remote.
+  // Read at the App root so the onboarding guard, the disconnect notice and
+  // the fallback-to-Local all see the same value.
+  const activeTarget = useRemoteTarget((s) => s.activeTarget);
+  const isRemoteTarget = activeTarget.kind === "remote";
   const mode = useAppMode((s) => s.mode);
   const setMode = useAppMode((s) => s.setMode);
   const applyLaunchMode = useAppMode((s) => s.applyLaunchMode);
@@ -651,10 +688,23 @@ function App() {
   // as "no spaces yet, so this is a fresh install". The failure is announced by
   // `BootErrorBanner` at this root instead of being converted into a wizard the
   // person did not ask for.
+  //
+  // `!isRemoteTarget` is the TARGET-SWITCH half of the same guard. A remote
+  // with zero spaces is NOT a fresh install: its Space list is empty because
+  // the TARGET has no Spaces yet, not because this install does. Auto-opening
+  // the first-run wizard over an empty remote would decide "fresh install"
+  // from an answer that describes the wrong machine — so a remote target never
+  // auto-opens onboarding, and the guard falls through to `markCompleted()`
+  // rather than `start(0)`.
   useEffect(() => {
     if (bootSpacesLoaded !== true || !settingsLoaded || settings === null) return;
     const onboarding = useOnboarding.getState();
     if (!onboarding.autoOpenArmed || onboarding.completed || onboarding.open) {
+      return;
+    }
+    if (isRemoteTarget) {
+      // A remote with zero spaces is not a fresh install — never auto-open.
+      onboarding.markCompleted();
       return;
     }
     if (spacesCount === 0 && settings.providers.length === 0) {
@@ -662,7 +712,7 @@ function App() {
     } else {
       onboarding.markCompleted();
     }
-  }, [bootSpacesLoaded, settingsLoaded, settings, spacesCount]);
+  }, [bootSpacesLoaded, settingsLoaded, settings, spacesCount, isRemoteTarget]);
 
   // THE PRIMARY MODE APPLIES ONCE, at launch — not on every settings save.
   //
@@ -858,6 +908,33 @@ function App() {
           explanation cannot live in the thing it explains. It renders `null` while
           boot is healthy, so a launch that resolves gains no permanent element. */}
       <BootErrorBanner onRetry={requestBootRetry} />
+      {/* The remote target dropped (Task 5, remote switcher). MOUNTED AT THIS
+          ROOT, beside the boot banner, for the same reason that one does: the
+          surface that explains a target failure is present in EVERY view, and
+          a banner inside the sidebar would be the one surface that can be
+          swapped out from under it. The listener effect above records the
+          drop and returns the app cleanly to Local; this strip says so out
+          loud, names the device that dropped, and dismisses locally. */}
+      {remoteDropNotice !== null && (
+        <div
+          role="alert"
+          data-testid="remote-target-disconnected"
+          className="mx-2 my-1 flex shrink-0 items-start gap-3 rounded-lg border border-warning bg-warning/10 px-3 py-2"
+        >
+          <p className="min-w-0 flex-1 text-ui-base text-warning">
+            Disconnected from remote target {remoteDropNotice.deviceId} (
+            {remoteDropNotice.reason}). Returned to This PC.
+          </p>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Dismiss remote disconnect notice"
+            onClick={() => setRemoteDropNotice(null)}
+          >
+            <X className="size-3.5" />
+          </Button>
+        </div>
+      )}
       <div className="flex min-h-0 flex-1" data-testid="content-row">
         {/* The active **Space**'s folder for every **External open** of a
             relative path (ADR 0051), provided HERE rather than inside
