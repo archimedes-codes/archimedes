@@ -442,6 +442,14 @@ jobs:
         # `env:` — the job-level token is not what it reads.
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # tauri-action defaults TAURI_BUNDLER_DMG_IGNORE_CI to true on macOS.
+          # In the pinned tauri-bundler that value suppresses --skip-jenkins,
+          # so bundle_dmg.sh runs Finder AppleScript; Depot's headless macOS
+          # runner times out there. false + CI=true makes the bundler pass
+          # --skip-jenkins instead. This only skips the cosmetic Finder layout;
+          # hdiutil creation, mounting, compression, signing and notarization
+          # still run, and the other platforms do not read this variable.
+          TAURI_BUNDLER_DMG_IGNORE_CI: "false"
         # macOS re-enable, checklist item (d): the step-level half of the skip
         # gate. `always()` is NOT used, so a macOS row with no secrets skips the
         # BUILD and, through the `steps.build.outcome` guards below, its
