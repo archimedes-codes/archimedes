@@ -15,8 +15,8 @@ use super::super::http::{
     PATH_CONTROL_STREAM, PATH_CONTROL_TARGETS,
 };
 use super::super::types::LeverError;
-use super::support::{client, error_body, header_value, mock, mount, TOKEN};
 use super::support::StatusCase;
+use super::support::{client, error_body, header_value, mock, mount, TOKEN};
 
 /// A control beat answers **204** and sends the bearer credential.
 #[tokio::test]
@@ -183,8 +183,7 @@ async fn control_send_command_answers_202_and_posts_the_command() {
         .await
         .expect("requests were recorded");
     assert_eq!(requests.len(), 1);
-    let body: serde_json::Value =
-        serde_json::from_slice(&requests[0].body).expect("a JSON body");
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).expect("a JSON body");
     assert_eq!(body["kind"], "stop");
     assert_eq!(body["target"], "sess_1");
     assert_eq!(body["payload"]["reason"], "user");

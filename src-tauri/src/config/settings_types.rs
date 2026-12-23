@@ -61,7 +61,7 @@ use archimedes_codes_harness::policy::{AccessPolicy, FilePolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{AgentOverrideFields, ProviderConfig, WebSettings};
+use super::{AgentOverrideFields, LeverSettings, ProviderConfig, WebSettings};
 
 /// Configuration for an external Agent Client Protocol (ACP) harness
 /// (e.g. Antigravity via `agy acp`, Claude Code, Codex, Pi).
@@ -114,12 +114,16 @@ pub struct FontSettings {
     pub code_family: Option<String>,
 }
 
-fn default_font_size() -> u32 { 14 }
-fn default_chat_reads_policy() -> AccessPolicy { AccessPolicy::Sandboxed }
+fn default_font_size() -> u32 {
+    14
+}
+fn default_sandboxed_policy() -> AccessPolicy {
+    AccessPolicy::Sandboxed
+}
 
-fn default_chat_writes_policy() -> AccessPolicy { AccessPolicy::Sandboxed }
-
-fn default_chat_shell_policy() -> AccessPolicy { AccessPolicy::Ask }
+fn default_chat_shell_policy() -> AccessPolicy {
+    AccessPolicy::Ask
+}
 
 /// Dedicated file & shell access policy for Chat Sessions (Settings → Chat).
 ///
@@ -130,9 +134,9 @@ fn default_chat_shell_policy() -> AccessPolicy { AccessPolicy::Ask }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatFilePolicy {
-    #[serde(default = "default_chat_reads_policy")]
+    #[serde(default = "default_sandboxed_policy")]
     pub reads: AccessPolicy,
-    #[serde(default = "default_chat_writes_policy")]
+    #[serde(default = "default_sandboxed_policy")]
     pub writes: AccessPolicy,
     #[serde(default = "default_chat_shell_policy")]
     pub shell: AccessPolicy,
@@ -141,8 +145,8 @@ pub struct ChatFilePolicy {
 impl Default for ChatFilePolicy {
     fn default() -> Self {
         Self {
-            reads: default_chat_reads_policy(),
-            writes: default_chat_writes_policy(),
+            reads: default_sandboxed_policy(),
+            writes: default_sandboxed_policy(),
             shell: default_chat_shell_policy(),
         }
     }
@@ -295,7 +299,9 @@ impl ChatSettings {
     }
 }
 
-fn default_theme() -> String { "dark".to_string() }
+fn default_theme() -> String {
+    "dark".to_string()
+}
 
 /// Linux-only compatibility switches (Settings → General, shown on Linux only).
 ///
@@ -322,9 +328,13 @@ pub struct LinuxSettings {
     pub disable_compositing: bool,
 }
 
-fn default_display_backend() -> String { "auto".to_string() }
+fn default_display_backend() -> String {
+    "auto".to_string()
+}
 
-fn default_webkit_renderer() -> String { "default".to_string() }
+fn default_webkit_renderer() -> String {
+    "default".to_string()
+}
 
 impl Default for LinuxSettings {
     fn default() -> Self {
@@ -339,28 +349,38 @@ impl Default for LinuxSettings {
 /// The serde missing-field default for `primary_mode`: `"spaces"`. A named
 /// function for the same reason as `default_theme` — `#[serde(default)]` on a
 /// `String` would mean the EMPTY string, which is neither mode.
-fn default_primary_mode() -> String { "spaces".to_string() }
+fn default_primary_mode() -> String {
+    "spaces".to_string()
+}
 
 /// The serde missing-field default for `attention_alert_sound`: `"alert"`. A named
 /// function for the same reason as `default_primary_mode` — `#[serde(default)]` on a
 /// `String` would mean the EMPTY string, which is no preset at all.
-fn default_attention_sound() -> String { "alert".to_string() }
+fn default_attention_sound() -> String {
+    "alert".to_string()
+}
 
 /// The serde missing-field default for a `true`-by-default bool (the shape of
 /// `default_theme` / `default_font_size`: a non-`false` default needs a
 /// named function, `#[serde(default)]` alone would mean `false`).
-fn default_true() -> bool { true }
+fn default_true() -> bool {
+    true
+}
 
 /// The serde missing-field default for `attention_alert_delay_secs`: 15 s —
 /// half of pi-archimedes' 30 s terminal default, affordable here because the
 /// desktop also gates the alert on window focus (ADR 0038). SECONDS, not
 /// millis: the value crosses the IPC boundary as `delaySecs`.
-fn default_attention_delay_secs() -> u64 { 15 }
+fn default_attention_delay_secs() -> u64 {
+    15
+}
 
 /// The serde missing-field default for `subagent_dead_bound_secs`: 1800 s (the
 /// 30 minutes the ADR 0055 **Dead bound** shipped with). SECONDS, not millis —
 /// the same unit rule as `attention_alert_delay_secs`.
-fn default_subagent_dead_bound_secs() -> u64 { 1800 }
+fn default_subagent_dead_bound_secs() -> u64 {
+    1800
+}
 
 /// The persisted app settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -771,76 +791,6 @@ pub struct Settings {
     /// count mismatch.
     #[serde(default)]
     pub lever: LeverSettings,
-}
-
-/// The lever client's sync preferences — the sub-document that travels.
-///
-/// THE SYNCED FLAGS AND NOTHING ELSE, on purpose: the payload a second device
-/// receives is decided here, and "which model did I pick" is not part of syncing
-/// a client. [`LeverSettings::control_enabled`] is a FOURTH field of the struct
-/// but is NOT one of the synced flags — it is a LOCAL-ONLY switch for the control
-/// plane (the remote event stream and command routes) and is deliberately left
-/// out of [`crate::lever::settings::SettingsSync::project`], so toggling it never
-/// pushes a document and never reads as a sync change.
-/// See [`Settings::lever`] for why the whole `Settings` struct is not the payload.
-///
-/// ⚠ **`enabled: false` IS THE SHIPPING DEFAULT AND IT IS THE PROPERTY THIS WHOLE
-/// FEATURE RESTS ON.** The integration sends the user's state to a server THEY
-/// configured, so it is opt-in: a fresh install has never heard of lever, holds no
-/// device credential, and must send NOTHING until a person pairs and then turns it
-/// on. `lever::sync_loop`'s first act on every tick is to read this flag, so `false`
-/// means no request leaves the process at all — not "a request that does nothing".
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LeverSettings {
-    /// Whether the client syncs at all. **`false` on a fresh install** — see the
-    /// struct's doc.
-    #[serde(default)]
-    pub enabled: bool,
-    /// Notify on this device when another device asks a question (lever's
-    /// notification route). Opt-in per flag, so a person who wants the corpus but
-    /// not the pings can say so.
-    #[serde(default)]
-    pub notify_questions: bool,
-    /// Notify on this device when another device finishes a session. Same argument.
-    #[serde(default)]
-    pub notify_finished: bool,
-    /// LOCAL-ONLY opt-in for the lever control plane: the remote event stream
-    /// (`RemoteEventBus`) and the control routes (`beat`, `release`, `targets`,
-    /// `stream`, `commands`, `commands/recent`). **`false` by default**, like
-    /// [`Self::enabled`], because opening a control stream is a second channel to
-    /// the same server and must be a separate, explicit choice.
-    ///
-    /// ⚠ **NOT SYNCED.** This field is excluded from
-    /// [`crate::lever::settings::SettingsSync::project`] on purpose: it configures
-    /// THIS device's control-plane behaviour, not the corpus a second device
-    /// receives. A document that carried `controlEnabled` would either leak a
-    /// local preference to the far side or turn the control plane on there without
-    /// that device's person having chosen it. The field still round-trips through
-    /// `settings.json` like every other local preference.
-    #[serde(default)]
-    pub control_enabled: bool,
-}
-
-/// HAND-WRITTEN (do NOT `#[derive(Default)]`).
-///
-/// A derived `Default` on this struct would happen to give `enabled: false` today,
-/// because `bool`'s own default is `false` — and that is EXACTLY why it must not be
-/// used: the value would be an artefact of field order rather than a decision, it
-/// would look correct, and reordering the three fields (or inserting a non-`bool`
-/// first) would change what a fresh install ships with NO compile error and NO
-/// reddened test. `enabled: false` is the property that keeps the whole integration
-/// opt-in on a fresh install, so it is stated as a literal here where it can be
-/// read and changed by someone who means to.
-impl Default for LeverSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            notify_questions: false,
-            notify_finished: false,
-            control_enabled: false,
-        }
-    }
 }
 
 impl Settings {

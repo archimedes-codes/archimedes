@@ -33,6 +33,7 @@ pub mod storage;
 pub mod test_support;
 pub mod text;
 pub mod types;
+mod window_title;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -244,7 +245,9 @@ fn init_dir_deps<R: tauri::Runtime>(
     // `Arc<Db>` is enough: sweep, VACUUM and the latch are all its methods).
     let retention_db = db.clone();
     app.manage(db);
-    app.manage(commands::skill_remotes::SkillRemotesState::new(app_data_dir.join("skill-remotes")));
+    app.manage(commands::skill_remotes::SkillRemotesState::new(
+        app_data_dir.join("skill-remotes"),
+    ));
     // The attention countdown (ADR 0038/0039): the renderer decides WHEN and
     // WHAT, Rust only counts down — a backgrounded webview is throttled
     // (tauri-apps/tauri#5250) and a hidden window is this feature's whole
@@ -287,7 +290,9 @@ fn init_dir_deps<R: tauri::Runtime>(
     // vanish (ADR 0103, superseding the per-alert retention ADR 0038 measured) —
     // and macOS/Windows go through the plugin.
     let deliver = attention::delivery::production(app.handle());
-    app.manage(std::sync::Arc::new(attention::AttentionTimer::new(focus, deliver)));
+    app.manage(std::sync::Arc::new(attention::AttentionTimer::new(
+        focus, deliver,
+    )));
 
     // The provider-credential refresher (issue #125): the slot is managed so the
     // handle stays REACHABLE — a test that started a loop can `stop()` it, and
@@ -957,7 +962,7 @@ pub fn run() {
             // refresher (`setup_dirs_with_factory` is the test-facing entry
             // and starts NO loop — see the seam's docs).
             setup_dirs_with_factory_refresher(app, config_dir, app_data_dir, None)?;
-            sync_main_window_title(app);
+            window_title::sync_main_window_title(app);
 
             // THE LEVER PAIRER, and its ONLY construction site. One line, because a
             // pairer needs no dirs and no credential: pairing is what CREATES the
@@ -1063,27 +1068,6 @@ pub fn run() {
     // current-thread runtime drives it (a short-lived, bounded block —
     // the process is exiting anyway).
     app.run(run_event_callback);
-}
-
-/// Returns the configured `productName` when present and non-blank.
-fn resolved_product_name(config: &tauri::Config) -> Option<&str> {
-    config
-        .product_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-/// Syncs the `"main"` window title from `productName` so a `--config` overlay
-/// (e.g. `make dev` setting `"productName": "ArchimedesDev"`) updates the
-/// native window title without having to duplicate the `app.windows` array in
-/// the overlay (RFC 7396 merge replaces arrays wholesale).
-fn sync_main_window_title<R: tauri::Runtime>(app: &tauri::App<R>) {
-    if let Some(name) = resolved_product_name(app.config()) {
-        if let Some(main_win) = app.get_webview_window("main") {
-            let _ = main_win.set_title(name);
-        }
-    }
 }
 
 /// The `app.run` callback, EXTRACTED from `run` so the `Exit` arm is reachable
@@ -1657,15 +1641,21 @@ mod tests {
             tauri::test::mock_context(tauri::test::noop_assets());
         ctx.config_mut().product_name = Some("ArchimedesDev".into());
         assert_eq!(
-            super::resolved_product_name(ctx.config()),
+            crate::window_title::resolved_product_name(ctx.config()),
             Some("ArchimedesDev")
         );
 
         ctx.config_mut().product_name = Some("   ".into());
-        assert_eq!(super::resolved_product_name(ctx.config()), None);
+        assert_eq!(
+            crate::window_title::resolved_product_name(ctx.config()),
+            None
+        );
 
         ctx.config_mut().product_name = None;
-        assert_eq!(super::resolved_product_name(ctx.config()), None);
+        assert_eq!(
+            crate::window_title::resolved_product_name(ctx.config()),
+            None
+        );
     }
 
     #[test]
@@ -1676,13 +1666,13 @@ mod tests {
             .build(ctx)
             .expect("mock app should build");
         // No "main" window yet — must be a safe no-op.
-        super::sync_main_window_title(&app);
+        crate::window_title::sync_main_window_title(&app);
 
         let _win = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
             .title("Archimedes")
             .build()
             .expect("main window should build");
-        super::sync_main_window_title(&app);
+        crate::window_title::sync_main_window_title(&app);
     }
 
     // ── The macOS Dock door (`RunEvent::Reopen`) ────────────────────────────
