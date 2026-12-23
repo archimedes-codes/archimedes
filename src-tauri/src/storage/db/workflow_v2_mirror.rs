@@ -47,7 +47,11 @@ use super::workflow_v2::{
     action_by_id_on, edges_from_source_on, load_stages_on, ACTION_KIND_SEQUENCE,
     SESSION_MODE_COMPACT, SESSION_MODE_NEW,
 };
-use super::BoardError;
+use super::workflow_v2_sync::mark_workflow_edge_dirty_in;
+use super::{BoardError, Db};
+
+use super::lever_dirty::{syncable_stage_record_id, LeverMarker};
+use crate::lever::schema::RecordKind;
 
 /// Lazy migration: if a Space has never been given a v2 graph, materialize edges from
 /// any configured `stages.next_slugs` / `next_outcomes` / `auto` / destination
@@ -200,6 +204,12 @@ pub(super) fn seed_edges_from_stages_on(
 /// `workflow_edges` for one stage so existing board reads, Strict-workflow drag
 /// checks, and Task card launch buttons stay in lockstep with v2 edges.
 ///
+/// `mark_dirty` is `true` for a LOCAL graph write and `false` for a pull-time
+/// resync ([`Db::resync_stage_mirrors_for_space`]): a local write has to leave the
+/// mirrored `stages` row on the dirty queue so a second device receives it, while a
+/// pull that already landed must NOT re-mark the stage — re-marking would push the
+/// same graph back out under the stage ids and echo the receiver's own records.
+///
 /// TWO RULES THIS FUNCTION OWNS ALONE, both because the mirror is the only thing three
 /// other readers can see:
 ///
@@ -223,6 +233,7 @@ pub(super) fn sync_stage_mirror_on(
     conn: &Connection,
     space_path: &str,
     stage_slug: &str,
+    mark_dirty: bool,
 ) -> Result<(), BoardError> {
     let edges = edges_from_source_on(conn, space_path, "stage", stage_slug)?;
     // RULE 1's read: the stored mirror, so "was this stage explicit?" is answered from
@@ -280,6 +291,9 @@ pub(super) fn sync_stage_mirror_on(
         )?;
         // The `auto` flag is untouched in BOTH arms: it is the person's "Continue when
         // finished", and removing an edge is not a request to switch it off.
+        if mark_dirty {
+            mark_stage_dirty_in(conn, space_path, stage_slug)?;
+        }
         return Ok(());
     }
 
@@ -335,6 +349,9 @@ pub(super) fn sync_stage_mirror_on(
             stage_slug
         ],
     )?;
+    if mark_dirty {
+        mark_stage_dirty_in(conn, space_path, stage_slug)?;
+    }
     Ok(())
 }
 
@@ -381,14 +398,15 @@ pub(super) fn sync_stage_mirror_on(
 pub(super) fn sync_stage_mirrors_for_replacement_on(
     conn: &Connection,
     space_path: &str,
+    mark_dirty: bool,
 ) -> Result<(), BoardError> {
     let stages = load_stages_on(conn, space_path)?;
     for stage in &stages {
         let edges = edges_from_source_on(conn, space_path, "stage", &stage.slug)?;
         if edges.is_empty() {
-            preserve_stage_mirror_for_replacement_on(conn, space_path, &stage.slug)?;
+            preserve_stage_mirror_for_replacement_on(conn, space_path, &stage.slug, mark_dirty)?;
         } else {
-            sync_stage_mirror_on(conn, space_path, &stage.slug)?;
+            sync_stage_mirror_on(conn, space_path, &stage.slug, mark_dirty)?;
         }
     }
     Ok(())
@@ -403,11 +421,15 @@ fn preserve_stage_mirror_for_replacement_on(
     conn: &Connection,
     space_path: &str,
     stage_slug: &str,
+    mark_dirty: bool,
 ) -> Result<(), BoardError> {
     conn.execute(
         "UPDATE stages SET graph_mirrored = 1 WHERE space_path = ?1 AND slug = ?2",
         params![space_path, stage_slug],
     )?;
+    if mark_dirty {
+        mark_stage_dirty_in(conn, space_path, stage_slug)?;
+    }
     Ok(())
 }
 
@@ -428,6 +450,7 @@ pub(super) fn sync_stages_pointing_at_action_on(
     conn: &Connection,
     space_path: &str,
     action_id: &str,
+    mark_dirty: bool,
 ) -> Result<(), BoardError> {
     let mut stmt = conn.prepare(
         "SELECT DISTINCT source_id FROM workflow_edges \
@@ -438,7 +461,7 @@ pub(super) fn sync_stages_pointing_at_action_on(
         .query_map(params![space_path, action_id], |r| r.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
     for slug in stages {
-        sync_stage_mirror_on(conn, space_path, &slug)?;
+        sync_stage_mirror_on(conn, space_path, &slug, mark_dirty)?;
     }
     Ok(())
 }
@@ -477,6 +500,19 @@ pub(super) fn set_stage_auto_mirrored_on(
             |r| r.get(0),
         )
         .unwrap_or(false);
+    // THE EDGE IDS ARE READ BEFORE THE UPDATE, so every edge whose `auto` column this
+    // statement rewrites can be marked dirty afterwards: `set_stage_auto` is a LOCAL
+    // write, and the edges it flips are as much a user gesture as the stage column is.
+    let edge_ids: Vec<String> = {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM workflow_edges \
+             WHERE space_path = ?1 AND source_kind = 'stage' AND source_id = ?2",
+        )?;
+        let ids = stmt
+            .query_map(params![space_path, stage_slug], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        ids
+    };
     // ONE statement for the whole set rather than a loop of them: the edges are one
     // fact about this stage and a per-row write is a loop that can be interrupted.
     conn.execute(
@@ -484,10 +520,25 @@ pub(super) fn set_stage_auto_mirrored_on(
          WHERE space_path = ?2 AND source_kind = 'stage' AND source_id = ?3",
         params![i64::from(auto), space_path, stage_slug],
     )?;
+    // Every edge whose `auto` column was just rewritten is a LOCAL write and goes on
+    // the dirty queue, so a second device receives the flag change.
+    for edge_id in &edge_ids {
+        mark_workflow_edge_dirty_in(conn, edge_id)?;
+    }
     // The mirror is recomputed from the edges that were just written, so the two halves
     // agree by construction rather than by convention — and `graph_mirrored` is stamped
     // on the same pass, which is what retires the lazy seed for a Stage whose FIRST
-    // write is this switch.
-    sync_stage_mirror_on(conn, space_path, stage_slug)?;
+    // write is this switch. The mirrored stage is marked dirty too: `set_stage_auto`
+    // already marks the stage itself, and this pass is what keeps the pair in agreement.
+    sync_stage_mirror_on(conn, space_path, stage_slug, true)?;
+    Ok(())
+}
+
+/// Mark one mirrored `stages` row dirty, under the connection the caller already
+/// holds. An over-bound id is not a local failure — the mirror write SAVED.
+fn mark_stage_dirty_in(conn: &Connection, space_path: &str, slug: &str) -> Result<(), BoardError> {
+    if let Some(record) = syncable_stage_record_id(space_path, slug) {
+        Db::mark_dirty_in(conn, &LeverMarker::of(&record, RecordKind::Stage))?;
+    }
     Ok(())
 }

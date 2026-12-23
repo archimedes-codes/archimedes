@@ -732,6 +732,16 @@ fn row_present(db: &Db, row: &CorpusRow) -> bool {
             "space_path = ?1 AND slug = ?2",
             vec![parts.subject.clone(), parts.components[0].clone()],
         ),
+        RecordKind::WorkflowAction => (
+            "workflow_actions",
+            "id = ?1",
+            vec![parts.components[0].clone()],
+        ),
+        RecordKind::WorkflowEdge => (
+            "workflow_edges",
+            "id = ?1",
+            vec![parts.components[0].clone()],
+        ),
         // LEGACY KINDS ARE UNREACHABLE HERE: the walk never yields a coding-session row.
         kind @ (RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage) => {
             panic!("a legacy {kind:?} row reached row_present — the walk excludes it")

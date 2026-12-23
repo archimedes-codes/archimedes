@@ -476,13 +476,12 @@ fn every_stage_column_writer_marks_the_stage_dirty() {
     }
 }
 
-/// ⚠ THE NEGATIVE, so the next reader cannot "fix" local layout back: `set_stage_position`
-/// writes the canvas coordinates and `reorder_stages` writes `sort_order`, and BOTH are
-/// machine-local — `apply_stage` never writes `sort_order`, and lever's design puts the
-/// canvas coordinates under "client's boundary" (the machine, not the server, owns the
-/// arrangement). Neither write may leave a marker in the queue.
+/// ⚠ THE SPLIT CONTRACT: `set_stage_position` writes canvas coordinates that
+/// `apply_stage` also writes, so a drag must mark the stage dirty for the other
+/// device. `reorder_stages` writes only `sort_order`, which is not in the lever
+/// payload, and therefore remains local and unmarked.
 #[test]
-fn a_stage_layout_write_is_local_and_marks_nothing() {
+fn a_stage_layout_write_marks_only_the_synced_position_column() {
     let (_dir, db) = fresh();
     db.create_stage("/space/one", "todo", "To do", None)
         .expect("create_stage");
@@ -497,6 +496,15 @@ fn a_stage_layout_write_is_local_and_marks_nothing() {
 
     db.set_stage_position("/space/one", "todo", Some((1.5, -2.5)))
         .expect("set_stage_position");
+    let expected = stage_record_id("/space/one", "todo").expect("the id builds");
+    let after_drag = db.take_dirty(10).expect("the queue reads");
+    assert!(
+        after_drag.iter().any(|(id, _)| *id == expected),
+        "the canvas position is part of the pulled stage, so the drag marks it: {after_drag:?}"
+    );
+    db.clear_dirty(&[expected.as_str()])
+        .expect("the drag marker clears");
+
     let slugs = vec!["todo".to_string()];
     db.reorder_stages("/space/one", &slugs)
         .expect("reorder_stages");
@@ -504,8 +512,7 @@ fn a_stage_layout_write_is_local_and_marks_nothing() {
     let taken = db.take_dirty(10).expect("the queue reads");
     assert!(
         taken.is_empty(),
-        "the canvas coordinates and `sort_order` are local layout — `apply_stage` never \
-         writes them back, so neither a drag nor a canvas move marks; the queue held {taken:?}"
+        "`sort_order` is not in the lever payload, so a sort-only reorder marks nothing: {taken:?}"
     );
 }
 

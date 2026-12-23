@@ -111,8 +111,11 @@ pub(super) enum SealOutcome {
     SealFailed(String),
 }
 
-/// THE REFUSAL FOR "THE ROW MAY SIT PAST THIS PAGE", spelled once so all six arms say it
+/// THE REFUSAL FOR "THE ROW MAY SIT PAST THIS PAGE", spelled once so all arms say it
 /// the same way.
+///
+/// `pub(super)` because [`super::dirty_cells`] — the sibling that now owns the
+/// per-kind cell lookup — spells the same refusal for its keyset arms.
 ///
 /// ⚠ **WHY THIS IS AN ERROR AND NOT AN ABSENCE.** A dirty row is read through a KEYSET read
 /// (`WHERE <key> > ? … ORDER BY <key> ASC LIMIT ?`), and a page that came back FULL means
@@ -131,7 +134,7 @@ pub(super) enum SealOutcome {
 /// already raises for "the record could not be read", and a new variant for one refusal
 /// would be a wider change than the refusal deserves. The sentence carries the KIND and the
 /// row count and NOTHING else: no path, no key, no payload.
-fn past_the_page(kind: &str, rows: usize) -> SyncError {
+pub(super) fn past_the_page(kind: &str, rows: usize) -> SyncError {
     SyncError::Seal(SealError::Json(serde::de::Error::custom(format!(
         "a `{kind}` dirty row's read answered a FULL page ({rows} rows), so the row the record \
          id names may sit past it — the marker is kept rather than dropped, because clearing it \
@@ -561,86 +564,19 @@ impl<'a> SyncEngine<'a> {
 
     /// One dirty row's cells, read by its primary key through the reader for its kind.
     ///
-    /// Only the three synced kinds (`Stage`, `Task`, `TaskArtifact`) reach here —
-    /// `sync_once` filters legacy coding-session rows through `is_synced_kind` before
-    /// calling `seal_row_for_push`.
+    /// THE LOOKUP LIVES IN [`super::dirty_cells`], the sibling that owns the
+    /// per-kind read shapes — this method is the engine's thin delegation, and the
+    /// Workflows v2 kinds' direct primary-key reads live there rather than here so
+    /// this file stays under its 764-code-line baseline.
     ///
-    /// ⚠ **THE PAGE STARTS BEFORE THE ROW AND THE ROW IS MATCHED INSIDE IT**, because these
-    /// reads are KEYSET reads and not lookups: a caller that passed the row's OWN key as
-    /// the `after` value asked for the rows that sort AFTER it.
-    ///
-    /// ⚠ **AND A MARKER'S SUBJECT IS NOT ALWAYS THE ROW'S KEY**: a `stage` marker is
-    /// `["", space_path, slug]` and a `task_artifact` marker is `["", task_id, key]`
-    /// (ADR 0147 §2), so for those the SUBJECT is the EMPTY STRING and the key is in the
-    /// COMPONENTS; a `task` marker's subject IS its `space_path`.
-    ///
-    /// `Ok(None)` IS "THE READ REACHED ITS OWN END AND THE ROW IS NOT IN IT" — the one answer
-    /// that may be read as the row being gone. `Err` IS "THE ROW MAY SIT PAST A FULL PAGE" or
-    /// "THE READ COULD NOT RUN", and the caller keeps the marker on that arm.
+    /// Only the synced kinds reach here — `sync_once` filters legacy coding-session
+    /// rows through `is_synced_kind` before calling `seal_row_for_push`.
     fn cells_for(
         &self,
         kind: RecordKind,
         parts: &ids::RecordIdParts,
     ) -> Result<Option<Vec<(String, serde_json::Value)>>, SyncError> {
-        let first = parts.components.first().map(String::as_str).unwrap_or("");
-        let second = parts.components.get(1).map(String::as_str).unwrap_or("");
-        let cells_of = |rows: Vec<(String, Vec<(String, serde_json::Value)>)>| {
-            rows.into_iter().next().map(|(_, cells)| cells)
-        };
-        match kind {
-            // ⚠ PAGED FROM THE HEAD OF THE TABLE: a `task` marker's subject is the Space's
-            // path and its id is a `tsk_<uuid>`, whose place in the ordering is not derivable
-            // from the marker at all.
-            RecordKind::Task => {
-                let rows = self.db.tasks_page_for_sync("", self.page_rows)?;
-                if rows.len() >= self.page_rows as usize {
-                    return Err(past_the_page("task", rows.len()));
-                }
-                Ok(cells_of(
-                    rows.into_iter().filter(|(id, _)| id == first).collect(),
-                ))
-            }
-            // ⚠ `(first, "")`: the predecessor of `(task_id, key)` on that composite key is
-            // the same card with the EMPTY key — before every real key of this card, and
-            // after every other card's.
-            RecordKind::TaskArtifact => {
-                let rows = self
-                    .db
-                    .task_artifacts_page_for_sync(first, "", self.page_rows)?;
-                if rows.len() >= self.page_rows as usize {
-                    return Err(past_the_page("task_artifact", rows.len()));
-                }
-                Ok(cells_of(
-                    rows.into_iter()
-                        .filter(|((task, key), _)| task == first && key == second)
-                        .map(|((_, _), cells)| (String::new(), cells))
-                        .collect(),
-                ))
-            }
-            // ⚠ `(first, "")` AND NOT `(subject, first)`: a `stage` marker's subject is the
-            // EMPTY STRING and BOTH key columns are components, so the predecessor of
-            // `(space_path, slug)` is `(space_path, "")` — before every real slug of this
-            // Space.
-            RecordKind::Stage => {
-                let rows = self.db.stages_page_for_sync(first, "", self.page_rows)?;
-                if rows.len() >= self.page_rows as usize {
-                    return Err(past_the_page("stage", rows.len()));
-                }
-                Ok(cells_of(
-                    rows.into_iter()
-                        .filter(|((space, slug), _)| space == first && slug == second)
-                        .map(|((_, _), cells)| (String::new(), cells))
-                        .collect(),
-                ))
-            }
-            // LEGACY KINDS ARE UNREACHABLE HERE: `sync_once` clears them through
-            // `is_synced_kind` before `seal_row_for_push` is called.
-            kind @ (RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage) => {
-                Err(SyncError::Seal(SealError::Json(serde::de::Error::custom(
-                    format!("a legacy {kind:?} dirty row reached cells_for — is_synced_kind must filter it first"),
-                ))))
-            }
-        }
+        super::dirty_cells::cells_for(self.db, self.page_rows, kind, parts)
     }
 
     /// One sync cycle: push what the caller names as dirty, then pull every page.
@@ -897,6 +833,8 @@ impl<'a> SyncEngine<'a> {
             }
             let write = match opened.kind {
                 RecordKind::Stage => self.db.apply_stage(&cells),
+                RecordKind::WorkflowAction => self.db.apply_workflow_action(&cells),
+                RecordKind::WorkflowEdge => self.db.apply_workflow_edge(&cells),
                 RecordKind::Task | RecordKind::TaskArtifact => {
                     // THE PARK CARRIES NO WIRE `updated_at`, so the conflict comparison has no
                     // clock to compare against and the sentinel is the arm

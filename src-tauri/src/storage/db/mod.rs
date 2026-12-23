@@ -1574,6 +1574,11 @@ mod tasks;
 mod tenant_filter;
 mod workflow_runs;
 pub(crate) mod workflow_v2;
+// The Workflows v2 SYNC subject, its own sibling by SUBJECT (ADR 0113): the paged
+// read-alls, the direct point reads, the pull writers and the dirty-mark helpers for
+// `workflow_actions` / `workflow_edges`. `workflow_v2` keeps the graph CRUD and calls
+// the dirty-mark helpers declared here, so no call site changed its spelling.
+mod workflow_v2_sync;
 // The LOOP-RUN subject, its own sibling by SUBJECT (ADR 0113): the `workflow_loop_runs`
 // record, its row type and the three verbs that open, advance and close ONE
 // cross-task loop. `workflow_v2` keeps the edge/action graph and re-exports the
@@ -1597,7 +1602,8 @@ pub use task_assistant::TaskAssistantSessionRecord;
 pub use lever_apply::{ApplyWrite, ParkedRow, PARK_ATTEMPT_CAP};
 pub use lever_dirty::{
     artifact_record_id, lever_row_id, message_record_id, native_message_record_id,
-    session_record_id, stage_record_id, task_record_id, LeverMarker, LeverRow, RecordKindError,
+    session_record_id, stage_record_id, task_record_id, workflow_action_record_id,
+    workflow_edge_record_id, LeverMarker, LeverRow, RecordKindError,
 };
 
 // The Chat tenant's PUBLIC surface: the record its list read returns. The TWO-HOP
@@ -1645,9 +1651,8 @@ use migrations::{
 pub use rows::{
     AdvanceAdvice, Artifact, ArtifactMeta, BoardRow, MoveOutcome, MoveToolOutcome, SessionRecency,
     SpaceRow, StageRow, StageWithTasks, TaskCardView, TaskDetail, TaskNumberRow, TaskRow,
-    TaskSessionRow,
 };
-
+pub use {rows::TaskSessionRow, session_card::CardOfSession};
 // The two types the decider's read layer answers with. `CardOfSession` is the row
 // [`Db::card_of_session`] returns and `AdvanceAdvice` is what
 // [`Db::workflow_advance_advice`] returns, so both have to be spellable outside
@@ -1655,7 +1660,6 @@ pub use rows::{
 // private in `storage/mod.rs`, so a `pub` item in a private sibling is not nameable
 // past `storage/` without this widening — and a public method whose return type is
 // not nameable is a private-interface leak the compiler rejects outright.
-pub use session_card::CardOfSession;
 
 // `MoveAuthor` is the forward gate's discriminator and it is part of `Db::move_task`'s
 // signature, so both of the verb's doors have to be able to NAME it: `commands/tasks.rs`
@@ -1696,9 +1700,8 @@ pub use workflow_runs::{AdvanceVerdict, ChainStop, WorkflowRunRow};
 // and `storage/mod.rs` re-exports the three names below. This is the same widening
 // the `rows` re-export above performs for a private sibling's items. `Db`'s verbs
 // need no line here — they are inherent methods on the already-re-exported `Db`.
-pub use retention::{
-    PrunedCounts, MAX_CLOSED_SUBAGENT_TRANSCRIPT_AGE, VACUUM_FREELIST_THRESHOLD_BYTES,
-};
+pub use retention::PrunedCounts;
+pub use retention::{MAX_CLOSED_SUBAGENT_TRANSCRIPT_AGE, VACUUM_FREELIST_THRESHOLD_BYTES};
 
 // The two auto-chain fallback constants, re-exported because the TEST tree reads
 // them by path. `pub use` for the SAME mechanical reason the retention bounds above
@@ -1717,7 +1720,6 @@ pub use retention::{
 // The earlier sentence here claimed the runtime "must name them by path"; it does
 // not, and it must not.
 pub use auto_guards::{DEFAULT_AUTO_CEILING_USD, DEFAULT_AUTO_MAX_STEPS};
-
 // The `reason` spellings the sentence table in `agent/host_tools/exec/session.rs`
 // matches on, widened to `pub(crate)` for that ONE consumer. The table used to key on
 // literals COPIED from `advise.rs`, so the two tables could drift in total silence —

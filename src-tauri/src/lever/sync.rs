@@ -50,6 +50,7 @@
 pub mod apply;
 pub mod batch;
 pub mod cursor;
+pub mod dirty_cells;
 pub mod engine;
 // THE TRIGGER (Task 5): which pass runs, in what order, and with which key. A sibling
 // rather than more lines in this barrel, on the size rule this file's own header states

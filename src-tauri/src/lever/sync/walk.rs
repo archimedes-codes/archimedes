@@ -1,16 +1,20 @@
-//! The CORPUS WALK: the three board tables, keyset-paged ONE PAGE AT A TIME, over 6a's
+//! The CORPUS WALK: the five board tables, keyset-paged ONE PAGE AT A TIME, over 6a's
 //! read path.
 //!
 //! Coding sessions (`Session`, `Message`, `NativeMessage`) are machine-local and never
-//! enter the Lever corpus: this walk covers only `stages`, `tasks` and `task_artifacts`.
-//! The `RecordKind` variants remain deserializable so historical Lever blobs still open
-//! and are skipped on pull (see [`super::apply`]).
+//! enter the Lever corpus: this walk covers only `stages`, `workflow_actions`,
+//! `workflow_edges`, `tasks` and `task_artifacts`. The `RecordKind` variants remain
+//! deserializable so historical Lever blobs still open and are skipped on pull (see
+//! [`super::apply`]).
 //!
 //! A page iterator and not a row iterator, because the memory bound is the point: a
 //! whole-corpus `Vec` is the allocation `storage::db`'s `LEVER_SYNC_PAGE_ROWS` exists to
 //! prevent.
-//! Tables are walked in dependency order — `stages` and `tasks` before
-//! `task_artifacts`, whose rows key on a `task_id` that must exist.
+//! Tables are walked in dependency order — `stages`, `workflow_actions` and
+//! `workflow_edges` before `tasks` and `task_artifacts`, whose rows key on a `task_id`
+//! that must exist. The workflow kinds sit between the stages and the tasks because a
+//! stage's mirror derivation reads `workflow_edges`, and a task's artifacts key on the
+//! task.
 //!
 //! ⚠ THE PENDING PAGE IS HELD AS THE READER'S OWN ROWS AND NOT AS `CorpusRow`s, and the
 //! reason is one measurement: a `CorpusRow` OWNS its cells, so holding a page of them
@@ -24,7 +28,7 @@ use crate::storage::Db;
 use super::seal::CorpusRow;
 use super::SyncError;
 
-/// The three-table corpus walk. See [`SyncEngine::corpus`].
+/// The five-table corpus walk. See [`SyncEngine::corpus`].
 ///
 /// ONE TABLE AT A TIME, and `pending` is that table's last page AS `SyncRow`s — the
 /// shape 6a's readers hand back — with the `CorpusRow` built per row as the caller
@@ -36,7 +40,8 @@ use super::SyncError;
 pub(super) struct CorpusWalk<'a> {
     db: &'a Db,
     page_rows: i64,
-    /// Which of the three tables is open. Three, and the order is the dependency order.
+    /// Which of the five tables is open. Five, and the order is the dependency order:
+    /// `stages`, `workflow_actions`, `workflow_edges`, `tasks`, `task_artifacts`.
     table: usize,
     /// The open table's last page, drained by [`Self::next`] — `6a`'s `SyncRow` shape
     /// spelled out, because the alias is not nameable outside `storage::db`.
@@ -48,6 +53,8 @@ pub(super) struct CorpusWalk<'a> {
     after_task: Option<String>,
     after_artifact: (String, String),
     after_stage: (String, String),
+    after_action: Option<String>,
+    after_edge: Option<String>,
 }
 
 impl<'a> CorpusWalk<'a> {
@@ -63,10 +70,12 @@ impl<'a> CorpusWalk<'a> {
             after_task: None,
             after_artifact: (String::new(), String::new()),
             after_stage: (String::new(), String::new()),
+            after_action: None,
+            after_edge: None,
         }
     }
 
-    /// The next page of corpus rows, or `None` when all three tables are exhausted.
+    /// The next page of corpus rows, or `None` when all five tables are exhausted.
     pub(super) fn next(&mut self) -> Result<Option<Vec<CorpusRow>>, SyncError> {
         // The open table's page first, then the next table's first page, and so on.
         loop {
@@ -122,6 +131,38 @@ impl<'a> CorpusWalk<'a> {
                 self.table += usize::from(short);
             }
             1 => {
+                // THE WORKFLOWS v2 ACTION TABLE: keyset on the globally unique
+                // `act_<uuid>` id, EMPTY subject (ADR 0147 §2's addendum).
+                let rows = self
+                    .db
+                    .workflow_actions_page_for_sync(self.after_action.as_deref(), self.page_rows)?;
+                let short = rows.len() < full;
+                self.kind = RecordKind::WorkflowAction;
+                self.keys = Vec::with_capacity(rows.len());
+                for (id, _) in &rows {
+                    self.after_action = Some(id.clone());
+                    self.keys.push(vec![id.clone()]);
+                }
+                self.pending = PendingPage::Simple(rows);
+                self.table += usize::from(short);
+            }
+            2 => {
+                // THE WORKFLOWS v2 EDGE TABLE: keyset on the globally unique
+                // `edg_<uuid>` id, EMPTY subject.
+                let rows = self
+                    .db
+                    .workflow_edges_page_for_sync(self.after_edge.as_deref(), self.page_rows)?;
+                let short = rows.len() < full;
+                self.kind = RecordKind::WorkflowEdge;
+                self.keys = Vec::with_capacity(rows.len());
+                for (id, _) in &rows {
+                    self.after_edge = Some(id.clone());
+                    self.keys.push(vec![id.clone()]);
+                }
+                self.pending = PendingPage::Simple(rows);
+                self.table += usize::from(short);
+            }
+            3 => {
                 let rows = self.db.tasks_page_for_sync(
                     self.after_task.as_deref().unwrap_or(""),
                     self.page_rows,
@@ -133,7 +174,7 @@ impl<'a> CorpusWalk<'a> {
                     self.after_task = Some(id.clone());
                     self.keys.push(vec![id.clone()]);
                 }
-                self.pending = PendingPage::Task(rows);
+                self.pending = PendingPage::Simple(rows);
                 self.table += usize::from(short);
             }
             _ => {
@@ -142,7 +183,7 @@ impl<'a> CorpusWalk<'a> {
                     &self.after_artifact.1,
                     self.page_rows,
                 )?;
-                // THE SAME SHORT-PAGE TEST AS THE OTHER TWO ARMS.
+                // THE SAME SHORT-PAGE TEST AS THE OTHER ARMS.
                 let short = rows.len() < full;
                 self.kind = RecordKind::TaskArtifact;
                 self.keys = Vec::with_capacity(rows.len());
@@ -160,7 +201,7 @@ impl<'a> CorpusWalk<'a> {
 }
 
 /// How many tables the corpus walk opens, in order.
-const TABLE_COUNT: usize = 3;
+const TABLE_COUNT: usize = 5;
 
 /// The key types the corpus read-alls answer with, boxed into ONE type so the
 /// walk can hold "the open table's page" without naming each of them.
@@ -168,7 +209,8 @@ const TABLE_COUNT: usize = 3;
 /// One cell list: the row's columns in DDL order, as 6a's readers hand them over.
 type Cells = Vec<(String, serde_json::Value)>;
 
-/// A page of `tasks`, whose key is a bare `String`.
+/// A page of a table whose key is a bare `String` (`tasks`, `workflow_actions`,
+/// `workflow_edges`).
 type SimplePage<K> = Vec<(K, Cells)>;
 
 /// A page of the two composite-key tables, whose key is a PAIR of two strings.
@@ -176,7 +218,7 @@ type PairedPage<K, J> = Vec<((K, J), Cells)>;
 
 enum PendingPage {
     None,
-    Task(SimplePage<String>),
+    Simple(SimplePage<String>),
     Artifact(PairedPage<String, String>),
     Stage(PairedPage<String, String>),
 }
@@ -186,7 +228,7 @@ impl PendingPage {
     fn is_empty(&self) -> bool {
         match self {
             Self::None => true,
-            Self::Task(rows) => rows.is_empty(),
+            Self::Simple(rows) => rows.is_empty(),
             Self::Artifact(rows) => rows.is_empty(),
             Self::Stage(rows) => rows.is_empty(),
         }
@@ -200,7 +242,7 @@ impl PendingPage {
     fn drain(self) -> Vec<((), Cells)> {
         match self {
             Self::None => Vec::new(),
-            Self::Task(rows) => erase(rows),
+            Self::Simple(rows) => erase(rows),
             Self::Artifact(rows) => erase(rows),
             Self::Stage(rows) => erase(rows),
         }

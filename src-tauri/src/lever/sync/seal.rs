@@ -190,7 +190,11 @@ impl CorpusRow {
     /// borrowed from the row's own cells.
     pub fn subject(&self) -> Result<&str, SealError> {
         match self.kind {
-            RecordKind::Session | RecordKind::TaskArtifact | RecordKind::Stage => Ok(""),
+            RecordKind::Session
+            | RecordKind::TaskArtifact
+            | RecordKind::Stage
+            | RecordKind::WorkflowAction
+            | RecordKind::WorkflowEdge => Ok(""),
             RecordKind::Message | RecordKind::NativeMessage => {
                 text_cell(&self.cells, "session_id", self.kind)
             }
@@ -243,7 +247,11 @@ impl CorpusRow {
             // carry — would put a value in a field named for something the row does not
             // have, and the envelope is NOT AAD-bound, so a reader cannot be told to
             // guess. ADR 0147 §3's amendment records the rule.
-            RecordKind::Task | RecordKind::TaskArtifact | RecordKind::Stage => Ok(String::new()),
+            RecordKind::Task
+            | RecordKind::TaskArtifact
+            | RecordKind::Stage
+            | RecordKind::WorkflowAction
+            | RecordKind::WorkflowEdge => Ok(String::new()),
         }
     }
 
@@ -683,3 +691,7 @@ pub fn open_payload(
 #[cfg(test)]
 #[path = "tests/seal.rs"]
 mod seal_tests;
+
+#[cfg(test)]
+#[path = "tests/seal_workflows_v2.rs"]
+mod seal_workflows_v2_tests;

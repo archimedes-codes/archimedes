@@ -492,3 +492,53 @@ pub fn stage_record_id(space_path: &str, slug: &str) -> Result<String, BoardErro
 pub fn task_record_id(space_path: &str, task_id: &str) -> Result<String, BoardError> {
     lever_row_id(RecordKind::Task, space_path, &[task_id])
 }
+
+/// The record id of a `workflow_action` row: `workflow_action ␁ <empty subject> ␁
+/// <act_<uuid>>` (ADR 0147 §2's Workflows v2 addendum).
+///
+/// ⚠ THE SUBJECT IS EMPTY AND THE GLOBALLY UNIQUE UUID PRIMARY KEY IS THE SOLE
+/// COMPONENT: an empty subject keeps the id ~51–53 bytes whatever `space_path` a
+/// Space has, and keeps the machine-local path out of the AAD. `space_path` travels
+/// inside `row` and is guarded against cross-Space overwrite by the writer.
+pub fn workflow_action_record_id(id: &str) -> Result<String, BoardError> {
+    lever_row_id(RecordKind::WorkflowAction, "", &[id])
+}
+
+/// The record id of a `workflow_edge` row: `workflow_edge ␁ <empty subject> ␁
+/// <edg_<uuid>>` (ADR 0147 §2's Workflows v2 addendum), the same shape as an action.
+pub fn workflow_edge_record_id(id: &str) -> Result<String, BoardError> {
+    lever_row_id(RecordKind::WorkflowEdge, "", &[id])
+}
+
+/// [`syncable_record_id`] for a `workflow_action` row, same log-line shape as the
+/// task/stage variants: the row SAVED and an over-bound id is not a local failure.
+pub fn syncable_workflow_action_record_id(id: &str) -> Option<String> {
+    match syncable_record_id(RecordKind::WorkflowAction, "", &[id]) {
+        Some(record) => Some(record),
+        None => {
+            debuglog::log(&format!(
+                "lever: workflow action `{id}` saved locally and will NOT sync — its record id is \
+                 over lever's {}-byte bound; the row is not enqueued, because an unaddressable \
+                 marker can never be pushed",
+                crate::lever::ids::RECORD_ID_MAX_BYTES
+            ));
+            None
+        }
+    }
+}
+
+/// [`syncable_record_id`] for a `workflow_edge` row, same log-line shape.
+pub fn syncable_workflow_edge_record_id(id: &str) -> Option<String> {
+    match syncable_record_id(RecordKind::WorkflowEdge, "", &[id]) {
+        Some(record) => Some(record),
+        None => {
+            debuglog::log(&format!(
+                "lever: workflow edge `{id}` saved locally and will NOT sync — its record id is \
+                 over lever's {}-byte bound; the row is not enqueued, because an unaddressable \
+                 marker can never be pushed",
+                crate::lever::ids::RECORD_ID_MAX_BYTES
+            ));
+            None
+        }
+    }
+}

@@ -410,6 +410,14 @@ impl Db {
              WHERE space_path = ?1 AND slug = ?2",
             params![space_path, slug, x, y],
         )?;
+        // THE SYNC MARKER, under the same guard as the UPDATE: `position_x` /
+        // `position_y` are columns `apply_stage` writes back, so a canvas drag a
+        // second device never hears about leaves its node layout stale. An
+        // over-bound id is NOT a local failure — the row SAVED and the queue gets
+        // no marker for it.
+        if let Some(record) = syncable_stage_record_id(space_path, slug) {
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
+        }
         stage_row_by_slug(&guard, space_path, slug)
     }
 

@@ -50,7 +50,8 @@ use crate::storage::{ApplyWrite, Db};
 use super::seal::{open_payload, SealError};
 use super::SyncError;
 
-/// Whether `kind` belongs to the synced corpus — `Stage`, `Task`, `TaskArtifact`.
+/// Whether `kind` belongs to the synced corpus — `Stage`, `WorkflowAction`,
+/// `WorkflowEdge`, `Task`, `TaskArtifact`.
 ///
 /// Coding sessions (`Session`, `Message`, `NativeMessage`) are machine-local and are
 /// never synced. The variants remain in `RecordKind` so historical Lever blobs stay
@@ -58,7 +59,11 @@ use super::SyncError;
 pub(super) const fn is_synced_kind(kind: RecordKind) -> bool {
     matches!(
         kind,
-        RecordKind::Stage | RecordKind::Task | RecordKind::TaskArtifact
+        RecordKind::Stage
+            | RecordKind::WorkflowAction
+            | RecordKind::WorkflowEdge
+            | RecordKind::Task
+            | RecordKind::TaskArtifact
     )
 }
 
@@ -218,8 +223,15 @@ pub fn apply_pulled(
             }
         }
     }
-    // ⚠ KIND ORDER, NOT VERSION ORDER — see this file's header for the three
+    // ⚠ KIND ORDER, NOT VERSION ORDER — see this file's header for the
     // constraints that make it a requirement.
+    // THE SPACES WHOSE WORKFLOWS v2 ROWS LANDED, collected so the stage mirrors can
+    // be re-synced ONCE PER SPACE after the kind loop — not per row. A pull that
+    // wrote `workflow_edges`/`workflow_actions` has to leave the local `stages`
+    // mirror columns matching the pulled graph, and `resync_stage_mirrors_for_space`
+    // does that WITHOUT re-marking `stages` dirty (the pull is already acknowledged
+    // into the cleared set; re-marking would echo the receiver's own records back).
+    let mut workflow_spaces: Vec<String> = Vec::new();
     for kind in KIND_ORDER {
         let batch: Vec<&OpenedRecord> = opened.iter().filter(|row| row.kind == kind).collect();
         if batch.is_empty() {
@@ -230,6 +242,23 @@ pub fn apply_pulled(
                 Ok(ApplyWrite::Written { .. }) => {
                     outcome.applied += 1;
                     acknowledged.push(row.record_id.clone());
+                    // A Workflows v2 row that landed carries its `space_path` in the
+                    // row cells — collect it for the mirror resync below.
+                    if matches!(
+                        row.kind,
+                        RecordKind::WorkflowAction | RecordKind::WorkflowEdge
+                    ) {
+                        if let Some(space) = row
+                            .cells
+                            .iter()
+                            .find(|(name, _)| name == "space_path")
+                            .and_then(|(_, value)| value.as_str())
+                        {
+                            if !workflow_spaces.iter().any(|s| s == space) {
+                                workflow_spaces.push(space.to_string());
+                            }
+                        }
+                    }
                 }
                 // UNREACHABLE TODAY — a tombstone carries no cells and is deleted in the
                 // OPEN loop above — and answered rather than ignored, because the writer
@@ -321,6 +350,14 @@ pub fn apply_pulled(
             }
         }
     }
+    // THE MIRROR RESYNC, once per affected Space, AFTER the kind loop: the pulled
+    // workflow rows have landed, so the local `stages` mirror columns are recomputed
+    // from them — WITHOUT re-marking `stages` dirty. The pull is already acknowledged
+    // into the cleared set below; re-marking the stages would push the same graph
+    // back out under the stage ids and echo the receiver's own records.
+    for space in &workflow_spaces {
+        db.resync_stage_mirrors_for_space(space)?;
+    }
     // THE QUEUE'S OTHER END, and it is EXACTLY THE APPLIED SET — no more. `apply_pulled`
     // never selects `lever_dirty`; it only tells the queue what it finished with, and
     // the rule is that a record leaves the queue only once it has LANDDED:
@@ -345,10 +382,17 @@ pub fn apply_pulled(
     Ok(outcome)
 }
 
-/// The apply order: parents before children, and the three synced kinds in
+/// The apply order: parents before children, and the five synced kinds in
 /// dependency order. Coding sessions are excluded — see [`is_synced_kind`].
-const KIND_ORDER: [RecordKind; 3] = [
+///
+/// ⚠ THE WORKFLOWS KINDS SIT BETWEEN `Stage` AND `Task`: a stage's mirror derivation
+/// reads `workflow_edges`, so the edges must land before any later read of the
+/// mirrored `stages` columns; and a `task_artifact` keys on a `task_id` that must
+/// exist, so `Task` precedes `TaskArtifact`.
+const KIND_ORDER: [RecordKind; 5] = [
     RecordKind::Stage,
+    RecordKind::WorkflowAction,
+    RecordKind::WorkflowEdge,
     RecordKind::Task,
     RecordKind::TaskArtifact,
 ];
@@ -423,12 +467,16 @@ fn open_sealed(
 
 /// Land one opened record through the writer for its kind.
 ///
-/// Only the three synced kinds reach here — `apply_pulled` filters legacy
+/// Only the five synced kinds reach here — `apply_pulled` filters legacy
 /// coding-session records through [`is_synced_kind`] before they are pushed into
 /// `opened`. The session/message arms of the writers remain for historical calls.
 fn land(db: &Db, row: &OpenedRecord) -> Result<ApplyWrite, SyncError> {
     match row.kind {
         RecordKind::Stage => db.apply_stage(&row.cells).map_err(SyncError::from),
+        RecordKind::WorkflowAction => db
+            .apply_workflow_action(&row.cells)
+            .map_err(SyncError::from),
+        RecordKind::WorkflowEdge => db.apply_workflow_edge(&row.cells).map_err(SyncError::from),
         RecordKind::Task => db
             .apply_task(&row.cells, row.updated_at)
             .map_err(SyncError::from),

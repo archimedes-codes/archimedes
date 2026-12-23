@@ -272,6 +272,13 @@ impl Db {
         let prompt_prefix = optional_text(cells, "prompt_prefix");
         let position_x = optional_f64(cells, "position_x");
         let position_y = optional_f64(cells, "position_y");
+        // `graph_mirrored` defaults to 0 when absent in older payloads — a record
+        // from a device that predates the v2 mirror flag still lands, and the
+        // lazy seed's predicate (`ensure_workflow_edges_seeded_on`) reads this
+        // column to decide whether to re-seed. A pulled v2 stage that carried
+        // `graph_mirrored = 1` but had the flag dropped here would re-seed stale
+        // edges on the receiving PC, so the flag is written whenever present.
+        let graph_mirrored = optional_integer(cells, "graph_mirrored").unwrap_or(0);
         let guard = self.conn.lock().expect("db mutex poisoned");
         // `on_enter` and `auto` carry `NOT NULL DEFAULT` in the DDL, so a record from
         // a device that omitted them still lands: the DEFAULT is this table's own
@@ -279,8 +286,8 @@ impl Db {
         guard.execute(
             "INSERT INTO stages
                (space_path, slug, label, on_enter, on_enter_skill, next_slugs, auto,
-                prompt_prefix, position_x, position_y, next_outcomes)
-             VALUES (?1, ?2, ?3, COALESCE(?4, 'none'), ?5, ?6, COALESCE(?7, 0), ?8, ?9, ?10, ?11)
+                prompt_prefix, position_x, position_y, next_outcomes, graph_mirrored)
+             VALUES (?1, ?2, ?3, COALESCE(?4, 'none'), ?5, ?6, COALESCE(?7, 0), ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(space_path, slug) DO UPDATE SET
                label = excluded.label,
                on_enter = COALESCE(excluded.on_enter, stages.on_enter),
@@ -290,7 +297,8 @@ impl Db {
                prompt_prefix = excluded.prompt_prefix,
                position_x = excluded.position_x,
                position_y = excluded.position_y,
-               next_outcomes = excluded.next_outcomes",
+               next_outcomes = excluded.next_outcomes,
+               graph_mirrored = excluded.graph_mirrored",
             params![
                 space_path,
                 slug,
@@ -303,6 +311,7 @@ impl Db {
                 position_x,
                 position_y,
                 next_outcomes,
+                graph_mirrored,
             ],
         )?;
         Ok(ApplyWrite::Written { updated: false })
@@ -868,6 +877,8 @@ fn tombstone_key(
         RecordKind::Stage => "stages",
         RecordKind::Task => "tasks",
         RecordKind::TaskArtifact => "task_artifacts",
+        RecordKind::WorkflowAction => "workflow_actions",
+        RecordKind::WorkflowEdge => "workflow_edges",
     };
     let named = |index: usize| -> Result<String, String> {
         parts
@@ -972,6 +983,9 @@ fn tombstone_key(
             "space_path = ?1 AND slug = ?2".to_string(),
             vec![named(1)?, named(2)?],
         ),
+        RecordKind::WorkflowAction | RecordKind::WorkflowEdge => {
+            ("id = ?1".to_string(), vec![named(1)?])
+        }
     };
     Ok(ParkKey {
         table: table.to_string(),

@@ -14,7 +14,7 @@
 // `rusqlite::Connection` — a single, shared resource a panic mid-transaction
 // can leave genuinely unusable — so these sites panic rather than recover.
 
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -24,6 +24,7 @@ use super::workflow_v2_mirror::{
     ensure_workflow_edges_seeded_on, sync_stage_mirror_on, sync_stage_mirrors_for_replacement_on,
     sync_stages_pointing_at_action_on,
 };
+use super::workflow_v2_sync::{mark_workflow_action_dirty_in, mark_workflow_edge_dirty_in};
 use super::{BoardError, Db, FieldPatch, StageRow};
 
 // THE STAGE-MIRROR SUBJECT IS ITS OWN SIBLING — [`workflow_v2_mirror`], ADR 0113's
@@ -225,85 +226,15 @@ pub(super) fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn validate_session_mode(mode: &str) -> Result<&str, BoardError> {
-    match mode {
-        SESSION_MODE_NEW | SESSION_MODE_KEEP | SESSION_MODE_COMPACT => Ok(mode),
-        other => Err(BoardError::InvalidWorkflow(format!(
-            "invalid session_mode `{other}`: expected `new`, `keep`, or `compact`"
-        ))),
-    }
-}
-
-fn validate_endpoint_kind(kind: &str) -> Result<&str, BoardError> {
-    match kind {
-        "stage" | "action" => Ok(kind),
-        other => Err(BoardError::InvalidWorkflow(format!(
-            "invalid endpoint kind `{other}`: expected `stage` or `action`"
-        ))),
-    }
-}
-
-fn validate_action_kind(kind: &str) -> Result<&str, BoardError> {
-    match kind {
-        ACTION_KIND_SEQUENCE | ACTION_KIND_PULL_NEXT => Ok(kind),
-        other => Err(BoardError::InvalidWorkflow(format!(
-            "invalid action kind `{other}`: expected `sequence` or `pull_next`"
-        ))),
-    }
-}
-
-/// Refuses a caller-supplied id repeated in one replace payload, BEFORE anything is
-/// written. `id` is the PRIMARY KEY on both graph tables and `replace_workflow_graph`
-/// takes it verbatim, so a repeat is the one failure a caller can produce on purpose —
-/// and the sentence names the id, which a `UNIQUE constraint failed` from the second
-/// INSERT does not.
-fn reject_duplicate_ids<'a>(
-    ids: impl Iterator<Item = &'a str>,
-    table: &str,
-) -> Result<(), BoardError> {
-    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for id in ids {
-        if !seen.insert(id) {
-            return Err(BoardError::InvalidWorkflow(format!(
-                "duplicate {table} id `{id}` in one replace payload — every id must be \
-                 unique, or left unset so one is generated"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn edge_row_from(row: &Row<'_>) -> rusqlite::Result<WorkflowEdgeRow> {
-    Ok(WorkflowEdgeRow {
-        id: row.get(0)?,
-        space_path: row.get(1)?,
-        source_kind: row.get(2)?,
-        source_id: row.get(3)?,
-        source_port: row.get(4)?,
-        target_kind: row.get(5)?,
-        target_id: row.get(6)?,
-        sort_order: row.get(7)?,
-        auto: row.get::<_, i64>(8)? != 0,
-        outcome: row.get(9)?,
-        session_mode: row.get(10)?,
-    })
-}
-
-fn action_row_from(row: &Row<'_>) -> rusqlite::Result<WorkflowActionRow> {
-    Ok(WorkflowActionRow {
-        id: row.get(0)?,
-        space_path: row.get(1)?,
-        kind: row.get(2)?,
-        label: row.get(3)?,
-        config_json: row.get(4)?,
-        position_x: row.get(5)?,
-        position_y: row.get(6)?,
-    })
-}
-
-const EDGE_SELECT: &str = "id, space_path, source_kind, source_id, source_port, \
-    target_kind, target_id, sort_order, auto, outcome, session_mode";
-const ACTION_SELECT: &str = "id, space_path, kind, label, config_json, position_x, position_y";
+// THE VALIDATORS AND THE ROW MAPPERS LIVE IN [`super::workflow_v2_sync`], the
+// Workflows v2 SYNC sibling: `workflow_v2.rs` is baselined at its 776-code-line
+// gate with zero headroom, and the dirty-mark calls this file adds had to be
+// offset by moving helpers out. They are RE-EXPORTED here so every existing call
+// site inside `impl Db` keeps resolving to the same spelling.
+pub(super) use super::workflow_v2_sync::{
+    action_row_from, edge_row_from, reject_duplicate_ids, validate_action_kind,
+    validate_endpoint_kind, validate_session_mode, ACTION_SELECT, EDGE_SELECT,
+};
 
 pub(super) fn load_stages_on(
     conn: &Connection,
@@ -566,14 +497,19 @@ impl Db {
         )?;
 
         if source_kind == "stage" {
-            sync_stage_mirror_on(&guard, space_path, source_id)?;
+            sync_stage_mirror_on(&guard, space_path, source_id, true)?;
         }
         // RULE 2 OF `sync_stage_mirror_on`: an edge landing ON an action moves the mirror
         // of every stage that points at it, because the stage's destination is resolved
         // THROUGH the action.
         if target_kind == "action" {
-            sync_stages_pointing_at_action_on(&guard, space_path, target_id)?;
+            sync_stages_pointing_at_action_on(&guard, space_path, target_id, true)?;
         }
+
+        // THE SYNC MARKER, under the same guard as the write: a local edge write has
+        // to reach the dirty queue so a second device receives it. An over-bound id
+        // is not a local failure — the row SAVED.
+        mark_workflow_edge_dirty_in(&guard, &edge_id)?;
 
         let row = guard.query_row(
             &format!("SELECT {EDGE_SELECT} FROM workflow_edges WHERE id = ?1"),
@@ -651,8 +587,11 @@ impl Db {
         )?;
 
         if current.source_kind == "stage" {
-            sync_stage_mirror_on(&guard, space_path, &current.source_id)?;
+            sync_stage_mirror_on(&guard, space_path, &current.source_id, true)?;
         }
+
+        // THE SYNC MARKER, under the same guard as the write.
+        mark_workflow_edge_dirty_in(&guard, edge_id)?;
 
         let row = guard.query_row(
             &format!("SELECT {EDGE_SELECT} FROM workflow_edges WHERE id = ?1"),
@@ -689,11 +628,11 @@ impl Db {
         )?;
         if let Some((kind, src_id)) = source {
             if kind == "stage" {
-                sync_stage_mirror_on(&guard, space_path, &src_id)?;
+                sync_stage_mirror_on(&guard, space_path, &src_id, true)?;
             }
         }
         if let Some(action_id) = target_action {
-            sync_stages_pointing_at_action_on(&guard, space_path, &action_id)?;
+            sync_stages_pointing_at_action_on(&guard, space_path, &action_id, true)?;
         }
         Ok(())
     }
@@ -724,6 +663,8 @@ impl Db {
             params![id],
             action_row_from,
         )?;
+        // THE SYNC MARKER, under the same guard as the write.
+        mark_workflow_action_dirty_in(&guard, &id)?;
         Ok(row)
     }
 
@@ -763,6 +704,8 @@ impl Db {
              WHERE space_path = ?3 AND id = ?4",
             params![new_label, new_config, space_path, action_id],
         )?;
+        // THE SYNC MARKER, under the same guard as the write.
+        mark_workflow_action_dirty_in(&guard, action_id)?;
         let row = guard.query_row(
             &format!("SELECT {ACTION_SELECT} FROM workflow_actions WHERE id = ?1"),
             params![action_id],
@@ -800,7 +743,7 @@ impl Db {
             params![space_path, action_id],
         )?;
         for slug in affected_stages {
-            sync_stage_mirror_on(&guard, space_path, &slug)?;
+            sync_stage_mirror_on(&guard, space_path, &slug, true)?;
         }
         Ok(())
     }
@@ -821,6 +764,9 @@ impl Db {
              WHERE space_path = ?3 AND id = ?4",
             params![px, py, space_path, action_id],
         )?;
+        // THE SYNC MARKER, under the same guard as the write: a canvas drag of an
+        // action node syncs alongside a stage drag (`set_stage_position`).
+        mark_workflow_action_dirty_in(&guard, action_id)?;
         Ok(())
     }
 
@@ -930,6 +876,10 @@ impl Db {
                     a.position_y
                 ],
             )?;
+            // EVERY INSERTED ACTION IS A LOCAL WRITE AND GOES ON THE DIRTY QUEUE,
+            // inside the same transaction — a half-marked replacement would leave a
+            // second device with a graph it never saw whole.
+            mark_workflow_action_dirty_in(&tx, &id)?;
         }
 
         for e in edges {
@@ -955,9 +905,12 @@ impl Db {
                     e.session_mode
                 ],
             )?;
+            // EVERY INSERTED EDGE IS A LOCAL WRITE AND GOES ON THE DIRTY QUEUE, in
+            // the same transaction as the inserts it belongs to.
+            mark_workflow_edge_dirty_in(&tx, &id)?;
         }
 
-        sync_stage_mirrors_for_replacement_on(&tx, space_path)?;
+        sync_stage_mirrors_for_replacement_on(&tx, space_path, true)?;
 
         // COMMITTED BEFORE the guard is dropped, and the drop is not optional: the
         // mutex is not reentrant, so `get_workflow_graph` below acquires it again. An

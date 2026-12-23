@@ -204,9 +204,9 @@ pub fn split_record_id(id: &str) -> Result<RecordIdParts, RecordIdError> {
     })
 }
 
-/// The wire spelling of a kind: the same six snake_case strings
-/// [`crate::lever::schema::RecordKind`]'s serde form produces, and the same six
-/// ADR 0147 §2's table leads with.
+/// The wire spelling of a kind: the same snake_case strings
+/// [`crate::lever::schema::RecordKind`]'s serde form produces, and the same strings
+/// ADR 0147 §2's table (and its Workflows v2 addendum) leads with.
 ///
 /// A hand-written match and not `serde_json::to_string(kind)`, for a reason worth
 /// keeping: the record id is not JSON, and routing it through the JSON layer would
@@ -221,6 +221,8 @@ fn kind_as_str(kind: RecordKind) -> &'static str {
         RecordKind::Task => "task",
         RecordKind::TaskArtifact => "task_artifact",
         RecordKind::Stage => "stage",
+        RecordKind::WorkflowAction => "workflow_action",
+        RecordKind::WorkflowEdge => "workflow_edge",
     }
 }
 
@@ -234,6 +236,8 @@ fn kind_from_str(s: &str) -> Option<RecordKind> {
         "task" => Some(RecordKind::Task),
         "task_artifact" => Some(RecordKind::TaskArtifact),
         "stage" => Some(RecordKind::Stage),
+        "workflow_action" => Some(RecordKind::WorkflowAction),
+        "workflow_edge" => Some(RecordKind::WorkflowEdge),
         _ => None,
     }
 }
@@ -246,8 +250,8 @@ mod tests {
     /// `crates/archimedes-codes-harness-core/src/ids.rs:19` mints it.
     const SESSION: &str = "arch_0d9f5a4e-1111-4222-8333-444455556666";
 
-    /// The six rows of ADR 0147 §2's table, one entry per kind: the parts a real
-    /// caller passes, and what `split_record_id` must read back.
+    /// The rows of ADR 0147 §2's table (plus its Workflows v2 addendum), one entry per
+    /// kind: the parts a real caller passes, and what `split_record_id` must read back.
     ///
     /// The table is the fixture, not a set of ad-hoc strings: a kind the encoding
     /// cannot express shows up here as a row that does not round-trip, and
@@ -314,10 +318,25 @@ mod tests {
             "",
             &["doing", "review"],
         ),
+        // THE WORKFLOWS v2 ADDENDUM ROWS: an EMPTY subject and the globally unique
+        // UUID primary key as the sole component — `workflow_action ␁ ␁ act_<uuid>`
+        // and `workflow_edge ␁ ␁ edg_<uuid>`.
+        (
+            RecordKind::WorkflowAction,
+            &["", "act_11111111-2222-4333-8444-555555555555"],
+            "",
+            &["act_11111111-2222-4333-8444-555555555555"],
+        ),
+        (
+            RecordKind::WorkflowEdge,
+            &["", "edg_11111111-2222-4333-8444-555555555555"],
+            "",
+            &["edg_11111111-2222-4333-8444-555555555555"],
+        ),
     ];
 
-    /// `split_record_id ∘ record_id` round-trips for ALL SIX kinds — one case per
-    /// row of the ADR's table.
+    /// `split_record_id ∘ record_id` round-trips for ALL kinds — one case per
+    /// row of the ADR's table (and its Workflows v2 addendum).
     ///
     /// This is the test that catches a kind the encoding cannot express. A
     /// three-part-only implementation passes `session`, `message`,
@@ -701,7 +720,7 @@ mod tests {
         ));
     }
 
-    /// The two spellings of the six kind strings agree: the hand-written match in
+    /// The two spellings of the kind strings agree: the hand-written match in
     /// `kind_as_str` and `RecordKind`'s serde form. Without this, the duplication
     /// that keeps the record id out of the JSON layer is free to drift, and the
     /// drift would be AAD-bound.
@@ -714,6 +733,8 @@ mod tests {
             RecordKind::Task,
             RecordKind::TaskArtifact,
             RecordKind::Stage,
+            RecordKind::WorkflowAction,
+            RecordKind::WorkflowEdge,
         ] {
             let via_serde = serde_json::to_string(&kind).expect("a kind serialises");
             assert_eq!(
