@@ -14,6 +14,7 @@ use crate::agent::{
     debuglog, EventSink, ImagePayload, PermissionOutcome, SessionInfo, SessionManager, StalledInfo,
     StopReason,
 };
+use crate::lever::remote::controller::ActiveTargetState;
 
 /// `EventSink` backed by `AppHandle::emit`.
 ///
@@ -72,8 +73,19 @@ fn logged<T>(
 pub async fn start_session(
     sink: State<'_, Arc<dyn EventSink>>,
     state: State<'_, Arc<SessionManager>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     cwd: String,
 ) -> Result<SessionInfo, crate::agent::SessionError> {
+    // When Remote, forward to the target instead of starting locally.
+    if let Some(controller) = active.controller() {
+        let body = serde_json::json!({ "cwd": cwd });
+        let value = controller
+            .post_json("/remote/v1/sessions/start", &body)
+            .await
+            .map_err(crate::agent::SessionError::Io)?;
+        return serde_json::from_value(value)
+            .map_err(|e| crate::agent::SessionError::Io(e.to_string()));
+    }
     logged(
         "start_session",
         state.start_session(PathBuf::from(cwd), sink.inner()).await,
@@ -83,10 +95,39 @@ pub async fn start_session(
 #[tauri::command]
 pub async fn send_prompt(
     state: State<'_, Arc<SessionManager>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     session_id: String,
     text: String,
     images: Option<Vec<ImagePayload>>,
 ) -> Result<StopReason, crate::agent::SessionError> {
+    // When Remote, forward to the target instead of sending locally.
+    // The target's prompt route only carries text — images are a local-only
+    // feature and are refused on a remote session.
+    if let Some(controller) = active.controller() {
+        if images.as_ref().is_some_and(|i| !i.is_empty()) {
+            return Err(crate::agent::SessionError::InvalidPrompt {
+                reason: "image attachments are not supported on a remote session".to_string(),
+            });
+        }
+        let body = serde_json::json!({ "sessionId": session_id, "text": text });
+        let value = controller
+            .post_json("/remote/v1/sessions/prompt", &body)
+            .await
+            .map_err(crate::agent::SessionError::Io)?;
+        let reason: String = value
+            .get("stopReason")
+            .and_then(|v| v.as_str())
+            .unwrap_or("error")
+            .to_string();
+        return Ok(match reason.as_str() {
+            "end_turn" => StopReason::EndTurn,
+            "max_tokens" => StopReason::MaxTokens,
+            "refusal" => StopReason::Refusal,
+            "max_turn_requests" => StopReason::MaxTurnRequests,
+            "cancelled" => StopReason::Cancelled,
+            _ => StopReason::Error,
+        });
+    }
     // The manager owns the whole user-turn flow: image validation, the
     // user-row persistence (a single write — the command adds NONE), the
     // `prompt` command, and the turn's resolution.
@@ -102,8 +143,17 @@ pub async fn send_prompt(
 #[tauri::command]
 pub async fn close_session(
     state: State<'_, Arc<SessionManager>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     session_id: String,
 ) -> Result<(), crate::agent::SessionError> {
+    if let Some(controller) = active.controller() {
+        let body = serde_json::json!({ "sessionId": session_id });
+        controller
+            .post_json("/remote/v1/sessions/close", &body)
+            .await
+            .map_err(crate::agent::SessionError::Io)?;
+        return Ok(());
+    }
     logged("close_session", state.close_session(&session_id).await)
 }
 
@@ -121,10 +171,43 @@ pub async fn close_session(
 #[tauri::command]
 pub async fn respond_permission(
     state: State<'_, Arc<SessionManager>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     session_id: String,
     request_id: String,
     outcome: PermissionOutcome,
 ) -> Result<(), crate::agent::SessionError> {
+    // R1: when Remote, map ONLY allow/reject to RemoteDecision. Any other
+    // outcome (trust-space, allow-directory, Cancelled) is refused locally.
+    if let Some(controller) = active.controller() {
+        let decision = match &outcome {
+            PermissionOutcome::Selected { option_id, value }
+                if value.is_none() && (option_id == "allow" || option_id == "reject") =>
+            {
+                if option_id == "allow" {
+                    crate::lever::remote::permission::RemoteDecision::Allow
+                } else {
+                    crate::lever::remote::permission::RemoteDecision::Reject
+                }
+            }
+            _ => {
+                return Err(crate::agent::SessionError::InvalidPrompt {
+                    reason: "R1: only allow/reject decisions can be sent to a remote target; \
+                             trust-space, allow-directory and cancel are refused locally"
+                        .to_string(),
+                });
+            }
+        };
+        let body = serde_json::json!({
+            "sessionId": session_id,
+            "decision": decision.as_str(),
+        });
+        let path = format!("/remote/v1/permissions/{request_id}");
+        controller
+            .post_json(&path, &body)
+            .await
+            .map_err(crate::agent::SessionError::Io)?;
+        return Ok(());
+    }
     let hit = logged(
         "respond_permission",
         state
@@ -155,10 +238,23 @@ pub async fn respond_permission(
 #[tauri::command]
 pub async fn respond_interactive_request(
     state: State<'_, Arc<SessionManager>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     session_id: String,
     request_id: String,
     result: Value,
 ) -> Result<(), crate::agent::SessionError> {
+    if let Some(controller) = active.controller() {
+        let body = serde_json::json!({
+            "sessionId": session_id,
+            "result": result,
+        });
+        let path = format!("/remote/v1/interactive/{request_id}");
+        controller
+            .post_json(&path, &body)
+            .await
+            .map_err(crate::agent::SessionError::Io)?;
+        return Ok(());
+    }
     let hit = logged(
         "respond_interactive_request",
         state
@@ -181,9 +277,19 @@ pub async fn respond_interactive_request(
 pub async fn resume_session(
     sink: State<'_, Arc<dyn EventSink>>,
     state: State<'_, Arc<SessionManager>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     session_id: String,
     cwd: String,
 ) -> Result<SessionInfo, crate::agent::SessionError> {
+    if let Some(controller) = active.controller() {
+        let body = serde_json::json!({ "sessionId": session_id, "cwd": cwd });
+        let value = controller
+            .post_json("/remote/v1/sessions/resume", &body)
+            .await
+            .map_err(crate::agent::SessionError::Io)?;
+        return serde_json::from_value(value)
+            .map_err(|e| crate::agent::SessionError::Io(e.to_string()));
+    }
     logged(
         "resume_session",
         state
@@ -221,10 +327,24 @@ pub async fn rewind_session(
 pub async fn set_session_config_option(
     sink: State<'_, Arc<dyn EventSink>>,
     state: State<'_, Arc<SessionManager>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     session_id: String,
     config_id: String,
     value: String,
 ) -> Result<Vec<Value>, crate::agent::SessionError> {
+    if let Some(controller) = active.controller() {
+        let body = serde_json::json!({
+            "sessionId": session_id,
+            "configId": config_id,
+            "value": value,
+        });
+        let result = controller
+            .post_json("/remote/v1/sessions/config", &body)
+            .await
+            .map_err(crate::agent::SessionError::Io)?;
+        return serde_json::from_value(result)
+            .map_err(|e| crate::agent::SessionError::Io(e.to_string()));
+    }
     logged(
         "set_session_config_option",
         state
@@ -242,8 +362,17 @@ pub async fn set_session_config_option(
 #[tauri::command]
 pub async fn cancel_session(
     state: State<'_, Arc<SessionManager>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     session_id: String,
 ) -> Result<(), crate::agent::SessionError> {
+    if let Some(controller) = active.controller() {
+        let body = serde_json::json!({ "sessionId": session_id });
+        controller
+            .post_json("/remote/v1/sessions/cancel", &body)
+            .await
+            .map_err(crate::agent::SessionError::Io)?;
+        return Ok(());
+    }
     logged("cancel_session", state.cancel_session(&session_id).await)
 }
 
@@ -255,9 +384,24 @@ pub async fn cancel_session(
 #[tauri::command]
 pub async fn compact_session(
     state: State<'_, Arc<SessionManager>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     session_id: String,
     instructions: Option<String>,
 ) -> Result<bool, crate::agent::SessionError> {
+    if let Some(controller) = active.controller() {
+        let body = serde_json::json!({
+            "sessionId": session_id,
+            "instructions": instructions,
+        });
+        let value = controller
+            .post_json("/remote/v1/sessions/compact", &body)
+            .await
+            .map_err(crate::agent::SessionError::Io)?;
+        return value
+            .get("sent")
+            .and_then(|v| v.as_bool())
+            .ok_or_else(|| crate::agent::SessionError::Io("compact: missing sent field".into()));
+    }
     logged(
         "compact_session",
         state.compact_session(&session_id, instructions).await,

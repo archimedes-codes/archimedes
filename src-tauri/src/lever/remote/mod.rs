@@ -53,12 +53,17 @@
 //! against lever — never a LAN IP.
 
 pub mod auth;
+pub mod controller;
 pub mod events;
 pub mod lan_addrs;
 pub mod permission;
 pub mod presence_loop;
 pub mod server;
 
+pub use controller::{
+    ActiveTarget, ActiveTargetState, LeverTargetDiscovery, RemoteController, RemoteTargetSummary,
+    TargetDiscovery,
+};
 pub use events::{RemoteEventBus, RemoteEventFrame, TeeEventSink};
 pub use permission::{DisconnectTracker, RemoteDecision};
 
@@ -104,6 +109,44 @@ pub fn install_presence<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<(), St
         control_enabled: Arc::new(|| true),
     };
     presence_loop::install(&config_dir, &credential_dir, state).map(|_| ())
+}
+
+/// Manage the remote controller's state entries in `init_dir_deps`.
+///
+/// This is the ONE function `lib.rs` calls to wire up the event bus, the event
+/// sink tee, the ActiveTarget state, and the tee's concrete-type entry. It
+/// keeps `lib.rs` within its size baseline (720 code lines) by moving the
+/// wiring here.
+///
+/// Manages:
+/// * `Arc<RemoteEventBus>` — the local event bus.
+/// * `Arc<dyn EventSink>` — the tee as the trait object (the existing commands
+///   resolve this).
+/// * `Arc<TeeEventSink>` — the tee under its concrete type, so the remote
+///   commands can retrieve it for `emit_local_only` (not on the `EventSink`
+///   trait).
+/// * `Arc<ActiveTargetState>` — the active-target state, Local by default.
+///   Managed here (not in `run().setup()`) so the headless IPC tests
+///   (`tests/ipc.rs`) can resolve it without panicking.
+///
+/// Returns the managed `Arc<dyn EventSink>` tee, so `init_dir_deps` can hand
+/// the SAME sink to `SessionManagerBuilder` without a second lookup.
+pub fn manage_controller_state<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+) -> std::sync::Arc<dyn crate::agent::EventSink> {
+    use std::sync::Arc;
+    use tauri::Manager;
+    let bus = Arc::new(RemoteEventBus::new());
+    app.manage(bus.clone());
+    let inner: Arc<dyn crate::agent::EventSink> =
+        Arc::new(crate::commands::sessions::TauriSink(app.handle().clone()));
+    let tee = Arc::new(TeeEventSink::new(inner, (*bus).clone()));
+    let sink: Arc<dyn crate::agent::EventSink> = tee.clone();
+    app.manage(sink.clone());
+    app.manage(tee);
+    let active_target = Arc::new(controller::ActiveTargetState::new());
+    app.manage(active_target);
+    sink
 }
 
 // The test tree is declared here and not in any sibling: a child module may not

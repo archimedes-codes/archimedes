@@ -49,14 +49,13 @@ use crate::agent::worker::manager::{WorkerFactory, WorkerManager};
 // `webview_focus_trace` and `worker_program_from` are reached only by the tests
 // below, so importing them here would be an unused import.
 use crate::agent::{
-    crashlog, debuglog, diagnostics, provider_auth, EventSink, SessionManagerBuilder,
-    SubagentSessionManager, TranscriptPersister,
+    crashlog, debuglog, diagnostics, provider_auth, SessionManagerBuilder, SubagentSessionManager,
+    TranscriptPersister,
 };
 use crate::commands::key_focus::{
     focus_probe_trace, grab_webview_key_focus, key_focus_grab_needed, KeyFocusTrigger,
 };
 use crate::lever::notify;
-use crate::lever::remote::{RemoteEventBus, TeeEventSink};
 use crate::storage::Db;
 use archimedes_codes_harness::seams::FulcrumPersistence;
 
@@ -161,11 +160,7 @@ fn init_dir_deps<R: tauri::Runtime>(
     // tee's inner half IS the `TauriSink` — and the bus is a best-effort tap for
     // the later controller bridge. The tee is managed under the SAME trait-object
     // type, so every existing `State<Arc<dyn EventSink>>` resolution keeps working.
-    let remote_bus = Arc::new(RemoteEventBus::new());
-    app.manage(remote_bus.clone());
-    let inner: Arc<dyn EventSink> = Arc::new(commands::sessions::TauriSink(app.handle().clone()));
-    let sink: Arc<dyn EventSink> = Arc::new(TeeEventSink::new(inner, (*remote_bus).clone()));
-    app.manage(sink.clone());
+    let sink = lever::remote::manage_controller_state(app);
     // (#155, Task 3) The batching decorator, installed at the ONE production
     // seam the per-frame store writes flow through. `persister` holds it as
     // `Arc<dyn FulcrumPersistence>` (that is the field type
@@ -903,6 +898,11 @@ pub fn run() {
             // and a `pub use` does not carry either. `commands/lever.rs` re-exports the
             // command for CALLERS; this line has to name the declaring module.
             commands::lever::sync::lever_sync_now,
+            // The remote-switcher controller commands (Task 4).
+            commands::remote::remote_list_targets,
+            commands::remote::remote_get_active_target,
+            commands::remote::remote_connect,
+            commands::remote::remote_disconnect,
             commands::open::external_open,
             commands::window_state::get_window_state,
             commands::window_state::raise_attention_window,

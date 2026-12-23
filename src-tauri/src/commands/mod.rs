@@ -31,6 +31,9 @@ pub mod key_focus;
 // wiring).
 pub mod lever;
 pub mod open;
+// The remote-switcher controller commands (Task 4): list targets, get active
+// target, connect, disconnect. Alphabetical: `open` < `remote` < `scratchpad`.
+pub mod remote;
 pub mod scratchpad;
 // The desktop-owned Search-provider key (ADR 0121): the read/write pair the Settings
 // row uses. Alphabetical, between `open` and `sessions`.
