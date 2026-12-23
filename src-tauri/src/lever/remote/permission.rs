@@ -108,6 +108,9 @@ impl RemoteDecision {
 #[derive(Clone, Default)]
 pub struct DisconnectTracker {
     inner: std::sync::Arc<std::sync::Mutex<Registry>>,
+    /// Cancels every live controller stream when the owning listener stops.
+    /// Kept on the tracker so `ServerState` keeps its existing public shape.
+    shutdown: tokio_util::sync::CancellationToken,
 }
 
 /// The registry: stream id → the pending requests that stream owns.
@@ -178,6 +181,17 @@ impl DisconnectTracker {
             .remove(&stream)
             .map(|owned| owned.into_iter().collect())
             .unwrap_or_default()
+    }
+
+    /// Cancel every live controller stream. Dropping each stream's guard then
+    /// drains its unanswered claims and fires R2.
+    pub fn cancel_streams(&self) {
+        self.shutdown.cancel();
+    }
+
+    /// The token every controller stream selects on.
+    pub fn stream_shutdown(&self) -> tokio_util::sync::CancellationToken {
+        self.shutdown.clone()
     }
 
     /// How many streams are currently registered (diagnostics / tests).

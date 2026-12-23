@@ -42,7 +42,7 @@ pub enum Verification {
 pub enum Refusal {
     /// The token is missing or not shaped like `Bearer <token>`.
     MissingToken,
-    /// lever could not be reached (DNS, connect, TLS, timeout).
+    /// lever could not be reached (DNS, connect, or timeout).
     Transport(String),
     /// lever answered 401 — the credential is missing, malformed, unknown or
     /// revoked. A revoked token and a never-minted one are the same answer.
@@ -76,9 +76,16 @@ pub enum Refusal {
 pub struct BearerVerifier {
     /// The lever deployment to verify against.
     base_url: Url,
-    /// The local credential's owner hint — the one value a verified caller's
-    /// `owner_id` must equal.
-    owner_hint: String,
+    /// The stored credential this verifier was built from.
+    ///
+    /// A verifier constructed for the managed credential directory also keeps
+    /// this snapshot: a later load that differs (including an absent or
+    /// corrupt file) is a revocation, not a reason to keep authorizing with
+    /// the old owner hint.
+    stored: LeverCredential,
+    /// The managed credential directory, when this verifier belongs to the
+    /// production Target server. `None` is the pure/test constructor shape.
+    credential_dir: Option<std::path::PathBuf>,
 }
 
 impl BearerVerifier {
@@ -92,13 +99,47 @@ impl BearerVerifier {
         let url = Url::parse(&stored.base_url).ok()?;
         Some(Self {
             base_url: url,
-            owner_hint: stored.owner_hint.clone(),
+            stored: stored.clone(),
+            credential_dir: None,
         })
     }
 
     /// The local credential's owner hint this verifier compares against.
     pub fn owner_hint(&self) -> &str {
-        &self.owner_hint
+        &self.stored.owner_hint
+    }
+
+    /// Bind this verifier to the managed credential directory.
+    ///
+    /// Production uses this constructor so a credential replacement is a
+    /// revocation at the next verification, not a stale authorization that
+    /// survives until the presence loop's next 30 s tick.
+    pub fn from_managed(
+        stored: &LeverCredential,
+        credential_dir: &std::path::Path,
+    ) -> Option<Self> {
+        let mut verifier = Self::new(stored)?;
+        verifier.credential_dir = Some(credential_dir.to_path_buf());
+        Some(verifier)
+    }
+
+    /// The credential this verifier was built from, or `None` when the
+    /// managed file has since changed, disappeared, or become unreadable.
+    fn current_stored(&self) -> Option<LeverCredential> {
+        match &self.credential_dir {
+            Some(dir) => {
+                let current =
+                    crate::lever::store::load(&crate::lever::store::credential_path_in(dir))?;
+                (current == self.stored).then_some(current)
+            }
+            None => Some(self.stored.clone()),
+        }
+    }
+
+    /// Whether the managed credential still exactly matches this verifier's
+    /// snapshot. A replaced, deleted, or corrupt credential is not current.
+    pub(crate) fn is_current(&self) -> bool {
+        self.current_stored().is_some()
     }
 
     /// Verify one `Authorization` header value.
@@ -113,6 +154,12 @@ impl BearerVerifier {
     /// Every failure arm is a [`Verification::Refused`]; there is no arm that
     /// degrades to "allow anyway".
     pub async fn verify(&self, authorization: Option<&str>) -> Verification {
+        // A managed verifier is only valid for the exact credential snapshot it
+        // was built from. If re-pairing replaced the file (or revocation removed
+        // it), refuse before contacting lever with the old owner hint.
+        let Some(stored) = self.current_stored() else {
+            return Verification::Refused(Refusal::Unauthenticated);
+        };
         let Some(header) = authorization else {
             return Verification::Refused(Refusal::MissingToken);
         };
@@ -128,10 +175,10 @@ impl BearerVerifier {
                 if device.owner_id.is_empty() {
                     return Verification::Refused(Refusal::EmptyOwner);
                 }
-                if self.owner_hint.is_empty() {
+                if stored.owner_hint.is_empty() {
                     return Verification::Refused(Refusal::LocalOwnerless);
                 }
-                if device.owner_id != self.owner_hint {
+                if device.owner_id != stored.owner_hint {
                     return Verification::Refused(Refusal::OwnerMismatch);
                 }
                 Verification::Verified {
@@ -146,6 +193,7 @@ impl BearerVerifier {
             }
             Err(LeverError::Forbidden { .. }) => Verification::Refused(Refusal::Forbidden),
             Err(LeverError::MalformedBody(e)) => Verification::Refused(Refusal::Malformed(e)),
+            Err(LeverError::Unexpected(403, _)) => Verification::Refused(Refusal::Forbidden),
             Err(LeverError::Unexpected(status, _)) => {
                 Verification::Refused(Refusal::Unexpected(status))
             }

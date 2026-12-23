@@ -80,33 +80,55 @@ pub fn install_presence<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<(), St
     use std::sync::Arc;
     use tauri::Manager;
 
-    // Resolve the directories the same way `lib.rs`'s `setup()` does, so the
-    // presence loop and the sync loop / notifier read the SAME documents.
-    let config_dir = dirs::config_dir()
-        .map(|p| p.join("archimedes"))
-        .ok_or_else(|| "could not resolve the platform config dir".to_string())?;
-    let credential_dir = dirs::data_dir()
-        .map(|p| p.join("archimedes"))
-        .ok_or_else(|| "could not resolve the platform data dir".to_string())?;
-
     let sessions = app
         .state::<Arc<crate::agent::SessionManager>>()
         .inner()
         .clone();
+    // The session manager owns the settings document's config directory. Taking
+    // it from managed state keeps the Target gate on exactly the same document
+    // as session start/resume, including in headless tests.
+    let config_dir = sessions.config_dir().clone();
+    let credential_dir = app
+        .state::<Arc<crate::commands::lever::LeverCredentialDir>>()
+        .inner()
+        .0
+        .clone();
+
     let db = app.state::<Arc<crate::storage::Db>>().inner().clone();
     let sink = app
         .state::<Arc<dyn crate::agent::EventSink>>()
         .inner()
         .clone();
     let bus = app.state::<Arc<RemoteEventBus>>().inner().clone();
+    let stored =
+        crate::lever::store::load(&crate::lever::store::credential_path_in(&credential_dir));
+    let verifier = stored.as_ref().and_then(|credential| {
+        presence_loop::credential_usable(credential)
+            .then(|| auth::BearerVerifier::from_managed(credential, &credential_dir))
+            .flatten()
+    });
+    let gate_config_dir = config_dir.clone();
+    let gate_credential_dir = credential_dir.clone();
+    let gate_verifier = verifier.clone();
     let state = server::ServerState {
         sessions,
         db,
         sink,
         bus: (*bus).clone(),
         tracker: DisconnectTracker::new(),
-        verifier: None,
-        control_enabled: Arc::new(|| true),
+        verifier,
+        control_enabled: Arc::new(move || {
+            crate::config::load_settings(&gate_config_dir)
+                .lever
+                .control_enabled
+                && crate::lever::store::load(&crate::lever::store::credential_path_in(
+                    &gate_credential_dir,
+                ))
+                .is_some_and(|credential| presence_loop::credential_usable(&credential))
+                && gate_verifier
+                    .as_ref()
+                    .is_none_or(|verifier| verifier.is_current())
+        }),
     };
     presence_loop::install(&config_dir, &credential_dir, state).map(|_| ())
 }
@@ -156,3 +178,107 @@ pub fn manage_controller_state<R: tauri::Runtime>(
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod lan_tests {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    use super::lan_addrs::{is_advertisable, is_advertisable_v4, is_advertisable_v6, LanEndpoint};
+
+    #[test]
+    fn rfc1918_ipv4_is_advertisable_but_loopback_and_public_are_not() {
+        assert!(is_advertisable_v4(Ipv4Addr::new(10, 0, 0, 1)), "10/8");
+        assert!(
+            is_advertisable_v4(Ipv4Addr::new(172, 16, 0, 1)),
+            "172.16/12"
+        );
+        assert!(
+            is_advertisable_v4(Ipv4Addr::new(172, 31, 255, 255)),
+            "172.31/12"
+        );
+        assert!(
+            is_advertisable_v4(Ipv4Addr::new(192, 168, 1, 1)),
+            "192.168/16"
+        );
+        assert!(
+            is_advertisable_v4(Ipv4Addr::new(169, 254, 1, 1)),
+            "169.254/16 link-local"
+        );
+        assert!(
+            !is_advertisable_v4(Ipv4Addr::new(127, 0, 0, 1)),
+            "loopback refused"
+        );
+        assert!(
+            !is_advertisable_v4(Ipv4Addr::new(8, 8, 8, 8)),
+            "public refused"
+        );
+        assert!(
+            !is_advertisable_v4(Ipv4Addr::new(172, 15, 0, 1)),
+            "172.15 is below the range"
+        );
+        assert!(
+            !is_advertisable_v4(Ipv4Addr::new(172, 32, 0, 1)),
+            "172.32 is above the range"
+        );
+    }
+
+    #[test]
+    fn ula_and_link_local_ipv6_are_advertisable_but_loopback_and_global_are_not() {
+        assert!(
+            is_advertisable_v6("fc00::1".parse::<Ipv6Addr>().unwrap()),
+            "ULA fc00::/7"
+        );
+        assert!(
+            is_advertisable_v6("fd12::1".parse::<Ipv6Addr>().unwrap()),
+            "ULA fd00::/8"
+        );
+        assert!(
+            is_advertisable_v6("fe80::1".parse::<Ipv6Addr>().unwrap()),
+            "link-local fe80::/10"
+        );
+        assert!(
+            !is_advertisable_v6(Ipv6Addr::LOCALHOST),
+            "loopback ::1 refused"
+        );
+        assert!(
+            !is_advertisable_v6("2001:db8::1".parse::<Ipv6Addr>().unwrap()),
+            "global unicast refused"
+        );
+    }
+
+    #[test]
+    fn the_family_dispatch_matches_the_two_family_filters() {
+        let cases: Vec<(IpAddr, bool)> = vec![
+            (IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)), true),
+            (IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), false),
+            (IpAddr::V6("fd00::1".parse::<Ipv6Addr>().unwrap()), true),
+            (IpAddr::V6(Ipv6Addr::LOCALHOST), false),
+        ];
+        for (addr, expected) in cases {
+            assert_eq!(
+                is_advertisable(addr),
+                expected,
+                "{addr} should be advertisable={expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_lan_addrs_payload_formats_ipv4_and_ipv6_correctly() {
+        let endpoint = LanEndpoint {
+            port: 43210,
+            addrs: vec![
+                IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)),
+                IpAddr::V6("fd00::1".parse::<Ipv6Addr>().unwrap()),
+            ],
+        };
+        assert_eq!(
+            endpoint.lan_addrs_payload(),
+            vec![
+                "192.168.1.20:43210".to_string(),
+                "[fd00::1]:43210".to_string()
+            ],
+            "IPv4 is ip:port, IPv6 is [ip]:port"
+        );
+    }
+}

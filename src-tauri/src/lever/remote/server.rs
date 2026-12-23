@@ -41,9 +41,11 @@
 //! every route refuses with 403.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Path, State};
-use axum::response::sse::{Event, Sse};
+use axum::middleware::{self, Next};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -80,11 +82,27 @@ pub struct ServerState {
     pub control_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
+/// How often an open controller stream re-checks its bearer and the control
+/// gate. This is deliberately independent of the presence beat: a revocation
+/// must end an existing stream even while no new beat is due.
+pub const STREAM_REVERIFY_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How often an idle SSE stream emits a comment. A dead TCP peer is detected by
+/// the write failing; a healthy peer sees traffic even when the event bus is
+/// quiet.
+pub const STREAM_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+
+/// How often an idle stream polls the local control gate. The bearer is still
+/// re-verified on the 30 s cadence above; this shorter gate poll makes a local
+/// disable observable without waiting for a lever request.
+pub const STREAM_GATE_POLL_INTERVAL: Duration = Duration::from_secs(1);
+
 /// Build the router.
 ///
 /// The router carries no listener and no shutdown signal — those belong to
 /// [`serve`], which binds, serves and gracefully shuts down.
 pub fn router(state: ServerState) -> Router {
+    let auth_state = state.clone();
     Router::new()
         .route("/remote/v1/spaces", get(spaces))
         .route("/remote/v1/sessions", get(sessions))
@@ -100,7 +118,41 @@ pub fn router(state: ServerState) -> Router {
         .route("/remote/v1/permissions/{request_id}", post(permission))
         .route("/remote/v1/interactive/{request_id}", post(interactive))
         .route("/remote/v1/events", get(events))
+        // `route_layer` covers the routes declared above. Routes added after
+        // this call need their own layer; do not move this call above new
+        // routes and assume the authentication middleware follows them.
+        .route_layer(middleware::from_fn_with_state(
+            auth_state,
+            authenticate_and_gate,
+        ))
         .with_state(state)
+}
+
+/// Authenticate and gate one request before it reaches a route handler.
+///
+/// There is intentionally no per-handler auth bypass: `/remote/v1/events` is
+/// the only route whose response is long-lived, and its stream performs the
+/// additional periodic checks below. A missing verifier is a refusal, never an
+/// open route.
+async fn authenticate_and_gate(
+    State(state): State<ServerState>,
+    request: axum::extract::Request,
+    next: Next,
+) -> axum::response::Response {
+    if !(state.control_enabled)() {
+        return forbidden();
+    }
+    let Some(verifier) = state.verifier.as_ref() else {
+        return unauthorized("no verifier configured");
+    };
+    let authorization = request
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok());
+    match verifier.verify(authorization).await {
+        Verification::Verified { .. } => next.run(request).await,
+        Verification::Refused(_) => unauthorized("bearer verification failed"),
+    }
 }
 
 /// Bind `0.0.0.0:0`, serve `router`, and shut down gracefully on `shutdown`.
@@ -116,10 +168,14 @@ pub async fn serve(
     let port = listener.local_addr()?.port();
     let addrs = super::lan_addrs::local_advertisable_addrs();
     let endpoint = super::lan_addrs::LanEndpoint { port, addrs };
-    let app = router(state);
+    let app = router(state.clone());
+    let tracker = state.tracker.clone();
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown.cancelled_owned())
+            .with_graceful_shutdown(async move {
+                shutdown.cancelled().await;
+                tracker.cancel_streams();
+            })
             .await;
     });
     Ok((endpoint, handle))
@@ -351,15 +407,20 @@ async fn permission(
     if !gate(&state) {
         return forbidden();
     }
-    // R2: the request was answered, so no disconnect may cancel it. Clear the
-    // claim for this (session, request) pair before answering.
-    state.tracker.answered(&body.session_id, &request_id);
     match state
         .sessions
         .respond_permission(&body.session_id, &request_id, body.decision.into_outcome())
         .await
     {
-        Ok(_) => Json(serde_json::json!({ "answered": true })).into_response(),
+        // Only a resolved request releases R2 ownership. `Ok(false)` means the
+        // worker had no matching pending request (or the session already
+        // closed), and an error means the answer did not land; in both cases a
+        // disconnect must still be able to cancel the claimed request.
+        Ok(true) => {
+            state.tracker.answered(&body.session_id, &request_id);
+            Json(serde_json::json!({ "answered": true })).into_response()
+        }
+        Ok(false) => bad_request("permission request was not pending"),
         Err(e) => bad_request(&e.to_string()),
     }
 }
@@ -399,49 +460,44 @@ struct InteractiveBody {
 
 /// `GET /remote/v1/events` — the SSE stream of [`RemoteEventFrame`]s.
 ///
-/// The stream subscribes to the [`RemoteEventBus`] and emits each frame as an
-/// SSE `data:` line. It is verified once at open. When the stream ends for
-/// ANY reason — the connection dropped, the server shut down — the R2 guard
-/// fires: every request this stream owned and had not answered is cancelled.
+/// The router middleware has already authenticated and gated this request.
+/// The returned stream owns the R2 guard and re-checks the same authorization
+/// and gate every 30 seconds. Ending the stream for any reason drops the guard,
+/// which drains the stream's unanswered permission claims and cancels them.
 async fn events(
     State(state): State<ServerState>,
     headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
+    // Defense in depth: the router middleware is the primary gate, and this
+    // check also covers direct handler use in tests or future embedders.
     if !gate(&state) {
-        return forbidden();
+        return forbidden().into_response();
     }
     let authorization = headers
         .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok());
-    let Some(verifier) = &state.verifier else {
-        return (
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            Json(json_error("no verifier configured")),
-        )
-            .into_response();
-    };
-    match verifier.verify(authorization).await {
-        Verification::Verified { .. } => {}
-        Verification::Refused(_) => {
-            return (
-                axum::http::StatusCode::UNAUTHORIZED,
-                Json(json_error("bearer verification failed")),
-            )
-                .into_response();
-        }
-    }
-    let stream_ordinal = state.tracker.register_stream();
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
     let receiver = state.bus.subscribe();
-    // The R2 guard: when this struct is dropped — the stream ended, the
-    // connection dropped, or the server shut down — every request this
-    // stream owned and had not answered is cancelled.
+    let stream_ordinal = state.tracker.register_stream();
     let guard = StreamGuard {
         tracker: state.tracker.clone(),
         ordinal: stream_ordinal,
         sessions: state.sessions.clone(),
     };
-    let stream = EventStream::new(receiver, guard);
-    Sse::new(stream).into_response()
+    let stream = event_stream(
+        receiver,
+        guard,
+        state.clone(),
+        authorization,
+        state.tracker.stream_shutdown(),
+    );
+    Sse::new(stream)
+        .keep_alive(
+            KeepAlive::new()
+                .interval(STREAM_KEEPALIVE_INTERVAL)
+                .text("keepalive"),
+        )
+        .into_response()
 }
 
 /// Holds the R2 state for one SSE stream and fires the disconnect
@@ -467,49 +523,135 @@ impl Drop for StreamGuard {
     }
 }
 
-/// An SSE event stream over the [`RemoteEventBus`], holding the R2 guard.
-struct EventStream {
-    inner: futures_util::stream::BoxStream<'static, Result<Event, std::convert::Infallible>>,
-    _guard: StreamGuard,
+/// The state carried by one controller SSE stream.
+///
+/// `unfold` owns this value for the whole stream. When the stream is dropped —
+/// disconnect, server shutdown, gate closure, or failed re-verification — the
+/// state (and therefore [`StreamGuard`]) is dropped and R2 fires.
+struct EventStreamState {
+    receiver: broadcast::Receiver<RemoteEventFrame>,
+    guard: StreamGuard,
+    state: ServerState,
+    authorization: Option<String>,
+    shutdown: tokio_util::sync::CancellationToken,
+    next_reverify: tokio::time::Instant,
+    next_gate_poll: tokio::time::Instant,
 }
 
-impl EventStream {
-    fn new(receiver: broadcast::Receiver<RemoteEventFrame>, guard: StreamGuard) -> Self {
-        let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
-            loop {
-                match receiver.recv().await {
-                    Ok(frame) => {
-                        let data = frame.to_wire().to_string();
-                        return Some((
-                            Ok::<_, std::convert::Infallible>(Event::default().data(data)),
-                            receiver,
-                        ));
-                    }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                    Err(broadcast::error::RecvError::Closed) => return None,
-                }
-            }
-        })
-        .boxed();
+impl EventStreamState {
+    fn new(
+        receiver: broadcast::Receiver<RemoteEventFrame>,
+        guard: StreamGuard,
+        state: ServerState,
+        authorization: Option<String>,
+        shutdown: tokio_util::sync::CancellationToken,
+    ) -> Self {
         Self {
-            inner: stream,
-            _guard: guard,
+            receiver,
+            guard,
+            state,
+            authorization,
+            shutdown,
+            next_reverify: tokio::time::Instant::now() + STREAM_REVERIFY_INTERVAL,
+            next_gate_poll: tokio::time::Instant::now() + STREAM_GATE_POLL_INTERVAL,
         }
     }
+
+    /// Wait for the next bus frame, or finish the stream when either lifecycle
+    /// check fails. Lagged bus frames are skipped just as they are for the
+    /// observability bus's other consumers.
+    async fn next_event(&mut self) -> Option<Result<Event, std::convert::Infallible>> {
+        let reverify = tokio::time::sleep_until(self.next_reverify);
+        let gate_poll = tokio::time::sleep_until(self.next_gate_poll);
+        let shutdown = self.shutdown.cancelled();
+        tokio::pin!(reverify);
+        tokio::pin!(gate_poll);
+        tokio::pin!(shutdown);
+        loop {
+            tokio::select! {
+                _ = &mut shutdown => return None,
+                _ = &mut reverify => {
+                    if !self.authorized().await {
+                        return None;
+                    }
+                    self.next_reverify = tokio::time::Instant::now() + STREAM_REVERIFY_INTERVAL;
+                    reverify.as_mut().reset(self.next_reverify);
+                }
+                _ = &mut gate_poll => {
+                    if !(self.state.control_enabled)() {
+                        return None;
+                    }
+                    self.next_gate_poll = tokio::time::Instant::now() + STREAM_GATE_POLL_INTERVAL;
+                    gate_poll.as_mut().reset(self.next_gate_poll);
+                }
+                frame = self.receiver.recv() => {
+                    match frame {
+                        Ok(frame) => {
+                            if frame.kind == "permission-request" {
+                                if let Some((session_id, request_id)) = permission_claim(&frame) {
+                                    self.guard.tracker.claim(
+                                        self.guard.ordinal,
+                                        &session_id,
+                                        &request_id,
+                                    );
+                                }
+                            }
+                            let data = frame.to_wire().to_string();
+                            return Some(Ok(Event::default().data(data)));
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => return None,
+                    }
+                }
+            }
+        }
+    }
+
+    /// Re-read the gate and verify the original controller bearer. Both halves
+    /// must hold; there is no stale-verifier fallback.
+    async fn authorized(&self) -> bool {
+        if !(self.state.control_enabled)() {
+            return false;
+        }
+        let Some(verifier) = self.state.verifier.as_ref() else {
+            return false;
+        };
+        matches!(
+            verifier.verify(self.authorization.as_deref()).await,
+            Verification::Verified { .. }
+        )
+    }
 }
 
-impl futures_util::Stream for EventStream {
-    type Item = Result<Event, std::convert::Infallible>;
+/// Build the safe, `Unpin` stream used by axum's SSE response.
+fn event_stream(
+    receiver: broadcast::Receiver<RemoteEventFrame>,
+    guard: StreamGuard,
+    state: ServerState,
+    authorization: Option<String>,
+    shutdown: tokio_util::sync::CancellationToken,
+) -> futures_util::stream::BoxStream<'static, Result<Event, std::convert::Infallible>> {
+    let stream_state = EventStreamState::new(receiver, guard, state, authorization, shutdown);
+    futures_util::stream::unfold(stream_state, |mut stream_state| async move {
+        let event = stream_state.next_event().await;
+        event.map(|event| (event, stream_state))
+    })
+    .boxed()
+}
 
-    fn poll_next(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        // Safety: `inner` is a BoxStream, which is `Unpin`; we project through
-        // the Pin without moving it.
-        let this = unsafe { self.get_unchecked_mut() };
-        std::pin::Pin::new(&mut this.inner).poll_next(cx)
-    }
+/// Extract the ownership key from a real `permission-request` frame.
+fn permission_claim(frame: &RemoteEventFrame) -> Option<(String, String)> {
+    let session_id = frame
+        .payload
+        .get("sessionId")
+        .and_then(Value::as_str)?
+        .to_string();
+    let request_id = frame
+        .payload
+        .get("requestId")
+        .and_then(Value::as_str)?
+        .to_string();
+    (!session_id.is_empty() && !request_id.is_empty()).then_some((session_id, request_id))
 }
 
 /// The `controlEnabled` gate, polled by every handler.
@@ -520,6 +662,14 @@ fn gate(state: &ServerState) -> bool {
 /// One JSON error body, lever's `{"error":"…"}` shape.
 fn json_error(message: &str) -> Value {
     serde_json::json!({ "error": message })
+}
+
+fn unauthorized(message: &str) -> axum::response::Response {
+    (
+        axum::http::StatusCode::UNAUTHORIZED,
+        Json(json_error(message)),
+    )
+        .into_response()
 }
 
 fn forbidden() -> axum::response::Response {
@@ -544,4 +694,130 @@ fn internal(message: &str) -> axum::response::Response {
         Json(json_error(message)),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+    use crate::lever::store::LeverCredential;
+
+    struct NoopSink;
+
+    impl EventSink for NoopSink {
+        fn emit(&self, _event: &str, _payload: Value) {}
+    }
+
+    fn test_state(
+        directory: &Path,
+        verifier: Option<BearerVerifier>,
+        enabled: Arc<AtomicBool>,
+    ) -> ServerState {
+        let db = Arc::new(Db::open(&directory.join("archimedes.db")).expect("test db"));
+        let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
+        let mut sessions = SessionManager::new(directory.to_path_buf());
+        sessions.attach_db(db.clone());
+        sessions.set_sink(sink.clone());
+        ServerState {
+            sessions: Arc::new(sessions),
+            db,
+            sink,
+            bus: RemoteEventBus::new(),
+            tracker: DisconnectTracker::new(),
+            verifier,
+            control_enabled: Arc::new(move || enabled.load(Ordering::SeqCst)),
+        }
+    }
+
+    fn test_stream(
+        state: &ServerState,
+    ) -> futures_util::stream::BoxStream<'static, Result<Event, Infallible>> {
+        let tracker = state.tracker.clone();
+        let ordinal = tracker.register_stream();
+        let guard = StreamGuard {
+            tracker: tracker.clone(),
+            ordinal,
+            sessions: state.sessions.clone(),
+        };
+        event_stream(
+            state.bus.subscribe(),
+            guard,
+            state.clone(),
+            Some("Bearer caller-token".to_string()),
+            tracker.stream_shutdown(),
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sse_stream_ends_when_the_control_gate_closes() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let enabled = Arc::new(AtomicBool::new(true));
+        let state = test_state(directory.path(), None, enabled.clone());
+        let mut stream = test_stream(&state);
+
+        enabled.store(false, Ordering::SeqCst);
+        tokio::time::advance(Duration::from_secs(1)).await;
+
+        assert!(stream.next().await.is_none(), "the gate closes the stream");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sse_reverification_fails_closed_after_managed_credential_revocation() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let credential = LeverCredential {
+            base_url: "http://127.0.0.1:1".to_string(),
+            token: "local-token".to_string(),
+            owner_hint: "owner-1".to_string(),
+            paired_at: 1,
+        };
+        let path = crate::lever::store::credential_path_in(directory.path());
+        crate::lever::store::save(&path, &credential).expect("credential saved");
+        let verifier =
+            BearerVerifier::from_managed(&credential, directory.path()).expect("managed verifier");
+        let enabled = Arc::new(AtomicBool::new(true));
+        let state = test_state(directory.path(), Some(verifier), enabled);
+        let mut stream = test_stream(&state);
+
+        crate::lever::store::clear(&path).expect("credential revoked");
+        tokio::time::advance(Duration::from_secs(30)).await;
+
+        assert!(
+            stream.next().await.is_none(),
+            "a revoked managed credential must not leave the stream authorized"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_sse_stream_emits_the_configured_keepalive() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let enabled = Arc::new(AtomicBool::new(true));
+        let state = test_state(directory.path(), None, enabled);
+        let response = events(
+            State(state),
+            [(
+                axum::http::header::AUTHORIZATION,
+                "Bearer caller-token".parse().expect("authorization header"),
+            )]
+            .into_iter()
+            .collect(),
+        )
+        .await
+        .into_response();
+        let mut body = response.into_body().into_data_stream();
+
+        tokio::time::advance(Duration::from_secs(15)).await;
+        let data = body
+            .next()
+            .await
+            .expect("keepalive frame")
+            .expect("keepalive body frame");
+        let text = String::from_utf8_lossy(&data);
+        assert!(
+            text.contains("keepalive"),
+            "the idle stream emits an SSE comment, got {text:?}"
+        );
+    }
 }

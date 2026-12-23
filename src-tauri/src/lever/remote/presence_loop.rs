@@ -1,25 +1,18 @@
 //! The presence beat loop for the Target LAN server.
 //!
-//! When `controlEnabled` is true and the device is paired, this loop:
+//! The loop owns the listener lifecycle, not the route handlers. While
+//! `controlEnabled` is true and the managed credential is usable it binds an
+//! ephemeral LAN listener and sends the real beat body (including the LAN
+//! hints added in `9ad3f14`). Settings and credentials are polled on a short
+//! cadence so disabling the feature or revoking a credential stops the listener
+//! promptly instead of waiting for the next 30 s beat.
 //!
-//! 1. binds `0.0.0.0:0` on the existing tokio runtime (an ephemeral port);
-//! 2. enumerates the local RFC1918/ULA/link-local addresses with that port
-//!    ([`super::lan_addrs`]);
-//! 3. beats every 30 s;
-//! 4. when the gate closes or the app shuts down, stops the listener, drops
-//!    the streams (triggering R2's disconnect cancellation) and POSTs
-//!    `release`.
-//!
-//! When `controlEnabled` is false, the loop binds NO TCP port and sends NO
-//! beats — the opt-in is structural, not a filter on an already-open socket.
-//!
-//! # THE GATE
-//!
-//! The loop reads `controlEnabled` from the settings document on every tick,
-//! exactly like [`crate::lever::sync_loop`]'s `enabled` gate. A change is
-//! noticed on the next tick (up to 30 s), not at the instant of the save —
-//! the same trade the sync loop already makes and accepts.
+//! A changed credential rebuilds the server state before the listener is
+//! restarted. A beat or release error is logged and, for a beat, closes the
+//! listener: a failed beat means there is no presence lease behind the open
+//! authorization surface.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,13 +20,23 @@ use url::Url;
 
 use crate::agent::debuglog;
 use crate::config::load_settings;
+use crate::lever::client::control::ControlBeatRequest;
 use crate::lever::client::http::LeverClient;
+use crate::lever::remote::auth::BearerVerifier;
 use crate::lever::remote::lan_addrs::LanEndpoint;
+use crate::lever::remote::permission::DisconnectTracker;
 use crate::lever::remote::server::{serve, ServerState};
-use crate::lever::store;
+use crate::lever::store::{self, LeverCredential};
 
 /// How often the loop beats: 30 s.
 pub const BEAT_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How often the loop re-reads settings and the managed credential.
+///
+/// This is intentionally shorter than the beat interval. The listener and its
+/// authorization state must not remain open for a full beat interval after the
+/// user disables the feature or replaces/revokes the credential.
+pub const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The presence loop's handle.
 ///
@@ -55,8 +58,8 @@ pub struct PresenceLoop {
 /// The loop itself declines to bind when `controlEnabled` is false or the
 /// device is unpaired — those are normal states, not errors.
 pub fn install(
-    config_dir: &std::path::Path,
-    credential_dir: &std::path::Path,
+    config_dir: &Path,
+    credential_dir: &Path,
     state: ServerState,
 ) -> Result<PresenceLoop, String> {
     let handle = loop_runtime().ok_or_else(|| {
@@ -92,117 +95,349 @@ fn loop_runtime() -> Option<tokio::runtime::Handle> {
     }
 }
 
-/// The loop body: gate, bind, beat, repeat. Never returns on its own — only
-/// the shutdown token ends it.
+/// One running listener and the credential snapshot it was built with.
+struct RunningServer {
+    handle: tokio::task::JoinHandle<()>,
+    shutdown: tokio_util::sync::CancellationToken,
+    tracker: DisconnectTracker,
+    credential: LeverCredential,
+}
+
+/// The loop body: poll configuration, start/stop the listener, and beat.
+/// Only the shutdown token ends the loop itself.
 async fn run(
-    config_dir: std::path::PathBuf,
-    credential_dir: std::path::PathBuf,
+    config_dir: PathBuf,
+    credential_dir: PathBuf,
     state: ServerState,
     shutdown: tokio_util::sync::CancellationToken,
     endpoint: Arc<std::sync::Mutex<Option<LanEndpoint>>>,
 ) {
-    let mut server_handle: Option<tokio::task::JoinHandle<()>> = None;
-    let mut beating = false;
+    let mut running: Option<RunningServer> = None;
+    let mut running_credential: Option<LeverCredential> = None;
+    let mut next_beat = tokio::time::Instant::now();
+    let mut next_start = tokio::time::Instant::now();
+
     loop {
-        // (1) The gate. Read the document FIRST: on a fresh install this is
-        // the common path, and it must not touch the disk twice.
         let settings = load_settings(&config_dir);
         let enabled = settings.lever.control_enabled;
-
-        // (2) The credential. Unpaired is a normal state, not a failure.
         let stored = store::load(&store::credential_path_in(&credential_dir));
+        let verifier = stored.as_ref().and_then(|credential| {
+            credential_usable(credential)
+                .then(|| BearerVerifier::from_managed(credential, &credential_dir))
+                .flatten()
+        });
 
-        let should_run = enabled && stored.is_some() && !shutdown.is_cancelled();
+        if shutdown.is_cancelled() || !enabled || stored.is_none() || verifier.is_none() {
+            stop_server(&mut running, &endpoint).await;
+            running_credential = None;
+            next_beat = tokio::time::Instant::now();
+            next_start = tokio::time::Instant::now();
+        } else if let Some(credential) = stored {
+            if running
+                .as_ref()
+                .is_some_and(|current| current.handle.is_finished())
+            {
+                // A listener that exited on its own is not a healthy presence
+                // lease. Drop it, release with the credential that owned it,
+                // and use the normal bounded restart cooldown.
+                stop_server(&mut running, &endpoint).await;
+                next_start = tokio::time::Instant::now() + BEAT_INTERVAL;
+                next_beat = tokio::time::Instant::now() + BEAT_INTERVAL;
+            }
+            let credential_changed = running_credential
+                .as_ref()
+                .is_some_and(|current| current != &credential);
+            if credential_changed {
+                // The old verifier must not remain reachable after re-pairing.
+                // Restart and beat immediately: inheriting the previous
+                // listener's cooldown would leave the new credential without a
+                // presence lease for up to another beat interval. Keep the
+                // snapshot even after stop_server clears `running`, so a new
+                // credential does not inherit the old listener's cooldown.
+                stop_server(&mut running, &endpoint).await;
+                next_start = tokio::time::Instant::now();
+                next_beat = tokio::time::Instant::now();
+            }
+            running_credential = Some(credential.clone());
 
-        if should_run && !beating {
-            // Bind and start beating.
-            let server_shutdown = tokio_util::sync::CancellationToken::new();
-            match serve(state.clone(), server_shutdown.clone()).await {
-                Ok((ep, handle)) => {
-                    *endpoint.lock().unwrap_or_else(|p| p.into_inner()) = Some(ep);
-                    server_handle = Some(handle);
-                    // Tie the server's shutdown to the loop's.
-                    let server_shutdown2 = server_shutdown.clone();
-                    let loop_shutdown2 = shutdown.clone();
-                    tokio::spawn(async move {
-                        tokio::select! {
-                            _ = loop_shutdown2.cancelled() => server_shutdown2.cancel(),
-                            _ = server_shutdown2.cancelled() => {}
-                        }
-                    });
-                    beating = true;
-                    debuglog::log("lever remote: presence beat started");
-                }
-                Err(e) => {
-                    debuglog::log(&format!("lever remote: could not bind the LAN server: {e}"));
-                }
-            }
-        } else if !should_run && beating {
-            // The gate closed or the app is shutting down: stop the listener,
-            // drop the streams (R2 fires), and POST release.
-            if let Some(handle) = server_handle.take() {
-                handle.abort();
-            }
-            *endpoint.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            beating = false;
-            if let Some(stored) = &stored {
-                if let Ok(url) = Url::parse(&stored.base_url) {
-                    let client = LeverClient::new(url, stored.token.clone());
-                    let _ = client.control_release().await;
-                }
-            }
-            debuglog::log("lever remote: presence beat stopped (gate closed or shutdown)");
-        }
-
-        // (3) Beat, if running.
-        if beating {
-            if let Some(stored) = &stored {
-                if let Ok(url) = Url::parse(&stored.base_url) {
-                    let client = LeverClient::new(url, stored.token.clone());
-                    let ep = endpoint.lock().unwrap_or_else(|p| p.into_inner()).clone();
-                    if let Some(ep) = ep {
-                        let lan_addrs = ep.lan_addrs_payload();
-                        debuglog::log(&format!(
-                            "lever remote: beat (will=offline, lan_addrs={:?})",
-                            lan_addrs
-                        ));
-                        // The beat carries the will AND the bound endpoint's LAN
-                        // hints: lever's `controlBeatRequest` refuses a beat with
-                        // no will, and the LAN hints are what let a controller
-                        // discover this target's dial addresses. A beat that
-                        // fails to land has NO lease behind it, so the error is
-                        // logged rather than silently dropped — the next tick
-                        // retries.
-                        if let Err(e) = client
-                            .control_beat(&crate::lever::client::control::ControlBeatRequest {
-                                will: "offline".to_string(),
-                                lan_addrs,
-                            })
-                            .await
-                        {
-                            debuglog::log(&format!("lever remote: beat failed: {e}"));
-                        }
+            if running.is_none() && tokio::time::Instant::now() >= next_start {
+                let mut next_state = state.clone();
+                next_state.verifier = verifier.clone();
+                let gate_config_dir = config_dir.clone();
+                let gate_credential_dir = credential_dir.clone();
+                let gate_verifier = verifier.clone();
+                next_state.control_enabled = Arc::new(move || {
+                    load_settings(&gate_config_dir).lever.control_enabled
+                        && store::load(&store::credential_path_in(&gate_credential_dir))
+                            .is_some_and(|credential| credential_usable(&credential))
+                        && gate_verifier
+                            .as_ref()
+                            .is_none_or(|verifier| verifier.is_current())
+                });
+                let server_shutdown = tokio_util::sync::CancellationToken::new();
+                let tracker = DisconnectTracker::new();
+                next_state.tracker = tracker.clone();
+                match serve(next_state, server_shutdown.clone()).await {
+                    Ok((ep, handle)) => {
+                        *endpoint.lock().unwrap_or_else(|p| p.into_inner()) = Some(ep);
+                        running = Some(RunningServer {
+                            handle,
+                            shutdown: server_shutdown,
+                            tracker,
+                            credential: credential.clone(),
+                        });
+                        debuglog::log("lever remote: presence beat started");
+                    }
+                    Err(e) => {
+                        debuglog::log(&format!("lever remote: could not bind the LAN server: {e}"));
+                        // A bind failure has no listener to close, but it still
+                        // needs a bounded retry cooldown. Otherwise a persistent
+                        // bind error becomes a tight one-second retry loop.
+                        next_start = tokio::time::Instant::now() + BEAT_INTERVAL;
                     }
                 }
             }
+
+            if running.is_some() && tokio::time::Instant::now() >= next_beat {
+                let beat_credential = running_credential.clone();
+                if let Some(credential) = beat_credential {
+                    if let Err(error) = beat(&endpoint, &credential).await {
+                        debuglog::log(&format!("lever remote: beat failed: {error}"));
+                        // No valid beat means no presence lease. Keep the LAN
+                        // surface closed for a bounded cooldown before trying
+                        // again, rather than rebinding into a busy loop.
+                        stop_server(&mut running, &endpoint).await;
+                        next_start = tokio::time::Instant::now() + BEAT_INTERVAL;
+                    }
+                }
+                next_beat = tokio::time::Instant::now() + BEAT_INTERVAL;
+            }
         }
 
-        // (4) Wait one interval, or until shutdown.
         tokio::select! {
             _ = shutdown.cancelled() => break,
-            _ = tokio::time::sleep(BEAT_INTERVAL) => {}
+            _ = tokio::time::sleep(CONFIG_POLL_INTERVAL) => {}
         }
     }
-    // Shutdown: stop the listener and release.
-    if let Some(handle) = server_handle.take() {
-        handle.abort();
-    }
-    *endpoint.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    if let Some(stored) = store::load(&store::credential_path_in(&credential_dir)) {
-        if let Ok(url) = Url::parse(&stored.base_url) {
-            let client = LeverClient::new(url, stored.token.clone());
-            let _ = client.control_release().await;
-        }
-    }
+
+    stop_server(&mut running, &endpoint).await;
     debuglog::log("lever remote: presence loop shut down");
+}
+
+/// Whether a stored credential is usable to open the Target LAN surface.
+///
+/// The pure `BearerVerifier::new` constructor remains available for tests that
+/// explicitly exercise ownerless responses; production refuses an incomplete
+/// credential before binding a socket.
+pub(crate) fn credential_usable(credential: &LeverCredential) -> bool {
+    Url::parse(&credential.base_url).is_ok()
+        && !credential.token.is_empty()
+        && !credential.owner_hint.is_empty()
+}
+
+/// Stop the listener, drop its streams (which triggers R2), and make a
+/// best-effort release using the credential that owned the lease.
+async fn stop_server(
+    running: &mut Option<RunningServer>,
+    endpoint: &Arc<std::sync::Mutex<Option<LanEndpoint>>>,
+) {
+    if let Some(current) = running.take() {
+        current.shutdown.cancel();
+        current.handle.abort();
+        current.tracker.cancel_streams();
+        *endpoint.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        if let Ok(url) = Url::parse(&current.credential.base_url) {
+            let client = LeverClient::new(url, current.credential.token.clone());
+            if let Err(error) = client.control_release().await {
+                debuglog::log(&format!("lever remote: release failed: {error}"));
+            }
+        }
+    } else {
+        *endpoint.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
+/// Send the real presence beat, preserving the LAN hints carried by `9ad3f14`.
+async fn beat(
+    endpoint: &Arc<std::sync::Mutex<Option<LanEndpoint>>>,
+    credential: &LeverCredential,
+) -> Result<(), String> {
+    let url = Url::parse(&credential.base_url)
+        .map_err(|error| format!("invalid lever base URL: {error}"))?;
+    let client = LeverClient::new(url, credential.token.clone());
+    let endpoint = endpoint.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let Some(endpoint) = endpoint else {
+        return Err("listener endpoint is not available".to_string());
+    };
+    let lan_addrs = endpoint.lan_addrs_payload();
+    debuglog::log(&format!(
+        "lever remote: beat (will=offline, lan_addrs={:?})",
+        lan_addrs
+    ));
+    client
+        .control_beat(&ControlBeatRequest {
+            will: "offline".to_string(),
+            lan_addrs,
+        })
+        .await
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::agent::{EventSink, SessionManager};
+    use crate::lever::remote::events::{RemoteEventBus, TeeEventSink};
+    use crate::storage::Db;
+
+    struct NoopSink;
+
+    impl EventSink for NoopSink {
+        fn emit(&self, _event: &str, _payload: serde_json::Value) {}
+    }
+
+    fn credential(server: &wiremock::MockServer, token: &str) -> LeverCredential {
+        LeverCredential {
+            base_url: server.uri(),
+            token: token.to_string(),
+            owner_hint: "owner-1".to_string(),
+            paired_at: 1,
+        }
+    }
+
+    fn test_state(directory: &std::path::Path) -> ServerState {
+        let db = Arc::new(Db::open(&directory.join("archimedes.db")).expect("test db"));
+        let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
+        let bus = RemoteEventBus::new();
+        let tee: Arc<dyn EventSink> = Arc::new(TeeEventSink::new(sink.clone(), bus.clone()));
+        let mut sessions = SessionManager::new(directory.to_path_buf());
+        sessions.attach_db(db.clone());
+        sessions.set_sink(tee.clone());
+        ServerState {
+            sessions: Arc::new(sessions),
+            db,
+            sink: tee,
+            bus,
+            tracker: DisconnectTracker::new(),
+            verifier: None,
+            control_enabled: Arc::new(|| true),
+        }
+    }
+
+    async fn wait_for_endpoint(
+        endpoint: &Arc<std::sync::Mutex<Option<LanEndpoint>>>,
+        present: bool,
+    ) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let current = endpoint.lock().unwrap_or_else(|p| p.into_inner()).is_some();
+                if current == present {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("presence loop reaches the expected listener state");
+    }
+
+    async fn wait_for_beat(lever: &wiremock::MockServer, token: &str) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let requests = lever.received_requests().await.unwrap_or_default();
+                let matched = requests.iter().any(|request| {
+                    request.url.path() == "/v1/control/beat"
+                        && request
+                            .headers
+                            .get("authorization")
+                            .and_then(|value| value.to_str().ok())
+                            == Some(format!("Bearer {token}").as_str())
+                });
+                if matched {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("presence loop sends the expected bearer beat");
+    }
+
+    #[tokio::test]
+    async fn credential_change_after_failed_beat_restarts_and_releases_cleanly() {
+        let lever = wiremock::MockServer::start().await;
+        let old = credential(&lever, "old-token");
+        let new = credential(&lever, "new-token");
+        let config = tempfile::tempdir().expect("config directory");
+        let credentials = tempfile::tempdir().expect("credential directory");
+        let mut settings = crate::config::load_settings(config.path());
+        settings.lever.control_enabled = true;
+        crate::config::write_settings(config.path(), &settings).expect("settings written");
+        let path = store::credential_path_in(credentials.path());
+        store::save(&path, &old).expect("old credential saved");
+
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/v1/control/beat"))
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Bearer old-token",
+            ))
+            .respond_with(wiremock::ResponseTemplate::new(503))
+            .expect(1)
+            .mount(&lever)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/v1/control/beat"))
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Bearer new-token",
+            ))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "expires_at": "2026-12-24T00:00:00Z",
+                "will": "offline"
+            })))
+            .expect(1)
+            .mount(&lever)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/v1/control/release"))
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Bearer new-token",
+            ))
+            .respond_with(wiremock::ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&lever)
+            .await;
+
+        let state = test_state(config.path());
+        let loop_shutdown = tokio_util::sync::CancellationToken::new();
+        let endpoint = Arc::new(std::sync::Mutex::new(None));
+        let task = tokio::spawn(run(
+            config.path().to_path_buf(),
+            credentials.path().to_path_buf(),
+            state,
+            loop_shutdown.clone(),
+            endpoint.clone(),
+        ));
+
+        wait_for_beat(&lever, "old-token").await;
+        wait_for_endpoint(&endpoint, false).await;
+
+        store::save(&path, &new).expect("replacement credential saved");
+        wait_for_beat(&lever, "new-token").await;
+        wait_for_endpoint(&endpoint, true).await;
+
+        settings.lever.control_enabled = false;
+        crate::config::write_settings(config.path(), &settings).expect("settings disabled");
+        wait_for_endpoint(&endpoint, false).await;
+        loop_shutdown.cancel();
+        task.await.expect("presence loop exits");
+        lever.verify().await;
+    }
 }
