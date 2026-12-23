@@ -161,11 +161,27 @@ async fn run(
                     let client = LeverClient::new(url, stored.token.clone());
                     let ep = endpoint.lock().unwrap_or_else(|p| p.into_inner()).clone();
                     if let Some(ep) = ep {
+                        let lan_addrs = ep.lan_addrs_payload();
                         debuglog::log(&format!(
                             "lever remote: beat (will=offline, lan_addrs={:?})",
-                            ep.lan_addrs_payload()
+                            lan_addrs
                         ));
-                        let _ = client.control_beat().await;
+                        // The beat carries the will AND the bound endpoint's LAN
+                        // hints: lever's `controlBeatRequest` refuses a beat with
+                        // no will, and the LAN hints are what let a controller
+                        // discover this target's dial addresses. A beat that
+                        // fails to land has NO lease behind it, so the error is
+                        // logged rather than silently dropped — the next tick
+                        // retries.
+                        if let Err(e) = client
+                            .control_beat(&crate::lever::client::control::ControlBeatRequest {
+                                will: "offline".to_string(),
+                                lan_addrs,
+                            })
+                            .await
+                        {
+                            debuglog::log(&format!("lever remote: beat failed: {e}"));
+                        }
                     }
                 }
             }

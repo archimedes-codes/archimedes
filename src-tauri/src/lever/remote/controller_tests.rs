@@ -30,8 +30,12 @@ use std::sync::Arc;
 
 use serde_json::json;
 
-use super::{order_candidates, parse_sse_event, ActiveTargetState, RemoteTargetSummary};
+use super::{
+    order_candidates, parse_sse_event, summary_from_control_target, ActiveTargetState,
+    RemoteTargetSummary,
+};
 use crate::agent::{EventSink, PermissionOutcome};
+use crate::lever::client::control::ControlTarget;
 use crate::lever::remote::events::{RemoteEventBus, RemoteEventFrame, TeeEventSink};
 use crate::lever::remote::permission::RemoteDecision;
 
@@ -245,6 +249,75 @@ fn remote_target_summary_deserializes_camel_case() {
     assert_eq!(summary.device_id, "dev-1");
     assert_eq!(summary.lan_addrs, vec!["192.168.1.1:8080"]);
     assert!(!summary.is_self);
+}
+
+// ── ControlTarget -> RemoteTargetSummary mapping ────────────────────────────
+
+/// A lever `controlTargetResponse` JSON body with LAN hints deserializes into a
+/// [`ControlTarget`] and maps to a [`RemoteTargetSummary`] that CARRIES the
+/// hints — nothing is hardcoded to an empty vec.
+#[test]
+fn control_target_with_lan_hints_maps_to_summary() {
+    // lever's actual controlTargetResponse shape (handlers_control_presence.go).
+    let wire = json!({
+        "id": "dev_lan",
+        "name": "LAN Target",
+        "expires_at": "2026-12-15T10:00:45Z",
+        "will": "offline",
+        "lan_addrs": ["192.168.1.20:43210", "[fd00::1]:43210"]
+    });
+    let target: ControlTarget = serde_json::from_value(wire).expect("lever target response parses");
+    let summary = summary_from_control_target(target);
+    assert_eq!(summary.device_id, "dev_lan");
+    assert_eq!(summary.name, "LAN Target");
+    assert_eq!(
+        summary.lan_addrs,
+        vec![
+            "192.168.1.20:43210".to_string(),
+            "[fd00::1]:43210".to_string()
+        ],
+        "the LAN hints must reach the summary, not be replaced with Vec::new()"
+    );
+    assert_eq!(summary.will, "offline");
+    assert_eq!(summary.expires_at, "2026-12-15T10:00:45Z");
+    assert!(!summary.is_self);
+}
+
+/// A target response with no `lan_addrs` key (lever's `omitempty`) maps to an
+/// empty vec, and the legacy `label` key is accepted as a name alias.
+#[test]
+fn control_target_without_lan_hints_maps_with_defaults() {
+    let wire = json!({
+        "id": "dev_plain",
+        "label": "Legacy Label",
+        "expires_at": "2026-12-15T10:00:45Z",
+        "will": "busy"
+    });
+    let target: ControlTarget = serde_json::from_value(wire).expect("lever target response parses");
+    let summary = summary_from_control_target(target);
+    assert_eq!(summary.device_id, "dev_plain");
+    assert_eq!(
+        summary.name, "Legacy Label",
+        "the label alias fills the name"
+    );
+    assert!(summary.lan_addrs.is_empty(), "an absent lan_addrs is empty");
+    assert_eq!(summary.will, "busy");
+    assert_eq!(summary.expires_at, "2026-12-15T10:00:45Z");
+}
+
+/// When both `name` and `label` are present, `name` wins.
+#[test]
+fn control_target_name_prefers_over_label() {
+    let wire = json!({
+        "id": "dev_both",
+        "name": "Device Name",
+        "label": "Legacy Label",
+        "expires_at": "2026-12-15T10:00:45Z",
+        "will": "shutdown"
+    });
+    let target: ControlTarget = serde_json::from_value(wire).expect("lever target response parses");
+    let summary = summary_from_control_target(target);
+    assert_eq!(summary.name, "Device Name", "name is preferred over label");
 }
 
 // ── ActiveTargetState tests ─────────────────────────────────────────────────

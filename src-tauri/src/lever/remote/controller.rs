@@ -170,18 +170,20 @@ impl TargetDiscovery for LeverTargetDiscovery {
 
 /// Build a [`RemoteTargetSummary`] from a lever [`ControlTarget`].
 ///
-/// lever's `ControlTarget` carries `id` and an optional `label`; the LAN
-/// addresses and presence fields come from the target's own beat, which this
-/// version does not read — so `lan_addrs` is empty here and the connect dial
-/// reports "no addresses" rather than guessing. A future presence-beat reader
-/// fills `lan_addrs` from the beat payload.
+/// lever's `controlTargetResponse` carries `id`, `name`, `expires_at`, `will`,
+/// and the optional `lan_addrs` LAN hints — every field the summary needs. The
+/// name prefers lever's `name` (the device name resolved at the target's last
+/// beat) over the legacy `label` alias, and falls back to the id when neither
+/// is present. `lan_addrs`, `will` and `expires_at` come straight off the wire;
+/// nothing is hardcoded, so a target that declared LAN hints reaches the
+/// controller's dial list.
 fn summary_from_control_target(t: ControlTarget) -> RemoteTargetSummary {
     RemoteTargetSummary {
         device_id: t.id.clone(),
-        name: t.label.unwrap_or_else(|| t.id.clone()),
-        lan_addrs: Vec::new(),
-        will: String::new(),
-        expires_at: String::new(),
+        name: t.name.or(t.label).unwrap_or_else(|| t.id.clone()),
+        lan_addrs: t.lan_addrs,
+        will: t.will,
+        expires_at: t.expires_at,
         is_self: false,
     }
 }
@@ -406,8 +408,15 @@ impl RemoteController {
         })?;
 
         // Open the SSE stream on a NON-TIMEOUT client (connect timeout only).
+        // Redirects are REFUSED: a bearer token rides a redirect, and reqwest's
+        // default (`limited(10)`) would let a 30x from any host in the chain
+        // carry this device's credential somewhere the target did not name.
+        // lever and the LAN target never redirect an authenticated route, so
+        // refusing them costs nothing — the same policy
+        // [`crate::lever::client::http::build_streaming_client`] applies.
         let stream_client = reqwest::Client::builder()
             .connect_timeout(STREAM_CONNECT_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| format!("remote: could not build stream client: {e}"))?;
         let events_url = base_url

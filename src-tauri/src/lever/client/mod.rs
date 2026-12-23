@@ -58,7 +58,9 @@ pub mod types;
 #[cfg(test)]
 mod tests;
 
-pub use control::{ControlCommand, ControlTarget, RecentCommand};
+pub use control::{
+    ControlBeatRequest, ControlBeatResponse, ControlCommand, ControlTarget, RecentCommand,
+};
 pub use types::{
     CurrentDevice, LeverError, Manifest, NotificationKind, NotificationOutcome, PullPage,
     PushRecord, PushResult, SettingsRead, SettingsWrite, VaultPut, VaultRead, PAIRING_CODE_LEN,

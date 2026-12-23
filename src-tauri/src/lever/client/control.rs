@@ -13,7 +13,7 @@
 //!
 //! | method | route | answers |
 //! |---|---|---|
-//! | [`LeverClient::control_beat`] | `POST /v1/control/beat` | 204 |
+//! | [`LeverClient::control_beat`] | `POST /v1/control/beat` | 200 + `{"expires_at","will"}` |
 //! | [`LeverClient::control_release`] | `POST /v1/control/release` | 204 |
 //! | [`LeverClient::control_targets`] | `GET /v1/control/targets` | 200 |
 //! | [`LeverClient::control_open_stream`] | `GET /v1/control/stream` | 200 + `text/event-stream` |
@@ -70,12 +70,76 @@ pub struct RecentCommand {
 }
 
 /// One target the control plane can address.
+///
+/// lever's `controlTargetResponse` (`internal/server/handlers_control_presence.go`)
+/// carries `id`, `name`, `expires_at`, `will`, and the optional `lan_addrs` LAN
+/// hints. The `label`/`name` split is kept for compatibility with callers that
+/// read the older shape: `name` is lever's device name, and `label` is the
+/// alias some callers used before the field was renamed. Both deserialize; the
+/// mapping to [`super::super::remote::controller::RemoteTargetSummary`] prefers
+/// `name` over `label`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ControlTarget {
     /// The target's id, as the control plane names it.
     pub id: String,
     /// A human-readable label, if lever carries one.
+    ///
+    /// Accepted as an alias of lever's `name` field for older callers; the
+    /// discovery mapping prefers [`Self::name`].
+    #[serde(default)]
     pub label: Option<String>,
+    /// The device name lever resolved at the target's last beat.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The LAN-direct `host:port` hints the target declared at its last beat.
+    ///
+    /// Empty when the target declared none (the normal case for a target that
+    /// beat before the LAN tier existed). Deserialized from lever's optional
+    /// `lan_addrs` key, which `omitempty` leaves out entirely when empty.
+    #[serde(default)]
+    pub lan_addrs: Vec<String>,
+    /// What the target declared its disappearance means (`offline`, `busy`,
+    /// `shutdown`), as recorded verbatim from the three-member vocabulary.
+    #[serde(default)]
+    pub will: String,
+    /// When the target's presence lease stops being evidence, RFC 3339.
+    #[serde(default)]
+    pub expires_at: String,
+}
+
+/// The body of `POST /v1/control/beat`.
+///
+/// lever's `controlBeatRequest` carries the will and the optional LAN hints and
+/// NOTHING else — no `device_id` (the lease is keyed on the authenticated
+/// device), no `name` (lever takes it from `auth.Device.Name`), no `ttl` (the
+/// detection window is the deployment's). lever validates `will` against the
+/// closed vocabulary `offline`/`busy`/`shutdown` and each `lan_addrs` entry
+/// against the LAN-tier address policy (RFC1918 IPv4, IPv6 link-local
+/// `fe80::/10`, IPv6 ULA `fd00::/8`; at most 8 entries of at most 64 bytes).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ControlBeatRequest {
+    /// What this target's disappearance means — one of `offline`, `busy`,
+    /// `shutdown`.
+    pub will: String,
+    /// The target's own `host:port` hints for a LAN-direct data path.
+    ///
+    /// `skip_serializing_if` mirrors lever's `omitempty`: a target that has no
+    /// advertisable address beats with the key absent, which is the honest
+    /// statement and the shape lever's decoder accepts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lan_addrs: Vec<String>,
+}
+
+/// The body of `POST /v1/control/beat`'s 200 answer.
+///
+/// lever echoes the expiry the lease now carries and the will as recorded, so
+/// the target can schedule its next beat inside the window instead of guessing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ControlBeatResponse {
+    /// When the lease stops being evidence, RFC 3339.
+    pub expires_at: String,
+    /// The will as recorded, echoed back.
+    pub will: String,
 }
 
 /// The body of `POST /v1/control/commands`.
@@ -89,18 +153,31 @@ struct CommandRequest {
 impl LeverClient {
     // ── beat and release ─────────────────────────────────────────────────────
 
-    /// Send a control beat — **204, no body**.
+    /// Send a control beat — **200** with `{"expires_at","will"}`.
     ///
     /// A beat tells lever "this device is alive and holding the control plane".
     /// It is the keepalive half of the control plane: a device that stops beating
     /// is presumed gone, and its held control session is released.
     ///
-    /// The taxonomy: **204** `Ok(())` · **401** [`LeverError::Unauthenticated`] ·
-    /// **403** [`LeverError::Forbidden`] · **500** [`LeverError::Internal`] ·
-    /// **503** [`LeverError::Unavailable`]. No 400 — the route takes no body.
-    pub async fn control_beat(&self) -> Result<(), LeverError> {
+    /// The body is a [`ControlBeatRequest`]: lever's `controlBeatRequest` carries
+    /// the `will` (the closed vocabulary `offline`/`busy`/`shutdown`) and the
+    /// optional `lan_addrs` LAN-direct hints, and NOTHING else — lever's decoder
+    /// refuses an unknown key with 400, so no `device_id`, `name` or `ttl` may be
+    /// added. The 200 answer echoes the lease's new expiry and the will as
+    /// recorded, so the caller can schedule the next beat inside the window.
+    ///
+    /// The taxonomy: **200** `Ok(ControlBeatResponse)` · **400**
+    /// [`LeverError::BadRequest`] (a `will` outside the vocabulary or a malformed
+    /// `lan_addrs` entry) · **401** [`LeverError::Unauthenticated`] · **403**
+    /// [`LeverError::Forbidden`] · **500** [`LeverError::Internal`] · **503**
+    /// [`LeverError::Unavailable`].
+    pub async fn control_beat(
+        &self,
+        request: &ControlBeatRequest,
+    ) -> Result<ControlBeatResponse, LeverError> {
         let response = self
             .post(PATH_CONTROL_BEAT)
+            .json(request)
             .send()
             .await
             .map_err(LeverError::Transport)?;
@@ -109,13 +186,32 @@ impl LeverClient {
         let message = error_message(&body);
 
         match status {
-            StatusCode::NO_CONTENT => Ok(()),
+            StatusCode::OK => {
+                let parsed: ControlBeatResponse =
+                    serde_json::from_slice(&body).map_err(|e| malformed("control/beat", e))?;
+                Ok(parsed)
+            }
+            StatusCode::BAD_REQUEST => Err(LeverError::BadRequest { body: message }),
             StatusCode::UNAUTHORIZED => Err(LeverError::Unauthenticated { body: message }),
             StatusCode::FORBIDDEN => Err(LeverError::Forbidden { body: message }),
             StatusCode::INTERNAL_SERVER_ERROR => Err(LeverError::Internal { body: message }),
             StatusCode::SERVICE_UNAVAILABLE => Err(LeverError::Unavailable { body: message }),
             other => Err(unexpected(other, message)),
         }
+    }
+
+    /// Send a control beat with no LAN hints — **200** with the echo body.
+    ///
+    /// Compatibility wrapper over [`Self::control_beat`] for callers that only
+    /// need the keepalive: the `will` is still required (lever refuses a beat
+    /// with no will), but `lan_addrs` is omitted from the wire, which lever
+    /// accepts as the normal "no LAN hints" case.
+    pub async fn control_beat_will(&self, will: &str) -> Result<ControlBeatResponse, LeverError> {
+        self.control_beat(&ControlBeatRequest {
+            will: will.to_string(),
+            lan_addrs: Vec::new(),
+        })
+        .await
     }
 
     /// Release the control plane — **204, no body**.

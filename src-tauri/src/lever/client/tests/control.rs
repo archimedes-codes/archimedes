@@ -9,7 +9,7 @@
 
 use wiremock::{MockServer, ResponseTemplate};
 
-use super::super::control::{ControlCommand, ControlTarget, RecentCommand};
+use super::super::control::{ControlBeatRequest, ControlCommand, ControlTarget, RecentCommand};
 use super::super::http::{
     PATH_CONTROL_BEAT, PATH_CONTROL_COMMANDS, PATH_CONTROL_RECENT_COMMANDS, PATH_CONTROL_RELEASE,
     PATH_CONTROL_STREAM, PATH_CONTROL_TARGETS,
@@ -18,20 +18,28 @@ use super::super::types::LeverError;
 use super::support::StatusCase;
 use super::support::{client, error_body, header_value, mock, mount, TOKEN};
 
-/// A control beat answers **204** and sends the bearer credential.
+/// A control beat answers **200** and sends the bearer credential.
 #[tokio::test]
-async fn a_control_beat_answers_204_and_carries_the_bearer() {
+async fn a_control_beat_answers_200_and_carries_the_bearer() {
     let server = MockServer::start().await;
     mount(
-        mock(&server, "POST", PATH_CONTROL_BEAT).respond_with(ResponseTemplate::new(204)),
+        mock(&server, "POST", PATH_CONTROL_BEAT).respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "expires_at": "2026-12-15T10:00:45Z",
+                "will": "offline"
+            })),
+        ),
         &server,
     )
     .await;
 
     client(&server)
-        .control_beat()
+        .control_beat(&ControlBeatRequest {
+            will: "offline".to_string(),
+            lan_addrs: vec![],
+        })
         .await
-        .expect("a 204 is a beat accepted");
+        .expect("a 200 is a beat accepted");
 
     let requests = server
         .received_requests()
@@ -45,10 +53,86 @@ async fn a_control_beat_answers_204_and_carries_the_bearer() {
     );
 }
 
-/// A control beat's taxonomy: 401, 403, 500 and 503 each map to their variant.
+/// A control beat posts the will and the LAN hints as its JSON body.
+#[tokio::test]
+async fn a_control_beat_posts_will_and_lan_addrs() {
+    let server = MockServer::start().await;
+    mount(
+        mock(&server, "POST", PATH_CONTROL_BEAT).respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "expires_at": "2026-12-15T10:00:45Z",
+                "will": "offline"
+            })),
+        ),
+        &server,
+    )
+    .await;
+
+    let response = client(&server)
+        .control_beat(&ControlBeatRequest {
+            will: "offline".to_string(),
+            lan_addrs: vec![
+                "192.168.1.20:43210".to_string(),
+                "[fd00::1]:43210".to_string(),
+            ],
+        })
+        .await
+        .expect("a 200 is a beat accepted");
+    assert_eq!(response.will, "offline");
+    assert_eq!(response.expires_at, "2026-12-15T10:00:45Z");
+
+    let requests = server
+        .received_requests()
+        .await
+        .expect("requests were recorded");
+    assert_eq!(requests.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).expect("a JSON body");
+    assert_eq!(body["will"], "offline");
+    assert_eq!(
+        body["lan_addrs"],
+        serde_json::json!(["192.168.1.20:43210", "[fd00::1]:43210"]),
+        "the LAN hints must reach the wire"
+    );
+}
+
+/// A control beat with no LAN hints omits the key from the wire body.
+#[tokio::test]
+async fn a_control_beat_omits_empty_lan_addrs() {
+    let server = MockServer::start().await;
+    mount(
+        mock(&server, "POST", PATH_CONTROL_BEAT).respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "expires_at": "2026-12-15T10:00:45Z",
+                "will": "offline"
+            })),
+        ),
+        &server,
+    )
+    .await;
+
+    client(&server)
+        .control_beat_will("offline")
+        .await
+        .expect("a 200 is a beat accepted");
+
+    let requests = server
+        .received_requests()
+        .await
+        .expect("requests were recorded");
+    assert_eq!(requests.len(), 1);
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).expect("a JSON body");
+    assert_eq!(body["will"], "offline");
+    assert!(
+        body.get("lan_addrs").is_none(),
+        "an empty lan_addrs must be omitted, not sent as []"
+    );
+}
+
+/// A control beat's taxonomy: 400, 401, 403, 500 and 503 each map to their variant.
 #[tokio::test]
 async fn a_control_beat_maps_its_error_statuses() {
     let cases: &[StatusCase] = &[
+        (400, |e| matches!(e, LeverError::BadRequest { .. })),
         (401, |e| matches!(e, LeverError::Unauthenticated { .. })),
         (403, |e| matches!(e, LeverError::Forbidden { .. })),
         (500, |e| matches!(e, LeverError::Internal { .. })),
@@ -64,7 +148,10 @@ async fn a_control_beat_maps_its_error_statuses() {
         )
         .await;
         let error = client(&server)
-            .control_beat()
+            .control_beat(&ControlBeatRequest {
+                will: "offline".to_string(),
+                lan_addrs: vec![],
+            })
             .await
             .expect_err("an error status is an error");
         assert!(
@@ -106,6 +193,10 @@ async fn a_control_release_answers_204_and_maps_401() {
 }
 
 /// `GET /v1/control/targets` answers **200** with a `{"targets":[...]}` body.
+///
+/// The fixture mirrors lever's actual `controlTargetResponse`: `id`, `name`,
+/// `expires_at`, `will`, and the optional `lan_addrs` LAN hints. The legacy
+/// `label` key is still accepted as an alias of `name`.
 #[tokio::test]
 async fn control_targets_reads_the_targets_array() {
     let server = MockServer::start().await;
@@ -113,7 +204,13 @@ async fn control_targets_reads_the_targets_array() {
         mock(&server, "GET", PATH_CONTROL_TARGETS).respond_with(
             ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "targets": [
-                    { "id": "sess_1", "label": "Coding session" },
+                    {
+                        "id": "dev_1",
+                        "name": "Coding session",
+                        "expires_at": "2026-12-15T10:00:45Z",
+                        "will": "offline",
+                        "lan_addrs": ["192.168.1.20:43210", "[fd00::1]:43210"]
+                    },
                     { "id": "space_9", "label": null }
                 ]
             })),
@@ -129,11 +226,57 @@ async fn control_targets_reads_the_targets_array() {
     assert_eq!(
         targets[0],
         ControlTarget {
-            id: "sess_1".to_string(),
-            label: Some("Coding session".to_string()),
+            id: "dev_1".to_string(),
+            label: None,
+            name: Some("Coding session".to_string()),
+            lan_addrs: vec![
+                "192.168.1.20:43210".to_string(),
+                "[fd00::1]:43210".to_string()
+            ],
+            will: "offline".to_string(),
+            expires_at: "2026-12-15T10:00:45Z".to_string(),
         }
     );
     assert!(targets[1].label.is_none(), "a null label reads as None");
+    assert!(targets[1].name.is_none(), "an absent name reads as None");
+    assert!(
+        targets[1].lan_addrs.is_empty(),
+        "an absent lan_addrs reads as empty"
+    );
+    assert_eq!(targets[1].will, "", "an absent will reads as empty");
+}
+
+/// lever's `controlTargetResponse` with LAN hints reaches the typed target.
+#[tokio::test]
+async fn control_targets_reads_lever_lan_hints() {
+    let server = MockServer::start().await;
+    mount(
+        mock(&server, "GET", PATH_CONTROL_TARGETS).respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "targets": [
+                    {
+                        "id": "dev_lan",
+                        "name": "LAN Target",
+                        "expires_at": "2026-12-15T10:00:45Z",
+                        "will": "busy",
+                        "lan_addrs": ["10.0.0.5:8080"]
+                    }
+                ]
+            })),
+        ),
+        &server,
+    )
+    .await;
+    let targets = client(&server)
+        .control_targets()
+        .await
+        .expect("a 200 with targets parses");
+    assert_eq!(targets.len(), 1);
+    assert_eq!(targets[0].id, "dev_lan");
+    assert_eq!(targets[0].name.as_deref(), Some("LAN Target"));
+    assert_eq!(targets[0].will, "busy");
+    assert_eq!(targets[0].expires_at, "2026-12-15T10:00:45Z");
+    assert_eq!(targets[0].lan_addrs, vec!["10.0.0.5:8080".to_string()]);
 }
 
 /// `GET /v1/control/targets` with a body that contradicts its status is a
