@@ -46,7 +46,7 @@ use crate::commands::lever::LeverCredentialDir;
 use crate::lever::client::types::{LeverError, VaultRead};
 use crate::lever::crypto::VAULT_KEY_SIZE;
 use crate::lever::store;
-use crate::lever::sync::{run, run_once, SyncError, Trigger};
+use crate::lever::sync::{run, run_once, NoopSyncEventSink, SyncError, SyncEventSink, Trigger};
 use crate::storage::Db;
 
 /// Which pass the user asked for — the two words `lever_sync_now`'s `mode` argument
@@ -326,7 +326,23 @@ pub trait SyncDriver: Send + Sync + 'static {
 /// RUNTIME, so a command that drove the engine directly would have hit the second one on
 /// every call, so the driver builds a runtime of its OWN and blocks on that — a fresh
 /// scheduler with no context to refuse — rather than blocking on the ambient one.
-pub struct HttpDriver;
+pub struct HttpDriver {
+    sink: Arc<dyn SyncEventSink>,
+}
+
+impl Default for HttpDriver {
+    fn default() -> Self {
+        Self {
+            sink: Arc::new(NoopSyncEventSink),
+        }
+    }
+}
+
+impl HttpDriver {
+    pub fn with_sink(sink: Arc<dyn SyncEventSink>) -> Self {
+        Self { sink }
+    }
+}
 
 impl SyncDriver for HttpDriver {
     fn run(
@@ -367,6 +383,9 @@ impl SyncDriver for HttpDriver {
                 .await
                 .map_err(LeverSyncError::from)
         })?;
+        if let Some(event) = outcome.applied_event.clone() {
+            self.sink.emit_applied(event);
+        }
         // ⚠ THE ONE LINE THIS FILE WRITES ABOUT A PASS. It carries the MODE and the
         // COUNTS and NOT the key, the blob, the password or a single record id.
         debuglog::log(&format!(
@@ -425,6 +444,7 @@ impl SyncDriver for HttpDriver {
 ///    error variant and no field of [`LeverSyncOutcome`] can hold it.
 #[tauri::command]
 pub async fn lever_sync_now(
+    app: tauri::AppHandle,
     state: tauri::State<'_, Arc<LeverCredentialDir>>,
     db: tauri::State<'_, Arc<Db>>,
     mode: String,
@@ -436,7 +456,11 @@ pub async fn lever_sync_now(
     let credential_dir = state.0.clone();
     let db = db.inner().clone();
     sync_now_body(&credential_dir, &db, mode, |mode| {
-        HttpDriver.run(mode, &credential_dir, &db)
+        HttpDriver::with_sink(crate::lever::sync::events::tauri_sink(&app)).run(
+            mode,
+            &credential_dir,
+            &db,
+        )
     })
 }
 

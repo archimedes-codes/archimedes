@@ -2,6 +2,8 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { boardWriteTick, subscribeBoardWrite } from "../store/boardWriteSignal";
 import { type SessionsState, useSessions } from "../store/sessions";
 import { useTasks } from "../store/tasks";
+import { useWorkflowGraph } from "../store/workflowGraph";
+import { listenLeverSyncApplied } from "../lib/tauri";
 
 /**
  * Re-read the **Task board** when this Space goes **stale** — the repaint gap §2 item 3
@@ -10,12 +12,10 @@ import { useTasks } from "../store/tasks";
  *
  * ## Two triggers, one read
  *
- * There is no task/board Tauri event, and this adds none — the desktop emits
- * `interactive-request`, `permission-request` and `window-state-changed` plus the
- * session/interactive/subagent frames, and a new one would be a Rust change on a
- * branch that is TypeScript-only by design. **That conclusion stands unchanged: this
- * file listens to two things the frontend already has and introduces no event.** The
- * two:
+ * Alongside the frontend signals below, `lever-sync-applied` reports corpus writes
+ * from background and manual Lever syncs. The board-write tick and turn settle still
+ * cover local edits; the sync event covers changes another device pulled into SQLite.
+ * The two local triggers are:
  *
  *  1. **The board-write tick** (`store/boardWriteSignal`) — raised from the batched
  *     `session-update` seam when a board verb's TERMINAL frame lands, so a card the
@@ -271,6 +271,31 @@ export function useTaskBoardAutoRefresh(spacePath: string | null): void {
       clearTimeout(pending.id);
       timer.current = null;
     }
+  }, [spacePath]);
+
+  useEffect(() => {
+    if (spacePath === null) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const subscription = listenLeverSyncApplied?.((payload) => {
+      if (disposed) return;
+      if (payload.spacePaths.length > 0 && !payload.spacePaths.includes(spacePath)) return;
+      if (payload.tasks) void useTasks.getState().refresh(spacePath).catch(() => undefined);
+      if (payload.workflows) {
+        void useWorkflowGraph.getState().load(spacePath).catch(() => undefined);
+      }
+    });
+    void Promise.resolve(subscription)
+      .then((cleanup) => {
+        const dispose = cleanup ?? (() => undefined);
+        if (disposed) dispose();
+        else unlisten = dispose;
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, [spacePath]);
 
   // Unmount: no read for a surface nobody is looking at. This is the line that keeps

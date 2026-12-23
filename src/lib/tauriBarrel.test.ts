@@ -521,6 +521,7 @@ const TAURI_PUBLIC_API = [
   "LeverStatus",
   "LeverUnlockOutcome",
   "LeverUnlockErrorKind",
+  "LeverSyncAppliedPayload",
   "listAgentDefinitionReports",
   "listAgentDefinitionsForSpace",
   "listCompletionEntries",
@@ -534,6 +535,7 @@ const TAURI_PUBLIC_API = [
   // traffics in, `AttentionAlertSoundPayload`, is TYPE-ONLY and lives in
   // `TAURI_PUBLIC_API` only (the `AccessRule`/`AccessDirection` precedent).
   "listenAttentionAlertSound",
+  "listenLeverSyncApplied",
   "listenInteractiveEvent",
   "listenInteractiveRequest",
   "listenInteractiveRequestClose",
@@ -948,6 +950,7 @@ const TAURI_RUNTIME_API = [
   // traffics in, `AttentionAlertSoundPayload`, is TYPE-ONLY and lives in
   // `TAURI_PUBLIC_API` only (the `AccessRule`/`AccessDirection` precedent).
   "listenAttentionAlertSound",
+  "listenLeverSyncApplied",
   "listenInteractiveEvent",
   "listenInteractiveRequest",
   "listenInteractiveRequestClose",

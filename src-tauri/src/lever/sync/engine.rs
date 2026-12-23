@@ -30,6 +30,7 @@ use crate::storage::{ApplyWrite, Db};
 use super::apply::apply_pulled;
 use super::batch::{PushBatch, SealedRecord, DEFAULT_PUSH_BUDGET};
 use super::cursor::{Page, PullSummary, DEFAULT_PULL_LIMIT_BYTES};
+use super::events::{merge_cycle_event, DrainParkOutcome, LeverSyncApplied};
 use super::seal::{fresh_nonce, open_payload, CorpusRow, SealError};
 use super::walk;
 use super::{into_push_records, now_millis, SyncError, CORPUS_PAGE_ROWS};
@@ -86,6 +87,19 @@ pub struct SyncCycle {
     pub cursor: i64,
     /// How many pull requests the cycle spent.
     pub pages: usize,
+    /// The Spaces whose rows were applied or deleted, deduplicated.
+    pub affected_spaces: Vec<String>,
+    /// Whether a Task, TaskArtifact or Stage changed (the Tasks board's domains).
+    pub tasks_changed: bool,
+    /// Whether a Stage, WorkflowAction or WorkflowEdge changed (the canvas's domains).
+    pub workflows_changed: bool,
+}
+
+impl SyncCycle {
+    /// Merge one cycle's applied-event payload into this cycle's accumulator.
+    pub fn merge_applied_event(&mut self, event: LeverSyncApplied) {
+        merge_cycle_event(self, event);
+    }
 }
 
 /// What sealing ONE dirty row for the push answered — and THE REASON IS THE POINT, because
@@ -321,7 +335,11 @@ impl<'a> SyncEngine<'a> {
     pub async fn sync_once(&self) -> Result<SyncCycle, SyncError> {
         // (1) THE PARK, FIRST. Every cycle, before anything else.
         let mut cycle = SyncCycle::default();
-        cycle.parked_drained += self.drain_park().await?;
+        let drained = self.drain_park_tracked().await?;
+        cycle.parked_drained += drained.applied;
+        if let Some(event) = drained.applied_event {
+            cycle.merge_applied_event(event);
+        }
         // (2) THE DIRTY SET. ONE page is sealed and pushed; the ids that landed are
         // cleared, and a push that failed leaves them dirty for the next cycle.
         //
@@ -486,6 +504,16 @@ impl<'a> SyncEngine<'a> {
                 cycle.deleted += outcome.deleted;
                 cycle.skipped += outcome.skipped;
                 cycle.refused += outcome.refused;
+                if let Some(event) = outcome.applied_event() {
+                    cycle.merge_applied_event(event);
+                }
+                for space in outcome.affected_spaces {
+                    if !cycle.affected_spaces.contains(&space) {
+                        cycle.affected_spaces.push(space);
+                    }
+                }
+                cycle.tasks_changed |= outcome.tasks_changed;
+                cycle.workflows_changed |= outcome.workflows_changed;
                 cycle.conflicts.extend(outcome.conflicts);
                 Ok(outcome.applied)
             })
@@ -706,14 +734,21 @@ impl<'a> SyncEngine<'a> {
     /// parent, it is a record this build cannot read at all, and retrying it every cycle
     /// would be a permanent cost with no path to success.
     pub async fn drain_park(&self) -> Result<usize, SyncError> {
+        Ok(self.drain_park_tracked().await?.applied)
+    }
+
+    /// Drain the park and report both the applied count and the UI event payload.
+    pub async fn drain_park_tracked(&self) -> Result<DrainParkOutcome, SyncError> {
+        let mut outcome = DrainParkOutcome::default();
         let parked = self.db.take_parked()?;
         if parked.is_empty() {
-            return Ok(0);
+            return Ok(outcome);
         }
         // THE RE-OPENED ROWS GO BACK THROUGH `apply_pulled`, which is the same path a
         // fresh page takes — so a drained record lands with the same kind order, the same
         // never-write columns and the same conflict rule as one that arrived today.
         let mut applied = 0usize;
+        let mut event = super::events::LeverSyncApplied::default();
         for (record_id, kind, payload) in parked {
             if !super::apply::is_synced_kind(kind) {
                 // LEGACY CODING-SESSION ROW: cleared via `clear_parked` without
@@ -853,6 +888,7 @@ impl<'a> SyncEngine<'a> {
             match write {
                 Ok(ApplyWrite::Written { .. }) => {
                     applied += 1;
+                    event.note_change(self.db, opened.kind, Some(&cells), None, Some(&record_id));
                     self.db.clear_parked(&[record_id.as_str()])?;
                 }
                 Ok(ApplyWrite::Conflict { .. }) => {
@@ -863,7 +899,10 @@ impl<'a> SyncEngine<'a> {
                 // SPENT rather than parked: there is no row to write into and waiting for a
                 // parent again can never succeed. Cleared, which is what a `RowGone` answer
                 // means everywhere else in this file.
+                // A delete can change the UI even though the drain's public count tracks only
+                // written rows. Record it for the event without changing `applied`.
                 Ok(ApplyWrite::Deleted { .. }) => {
+                    event.note_change(self.db, opened.kind, Some(&cells), None, Some(&record_id));
                     self.db.clear_parked(&[record_id.as_str()])?;
                 }
                 Ok(ApplyWrite::Parked) => {
@@ -911,7 +950,9 @@ impl<'a> SyncEngine<'a> {
         // APPLIED", so this is the count that word means. A row that was REFUSED, DROPPED or
         // cleared because its local row is gone is not an application either, and it is not
         // counted here: the count is the `Written` arm and nothing else.
-        Ok(applied)
+        outcome.applied = applied;
+        outcome.applied_event = (outcome.applied > 0 || event.has_changes()).then_some(event);
+        Ok(outcome)
     }
 
     /// Walk the three corpus tables, keyset-paged, ONE PAGE AT A TIME — see [`walk`].

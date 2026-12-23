@@ -47,6 +47,7 @@ use crate::lever::crypto::VAULT_KEY_SIZE;
 use crate::lever::schema::RecordKind;
 use crate::storage::{ApplyWrite, Db};
 
+use super::events::LeverSyncApplied;
 use super::seal::{open_payload, SealError};
 use super::SyncError;
 
@@ -101,6 +102,44 @@ pub struct ApplyOutcome {
     /// Records whose local row was NEWER, as `record_id`s. The local row was kept and
     /// marked dirty, so the local version goes back out on the next push.
     pub conflicts: Vec<String>,
+    /// The Spaces whose rows were applied or deleted, deduplicated.
+    pub affected_spaces: Vec<String>,
+    /// Whether a Task, TaskArtifact or Stage changed (the Tasks board's domains).
+    pub tasks_changed: bool,
+    /// Whether a Stage, WorkflowAction or WorkflowEdge changed (the canvas's domains).
+    pub workflows_changed: bool,
+}
+
+impl ApplyOutcome {
+    /// Record one applied or deleted row for the UI refresh event.
+    pub fn note_change(
+        &mut self,
+        db: &Db,
+        kind: RecordKind,
+        cells: Option<&[(String, serde_json::Value)]>,
+        space_path: Option<&str>,
+        record_id: Option<&str>,
+    ) {
+        let mut event = LeverSyncApplied::default();
+        event.note_change(db, kind, cells, space_path, record_id);
+        for space in event.space_paths {
+            if !self.affected_spaces.contains(&space) {
+                self.affected_spaces.push(space);
+            }
+        }
+        self.tasks_changed |= event.tasks;
+        self.workflows_changed |= event.workflows;
+    }
+
+    /// The payload handed to a `SyncEventSink` after a non-empty cycle.
+    pub fn applied_event(&self) -> Option<LeverSyncApplied> {
+        let event = LeverSyncApplied {
+            space_paths: self.affected_spaces.clone(),
+            tasks: self.tasks_changed,
+            workflows: self.workflows_changed,
+        };
+        (self.applied > 0 || self.deleted > 0).then_some(event)
+    }
 }
 
 /// Apply `records`, in KIND ORDER, to `db`.
@@ -192,6 +231,13 @@ pub fn apply_pulled(
                         outcome.deleted += 1;
                         outcome.deleted_records.push(record_id.clone());
                         acknowledged.push(record_id);
+                        outcome.note_change(
+                            db,
+                            kind,
+                            None,
+                            space_path.as_deref(),
+                            Some(&record.record_id),
+                        );
                         // A Workflows v2 tombstone's `space_path` was captured BEFORE
                         // the delete ran (the record id carries no path), so the Space's
                         // stage mirrors can be re-synced once the kind loop finishes —
@@ -261,6 +307,7 @@ pub fn apply_pulled(
                 Ok(ApplyWrite::Written { .. }) => {
                     outcome.applied += 1;
                     acknowledged.push(row.record_id.clone());
+                    outcome.note_change(db, row.kind, Some(&row.cells), None, Some(&row.record_id));
                     // A Workflows v2 row that landed carries its `space_path` in the
                     // row cells — collect it for the mirror resync below.
                     if matches!(
@@ -290,6 +337,13 @@ pub fn apply_pulled(
                     outcome.deleted += 1;
                     outcome.deleted_records.push(record_id.clone());
                     acknowledged.push(record_id);
+                    outcome.note_change(
+                        db,
+                        row.kind,
+                        Some(&row.cells),
+                        space_path.as_deref(),
+                        Some(&row.record_id),
+                    );
                     if let Some(space) = space_path {
                         if matches!(
                             row.kind,
@@ -799,6 +853,12 @@ fn seal_reason(error: SealError) -> String {
 #[cfg(test)]
 #[path = "tests/apply.rs"]
 mod apply_tests;
+
+// The applied-event payload has its own subject and fixtures, keeping the write-back
+// test file below the test-class gate while preserving the same apply_pulled coverage.
+#[cfg(test)]
+#[path = "tests/apply_events.rs"]
+mod apply_event_tests;
 
 // THE READ SIDE OF THE TOMBSTONE IS ITS OWN CHILD, on ADR 0113's subject rule and for the
 // same reason `tests/seal.rs` and `tests/apply.rs` are: the DELETE arm is six kinds, both

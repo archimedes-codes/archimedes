@@ -601,6 +601,7 @@ export {
 } from "./tauri/commands/workflowV2";
 
 export {
+  listenLeverSyncApplied,
   listenSessionUpdate,
   listenSessionClosed,
   listenSessionStalled,
@@ -622,3 +623,4 @@ export {
   // `tauriBarrel.test.ts`, as the wrapper above does.
   listenAttentionAlertSound,
 } from "./tauri/events";
+export type { LeverSyncAppliedPayload } from "./tauri/events";

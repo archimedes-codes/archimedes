@@ -95,7 +95,7 @@ use crate::config::load_settings;
 use crate::lever::client::http::LeverClient;
 use crate::lever::settings::{Outcome, SettingsSync};
 use crate::lever::store;
-use crate::lever::sync::Trigger;
+use crate::lever::sync::{NoopSyncEventSink, SyncEventSink, Trigger};
 
 /// How often the loop wakes: the PULL half's interval, and also the cadence at which a
 /// local change is noticed (see the module doc's trigger section).
@@ -346,6 +346,8 @@ pub struct SyncLoop {
     /// [`with_credential_dir`] — the lesson `notify.rs`'s header records: **a path
     /// argument removes a race; a lock only schedules it.**
     credential_dir: std::path::PathBuf,
+    /// Where a completed corpus cycle reports its UI refresh payload.
+    sink: Arc<dyn SyncEventSink>,
 }
 
 impl SyncLoop {
@@ -360,7 +362,14 @@ impl SyncLoop {
             // — the value is pinned equal to it by
             // `the_default_credential_dir_is_what_credential_path_reads`.
             credential_dir: store::credential_dir().unwrap_or_default(),
+            sink: Arc::new(NoopSyncEventSink),
         }
+    }
+
+    /// A loop with an explicit sink for applied corpus changes.
+    pub fn with_sink(mut self, sink: Arc<dyn SyncEventSink>) -> Self {
+        self.sink = sink;
+        self
     }
 
     /// Override WHERE the loop reads the credential from — the test seam.
@@ -581,7 +590,12 @@ impl SyncLoop {
         match crate::lever::sync::run_once(&self.db, client, owner_hint, vault_key, Trigger::Cycle)
             .await
         {
-            Ok(outcome) => Some(outcome),
+            Ok(outcome) => {
+                if let Some(event) = outcome.applied_event.clone() {
+                    self.sink.emit_applied(event);
+                }
+                Some(outcome)
+            }
             Err(error) => {
                 // ⚠ NO MODAL AND NO FAILURE COUNT: the cycle is best-effort on this path,
                 // and `run`'s own comment says why — the backoff belongs to the settings
@@ -645,16 +659,28 @@ pub fn install(
     config_dir: std::path::PathBuf,
     db: Arc<crate::storage::Db>,
 ) -> Result<tokio::task::JoinHandle<()>, String> {
-    let handle = spawn_on_runtime(loop_runtime(), sync_loop_for(config_dir, db))
-        // ⚠ THE SENTENCE IS WRITTEN HERE AND ONCE, and it names BOTH probes rather than
-        // the current one alone: the old sentence ("no tokio runtime is current") was
-        // true of every production start, because the setup thread never has a current
-        // runtime — which is how a declined loop shipped as a working feature.
-        .ok_or_else(|| {
-            "no tokio runtime is current and Tauri's async runtime has no handle to spawn on, \
-             so the loop cannot be started"
-                .to_string()
-        })?;
+    install_with_sink(config_dir, db, Arc::new(NoopSyncEventSink))
+}
+
+/// Install the loop with a sink for `lever-sync-applied` events.
+pub fn install_with_sink(
+    config_dir: std::path::PathBuf,
+    db: Arc<crate::storage::Db>,
+    sink: Arc<dyn SyncEventSink>,
+) -> Result<tokio::task::JoinHandle<()>, String> {
+    let handle = spawn_on_runtime(
+        loop_runtime(),
+        sync_loop_for(config_dir, db).with_sink(sink),
+    )
+    // ⚠ THE SENTENCE IS WRITTEN HERE AND ONCE, and it names BOTH probes rather than
+    // the current one alone: the old sentence ("no tokio runtime is current") was
+    // true of every production start, because the setup thread never has a current
+    // runtime — which is how a declined loop shipped as a working feature.
+    .ok_or_else(|| {
+        "no tokio runtime is current and Tauri's async runtime has no handle to spawn on, \
+              so the loop cannot be started"
+            .to_string()
+    })?;
     // ⚠ THE WITNESS IS A TEST-ONLY SEAM and it exists so a test can prove the handle it
     // was handed really carries a running task: `run` never returns, so a finished
     // handle means the spawn never happened, and that is the one question a test cannot
@@ -664,6 +690,19 @@ pub fn install(
     #[cfg(test)]
     witness::assert_a_task_is_running(&handle);
     Ok(handle)
+}
+
+/// Install the production loop with the Tauri event sink.
+pub fn install_tauri<R: tauri::Runtime>(
+    config_dir: std::path::PathBuf,
+    db: Arc<crate::storage::Db>,
+    app: &tauri::App<R>,
+) -> Result<tokio::task::JoinHandle<()>, String> {
+    install_with_sink(
+        config_dir,
+        db,
+        crate::lever::sync::events::tauri_sink(app.handle()),
+    )
 }
 
 /// The loop, built from a config dir — the half [`install`] and the tests share, so

@@ -35,7 +35,9 @@ use crate::lever::client::http::LeverClient;
 use crate::lever::crypto;
 use crate::lever::schema::RecordKind;
 use crate::lever::sync::engine::SyncEngine;
+use crate::lever::sync::events::LeverSyncApplied;
 use crate::lever::sync::seal::{open_payload, CorpusRow};
+use crate::lever::sync::Trigger;
 use crate::storage::Db;
 use base64::Engine as _;
 
@@ -60,6 +62,13 @@ async fn idle_server() -> MockServer {
         .and(path("/v1/sync/records"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "records": [],
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/sync/records"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "records": [], "next_cursor": 0, "truncated": false,
         })))
         .mount(&server)
         .await;
@@ -174,6 +183,57 @@ async fn a_legacy_parked_session_row_is_cleared_without_applying() {
         db.session("drain_legacy").expect("reads").is_none(),
         "and no session row was written"
     );
+}
+
+#[tokio::test]
+async fn a_parked_task_drain_reports_its_space_and_task_domain() {
+    let (_dir, db) = fresh();
+    let key = test_key();
+    park_a_sealed_task(&db, &key, "tsk_drain_event");
+    let server = idle_server().await;
+    let lever = LeverClient::new(
+        Url::parse(&server.uri()).expect("a wiremock URI is a URL"),
+        "lever_dev_test-device-token-not-a-real-credential-00".to_string(),
+    );
+    let engine = SyncEngine::new(&db, &lever, USER, key);
+
+    let drained = engine
+        .drain_park_tracked()
+        .await
+        .expect("the tracked drain runs");
+    assert_eq!(drained.applied, 1, "the parked task applied");
+    assert_eq!(db.parked_count().expect("reads"), 0, "the park drained");
+    assert_eq!(
+        drained.applied_event,
+        Some(LeverSyncApplied {
+            space_paths: vec![SPACE.to_string()],
+            tasks: true,
+            workflows: false,
+        })
+    );
+    assert!(db.get_task("tsk_drain_event").expect("reads").is_some());
+
+    park_a_sealed_task(&db, &key, "tsk_drain_event_cycle");
+    let outcome = crate::lever::sync::run_once(&db, &lever, USER, key, Trigger::Cycle)
+        .await
+        .expect("the cycle runs");
+    assert_eq!(outcome.applied, 0, "the drain is counted separately");
+    assert_eq!(
+        outcome.applied_event,
+        Some(LeverSyncApplied {
+            space_paths: vec![SPACE.to_string()],
+            tasks: true,
+            workflows: false,
+        }),
+        "a park-only cycle still reaches the UI"
+    );
+
+    let cycle = engine.sync_once().await.expect("the cycle runs");
+    assert_eq!(cycle.parked_drained, 0, "the park was already drained");
+    assert_eq!(cycle.applied, 0, "an empty cycle applied nothing");
+    assert_eq!(cycle.deleted, 0, "an empty cycle deleted nothing");
+    assert!(cycle.affected_spaces.is_empty());
+    assert!(!cycle.tasks_changed && !cycle.workflows_changed);
 }
 
 /// ⚠ THE CAP ARM RETIRES THE ROW AND DOES NOT DELETE IT — and the NEXT drain neither

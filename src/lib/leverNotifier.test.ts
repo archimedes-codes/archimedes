@@ -460,8 +460,8 @@ describe("the command is reached only through the barrel", () => {
     // ⚠ THE LIST IS SORTED, and the sort is `.sort()` AND NOT "the order they appear
     // in `tauri.ts`": `Object.keys` is in insertion order, so a later export in that
     // file would otherwise make this assertion order-dependent. The list is CLOSED: it
-    // holds the pairing, enrolment, status, unlock, notification, and trigger wrappers,
-    // and nothing beyond them.
+    // holds the pairing, enrolment, status, unlock, notification, trigger wrappers,
+    // and the sync-applied event listener, and nothing beyond them.
     expect(Object.keys(barrel).filter((k) => /lever/i.test(k)).sort()).toEqual([
       "leverEnrol",
       "leverNotify",
@@ -469,6 +469,7 @@ describe("the command is reached only through the barrel", () => {
       "leverStatus",
       "leverSyncNow",
       "leverUnlock",
+      "listenLeverSyncApplied",
     ]);
     // …and the name this file imported at the top IS that runtime value, so the
     // import is the barrel's and not a second path to the same function.
