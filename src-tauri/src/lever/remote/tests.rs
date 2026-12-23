@@ -457,25 +457,8 @@ async fn every_remote_route_refuses_a_missing_bearer_before_the_handler() {
     let (base, server) = spawn_router(state).await;
     let client = reqwest::Client::new();
 
-    for (method, path, body) in [
-        (reqwest::Method::GET, "/remote/v1/spaces", None),
-        (
-            reqwest::Method::POST,
-            "/remote/v1/sessions/start",
-            Some(json!({ "cwd": "/tmp" })),
-        ),
-        (
-            reqwest::Method::POST,
-            "/remote/v1/permissions/request-1",
-            Some(json!({ "sessionId": "session-1", "decision": "allow" })),
-        ),
-        (reqwest::Method::GET, "/remote/v1/events", None),
-    ] {
-        let mut request = client.request(method, format!("{base}{path}"));
-        if let Some(body) = body {
-            request = request.json(&body);
-        }
-        let response = request.send().await.expect("request sent");
+    for (method, path, body) in remote_route_cases() {
+        let response = send_route_case(&client, &base, method, path, body).await;
         assert_eq!(
             response.status(),
             reqwest::StatusCode::UNAUTHORIZED,
@@ -486,19 +469,26 @@ async fn every_remote_route_refuses_a_missing_bearer_before_the_handler() {
 }
 
 #[tokio::test]
-async fn the_control_gate_refuses_even_a_verified_bearer() {
+async fn the_control_gate_refuses_even_a_verified_bearer_on_every_route() {
     let lever = wiremock::MockServer::start().await;
     allow_router_requests(&lever).await;
     let (state, _sink, _directory) = router_state(&lever, false).await;
     let (base, server) = spawn_router(state).await;
+    let client = reqwest::Client::new();
 
-    let response = reqwest::Client::new()
-        .get(format!("{base}/remote/v1/spaces"))
-        .header("Authorization", "Bearer caller-token")
-        .send()
-        .await
-        .expect("request sent");
-    assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+    for (method, path, body) in remote_route_cases() {
+        let mut request = client.request(method, format!("{base}{path}"));
+        request = request.header("Authorization", "Bearer caller-token");
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.expect("request sent");
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::FORBIDDEN,
+            "{path} must be refused while the control gate is off"
+        );
+    }
     assert_eq!(
         lever
             .received_requests()
@@ -506,7 +496,7 @@ async fn the_control_gate_refuses_even_a_verified_bearer() {
             .expect("recorded requests")
             .len(),
         0,
-        "gate runs first"
+        "the gate runs before bearer verification on every route"
     );
     server.abort();
 }
@@ -531,6 +521,88 @@ async fn a_same_user_bearer_reaches_the_real_read_route() {
             .await
             .expect("json body"),
         json!([])
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn history_route_honours_limit_and_before_id_paging() {
+    let lever = wiremock::MockServer::start().await;
+    allow_router_requests(&lever).await;
+    let (state, _sink, _directory) = router_state(&lever, true).await;
+    let db = state.db.clone();
+    db.record_session(&crate::types::SessionInfo {
+        session_id: "paged-session".to_string(),
+        cwd: std::path::PathBuf::from("/tmp"),
+        capabilities: json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("session fixture");
+    db.record_messages_batch(&[
+        ("paged-session", "agent-text", Some("m0"), "{}"),
+        ("paged-session", "agent-text", Some("m1"), "{}"),
+        ("paged-session", "agent-text", Some("m2"), "{}"),
+        ("paged-session", "agent-text", Some("m3"), "{}"),
+        ("paged-session", "agent-text", Some("m4"), "{}"),
+    ])
+    .expect("message fixtures");
+    let (base, server) = spawn_router(state).await;
+    let client = reqwest::Client::new();
+
+    let first: crate::commands::history::HistoryPage = client
+        .get(format!(
+            "{base}/remote/v1/sessions/paged-session/history?limit=2"
+        ))
+        .header("Authorization", "Bearer caller-token")
+        .send()
+        .await
+        .expect("first history page")
+        .error_for_status()
+        .expect("first page succeeds")
+        .json()
+        .await
+        .expect("first page JSON");
+    assert_eq!(first.rows.len(), 2, "the route applies `limit=2`");
+    assert!(first.has_more, "older rows remain after the first page");
+    let cursor = first.rows[0].id;
+
+    let second: crate::commands::history::HistoryPage = client
+        .get(format!(
+            "{base}/remote/v1/sessions/paged-session/history?limit=2&before_id={cursor}"
+        ))
+        .header("Authorization", "Bearer caller-token")
+        .send()
+        .await
+        .expect("second history page")
+        .error_for_status()
+        .expect("second page succeeds")
+        .json()
+        .await
+        .expect("second page JSON");
+    assert_eq!(
+        second.rows.len(),
+        2,
+        "the older page also honours the limit"
+    );
+    assert!(
+        second.rows.iter().all(|row| row.id < cursor),
+        "`before_id` selects strictly older rows"
+    );
+    assert!(
+        first.rows.iter().all(|first_row| second
+            .rows
+            .iter()
+            .all(|second_row| second_row.id != first_row.id)),
+        "the two pages do not overlap"
+    );
+    assert!(
+        second.todos.is_none(),
+        "a cursor page omits first-page todos"
     );
     server.abort();
 }
@@ -802,94 +874,12 @@ fn recorded_permission_responses(directory: &std::path::Path) -> Vec<serde_json:
         .collect()
 }
 
-#[tokio::test]
-async fn disconnect_cancels_the_real_acp_permission_through_session_manager() {
-    let lever = wiremock::MockServer::start().await;
-    allow_router_requests(&lever).await;
-    let directory = tempfile::tempdir().expect("ACP temp dir");
-    let bus = RemoteEventBus::new();
-    let (sessions, session_id, db, sink, bus) = start_acp_session(directory.path(), bus).await;
-    let state = acp_router_state(&lever, directory.path(), sessions.clone(), db, sink, bus);
-    let tracker = state.tracker.clone();
-    let (base, server) = spawn_router(state).await;
+use self::router::{remote_route_cases, send_route_case};
 
-    let response = reqwest::Client::new()
-        .get(format!("{base}/remote/v1/events"))
-        .header("Authorization", "Bearer caller-token")
-        .send()
-        .await
-        .expect("SSE response");
-    assert_eq!(response.status(), reqwest::StatusCode::OK);
+#[cfg(test)]
+#[path = "tests/router.rs"]
+mod router;
 
-    let prompt_sessions = sessions.clone();
-    let prompt_session_id = session_id.clone();
-    let prompt_task = tokio::spawn(async move {
-        prompt_sessions
-            .send_prompt(&prompt_session_id, "run the mutating tool".to_string())
-            .await
-    });
-
-    let mut body = response.bytes_stream();
-    let mut received = String::new();
-    while !received.contains("permission-request") {
-        let chunk = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            futures_util::StreamExt::next(&mut body),
-        )
-        .await
-        .expect("permission frame arrives")
-        .expect("SSE chunk")
-        .expect("SSE chunk bytes");
-        received.push_str(&String::from_utf8_lossy(&chunk));
-    }
-    assert!(received.contains(&session_id));
-    assert!(received.contains("acp-perm-"));
-
-    // A response for an unknown id must not release the real request's claim.
-    let failed_answer = reqwest::Client::new()
-        .post(format!("{base}/remote/v1/permissions/not-the-request"))
-        .header("Authorization", "Bearer caller-token")
-        .json(&json!({ "sessionId": session_id, "decision": "allow" }))
-        .send()
-        .await
-        .expect("failed answer sent");
-    assert_eq!(failed_answer.status(), reqwest::StatusCode::BAD_REQUEST);
-    assert_eq!(tracker.stream_count(), 1, "the real claim remains owned");
-
-    drop(body);
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let responses = recorded_permission_responses(directory.path());
-            if responses.iter().any(|response| {
-                response
-                    .get("result")
-                    .and_then(|result| result.get("outcome"))
-                    .and_then(|outcome| outcome.get("outcome"))
-                    .and_then(serde_json::Value::as_str)
-                    == Some("cancelled")
-            }) {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-    })
-    .await
-    .expect("disconnect delivers cancelled to the ACP session");
-
-    let responses = recorded_permission_responses(directory.path());
-    assert_eq!(responses.len(), 1, "only the real request is answered");
-    assert_eq!(
-        responses[0]["result"]["outcome"]["outcome"],
-        json!("cancelled")
-    );
-    assert_eq!(
-        prompt_task
-            .await
-            .expect("prompt task")
-            .expect("prompt stop reason"),
-        crate::agent::StopReason::Cancelled,
-        "the ACP prompt resolves with the exact cancelled outcome"
-    );
-    let _ = sessions.close_session(&session_id).await;
-    server.abort();
-}
+#[cfg(test)]
+#[path = "tests/acp.rs"]
+mod acp_tests;

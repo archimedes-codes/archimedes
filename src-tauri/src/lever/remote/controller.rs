@@ -35,7 +35,7 @@
 //! webview) and stops there — no bus echo, no loop.
 
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -207,30 +207,68 @@ pub enum ActiveTarget {
     Remote(Box<RemoteController>),
 }
 
+/// The lifecycle state protected by one mutex. `operation` is incremented for
+/// every connect/disconnect request, and `connecting` names the operation whose
+/// network work is still in flight. A reader that ends during a replacement
+/// records its drop instead of emitting an event that could clear the new target.
+struct Lifecycle {
+    target: ActiveTarget,
+    operation: u64,
+    connecting: Option<u64>,
+    /// Number of controllers ever installed. The legacy device-only
+    /// `mark_disconnected` API is valid only for the first one; later readers
+    /// must use the connection-id-checked path.
+    installed_count: u64,
+}
+
 /// The managed state wrapper. Commands take `State<Arc<ActiveTargetState>>`.
+///
+/// All lifecycle transitions use the same mutex. Connect reserves an operation
+/// before discovery/network I/O; installation rechecks that operation while
+/// holding the mutex. Thus a disconnect or a newer connect invalidates a late
+/// result, and a reader cannot complete between installation and notification.
 pub struct ActiveTargetState {
-    inner: Mutex<ActiveTarget>,
+    lifecycle: Mutex<Lifecycle>,
+    next_connection: AtomicU64,
 }
 
 impl ActiveTargetState {
     /// A fresh state, Local.
     pub fn new() -> Self {
         Self {
-            inner: Mutex::new(ActiveTarget::Local),
+            lifecycle: Mutex::new(Lifecycle {
+                target: ActiveTarget::Local,
+                operation: 0,
+                connecting: None,
+                installed_count: 0,
+            }),
+            next_connection: AtomicU64::new(1),
         }
+    }
+
+    /// Refuse a local mutation while this device is proxying a Remote target.
+    ///
+    /// The target's route table intentionally does not mount policy or local
+    /// registry writes. Commands call this before touching their local `Db`;
+    /// Local returns `Ok(())` and is otherwise unchanged.
+    pub fn ensure_local(&self, command: &str) -> Result<(), String> {
+        if self.is_remote() {
+            return Err(format!(
+                "R1/read-only: {command} is not available on a remote target; \
+                 disconnect to mutate this device's local data"
+            ));
+        }
+        Ok(())
     }
 
     /// Whether a remote target is currently connected.
     pub fn is_remote(&self) -> bool {
-        matches!(
-            &*self.inner.lock().unwrap_or_else(|p| p.into_inner()),
-            ActiveTarget::Remote(_)
-        )
+        matches!(&self.lock().target, ActiveTarget::Remote(_))
     }
 
     /// The connected controller, when Remote. `None` when Local.
     pub fn controller(&self) -> Option<RemoteController> {
-        match &*self.inner.lock().unwrap_or_else(|p| p.into_inner()) {
+        match &self.lock().target {
             ActiveTarget::Local => None,
             ActiveTarget::Remote(c) => Some(c.as_ref().clone()),
         }
@@ -238,82 +276,185 @@ impl ActiveTargetState {
 
     /// The connected target's summary, when Remote.
     pub fn active_summary(&self) -> Option<RemoteTargetSummary> {
-        match &*self.inner.lock().unwrap_or_else(|p| p.into_inner()) {
+        match &self.lock().target {
             ActiveTarget::Local => None,
             ActiveTarget::Remote(c) => Some(c.summary.clone()),
         }
     }
 
-    /// Connect to `target`. Dials the candidate addresses, opens the SSE
-    /// stream, spawns the reader, and flips the state to Remote.
+    fn lock(&self) -> std::sync::MutexGuard<'_, Lifecycle> {
+        self.lifecycle.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Reserve the next connect operation epoch before discovery/network I/O.
+    pub(crate) fn begin_connect(&self) -> u64 {
+        let mut lifecycle = self.lock();
+        lifecycle.operation += 1;
+        let operation = lifecycle.operation;
+        lifecycle.connecting = Some(operation);
+        operation
+    }
+
+    /// Connect to `target`, install its controller, and start its SSE reader.
     ///
-    /// Takes `self: &Arc<Self>` so the SSE reader can hold a weak reference
-    /// back to the state (to mark it disconnected when the stream drops)
-    /// without creating a reference cycle.
-    ///
-    /// The `sink` MUST be the `TeeEventSink` (managed as `Arc<TeeEventSink>`
-    /// by lib.rs) — the SSE bridge needs `emit_local_only`, which is not on
-    /// the `EventSink` trait.
-    pub async fn connect(
+    /// Reservation is deliberately eager: this is a regular function returning
+    /// a future, so creating the future (without polling it) also invalidates
+    /// an earlier disconnect. The async block only performs dialing and
+    /// installation; all existing `.connect(...).await` call sites are unchanged.
+    pub fn connect(
         self: &Arc<Self>,
         target: RemoteTargetSummary,
         credential: LeverCredential,
         sink: Arc<TeeEventSink>,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send {
+        let operation = self.begin_connect();
+        let state = self.clone();
+        async move {
+            state
+                .connect_with_operation(target, credential, sink, operation)
+                .await
+        }
+    }
+
+    /// Connect using an epoch reserved before the command's discovery phase.
+    pub(crate) async fn connect_with_operation(
+        self: &Arc<Self>,
+        target: RemoteTargetSummary,
+        credential: LeverCredential,
+        sink: Arc<TeeEventSink>,
+        operation: u64,
     ) -> Result<(), String> {
-        let (controller, response) =
-            RemoteController::connect(target, credential, sink.clone()).await?;
+        let (mut controller, response) =
+            match RemoteController::connect(target, credential, sink.clone()).await {
+                Ok(connected) => connected,
+                Err(error) => {
+                    self.connect_failed(operation);
+                    return Err(error);
+                }
+            };
+        let connection_id = self.next_connection.fetch_add(1, Ordering::SeqCst);
+        controller.connection_id = connection_id;
         let state_weak = Arc::downgrade(self);
         let device_id = controller.summary.device_id.clone();
         let connected = controller.connected.clone();
-        let reader_handle = tokio::spawn(read_sse_stream(
-            response, sink, connected, device_id, state_weak,
-        ));
-        *controller.reader.lock().unwrap_or_else(|p| p.into_inner()) = Some(reader_handle);
-        *self.inner.lock().unwrap_or_else(|p| p.into_inner()) =
-            ActiveTarget::Remote(Box::new(controller));
+
+        let previous = {
+            let mut lifecycle = self.lock();
+            if lifecycle.operation != operation || lifecycle.connecting != Some(operation) {
+                drop(lifecycle);
+                controller.shutdown();
+                return Err(
+                    "remote: connect superseded by disconnect or another connect".to_string(),
+                );
+            }
+            let previous = std::mem::replace(
+                &mut lifecycle.target,
+                ActiveTarget::Remote(Box::new(controller.clone())),
+            );
+            lifecycle.installed_count += 1;
+            // Spawn while holding the lifecycle mutex. An immediate EOF then
+            // either completes this exact connection or observes a newer one.
+            let reader_handle = tokio::spawn(read_sse_stream(
+                response,
+                sink,
+                connected,
+                device_id,
+                connection_id,
+                state_weak,
+            ));
+            *controller.reader.lock().unwrap_or_else(|p| p.into_inner()) = Some(reader_handle);
+            lifecycle.connecting = None;
+            previous
+        };
+        if let ActiveTarget::Remote(old) = previous {
+            // A successful replacement is an intentional handoff, not a
+            // disconnect notification. The renderer treats that event as a
+            // request to return to Local, which would clear the new target.
+            old.discard_pending_disconnect();
+            old.shutdown();
+        }
         Ok(())
+    }
+
+    /// Resolve a failed or cancelled connect without disturbing a newer
+    /// operation. If the previous target's reader ended during this attempt,
+    /// its deferred real drop is emitted exactly once and the state returns to
+    /// Local. Otherwise the previous target remains installed.
+    pub(crate) fn connect_failed(&self, operation: u64) {
+        let mut lifecycle = self.lock();
+        if lifecycle.operation != operation || lifecycle.connecting != Some(operation) {
+            return;
+        }
+        lifecycle.connecting = None;
+        let current = match &lifecycle.target {
+            ActiveTarget::Remote(controller) if !controller.connected.load(Ordering::SeqCst) => {
+                Some(controller.clone())
+            }
+            _ => None,
+        };
+        if let Some(controller) = current {
+            if let Some(reason) = controller.take_pending_disconnect() {
+                lifecycle.operation += 1;
+                lifecycle.target = ActiveTarget::Local;
+                controller.shutdown();
+                controller.emit_disconnect(&reason);
+            }
+        }
     }
 
     /// Disconnect from the remote target, if any, and reset to Local.
     ///
-    /// Aborts the SSE reader (which closes the TCP connection, triggering the
-    /// Target's R2 guard) and emits a clean disconnect notice.
+    /// The operation increment invalidates an in-flight connect. Removing the
+    /// installed controller, aborting its reader, and emitting its one notice
+    /// happen under the lifecycle mutex, so no stale reader can follow them.
     pub fn disconnect(&self) {
-        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if let ActiveTarget::Remote(controller) = &*guard {
+        let mut lifecycle = self.lock();
+        lifecycle.operation += 1;
+        lifecycle.connecting = None;
+        let previous = std::mem::replace(&mut lifecycle.target, ActiveTarget::Local);
+        if let ActiveTarget::Remote(controller) = previous {
             controller.shutdown();
-            if let Some(sink) = controller.sink_inner() {
-                sink.emit_local_only(
-                    DISCONNECTED_EVENT,
-                    serde_json::json!({
-                        "deviceId": controller.summary.device_id,
-                        "reason": "disconnected by user",
-                    }),
-                );
-            }
+            controller.emit_disconnect("disconnected by user");
         }
-        *guard = ActiveTarget::Local;
     }
 
     /// Mark the state disconnected (called by the SSE reader when the stream
-    /// drops). Flips Remote → Local and emits the disconnect notice.
+    /// drops). The connection id makes a stale reader a no-op.
+    ///
+    /// The device-only form is retained for compatibility with the original
+    /// Rust API. It is safe only while this is the first and only connection
+    /// ever installed; after a replacement it is deliberately a no-op because
+    /// a stale device id could otherwise clear the newer target.
     pub fn mark_disconnected(&self, device_id: &str, reason: &str) {
-        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        if let ActiveTarget::Remote(controller) = &*guard {
-            if controller.summary.device_id == device_id {
-                controller.shutdown();
-                if let Some(sink) = controller.sink_inner() {
-                    sink.emit_local_only(
-                        DISCONNECTED_EVENT,
-                        serde_json::json!({
-                            "deviceId": device_id,
-                            "reason": reason,
-                        }),
-                    );
-                }
-                *guard = ActiveTarget::Local;
+        self.mark_disconnected_for(0, device_id, reason);
+    }
+
+    /// Mark one particular connection disconnected. `connection_id == 0` is
+    /// the compatibility form used by callers that do not have an id.
+    fn mark_disconnected_for(&self, connection_id: u64, device_id: &str, reason: &str) {
+        let mut lifecycle = self.lock();
+        let current = match &lifecycle.target {
+            ActiveTarget::Remote(controller)
+                if controller.summary.device_id == device_id
+                    && ((connection_id == 0 && lifecycle.installed_count == 1)
+                        || (connection_id != 0 && controller.connection_id == connection_id)) =>
+            {
+                controller.clone()
             }
+            _ => return,
+        };
+        if lifecycle.connecting.is_some() {
+            // A replacement connect is in flight. Record the real drop on the
+            // old controller; successful installation suppresses this stale
+            // device event, and a failed connect resolves it exactly once.
+            current.record_pending_disconnect(reason);
+            return;
         }
+        lifecycle.operation += 1;
+        lifecycle.connecting = None;
+        lifecycle.target = ActiveTarget::Local;
+        current.shutdown();
+        current.emit_disconnect(reason);
     }
 }
 
@@ -332,6 +473,9 @@ impl Default for ActiveTargetState {
 pub struct RemoteController {
     /// The target this controller is connected to.
     pub summary: RemoteTargetSummary,
+    /// The identity of this installed connection. A reader carries the same
+    /// value so it cannot mark a later connection disconnected.
+    connection_id: u64,
     /// The base URL the controller dialed (`http://<chosen-addr>`).
     base_url: Url,
     /// The bearer token (this install's own lever token).
@@ -344,6 +488,12 @@ pub struct RemoteController {
     /// `disconnect` can emit the disconnect notice through the same
     /// local-only path.
     sink: Arc<TeeEventSink>,
+    /// Set by the first disconnect path for this exact connection. This is
+    /// what makes natural EOF and explicit disconnect idempotent with each
+    /// other, including when their tasks race.
+    disconnect_notified: Arc<AtomicBool>,
+    /// Natural EOF received while a replacement connect is in flight.
+    pending_disconnect: Arc<Mutex<Option<String>>>,
 }
 
 impl RemoteController {
@@ -437,11 +587,14 @@ impl RemoteController {
 
         let controller = Self {
             summary: target,
+            connection_id: 0,
             base_url,
             token: credential.token,
             reader: Arc::new(Mutex::new(None)),
             connected: Arc::new(AtomicBool::new(true)),
             sink,
+            disconnect_notified: Arc::new(AtomicBool::new(false)),
+            pending_disconnect: Arc::new(Mutex::new(None)),
         };
         Ok((controller, response))
     }
@@ -474,6 +627,47 @@ impl RemoteController {
     /// Whether the controller is still connected.
     pub fn is_connected(&self) -> bool {
         self.connected.load(Ordering::SeqCst)
+    }
+
+    /// Record a natural drop that arrived while a replacement connect was in
+    /// flight. The connect path either suppresses it or resolves it on failure.
+    fn record_pending_disconnect(&self, reason: &str) {
+        *self
+            .pending_disconnect
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(reason.to_string());
+    }
+
+    /// Discard a deferred old-target event after a successful replacement.
+    fn discard_pending_disconnect(&self) {
+        self.pending_disconnect
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+    }
+
+    /// Take the deferred reason so a failed connect can emit it exactly once.
+    fn take_pending_disconnect(&self) -> Option<String> {
+        self.pending_disconnect
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+    }
+
+    /// Emit the notice for a connection that has actually left the active
+    /// target. The controller's `disconnect_notified` flag makes repeated
+    /// reader/disconnect paths idempotent.
+    fn emit_disconnect(&self, reason: &str) {
+        if self.disconnect_notified.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.sink.emit_local_only(
+            DISCONNECTED_EVENT,
+            serde_json::json!({
+                "deviceId": self.summary.device_id,
+                "reason": reason,
+            }),
+        );
     }
 
     /// A GET to a target route, returning the raw JSON body.
@@ -604,13 +798,16 @@ fn order_candidates(addrs: &[String]) -> Vec<String> {
 }
 
 /// Read the SSE stream to the end, forwarding every frame through
-/// `emit_local_only`. On drop/error, emit `remote-target-disconnected` and
-/// mark the state disconnected via the weak reference.
+/// `emit_local_only`. On drop/error, ask the state to mark this exact
+/// connection disconnected. The reader does not emit directly: only the
+/// Remote-to-Local transition in `ActiveTargetState` does, so an explicit
+/// disconnect and a natural EOF cannot both emit the event.
 async fn read_sse_stream(
     response: reqwest::Response,
     sink: Arc<TeeEventSink>,
     connected: Arc<AtomicBool>,
     device_id: String,
+    connection_id: u64,
     state_weak: std::sync::Weak<ActiveTargetState>,
 ) {
     use futures_util::StreamExt;
@@ -638,18 +835,11 @@ async fn read_sse_stream(
         }
     }
     connected.store(false, Ordering::SeqCst);
-    // Emit the disconnect notice through the local-only path (no bus echo).
-    sink.emit_local_only(
-        DISCONNECTED_EVENT,
-        serde_json::json!({
-            "deviceId": device_id,
-            "reason": reason,
-        }),
-    );
-    // If the state is still held somewhere, mark it disconnected so the
-    // command proxy falls back to Local.
+    // The state transition owns the one disconnect notice. If this reader is
+    // stale (explicit disconnect or a newer connection), the match fails and
+    // neither the state nor the event bus is touched.
     if let Some(state) = state_weak.upgrade() {
-        state.mark_disconnected(&device_id, &reason);
+        state.mark_disconnected_for(connection_id, &device_id, &reason);
     }
     debuglog::log(&format!(
         "lever remote: SSE stream to {device_id} closed ({reason})"

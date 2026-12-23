@@ -99,25 +99,39 @@ pub async fn remote_connect(
     credential_dir: State<'_, Arc<crate::commands::lever::LeverCredentialDir>>,
     device_id: String,
 ) -> Result<(), RemoteError> {
-    // Load the credential.
-    let cred =
-        store::load(&store::credential_path_in(&credential_dir.0)).ok_or(RemoteError::NotPaired)?;
-
-    // Find the target by device id.
-    let discovery = LeverTargetDiscovery::new(credential_dir.0.clone());
-    let targets = discovery.list_targets().await.map_err(RemoteError::Other)?;
-    let target = targets
-        .into_iter()
-        .find(|t| t.device_id == device_id)
-        .ok_or_else(|| RemoteError::Other(format!("remote: target {device_id} not found")))?;
-
-    // Connect. The state's `connect` takes `&Arc<Self>` so the SSE reader can
-    // hold a weak reference back.
+    // Reserve the operation before discovery. A disconnect during discovery
+    // invalidates this request, so its late result cannot install a stale
+    // Remote after the user asked for Local.
+    let operation = state.inner().begin_connect();
     let state_arc = state.inner().clone();
-    state_arc
-        .connect(target, cred, sink.inner().clone())
-        .await
-        .map_err(RemoteError::Other)
+    let sink_arc = sink.inner().clone();
+    let credential_dir_arc = credential_dir.0.clone();
+    let result = async move {
+        // Load the credential.
+        let cred = store::load(&store::credential_path_in(&credential_dir_arc))
+            .ok_or(RemoteError::NotPaired)?;
+
+        // Find the target by device id.
+        let discovery = LeverTargetDiscovery::new(credential_dir_arc);
+        let targets = discovery.list_targets().await.map_err(RemoteError::Other)?;
+        let target = targets
+            .into_iter()
+            .find(|t| t.device_id == device_id)
+            .ok_or_else(|| RemoteError::Other(format!("remote: target {device_id} not found")))?;
+
+        state_arc
+            .connect_with_operation(target, cred, sink_arc, operation)
+            .await
+            .map_err(RemoteError::Other)
+    }
+    .await;
+    if result.is_err() {
+        // Discovery and lookup errors happen before `connect_with_operation`
+        // can clear its reservation. The failure path is idempotent if the
+        // connect method already resolved it.
+        state.inner().connect_failed(operation);
+    }
+    result
 }
 
 /// Disconnect from the remote target and reset to Local.

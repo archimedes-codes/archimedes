@@ -128,6 +128,138 @@ where
     addr
 }
 
+/// Spawn a target whose event stream remains open until the client drops it.
+/// This is used for explicit-disconnect and stale-reader tests, where a
+/// naturally finished stream would make the test vacuous.
+async fn spawn_holding_target() -> std::net::SocketAddr {
+    use axum::response::sse::Sse;
+    use axum::routing::get;
+    use axum::Router;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("loopback bind");
+    let addr = listener.local_addr().expect("local addr");
+    let app = Router::new()
+        .route("/remote/v1/spaces", get(|| async { axum::Json(json!([])) }))
+        .route(
+            "/remote/v1/events",
+            get(|| async {
+                Sse::new(futures_util::stream::pending::<
+                    Result<axum::response::sse::Event, std::convert::Infallible>,
+                >())
+            }),
+        );
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    addr
+}
+
+/// Spawn a target whose SSE stream ends only after `release_stream` is
+/// notified. The probe answers immediately so the controller can be installed
+/// before the test releases the stream.
+async fn spawn_stream_gated_target() -> (std::net::SocketAddr, Arc<tokio::sync::Notify>) {
+    use axum::response::sse::{Event, Sse};
+    use axum::routing::get;
+    use axum::Router;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("loopback bind");
+    let addr = listener.local_addr().expect("local addr");
+    let release = Arc::new(tokio::sync::Notify::new());
+    let stream_release = release.clone();
+    let app = Router::new()
+        .route("/remote/v1/spaces", get(|| async { axum::Json(json!([])) }))
+        .route(
+            "/remote/v1/events",
+            get(move || {
+                let release = stream_release.clone();
+                async move {
+                    let stream = futures_util::stream::once(async move {
+                        release.notified().await;
+                        Ok::<_, std::convert::Infallible>(Event::default().data("{}"))
+                    });
+                    Sse::new(stream)
+                }
+            }),
+        );
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (addr, release)
+}
+
+/// Spawn a target whose probe is gated. `probe_started` tells the test that
+/// the replacement dial is in flight; `release_probe` then answers with
+/// `status`. The event stream remains pending for the successful case.
+async fn spawn_gated_probe_target(
+    status: axum::http::StatusCode,
+) -> (
+    std::net::SocketAddr,
+    Arc<tokio::sync::Notify>,
+    Arc<tokio::sync::Notify>,
+) {
+    use axum::response::sse::Sse;
+    use axum::routing::get;
+    use axum::Router;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("loopback bind");
+    let addr = listener.local_addr().expect("local addr");
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let probe_started = started.clone();
+    let probe_release = release.clone();
+    let app = Router::new()
+        .route(
+            "/remote/v1/spaces",
+            get(move || {
+                let started = probe_started.clone();
+                let release = probe_release.clone();
+                async move {
+                    started.notify_one();
+                    release.notified().await;
+                    (status, axum::Json(json!([])))
+                }
+            }),
+        )
+        .route(
+            "/remote/v1/events",
+            get(|| async {
+                Sse::new(futures_util::stream::pending::<
+                    Result<axum::response::sse::Event, std::convert::Infallible>,
+                >())
+            }),
+        );
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (addr, started, release)
+}
+
+/// Wait until the old reader has recorded its deferred natural drop. This
+/// makes the replacement race deterministic instead of relying on a sleep.
+async fn wait_for_deferred_drop(controller: &super::RemoteController) {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let pending = controller
+                .pending_disconnect
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_some();
+            if pending {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("old reader records its drop while replacement is in flight");
+}
+
 // ── Pure function tests: candidate ordering ─────────────────────────────────
 
 #[test]
@@ -720,14 +852,58 @@ async fn sse_stream_drop_emits_disconnected_and_marks_state() {
         "state must fall back to Local when the SSE stream drops"
     );
 
-    // A `remote-target-disconnected` event must have reached the sink.
+    // A `remote-target-disconnected` event must have reached the sink exactly
+    // once: the reader and the state transition share one notification path.
     let seen = recorder.seen();
-    assert!(
-        seen.iter().any(|(k, _)| k == "remote-target-disconnected"),
-        "disconnected event reached the sink, got: {seen:?}"
+    let disconnected: Vec<_> = seen
+        .iter()
+        .filter(|(kind, _)| kind == "remote-target-disconnected")
+        .collect();
+    assert_eq!(
+        disconnected.len(),
+        1,
+        "natural EOF emits one disconnect, got: {seen:?}"
     );
+    assert_eq!(disconnected[0].1["deviceId"], "loopback-target");
+}
+
+#[tokio::test]
+async fn explicit_disconnect_emits_exactly_once_and_stops_the_reader() {
+    // A pending SSE body keeps the connection alive until the explicit
+    // disconnect, so this test cannot pass because of a natural EOF race.
+    let addr = spawn_holding_target().await;
+    let recorder = Arc::new(StdRecorder::default());
+    let bus = RemoteEventBus::new();
+    let tee = Arc::new(TeeEventSink::new(recorder.clone(), bus));
+    let state = Arc::new(ActiveTargetState::new());
+    state
+        .connect(loopback_target(addr), dummy_credential(), tee)
+        .await
+        .expect("connect succeeds");
+    let controller = state.controller().expect("controller present");
+
+    state.disconnect();
+    state.disconnect();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    assert!(!state.is_remote());
+    assert!(!controller.is_connected(), "the reader was shut down");
+    let disconnected: Vec<_> = recorder
+        .seen()
+        .into_iter()
+        .filter(|(kind, _)| kind == "remote-target-disconnected")
+        .collect();
+    assert_eq!(
+        disconnected.len(),
+        1,
+        "explicit disconnect emits once, even when repeated"
+    );
+    assert_eq!(disconnected[0].1["reason"], "disconnected by user");
 }
 
 // The test tree is declared here and not in a sibling: a child module may not
 // declare a sibling's module, and `controller_tests.rs` is the mirror of this
 // production file. `#[cfg(test)]` keeps it out of every non-test build.
+#[cfg(test)]
+#[path = "controller_tests/tests/lifecycle.rs"]
+mod lifecycle_tests;

@@ -93,11 +93,9 @@ pub async fn delete_space(
     active: State<'_, Arc<ActiveTargetState>>,
     path: String,
 ) -> Result<(), SpacesError> {
-    if active.is_remote() {
-        return Err(SpacesError::Other(
-            "R1/read-only: delete_space is not available on a remote target".to_string(),
-        ));
-    }
+    active
+        .ensure_local("delete_space")
+        .map_err(SpacesError::Other)?;
     state
         .delete_space(&path)
         .map_err(|e| SpacesError::Database(e.to_string()))
@@ -114,8 +112,12 @@ pub async fn delete_space(
 #[tauri::command]
 pub async fn reorder_spaces(
     state: State<'_, Arc<Db>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     paths: Vec<String>,
 ) -> Result<(), SpacesError> {
+    active
+        .ensure_local("reorder_spaces")
+        .map_err(SpacesError::Other)?;
     reorder_space_rows(&state, &paths).map_err(|e| SpacesError::Database(e.to_string()))
 }
 
@@ -141,11 +143,9 @@ pub async fn set_space_trusted(
     path: String,
     trusted: bool,
 ) -> Result<(), SpacesError> {
-    if active.is_remote() {
-        return Err(SpacesError::Other(
-            "R1/read-only: set_space_trusted is not available on a remote target".to_string(),
-        ));
-    }
+    active
+        .ensure_local("set_space_trusted")
+        .map_err(SpacesError::Other)?;
     // `Db::set_space_trusted` canonicalizes the path (blocking disk I/O) via
     // `space_key` in `storage/db/seams.rs`, so the whole `Db` call runs on a worker
     // thread — the SAME `tauri::async_runtime::spawn_blocking` the file rule in

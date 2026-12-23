@@ -225,15 +225,29 @@ async fn recency(State(state): State<ServerState>) -> impl IntoResponse {
     }
 }
 
-/// `GET /remote/v1/sessions/{id}/history`.
-async fn history(State(state): State<ServerState>, Path(id): Path<String>) -> impl IntoResponse {
+/// `GET /remote/v1/sessions/{id}/history?limit=...&before_id=...`.
+async fn history(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+    axum::extract::Query(query): axum::extract::Query<HistoryQuery>,
+) -> impl IntoResponse {
     if !gate(&state) {
         return forbidden();
     }
-    match crate::commands::history::history_page(&state.db, &id, None, None) {
+    match crate::commands::history::history_page(&state.db, &id, query.limit, query.before_id) {
         Ok(page) => Json(serde_json::to_value(page).unwrap_or(Value::Null)).into_response(),
         Err(e) => internal(&e.to_string()),
     }
+}
+
+/// The cursor and page size accepted by the history route.
+///
+/// These names deliberately match the frontend's `load_history` arguments:
+/// `limit` bounds each page and `before_id` selects the strictly older page.
+#[derive(Debug, Deserialize)]
+struct HistoryQuery {
+    limit: Option<u32>,
+    before_id: Option<i64>,
 }
 
 /// `POST /remote/v1/sessions/start` — `{cwd}`.

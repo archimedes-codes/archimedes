@@ -210,6 +210,7 @@ pub async fn load_history(
 pub async fn set_session_archived(
     state: State<'_, Arc<Db>>,
     batched: State<'_, Arc<BatchingPersistence>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     // The crate's `test_*`-named accessor, deliberately NOT `#[cfg(test)]`-gated
     // for exactly this kind of consumer. It is the only public per-session
     // liveness predicate that needs no edit inside `agent/session/`: `SessionState`'s
@@ -221,6 +222,9 @@ pub async fn set_session_archived(
     session_id: String,
     archived: bool,
 ) -> Result<bool, HistoryError> {
+    active
+        .ensure_local("set_session_archived")
+        .map_err(HistoryError::Io)?;
     set_session_archived_core(
         state.inner().as_ref(),
         batched.inner().as_ref(),
@@ -306,8 +310,12 @@ pub(crate) fn set_session_archived_core(
 pub async fn delete_session(
     state: State<'_, Arc<Db>>,
     batched: State<'_, Arc<BatchingPersistence>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     session_id: String,
 ) -> Result<(), HistoryError> {
+    active
+        .ensure_local("delete_session")
+        .map_err(HistoryError::Io)?;
     delete_session_core(
         state.inner().as_ref(),
         batched.inner().as_ref(),
@@ -528,8 +536,12 @@ pub(crate) fn session_recency_rows_filtered(
 #[tauri::command]
 pub async fn reorder_sessions(
     state: State<'_, Arc<Db>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     ids: Vec<String>,
 ) -> Result<(), HistoryError> {
+    active
+        .ensure_local("reorder_sessions")
+        .map_err(HistoryError::Io)?;
     reorder_session_rows(&state, &ids).map_err(HistoryError::from)
 }
 
