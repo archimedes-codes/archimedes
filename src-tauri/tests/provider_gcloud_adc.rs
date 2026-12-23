@@ -85,8 +85,12 @@ fn remove_env(key: &'static str) -> RestoreEnv {
 /// exchanges must own them. `ENV_LOCK` serialises against every sibling that
 /// installs an override or mutates the ADC env; the guard restores on panic.
 struct AdcSerial {
-    _lock: std::sync::MutexGuard<'static, ()>,
+    // Drop the override BEFORE releasing `ENV_LOCK` (fields drop in declaration
+    // order). Restoring the previous override after the lock is released lets a
+    // sibling install its own override and then have this guard overwrite it,
+    // which can turn a sibling's ADC mint into `None`.
     _override: gcloud::TestAdcOverrideGuard,
+    _lock: std::sync::MutexGuard<'static, ()>,
 }
 
 /// Take the ADC flow's globals for one test, with NO ADC file installed (the
@@ -99,7 +103,7 @@ fn adc_serial() -> AdcSerial {
         adc_file: AdcFileSource::Explicit(None),
         token_endpoint: None,
     });
-    AdcSerial { _lock, _override }
+    AdcSerial { _override, _lock }
 }
 
 /// A scratch `authorized_user` ADC file with a UNIQUE refresh token, so its cache
