@@ -262,6 +262,16 @@ rquickjs = { version = "0.14.0", features = ["futures", "parallel"] }
 # unchanged, so the lockfile does not re-resolve. The dev-dependency entry is
 # GONE (a crate listed in both is redundant; `[dependencies]` covers tests).
 tempfile = "3"
+# The Target LAN HTTP+SSE server (remote-switcher Task 3): the opt-in
+# controller-facing axum server. `default-features = false` keeps the graph
+# lean — the routes this module declares need no `json` extractor feature
+# beyond the default `http1`/`tokio` pair, and `tokio` is already a direct
+# dependency with `net`/`rt`/`macros`/`time` enabled above. axum 0.8 is the
+# current line and shares `hyper 1.x` / `tower 0.5` / `http-body 1.x` with
+# the crates already resolved in `Cargo.lock` (tauri 2.12.2 pulls the same
+# generation), so the resolve adds `axum`, `axum-core` and `axum-macros`
+# and moves nothing else.
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query"] }
 # The lever vault crypto (`src/lever/crypto.rs`): AES-256-GCM for the record seal,
 # and PBKDF2-HMAC-SHA256 for the vault key. EXACTLY TWO LINES, and the second one
 # carries the reason there is no third: `pbkdf2`'s `hmac` feature is what pulls

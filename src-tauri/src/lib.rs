@@ -1016,6 +1016,11 @@ pub fn run() {
             // against the file the UI is writing on every tick. `state` is the same
             // handle `app.manage(db)` stored above and the retention loop is given.
             let lever_db = app.state::<Arc<Db>>().inner().clone();
+            // THE TARGET LAN PRESENCE LOOP (Task 3): setup lives in the remote
+            // module so lib.rs stays within its size baseline. Err = "no loop".
+            if let Err(r) = lever::remote::install_presence(app) {
+                crate::agent::debuglog::log(&format!("lever remote: not started ({r})"));
+            }
             if let Err(reason) = lever::sync_loop::install(lever_config_dir, lever_db) {
                 crate::agent::debuglog::log(&format!(
                     "lever sync: not started ({reason}) — the app is unaffected"

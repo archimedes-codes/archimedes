@@ -1,8 +1,8 @@
-//! The lever control plane's LOCAL event path.
+//! The lever control plane's LOCAL event path and its Target LAN server.
 //!
 //! This module is the desktop side of lever's control plane (ADR 0012's push
-//! channel carries control sessions, not settings). It has TWO halves, and they
-//! are deliberately separate:
+//! channel carries control sessions, not settings). It has THREE halves, and
+//! they are deliberately separate:
 //!
 //! * [`RemoteEventFrame`] — one frame of the remote event stream, the wire shape
 //!   lever's control stream carries.
@@ -10,6 +10,11 @@
 //!   later controller bridge can SUBSCRIBE without blocking the event path.
 //! * [`TeeEventSink`] — an [`EventSink`] decorator that forwards every event to
 //!   the inner sink (the Tauri emitter) AND to the bus, non-blocking.
+//! * **The Target LAN server** — an opt-in axum HTTP+SSE server (`server.rs`)
+//!   that lets a controller on the same LAN drive this device's sessions, with
+//!   R1/R2 permission enforcement (`permission.rs`), same-user bearer
+//!   verification (`auth.rs`), LAN address enumeration (`lan_addrs.rs`) and a
+//!   presence beat loop (`presence_loop.rs`).
 //!
 //! # WHY A TEE AND NOT A REPLACE
 //!
@@ -31,13 +36,80 @@
 //!
 //! # THE LOCAL-ONLY RULE
 //!
-//! Everything in here is LOCAL to this process. No frame is ever sent to lever
+//! Everything in the event half is LOCAL to this process. No frame is ever sent to lever
 //! from this module — the control routes that WOULD send live in
 //! [`crate::lever::client::control`], and they are gated behind
 //! `LeverSettings::control_enabled`. A frame that arrives here from the bus is
 //! this device's own event, echoed back to a local subscriber; it is not a remote
 //! echo and it never leaves the process.
+//!
+//! # THE TARGET LAN SERVER
+//!
+//! The server half (`server.rs` and its siblings) is the OPT-IN inverse: it
+//! listens on the LAN so a controller can reach THIS device. It is gated behind
+//! the same `controlEnabled` flag, binds an ephemeral port only when the gate is
+//! on and the device is paired, and tears down (listener, streams, release) the
+//! moment the gate closes. Authentication is same-user bearer verification
+//! against lever — never a LAN IP.
 
+pub mod auth;
 pub mod events;
+pub mod lan_addrs;
+pub mod permission;
+pub mod presence_loop;
+pub mod server;
 
 pub use events::{RemoteEventBus, RemoteEventFrame, TeeEventSink};
+pub use permission::{DisconnectTracker, RemoteDecision};
+
+/// Install the Target LAN presence loop from the app's managed state.
+///
+/// This is the ONE function `lib.rs`'s `.setup()` calls — the whole state
+/// gathering (session manager, database, sink, bus, directories) lives here so
+/// `lib.rs` stays within its size baseline. Returns `Err` when no tokio runtime
+/// is available; the caller logs the reason and the app runs on.
+///
+/// The loop itself declines to bind when `controlEnabled` is false or the
+/// device is unpaired — those are normal states, not errors.
+pub fn install_presence<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<(), String> {
+    use std::sync::Arc;
+    use tauri::Manager;
+
+    // Resolve the directories the same way `lib.rs`'s `setup()` does, so the
+    // presence loop and the sync loop / notifier read the SAME documents.
+    let config_dir = dirs::config_dir()
+        .map(|p| p.join("archimedes"))
+        .ok_or_else(|| "could not resolve the platform config dir".to_string())?;
+    let credential_dir = dirs::data_dir()
+        .map(|p| p.join("archimedes"))
+        .ok_or_else(|| "could not resolve the platform data dir".to_string())?;
+
+    let sessions = app
+        .state::<Arc<crate::agent::SessionManager>>()
+        .inner()
+        .clone();
+    let db = app.state::<Arc<crate::storage::Db>>().inner().clone();
+    let sink = app
+        .state::<Arc<dyn crate::agent::EventSink>>()
+        .inner()
+        .clone();
+    let bus = app.state::<Arc<RemoteEventBus>>().inner().clone();
+    let state = server::ServerState {
+        sessions,
+        db,
+        sink,
+        bus: (*bus).clone(),
+        tracker: DisconnectTracker::new(),
+        verifier: None,
+        control_enabled: Arc::new(|| true),
+    };
+    presence_loop::install(&config_dir, &credential_dir, state).map(|_| ())
+}
+
+// The test tree is declared here and not in any sibling: a child module may not
+// declare a sibling's module, and `tests.rs` is the mirror of this whole
+// `remote/` unit rather than of any one production sibling. `#[cfg(test)]`
+// keeps it out of every non-test build.
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;
