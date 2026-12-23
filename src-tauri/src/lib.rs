@@ -56,7 +56,6 @@ use crate::commands::key_focus::{
 };
 use crate::lever::notify;
 use crate::storage::Db;
-use archimedes_codes_harness::seams::FulcrumPersistence;
 
 /// The provider-credential refresher's start seam: a factory turns the deps
 /// into a live [`SupervisorRefresher`], or into `None` (no loop). A FUNCTION
@@ -165,9 +164,7 @@ fn init_dir_deps<R: tauri::Runtime>(
     // and the router's flush points reach it through that managed handle.
     let batched = Arc::new(crate::storage::BatchingPersistence::new(db.clone()));
     app.manage(batched.clone());
-    let persister = Arc::new(TranscriptPersister::new(
-        batched.clone() as Arc<dyn FulcrumPersistence>
-    ));
+    let persister = Arc::new(TranscriptPersister::new(batched.clone()));
     // Cloned for the retention loop's deps BEFORE `batched` is MOVED into the
     // builder below (the same window the refresher's clone sits in).
     let retention_batched = batched.clone();
@@ -860,6 +857,8 @@ pub fn run() {
             // the renderer sends only `{password}`. The password reaches the KDF and
             // nothing else: no log line, no error variant, no field of the outcome.
             commands::lever::enrol::lever_enrol,
+            commands::lever::unlock::lever_unlock,
+            commands::lever::unlock::lever_status,
             // ⚠ THE TRIGGER (Task 5), and the reason a paired device ever syncs at all:
             // `"seed"` pushes the whole corpus and does NOT move the cursor, `"cycle"`
             // drains the park, pushes the dirty set and applies every page that comes

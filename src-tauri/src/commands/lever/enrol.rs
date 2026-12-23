@@ -275,6 +275,15 @@ pub fn take_vault_key(user_id: &str) -> Option<[u8; VAULT_KEY_SIZE]> {
     vault_keys().get(user_id)
 }
 
+/// Store an unwrapped vault key under the owner it was recovered for.
+///
+/// The unlock command uses this same process-global store as enrolment, so a
+/// successful unlock immediately makes the key available to sync without
+/// persisting it to disk.
+pub fn put_vault_key(user_id: &str, key: [u8; VAULT_KEY_SIZE]) {
+    vault_keys().put(user_id, key);
+}
+
 /// Install a store as THE session store, and hand back the one that WON.
 ///
 /// ⚠ **`OnceLock` REFUSES A SECOND INSTALL, and the refusal is the reason this returns

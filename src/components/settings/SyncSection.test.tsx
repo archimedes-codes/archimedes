@@ -3,7 +3,9 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import {
   leverEnrol,
   leverPair,
+  leverStatus,
   leverSyncNow,
+  leverUnlock,
   type AppSettings,
 } from "@/lib/tauri";
 import { makeSettings } from "@/test/fixtures/settings";
@@ -35,16 +37,16 @@ vi.mock("@/lib/tauri", async () => {
     // jsdom — which would print an unhandled rejection into every case in this file.
     leverPair: vi.fn(),
     leverEnrol: vi.fn(),
-    // ⚠ THE TRIGGER'S WRAPPER TOO, and the reason is the one the factory's own comment
-    // gives: it spreads `importActual`, so an un-mocked export resolves to the REAL
-    // wrapper, calls `invoke`, and REJECTS in jsdom. `SyncCard` calls it on a click, so
-    // leaving it real would print an unhandled rejection into every case in this file.
+    leverStatus: vi.fn(),
+    leverUnlock: vi.fn(),
     leverSyncNow: vi.fn(),
   };
 });
 
 const mockedPair = vi.mocked(leverPair);
 const mockedEnrol = vi.mocked(leverEnrol);
+const mockedStatus = vi.mocked(leverStatus);
+const mockedUnlock = vi.mocked(leverUnlock);
 const mockedSync = vi.mocked(leverSyncNow);
 
 /** A settings document with `lever` present — the shape a paired install has. */
@@ -73,6 +75,13 @@ function refusal(kind: string, message: string) {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  mockedStatus.mockReset();
+  mockedStatus.mockResolvedValue({
+    paired: false,
+    baseUrl: null,
+    enrolled: null,
+    unlocked: false,
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -550,6 +559,103 @@ describe("SyncSection — the enrolment form", () => {
     const { container } = render(<SyncSection settings={null} onSave={vi.fn()} />);
     expect(container.innerHTML).toBe("");
     expect(mockedEnrol).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 5. persisted status and vault unlock
+// ---------------------------------------------------------------------------
+
+describe("SyncSection — persisted status and vault unlock", () => {
+  it("shows the persisted paired deployment even before enrolment", async () => {
+    mockedStatus.mockResolvedValue({
+      paired: true,
+      baseUrl: "https://lever.example",
+      enrolled: false,
+      unlocked: false,
+    });
+    render(<SyncSection settings={settingsWith()} onSave={vi.fn()} />);
+
+    expect((await screen.findByTestId("sync-persisted-pairing")).textContent).toContain(
+      "Paired with https://lever.example",
+    );
+    expect(screen.getByTestId("sync-enrolment-card")).toBeTruthy();
+    expect(screen.queryByTestId("sync-unlock-card")).toBeNull();
+  });
+
+  it("restores paired, enrolled and locked state on mount", async () => {
+    mockedStatus.mockResolvedValue({
+      paired: true,
+      baseUrl: "https://lever.example",
+      enrolled: true,
+      unlocked: false,
+    });
+    const onSave = vi.fn();
+    render(<SyncSection settings={settingsWith()} onSave={onSave} />);
+
+    expect(await screen.findByTestId("sync-unlock-card")).toBeTruthy();
+    expect(screen.getByText("Locked")).toBeTruthy();
+    expect(screen.getByTestId("sync-persisted-pairing").textContent).toContain(
+      "Paired with https://lever.example",
+    );
+  });
+
+  it("unlocks with the typed password and clears it before the call resolves", async () => {
+    let resolveUnlock!: (value: { unlocked: boolean }) => void;
+    mockedStatus
+      .mockResolvedValueOnce({
+        paired: true,
+        baseUrl: "https://lever.example",
+        enrolled: true,
+        unlocked: false,
+      })
+      .mockResolvedValueOnce({
+        paired: true,
+        baseUrl: "https://lever.example",
+        enrolled: true,
+        unlocked: true,
+      });
+    mockedUnlock.mockImplementation(
+      () => new Promise<{ unlocked: boolean }>((resolve) => { resolveUnlock = resolve; }),
+    );
+    const onSave = vi.fn();
+    render(<SyncSection settings={settingsWith()} onSave={onSave} />);
+
+    const field = (await screen.findByTestId("sync-unlock-password")) as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "correct horse battery staple" } });
+    fireEvent.click(screen.getByRole("button", { name: "Unlock vault" }));
+
+    await waitFor(() => expect(mockedUnlock).toHaveBeenCalledWith("correct horse battery staple"));
+    expect(field.value).toBe("");
+    resolveUnlock({ unlocked: true });
+    expect((await screen.findAllByText("Unlocked"))).toHaveLength(2);
+    expect(screen.getAllByText("Unlocked")).toHaveLength(2);
+  });
+
+  it.each([
+    ["lever_wrong_password", "That password does not open this vault."],
+    ["lever_bad_password", "Enter a password of at least 8 characters."],
+    ["lever_not_enrolled", "This account has not enrolled an encryption password."],
+    ["lever_unreachable", "The deployment could not be reached."],
+  ])("renders %s distinctly and does not retain the password", async (kind, heading) => {
+    mockedStatus.mockResolvedValue({
+      paired: true,
+      baseUrl: "https://lever.example",
+      enrolled: true,
+      unlocked: false,
+    });
+    mockedUnlock.mockRejectedValue(refusal(kind, `rust sentence for ${kind}`));
+    const onSave = vi.fn();
+    render(<SyncSection settings={settingsWith()} onSave={onSave} />);
+
+    const field = (await screen.findByTestId("sync-unlock-password")) as HTMLInputElement;
+    fireEvent.change(field, { target: { value: "wrong password" } });
+    fireEvent.click(screen.getByRole("button", { name: "Unlock vault" }));
+
+    const alert = await screen.findByTestId("sync-unlock-error");
+    expect(alert.getAttribute("data-kind")).toBe(kind);
+    expect(alert.textContent).toContain(heading);
+    expect(field.value).toBe("");
   });
 });
 

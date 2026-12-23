@@ -98,6 +98,7 @@ pub mod sync;
 // split-on-a-subject rule; the gate's own doc carries the rule and why it is mirrored from
 // `provider_auth::headers::validate_base_url` rather than reinvented.
 pub mod transport;
+pub mod unlock;
 
 // THE ENROLMENT COMMAND'S SEAM, re-exported so a caller names
 // `commands::lever::take_vault_key` and not the path that happens to declare it.
@@ -115,12 +116,13 @@ pub mod transport;
 // are the SEAM TASK 5 reads (the key store type, its installer and its reader) and
 // the outcome type the renderer's wrapper answers.
 pub use enrol::{
-    install_vaulter, set_vault_key, take_vault_key, LeverEnrolError, LeverEnrolOutcome,
-    VaultKeyStore,
+    install_vaulter, put_vault_key, set_vault_key, take_vault_key, LeverEnrolError,
+    LeverEnrolOutcome, VaultKeyStore,
 };
 // THE TRIGGER'S FACE, on the same rule: a caller names `commands::lever::lever_sync_now`
 // and not the path that happens to declare it.
 pub use sync::{lever_sync_now, LeverSyncError, LeverSyncMode, LeverSyncOutcome, SyncDriver};
+pub use unlock::{lever_status, lever_unlock, LeverStatus, LeverUnlockError, LeverUnlockOutcome};
 
 /// The two notification kinds lever emits, and nothing else.
 ///

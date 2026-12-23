@@ -193,6 +193,7 @@ export type LeverEnrolErrorKind =
   | "lever_bad_password"
   | "lever_not_paired"
   | "lever_ownerless"
+  | "lever_already_enrolled"
   | "lever_enrol_crypto"
   | "lever_enrol_seal"
   | "lever_enrol_unauthenticated"
@@ -231,6 +232,42 @@ export async function leverEnrol(password: string): Promise<LeverEnrolOutcome> {
   // this command's consumer.
   return invoke<LeverEnrolOutcome>("lever_enrol", { password });
 }
+
+/** The persisted pairing and vault-key state shown in Settings → Sync. */
+export interface LeverStatus {
+  paired: boolean;
+  baseUrl?: string | null;
+  /** `null` means Lever could not be reached; it is not a negative enrolment answer. */
+  enrolled: boolean | null;
+  unlocked: boolean;
+}
+
+export interface LeverUnlockOutcome {
+  unlocked: boolean;
+}
+
+/** The structured refusals returned by `lever_unlock`. */
+export type LeverUnlockErrorKind =
+  | "lever_bad_password"
+  | "lever_not_paired"
+  | "lever_ownerless"
+  | "lever_not_enrolled"
+  | "lever_wrong_password"
+  | "lever_unlock_kdf_unsupported"
+  | "lever_unauthenticated"
+  | "lever_forbidden"
+  | "lever_unreachable";
+
+/** Read pairing, enrolment and process-local unlock state. */
+export async function leverStatus(): Promise<LeverStatus> {
+  return invoke<LeverStatus>("lever_status");
+}
+
+/** Unlock an already-enrolled vault with the typed password. */
+export async function leverUnlock(password: string): Promise<LeverUnlockOutcome> {
+  return invoke<LeverUnlockOutcome>("lever_unlock", { password });
+}
+
 // ---------------------------------------------------------------------------
 // The trigger (total sync — seed once, then a cycle on the loop's timer)
 // ---------------------------------------------------------------------------

@@ -433,7 +433,7 @@ describe("the memory this function hands back", () => {
 // ------------------------------------------------------ 5. the barrel import
 
 describe("the command is reached only through the barrel", () => {
-  it("the barrel's runtime surface carries `leverNotify`, and every other lever-shaped runtime name is `leverPair` and `leverEnrol`", async () => {
+  it("the barrel's runtime surface carries every intentional Lever runtime export", async () => {
     // The barrel guard (`src/lib/tauriBarrel.test.ts`) scans EVERY file under
     // `src/`, tests included, for an import that RESOLVES inside
     // `src/lib/tauri/` from outside it — so this file's own `import { leverNotify }
@@ -459,15 +459,16 @@ describe("the command is reached only through the barrel", () => {
     expect(typeof barrel.leverNotify).toBe("function");
     // ⚠ THE LIST IS SORTED, and the sort is `.sort()` AND NOT "the order they appear
     // in `tauri.ts`": `Object.keys` is in insertion order, so a later export in that
-    // file would otherwise make this assertion order-dependent — measured, `leverEnrol`
-    // is re-exported AFTER `leverPair` and an unsorted expectation reddened on that
-    // alone. The list is still CLOSED: it holds `leverPair`, `leverEnrol` and
-    // `leverSyncNow`, and nothing beyond them.
+    // file would otherwise make this assertion order-dependent. The list is CLOSED: it
+    // holds the pairing, enrolment, status, unlock, notification, and trigger wrappers,
+    // and nothing beyond them.
     expect(Object.keys(barrel).filter((k) => /lever/i.test(k)).sort()).toEqual([
       "leverEnrol",
       "leverNotify",
       "leverPair",
+      "leverStatus",
       "leverSyncNow",
+      "leverUnlock",
     ]);
     // …and the name this file imported at the top IS that runtime value, so the
     // import is the barrel's and not a second path to the same function.
