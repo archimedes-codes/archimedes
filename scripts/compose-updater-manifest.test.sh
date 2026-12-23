@@ -1219,7 +1219,7 @@ else
     # THE REAL ASSERTION: the fixture must have NO signature line under `rpm -Kv`.
     # If it ever grew one, every refusal case below would pass for the wrong reason.
     if rpm -Kv "$rpm_unsigned_fixture" 2>/dev/null \
-        | grep -qE 'Header (OpenPGP )?[A-Za-z0-9/ ]*signature, key (ID|fingerprint)'; then
+        | grep -qiE 'Header (OpenPGP )?[A-Za-z0-9/ ]*signature, key (ID|fingerprint)'; then
       echo "FAIL case 19: the fixture is SIGNED under rpm -Kv — it must be unsigned for the gate to have anything to refuse"
       failures=$((failures + 1))
     fi
@@ -1314,6 +1314,48 @@ else
     assert_contains "release.yml sets TAURI_SIGNING_RPM_KEY in the build job" \
       "TAURI_SIGNING_RPM_KEY" "$(cat "$release_workflow")"
   fi
+fi
+
+# A signed RPM is a positive acceptance case, not just the unsigned refusal
+# above. RPM 4 (Ubuntu 24.04, including Depot's publish image) prints
+# `Header V4 RSA/SHA256 Signature, key ID ...`; RPM 6 prints
+# `Header OpenPGP V4 RSA/SHA256 signature, key fingerprint ...`. Both are
+# signature lines and both must pass. The stub is deliberately limited to
+# `rpm -Kv`: it must not be used to fake the other package-header probes.
+if ! command -v rpm >/dev/null 2>&1; then
+  echo "skip case 19b: rpm is not on PATH, so no RPM output compatibility can be checked"
+else
+  rpm4_bin="$tmp_root/rpm4-bin"
+  mkdir -p "$rpm4_bin"
+  cat >"$rpm4_bin/rpm" <<'EOF'
+#!/usr/bin/env bash
+if [[ " $* " == *" -Kv "* ]]; then
+  printf '%s\n' \
+    'signed.rpm:' \
+    'Header V4 RSA/SHA256 Signature, key ID 42bc78dd4db3549a: NOKEY' \
+    'Header SHA256 digest: OK' \
+    'Payload SHA256 digest: OK'
+  exit 0
+fi
+printf 'unexpected rpm invocation: %s\n' "$*" >&2
+exit 97
+EOF
+  chmod +x "$rpm4_bin/rpm"
+
+  dir="$tmp_root/rpm-gate-rpm4-output"
+  mkdir -p "$dir/payload"
+  printf 'not a real package; the rpm stub supplies the header output\n' >"$dir/payload/signed.rpm"
+  make_sigs_dir "$dir/sigs" "$win_sig" "$appimage_bare_sig" "$deb_sig" "$rpm_sig"
+  out_file="$dir/out/latest.json"
+  status=0
+  output="$(PATH="$rpm4_bin:$PATH" "$compose_script" --out "$out_file" \
+    --sigs-dir "$dir/sigs" --version "$version" --tag "$tag" --repo "$repo" \
+    --require-rpm-payload "$dir/payload/signed.rpm" 2>&1)" || status=$?
+  assert_eq "RPM 4's capitalized Signature output is accepted" "0" "$status"
+  assert_contains "the RPM 4 signature is named in the log" \
+    "Header V4 RSA/SHA256 Signature, key ID 42bc78dd4db3549a" "$output"
+  assert_manifest_eq "the RPM 4 acceptance case emits the rpm key" \
+    '.platforms | has("linux-x86_64-rpm")' "true"
 fi
 
 # ---------------------------------------------------------------------------
