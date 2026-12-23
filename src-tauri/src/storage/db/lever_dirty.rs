@@ -33,9 +33,55 @@ use crate::lever::schema::RecordKind;
 
 use super::{BoardError, Db, DbError};
 
+/// The `lever_dirty.deleted` column's migration.
+///
+/// WHY THIS LIVES HERE AND NOT IN `storage/db/mod.rs`'s `gate(...)`: `lever_dirty`
+/// arrives WHOLE from `SCHEMA`'s `CREATE TABLE IF NOT EXISTS`, so a `gate` call in
+/// `mod.rs` would violate both `tests/lever_dirty.rs`'s zero-`gate` pin and
+/// `tests/open.rs`'s 25-entry `GATED` table — and `gate` is a COLUMN factory for a
+/// table an existing database already holds, which is exactly what this column is.
+/// The migration therefore lives beside the table's own verbs, in the same shape
+/// [`super::workflow_v2::init_schema`]'s lazy-column guards use: probe
+/// `pragma_table_info`, and `ALTER TABLE ... ADD COLUMN` only when the column is
+/// absent. `CREATE TABLE IF NOT EXISTS` in `SCHEMA` already carries the column for
+/// a fresh database; this probe is the upgrade path for one that predates it.
+pub(super) fn init_schema(conn: &rusqlite::Connection) -> Result<(), DbError> {
+    let has_deleted: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('lever_dirty') WHERE name = 'deleted'",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_deleted == 0 {
+        conn.execute_batch(
+            "ALTER TABLE lever_dirty ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0",
+        )?;
+    }
+    Ok(())
+}
+
 /// One dirty row, as the engine reads it: the record id and the kind that says
 /// which of the six corpus tables to look it up in.
 pub type LeverRow = (String, RecordKind);
+
+/// One dirty row, as the engine reads it for the PUSH: the record id, the kind, and
+/// whether the row is a TOMBSTONE (the local row was deleted) rather than a live
+/// edit.
+///
+/// WHY A STRUCT AND NOT A THIRD TUPLE ELEMENT: ` LeverRow`'s two-element shape is
+/// pinned by every existing `take_dirty` caller and test, and a third element would
+/// silently re-shape all of them. `LeverDirtyEntry` is the engine's new read shape;
+/// [`Db::take_dirty`] keeps delegating to [`Db::take_dirty_entries`] and projecting
+/// the first two fields, so the existing callers stay green.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeverDirtyEntry {
+    /// The record id, as ADR 0147 §2 spells it.
+    pub record_id: String,
+    /// Which of the corpus tables the row belongs to.
+    pub kind: RecordKind,
+    /// `true` when the local row was DELETED: the engine pushes an ADR 0150
+    /// tombstone under this id instead of sealing the (now absent) row.
+    pub deleted: bool,
+}
 
 /// What went wrong reading a [`RecordKind`] back off a row this unit wrote.
 #[derive(Debug, thiserror::Error)]
@@ -187,10 +233,28 @@ impl Db {
     /// between the two costs one redundant re-push, and `record_id` IS lever's
     /// primary key, so a re-push replaces the record rather than duplicating it.
     pub fn take_dirty(&self, limit: i64) -> Result<Vec<LeverRow>, DbError> {
+        let entries = self.take_dirty_entries(limit)?;
+        Ok(entries
+            .into_iter()
+            .map(|entry| (entry.record_id, entry.kind))
+            .collect())
+    }
+
+    /// The next page of locally-dirty rows, OLDEST MARK FIRST, WITH THE TOMBSTONE
+    /// FLAG — the engine's push-shape read.
+    ///
+    /// THE SAME ORDER AND THE SAME PEEK-NOT-POP CONTRACT AS [`Self::take_dirty`]:
+    /// `marked_at ASC, record_id ASC`, and the rows are NOT cleared here — the push
+    /// that consumes them is the thing that knows whether they landed.
+    ///
+    /// `deleted` IS READ AS AN INTEGER AND ANSWERED AS A `bool`: SQLite stores the
+    /// column as `INTEGER NOT NULL DEFAULT 0`, and any non-zero value reads as a
+    /// tombstone. A row this build never wrote cannot carry a non-zero value, so
+    /// the read is total rather than a refusal.
+    pub fn take_dirty_entries(&self, limit: i64) -> Result<Vec<LeverDirtyEntry>, DbError> {
         let page = limit.clamp(1, super::lever_sync::LEVER_SYNC_PAGE_ROWS);
         let guard = self.conn.lock().expect("db mutex poisoned");
-        let rows = read_dirty_page(&guard, page)?;
-        Ok(rows)
+        read_dirty_entries_page(&guard, page)
     }
 
     /// Drop rows the push LANDED from the dirty set.
@@ -285,13 +349,53 @@ impl Db {
         let spelled = serde_json::to_string(&marker.kind)
             .map_err(|_| BoardError::Sqlite(kind_error(marker.kind)))?;
         conn.execute(
-            "INSERT INTO lever_dirty (record_id, kind, marked_at)
-             VALUES (?1, ?2, ?3)
+            "INSERT INTO lever_dirty (record_id, kind, marked_at, deleted)
+             VALUES (?1, ?2, ?3, 0)
              ON CONFLICT(record_id) DO UPDATE SET
                kind = excluded.kind,
-               marked_at = excluded.marked_at",
+               marked_at = excluded.marked_at,
+               deleted = 0",
             params![marker.record, spelled, now_ms()],
         )?;
+        Ok(())
+    }
+
+    /// Mark one local DELETE dirty: the row is GONE, so the engine pushes an ADR
+    /// 0150 tombstone under this id instead of sealing a row that no longer exists.
+    ///
+    /// THE MIRROR OF [`Self::mark_dirty_in`], under the connection the caller
+    /// already holds. An over-bound id is NOT a local failure: the delete SAVED and
+    /// the queue gets no marker for it (see [`syncable_record_id`]'s doc).
+    pub(super) fn mark_tombstone_in(
+        conn: &rusqlite::Connection,
+        marker: &LeverMarker<'_>,
+    ) -> Result<(), BoardError> {
+        if marker.record.is_empty() {
+            return Err(BoardError::MissingRecordId);
+        }
+        let spelled = serde_json::to_string(&marker.kind)
+            .map_err(|_| BoardError::Sqlite(kind_error(marker.kind)))?;
+        conn.execute(
+            "INSERT INTO lever_dirty (record_id, kind, marked_at, deleted)
+             VALUES (?1, ?2, ?3, 1)
+             ON CONFLICT(record_id) DO UPDATE SET
+               kind = excluded.kind,
+               marked_at = excluded.marked_at,
+               deleted = 1",
+            params![marker.record, spelled, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Mark MANY local DELETES dirty, ONE ROW PER MARKER, inside the caller's
+    /// transaction — the bulk shape [`Self::mark_dirty_many_on`] is for live edits.
+    pub fn mark_tombstone_many_on(
+        tx: &rusqlite::Transaction<'_>,
+        markers: &[LeverMarker<'_>],
+    ) -> Result<(), BoardError> {
+        for marker in markers {
+            Self::mark_tombstone_in(tx, marker)?;
+        }
         Ok(())
     }
 }
@@ -319,10 +423,13 @@ fn kind_error(kind: RecordKind) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(RecordKindError::Unspellable(kind)))
 }
 
-/// Read one page of the dirty queue, ordered.
-fn read_dirty_page(conn: &rusqlite::Connection, page: i64) -> Result<Vec<LeverRow>, DbError> {
+/// Read one page of the dirty queue, ordered, as [`LeverDirtyEntry`]s.
+fn read_dirty_entries_page(
+    conn: &rusqlite::Connection,
+    page: i64,
+) -> Result<Vec<LeverDirtyEntry>, DbError> {
     let mut stmt = conn.prepare(
-        "SELECT record_id, kind, marked_at FROM lever_dirty
+        "SELECT record_id, kind, deleted FROM lever_dirty
          ORDER BY marked_at ASC, record_id ASC LIMIT ?1",
     )?;
     let rows = stmt
@@ -334,9 +441,14 @@ fn read_dirty_page(conn: &rusqlite::Connection, page: i64) -> Result<Vec<LeverRo
                     .map_err(|_| unparseable(&spelled))?,
                 None => return Err(unspellable_missing()),
             };
-            Ok((record_id, kind))
+            let deleted: i64 = row.get(2)?;
+            Ok(LeverDirtyEntry {
+                record_id,
+                kind,
+                deleted: deleted != 0,
+            })
         })?
-        .collect::<Result<Vec<LeverRow>, _>>()?;
+        .collect::<Result<Vec<LeverDirtyEntry>, _>>()?;
     Ok(rows)
 }
 

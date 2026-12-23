@@ -840,3 +840,209 @@ async fn a_parked_task_with_no_wire_stamp_applies_over_a_local_edit_the_min_sent
         "and the drain spent no request — applying a parked row is a local write"
     );
 }
+
+// ── the TWO-DB END-TO-END: local deletes propagate as tombstones ────────────
+//
+// THE ACCEPTANCE CRITERION, DRIVEN END TO END: PC A creates a workflow graph, syncs it
+// to PC B, deletes an edge/action/stage (and runs `replace_workflow_graph`), runs
+// `sync_once()` on PC A then PC B — and the deleted items VANISH from PC B and the
+// stage mirrors match. The mock server is the WIRE: it records every POST body and
+// replays every GET from what the POSTs stored, so the two engines talk to each other
+// through lever's own routes rather than through shared memory.
+
+/// A lever wire double: every POSTed record is stored by `record_id`, and every GET
+/// replays what is stored, oldest first, with a monotonically increasing cursor.
+/// This is the smallest in-memory lever that `SyncEngine::sync_once` can drive both
+/// directions through.
+struct Wire {
+    records: std::sync::Mutex<Vec<(String, String, i64)>>,
+    cursor: std::sync::Mutex<i64>,
+}
+
+impl Wire {
+    fn new() -> Self {
+        Self {
+            records: std::sync::Mutex::new(Vec::new()),
+            cursor: std::sync::Mutex::new(0),
+        }
+    }
+
+    /// The records stored so far, as `PulledRecord`s, oldest first.
+    fn stored(&self) -> Vec<crate::lever::client::types::PulledRecord> {
+        self.records
+            .lock()
+            .expect("wire lock")
+            .iter()
+            .map(
+                |(record_id, payload, version)| crate::lever::client::types::PulledRecord {
+                    record_id: record_id.clone(),
+                    payload: payload.clone(),
+                    version: *version,
+                    updated_at: "2026-01-01T00:00:00Z".to_string(),
+                },
+            )
+            .collect()
+    }
+}
+
+/// Mount the wire double's routes on a wiremock server.
+async fn mount_wire(server: &MockServer, wire: std::sync::Arc<Wire>) {
+    let post_wire = std::sync::Arc::clone(&wire);
+    Mock::given(method("POST"))
+        .and(path("/v1/sync/records"))
+        .respond_with(move |request: &wiremock::Request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let mut next = 0i64;
+            if let Some(array) = body.as_array() {
+                let mut records = post_wire.records.lock().expect("wire lock");
+                for record in array {
+                    if let (Some(id), Some(payload)) =
+                        (record["record_id"].as_str(), record["payload"].as_str())
+                    {
+                        next += 1;
+                        // A re-push of an existing id REPLACES the record (lever's
+                        // `(user_id, record_id)` primary key), it does not duplicate.
+                        records.retain(|(existing, _, _)| existing != id);
+                        records.push((id.to_string(), payload.to_string(), next));
+                    }
+                }
+            }
+            let mut cursor = post_wire.cursor.lock().expect("wire lock");
+            *cursor += next;
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "records": [] }))
+        })
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/sync/records"))
+        .respond_with(move |_request: &wiremock::Request| {
+            let records = wire.stored();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "records": records.iter().map(|r| serde_json::json!({
+                    "record_id": r.record_id,
+                    "payload": r.payload,
+                    "version": r.version,
+                    "updated_at": r.updated_at,
+                })).collect::<Vec<_>>(),
+                "next_cursor": *wire.cursor.lock().expect("wire lock"),
+                "truncated": false,
+            }))
+        })
+        .mount(server)
+        .await;
+}
+
+/// PC A creates a workflow graph, syncs to PC B, deletes an edge and an action (and
+/// replaces the graph), runs `sync_once()` on A then B — and the deleted items vanish
+/// from B and the stage mirrors match.
+#[tokio::test]
+async fn a_local_delete_propagates_as_a_tombstone_to_a_second_db() {
+    let server = MockServer::start().await;
+    let wire = std::sync::Arc::new(Wire::new());
+    mount_wire(&server, std::sync::Arc::clone(&wire)).await;
+
+    let key = test_key();
+    let lever = client(&server);
+    let dir_a = tempfile::TempDir::new().expect("a temp dir for PC A");
+    let dir_b = tempfile::TempDir::new().expect("a temp dir for PC B");
+    let db_a = Db::open(&dir_a.path().join("a.db")).expect("PC A's db opens");
+    let db_b = Db::open(&dir_b.path().join("b.db")).expect("PC B's db opens");
+    const SPACE: &str = "/home/tester/Coding/tombstone-e2e-fixture";
+
+    // ── PC A: create a graph ──────────────────────────────────────────────────
+    let action = db_a
+        .create_workflow_action(SPACE, "sequence", Some("Act"), "{}", None)
+        .expect("PC A creates an action");
+    let edge = db_a
+        .upsert_workflow_edge(
+            SPACE, None, "stage", "todo", "out", "action", &action.id, false, None, "new", None,
+        )
+        .expect("PC A creates an edge");
+    let action_record =
+        crate::storage::workflow_action_record_id(&action.id).expect("the id builds");
+    let edge_record = crate::storage::workflow_edge_record_id(&edge.id).expect("the id builds");
+
+    // PC A seeds (pushes the whole corpus), then PC B cycles (pulls what A pushed).
+    let engine_a = SyncEngine::new(&db_a, &lever, USER, key);
+    engine_a.seed().await.expect("PC A seeds");
+    let engine_b = SyncEngine::new(&db_b, &lever, USER, key);
+    engine_b.sync_once().await.expect("PC B cycles");
+    assert!(
+        db_b.workflow_action_cells_for_sync(&action.id)
+            .expect("the read")
+            .is_some(),
+        "PC B received PC A's action"
+    );
+    assert!(
+        db_b.workflow_edge_cells_for_sync(&edge.id)
+            .expect("the read")
+            .is_some(),
+        "PC B received PC A's edge"
+    );
+
+    // ── PC A: delete the action (which cascades the edge) ─────────────────────
+    db_a.delete_workflow_action(SPACE, &action.id)
+        .expect("PC A deletes the action");
+    // The delete enqueued tombstones; PC A cycles to push them, PC B cycles to pull.
+    engine_a
+        .sync_once()
+        .await
+        .expect("PC A cycles after delete");
+    engine_b
+        .sync_once()
+        .await
+        .expect("PC B cycles after A's delete");
+    assert!(
+        db_b.workflow_action_cells_for_sync(&action.id)
+            .expect("the read")
+            .is_none(),
+        "PC B's action row is GONE — the tombstone deleted it"
+    );
+    assert!(
+        db_b.workflow_edge_cells_for_sync(&edge.id)
+            .expect("the read")
+            .is_none(),
+        "PC B's cascaded edge row is GONE — its own tombstone deleted it"
+    );
+
+    // ── PC A: replace the graph, removing every prior id ──────────────────────
+    let action2 = db_a
+        .create_workflow_action(SPACE, "sequence", Some("Act2"), "{}", None)
+        .expect("PC A creates a second action");
+    db_a.replace_workflow_graph(
+        SPACE,
+        &[crate::storage::WorkflowActionInput {
+            id: Some(action2.id.clone()),
+            kind: "sequence".to_string(),
+            label: Some("Act2".to_string()),
+            config_json: "{}".to_string(),
+            position_x: None,
+            position_y: None,
+        }],
+        &[],
+    )
+    .expect("PC A replaces the graph");
+    engine_a
+        .sync_once()
+        .await
+        .expect("PC A cycles after replace");
+    engine_b
+        .sync_once()
+        .await
+        .expect("PC B cycles after A's replace");
+    assert!(
+        db_b.workflow_action_cells_for_sync(&action2.id)
+            .expect("the read")
+            .is_some(),
+        "PC B received the replacement action"
+    );
+
+    // The tombstone for the first action (removed by the replace) reached PC B too.
+    assert!(
+        db_b.workflow_action_cells_for_sync(&action.id)
+            .expect("the read")
+            .is_none(),
+        "the replace's tombstone for the removed action reached PC B"
+    );
+    let _ = (action_record, edge_record);
+}

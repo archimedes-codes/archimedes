@@ -24,7 +24,10 @@ use super::workflow_v2_mirror::{
     ensure_workflow_edges_seeded_on, sync_stage_mirror_on, sync_stage_mirrors_for_replacement_on,
     sync_stages_pointing_at_action_on,
 };
-use super::workflow_v2_sync::{mark_workflow_action_dirty_in, mark_workflow_edge_dirty_in};
+use super::workflow_v2_sync::{
+    mark_workflow_action_dirty_in, mark_workflow_action_tombstone_in, mark_workflow_edge_dirty_in,
+    mark_workflow_edge_tombstone_in,
+};
 use super::{BoardError, Db, FieldPatch, StageRow};
 
 // THE STAGE-MIRROR SUBJECT IS ITS OWN SIBLING — [`workflow_v2_mirror`], ADR 0113's
@@ -626,6 +629,11 @@ impl Db {
             "DELETE FROM workflow_edges WHERE space_path = ?1 AND id = ?2",
             params![space_path, edge_id],
         )?;
+        // THE TOMBSTONE MARKER, under the same guard as the delete: the row is GONE,
+        // so the engine pushes an ADR 0150 tombstone under the edge's own record id
+        // on the next cycle — without it the far side keeps the edge and its next
+        // push resurrects it.
+        mark_workflow_edge_tombstone_in(&guard, edge_id)?;
         if let Some((kind, src_id)) = source {
             if kind == "stage" {
                 sync_stage_mirror_on(&guard, space_path, &src_id, true)?;
@@ -732,6 +740,21 @@ impl Db {
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
+        // THE CASCADE'S EDGE IDS, read BEFORE the delete erases the evidence: every
+        // `workflow_edges` row this delete removes is itself a deleted record and
+        // needs its own tombstone, or the far side keeps the edge pointing at an
+        // action that no longer exists.
+        let cascade_edges: Vec<String> = {
+            let mut stmt = guard.prepare(
+                "SELECT id FROM workflow_edges WHERE space_path = ?1 \
+                 AND ((source_kind = 'action' AND source_id = ?2) \
+                      OR (target_kind = 'action' AND target_id = ?2))",
+            )?;
+            let rows = stmt
+                .query_map(params![space_path, action_id], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
         guard.execute(
             "DELETE FROM workflow_edges WHERE space_path = ?1 \
              AND ((source_kind = 'action' AND source_id = ?2) \
@@ -742,6 +765,13 @@ impl Db {
             "DELETE FROM workflow_actions WHERE space_path = ?1 AND id = ?2",
             params![space_path, action_id],
         )?;
+        // THE TOMBSTONE MARKERS, under the same guard: the action AND every edge the
+        // cascade removed are deleted records, and each needs its own ADR 0150
+        // tombstone on the next cycle.
+        mark_workflow_action_tombstone_in(&guard, action_id)?;
+        for edge_id in &cascade_edges {
+            mark_workflow_edge_tombstone_in(&guard, edge_id)?;
+        }
         for slug in affected_stages {
             sync_stage_mirror_on(&guard, space_path, &slug, true)?;
         }
@@ -839,6 +869,30 @@ impl Db {
 
         let mut guard = self.conn.lock().expect("db mutex poisoned");
         let tx = guard.transaction()?;
+        // THE PRIOR IDS, read BEFORE the deletes erase the evidence: every existing
+        // edge/action id for this Space is a record the far side may hold, and any id
+        // NOT present in the replacement set is a deleted record that needs its own
+        // ADR 0150 tombstone. Ids present in the replacement are re-marked live
+        // (`deleted = 0`) by the insert loops below, which clears any stale tombstone
+        // mark the upsert would otherwise leave behind.
+        let prior_action_ids: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM workflow_actions WHERE space_path = ?1")?;
+            let rows = stmt
+                .query_map(params![space_path], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        let prior_edge_ids: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM workflow_edges WHERE space_path = ?1")?;
+            let rows = stmt
+                .query_map(params![space_path], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        let replacement_action_ids: std::collections::HashSet<String> =
+            actions.iter().filter_map(|a| a.id.clone()).collect();
+        let replacement_edge_ids: std::collections::HashSet<String> =
+            edges.iter().filter_map(|e| e.id.clone()).collect();
         tx.execute(
             "DELETE FROM workflow_edges WHERE space_path = ?1",
             params![space_path],
@@ -847,6 +901,22 @@ impl Db {
             "DELETE FROM workflow_actions WHERE space_path = ?1",
             params![space_path],
         )?;
+        // THE TOMBSTONE MARKERS for every PRIOR id NOT present in the replacement
+        // set, inside the same transaction as the deletes: each is a deleted record
+        // the far side may hold, and without its tombstone the next push from that
+        // side resurrects it. Ids present in the replacement are re-marked live
+        // (`deleted = 0`) by the insert loops below, so a retained id never carries
+        // a stale tombstone mark.
+        for id in &prior_action_ids {
+            if !replacement_action_ids.contains(id) {
+                mark_workflow_action_tombstone_in(&tx, id)?;
+            }
+        }
+        for id in &prior_edge_ids {
+            if !replacement_edge_ids.contains(id) {
+                mark_workflow_edge_tombstone_in(&tx, id)?;
+            }
+        }
         // THE STOP IS CLEARED HERE AND ONLY HERE. A user who rewires the Space's graph is
         // starting over, and a `stopped_by_user` row that outlived the graph it stopped
         // would be a loop nobody can restart from the canvas: `step_workflow_loop` reads

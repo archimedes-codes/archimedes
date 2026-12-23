@@ -699,3 +699,236 @@ fn an_over_bound_space_path_saves_locally_and_marks_nothing() {
         "and again the unnameable row is not enqueued: {queue:?}"
     );
 }
+
+// ── the `deleted` column: tombstone queueing ────────────────────────────────
+//
+// THE COLUMN ARRIVES IN TWO PLACES: `SCHEMA`'s `CREATE TABLE IF NOT EXISTS` carries
+// it for a FRESH database, and `lever_dirty::init_schema` adds it to a database that
+// predates the column. Both paths are pinned here — the round-trip tests above exercise
+// the fresh shape, and the migration test below builds a legacy table by hand.
+
+/// A tombstone mark reads back as `deleted = true`, and a live mark as `false`.
+#[test]
+fn a_tombstone_mark_reads_back_as_deleted_and_a_live_mark_as_not() {
+    let (_dir, db) = fresh();
+    let live = crate::storage::db::task_record_id("/space/one", "tsk_live")
+        .expect("a task row has a record id");
+    let dead = crate::storage::db::stage_record_id("/space/one", "old_slug")
+        .expect("a stage row has a record id");
+
+    db.mark_dirty(&LeverMarker::of(&live, RecordKind::Task))
+        .expect("a live mark writes");
+    let conn = rusqlite::Connection::open(db.path()).expect("an independent connection");
+    Db::mark_tombstone_in(&conn, &LeverMarker::of(&dead, RecordKind::Stage))
+        .expect("a tombstone mark writes");
+
+    let entries = db.take_dirty_entries(10).expect("the queue reads");
+    assert_eq!(entries.len(), 2, "both marks came back");
+    let live_entry = entries
+        .iter()
+        .find(|e| e.record_id == live)
+        .expect("the live mark is in the queue");
+    assert!(
+        !live_entry.deleted,
+        "a live mark reads back as deleted = false"
+    );
+    assert_eq!(live_entry.kind, RecordKind::Task);
+    let dead_entry = entries
+        .iter()
+        .find(|e| e.record_id == dead)
+        .expect("the tombstone mark is in the queue");
+    assert!(
+        dead_entry.deleted,
+        "a tombstone mark reads back as deleted = true"
+    );
+    assert_eq!(dead_entry.kind, RecordKind::Stage);
+
+    // `take_dirty` (the legacy shape) projects the same rows without the flag.
+    let rows = db.take_dirty(10).expect("the legacy read");
+    assert_eq!(rows.len(), 2, "the legacy read sees the same two rows");
+}
+
+/// Re-creating a deleted row flips `deleted` back to `0`: the upsert collapses
+/// delete→re-create onto the one `PRIMARY KEY (record_id)` row.
+#[test]
+fn recreating_a_deleted_row_clears_its_tombstone_mark() {
+    let (_dir, db) = fresh();
+    let space = board_space("recreate");
+    let slug = "doing";
+    db.create_stage(&space, slug, "Doing", None)
+        .expect("the stage is created");
+    let record = crate::storage::db::stage_record_id(&space, slug).expect("the id builds");
+
+    // The delete enqueues a tombstone.
+    let mut extra = db
+        .create_stage(&space, "other", "Other", None)
+        .expect("a second stage so the delete is allowed");
+    let _ = &mut extra;
+    db.delete_stage(&space, slug, None)
+        .expect("the stage is deleted");
+    let entries = db.take_dirty_entries(10).expect("the queue reads");
+    let dead = entries
+        .iter()
+        .find(|e| e.record_id == record)
+        .expect("the tombstone mark is in the queue");
+    assert!(dead.deleted, "the delete enqueued deleted = 1");
+
+    // Re-creating the SAME slug flips the mark back to `deleted = 0`.
+    db.create_stage(&space, slug, "Doing again", None)
+        .expect("the stage is re-created");
+    let entries = db.take_dirty_entries(10).expect("the queue reads");
+    let live = entries
+        .iter()
+        .find(|e| e.record_id == record)
+        .expect("the re-created stage's mark is in the queue");
+    assert!(
+        !live.deleted,
+        "re-creating the slug cleared the tombstone mark — the live row goes back out"
+    );
+}
+
+/// A legacy database whose `lever_dirty` table lacks `deleted` upgrades cleanly on
+/// `Db::open`: `lever_dirty::init_schema` adds the column with `DEFAULT 0`, and every
+/// pre-existing row reads back as a live (non-deleted) mark.
+#[test]
+fn a_legacy_lever_dirty_table_without_deleted_upgrades_on_open() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-lever-dirty-legacy-", "scratch");
+    let path = dir.join("t.db");
+    // Build the LEGACY shape by hand: the three-column table, plus one row.
+    {
+        let conn = rusqlite::Connection::open(&path).expect("a raw connection opens");
+        conn.execute_batch(
+            "CREATE TABLE lever_dirty (
+                record_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                marked_at INTEGER NOT NULL
+            );
+            INSERT INTO lever_dirty (record_id, kind, marked_at)
+            VALUES ('task\u{1}/space/one\u{1}tsk_legacy', '\"task\"', 1700000000000);",
+        )
+        .expect("the legacy table and row are written");
+    }
+    let db = Db::open(&path).expect("Db::open upgrades the legacy table");
+    let entries = db.take_dirty_entries(10).expect("the queue reads");
+    assert_eq!(entries.len(), 1, "the legacy row survived the upgrade");
+    assert!(
+        !entries[0].deleted,
+        "the pre-existing row reads back as deleted = false (the column's DEFAULT 0)"
+    );
+    assert_eq!(entries[0].kind, RecordKind::Task);
+
+    // The column is really there now — a tombstone mark can be written.
+    let conn = rusqlite::Connection::open(&path).expect("an independent connection");
+    Db::mark_tombstone_in(
+        &conn,
+        &LeverMarker::of(&entries[0].record_id, RecordKind::Task),
+    )
+    .expect("a tombstone mark writes on the upgraded table");
+    let entries = db.take_dirty_entries(10).expect("the queue reads");
+    assert!(
+        entries[0].deleted,
+        "the upgraded table accepts tombstone marks"
+    );
+}
+
+/// `delete_workflow_edge` and `delete_workflow_action` enqueue `deleted = 1` entries,
+/// including every edge the action delete cascades.
+#[test]
+fn workflow_deletes_enqueue_tombstone_entries() {
+    let (_dir, db) = fresh();
+    let space = board_space("wf-del");
+    let action = db
+        .create_workflow_action(&space, "sequence", Some("A"), "{}", None)
+        .expect("an action is created");
+    let edge = db
+        .upsert_workflow_edge(
+            &space, None, "stage", "todo", "out", "action", &action.id, false, None, "new", None,
+        )
+        .expect("an edge is created");
+    let action_record =
+        crate::storage::db::workflow_action_record_id(&action.id).expect("the id builds");
+    let edge_record = crate::storage::db::workflow_edge_record_id(&edge.id).expect("the id builds");
+
+    // Clear the live marks so only the delete's tombstones remain.
+    let live = db.take_dirty(10).expect("the queue reads");
+    db.clear_dirty(&live.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>())
+        .expect("the live marks are cleared");
+
+    db.delete_workflow_action(&space, &action.id)
+        .expect("the action is deleted");
+    let entries = db.take_dirty_entries(10).expect("the queue reads");
+    let action_entry = entries
+        .iter()
+        .find(|e| e.record_id == action_record)
+        .expect("the action's tombstone is in the queue");
+    assert!(
+        action_entry.deleted,
+        "the action delete enqueued deleted = 1"
+    );
+    assert_eq!(action_entry.kind, RecordKind::WorkflowAction);
+    let edge_entry = entries
+        .iter()
+        .find(|e| e.record_id == edge_record)
+        .expect("the cascaded edge's tombstone is in the queue");
+    assert!(
+        edge_entry.deleted,
+        "the cascade-deleted edge enqueued deleted = 1"
+    );
+    assert_eq!(edge_entry.kind, RecordKind::WorkflowEdge);
+}
+
+/// `replace_workflow_graph` enqueues `deleted = 1` for every prior id NOT present in
+/// the replacement set, and `deleted = 0` for every inserted id.
+#[test]
+fn replace_workflow_graph_enqueues_tombstones_for_removed_ids() {
+    let (_dir, db) = fresh();
+    let space = board_space("wf-replace");
+    let first = db
+        .create_workflow_action(&space, "sequence", Some("First"), "{}", None)
+        .expect("a first action is created");
+    let second = db
+        .create_workflow_action(&space, "sequence", Some("Second"), "{}", None)
+        .expect("a second action is created");
+    let first_record =
+        crate::storage::db::workflow_action_record_id(&first.id).expect("the id builds");
+    let second_record =
+        crate::storage::db::workflow_action_record_id(&second.id).expect("the id builds");
+
+    // Clear the live marks so only the replace's marks remain.
+    let live = db.take_dirty(10).expect("the queue reads");
+    db.clear_dirty(&live.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>())
+        .expect("the live marks are cleared");
+
+    // Replace with a graph that KEEPS the second action (same id) and drops the first.
+    db.replace_workflow_graph(
+        &space,
+        &[crate::storage::WorkflowActionInput {
+            id: Some(second.id.clone()),
+            kind: "sequence".to_string(),
+            label: Some("Second kept".to_string()),
+            config_json: "{}".to_string(),
+            position_x: None,
+            position_y: None,
+        }],
+        &[],
+    )
+    .expect("the graph is replaced");
+
+    let entries = db.take_dirty_entries(10).expect("the queue reads");
+    let first_entry = entries
+        .iter()
+        .find(|e| e.record_id == first_record)
+        .expect("the removed action's tombstone is in the queue");
+    assert!(
+        first_entry.deleted,
+        "the removed action enqueued deleted = 1"
+    );
+    let second_entry = entries
+        .iter()
+        .find(|e| e.record_id == second_record)
+        .expect("the retained action's mark is in the queue");
+    assert!(
+        !second_entry.deleted,
+        "the retained action was re-marked live (deleted = 0), clearing any stale tombstone"
+    );
+}

@@ -636,6 +636,14 @@ impl Db {
             .map(|record| LeverMarker::of(record, RecordKind::Task))
             .collect();
         Db::mark_dirty_many_on(&tx, &markers)?;
+        // THE STAGE'S OWN TOMBSTONE MARKER, in the same transaction: the row is
+        // DELETED, so the engine pushes an ADR 0150 tombstone under the stage's own
+        // record id on the next cycle — without it the far side keeps the column and
+        // its next push resurrects it. An over-bound id skips its OWN marker (logged
+        // by the helper) and must not fail the relocated cards' markers.
+        if let Some(record) = syncable_stage_record_id(space_path, slug) {
+            Db::mark_tombstone_many_on(&tx, &[LeverMarker::of(&record, RecordKind::Stage)])?;
+        }
         tx.commit()?;
         Ok(relocated)
     }

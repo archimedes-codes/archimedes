@@ -144,6 +144,14 @@ pub fn apply_pulled(
     // one) survives to a later cycle.
     let mut acknowledged: Vec<String> = Vec::new();
     let mut outcome = ApplyOutcome::default();
+    // THE SPACES WHOSE WORKFLOWS v2 ROWS LANDED OR WERE DELETED, collected so the
+    // stage mirrors can be re-synced ONCE PER SPACE after the kind loop — not per
+    // row. A pull that wrote or deleted `workflow_edges`/`workflow_actions` has to
+    // leave the local `stages` mirror columns matching the pulled graph, and
+    // `resync_stage_mirrors_for_space` does that WITHOUT re-marking `stages` dirty
+    // (the pull is already acknowledged into the cleared set; re-marking would echo
+    // the receiver's own records back).
+    let mut workflow_spaces: Vec<String> = Vec::new();
     for record in records {
         match open_sealed(user_id, vault_key, record) {
             Ok(Opened::Record(row)) => {
@@ -177,10 +185,24 @@ pub fn apply_pulled(
                 // done nothing: counting it as a landed delete would clear a dirty row
                 // for a record the pull merely watched.
                 match db.apply_tombstone(&record.record_id) {
-                    Ok(ApplyWrite::Deleted { record_id }) => {
+                    Ok(ApplyWrite::Deleted {
+                        record_id,
+                        space_path,
+                    }) => {
                         outcome.deleted += 1;
                         outcome.deleted_records.push(record_id.clone());
                         acknowledged.push(record_id);
+                        // A Workflows v2 tombstone's `space_path` was captured BEFORE
+                        // the delete ran (the record id carries no path), so the Space's
+                        // stage mirrors can be re-synced once the kind loop finishes —
+                        // the deleted edge/action changed what the mirrors derive.
+                        if let Some(space) = space_path {
+                            if matches!(kind, RecordKind::WorkflowAction | RecordKind::WorkflowEdge)
+                                && !workflow_spaces.iter().any(|s| s == &space)
+                            {
+                                workflow_spaces.push(space);
+                            }
+                        }
                     }
                     Ok(other) => {
                         crate::agent::debuglog::log(&format!(
@@ -223,15 +245,12 @@ pub fn apply_pulled(
             }
         }
     }
-    // ⚠ KIND ORDER, NOT VERSION ORDER — see this file's header for the
-    // constraints that make it a requirement.
     // THE SPACES WHOSE WORKFLOWS v2 ROWS LANDED, collected so the stage mirrors can
     // be re-synced ONCE PER SPACE after the kind loop — not per row. A pull that
     // wrote `workflow_edges`/`workflow_actions` has to leave the local `stages`
     // mirror columns matching the pulled graph, and `resync_stage_mirrors_for_space`
     // does that WITHOUT re-marking `stages` dirty (the pull is already acknowledged
     // into the cleared set; re-marking would echo the receiver's own records back).
-    let mut workflow_spaces: Vec<String> = Vec::new();
     for kind in KIND_ORDER {
         let batch: Vec<&OpenedRecord> = opened.iter().filter(|row| row.kind == kind).collect();
         if batch.is_empty() {
@@ -264,10 +283,22 @@ pub fn apply_pulled(
                 // OPEN loop above — and answered rather than ignored, because the writer
                 // that returns it is the same verb the open loop calls and a new arm that
                 // silently counted as "written" would be the resurrection again.
-                Ok(ApplyWrite::Deleted { record_id }) => {
+                Ok(ApplyWrite::Deleted {
+                    record_id,
+                    space_path,
+                }) => {
                     outcome.deleted += 1;
                     outcome.deleted_records.push(record_id.clone());
                     acknowledged.push(record_id);
+                    if let Some(space) = space_path {
+                        if matches!(
+                            row.kind,
+                            RecordKind::WorkflowAction | RecordKind::WorkflowEdge
+                        ) && !workflow_spaces.iter().any(|s| s == &space)
+                        {
+                            workflow_spaces.push(space);
+                        }
+                    }
                 }
                 Ok(ApplyWrite::Conflict { record_id, .. }) => {
                     // THE LOCAL ROW WON, and the recovery is a MARK: the local version

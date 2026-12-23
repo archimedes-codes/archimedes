@@ -540,3 +540,28 @@ pub(super) fn mark_workflow_edge_dirty_in(conn: &Connection, id: &str) -> Result
     }
     Ok(())
 }
+
+/// Mark one locally-DELETED `workflow_actions` row as a tombstone, under the
+/// caller's connection. The row is GONE, so the engine pushes an ADR 0150 tombstone
+/// under the row's own record id on the next cycle.
+pub(super) fn mark_workflow_action_tombstone_in(
+    conn: &Connection,
+    id: &str,
+) -> Result<(), BoardError> {
+    if let Some(record) = syncable_workflow_action_record_id(id) {
+        Db::mark_tombstone_in(conn, &LeverMarker::of(&record, RecordKind::WorkflowAction))?;
+    }
+    Ok(())
+}
+
+/// Mark one locally-DELETED `workflow_edges` row as a tombstone, under the
+/// caller's connection.
+pub(super) fn mark_workflow_edge_tombstone_in(
+    conn: &Connection,
+    id: &str,
+) -> Result<(), BoardError> {
+    if let Some(record) = syncable_workflow_edge_record_id(id) {
+        Db::mark_tombstone_in(conn, &LeverMarker::of(&record, RecordKind::WorkflowEdge))?;
+    }
+    Ok(())
+}

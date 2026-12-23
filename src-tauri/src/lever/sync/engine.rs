@@ -205,26 +205,10 @@ impl<'a> SyncEngine<'a> {
         })
     }
 
-    /// Seal and push ONE record ALONE, bypassing the batcher — the SESSION-shaped call,
-    /// and now a thin caller of [`Self::push_tombstone_for_parts`].
-    ///
-    /// The write side of a tombstone: a delete is a record whose payload says it is
-    /// deleted and lever has no delete verb ([`schema::tombstone`], ADR 0147 §4). It
-    /// travels as its own request because a tombstone must not queue behind the
-    /// corpus it deletes.
-    ///
-    /// ⚠ THE ID IS THE **SESSION'S** AND NOT THE DELETED ROW'S, so this is the door for
-    /// "the session is gone", not for "this row is gone". `&["", session_id]` is ADR 0147
-    /// §2's `session` row, which makes it the deleted row's own id for `session` ALONE and
-    /// a phantom for the other five: a Board delete called through here pushes a record no
-    /// row ever used, lever stores it, reports success, and the row stays. Such a delete
-    /// wants [`Self::push_tombstone_for_parts`] with the row's OWN parts, and ADR 0150
-    /// measures what the old shape cost — one kind of six deleted anything.
-    ///
-    /// Kept rather than removed because the two calls are not the same question: a session
-    /// delete has one id and no row to read parts from, and folding it into the parts form
-    /// would make every caller spell `["", session_id]` by hand — which is the hand-written
-    /// parts list `push_tombstone_for_parts`'s doc warns about.
+    /// The session-shaped tombstone door, kept because a session delete has one id
+    /// and no row to read parts from — folding it into the parts form would make
+    /// every caller spell `["", session_id]` by hand. A Board delete wants
+    /// [`Self::push_tombstone_for_parts`] with the row's OWN parts.
     pub async fn push_tombstone(
         &self,
         kind: RecordKind,
@@ -233,98 +217,25 @@ impl<'a> SyncEngine<'a> {
         self.push_tombstone_for_parts(kind, &["", session_id]).await
     }
 
-    /// ⚠ **THIS METHOD HAS ZERO PRODUCTION CALLERS, AND THE REASON IS A DDL DECISION THIS
-    /// BRANCH HAS NOT BEEN GIVEN.** It is recorded here rather than "fixed" with a half-wired
-    /// marker, because a `LeverMarker::deleted` field nothing reads is the write-only shape the
-    /// findings on this branch keep turning up.
+    /// Push one ADR 0150 tombstone under the id `parts` builds — the WRITE side of a
+    /// delete, for a caller that already holds the deleted row's own parts list.
     ///
-    /// THE SHAPE OF THE GAP. A delete made on THIS device has to leave as a tombstone, and the
-    /// engine's push half reads its queue from `lever_dirty` — a table whose columns are
-    /// `(record_id, kind, marked_at)`. There is no column that says "this row is GONE", so a
-    /// delete cannot be queued: the row it names is already deleted, `cells_for` answers no row
-    /// for it, and the cycle counts it as [`SyncCycle::gone`] and clears the marker — which is
-    /// the right answer for a spent EDIT and the wrong one for a delete nobody has sent. So
-    /// device B keeps the row and its next cycle pushes it back.
+    /// ⚠ THE ID IS THE **DELETED ROW'S OWN**, built from the row's OWN parts — this
+    /// method normalises NOTHING. A caller that hand-writes a short `parts` list gets
+    /// a tombstone under a `record_id` no row ever used: lever stores the blob,
+    /// reports success, and the row it was meant to remove stays. The production
+    /// caller is [`Self::sync_once`]'s dirty-push arm, which rebuilds the parts from
+    /// the dirty row's own `record_id` via [`ids::split_record_id`].
     ///
-    /// WHAT THAT COSTS TODAY, measured rather than assumed: **a resurrection on the far side,
-    /// not corruption.** `68ea3b35` fixed the PULL half — a tombstone that arrives now deletes
-    /// the local row, is counted in [`ApplyOutcome::deleted`], stays out of `landed`, and a
-    /// tombstone that acted on nothing is `refused` rather than `skipped` — and a row that is
-    /// pushed back is a normal UPSERT, not a bad write. So this is a MISSING FEATURE rather than
-    /// data loss, and the honest interim is that the panel says deletes do not propagate.
-    ///
-    /// WHY NOT THE THREE OBVIOUS REMEDIES:
-    ///
-    ///   * **A `lever_dirty` column for the deletion.** `kind` already stores a serde spelling
-    ///     and `RecordKind` is a closed enum, so a deletion would need a SENTINEL SPELLING — the
-    ///     fragile-string trap `lever_dirty.rs`'s header exists to refuse, and the round-trip
-    ///     test at `storage/db/tests/lever_dirty.rs` is the pin on it. Rejected.
-    ///   * **A separate small table.** Legitimate, and it needs a ledger bump
-    ///     (`scripts/file-size-baseline.txt` carries `storage/db/mod.rs` at 832 code lines with
-    ///     zero headroom) plus a justification. That is a DDL decision on a database an
-    ///     installed user already has, and it is a PRODUCT call about which deletes propagate,
-    ///     not an implementation one — see the triage below.
-    ///   * **Marking every DELETE site.** The nine sites are not nine user deletes. Of them,
-    ///     the ones that ARE "the user deleted this" are `sessions.rs::delete_session` (the
-    ///     panel's delete), `stages.rs::delete_stage` (a column delete),
-    ///     `messages.rs::rewind_session_messages` (a rewind the user asked for) and
-    ///     `scratchpad.rs::claim_scratchpad_session` (an eviction — a delete the user did not ask
-    ///     for, though it is a delete of a row the user never asked to keep). The rest are NOT:
-    ///     `messages.rs::clear_native_messages` is a RESUME-PATH rewrite whose rows are
-    ///     immediately re-inserted, `retention.rs`'s two prunes are an AGE/SWEEP trim that keeps
-    ///     each child's newest row, `scratchpad.rs::promote_scratchpad_session` deletes a LINK
-    ///     row, and `mod.rs`'s migration `DELETE FROM sessions` reclaims rows from a dropped
-    ///     column. Marking those would push tombstones the user never asked for — a delete the
-    ///     far side cannot undo, because lever has no delete verb and no GC.
-    ///
-    /// SO THE SMALLEST HONEST THING IS THIS RECORD: the wire grammar is finished, tested and
-    /// ready (ADR 0150, `sync/tests/tombstone.rs`), the PULL half is finished, and the
-    /// LOCAL-DELETE half is a feature that needs a DDL decision and a product triage before it
-    /// can be built. Building half of it would put an unconsumed field in `LeverMarker` and a
-    /// dead verb behind it, which is the trap rather than the fix.
-    ///
-    /// ⚠ THE DELETE'S RECORD ID IS THE DELETED ROW'S OWN, built from the row's OWN parts —
-    /// **and this method normalises NOTHING**.
-    ///
-    /// THE DEFECT IT REPLACES. A delete is a RECORD, because lever has no delete verb (ADR
-    /// 0007 Decision 7), so a tombstone that lands under a `record_id` no row ever used
-    /// deletes NOTHING and reports success: lever stores the blob and the row it was meant
-    /// to remove stays. `push_tombstone` built `&["", session_id]` for every kind, which is
-    /// ADR 0147 §2's `session` row and so the deleted row's own id for `session` ALONE —
-    /// for the other five kinds it was a phantom. ADR 0147 §4 accepted that for the three
-    /// Board kinds ("a Board delete pushes nothing"); ADR 0150 measures what the acceptance
-    /// cost and replaces it with this method.
-    ///
-    /// THE EQUALITY HOLDS BECAUSE OF THE CALL SITE. `parts` is joined by the same
-    /// [`crate::lever::ids::record_id`] the live id was joined by, over the same list, so
-    /// the tombstone lands on the row's id **when the caller passes the row's own parts** —
-    /// which means the row's cells, read the way `walk.rs` reads them, and NOT a list a
-    /// caller typed by hand:
-    ///
-    /// - `session` → `["", id]` — an empty subject and the id as the sole component;
-    /// - `message`, keyed → `[session_id, kind, message_key]`;
-    /// - `message`, NULL key → `[session_id, kind, "", row_id]` — FOUR components, the
-    ///   third EMPTY and the row's own `id` last, because `record_id` refuses no empty
-    ///   component and `walk.rs` appends that id as the tiebreak for exactly the majority
-    ///   of prompts that have no key;
-    /// - `native_message` → `[session_id, seq]`;
-    /// - `task` → `[space_path, id]`;
-    /// - `task_artifact` → `["", task_id, key]`, and `stage` → `["", space_path, slug]`.
-    ///
-    /// A caller that hand-writes a two-component `message` list reintroduces the phantom
-    /// row for precisely the NULL-key case above, and nothing here will notice: the refusal
-    /// [`crate::lever::ids::record_id`] makes is an EMPTY parts list and no more.
-    ///
-    /// The envelope's `session_id` is derived from `parts`, never passed in: it is the first
-    /// component for the three kinds whose subject IS a session id, the row's own `id` for
-    /// `session`, and the EMPTY STRING for the three Board kinds — which is
+    /// The envelope's `session_id` is derived from `parts`, never passed in: it is the
+    /// first component for the kinds whose subject IS a session id, the row's own `id`
+    /// for `session`, and the EMPTY STRING for the Board kinds — which is
     /// [`PayloadEnvelope::session_id`]'s rule, and the same answer
-    /// [`crate::lever::sync::seal::CorpusRow::session_id`] gives a corpus row of the same
-    /// kind. NEVER the user id, which is already the AAD's first half.
+    /// [`crate::lever::sync::seal::CorpusRow::session_id`] gives a corpus row of the
+    /// same kind. NEVER the user id, which is already the AAD's first half.
     ///
-    /// `sync/tests/tombstone.rs` is the pin: a tombstone id equals its live row's id for
-    /// all six kinds, `message` under both spellings, read off the wire and opened under
-    /// its own AAD.
+    /// `sync/tests/tombstone.rs` is the pin: a tombstone id equals its live row's id
+    /// for every synced kind, read off the wire and opened under its own AAD.
     pub async fn push_tombstone_for_parts(
         &self,
         kind: RecordKind,
@@ -430,15 +341,17 @@ impl<'a> SyncEngine<'a> {
         // run. The queue is durable and `marked_at`-ordered, so the next cycle re-reads the
         // same head: nothing is lost by stopping here, and the cycle's own pull is not lost
         // by staying.
-        let dirty = self.db.take_dirty(PUSH_DIRTY_PAGE_ROWS)?;
+        let dirty = self.db.take_dirty_entries(PUSH_DIRTY_PAGE_ROWS)?;
         if !dirty.is_empty() {
             let mut batch = PushBatch::with_budget(DEFAULT_PUSH_BUDGET);
             let mut landed: Vec<String> = Vec::with_capacity(dirty.len());
             let mut legacy: Vec<String> = Vec::new();
             let mut failed = 0usize;
             let mut gone = 0usize;
-            for (record_id, kind) in &dirty {
-                if !super::apply::is_synced_kind(*kind) {
+            for entry in &dirty {
+                let record_id = &entry.record_id;
+                let kind = entry.kind;
+                if !super::apply::is_synced_kind(kind) {
                     // LEGACY CODING-SESSION ROW: never sealed or pushed. Its record id
                     // is cleared so legacy dirty queues from older builds drain
                     // automatically instead of wedging — and it is NOT counted as
@@ -446,7 +359,71 @@ impl<'a> SyncEngine<'a> {
                     legacy.push(record_id.clone());
                     continue;
                 }
-                match self.seal_row_for_push(record_id, *kind) {
+                if entry.deleted {
+                    // THE TOMBSTONE ARM: the local row was DELETED, so there is no row
+                    // to seal — the push is an ADR 0150 tombstone under the row's OWN
+                    // record id, rebuilt from the id's own parts. `split_record_id`
+                    // hands back `[subject, ...components]`, which is exactly the
+                    // parts list `schema::tombstone` and `ids::record_id` join, so the
+                    // tombstone lands on the deleted row's own id.
+                    match ids::split_record_id(record_id) {
+                        Ok(parts) => {
+                            let borrowed: Vec<&str> = std::iter::once(parts.subject.as_str())
+                                .chain(parts.components.iter().map(String::as_str))
+                                .collect();
+                            let plaintext = serde_json::to_vec(&schema::tombstone(kind, &borrowed))
+                                .map_err(SealError::Json);
+                            match plaintext {
+                                Ok(plaintext) => {
+                                    let nonce = fresh_nonce();
+                                    let aad = crypto::build_record_aad(self.user_id, record_id);
+                                    let payload =
+                                        crypto::seal(&self.vault_key, &nonce, &aad, &plaintext)
+                                            .map_err(SealError::Crypto);
+                                    match payload {
+                                        Ok(payload) => {
+                                            let sealed = SealedRecord {
+                                                record_id: record_id.clone(),
+                                                payload,
+                                            };
+                                            if let Some((flushed, _kept)) = batch.push(sealed) {
+                                                self.client
+                                                    .push_records(&into_push_records(flushed))
+                                                    .await?;
+                                            }
+                                            landed.push(record_id.clone());
+                                        }
+                                        Err(error) => {
+                                            crate::agent::debuglog::log(&format!(
+                                                "lever: tombstone `{record_id}` could not be \
+                                                 sealed ({error}) — it stays dirty and is retried \
+                                                 on the next cycle"
+                                            ));
+                                            failed += 1;
+                                        }
+                                    }
+                                }
+                                Err(error) => {
+                                    crate::agent::debuglog::log(&format!(
+                                        "lever: tombstone `{record_id}` could not be sealed \
+                                         ({error}) — it stays dirty and is retried on the next \
+                                         cycle"
+                                    ));
+                                    failed += 1;
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            crate::agent::debuglog::log(&format!(
+                                "lever: tombstone `{record_id}` has a malformed record id \
+                                 ({error}) — it stays dirty and is retried on the next cycle"
+                            ));
+                            failed += 1;
+                        }
+                    }
+                    continue;
+                }
+                match self.seal_row_for_push(record_id, kind) {
                     SealOutcome::Sealed(sealed) => {
                         if let Some((flushed, _kept)) = batch.push(sealed) {
                             self.client

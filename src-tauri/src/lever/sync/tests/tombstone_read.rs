@@ -1017,7 +1017,7 @@ fn a_message_tombstone_deletes_its_row_under_both_spellings() {
     assert!(
         matches!(
             db.apply_tombstone(&keyed),
-            Ok(ApplyWrite::Deleted { record_id }) if record_id == keyed
+            Ok(ApplyWrite::Deleted { record_id, .. }) if record_id == keyed
         ),
         "the keyed `message` tombstone deletes its row and says which one"
     );
@@ -1033,7 +1033,7 @@ fn a_message_tombstone_deletes_its_row_under_both_spellings() {
     assert!(
         matches!(
             db.apply_tombstone(&null_keyed),
-            Ok(ApplyWrite::Deleted { record_id }) if record_id == null_keyed
+            Ok(ApplyWrite::Deleted { record_id, .. }) if record_id == null_keyed
         ),
         "the NULL-keyed `message` tombstone deletes its row too"
     );

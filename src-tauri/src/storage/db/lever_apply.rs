@@ -29,6 +29,7 @@
 //! visibility `lever_sync.rs`'s `SyncRow` docs describe.
 
 use rusqlite::params;
+use rusqlite::OptionalExtension;
 
 use archimedes_codes_harness::clock::now_ms;
 use archimedes_codes_harness::debuglog;
@@ -82,7 +83,14 @@ pub enum ApplyWrite {
     /// the row was already gone, or its key is not one of the six ADR 0147 §2
     /// spellings — is [`Self::Rejected`], never this arm: a delete that landed nowhere
     /// must not clear the dirty row of a record it never touched.
-    Deleted { record_id: String },
+    Deleted {
+        record_id: String,
+        /// The row's `space_path` BEFORE the delete ran — captured because a
+        /// `WorkflowAction`/`WorkflowEdge` record id carries no `space_path`, and the
+        /// caller uses it to re-sync the Space's stage mirrors once the graph changed.
+        /// `Stage` and `Task` populate it from the record id's own parts.
+        space_path: Option<String>,
+    },
     /// The LOCAL row is newer, so it was kept: the record id and the local
     /// `updated_at` that won, in epoch millis. The engine appends this to its
     /// `conflicts` list and marks the local version dirty.
@@ -803,6 +811,31 @@ impl Db {
             Ok(key) => key,
             Err(reason) => return Ok(ApplyWrite::Rejected(reason)),
         };
+        // THE PRIOR `space_path`, captured BEFORE the delete runs: a
+        // `WorkflowAction`/`WorkflowEdge` record id carries no `space_path` (its sole
+        // component is the globally unique id), so the only place the Space survives is
+        // the row itself — and the row is what the DELETE erases. The caller uses the
+        // captured path to re-sync the Space's stage mirrors once the graph changed.
+        // `Stage` and `Task` populate it from the record id's own parts instead.
+        let prior_space: Option<String> = match parts.kind {
+            RecordKind::WorkflowAction => conn
+                .query_row(
+                    "SELECT space_path FROM workflow_actions WHERE id = ?1",
+                    params![parts.components.first().cloned().unwrap_or_default()],
+                    |row| row.get(0),
+                )
+                .optional()?,
+            RecordKind::WorkflowEdge => conn
+                .query_row(
+                    "SELECT space_path FROM workflow_edges WHERE id = ?1",
+                    params![parts.components.first().cloned().unwrap_or_default()],
+                    |row| row.get(0),
+                )
+                .optional()?,
+            RecordKind::Stage => parts.components.first().cloned(),
+            RecordKind::Task => Some(parts.subject.clone()),
+            _ => None,
+        };
         let deleted = delete_one(conn, &key.table, &key.where_sql, &key.values)?;
         match deleted {
             // THE DELETE LANDED, and the id says so: the caller keeps it out of the set
@@ -810,6 +843,7 @@ impl Db {
             // row of a record it never touched.
             1 => Ok(ApplyWrite::Deleted {
                 record_id: record_id.to_string(),
+                space_path: prior_space,
             }),
             0 => Ok(ApplyWrite::Rejected(
                 "the row this tombstone names is already gone, so there was nothing to delete"
@@ -964,9 +998,18 @@ fn tombstone_key(
             };
             (where_sql.to_string(), built)
         }
+        // ⚠ THE INDICES ARE `named(0)` AND `named(1)`, NOT `named(1)` AND `named(2)`:
+        // `parts[0]` IS THE SUBJECT and the subject of a `native_message` IS its
+        // session id — so the predicate's two values are the subject (index 0) and the
+        // seq (index 1). The first spelling of this arm bound `named(1)` and `named(2)`,
+        // which put the seq in the `session_id` slot and read past the id's parts for
+        // the second value: a `native_message` id is THREE parts (`[session, seq]`), so
+        // `named(2)` answered a refusal naming a part the id does not carry, and every
+        // `native_message` delete read as "this build cannot key the row" rather than a
+        // delete that landed.
         RecordKind::NativeMessage => (
             "session_id = ?1 AND seq = ?2".to_string(),
-            vec![named(1)?, named(2)?],
+            vec![named(0)?, named(1)?],
         ),
         // ⚠ THE SUBJECT IS PART OF THE KEY FOR A `task`, and that is not redundancy:
         // `tasks` is keyed by `id` ALONE, so naming the Space too is what makes a tombstone
