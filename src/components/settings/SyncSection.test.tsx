@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import {
   leverEnrol,
   leverPair,
@@ -88,8 +88,9 @@ describe("SyncSection — the enable switch", () => {
     const toggle = screen.getByRole("switch", { name: "Sync this device" });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     // The badge is the visible half of "opt-in": a fresh install must not look like it
-    // is already sending anything.
-    expect(screen.getByText("Off")).toBeTruthy();
+    // is already sending anything. Scoped to the enable card because the new
+    // remote-control card renders its own `Off` badge too.
+    expect(within(screen.getByTestId("sync-enable-card")).getByText("Off")).toBeTruthy();
   });
 
   it("saves `{ lever: { …, enabled: true } }` and CARRIES the other two flags through", () => {
