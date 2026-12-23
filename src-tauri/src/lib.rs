@@ -154,13 +154,12 @@ fn init_dir_deps<R: tauri::Runtime>(
     // (`Arc::<dyn EventSink>::new` doesn't compile because `dyn EventSink`
     // is unsized, so the coercion is spelled as an annotated binding.)
     //
-    // ⚠ THE SINK IS NOW A TEE, not a bare `TauriSink`. `TeeEventSink` wraps the
-    // `TauriSink` and forwards every event to BOTH the webview (inner sink) and
-    // the lever control plane's `RemoteEventBus` (non-blocking). The webview path
-    // is byte-identical — the tee's inner half IS the `TauriSink` — and the bus
-    // is a best-effort tap for the later controller bridge. The tee is managed
-    // under the SAME trait-object type, so every existing `State<Arc<dyn
-    // EventSink>>` resolution keeps working unchanged.
+    // ⚠ THE SINK IS NOW A TEE: `TeeEventSink` wraps the `TauriSink` and forwards
+    // every event to BOTH the webview (inner sink) and the lever control plane's
+    // `RemoteEventBus` (non-blocking). The webview path is byte-identical — the
+    // tee's inner half IS the `TauriSink` — and the bus is a best-effort tap for
+    // the later controller bridge. The tee is managed under the SAME trait-object
+    // type, so every existing `State<Arc<dyn EventSink>>` resolution keeps working.
     let remote_bus = Arc::new(RemoteEventBus::new());
     app.manage(remote_bus.clone());
     let inner: Arc<dyn EventSink> = Arc::new(commands::sessions::TauriSink(app.handle().clone()));
@@ -245,9 +244,7 @@ fn init_dir_deps<R: tauri::Runtime>(
     // `Arc<Db>` is enough: sweep, VACUUM and the latch are all its methods).
     let retention_db = db.clone();
     app.manage(db);
-    app.manage(commands::skill_remotes::SkillRemotesState::new(
-        app_data_dir.join("skill-remotes"),
-    ));
+    app.manage(commands::skill_remotes::SkillRemotesState::new(app_data_dir.join("skill-remotes")));
     // The attention countdown (ADR 0038/0039): the renderer decides WHEN and
     // WHAT, Rust only counts down — a backgrounded webview is throttled
     // (tauri-apps/tauri#5250) and a hidden window is this feature's whole
@@ -290,9 +287,7 @@ fn init_dir_deps<R: tauri::Runtime>(
     // vanish (ADR 0103, superseding the per-alert retention ADR 0038 measured) —
     // and macOS/Windows go through the plugin.
     let deliver = attention::delivery::production(app.handle());
-    app.manage(std::sync::Arc::new(attention::AttentionTimer::new(
-        focus, deliver,
-    )));
+    app.manage(std::sync::Arc::new(attention::AttentionTimer::new(focus, deliver)));
 
     // The provider-credential refresher (issue #125): the slot is managed so the
     // handle stays REACHABLE — a test that started a loop can `stop()` it, and

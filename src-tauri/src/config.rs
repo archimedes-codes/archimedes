@@ -1469,7 +1469,6 @@ mod tests {
                 enabled: true,
                 notify_questions: false,
                 notify_finished: true,
-                control_enabled: false,
             },
         };
         let json = serde_json::to_string(&settings).unwrap();

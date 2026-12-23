@@ -24,7 +24,6 @@
 1262	src/lib/skills.test.ts
 1225	src/components/ChatStreamDirectoryCompletion.test.tsx
 1194	crates/archimedes-codes-harness-coding/src/tools/sandbox/tests/mod.rs
-1155	src-tauri/src/lever/client/tests/http.rs
 1152	src-tauri/src/storage/db/tests/sessions.rs
 1151	src-tauri/src/storage/batching/tests/mod.rs
 1123	crates/archimedes-codes-harness-worker/src/harness/loop/tests/cost.rs

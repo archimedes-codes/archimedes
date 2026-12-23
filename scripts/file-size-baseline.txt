@@ -25,7 +25,7 @@
 1359	crates/archimedes-codes-harness-codemode/src/bridge.rs
 1338	crates/archimedes-codes-harness-mcp/src/http.rs
 1329	crates/archimedes-codes-harness-mcp/src/tool.rs
-1292	src-tauri/src/config.rs
+1291	src-tauri/src/config.rs
 1201	src-tauri/src/commands/settings.rs
 1168	src-tauri/src/commands/agents.rs
 1141	src-tauri/src/agent/session/router.rs
@@ -48,7 +48,7 @@
 797	src-tauri/src/commands/skill_remotes.rs
 789	crates/archimedes-codes-harness-core/src/provider_auth/budget.rs
 776	src-tauri/src/storage/db/workflow_v2.rs
-794	src-tauri/src/config/settings_types.rs
+770	src-tauri/src/config/settings_types.rs
 765	src/components/workflows/WorkflowsCanvas.tsx
 764	src-tauri/src/lever/sync/engine.rs
 758	crates/archimedes-codes-harness-core/src/provider_auth/litellm_oauth.rs
@@ -59,6 +59,6 @@
 735	src-tauri/src/commands/tasks.rs
 733	src-tauri/src/commands/update.rs
 723	src-tauri/src/agent/session/chat_session.rs
-724	src-tauri/src/lib.rs
+720	src-tauri/src/lib.rs
 719	crates/archimedes-codes-harness-web/src/providers/duckduckgo.rs
 703	src/lib/tauri/types.ts
