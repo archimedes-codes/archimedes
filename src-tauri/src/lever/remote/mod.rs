@@ -10,11 +10,13 @@
 //!   later controller bridge can SUBSCRIBE without blocking the event path.
 //! * [`TeeEventSink`] — an [`EventSink`] decorator that taps local events onto
 //!   the bus in both modes and forwards them to the webview only in Local.
-//! * **The Target LAN server** — an opt-in axum HTTP+SSE server (`server.rs`)
+//! * **The Target LAN server** — an opt-in axum HTTPS+SSE server (`server.rs`)
 //!   that lets a controller on the same LAN drive this device's sessions, with
 //!   R1/R2 permission enforcement (`permission.rs`), same-user bearer
 //!   verification (`auth.rs`), LAN address enumeration (`lan_addrs.rs`) and a
-//!   presence beat loop (`presence_loop.rs`).
+//!   presence beat loop (`presence_loop.rs`). The listener has no plaintext
+//!   fallback: it requires a persisted TLS identity and publishes the matching
+//!   SPKI pin in each presence beat.
 //!
 //! # WHY A TEE AND NOT A REPLACE
 //!
@@ -57,8 +59,11 @@ pub mod controller;
 pub mod events;
 pub mod lan_addrs;
 pub mod permission;
+pub mod pinned_client;
 pub mod presence_loop;
 pub mod server;
+pub mod tls_identity;
+pub mod tls_listener;
 
 pub use controller::{
     ActiveTarget, ActiveTargetState, LeverTargetDiscovery, RemoteController, RemoteTargetSummary,
@@ -102,6 +107,9 @@ pub fn install_presence<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<(), St
     let bus = app.state::<Arc<RemoteEventBus>>().inner().clone();
     let stored =
         crate::lever::store::load(&crate::lever::store::credential_path_in(&credential_dir));
+    let tls_identity = tls_identity::TlsIdentity::load_or_create(&credential_dir)
+        .map(|(identity, _)| std::sync::Arc::new(identity))
+        .map_err(|error| format!("lever remote: {error}"))?;
     let verifier = stored.as_ref().and_then(|credential| {
         presence_loop::credential_usable(credential)
             .then(|| auth::BearerVerifier::from_managed(credential, &credential_dir))
@@ -117,6 +125,7 @@ pub fn install_presence<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<(), St
         bus: (*bus).clone(),
         tracker: DisconnectTracker::new(),
         verifier,
+        tls_identity: Some(tls_identity),
         control_enabled: Arc::new(move || {
             crate::config::load_settings(&gate_config_dir)
                 .lever

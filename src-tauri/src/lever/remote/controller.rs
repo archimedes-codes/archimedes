@@ -12,10 +12,10 @@
 //!   slots behind the same trait.
 //! * [`RemoteTargetSummary`] — one target the control plane can address:
 //!   `device_id`, `name`, `lan_addrs`, `will`, `expires_at`, `is_self`.
-//! * [`RemoteController`] / [`ActiveTargetState`] — the HTTP+SSE client half.
+//! * [`RemoteController`] / [`ActiveTargetState`] — the pinned HTTPS+SSE client half.
 //!   `connect` dials candidate `lan_addrs` in preference order (RFC1918 IPv4 →
-//!   IPv6 ULA → link-local), opens `GET /remote/v1/events` on a non-timeout
-//!   reqwest client, and spawns an SSE reader that validates the installed
+//!   IPv6 ULA → link-local), opens `GET /remote/v1/events` on a pinned client with
+//!   no total timeout (only a connect timeout), and spawns an SSE reader that validates the installed
 //!   device and connection before forwarding frames through
 //!   [`TeeEventSink::emit_remote`] DIRECTLY to the inner sink (the `TauriSink`)
 //!   — bypassing [`RemoteEventBus`] so a remote frame never comes back as a
@@ -82,6 +82,15 @@ pub struct RemoteTargetSummary {
     pub will: String,
     /// When the target's presence expires, RFC 3339.
     pub expires_at: String,
+    /// Lever's `tls_spki_pin_sha256`, serialized to the renderer as
+    /// `tlsSpkiPinSha256` by the enclosing camelCase DTO.
+    #[serde(
+        default,
+        rename = "tlsSpkiPinSha256",
+        deserialize_with = "super::super::client::control::deserialize_optional_pin",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tls_pin: Option<super::tls_identity::TlsPin>,
     /// Whether this row is THIS install's own device.
     pub is_self: bool,
 }
@@ -185,6 +194,7 @@ fn summary_from_control_target(t: ControlTarget) -> RemoteTargetSummary {
         lan_addrs: t.lan_addrs,
         will: t.will,
         expires_at: t.expires_at,
+        tls_pin: t.tls_pin,
         is_self: false,
     }
 }
@@ -520,8 +530,13 @@ pub struct RemoteController {
     /// The identity of this installed connection. A reader carries the same
     /// value so it cannot mark a later connection disconnected.
     connection_id: u64,
-    /// The base URL the controller dialed (`http://<chosen-addr>`).
+    /// The base URL the controller dialed (`https://<chosen-addr>`).
     base_url: Url,
+    /// The short-request pinned client used by get/post JSON calls.
+    client: reqwest::Client,
+    /// The long-request pinned client used by the prompt route and other calls
+    /// that must not carry a total timeout.
+    long_client: reqwest::Client,
     /// The bearer token (this install's own lever token).
     token: String,
     /// The SSE reader task handle. `None` when the stream is not open.
@@ -554,6 +569,13 @@ impl RemoteController {
         credential: LeverCredential,
         sink: Arc<TeeEventSink>,
     ) -> Result<(Self, reqwest::Response), String> {
+        let pin = target
+            .tls_pin
+            .clone()
+            .ok_or_else(|| "remote: target has no TLS SPKI pin; refusing to connect".to_string())?;
+        if !pin.is_supported() {
+            return Err("remote: target TLS pin is malformed or unsupported".to_string());
+        }
         if target.lan_addrs.is_empty() {
             return Err(format!(
                 "remote: target {} has no LAN addresses to dial",
@@ -564,15 +586,16 @@ impl RemoteController {
         let mut last_err = String::new();
         let mut connected_base: Option<Url> = None;
         for addr in &ordered {
-            let url = Url::parse(&format!("http://{addr}"))
+            let url = Url::parse(&format!("https://{addr}"))
                 .map_err(|e| format!("remote: bad address {addr}: {e}"))?;
-            // Probe with a short-timeout client: a dead candidate must not
-            // park the dial.
-            let probe = reqwest::Client::builder()
-                .connect_timeout(CANDIDATE_CONNECT_TIMEOUT)
-                .timeout(CANDIDATE_CONNECT_TIMEOUT)
-                .build()
-                .map_err(|e| format!("remote: could not build probe client: {e}"))?;
+            // The probe uses the same pin verifier as every later request. A
+            // plaintext peer, wrong key, or bad handshake fails before reqwest
+            // can send the Authorization header.
+            let probe = super::pinned_client::build_pinned_client(
+                pin.clone(),
+                CANDIDATE_CONNECT_TIMEOUT,
+                Some(CANDIDATE_CONNECT_TIMEOUT),
+            )?;
             let probe_url = url
                 .join("/remote/v1/spaces")
                 .map_err(|e| format!("remote: bad probe URL: {e}"))?;
@@ -608,11 +631,8 @@ impl RemoteController {
         // lever and the LAN target never redirect an authenticated route, so
         // refusing them costs nothing — the same policy
         // [`crate::lever::client::http::build_streaming_client`] applies.
-        let stream_client = reqwest::Client::builder()
-            .connect_timeout(STREAM_CONNECT_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| format!("remote: could not build stream client: {e}"))?;
+        let stream_client =
+            super::pinned_client::build_pinned_client(pin.clone(), STREAM_CONNECT_TIMEOUT, None)?;
         let events_url = base_url
             .join("/remote/v1/events")
             .map_err(|e| format!("remote: bad events URL: {e}"))?;
@@ -629,10 +649,19 @@ impl RemoteController {
             ));
         }
 
+        let client = super::pinned_client::build_pinned_client(
+            pin.clone(),
+            CANDIDATE_CONNECT_TIMEOUT,
+            Some(Duration::from_secs(30)),
+        )?;
+        let long_client =
+            super::pinned_client::build_pinned_client(pin.clone(), STREAM_CONNECT_TIMEOUT, None)?;
         let controller = Self {
             summary: target,
             connection_id: 0,
             base_url,
+            client,
+            long_client,
             token: credential.token,
             reader: Arc::new(Mutex::new(None)),
             connected: Arc::new(AtomicBool::new(true)),
@@ -720,15 +749,12 @@ impl RemoteController {
     /// `/remote/v1/sessions`, `/remote/v1/sessions/recency`,
     /// `/remote/v1/sessions/{id}/history`).
     pub async fn get_json(&self, path: &str) -> Result<Value, String> {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| format!("remote: could not build client: {e}"))?;
         let url = self
             .base_url
             .join(path)
             .map_err(|e| format!("remote: bad path {path}: {e}"))?;
-        let response = client
+        let response = self
+            .client
             .get(url)
             .header("Authorization", format!("Bearer {}", self.token))
             .send()
@@ -758,11 +784,7 @@ impl RemoteController {
     /// [`post_json_long`](Self::post_json_long), which carries no total
     /// timeout — only the transport's own connect timeout.
     pub async fn post_json(&self, path: &str, body: &Value) -> Result<Value, String> {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| format!("remote: could not build client: {e}"))?;
-        self.post_json_with(&client, path, body).await
+        self.post_json_with(&self.client, path, body).await
     }
 
     /// A POST to a target route that waits for a LONG-RUNNING operation (the
@@ -775,10 +797,7 @@ impl RemoteController {
     /// ([`connect`]) follows the same no-total-timeout policy for a
     /// long-lived response.
     pub async fn post_json_long(&self, path: &str, body: &Value) -> Result<Value, String> {
-        let client = reqwest::Client::builder()
-            .build()
-            .map_err(|e| format!("remote: could not build client: {e}"))?;
-        self.post_json_with(&client, path, body).await
+        self.post_json_with(&self.long_client, path, body).await
     }
 
     /// The shared POST body: send `body` as JSON and return the parsed reply.

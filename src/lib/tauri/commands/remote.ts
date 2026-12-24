@@ -46,6 +46,8 @@ export interface RemoteTargetSummary {
   will: string;
   /** When the target's presence expires, RFC 3339. */
   expiresAt: string;
+  /** Lever's versioned SHA-256 SPKI pin, or absent for an older Target. */
+  tlsSpkiPinSha256?: string;
   /** Whether this row is THIS install's own device (Rust filters self out). */
   isSelf: boolean;
 }

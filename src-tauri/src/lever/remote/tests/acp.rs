@@ -21,9 +21,9 @@ async fn disconnect_cancels_the_real_acp_permission_through_session_manager() {
     let (sessions, session_id, db, sink, bus) = start_acp_session(directory.path(), bus).await;
     let state = acp_router_state(&lever, directory.path(), sessions.clone(), db, sink, bus);
     let tracker = state.tracker.clone();
-    let (base, server) = spawn_router(state).await;
+    let (base, client, server) = spawn_router(state).await;
 
-    let response = reqwest::Client::new()
+    let response = client
         .get(format!("{base}/remote/v1/events"))
         .header("Authorization", "Bearer caller-token")
         .send()
@@ -56,7 +56,7 @@ async fn disconnect_cancels_the_real_acp_permission_through_session_manager() {
     assert!(received.contains("acp-perm-"));
 
     // A response for an unknown id must not release the real request's claim.
-    let failed_answer = reqwest::Client::new()
+    let failed_answer = client
         .post(format!("{base}/remote/v1/permissions/not-the-request"))
         .header("Authorization", "Bearer caller-token")
         .json(&json!({ "sessionId": session_id, "decision": "allow" }))

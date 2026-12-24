@@ -96,6 +96,7 @@ const target: RemoteTargetSummary = {
   will: "offline",
   // A lease far in the future: the target is live.
   expiresAt: "2999-12-23T20:00:00Z",
+  tlsSpkiPinSha256: "sha256:v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
   isSelf: false,
 };
 

@@ -2,65 +2,49 @@
 status: live
 last-verified: 2026-12-24
 verified-by: >-
-  Design review of the Remote Target transport at PR #349 HEAD (`229d8e97`).
-  Source reviewed: `src-tauri/src/lever/remote/controller.rs` (plaintext `http://`
-  dialing and bearer headers), `src-tauri/src/lever/remote/server.rs` (LAN listener
-  and same-user bearer verification), `src-tauri/src/lever/remote/auth.rs`, and the
-  Lever discovery/control types used by the controller. No network or cryptographic
-  implementation was changed by this record; this is a design constraint, not a
-  claim that a fix has been implemented.
+  Implementation review at `08341740`; the Lever wire contract was checked against
+  the local `lever-remote-switcher` commit `fc4da26` and its TLS-pin addendum.
 ---
 
-# Remote Target LAN transport — blocked design constraint
+# Remote Target LAN transport — pinned TLS and remaining lifecycle boundaries
 
 ## Decision
 
-**Plaintext LAN bearer authentication is BLOCKED, not fixed.** The current
-controller sends the paired device's long-lived Lever bearer token in an
-`Authorization` header over `http://` for both the discovery probe and the SSE
-stream. Network observers or an on-path attacker can copy that credential and
-reuse it against the Target's same-user routes. HMAC proof alone does not make
-this safe: a current-token proof still requires sending the token to Lever for
-verification, and replay/current-token verification does not provide an
-authenticated TLS peer identity.
+**Plaintext LAN bearer authentication is no longer used by this branch.** The
+Target requires a persisted TLS identity and publishes the matching versioned
+SPKI pin in each presence beat. The Controller requires that pin and uses
+HTTPS-only, exact-SPKI clients for the discovery probe, SSE stream, JSON routes,
+and long-running prompt routes. Redirects are refused. CA-chain, certificate
+expiry, and hostname checks are intentionally skipped: the self-signed leaf is a
+container for the pinned key, and rustls also verifies the TLS handshake
+signature with ring's algorithms. The existing same-user bearer verification
+remains the route authorization layer.
 
-Do not ship a direct-LAN authentication change based only on HMAC, a token-derived
-TLS key, unauthenticated TLS, or a loopback relay. Each of those alternatives has
-an independent security failure:
+The Lever side of the coordinated extension is present in local commit
+`fc4da26`: `tls_spki_pin_sha256` uses `sha256:v1:` plus 43 unpadded base64url
+characters encoding a 32-byte digest. Lever's production safeguard requires an
+authenticated HTTPS channel before distributing or accepting a pin. The desktop
+does not independently know `LEVER_ENV`; legacy no-pin relists therefore remain
+readable on development HTTP, but a Controller refuses a target without a pin
+rather than falling back to plaintext.
 
-- **HMAC-only proof:** current-token/same-user verification still requires the
-  token to reach Lever; it does not establish an authenticated channel or a safe
-  rendezvous.
-- **Token-derived Ed25519 TLS identities:** possession of the stolen token is
-  enough to derive and impersonate the same identity. There is no authenticated
-  rendezvous binding that identity to the intended device.
-- **Unauthenticated TLS:** encryption without peer authentication does not stop
-  credential or session interception.
-- **Loopback relay:** a loopback-only relay does not provide LAN discovery and
-  does not authenticate the remote peer.
-- **Existing Lever fields:** settings, sync, and control payloads do not currently
-  provide a suitable certificate identity or authenticated key-rendezvous field.
+## Remaining lifecycle boundaries
 
-## Required coordinated protocol extension
-
-A safe direct-LAN fix requires a coordinated Lever + desktop protocol extension
-that provides:
-
-1. an authenticated device identity and trust anchor established through an
-   authenticated rendezvous, not derived solely from a bearer token;
-2. distribution of that trust anchor to the controller before it sends any
-   long-lived credential;
-3. TLS for discovery probes, command routes, and the SSE stream, with peer
-   verification and no redirect-based credential forwarding;
-4. revocation, expiry, and re-pairing behavior for the new identity material.
-
-Until that extension exists, the transport finding remains open. The command and
-event isolation changes in this branch reduce cross-target state contamination;
-they do not claim to solve LAN credential confidentiality.
+- **Production channel trust:** pin distribution still depends on Lever's
+  authenticated-HTTPS production guard. A non-production or misconfigured
+  Lever deployment is not a reason for the desktop to invent a plaintext
+  fallback.
+- **Revocation and re-pairing:** the TLS identity persists independently of the
+  Lever credential. Existing managed bearer verification refuses after
+  credential replacement or removal, and a changed presence pin is learned on
+  the next discovery. There is no separate TLS-key rotation/revocation protocol
+  beyond persisted identity, presence lease expiry, and the next beat.
+- **Platform proof:** Windows GNU type-checking is available locally; Windows
+  runtime behavior and macOS-only behavior still require CI coverage.
 
 ## Related implementation boundary
 
 The Remote command policy refuses known local-data IPC commands while a target is
 selected. The frontend disables local Tasks and Workflows doors and skips local
 auxiliary reads on Remote. These changes prevent local state from being mistaken
-for the selected target; they are independent of the blocked transport design.
+for the selected target; they are independent of the transport design.

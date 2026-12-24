@@ -37,6 +37,7 @@ async fn a_control_beat_answers_200_and_carries_the_bearer() {
         .control_beat(&ControlBeatRequest {
             will: "offline".to_string(),
             lan_addrs: vec![],
+            tls_pin: None,
         })
         .await
         .expect("a 200 is a beat accepted");
@@ -75,6 +76,7 @@ async fn a_control_beat_posts_will_and_lan_addrs() {
                 "192.168.1.20:43210".to_string(),
                 "[fd00::1]:43210".to_string(),
             ],
+            tls_pin: None,
         })
         .await
         .expect("a 200 is a beat accepted");
@@ -151,6 +153,7 @@ async fn a_control_beat_maps_its_error_statuses() {
             .control_beat(&ControlBeatRequest {
                 will: "offline".to_string(),
                 lan_addrs: vec![],
+                tls_pin: None,
             })
             .await
             .expect_err("an error status is an error");
@@ -235,6 +238,7 @@ async fn control_targets_reads_the_targets_array() {
             ],
             will: "offline".to_string(),
             expires_at: "2026-12-15T10:00:45Z".to_string(),
+            tls_pin: None,
         }
     );
     assert!(targets[1].label.is_none(), "a null label reads as None");

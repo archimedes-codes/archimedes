@@ -142,6 +142,8 @@ async fn loopback_r1_refusal_writes_are_not_mounted() {
     // (set_space_trusted, delete_space) is NOT mounted, so a POST to one
     // returns 404 — proving R1.
     let addr = spawn_test_target(vec![], |router| router).await;
+    let pin = addr.pin.clone();
+    let target_addr = addr.addr;
 
     let recorder = Arc::new(StdRecorder::default());
     let bus = RemoteEventBus::new();
@@ -153,8 +155,13 @@ async fn loopback_r1_refusal_writes_are_not_mounted() {
         .await
         .expect("connect succeeds");
 
-    let client = reqwest::Client::new();
-    let base = format!("http://{addr}");
+    let client = crate::lever::remote::pinned_client::build_pinned_client(
+        pin,
+        std::time::Duration::from_secs(2),
+        None,
+    )
+    .expect("pinned loopback client");
+    let base = format!("https://{target_addr}");
 
     // set_space_trusted — must be 404 (not mounted).
     let response = client

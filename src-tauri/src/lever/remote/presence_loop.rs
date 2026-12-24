@@ -101,6 +101,7 @@ struct RunningServer {
     shutdown: tokio_util::sync::CancellationToken,
     tracker: DisconnectTracker,
     credential: LeverCredential,
+    tls_pin: super::tls_identity::TlsPin,
 }
 
 /// The loop body: poll configuration, start/stop the listener, and beat.
@@ -177,6 +178,18 @@ async fn run(
                 let server_shutdown = tokio_util::sync::CancellationToken::new();
                 let tracker = DisconnectTracker::new();
                 next_state.tracker = tracker.clone();
+                let tls_pin = match next_state
+                    .tls_identity
+                    .as_ref()
+                    .map(|identity| identity.pin())
+                {
+                    Some(pin) => pin,
+                    None => {
+                        debuglog::log("lever remote: cannot beat without a Target TLS identity");
+                        next_start = tokio::time::Instant::now() + BEAT_INTERVAL;
+                        continue;
+                    }
+                };
                 match serve(next_state, server_shutdown.clone()).await {
                     Ok((ep, handle)) => {
                         *endpoint.lock().unwrap_or_else(|p| p.into_inner()) = Some(ep);
@@ -185,6 +198,7 @@ async fn run(
                             shutdown: server_shutdown,
                             tracker,
                             credential: credential.clone(),
+                            tls_pin,
                         });
                         debuglog::log("lever remote: presence beat started");
                     }
@@ -200,8 +214,9 @@ async fn run(
 
             if running.is_some() && tokio::time::Instant::now() >= next_beat {
                 let beat_credential = running_credential.clone();
-                if let Some(credential) = beat_credential {
-                    if let Err(error) = beat(&endpoint, &credential).await {
+                let beat_pin = running.as_ref().map(|server| server.tls_pin.clone());
+                if let (Some(credential), Some(tls_pin)) = (beat_credential, beat_pin) {
+                    if let Err(error) = beat(&endpoint, &credential, tls_pin).await {
                         debuglog::log(&format!("lever remote: beat failed: {error}"));
                         // No valid beat means no presence lease. Keep the LAN
                         // surface closed for a bounded cooldown before trying
@@ -268,6 +283,7 @@ async fn stop_server(
 async fn beat(
     endpoint: &Arc<std::sync::Mutex<Option<LanEndpoint>>>,
     credential: &LeverCredential,
+    tls_pin: super::tls_identity::TlsPin,
 ) -> Result<(), String> {
     let url = Url::parse(&credential.base_url)
         .map_err(|error| format!("invalid lever base URL: {error}"))?;
@@ -295,6 +311,7 @@ async fn beat(
         .control_beat(&ControlBeatRequest {
             will: "offline".to_string(),
             lan_addrs,
+            tls_pin: Some(tls_pin),
         })
         .await
         .map(|_| ())
@@ -342,6 +359,9 @@ mod tests {
             bus,
             tracker: DisconnectTracker::new(),
             verifier: None,
+            tls_identity: Some(std::sync::Arc::new(
+                super::super::tls_identity::TlsIdentity::generate().expect("test TLS identity"),
+            )),
             control_enabled: Arc::new(|| true),
         }
     }

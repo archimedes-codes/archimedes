@@ -77,6 +77,7 @@ fn remote_target_summary_serializes_camel_case() {
         lan_addrs: vec!["192.168.1.1:8080".to_string()],
         will: "offline".to_string(),
         expires_at: "2026-12-24T00:00:00Z".to_string(),
+        tls_pin: None,
         is_self: false,
     };
     let value = serde_json::to_value(&summary).unwrap();
@@ -100,6 +101,38 @@ fn remote_target_summary_deserializes_camel_case() {
     assert_eq!(summary.device_id, "dev-1");
     assert_eq!(summary.lan_addrs, vec!["192.168.1.1:8080"]);
     assert!(!summary.is_self);
+}
+
+#[test]
+fn lever_target_pin_wire_is_snake_case_and_omission_is_compatible() {
+    let valid = json!({
+        "id": "dev-pin",
+        "name": "Pinned Target",
+        "expires_at": "2026-12-15T10:00:45Z",
+        "will": "offline",
+        "tls_spki_pin_sha256": "sha256:v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    });
+    let target: ControlTarget = serde_json::from_value(valid).expect("Lever pin reads");
+    assert!(target.tls_pin.is_some());
+    let summary = summary_from_control_target(target);
+    let rendered = serde_json::to_value(summary).expect("summary serializes");
+    assert_eq!(
+        rendered["tlsSpkiPinSha256"],
+        "sha256:v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    );
+    assert!(rendered.get("tls_spki_pin_sha256").is_none());
+
+    let legacy: ControlTarget = serde_json::from_value(json!({
+        "id": "dev-old", "name": "Old Target", "expires_at": "2026-12-15T10:00:45Z",
+        "will": "offline"
+    }))
+    .expect("old target without a pin remains readable");
+    assert!(legacy.tls_pin.is_none());
+    assert!(serde_json::from_value::<ControlTarget>(json!({
+        "id": "dev-null", "name": "Bad Target", "expires_at": "2026-12-15T10:00:45Z",
+        "will": "offline", "tls_spki_pin_sha256": null
+    }))
+    .is_err());
 }
 
 /// A lever `controlTargetResponse` JSON body with LAN hints deserializes into a

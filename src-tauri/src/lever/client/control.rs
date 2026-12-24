@@ -33,6 +33,7 @@
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 
+use super::super::remote::tls_identity::TlsPin;
 use super::http::{
     build_streaming_client, error_message, join, malformed, read_body, unexpected, LeverClient,
     PATH_CONTROL_BEAT, PATH_CONTROL_COMMANDS, PATH_CONTROL_RECENT_COMMANDS, PATH_CONTROL_RELEASE,
@@ -105,16 +106,25 @@ pub struct ControlTarget {
     /// When the target's presence lease stops being evidence, RFC 3339.
     #[serde(default)]
     pub expires_at: String,
+    /// Lever's optional versioned SHA-256 SPKI pin.
+    /// `None` means an older Lever did not return a pin; connecting is refused.
+    #[serde(
+        default,
+        rename = "tls_spki_pin_sha256",
+        deserialize_with = "deserialize_optional_pin",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tls_pin: Option<super::super::remote::tls_identity::TlsPin>,
 }
 
 /// The body of `POST /v1/control/beat`.
 ///
-/// lever's `controlBeatRequest` carries the will and the optional LAN hints and
-/// NOTHING else — no `device_id` (the lease is keyed on the authenticated
-/// device), no `name` (lever takes it from `auth.Device.Name`), no `ttl` (the
-/// detection window is the deployment's). lever validates `will` against the
-/// closed vocabulary `offline`/`busy`/`shutdown` and each `lan_addrs` entry
-/// against the LAN-tier address policy (RFC1918 IPv4, IPv6 link-local
+/// lever's `controlBeatRequest` carries the will, the optional LAN hints, and
+/// the optional versioned TLS SPKI pin — no `device_id` (the lease is keyed on
+/// the authenticated device), no `name` (lever takes it from `auth.Device.Name`),
+/// no `ttl` (the detection window is the deployment's). lever validates `will`
+/// against the closed vocabulary `offline`/`busy`/`shutdown` and each `lan_addrs`
+/// entry against the LAN-tier address policy (RFC1918 IPv4, IPv6 link-local
 /// `fe80::/10`, IPv6 ULA `fd00::/8`; at most 8 entries of at most 64 bytes).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ControlBeatRequest {
@@ -128,6 +138,39 @@ pub struct ControlBeatRequest {
     /// statement and the shape lever's decoder accepts.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lan_addrs: Vec<String>,
+    /// Lever's optional versioned SHA-256 SPKI pin. The Target always publishes
+    /// it when control is enabled; old no-pin beats remain readable by Lever.
+    #[serde(
+        default,
+        rename = "tls_spki_pin_sha256",
+        deserialize_with = "deserialize_optional_pin",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tls_pin: Option<super::super::remote::tls_identity::TlsPin>,
+}
+
+/// Deserialize an optional Lever pin while distinguishing an absent key from an
+/// explicit JSON `null`. Lever accepts an omitted pin for old leases, but rejects
+/// `null` as a malformed present value; the desktop must not silently turn that
+/// malformed response into an old no-pin lease.
+pub fn deserialize_optional_pin<'de, D>(deserializer: D) -> Result<Option<TlsPin>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match value {
+        serde_json::Value::Null => Err(serde::de::Error::custom(
+            "Lever TLS pin must be a string, not null",
+        )),
+        value => {
+            let encoded = value
+                .as_str()
+                .ok_or_else(|| serde::de::Error::custom("Lever TLS pin must be a string"))?;
+            TlsPin::parse(encoded)
+                .map(Some)
+                .map_err(serde::de::Error::custom)
+        }
+    }
 }
 
 /// The body of `POST /v1/control/beat`'s 200 answer.
@@ -160,11 +203,14 @@ impl LeverClient {
     /// is presumed gone, and its held control session is released.
     ///
     /// The body is a [`ControlBeatRequest`]: lever's `controlBeatRequest` carries
-    /// the `will` (the closed vocabulary `offline`/`busy`/`shutdown`) and the
-    /// optional `lan_addrs` LAN-direct hints, and NOTHING else — lever's decoder
-    /// refuses an unknown key with 400, so no `device_id`, `name` or `ttl` may be
-    /// added. The 200 answer echoes the lease's new expiry and the will as
-    /// recorded, so the caller can schedule the next beat inside the window.
+    /// the `will` (the closed vocabulary `offline`/`busy`/`shutdown`), the
+    /// optional `lan_addrs` LAN-direct hints, and the optional versioned TLS SPKI
+    /// pin. lever refuses unknown keys with 400, so no `device_id`, `name` or
+    /// `ttl` may be added. A pin-bearing beat is refused before sending when the
+    /// base URL is plain HTTP to a non-loopback host; HTTPS and loopback
+    /// development deployments retain the existing wire behavior. The 200 answer
+    /// echoes the lease's new expiry and the will as recorded, so the caller can
+    /// schedule the next beat inside the window.
     ///
     /// The taxonomy: **200** `Ok(ControlBeatResponse)` · **400**
     /// [`LeverError::BadRequest`] (a `will` outside the vocabulary or a malformed
@@ -210,6 +256,7 @@ impl LeverClient {
         self.control_beat(&ControlBeatRequest {
             will: will.to_string(),
             lan_addrs: Vec::new(),
+            tls_pin: None,
         })
         .await
     }

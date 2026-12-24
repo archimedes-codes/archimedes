@@ -17,6 +17,7 @@ use super::server::{serve, ServerState};
 
 use crate::agent::{EventSink, SessionManager};
 use crate::lever::remote::events::RemoteEventFrame;
+use crate::lever::remote::tls_identity::TlsIdentity;
 use crate::storage::Db;
 
 /// A credential pointing at a wiremock deployment.
@@ -101,18 +102,36 @@ async fn router_state(
         bus,
         tracker: DisconnectTracker::new(),
         verifier,
+        tls_identity: Some(std::sync::Arc::new(
+            TlsIdentity::generate().expect("router test TLS identity"),
+        )),
         control_enabled: Arc::new(move || enabled),
     };
     (state, sink, directory)
 }
 
-/// Start the real router on a loopback listener and return its base URL.
-async fn spawn_router(state: ServerState) -> (String, tokio::task::JoinHandle<()>) {
+/// Start the real router on a loopback listener and return its base URL,
+/// pinned HTTPS client, and server task.
+async fn spawn_router(
+    state: ServerState,
+) -> (String, reqwest::Client, tokio::task::JoinHandle<()>) {
+    let pin = state
+        .tls_identity
+        .as_ref()
+        .expect("router TLS identity")
+        .pin();
     let shutdown = tokio_util::sync::CancellationToken::new();
     let (endpoint, handle) = serve(state, shutdown)
         .await
         .expect("production server starts");
-    (format!("http://127.0.0.1:{}", endpoint.port), handle)
+    let base = format!("https://127.0.0.1:{}", endpoint.port);
+    let client = crate::lever::remote::pinned_client::build_pinned_client(
+        pin,
+        std::time::Duration::from_secs(2),
+        None,
+    )
+    .expect("router pinned client");
+    (base, client, handle)
 }
 
 /// Mount the same-user current-device response used by router requests.
@@ -124,8 +143,7 @@ async fn allow_router_requests(lever: &wiremock::MockServer) {
 async fn every_remote_route_refuses_a_missing_bearer_before_the_handler() {
     let lever = wiremock::MockServer::start().await;
     let (state, _sink, _directory) = router_state(&lever, true).await;
-    let (base, server) = spawn_router(state).await;
-    let client = reqwest::Client::new();
+    let (base, client, server) = spawn_router(state).await;
 
     for (method, path, body) in remote_route_cases() {
         let response = send_route_case(&client, &base, method, path, body).await;
@@ -143,8 +161,7 @@ async fn the_control_gate_refuses_even_a_verified_bearer_on_every_route() {
     let lever = wiremock::MockServer::start().await;
     allow_router_requests(&lever).await;
     let (state, _sink, _directory) = router_state(&lever, false).await;
-    let (base, server) = spawn_router(state).await;
-    let client = reqwest::Client::new();
+    let (base, client, server) = spawn_router(state).await;
 
     for (method, path, body) in remote_route_cases() {
         let mut request = client.request(method, format!("{base}{path}"));
@@ -176,9 +193,9 @@ async fn a_same_user_bearer_reaches_the_real_read_route() {
     let lever = wiremock::MockServer::start().await;
     allow_router_requests(&lever).await;
     let (state, _sink, _directory) = router_state(&lever, true).await;
-    let (base, server) = spawn_router(state).await;
+    let (base, client, server) = spawn_router(state).await;
 
-    let response = reqwest::Client::new()
+    let response = client
         .get(format!("{base}/remote/v1/spaces"))
         .header("Authorization", "Bearer caller-token")
         .send()
@@ -221,8 +238,7 @@ async fn history_route_honours_limit_and_before_id_paging() {
         ("paged-session", "agent-text", Some("m4"), "{}"),
     ])
     .expect("message fixtures");
-    let (base, server) = spawn_router(state).await;
-    let client = reqwest::Client::new();
+    let (base, client, server) = spawn_router(state).await;
 
     let first: crate::commands::history::HistoryPage = client
         .get(format!(
@@ -284,9 +300,9 @@ async fn a_real_sse_permission_frame_is_claimed_and_disconnect_drains_it() {
     let (state, _sink, _directory) = router_state(&lever, true).await;
     let tracker = state.tracker.clone();
     let bus = state.bus.clone();
-    let (base, server) = spawn_router(state).await;
+    let (base, client, server) = spawn_router(state).await;
 
-    let response = reqwest::Client::new()
+    let response = client
         .get(format!("{base}/remote/v1/events"))
         .header("Authorization", "Bearer caller-token")
         .send()
@@ -518,6 +534,9 @@ fn acp_router_state(
         bus,
         tracker: DisconnectTracker::new(),
         verifier,
+        tls_identity: Some(std::sync::Arc::new(
+            TlsIdentity::generate().expect("ACP test TLS identity"),
+        )),
         control_enabled: Arc::new(|| true),
     }
 }

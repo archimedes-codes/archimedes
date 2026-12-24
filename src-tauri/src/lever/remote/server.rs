@@ -1,4 +1,4 @@
-//! The Target LAN HTTP+SSE server.
+//! The Target LAN HTTPS+SSE server.
 //!
 //! An axum [`Router`] bound to `0.0.0.0:0` (an ephemeral port) that serves the
 //! controller-facing surface of this device. It is mounted ONLY when
@@ -77,6 +77,9 @@ pub struct ServerState {
     pub tracker: DisconnectTracker,
     /// The bearer verifier, for routes that authenticate per request.
     pub verifier: Option<BearerVerifier>,
+    /// The Target's persisted TLS identity. `serve` refuses to bind without it;
+    /// there is deliberately no plaintext production listener fallback.
+    pub tls_identity: Option<Arc<super::tls_identity::TlsIdentity>>,
     /// Whether `controlEnabled` is currently set — polled by every handler.
     /// `false` means every route refuses.
     pub control_enabled: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -170,6 +173,20 @@ pub async fn serve(
     state: ServerState,
     shutdown: tokio_util::sync::CancellationToken,
 ) -> Result<(super::lan_addrs::LanEndpoint, tokio::task::JoinHandle<()>), std::io::Error> {
+    let identity = state.tls_identity.clone().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the Target LAN server requires a persisted TLS identity",
+        )
+    })?;
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let tls_config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(std::io::Error::other)?
+        .with_no_client_auth()
+        .with_single_cert(identity.certificate_chain(), identity.private_key())
+        .map_err(std::io::Error::other)?;
+
     use socket2::{Domain, Protocol, Socket, Type};
 
     // Dual-stack first; IPv4-only fallback where the platform refuses it.
@@ -200,6 +217,8 @@ pub async fn serve(
     let app = router(state.clone());
     let tracker = state.tracker.clone();
     let handle = tokio::spawn(async move {
+        let listener =
+            super::tls_listener::TlsListener::new(listener, std::sync::Arc::new(tls_config));
         let _ = axum::serve(listener, app)
             .with_graceful_shutdown(async move {
                 shutdown.cancelled().await;
@@ -780,6 +799,7 @@ mod tests {
             bus: RemoteEventBus::new(),
             tracker: DisconnectTracker::new(),
             verifier,
+            tls_identity: None,
             control_enabled: Arc::new(move || enabled.load(Ordering::SeqCst)),
         }
     }
@@ -872,6 +892,18 @@ mod tests {
         assert!(
             stream.next().await.is_none(),
             "a revoked managed credential must not leave the stream authorized"
+        );
+    }
+
+    #[tokio::test]
+    async fn serve_refuses_to_bind_without_a_tls_identity() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let enabled = Arc::new(AtomicBool::new(true));
+        let state = test_state(directory.path(), None, enabled);
+        let result = serve(state, tokio_util::sync::CancellationToken::new()).await;
+        assert!(
+            result.is_err(),
+            "a Target listener without an identity must never fall back to plaintext"
         );
     }
 
