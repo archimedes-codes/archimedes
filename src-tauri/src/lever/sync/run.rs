@@ -20,6 +20,7 @@
 //! delete verb and no GC, so that is not a cost this module can absorb on a caller's
 //! behalf.
 
+use super::events::LeverSyncApplied;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -74,6 +75,13 @@ pub struct SyncOutcome {
     pub pages: usize,
     /// How many records the pull APPLIED.
     pub applied: usize,
+    /// How many records the pull DELETED.
+    #[serde(skip)]
+    pub deleted: usize,
+    /// The internal UI refresh payload. It is deliberately not serialized: the command's
+    /// five-key outcome contract is pinned by `commands/lever/tests/sync.rs`.
+    #[serde(skip)]
+    pub applied_event: Option<LeverSyncApplied>,
 }
 
 /// Run ONE pass over `db`, talking to `client`, as `user_id`, sealing under
@@ -106,6 +114,8 @@ pub async fn run_once(
         cursor: 0,
         pages: 0,
         applied: 0,
+        deleted: 0,
+        applied_event: None,
     };
     match mode {
         // ⚠ THE SEED IS THE WHOLE CORPUS AND IT DOES NOT TOUCH THE CURSOR.
@@ -120,6 +130,20 @@ pub async fn run_once(
             outcome.cursor = cycle.cursor;
             outcome.pages = cycle.pages;
             outcome.applied = cycle.applied;
+            outcome.deleted = cycle.deleted;
+            let event = LeverSyncApplied {
+                space_paths: cycle.affected_spaces,
+                tasks: cycle.tasks_changed,
+                workflows: cycle.workflows_changed,
+            };
+            // A park drain has its own counters: a deleted parked row can set the
+            // domain flags without incrementing `applied` or `deleted`.
+            let changed = outcome.applied > 0
+                || outcome.deleted > 0
+                || cycle.parked_drained > 0
+                || cycle.tasks_changed
+                || cycle.workflows_changed;
+            outcome.applied_event = changed.then_some(event);
         }
     }
     Ok(outcome)
@@ -137,4 +161,35 @@ pub fn client_for(stored: &crate::lever::store::LeverCredential) -> Option<Lever
     Url::parse(&stored.base_url)
         .ok()
         .map(|url| LeverClient::new(url, stored.token.clone()))
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+
+    #[test]
+    fn sync_outcome_keeps_its_five_serialized_keys() {
+        let outcome = SyncOutcome {
+            mode: Trigger::Cycle,
+            pushed: 1,
+            cursor: 2,
+            pages: 3,
+            applied: 4,
+            deleted: 5,
+            applied_event: Some(LeverSyncApplied {
+                space_paths: vec!["/space".to_string()],
+                tasks: true,
+                workflows: true,
+            }),
+        };
+        let value = serde_json::to_value(outcome).expect("the outcome serialises");
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, vec!["applied", "cursor", "mode", "pages", "pushed"]);
+    }
 }

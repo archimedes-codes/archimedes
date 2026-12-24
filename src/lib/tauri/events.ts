@@ -33,6 +33,20 @@ import type { RemoteTargetDisconnectedPayload } from "./commands/remote";
 // Events (listen) — register once in App.tsx and dispatch into the stores
 // ---------------------------------------------------------------------------
 
+export interface LeverSyncAppliedPayload {
+  spacePaths: string[];
+  tasks: boolean;
+  workflows: boolean;
+}
+
+export function listenLeverSyncApplied(
+  callback: (payload: LeverSyncAppliedPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<LeverSyncAppliedPayload>(IPC_EVENTS.leverSyncApplied, (event) =>
+    callback(event.payload),
+  );
+}
+
 export function listenSessionUpdate(
   callback: (payload: SessionUpdatePayload) => void,
 ): Promise<UnlistenFn> {

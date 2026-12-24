@@ -4,6 +4,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import TasksBoard from "./TasksBoard";
 import { useTasks } from "../store/tasks";
 import { useSessions } from "../store/sessions";
+import { useWorkflowGraph } from "../store/workflowGraph";
 import {
   boardWriteTick,
   raiseBoardWrite,
@@ -13,6 +14,8 @@ import { resetStores } from "../test/resetStores";
 import { clearSkillCatalogCache } from "../hooks/useSkillCatalog";
 import {
   getBoard,
+  listenLeverSyncApplied,
+  type LeverSyncAppliedPayload,
   type StageDto,
   type StageWithTasks,
   type TaskCardView,
@@ -38,8 +41,9 @@ import {
  *
  * ## Why the trigger is a turn SETTLE and what that claim rests on
  *
- * There is no task/board Tauri event and this branch adds none. The candidates the
- * frontend already receives were checked against the Rust, read-only:
+ * The local triggers come from the frontend signals and `lever-sync-applied`, which
+ * reports corpus changes pulled by background or manual sync. The earlier candidates
+ * the frontend did not already receive were checked against the Rust, read-only:
  *
  *  - `agent_settled` is the engine's settle frame, and the desktop deliberately does
  *    NOT forward it: `router.rs`'s `WorkerInboundEvent::Event` arm says
@@ -76,6 +80,7 @@ vi.mock("../lib/tauri", async () => {
   return {
     ...actual,
     getBoard: vi.fn(),
+    listenLeverSyncApplied: vi.fn().mockResolvedValue(() => undefined),
     createTask: vi.fn(),
     getTask: vi.fn(),
     editTask: vi.fn(),
@@ -218,6 +223,8 @@ beforeEach(() => {
   resetBoardWriteSignal();
   useSessions.setState({ activeSpacePath: SPACE });
   vi.mocked(getBoard).mockReset();
+  vi.mocked(listenLeverSyncApplied).mockReset();
+  vi.mocked(listenLeverSyncApplied).mockResolvedValue(() => undefined);
 });
 
 describe("the board re-reads itself when a turn settles", () => {
@@ -605,6 +612,88 @@ describe("the board re-reads itself when a turn settles", () => {
     });
 
     expect(getBoard).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("lever-sync-applied auto-refresh", () => {
+  const emitApplied = async (payload: LeverSyncAppliedPayload) => {
+    let callback: ((payload: LeverSyncAppliedPayload) => void) | undefined = undefined;
+    vi.mocked(listenLeverSyncApplied).mockImplementation((next) => {
+      callback = next;
+      return Promise.resolve(() => undefined);
+    });
+    render(<TasksBoard />);
+    await waitFor(() => expect(renderedCards()).toBe(1), SETTLE_WAIT);
+    await act(async () => {
+      callback?.(payload);
+      await sleep(0);
+    });
+  };
+
+  it("refreshes tasks and reloads workflows for a matching Space", async () => {
+    vi.mocked(getBoard).mockResolvedValue(boardWith(1));
+    const refresh = vi
+      .spyOn(useTasks.getState(), "refresh")
+      .mockResolvedValue(undefined);
+    const load = vi.spyOn(useWorkflowGraph.getState(), "load").mockResolvedValue(null);
+    await emitApplied({ spacePaths: [SPACE], tasks: true, workflows: true });
+    await waitFor(() => expect(refresh).toHaveBeenCalledWith(SPACE), SETTLE_WAIT);
+    expect(load).toHaveBeenCalledWith(SPACE);
+    refresh.mockRestore();
+    load.mockRestore();
+  });
+
+  it("refreshes both the board and workflows for a workflow-only event", async () => {
+    vi.mocked(getBoard).mockResolvedValue(boardWith(1));
+    const refresh = vi
+      .spyOn(useTasks.getState(), "refresh")
+      .mockResolvedValue(undefined);
+    const load = vi.spyOn(useWorkflowGraph.getState(), "load").mockResolvedValue(null);
+    await emitApplied({ spacePaths: [SPACE], tasks: false, workflows: true });
+    await waitFor(() => expect(refresh).toHaveBeenCalledWith(SPACE), SETTLE_WAIT);
+    expect(load).toHaveBeenCalledWith(SPACE);
+    refresh.mockRestore();
+    load.mockRestore();
+  });
+
+  it("cleans up an unresolved listener without requiring a mocked unlisten", async () => {
+    vi.mocked(getBoard).mockResolvedValue(boardWith(1));
+    let resolveSubscription: ((cleanup: (() => void) | undefined) => void) | undefined;
+    vi.mocked(listenLeverSyncApplied).mockReturnValue(
+      new Promise<(() => void) | undefined>((resolve) => {
+        resolveSubscription = resolve;
+      }) as Promise<() => void>,
+    );
+    const view = render(<TasksBoard />);
+    await waitFor(() => expect(renderedCards()).toBe(1), SETTLE_WAIT);
+    view.unmount();
+    expect(() => resolveSubscription?.(undefined)).not.toThrow();
+  });
+
+  it("ignores an event for another Space", async () => {
+    vi.mocked(getBoard).mockResolvedValue(boardWith(1));
+    const refresh = vi
+      .spyOn(useTasks.getState(), "refresh")
+      .mockResolvedValue(undefined);
+    const load = vi.spyOn(useWorkflowGraph.getState(), "load").mockResolvedValue(null);
+    await emitApplied({ spacePaths: ["/w/other"], tasks: true, workflows: true });
+    await act(async () => {
+      await sleep(LONGER_THAN_DEBOUNCE_MS);
+    });
+    expect(refresh).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+    refresh.mockRestore();
+    load.mockRestore();
+  });
+
+  it("treats an unknown Space as a refresh of the active Space", async () => {
+    vi.mocked(getBoard).mockResolvedValue(boardWith(1));
+    const refresh = vi
+      .spyOn(useTasks.getState(), "refresh")
+      .mockResolvedValue(undefined);
+    await emitApplied({ spacePaths: [], tasks: true, workflows: false });
+    await waitFor(() => expect(refresh).toHaveBeenCalledWith(SPACE), SETTLE_WAIT);
+    refresh.mockRestore();
   });
 });
 

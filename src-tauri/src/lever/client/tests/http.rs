@@ -25,7 +25,7 @@ use wiremock::{MockServer, ResponseTemplate};
 use super::super::http::LeverClient;
 use super::super::http::{
     PATH_DEVICES_CURRENT, PATH_NOTIFICATIONS, PATH_PAIRING_CLAIM, PATH_SETTINGS,
-    PATH_SYNC_MANIFEST, PATH_SYNC_RECORDS, PATH_SYNC_VAULT,
+    PATH_SYNC_MANIFEST, PATH_SYNC_RECORDS, PATH_SYNC_VAULT, PATH_SYNC_VAULT_KEY,
 };
 use super::super::types::{
     LeverError, NotificationKind, NotificationOutcome, PushRecord, VaultPut,
@@ -687,6 +687,60 @@ async fn a_vault_miss_is_200_with_has_vault_key_false_and_never_404() {
     assert_eq!(read.kdf_version, 0, "the three inputs are zeroed on a miss");
 }
 
+/// The delivery route returns the wrapped key and all KDF inputs.
+#[tokio::test]
+async fn a_vault_key_hit_carries_the_wrapped_key_and_inputs() {
+    let server = MockServer::start().await;
+    mount(
+        mock(&server, "GET", PATH_SYNC_VAULT_KEY).respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "wrapped_key": "c2VhbGVk", "kdf_params": "{\"iterations\":4000}",
+                "kdf_version": 1, "kdf_salt": "c2FsdA==", "has_vault_key": true
+            })),
+        ),
+        &server,
+    )
+    .await;
+
+    let read = client(&server)
+        .get_vault_key()
+        .await
+        .expect("a 200 is a bundle");
+    assert!(read.has_vault_key);
+    assert_eq!(read.wrapped_key.as_deref(), Some("c2VhbGVk"));
+    assert_eq!(read.kdf_version, 1);
+}
+
+/// The delivery route maps the same authentication and transport statuses.
+#[tokio::test]
+async fn a_vault_key_read_maps_failure_statuses() {
+    for (status, expected) in [
+        (401, "unauthenticated"),
+        (403, "forbidden"),
+        (500, "internal"),
+        (503, "unavailable"),
+    ] {
+        let server = MockServer::start().await;
+        mount(
+            mock(&server, "GET", PATH_SYNC_VAULT_KEY)
+                .respond_with(ResponseTemplate::new(status).set_body_string(error_body("fixed"))),
+            &server,
+        )
+        .await;
+        let error = client(&server)
+            .get_vault_key()
+            .await
+            .expect_err("failure status");
+        let matched = match expected {
+            "unauthenticated" => matches!(error, LeverError::Unauthenticated { .. }),
+            "forbidden" => matches!(error, LeverError::Forbidden { .. }),
+            "internal" => matches!(error, LeverError::Internal { .. }),
+            _ => matches!(error, LeverError::Unavailable { .. }),
+        };
+        assert!(matched, "{status} mapped incorrectly: {error:?}");
+    }
+}
+
 /// A vault HIT carries the three derivation inputs and never the wrapped key.
 #[tokio::test]
 async fn a_vault_hit_carries_the_inputs_and_never_the_key() {
@@ -1009,6 +1063,7 @@ async fn every_authenticated_route_carries_a_bearer_header_and_no_token_in_a_url
         PATH_SYNC_RECORDS,
         PATH_SYNC_MANIFEST,
         PATH_SYNC_VAULT,
+        PATH_SYNC_VAULT_KEY,
         PATH_NOTIFICATIONS,
         PATH_DEVICES_CURRENT,
     ];
@@ -1031,6 +1086,7 @@ async fn every_authenticated_route_carries_a_bearer_header_and_no_token_in_a_url
         client.pull_records(0, 1).await.map(|_| ()),
         client.manifest().await.map(|_| ()),
         client.get_vault().await.map(|_| ()),
+        client.get_vault_key().await.map(|_| ()),
         client.current_device().await.map(|_| ()),
     ];
     for result in results {

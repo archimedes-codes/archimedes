@@ -65,6 +65,7 @@ const TAURI_EVENT_NAMES = [
   // The SSE stream to the connected remote target dropped; Rust emits it from
   // `read_sse_stream` and the renderer falls back to Local.
   "remote-target-disconnected",
+  "lever-sync-applied",
   "update://progress",
 ] as const;
 
@@ -84,6 +85,7 @@ describe("IPC_EVENTS — the Tauri event names (wire values, exact)", () => {
     ["attentionAlertClicked", "attention-alert-clicked"],
     ["attentionAlertSound", "attention-alert-sound"],
     ["remoteTargetDisconnected", "remote-target-disconnected"],
+    ["leverSyncApplied", "lever-sync-applied"],
   ] as const)(
     "%s is the wire string %s",
     (key, wire) => {
@@ -152,7 +154,7 @@ describe("the exported types describe the wire names", () => {
     const interactive: InteractiveEventName[] = Object.values(
       INTERACTIVE_EVENTS,
     );
-    expect(names).toHaveLength(16);
+    expect(names).toHaveLength(17);
     expect(interactive).toHaveLength(5);
   });
 });

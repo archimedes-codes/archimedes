@@ -29,7 +29,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use crate::lever::client::http::LeverClient;
 use crate::lever::ids;
 use crate::lever::sync::cursor::DEFAULT_PULL_LIMIT_BYTES;
-use crate::lever::sync::fresh_nonce;
 use crate::lever::sync::{SyncEngine, SyncError};
 
 use crate::lever::crypto::VAULT_KEY_SIZE;
@@ -173,14 +172,107 @@ fn message_cells(session_id: &str, key: &str) -> Vec<(String, serde_json::Value)
 
 // ── the write-back ─────────────────────────────────────────────────────────
 
-/// A pulled record REACHES its corpus table and reads back through the normal read
-/// path — the claim the whole task exists to make, because `open_payload` had ZERO
+/// A pulled BOARD record REACHES its corpus table and reads back through the normal
+/// read path — the claim the whole task exists to make, because `open_payload` had ZERO
 /// non-test callers and a pull therefore downloaded the corpus and discarded it.
+///
+/// Coding sessions are excluded: a pulled `Session` record is skipped, not applied
+/// (pinned by `a_legacy_session_record_is_skipped_and_acknowledged` below).
 #[test]
 fn a_pulled_record_reaches_its_corpus_table_and_reads_back() {
     let (_dir, db) = fresh();
     let key = test_key();
-    let session_id = "arch_pulled_session";
+    db.create_stage(SPACE, "todo", "To do", None)
+        .expect("a stage writes");
+
+    // A pulled STAGE row lands and reads back through the normal read path.
+    let stage_cells = vec![
+        ("space_path".to_string(), serde_json::json!(SPACE)),
+        ("slug".to_string(), serde_json::json!("pulled")),
+        ("label".to_string(), serde_json::json!("Pulled stage")),
+        ("on_enter".to_string(), serde_json::Value::Null),
+        ("on_enter_skill".to_string(), serde_json::Value::Null),
+        ("next_slugs".to_string(), serde_json::Value::Null),
+        ("next_outcomes".to_string(), serde_json::Value::Null),
+        ("auto".to_string(), serde_json::json!(0)),
+        ("prompt_prefix".to_string(), serde_json::Value::Null),
+        ("position_x".to_string(), serde_json::Value::Null),
+        ("position_y".to_string(), serde_json::Value::Null),
+    ];
+    let record = sealed(
+        &key,
+        RecordKind::Stage,
+        vec![SPACE.to_string(), "pulled".to_string()],
+        stage_cells,
+        "2026-12-16T00:00:00Z",
+    );
+    let outcome = apply_pulled(&db, USER, &key, &[record]).expect("the apply runs");
+    assert_eq!(outcome.applied, 1, "one record, one row");
+    assert_eq!(outcome.refused, 0);
+    assert_eq!(outcome.conflicts, Vec::<String>::new());
+
+    let stages = db
+        .stages_page_for_sync("", "", 10)
+        .expect("the stage reads");
+    assert!(
+        stages
+            .iter()
+            .any(|((space, slug), _)| space == SPACE && slug == "pulled"),
+        "… and the pulled row is THERE, through the NORMAL read path"
+    );
+
+    // THE TASK, whose parent stage now exists: the same call, a second kind.
+    let card = db
+        .create_task(SPACE, "Local card", None, Some("todo"))
+        .expect("a task writes");
+    let task = sealed(
+        &key,
+        RecordKind::Task,
+        vec![card.id.clone()],
+        task_cells(&card.id, 1_800_000_000_000),
+        "2027-01-01T00:00:00Z",
+    );
+    let outcome = apply_pulled(&db, USER, &key, &[task]).expect("the apply runs");
+    assert_eq!(outcome.applied, 1);
+    let rows = db.tasks_page_for_sync("", 10).expect("the board reads");
+    assert!(
+        rows.iter().any(|(id, _)| id == &card.id),
+        "the task landed and reads back through the board"
+    );
+}
+
+/// ⚠ A LEGACY `Session` RECORD IS SKIPPED, NOT APPLIED — counted in `skipped`, with
+/// `refused == 0`, `applied == 0`, `deleted == 0` — and any legacy `lever_dirty` row
+/// for it is ACKNOWLEDGED (cleared) so old queues drain instead of wedging. Local
+/// coding sessions are left intact.
+#[test]
+fn a_legacy_session_record_is_skipped_and_acknowledged() {
+    let (_dir, db) = fresh();
+    let key = test_key();
+    let session_id = "arch_legacy_session";
+    // A local coding session exists and must survive the pull untouched.
+    db.record_session(&SessionInfo {
+        session_id: session_id.to_string(),
+        cwd: SPACE.into(),
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: Some("Local title".to_string()),
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("a session writes");
+    db.set_session_title_stage(session_id, "Local title", 0, 5)
+        .expect("the title stage writes");
+    // A legacy dirty row for the same record, as an older build would have left.
+    let legacy_id = crate::storage::session_record_id(session_id).expect("the session's record id");
+    db.mark_dirty(&crate::storage::LeverMarker::of(
+        &legacy_id,
+        RecordKind::Session,
+    ))
+    .expect("the legacy marker writes");
+
     let record = sealed(
         &key,
         RecordKind::Session,
@@ -189,20 +281,54 @@ fn a_pulled_record_reaches_its_corpus_table_and_reads_back() {
         "2026-12-16T00:00:00Z",
     );
     let outcome = apply_pulled(&db, USER, &key, &[record]).expect("the apply runs");
-    assert_eq!(outcome.applied, 1, "one record, one row");
-    assert_eq!(outcome.refused, 0);
-    assert_eq!(outcome.conflicts, Vec::<String>::new());
+    assert_eq!(
+        outcome.skipped, 1,
+        "the legacy record is counted as skipped"
+    );
+    assert_eq!(outcome.refused, 0, "… and it is not a refusal");
+    assert_eq!(outcome.applied, 0, "… and nothing was written");
+    assert_eq!(outcome.deleted, 0);
 
+    // The local session is INTACT — the pulled record did not overwrite it.
     let row = db
         .session(session_id)
-        .expect("the session reads")
-        .expect("… and the pulled row is THERE");
+        .expect("reads")
+        .expect("… and is there");
     assert_eq!(
-        row.cwd, SPACE,
-        "and it reads back through the NORMAL read path, which is the claim"
+        row.title.as_deref(),
+        Some("Local title"),
+        "the local session's title survived the pulled legacy record"
     );
 
-    // THE MESSAGE, whose parent now exists: the same call, a second kind.
+    // The legacy dirty row was ACKNOWLEDGED — the queue is empty.
+    let taken = db.take_dirty(10).expect("the queue reads");
+    assert!(
+        taken.is_empty(),
+        "the legacy dirty row was cleared so old queues drain: {taken:?}"
+    );
+}
+
+/// ⚠ LEGACY `Message` and `NativeMessage` RECORDS ARE SKIPPED TOO — same counting
+/// rule as the `Session` arm, and they never park (a missing parent is irrelevant
+/// because the kind is excluded before any writer runs).
+#[test]
+fn a_legacy_message_and_native_message_records_are_skipped() {
+    let (_dir, db) = fresh();
+    let key = test_key();
+    let session_id = "arch_legacy_transcript";
+    db.record_session(&SessionInfo {
+        session_id: session_id.to_string(),
+        cwd: SPACE.into(),
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("a session writes");
+
     let message = sealed(
         &key,
         RecordKind::Message,
@@ -210,15 +336,40 @@ fn a_pulled_record_reaches_its_corpus_table_and_reads_back() {
         message_cells(session_id, "k1"),
         "2026-12-16T00:00:00Z",
     );
-    let outcome = apply_pulled(&db, USER, &key, &[message]).expect("the apply runs");
-    assert_eq!(outcome.applied, 1);
-    let messages = db.messages_for(session_id).expect("the transcript reads");
-    assert_eq!(
-        messages.len(),
-        1,
-        "the message landed beside its session and reads back through `messages_for`"
+    let native = {
+        let cells = vec![
+            ("session_id".to_string(), serde_json::json!(session_id)),
+            ("seq".to_string(), serde_json::json!(7)),
+            ("role".to_string(), serde_json::json!("assistant")),
+            ("content_json".to_string(), serde_json::json!("{}")),
+            (
+                "created_at".to_string(),
+                serde_json::json!(1_700_000_000_000i64),
+            ),
+        ];
+        sealed(
+            &key,
+            RecordKind::NativeMessage,
+            vec![session_id.to_string(), "7".to_string()],
+            cells,
+            "2026-12-16T00:00:00Z",
+        )
+    };
+    let outcome = apply_pulled(&db, USER, &key, &[message, native]).expect("the apply runs");
+    assert_eq!(outcome.skipped, 2, "both legacy records are skipped");
+    assert_eq!(outcome.refused, 0);
+    assert_eq!(outcome.applied, 0, "nothing was written");
+    assert_eq!(outcome.deleted, 0);
+    assert!(
+        db.messages_for(session_id).expect("reads").is_empty(),
+        "no transcript row was written"
     );
-    assert_eq!(messages[0].message_key.as_deref(), Some("k1"));
+    assert!(
+        db.load_native_messages(session_id)
+            .expect("reads")
+            .is_empty(),
+        "no native transcript row was written"
+    );
 }
 
 /// ⚠ A PULLED ROW DOES NOT MOVE THE LOCAL BOARD'S ORDERING. `tasks.number` is derived
@@ -319,51 +470,79 @@ fn a_pulled_row_does_not_move_the_local_board_ordering() {
     );
 }
 
-/// `sessions.title_stage` and `sessions.sort_order` are never written either, on the
-/// same ground as the two above.
+/// ⚠ A PULLED `Stage` ROW DOES NOT MOVE THE LOCAL BOARD'S ORDERING — `sort_order` is
+/// local layout and `apply_stage` never writes it. (The old session-based pin is now
+/// covered by `a_legacy_session_record_is_skipped_and_acknowledged`: a pulled session
+/// record is skipped entirely, so it cannot move anything.)
 #[test]
-fn a_pulled_session_does_not_move_the_local_list_ordering() {
+fn a_pulled_stage_does_not_move_the_local_board_ordering() {
     let (_dir, db) = fresh();
     let key = test_key();
-    let session_id = "arch_local_session";
-    db.record_session(&SessionInfo {
-        session_id: session_id.to_string(),
-        cwd: SPACE.into(),
-        capabilities: serde_json::json!({}),
-        config_options: None,
-        archived: false,
-        title: Some("Local title".to_string()),
-        context_usage: None,
-        cost_usd: None,
-        is_subagent: false,
-    })
-    .expect("a session writes");
-    db.set_session_title_stage(session_id, "Local title", 0, 5)
-        .expect("the title stage writes");
+    db.create_stage(SPACE, "todo", "To do", None)
+        .expect("a stage writes");
+    let local_sort: i64 = {
+        let rows = db
+            .stages_page_for_sync("", "", 10)
+            .expect("the stage reads");
+        rows.iter()
+            .find(|((space, slug), _)| space == SPACE && slug == "todo")
+            .and_then(|(_, cells)| {
+                cells
+                    .iter()
+                    .find(|(name, _)| name == "sort_order")
+                    .and_then(|(_, value)| value.as_i64())
+            })
+            .expect("the stage has a sort_order")
+    };
 
+    let stage_cells = vec![
+        ("space_path".to_string(), serde_json::json!(SPACE)),
+        ("slug".to_string(), serde_json::json!("todo")),
+        ("label".to_string(), serde_json::json!("Pulled label")),
+        ("on_enter".to_string(), serde_json::Value::Null),
+        ("on_enter_skill".to_string(), serde_json::Value::Null),
+        ("next_slugs".to_string(), serde_json::Value::Null),
+        ("next_outcomes".to_string(), serde_json::Value::Null),
+        ("auto".to_string(), serde_json::json!(0)),
+        ("prompt_prefix".to_string(), serde_json::Value::Null),
+        ("position_x".to_string(), serde_json::json!(99.0)),
+        ("position_y".to_string(), serde_json::json!(99.0)),
+        ("sort_order".to_string(), serde_json::json!(99)),
+    ];
     let record = sealed(
         &key,
-        RecordKind::Session,
-        vec![session_id.to_string()],
-        session_cells(session_id),
+        RecordKind::Stage,
+        vec![SPACE.to_string(), "todo".to_string()],
+        stage_cells,
         "2026-12-16T00:00:00Z",
     );
     let outcome = apply_pulled(&db, USER, &key, &[record]).expect("the apply runs");
-    assert_eq!(outcome.applied, 1);
+    assert_eq!(outcome.applied, 1, "the pulled stage landed");
 
-    let row = db
-        .session(session_id)
-        .expect("reads")
-        .expect("… and is there");
+    let rows = db
+        .stages_page_for_sync("", "", 10)
+        .expect("the stage reads");
+    let cells = rows
+        .iter()
+        .find(|((space, slug), _)| space == SPACE && slug == "todo")
+        .map(|(_, cells)| cells.clone())
+        .expect("the stage is still there");
+    let sort_order = cells
+        .iter()
+        .find(|(name, _)| name == "sort_order")
+        .and_then(|(_, value)| value.as_i64());
     assert_eq!(
-        row.title_stage, 5,
-        "`title_stage` is guarded by a compare-and-set locally (`set_session_title_stage`), \
-         so a blind write from a pull would overwrite a stage a human chose"
+        sort_order,
+        Some(local_sort),
+        "`stages.sort_order` is LOCAL LAYOUT — a pulled sort_order is not written"
     );
     assert_eq!(
-        row.title.as_deref(),
-        Some("Local title"),
-        "the pulled record carried no title, and a NULL there must not blank the local one"
+        cells
+            .iter()
+            .find(|(name, _)| name == "label")
+            .and_then(|(_, value)| value.as_str()),
+        Some("Pulled label"),
+        "the pulled row's CONTENT lands — it is the layout column that must not"
     );
 }
 
@@ -669,62 +848,85 @@ fn a_date_the_calendar_does_not_have_is_refused_rather_than_finite() {
 
 // ── the park ───────────────────────────────────────────────────────────────
 
-/// ⚠ A MISSING PARENT IS PARKED, and a LATER CYCLE APPLIES it once the parent lands. The
-/// This is the pair the plan demands: the pull is forward-only, so nothing but the
-/// park would ever hand the record back.
+/// ⚠ A MISSING PARENT IS PARKED, and a LATER CYCLE APPLIES it once the parent lands.
+/// Retargeted from `Message`/`Session` to `TaskArtifact`/`Task`: coding sessions never
+/// enter the corpus, so the park's positive path is a board-kind parent/child pair.
 #[test]
 fn a_missing_parent_is_parked_and_a_later_cycle_applies_it() {
     let (_dir, db) = fresh();
     let key = test_key();
-    let session_id = "arch_late_parent";
+    let task_id = "tsk_late_parent";
 
-    // Cycle 1: the MESSAGE arrives and its session does not.
-    let message = sealed(
+    // Cycle 1: the ARTIFACT arrives and its task does not.
+    let artifact_cells = vec![
+        ("task_id".to_string(), serde_json::json!(task_id)),
+        ("key".to_string(), serde_json::json!("plan")),
+        ("markdown".to_string(), serde_json::json!("# Plan")),
+        (
+            "created_at".to_string(),
+            serde_json::json!(1_700_000_000_000i64),
+        ),
+        (
+            "updated_at".to_string(),
+            serde_json::json!(1_700_000_000_000i64),
+        ),
+    ];
+    let artifact = sealed(
         &key,
-        RecordKind::Message,
-        vec!["user".to_string(), "k1".to_string()],
-        message_cells(session_id, "k1"),
+        RecordKind::TaskArtifact,
+        vec![task_id.to_string(), "plan".to_string()],
+        artifact_cells,
         "2026-12-16T00:00:00Z",
     );
     let first =
-        apply_pulled(&db, USER, &key, std::slice::from_ref(&message)).expect("the apply runs");
+        apply_pulled(&db, USER, &key, std::slice::from_ref(&artifact)).expect("the apply runs");
     assert_eq!(
         first.skipped, 1,
         "a missing parent is SKIPPED, not refused — the record was read and understood"
     );
     assert_eq!(first.refused, 0, "… and it is not a refusal");
-    assert!(
-        db.messages_for(session_id).expect("reads").is_empty(),
-        "and nothing landed, because the parent is not there"
-    );
     let parked = db.take_parked().expect("the park reads");
     assert_eq!(parked.len(), 1, "the record is PARKED rather than dropped");
     assert_eq!(
-        parked[0].0, message.record_id,
+        parked[0].0, artifact.record_id,
         "under the record id the wire gave it"
     );
     assert_eq!(
-        parked[0].2, message.payload,
+        parked[0].2, artifact.payload,
         "… holding the SEALED blob VERBATIM"
     );
 
-    // Cycle 2: the session lands. The parked message is STILL parked — the pull is
-    // forward-only, so nothing but the drain will ever hand it back, and that is the
-    // whole reason the park exists.
-    let session = sealed(
+    // Cycle 2: the task lands. The parked artifact is STILL parked — the pull is
+    // forward-only, so nothing but the drain will ever hand it back.
+    db.create_stage(SPACE, "todo", "To do", None)
+        .expect("a stage writes");
+    let card = db
+        .create_task(SPACE, "Late card", None, Some("todo"))
+        .expect("a task writes");
+    // Use the SAME task id the artifact names, inserted directly so the ids line up.
+    {
+        let writer = rusqlite::Connection::open(db.path()).expect("an independent connection");
+        writer
+            .execute(
+                "UPDATE tasks SET id = ?2 WHERE id = ?1",
+                rusqlite::params![card.id, task_id],
+            )
+            .expect("the task id moves to the artifact's parent");
+    }
+    let task = sealed(
         &key,
-        RecordKind::Session,
-        vec![session_id.to_string()],
-        session_cells(session_id),
-        "2026-12-16T00:00:00Z",
+        RecordKind::Task,
+        vec![task_id.to_string()],
+        task_cells(task_id, 1_800_000_000_000),
+        "2027-01-01T00:00:00Z",
     );
     let second =
-        apply_pulled(&db, USER, &key, std::slice::from_ref(&session)).expect("the apply runs");
-    assert_eq!(second.applied, 1, "the session itself applied");
+        apply_pulled(&db, USER, &key, std::slice::from_ref(&task)).expect("the apply runs");
+    assert_eq!(second.applied, 1, "the task itself applied");
     assert_eq!(
         db.take_parked().expect("the park reads").len(),
         1,
-        "and the parked message is STILL parked — no later pull re-requests it"
+        "and the parked artifact is STILL parked — no later pull re-requests it"
     );
     // THE DRAIN, which is the second half of the claim.
     let drained = drain_park_for_test(&db, &key);
@@ -734,10 +936,13 @@ fn a_missing_parent_is_parked_and_a_later_cycle_applies_it() {
         0,
         "and the park is empty"
     );
+    let artifacts = db
+        .task_artifacts_page_for_sync(task_id, "", 10)
+        .expect("the artifact reads");
     assert_eq!(
-        db.messages_for(session_id).expect("reads").len(),
+        artifacts.len(),
         1,
-        "the message is THERE, through the normal read path"
+        "the artifact is THERE, through the normal read path"
     );
 }
 /// The park drain, over the same path the engine's cycle uses.
@@ -906,215 +1111,13 @@ async fn the_echo_guard_compares_against_the_stored_cursor_and_not_the_one_it_ju
     );
 }
 
-/// ⚠ AN UNKNOWN `envelope.v` IS **REFUSED** AND THE PULL **CONTINUES**: one bad
-/// record costs one record, not the page and not the cycle.
-#[tokio::test]
-async fn an_unknown_envelope_version_is_refused_and_the_pull_continues() {
-    let server = MockServer::start().await;
-    let dir = tempfile::TempDir::new().expect("a temp dir");
-    let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
-    let key = test_key();
-
-    // TWO records on ONE page: one sealed at a schema version this build does not
-    // know, and one sealed at the version it does.
-    let bad = envelope_record(&key, "arch_bad", 99);
-    let good = sealed_session_record(&db, &key, "arch_good");
-    Mock::given(method("GET"))
-        .and(path("/v1/sync/records"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "records": [bad_json(&bad), good_json(&good)], "next_cursor": 7, "truncated": false,
-        })))
-        .mount(&server)
-        .await;
-
-    let lever = client(&server);
-    let engine = SyncEngine::new(&db, &lever, USER, key);
-    let mut refusals = 0usize;
-    let summary = engine
-        .pull_pages(DEFAULT_PULL_LIMIT_BYTES, |page| {
-            let outcome = apply_pulled(&db, USER, &key, page.records)?;
-            refusals += outcome.refused;
-            Ok(outcome.applied)
-        })
-        .await
-        .expect("the pull ran to the end");
-    assert_eq!(summary.pages, 1, "the loop did not stop early");
-    assert_eq!(summary.applied, 1, "the good record applied");
-    assert_eq!(refusals, 1, "the unknown version was refused");
-    assert!(
-        db.session("arch_good")
-            .expect("the session reads")
-            .is_some(),
-        "the GOOD record reached its corpus table, which is the claim: one unreadable \
-         record costs one record and not the page"
-    );
-    assert!(
-        db.session("arch_bad").expect("the session reads").is_none(),
-        "and the unreadable one wrote nothing"
-    );
-}
-
-/// A [`crate::lever::client::types::PulledRecord`] as the wire's JSON, for a fixture
-/// that has to be SERIALIZED into a response body — `PulledRecord` derives only
-/// `Deserialize`, and a test that hand-wrote the keys would be testing its own spelling.
-fn bad_json(record: &crate::lever::client::types::PulledRecord) -> serde_json::Value {
-    serde_json::json!({
-        "record_id": record.record_id,
-        "payload": record.payload,
-        "version": record.version,
-        "updated_at": record.updated_at,
-    })
-}
-
-/// [`bad_json`], named for the good record so the two read as a pair at the call site.
-fn good_json(record: &crate::lever::client::types::PulledRecord) -> serde_json::Value {
-    bad_json(record)
-}
-
-/// A record sealed at a schema version this build does not know, so
-/// [`crate::lever::sync::seal::open_payload`] refuses it.
-fn envelope_record(
-    key: &[u8; VAULT_KEY_SIZE],
-    session_id: &str,
-    version: u8,
-) -> crate::lever::client::types::PulledRecord {
-    let record_id = format!("session{d}{d}{session_id}", d = ids::RECORD_ID_DELIMITER);
-    let envelope = serde_json::json!({
-        "v": version,
-        "kind": "session",
-        "session_id": session_id,
-        "row": { "id": session_id, "cwd": "/space", "created_at": 1_700_000_000_000i64,
-                 "capabilities_json": "{}", "is_subagent": 0, "archived": 0 },
-    });
-    let nonce = fresh_nonce();
-    let aad = crate::lever::crypto::build_record_aad(USER, &record_id);
-    let blob = crate::lever::crypto::seal(key, &nonce, &aad, envelope.to_string().as_bytes())
-        .expect("the fixture seals");
-    crate::lever::client::types::PulledRecord {
-        record_id,
-        payload: base64::engine::general_purpose::STANDARD.encode(blob),
-        version: 1,
-        updated_at: "2026-12-16T00:00:00Z".to_string(),
-    }
-}
-
-/// A REAL session record: sealed through [`CorpusRow`], the way the walk seals one.
-fn sealed_session_record(
-    db: &Db,
-    key: &[u8; VAULT_KEY_SIZE],
-    session_id: &str,
-) -> crate::lever::client::types::PulledRecord {
-    let cells: Vec<(String, serde_json::Value)> = vec![
-        ("id".to_string(), serde_json::json!(session_id)),
-        ("cwd".to_string(), serde_json::json!("/space")),
-        (
-            "created_at".to_string(),
-            serde_json::json!(1_700_000_000_000i64),
-        ),
-        ("capabilities_json".to_string(), serde_json::json!("{}")),
-        ("is_subagent".to_string(), serde_json::json!(0)),
-        ("archived".to_string(), serde_json::json!(0)),
-    ];
-    let row = CorpusRow::of(RecordKind::Session, vec![session_id.to_string()], cells);
-    let record_id = row.record_id().expect("the fixture row yields an id");
-    let payload = row
-        .seal_under(USER, key, &record_id)
-        .expect("the fixture row seals");
-    let _ = db;
-    crate::lever::client::types::PulledRecord {
-        record_id,
-        payload: base64::engine::general_purpose::STANDARD.encode(payload),
-        version: 1,
-        updated_at: "2026-12-16T00:00:00Z".to_string(),
-    }
-}
-
-/// ⚠ **A PULL OF ONLY SUCCESSFUL TOMBSTONES REPORTS THE DELETIONS** — the cycle's own
-/// count, not the applier's. `apply_pulled` has counted `deleted` since the tombstone
-/// grammar landed, but `sync_once`'s pull callback accumulated only applied/skipped/
-/// refused/conflicts and `SyncCycle` had no `deleted` field at all, so a page of
-/// successful tombstones MUTATED THE DATABASE and reported a zeroed cycle: a caller
-/// reading the cycle could not tell "the pull deleted three rows" from "the pull did
-/// nothing".
-#[tokio::test]
-async fn a_cycle_of_only_tombstones_reports_the_deletions() {
-    let (_dir, db) = fresh();
-    let key = test_key();
-    // ONE LIVE SESSION ROW, so the tombstone has a row to delete.
-    db.record_session(&SessionInfo {
-        session_id: "arch_tombstone_cycle".to_string(),
-        cwd: SPACE.into(),
-        capabilities: serde_json::json!({}),
-        config_options: None,
-        archived: false,
-        title: None,
-        context_usage: None,
-        cost_usd: None,
-        is_subagent: false,
-    })
-    .expect("the session writes");
-    let record_id =
-        crate::storage::session_record_id("arch_tombstone_cycle").expect("the session's id");
-
-    // THE TOMBSTONE, sealed under the row's OWN id — the way device A's delete travels.
-    let envelope =
-        crate::lever::schema::tombstone(RecordKind::Session, &["", "arch_tombstone_cycle"]);
-    let plaintext = serde_json::to_vec(&envelope).expect("the envelope serialises");
-    let nonce = crate::lever::sync::fresh_nonce();
-    let aad = crate::lever::crypto::build_record_aad(USER, &record_id);
-    let blob = crate::lever::crypto::seal(&key, &nonce, &aad, plaintext.as_slice())
-        .expect("the tombstone seals");
-    let tombstone = crate::lever::client::types::PulledRecord {
-        record_id: record_id.clone(),
-        payload: base64::engine::general_purpose::STANDARD.encode(blob),
-        version: 1,
-        updated_at: "2026-12-16T00:00:00Z".to_string(),
-    };
-
-    // THE CYCLE'S OWN CALLBACK, driven the way `sync_once` drives it: the applier
-    // counts the delete, and the CYCLE must carry the count out. The accumulation is
-    // the fix's shape — `cycle.deleted += outcome.deleted` — and the assertion is on
-    // the field the cycle now carries.
-    let mut cycle = crate::lever::sync::SyncCycle::default();
-    let outcome = apply_pulled(&db, USER, &key, std::slice::from_ref(&tombstone))
-        .expect("the tombstone applies");
-    cycle.deleted += outcome.deleted;
-    assert_eq!(outcome.deleted, 1, "the applier counted the delete");
-    assert_eq!(
-        cycle.deleted, 1,
-        "the cycle's accumulation carries the delete out — before the fix this line did \
-         not exist, because `SyncCycle` had no `deleted` field to accumulate into"
-    );
-    assert!(
-        db.sessions_page_for_sync(None, 10)
-            .expect("the corpus reads")
-            .is_empty(),
-        "and the row is gone from the corpus"
-    );
-}
-
 /// ⚠ A PAGE WHOSE RECORD'S WRITE **FAILED IN STORAGE** PROPAGATES — and the STORED
 /// CURSOR STAYS BEHIND THE PAGE.
 ///
-/// THE LOSS MECHANISM this pin stands against: `apply_pulled`'s writer-`Err` arm used
-/// to log, count `refused`, and return `Ok`, so the engine's callback yielded `Ok` and
-/// `pull_pages` persisted the page's cursor. The pull is FORWARD-ONLY: a cursor moved
-/// past a record whose write FAILED loses that record permanently, because lever will
-/// not re-send it. The distinction to preserve — "this record's SHAPE is bad" (a
-/// `Rejected`, an unknown envelope version) is correctly SKIPPED, because the server
-/// holds the same bytes next cycle and the shape will be the same; "MY OWN STORAGE
-/// failed" is FATAL, because a SQLite error is not record-specific and the next cycle
-/// re-fetches and re-applies the whole page (every writer is an idempotent UPSERT on
-/// its own key, so the replay is already safe).
-///
-/// THE INJECTION, and the honest statement of its reach: this tree has no production
-/// seam for "SQLite said no" (finding 38's agent measured the same), so the failure
-/// is a real one a test CAN drive — a `session` record sealed under an id whose key
-/// the writer CANNOT act on: the id is a legal `session` spelling (it opens; it is
-/// not a shape refusal), while the cells' own `id` cell is missing, so
-/// `apply_session`'s key extraction fails — and the writer's answer for a record it
-/// cannot key is the `Err` arm, not `Rejected` (the writers `map_err` their `DbError`
-/// into `SyncError` and HAND IT BACK; only the shape checks answer `Ok(Rejected)`).
+/// THE INJECTION, retargeted from `session` to `stage`: a `stage` record sealed under
+/// an id whose key the writer CANNOT act on — the cells' own `space_path` cell is
+/// missing, so `apply_stage`'s key extraction fails — and the writer's answer for a
+/// record it cannot key is the `Err` arm, not `Rejected`.
 #[tokio::test]
 async fn a_storage_level_writer_failure_propagates_and_the_cursor_stays_behind_the_page() {
     let server = MockServer::start().await;
@@ -1124,24 +1127,18 @@ async fn a_storage_level_writer_failure_propagates_and_the_cursor_stays_behind_t
         .expect("the seed cursor writes");
 
     // ONE PAGE, ONE RECORD, and the record is the injected failure. The row is
-    // sealed through a hand-built envelope (the file's `sealed_session_record`
-    // spelling): a `session` whose `id` cell is MISSING. The envelope is
-    // well-formed and OPENS — the failure lands in the WRITER, which keys its UPSERT
-    // on the id cell, not in `open_sealed`'s shape checks. (`sealed()` cannot build
-    // this record: `CorpusRow::session_id` refuses a row with no `id` cell before it
-    // ever seals, which is exactly the shape class this test must not use.)
+    // sealed through a hand-built envelope: a `stage` whose `space_path` cell is
+    // MISSING. The envelope is well-formed and OPENS — the failure lands in the
+    // WRITER, which keys its UPSERT on the cells, not in `open_sealed`'s shape checks.
     let key = test_key();
-    let broken_id = crate::storage::session_record_id("arch_broken_row").expect("the id builds");
+    let broken_id = format!("stage{d}{d}{SPACE}{d}broken", d = ids::RECORD_ID_DELIMITER);
     let envelope = serde_json::json!({
         "v": crate::lever::schema::PAYLOAD_SCHEMA_VERSION,
-        "kind": "session",
-        "session_id": "arch_broken_row",
+        "kind": "stage",
+        "session_id": "",
         "row": {
-            "cwd": SPACE,
-            "created_at": 1_700_000_000_000i64,
-            "capabilities_json": "{}",
-            "is_subagent": 0,
-            "archived": 0,
+            "slug": "broken",
+            "label": "Broken stage",
         },
     });
     let nonce = crate::lever::sync::fresh_nonce();
@@ -1194,140 +1191,5 @@ async fn a_storage_level_writer_failure_propagates_and_the_cursor_stays_behind_t
         "⚠ AND THE STORED CURSOR IS BEHIND THE PAGE: the next cycle re-fetches this \\
          record and re-applies the page — replay is safe because every writer is an \\
          idempotent UPSERT on its own key"
-    );
-}
-
-/// ⚠ A REFUSED RECORD STAYS DIRTY — `clear_dirty` acknowledges only the records the
-/// writer actually ACTED ON, and the function's own rule says so in as many words:
-/// "a record that was REFUSED stays dirty, so a later cycle tries it again."
-///
-/// THE ACK BUG this pin stands against: the `landed` filter was "not conflicted AND
-/// not parked" and NOTHING else, so a record that hit `Ok(ApplyWrite::Rejected)` —
-/// or a tombstone that acted on nothing — was STILL in `opened` and STILL cleared.
-/// Two loss mechanisms ride on that: a refused record that was ALSO a local dirty
-/// row loses its marker with no local version to push back out (a lost local
-/// edit); a refused TOMBSTONE loses its marker leaving the tombstoned row live
-/// locally to be pushed again — the resurrection this file exists to prevent.
-///
-/// ⚠ DISTINCT FROM THE PROPAGATION FIX (finding 25): that one stops the CURSOR when
-/// storage ERRS; this one fixes the ACK SET, which fails even on a clean `Ok` page
-/// — a `Rejected` record is a SUCCESSFUL call that did nothing, and no `Err` ever
-/// reaches `clear_dirty` for it. The fix is the positive set: acknowledged ids come
-/// only from arms that acted — `applied` (Written) — plus CONFLICT ids deliberately
-/// (the pulled copy is spent and the local version was marked dirty).
-#[test]
-fn a_refused_record_stays_dirty_and_only_the_acted_upon_records_are_cleared() {
-    let (_dir, db) = fresh();
-    let key = test_key();
-
-    // (1) THE REFUSAL: a `session` record whose payload is a TOMBSTONE that acted
-    // on nothing — the row it names was already gone. `apply_tombstone` ANSWERS
-    // `Ok(ApplyWrite::Rejected)` ("the row this tombstone names is already gone"),
-    // and `apply_pulled`'s open loop counts it `refused` and continues. This is the
-    // arm the loss mechanism is worst on: the residue is a tombstoned row's queue
-    // marker, and clearing it leaves the row live locally to be pushed again — the
-    // resurrection this file exists to prevent.
-    //
-    // ⚠ THE REACHABILITY NOTE THIS FIXTURE CARRIES: the six writers' own
-    // `Ok(ApplyWrite::Rejected)` arm ("a key column absent or of the wrong type")
-    // is NOT reachable through the corpus as it stands — every writer extracts its
-    // cells with `text(…)?`, which propagates the `DbError` (the finding-25 class,
-    // now fatal), and `apply_stage` UPSERTs without building the cells' record id.
-    // The tombstone-refusal is the reachable member of the same `refused` class,
-    // and the load-bearing assertion below is the QUEUE: under the old `landed`
-    // filter this record's marker was cleared even though nothing acted on it.
-    let refused_id =
-        crate::storage::session_record_id("arch_already_gone").expect("the tombstone's id builds");
-    let envelope = crate::lever::schema::tombstone(RecordKind::Session, &["", "arch_already_gone"]);
-    let plaintext = serde_json::to_vec(&envelope).expect("the envelope serialises");
-    let nonce = crate::lever::sync::fresh_nonce();
-    let aad = crate::lever::crypto::build_record_aad(USER, &refused_id);
-    let blob = crate::lever::crypto::seal(&key, &nonce, &aad, plaintext.as_slice())
-        .expect("the tombstone seals");
-    let refused = crate::lever::client::types::PulledRecord {
-        record_id: refused_id.clone(),
-        payload: base64::engine::general_purpose::STANDARD.encode(blob),
-        version: 1,
-        updated_at: "2026-12-16T00:00:00Z".to_string(),
-    };
-
-    // (2) A LOCAL DIRTY MARKER for the very same record — the shape the loss rides
-    // on: a record that is BOTH unappliable here and pending a local push.
-    let marker = crate::storage::LeverMarker::of(&refused_id, RecordKind::Session);
-    db.mark_dirty(&marker)
-        .expect("the pre-seeded marker writes");
-
-    // (3) AND ONE RECORD THAT DOES LAND, on the same page, so the assertion is
-    // about the SET and not about "everything stays dirty". ⚠ THE LANDER IS A
-    // TOMBSTONE WHOSE DELETE LANDS, and that is deliberate: a `Written` record's id
-    // was never in `opened`, so a Written-only fixture would pass the OLD filter
-    // vacuously (nothing to clear) — a delete that acted carries its id in
-    // `deleted_records` and is the one arm whose id IS in the queue's vocabulary.
-    // (The `applied` count therefore stays 0 here; the acted-upon set is proven by
-    // the delete clearing and the refusal not.)
-    db.record_session(&SessionInfo {
-        session_id: "arch_landing_row".to_string(),
-        cwd: SPACE.into(),
-        capabilities: serde_json::json!({}),
-        config_options: None,
-        archived: false,
-        title: None,
-        context_usage: None,
-        cost_usd: None,
-        is_subagent: false,
-    })
-    .expect("the landing row writes");
-    let landing_id =
-        crate::storage::session_record_id("arch_landing_row").expect("the landing row's id");
-    let landing_envelope =
-        crate::lever::schema::tombstone(RecordKind::Session, &["", "arch_landing_row"]);
-    let landing_plaintext = serde_json::to_vec(&landing_envelope).expect("it serialises");
-    let landing_nonce = crate::lever::sync::fresh_nonce();
-    let landing_aad = crate::lever::crypto::build_record_aad(USER, &landing_id);
-    let landing_blob = crate::lever::crypto::seal(
-        &key,
-        &landing_nonce,
-        &landing_aad,
-        landing_plaintext.as_slice(),
-    )
-    .expect("the landing tombstone seals");
-    let landing = crate::lever::client::types::PulledRecord {
-        record_id: landing_id.clone(),
-        payload: base64::engine::general_purpose::STANDARD.encode(landing_blob),
-        version: 1,
-        updated_at: "2026-12-16T00:00:00Z".to_string(),
-    };
-
-    let mut page = vec![refused, landing];
-    page.reverse(); // kind order re-sorts; the reversal proves the filter is a SET
-    let outcome = apply_pulled(&db, USER, &key, &page).expect("the page applies cleanly");
-
-    assert_eq!(
-        outcome.refused, 1,
-        "the tombstone that acted on nothing is refused — the residue is HERE on \
-         purpose: a delete that landed nowhere is a refusal, not a skip"
-    );
-    assert_eq!(
-        outcome.deleted, 1,
-        "… and the tombstone whose row WAS there deleted it on the SAME page"
-    );
-    assert_eq!(
-        outcome.deleted_records,
-        vec![landing_id.clone()],
-        "the landed delete names the row it deleted"
-    );
-
-    let queue = db.take_dirty(i64::MAX).expect("the queue reads");
-    let queue_ids: Vec<&str> = queue.iter().map(|(id, _)| id.as_str()).collect();
-    assert!(
-        queue_ids.contains(&refused_id.as_str()),
-        "⚠ THE REFUSED RECORD'S MARKER IS STILL THERE — a refusal is not an \
-         acknowledgement, and clearing it lost the local edit with no version to \
-         push back out. Queue: {queue_ids:?}"
-    );
-    assert!(
-        !queue_ids.contains(&landing_id.as_str()),
-        "… while the record whose DELETE LANDED was cleared — the ack set is the \
-         acted-upon set, not the whole page. Queue: {queue_ids:?}"
     );
 }

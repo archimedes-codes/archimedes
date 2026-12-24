@@ -9,9 +9,25 @@
 use super::*;
 use crate::config::{LeverSettings, Settings};
 use crate::lever::crypto::VAULT_KEY_SIZE;
+use crate::lever::sync::events::{LeverSyncApplied, SyncEventSink};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+#[derive(Default)]
+struct RecordingSink {
+    events: Mutex<Vec<LeverSyncApplied>>,
+}
+
+impl SyncEventSink for RecordingSink {
+    fn emit_applied(&self, payload: LeverSyncApplied) {
+        self.events
+            .lock()
+            .expect("the recording sink lock")
+            .push(payload);
+    }
+}
 
 /// A live `Arc<Db>` for the loop's `corpus_cycle` to be handed, in the dir the
 /// tempdir fixture owns.
@@ -693,6 +709,131 @@ async fn a_settings_route_failure_still_runs_the_corpus_cycle() {
         pull.iter()
             .map(|request| request.url.path())
             .collect::<Vec<_>>()
+    );
+}
+
+/// A pulled stage on a paired device reaches the loop's sink with the active Space and
+/// both UI domains. The fixture uses the same credential and key seams as the existing
+/// corpus-cycle test, but drives the sink explicitly instead of relying on counts.
+#[tokio::test]
+async fn a_pulled_stage_emits_the_loop_applied_event() {
+    let server = MockServer::start().await;
+    let owner = "usr_loop_applied_event_fixture";
+    let key = {
+        let mut key = [0u8; VAULT_KEY_SIZE];
+        rand::Rng::fill(&mut rand::rng(), &mut key);
+        key
+    };
+    let row = crate::lever::sync::seal::CorpusRow::of(
+        crate::lever::schema::RecordKind::Stage,
+        vec!["/space".to_string(), "pulled".to_string()],
+        vec![
+            ("space_path".to_string(), serde_json::json!("/space")),
+            ("slug".to_string(), serde_json::json!("pulled")),
+            ("label".to_string(), serde_json::json!("Pulled")),
+            ("on_enter".to_string(), serde_json::Value::Null),
+            ("on_enter_skill".to_string(), serde_json::Value::Null),
+            ("next_slugs".to_string(), serde_json::Value::Null),
+            ("next_outcomes".to_string(), serde_json::Value::Null),
+            ("auto".to_string(), serde_json::json!(0)),
+            ("prompt_prefix".to_string(), serde_json::Value::Null),
+            ("position_x".to_string(), serde_json::Value::Null),
+            ("position_y".to_string(), serde_json::Value::Null),
+        ],
+    );
+    let record_id = row.record_id().expect("the stage id builds");
+    let payload = row
+        .seal_under(owner, &key, &record_id)
+        .expect("the stage seals");
+    let record = serde_json::json!({
+        "record_id": record_id,
+        "payload": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, payload),
+        "version": 1,
+        "updated_at": "2026-12-16T00:00:00Z",
+    });
+
+    Mock::given(method("GET"))
+        .and(path("/v1/settings"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("ETag", "7")
+                .set_body_json(serde_json::json!({
+                    "settings": { "enabled": true, "notifyQuestions": true,
+                                  "notifyFinished": false },
+                    "version": 1,
+                    "updated_at": "2026-12-16T00:00:00Z",
+                })),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/v1/settings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "version": 2,
+            "updated_at": "2026-12-16T00:00:00Z",
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/sync/records"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "records": [record], "next_cursor": 7, "truncated": false,
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/sync/records"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "records": [],
+        })))
+        .mount(&server)
+        .await;
+
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let credential_dir = dir.path().join("archimedes");
+    std::fs::create_dir_all(&credential_dir).expect("the credential dir exists");
+    store::save(
+        &store::credential_path_in(&credential_dir),
+        &store::LeverCredential {
+            base_url: server.uri(),
+            token: "lever_dev_test-device-token-not-a-real-credential-00".to_string(),
+            owner_hint: owner.to_string(),
+            paired_at: 0,
+        },
+    )
+    .expect("the credential writes");
+    crate::commands::lever::put_vault_key(owner, key);
+    std::fs::write(
+        dir.path().join("settings.json"),
+        serde_json::to_string_pretty(&Settings {
+            lever: on(),
+            ..Settings::default()
+        })
+        .expect("the document serialises"),
+    )
+    .expect("the settings document writes");
+
+    let sink = Arc::new(RecordingSink::default());
+    let sync_loop = SyncLoop::new(dir.path().to_path_buf(), test_db(dir.path()))
+        .with_credential_dir(credential_dir)
+        .with_sink(sink.clone());
+    let tick = sync_loop.tick().await;
+    crate::commands::lever::enrol::forget_vault_key(owner);
+
+    assert!(
+        matches!(tick, Tick::Corpus { .. }),
+        "the cycle ran: {tick:?}"
+    );
+    assert_eq!(
+        sink.events
+            .lock()
+            .expect("the recording sink lock")
+            .as_slice(),
+        &[LeverSyncApplied {
+            space_paths: vec!["/space".to_string()],
+            tasks: true,
+            workflows: true,
+        }]
     );
 }
 

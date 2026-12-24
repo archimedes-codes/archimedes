@@ -13,14 +13,15 @@ pub use db::workflow_v2::{
 pub use db::{
     apply_tenant_exclusions, apply_tenant_exclusions_by_cwd, artifact_record_id,
     fold_cwd_exclusions, lever_row_id, message_record_id, native_message_record_id,
-    session_record_id, stage_record_id, task_record_id, AdvanceAdvice, AdvanceVerdict, ApplyWrite,
-    Artifact, ArtifactMeta, AutoGuards, BoardError, BoardRow, CardOfSession, ChainStop,
-    ChatMemoryRow, ChatSessionRecord, Db, DbError, FieldPatch, HostToolError, LeverMarker,
-    LeverRow, MessageRow, MoveAuthor, MoveOutcome, MoveToolOutcome, ParkedRow, PrunedCounts,
-    RecordKindError, SessionRecency, SessionRow, SpaceRow, StageRow, StageWithTasks,
-    TaskAssistantSessionRecord, TaskCardView, TaskDetail, TaskNumberRow, TaskRow, TaskSessionRow,
-    TenantFilter, WorkflowRunRow, DEFAULT_AUTO_CEILING_USD, DEFAULT_AUTO_MAX_STEPS,
-    MAX_CLOSED_SUBAGENT_TRANSCRIPT_AGE, PARK_ATTEMPT_CAP, VACUUM_FREELIST_THRESHOLD_BYTES,
+    session_record_id, stage_record_id, task_record_id, workflow_action_record_id,
+    workflow_edge_record_id, AdvanceAdvice, AdvanceVerdict, ApplyWrite, Artifact, ArtifactMeta,
+    AutoGuards, BoardError, BoardRow, CardOfSession, ChainStop, ChatMemoryRow, ChatSessionRecord,
+    Db, DbError, FieldPatch, HostToolError, LeverDirtyEntry, LeverMarker, LeverRow, MessageRow,
+    MoveAuthor, MoveOutcome, MoveToolOutcome, ParkedRow, PrunedCounts, RecordKindError,
+    SessionRecency, SessionRow, SpaceRow, StageRow, StageWithTasks, TaskAssistantSessionRecord,
+    TaskCardView, TaskDetail, TaskNumberRow, TaskRow, TaskSessionRow, TenantFilter, WorkflowRunRow,
+    DEFAULT_AUTO_CEILING_USD, DEFAULT_AUTO_MAX_STEPS, MAX_CLOSED_SUBAGENT_TRANSCRIPT_AGE,
+    PARK_ATTEMPT_CAP, VACUUM_FREELIST_THRESHOLD_BYTES,
 };
 
 // The `reason` spellings, one hop closer to the one file outside `storage/` that needs

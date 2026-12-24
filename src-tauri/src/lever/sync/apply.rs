@@ -1,17 +1,21 @@
 //! The WRITE-BACK: a pulled record becomes a row in this machine's corpus.
 //!
+//! Coding sessions (`Session`, `Message`, `NativeMessage`) are machine-local and are
+//! NEVER written from a pull: `is_synced_kind` answers `false` for them and
+//! `apply_pulled` counts such records and tombstones as `skipped`, acknowledging any
+//! legacy `lever_dirty` row so old queues drain instead of wedging. The variants stay
+//! in `RecordKind` so historical Lever blobs remain deserializable.
+//!
 //! This is the defect the pull had and this file closes: `open_payload` →
 //! [`OpenedRecord`] had ZERO non-test callers, so a pull downloaded the corpus,
 //! advanced the cursor, and threw every record away — permanently, because the pull
 //! is forward-only and the cursor had already moved past them.
 //!
-//! ⚠ THE ORDER IS **KIND** ORDER AND NOT SERVER VERSION ORDER: `sessions` →
-//! `messages` → `native_messages` → `stages` → `tasks` → `task_artifacts`. The
-//! constraint is real and not a preference: `create_task` ERRORS on an absent
-//! `stage_slug`, `messages` and `native_messages` carry `REFERENCES sessions(id)`
-//! with the `foreign_keys` pragma live, and `task_artifacts` keys on a `task_id` that
-//! must exist. Sorting by version would put a message before its session and every
-//! such record would be a constraint error.
+//! ⚠ THE ORDER IS **KIND** ORDER AND NOT SERVER VERSION ORDER: `stages` → `tasks` →
+//! `task_artifacts`. The constraint is real and not a preference: `create_task` ERRORS
+//! on an absent `stage_slug`, and `task_artifacts` keys on a `task_id` that must exist.
+//! Sorting by version would put a child before its parent and every such record would
+//! be a constraint error.
 //!
 //! ⚠ A RECORD WHOSE PARENT IS MISSING IS PARKED, NOT REFUSED AND NOT DROPPED. The pull
 //! is strictly forward-only (`pull_pages` persists `next_cursor` on `Ok`), so a record
@@ -29,23 +33,40 @@
 //! THE CONFLICT RULE IS DECISION 3, and it applies to TWO KINDS ONLY. `tasks` and
 //! `task_artifacts` have `updated_at` on both sides, so lever's RFC 3339 stamp is
 //! parsed into epoch millis and compared: an OLDER pull keeps the local row, appends
-//! to `conflicts`, and marks the local version dirty so it goes back out. The other
-//! four kinds have NO local `updated_at` — `sessions`, `messages` and
-//! `native_messages` carry `created_at` only, and `stages` carries NEITHER — so they
-//! are last-write-wins with NO conflict entry, and that is a fact about the columns
-//! rather than a policy choice. See [`rfc3339_to_epoch_millis`] for the parse's
-//! failure arm, which is stated there and is the difference between "no conflict" and
-//! "every local edit conflicts forever".
+//! to `conflicts`, and marks the local version dirty so it goes back out. `stages`
+//! carries NEITHER `created_at` nor `updated_at`, so it is last-write-wins with NO
+//! conflict entry, and that is a fact about the columns rather than a policy choice.
+//! See [`rfc3339_to_epoch_millis`] for the parse's failure arm, which is stated there
+//! and is the difference between "no conflict" and "every local edit conflicts
+//! forever".
 
 use base64::Engine as _;
 
 use crate::lever::client::types::PulledRecord;
 use crate::lever::crypto::VAULT_KEY_SIZE;
 use crate::lever::schema::RecordKind;
-use crate::storage::{ApplyWrite, Db};
+use crate::storage::{ApplyWrite, Db, LeverDirtyEntry};
 
+use super::events::LeverSyncApplied;
 use super::seal::{open_payload, SealError};
 use super::SyncError;
+
+/// Whether `kind` belongs to the synced corpus — `Stage`, `WorkflowAction`,
+/// `WorkflowEdge`, `Task`, `TaskArtifact`.
+///
+/// Coding sessions (`Session`, `Message`, `NativeMessage`) are machine-local and are
+/// never synced. The variants remain in `RecordKind` so historical Lever blobs stay
+/// deserializable; `apply_pulled` skips and acknowledges them instead of writing.
+pub(super) const fn is_synced_kind(kind: RecordKind) -> bool {
+    matches!(
+        kind,
+        RecordKind::Stage
+            | RecordKind::WorkflowAction
+            | RecordKind::WorkflowEdge
+            | RecordKind::Task
+            | RecordKind::TaskArtifact
+    )
+}
 
 /// How one batch of pulled records landed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -81,6 +102,44 @@ pub struct ApplyOutcome {
     /// Records whose local row was NEWER, as `record_id`s. The local row was kept and
     /// marked dirty, so the local version goes back out on the next push.
     pub conflicts: Vec<String>,
+    /// The Spaces whose rows were applied or deleted, deduplicated.
+    pub affected_spaces: Vec<String>,
+    /// Whether a Task, TaskArtifact or Stage changed (the Tasks board's domains).
+    pub tasks_changed: bool,
+    /// Whether a Stage, WorkflowAction or WorkflowEdge changed (the canvas's domains).
+    pub workflows_changed: bool,
+}
+
+impl ApplyOutcome {
+    /// Record one applied or deleted row for the UI refresh event.
+    pub fn note_change(
+        &mut self,
+        db: &Db,
+        kind: RecordKind,
+        cells: Option<&[(String, serde_json::Value)]>,
+        space_path: Option<&str>,
+        record_id: Option<&str>,
+    ) {
+        let mut event = LeverSyncApplied::default();
+        event.note_change(db, kind, cells, space_path, record_id);
+        for space in event.space_paths {
+            if !self.affected_spaces.contains(&space) {
+                self.affected_spaces.push(space);
+            }
+        }
+        self.tasks_changed |= event.tasks;
+        self.workflows_changed |= event.workflows;
+    }
+
+    /// The payload handed to a `SyncEventSink` after a non-empty cycle.
+    pub fn applied_event(&self) -> Option<LeverSyncApplied> {
+        let event = LeverSyncApplied {
+            space_paths: self.affected_spaces.clone(),
+            tasks: self.tasks_changed,
+            workflows: self.workflows_changed,
+        };
+        (self.applied > 0 || self.deleted > 0).then_some(event)
+    }
 }
 
 /// Apply `records`, in KIND ORDER, to `db`.
@@ -104,6 +163,20 @@ pub fn apply_pulled(
     vault_key: &[u8; VAULT_KEY_SIZE],
     records: &[PulledRecord],
 ) -> Result<ApplyOutcome, SyncError> {
+    let queue_snapshot = db.take_dirty_snapshot()?;
+    apply_pulled_version_checked(db, user_id, vault_key, records, &queue_snapshot)
+}
+
+/// Apply pulled records while acknowledging only queue entries captured before this
+/// call. A local edit or delete that arrives during the write-back gets a new revision
+/// and therefore remains in the active queue.
+pub fn apply_pulled_version_checked(
+    db: &Db,
+    user_id: &str,
+    vault_key: &[u8; VAULT_KEY_SIZE],
+    records: &[PulledRecord],
+    queue_snapshot: &[LeverDirtyEntry],
+) -> Result<ApplyOutcome, SyncError> {
     let mut opened: Vec<OpenedRecord> = Vec::with_capacity(records.len());
     let mut parked_ids: Vec<String> = Vec::new();
     // ⚠ THE ACKNOWLEDGED SET IS BUILT POSITIVELY, and the reason is this function's
@@ -124,10 +197,36 @@ pub fn apply_pulled(
     // one) survives to a later cycle.
     let mut acknowledged: Vec<String> = Vec::new();
     let mut outcome = ApplyOutcome::default();
+    // THE SPACES WHOSE WORKFLOWS v2 ROWS LANDED OR WERE DELETED, collected so the
+    // stage mirrors can be re-synced ONCE PER SPACE after the kind loop — not per
+    // row. A pull that wrote or deleted `workflow_edges`/`workflow_actions` has to
+    // leave the local `stages` mirror columns matching the pulled graph, and
+    // `resync_stage_mirrors_for_space` does that WITHOUT re-marking `stages` dirty
+    // (the pull is already acknowledged into the cleared set; re-marking would echo
+    // the receiver's own records back).
+    let mut workflow_spaces: Vec<String> = Vec::new();
     for record in records {
         match open_sealed(user_id, vault_key, record) {
-            Ok(Opened::Record(row)) => opened.push(*row),
-            Ok(Opened::Tombstone) => {
+            Ok(Opened::Record(row)) => {
+                if !is_synced_kind(row.kind) {
+                    // A legacy coding-session record: counted as SKIPPED (not refused —
+                    // the blob opened fine), and its record id is ACKNOWLEDGED so any
+                    // legacy `lever_dirty` row is cleared. Nothing is written to SQLite.
+                    outcome.skipped += 1;
+                    acknowledged.push(row.record_id.clone());
+                    continue;
+                }
+                opened.push(*row);
+            }
+            Ok(Opened::Tombstone(kind)) => {
+                if !is_synced_kind(kind) {
+                    // A legacy coding-session tombstone: counted as SKIPPED and its id
+                    // ACKNOWLEDGED, and `db.apply_tombstone` is NOT called — protecting
+                    // local coding sessions from old Lever tombstones.
+                    outcome.skipped += 1;
+                    acknowledged.push(record.record_id.clone());
+                    continue;
+                }
                 // ⚠ THE DELETE HAPPENS HERE AND NOT IN A LATER PASS, and the reason is
                 // the one this whole function exists for: the row this tombstone names is
                 // a LIVE LOCAL ROW on this device, it is in the dirty queue, and a pull
@@ -139,10 +238,31 @@ pub fn apply_pulled(
                 // done nothing: counting it as a landed delete would clear a dirty row
                 // for a record the pull merely watched.
                 match db.apply_tombstone(&record.record_id) {
-                    Ok(ApplyWrite::Deleted { record_id }) => {
+                    Ok(ApplyWrite::Deleted {
+                        record_id,
+                        space_path,
+                    }) => {
                         outcome.deleted += 1;
                         outcome.deleted_records.push(record_id.clone());
                         acknowledged.push(record_id);
+                        outcome.note_change(
+                            db,
+                            kind,
+                            None,
+                            space_path.as_deref(),
+                            Some(&record.record_id),
+                        );
+                        // A Workflows v2 tombstone's `space_path` was captured BEFORE
+                        // the delete ran (the record id carries no path), so the Space's
+                        // stage mirrors can be re-synced once the kind loop finishes —
+                        // the deleted edge/action changed what the mirrors derive.
+                        if let Some(space) = space_path {
+                            if matches!(kind, RecordKind::WorkflowAction | RecordKind::WorkflowEdge)
+                                && !workflow_spaces.iter().any(|s| s == &space)
+                            {
+                                workflow_spaces.push(space);
+                            }
+                        }
                     }
                     Ok(other) => {
                         crate::agent::debuglog::log(&format!(
@@ -185,8 +305,12 @@ pub fn apply_pulled(
             }
         }
     }
-    // ⚠ KIND ORDER, NOT VERSION ORDER — see this file's header for the three
-    // constraints that make it a requirement.
+    // THE SPACES WHOSE WORKFLOWS v2 ROWS LANDED, collected so the stage mirrors can
+    // be re-synced ONCE PER SPACE after the kind loop — not per row. A pull that
+    // wrote `workflow_edges`/`workflow_actions` has to leave the local `stages`
+    // mirror columns matching the pulled graph, and `resync_stage_mirrors_for_space`
+    // does that WITHOUT re-marking `stages` dirty (the pull is already acknowledged
+    // into the cleared set; re-marking would echo the receiver's own records back).
     for kind in KIND_ORDER {
         let batch: Vec<&OpenedRecord> = opened.iter().filter(|row| row.kind == kind).collect();
         if batch.is_empty() {
@@ -197,15 +321,52 @@ pub fn apply_pulled(
                 Ok(ApplyWrite::Written { .. }) => {
                     outcome.applied += 1;
                     acknowledged.push(row.record_id.clone());
+                    outcome.note_change(db, row.kind, Some(&row.cells), None, Some(&row.record_id));
+                    // A Workflows v2 row that landed carries its `space_path` in the
+                    // row cells — collect it for the mirror resync below.
+                    if matches!(
+                        row.kind,
+                        RecordKind::WorkflowAction | RecordKind::WorkflowEdge
+                    ) {
+                        if let Some(space) = row
+                            .cells
+                            .iter()
+                            .find(|(name, _)| name == "space_path")
+                            .and_then(|(_, value)| value.as_str())
+                        {
+                            if !workflow_spaces.iter().any(|s| s == space) {
+                                workflow_spaces.push(space.to_string());
+                            }
+                        }
+                    }
                 }
                 // UNREACHABLE TODAY — a tombstone carries no cells and is deleted in the
                 // OPEN loop above — and answered rather than ignored, because the writer
                 // that returns it is the same verb the open loop calls and a new arm that
                 // silently counted as "written" would be the resurrection again.
-                Ok(ApplyWrite::Deleted { record_id }) => {
+                Ok(ApplyWrite::Deleted {
+                    record_id,
+                    space_path,
+                }) => {
                     outcome.deleted += 1;
                     outcome.deleted_records.push(record_id.clone());
                     acknowledged.push(record_id);
+                    outcome.note_change(
+                        db,
+                        row.kind,
+                        Some(&row.cells),
+                        space_path.as_deref(),
+                        Some(&row.record_id),
+                    );
+                    if let Some(space) = space_path {
+                        if matches!(
+                            row.kind,
+                            RecordKind::WorkflowAction | RecordKind::WorkflowEdge
+                        ) && !workflow_spaces.iter().any(|s| s == &space)
+                        {
+                            workflow_spaces.push(space);
+                        }
+                    }
                 }
                 Ok(ApplyWrite::Conflict { record_id, .. }) => {
                     // THE LOCAL ROW WON, and the recovery is a MARK: the local version
@@ -288,9 +449,19 @@ pub fn apply_pulled(
             }
         }
     }
-    // THE QUEUE'S OTHER END, and it is EXACTLY THE APPLIED SET — no more. `apply_pulled`
-    // never selects `lever_dirty`; it only tells the queue what it finished with, and
-    // the rule is that a record leaves the queue only once it has LANDDED:
+    // THE MIRROR RESYNC, once per affected Space, AFTER the kind loop: the pulled
+    // workflow rows have landed, so the local `stages` mirror columns are recomputed
+    // from them — WITHOUT re-marking `stages` dirty. The pull is already acknowledged
+    // into the cleared set below; re-marking the stages would push the same graph
+    // back out under the stage ids and echo the receiver's own records.
+    for space in &workflow_spaces {
+        db.resync_stage_mirrors_for_space(space)?;
+    }
+    // THE QUEUE'S OTHER END, and it is EXACTLY THE APPLIED SET — no more. The
+    // caller supplies the queue snapshot captured before this function's writes;
+    // `clear_dirty_versions` then acknowledges only those exact versions. A local
+    // edit or delete that arrives during write-back receives a new revision and
+    // survives, including a recovery mark written by the conflict arm below.
     //
     // - a record that LANDED is cleared, which is the whole point;
     // - a record that was REFUSED stays dirty, so a later cycle tries it again;
@@ -299,25 +470,31 @@ pub fn apply_pulled(
     //   a push as well. Clearing it here would leave a record the pull understands and
     //   the queue has forgotten — the same permanent loss the park exists to prevent, on
     //   the other side of the queue.
-    // - a CONFLICT is cleared, because the local row won and the pulled copy is spent;
-    //   the LOCAL version was marked dirty above, so it goes back out.
+    // - a CONFLICT is not acknowledged here: its recovery mark is written during this
+    //   call and must survive to the next push.
     //
-    // ⚠ AND A TOMBSTONE IS NOT IN THIS SET AT ALL, because it never reaches `opened`: a
-    // delete is handled in the OPEN loop above the kind pass, and its row is GONE — there
-    // is no local version to push and nothing to acknowledge. That absence is the
-    // difference between a delete that landed and one that was observed: a tombstone
-    // that acted on nothing is `refused`, stays dirty, and leaves the residue visible.
-    let landed: Vec<&str> = acknowledged.iter().map(String::as_str).collect();
-    db.clear_dirty(&landed)?;
+    // A tombstone that acted on nothing is `refused`, stays dirty, and leaves the
+    // residue visible; only a delete that actually landed enters `acknowledged`.
+    let landed: Vec<LeverDirtyEntry> = queue_snapshot
+        .iter()
+        .filter(|entry| acknowledged.contains(&entry.record_id))
+        .cloned()
+        .collect();
+    db.clear_dirty_versions(&landed)?;
     Ok(outcome)
 }
 
-/// The apply order: parents before children, and the six kinds in dependency order.
-const KIND_ORDER: [RecordKind; 6] = [
-    RecordKind::Session,
-    RecordKind::Message,
-    RecordKind::NativeMessage,
+/// The apply order: parents before children, and the five synced kinds in
+/// dependency order. Coding sessions are excluded — see [`is_synced_kind`].
+///
+/// ⚠ THE WORKFLOWS KINDS SIT BETWEEN `Stage` AND `Task`: a stage's mirror derivation
+/// reads `workflow_edges`, so the edges must land before any later read of the
+/// mirrored `stages` columns; and a `task_artifact` keys on a `task_id` that must
+/// exist, so `Task` precedes `TaskArtifact`.
+const KIND_ORDER: [RecordKind; 5] = [
     RecordKind::Stage,
+    RecordKind::WorkflowAction,
+    RecordKind::WorkflowEdge,
     RecordKind::Task,
     RecordKind::TaskArtifact,
 ];
@@ -342,9 +519,11 @@ struct OpenedRecord {
 }
 
 /// What [`open_sealed`] answered with: a row, or a tombstone that has no row.
+/// `Tombstone` carries the kind the envelope named, so the caller can skip legacy
+/// coding-session tombstones without calling `db.apply_tombstone`.
 enum Opened {
     Record(Box<OpenedRecord>),
-    Tombstone,
+    Tombstone(RecordKind),
 }
 
 /// Open one sealed blob, or say why it could not be opened.
@@ -370,7 +549,7 @@ fn open_sealed(
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if deleted {
-        return Ok(Opened::Tombstone);
+        return Ok(Opened::Tombstone(opened.kind));
     }
     let cells = match opened.row.as_object() {
         Some(map) => map
@@ -389,18 +568,32 @@ fn open_sealed(
 }
 
 /// Land one opened record through the writer for its kind.
+///
+/// Only the five synced kinds reach here — `apply_pulled` filters legacy
+/// coding-session records through [`is_synced_kind`] before they are pushed into
+/// `opened`. The session/message arms of the writers remain for historical calls.
 fn land(db: &Db, row: &OpenedRecord) -> Result<ApplyWrite, SyncError> {
     match row.kind {
-        RecordKind::Session => db.apply_session(&row.cells).map_err(SyncError::from),
-        RecordKind::Message => db.apply_message(&row.cells).map_err(SyncError::from),
-        RecordKind::NativeMessage => db.apply_native_message(&row.cells).map_err(SyncError::from),
         RecordKind::Stage => db.apply_stage(&row.cells).map_err(SyncError::from),
+        RecordKind::WorkflowAction => db
+            .apply_workflow_action(&row.cells)
+            .map_err(SyncError::from),
+        RecordKind::WorkflowEdge => db.apply_workflow_edge(&row.cells).map_err(SyncError::from),
         RecordKind::Task => db
             .apply_task(&row.cells, row.updated_at)
             .map_err(SyncError::from),
         RecordKind::TaskArtifact => db
             .apply_task_artifact(&row.cells, row.updated_at)
             .map_err(SyncError::from),
+        // LEGACY KINDS ARE UNREACHABLE HERE: `apply_pulled` skips them through
+        // `is_synced_kind` before they enter `opened`. Answered rather than
+        // ignored, because a new arm that silently counted as "written" would be
+        // the resurrection again.
+        kind @ (RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage) => Err(
+            SyncError::Seal(SealError::Json(serde::de::Error::custom(format!(
+                "a legacy {kind:?} record reached the writer — is_synced_kind must filter it first"
+            )))),
+        ),
     }
 }
 
@@ -677,6 +870,12 @@ fn seal_reason(error: SealError) -> String {
 #[cfg(test)]
 #[path = "tests/apply.rs"]
 mod apply_tests;
+
+// The applied-event payload has its own subject and fixtures, keeping the write-back
+// test file below the test-class gate while preserving the same apply_pulled coverage.
+#[cfg(test)]
+#[path = "tests/apply_events.rs"]
+mod apply_event_tests;
 
 // THE READ SIDE OF THE TOMBSTONE IS ITS OWN CHILD, on ADR 0113's subject rule and for the
 // same reason `tests/seal.rs` and `tests/apply.rs` are: the DELETE arm is six kinds, both

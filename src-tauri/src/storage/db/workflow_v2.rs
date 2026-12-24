@@ -14,7 +14,7 @@
 // `rusqlite::Connection` — a single, shared resource a panic mid-transaction
 // can leave genuinely unusable — so these sites panic rather than recover.
 
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -23,6 +23,10 @@ use super::stages::seed_default_stages;
 use super::workflow_v2_mirror::{
     ensure_workflow_edges_seeded_on, sync_stage_mirror_on, sync_stage_mirrors_for_replacement_on,
     sync_stages_pointing_at_action_on,
+};
+use super::workflow_v2_sync::{
+    mark_workflow_action_dirty_in, mark_workflow_action_tombstone_in, mark_workflow_edge_dirty_in,
+    mark_workflow_edge_tombstone_in,
 };
 use super::{BoardError, Db, FieldPatch, StageRow};
 
@@ -225,85 +229,15 @@ pub(super) fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn validate_session_mode(mode: &str) -> Result<&str, BoardError> {
-    match mode {
-        SESSION_MODE_NEW | SESSION_MODE_KEEP | SESSION_MODE_COMPACT => Ok(mode),
-        other => Err(BoardError::InvalidWorkflow(format!(
-            "invalid session_mode `{other}`: expected `new`, `keep`, or `compact`"
-        ))),
-    }
-}
-
-fn validate_endpoint_kind(kind: &str) -> Result<&str, BoardError> {
-    match kind {
-        "stage" | "action" => Ok(kind),
-        other => Err(BoardError::InvalidWorkflow(format!(
-            "invalid endpoint kind `{other}`: expected `stage` or `action`"
-        ))),
-    }
-}
-
-fn validate_action_kind(kind: &str) -> Result<&str, BoardError> {
-    match kind {
-        ACTION_KIND_SEQUENCE | ACTION_KIND_PULL_NEXT => Ok(kind),
-        other => Err(BoardError::InvalidWorkflow(format!(
-            "invalid action kind `{other}`: expected `sequence` or `pull_next`"
-        ))),
-    }
-}
-
-/// Refuses a caller-supplied id repeated in one replace payload, BEFORE anything is
-/// written. `id` is the PRIMARY KEY on both graph tables and `replace_workflow_graph`
-/// takes it verbatim, so a repeat is the one failure a caller can produce on purpose —
-/// and the sentence names the id, which a `UNIQUE constraint failed` from the second
-/// INSERT does not.
-fn reject_duplicate_ids<'a>(
-    ids: impl Iterator<Item = &'a str>,
-    table: &str,
-) -> Result<(), BoardError> {
-    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-    for id in ids {
-        if !seen.insert(id) {
-            return Err(BoardError::InvalidWorkflow(format!(
-                "duplicate {table} id `{id}` in one replace payload — every id must be \
-                 unique, or left unset so one is generated"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn edge_row_from(row: &Row<'_>) -> rusqlite::Result<WorkflowEdgeRow> {
-    Ok(WorkflowEdgeRow {
-        id: row.get(0)?,
-        space_path: row.get(1)?,
-        source_kind: row.get(2)?,
-        source_id: row.get(3)?,
-        source_port: row.get(4)?,
-        target_kind: row.get(5)?,
-        target_id: row.get(6)?,
-        sort_order: row.get(7)?,
-        auto: row.get::<_, i64>(8)? != 0,
-        outcome: row.get(9)?,
-        session_mode: row.get(10)?,
-    })
-}
-
-fn action_row_from(row: &Row<'_>) -> rusqlite::Result<WorkflowActionRow> {
-    Ok(WorkflowActionRow {
-        id: row.get(0)?,
-        space_path: row.get(1)?,
-        kind: row.get(2)?,
-        label: row.get(3)?,
-        config_json: row.get(4)?,
-        position_x: row.get(5)?,
-        position_y: row.get(6)?,
-    })
-}
-
-const EDGE_SELECT: &str = "id, space_path, source_kind, source_id, source_port, \
-    target_kind, target_id, sort_order, auto, outcome, session_mode";
-const ACTION_SELECT: &str = "id, space_path, kind, label, config_json, position_x, position_y";
+// THE VALIDATORS AND THE ROW MAPPERS LIVE IN [`super::workflow_v2_sync`], the
+// Workflows v2 SYNC sibling: `workflow_v2.rs` is baselined at its 776-code-line
+// gate with zero headroom, and the dirty-mark calls this file adds had to be
+// offset by moving helpers out. They are RE-EXPORTED here so every existing call
+// site inside `impl Db` keeps resolving to the same spelling.
+pub(super) use super::workflow_v2_sync::{
+    action_row_from, edge_row_from, reject_duplicate_ids, validate_action_kind,
+    validate_endpoint_kind, validate_session_mode, ACTION_SELECT, EDGE_SELECT,
+};
 
 pub(super) fn load_stages_on(
     conn: &Connection,
@@ -566,14 +500,19 @@ impl Db {
         )?;
 
         if source_kind == "stage" {
-            sync_stage_mirror_on(&guard, space_path, source_id)?;
+            sync_stage_mirror_on(&guard, space_path, source_id, true)?;
         }
         // RULE 2 OF `sync_stage_mirror_on`: an edge landing ON an action moves the mirror
         // of every stage that points at it, because the stage's destination is resolved
         // THROUGH the action.
         if target_kind == "action" {
-            sync_stages_pointing_at_action_on(&guard, space_path, target_id)?;
+            sync_stages_pointing_at_action_on(&guard, space_path, target_id, true)?;
         }
+
+        // THE SYNC MARKER, under the same guard as the write: a local edge write has
+        // to reach the dirty queue so a second device receives it. An over-bound id
+        // is not a local failure — the row SAVED.
+        mark_workflow_edge_dirty_in(&guard, &edge_id)?;
 
         let row = guard.query_row(
             &format!("SELECT {EDGE_SELECT} FROM workflow_edges WHERE id = ?1"),
@@ -651,8 +590,11 @@ impl Db {
         )?;
 
         if current.source_kind == "stage" {
-            sync_stage_mirror_on(&guard, space_path, &current.source_id)?;
+            sync_stage_mirror_on(&guard, space_path, &current.source_id, true)?;
         }
+
+        // THE SYNC MARKER, under the same guard as the write.
+        mark_workflow_edge_dirty_in(&guard, edge_id)?;
 
         let row = guard.query_row(
             &format!("SELECT {EDGE_SELECT} FROM workflow_edges WHERE id = ?1"),
@@ -683,17 +625,21 @@ impl Db {
                 |r| r.get(0),
             )
             .optional()?;
-        guard.execute(
+        let deleted_edges = guard.execute(
             "DELETE FROM workflow_edges WHERE space_path = ?1 AND id = ?2",
             params![space_path, edge_id],
         )?;
+        // A no-op delete must not publish a global tombstone for another Space's row.
+        if deleted_edges > 0 {
+            mark_workflow_edge_tombstone_in(&guard, edge_id)?;
+        }
         if let Some((kind, src_id)) = source {
             if kind == "stage" {
-                sync_stage_mirror_on(&guard, space_path, &src_id)?;
+                sync_stage_mirror_on(&guard, space_path, &src_id, true)?;
             }
         }
         if let Some(action_id) = target_action {
-            sync_stages_pointing_at_action_on(&guard, space_path, &action_id)?;
+            sync_stages_pointing_at_action_on(&guard, space_path, &action_id, true)?;
         }
         Ok(())
     }
@@ -724,6 +670,8 @@ impl Db {
             params![id],
             action_row_from,
         )?;
+        // THE SYNC MARKER, under the same guard as the write.
+        mark_workflow_action_dirty_in(&guard, &id)?;
         Ok(row)
     }
 
@@ -763,6 +711,8 @@ impl Db {
              WHERE space_path = ?3 AND id = ?4",
             params![new_label, new_config, space_path, action_id],
         )?;
+        // THE SYNC MARKER, under the same guard as the write.
+        mark_workflow_action_dirty_in(&guard, action_id)?;
         let row = guard.query_row(
             &format!("SELECT {ACTION_SELECT} FROM workflow_actions WHERE id = ?1"),
             params![action_id],
@@ -776,10 +726,22 @@ impl Db {
         space_path: &str,
         action_id: &str,
     ) -> Result<(), BoardError> {
-        let guard = self.conn.lock().expect("db mutex poisoned");
+        let mut guard = self.conn.lock().expect("db mutex poisoned");
+        let tx = guard.transaction()?;
+        // The action delete is the ownership check and the first write. A wrong-
+        // Space delete returns before any cascade or tombstone; a successful delete
+        // keeps the action, edge cascade, tombstones, and mirror updates in one
+        // transaction so a marker failure cannot leave a half-deleted graph.
+        let deleted_actions = tx.execute(
+            "DELETE FROM workflow_actions WHERE space_path = ?1 AND id = ?2",
+            params![space_path, action_id],
+        )?;
+        if deleted_actions == 0 {
+            return Ok(());
+        }
         // Collect stages whose outgoing edges point at this action so we can re-sync.
         let affected_stages: Vec<String> = {
-            let mut stmt = guard.prepare(
+            let mut stmt = tx.prepare(
                 "SELECT DISTINCT source_id FROM workflow_edges \
                  WHERE space_path = ?1 AND source_kind = 'stage' \
                  AND target_kind = 'action' AND target_id = ?2",
@@ -789,19 +751,32 @@ impl Db {
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
-        guard.execute(
-            "DELETE FROM workflow_edges WHERE space_path = ?1 \
-             AND ((source_kind = 'action' AND source_id = ?2) \
-                  OR (target_kind = 'action' AND target_id = ?2))",
-            params![space_path, action_id],
-        )?;
-        guard.execute(
-            "DELETE FROM workflow_actions WHERE space_path = ?1 AND id = ?2",
-            params![space_path, action_id],
-        )?;
-        for slug in affected_stages {
-            sync_stage_mirror_on(&guard, space_path, &slug)?;
+        // THE CASCADE'S EDGE IDS come from DELETE ... RETURNING, not from a
+        // pre-delete SELECT: only rows this statement actually removed are
+        // tombstoned. The predicates remain scoped to the supplied Space.
+        let cascade_edges: Vec<String> = {
+            let mut stmt = tx.prepare(
+                "DELETE FROM workflow_edges WHERE space_path = ?1 \
+                 AND ((source_kind = 'action' AND source_id = ?2) \
+                      OR (target_kind = 'action' AND target_id = ?2)) \
+                 RETURNING id",
+            )?;
+            let rows = stmt
+                .query_map(params![space_path, action_id], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        // THE TOMBSTONE MARKERS, under the same transaction: the action AND every edge
+        // the cascade removed are deleted records, and each needs its own ADR 0150
+        // tombstone on the next cycle. A no-op delete returned above publishes nothing.
+        mark_workflow_action_tombstone_in(&tx, action_id)?;
+        for edge_id in &cascade_edges {
+            mark_workflow_edge_tombstone_in(&tx, edge_id)?;
         }
+        for slug in affected_stages {
+            sync_stage_mirror_on(&tx, space_path, &slug, true)?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -821,6 +796,9 @@ impl Db {
              WHERE space_path = ?3 AND id = ?4",
             params![px, py, space_path, action_id],
         )?;
+        // THE SYNC MARKER, under the same guard as the write: a canvas drag of an
+        // action node syncs alongside a stage drag (`set_stage_position`).
+        mark_workflow_action_dirty_in(&guard, action_id)?;
         Ok(())
     }
 
@@ -893,6 +871,30 @@ impl Db {
 
         let mut guard = self.conn.lock().expect("db mutex poisoned");
         let tx = guard.transaction()?;
+        // THE PRIOR IDS, read BEFORE the deletes erase the evidence: every existing
+        // edge/action id for this Space is a record the far side may hold, and any id
+        // NOT present in the replacement set is a deleted record that needs its own
+        // ADR 0150 tombstone. Ids present in the replacement are re-marked live
+        // (`deleted = 0`) by the insert loops below, which clears any stale tombstone
+        // mark the upsert would otherwise leave behind.
+        let prior_action_ids: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM workflow_actions WHERE space_path = ?1")?;
+            let rows = stmt
+                .query_map(params![space_path], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        let prior_edge_ids: Vec<String> = {
+            let mut stmt = tx.prepare("SELECT id FROM workflow_edges WHERE space_path = ?1")?;
+            let rows = stmt
+                .query_map(params![space_path], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
+        };
+        let replacement_action_ids: std::collections::HashSet<String> =
+            actions.iter().filter_map(|a| a.id.clone()).collect();
+        let replacement_edge_ids: std::collections::HashSet<String> =
+            edges.iter().filter_map(|e| e.id.clone()).collect();
         tx.execute(
             "DELETE FROM workflow_edges WHERE space_path = ?1",
             params![space_path],
@@ -901,6 +903,22 @@ impl Db {
             "DELETE FROM workflow_actions WHERE space_path = ?1",
             params![space_path],
         )?;
+        // THE TOMBSTONE MARKERS for every PRIOR id NOT present in the replacement
+        // set, inside the same transaction as the deletes: each is a deleted record
+        // the far side may hold, and without its tombstone the next push from that
+        // side resurrects it. Ids present in the replacement are re-marked live
+        // (`deleted = 0`) by the insert loops below, so a retained id never carries
+        // a stale tombstone mark.
+        for id in &prior_action_ids {
+            if !replacement_action_ids.contains(id) {
+                mark_workflow_action_tombstone_in(&tx, id)?;
+            }
+        }
+        for id in &prior_edge_ids {
+            if !replacement_edge_ids.contains(id) {
+                mark_workflow_edge_tombstone_in(&tx, id)?;
+            }
+        }
         // THE STOP IS CLEARED HERE AND ONLY HERE. A user who rewires the Space's graph is
         // starting over, and a `stopped_by_user` row that outlived the graph it stopped
         // would be a loop nobody can restart from the canvas: `step_workflow_loop` reads
@@ -930,6 +948,10 @@ impl Db {
                     a.position_y
                 ],
             )?;
+            // EVERY INSERTED ACTION IS A LOCAL WRITE AND GOES ON THE DIRTY QUEUE,
+            // inside the same transaction — a half-marked replacement would leave a
+            // second device with a graph it never saw whole.
+            mark_workflow_action_dirty_in(&tx, &id)?;
         }
 
         for e in edges {
@@ -955,9 +977,12 @@ impl Db {
                     e.session_mode
                 ],
             )?;
+            // EVERY INSERTED EDGE IS A LOCAL WRITE AND GOES ON THE DIRTY QUEUE, in
+            // the same transaction as the inserts it belongs to.
+            mark_workflow_edge_dirty_in(&tx, &id)?;
         }
 
-        sync_stage_mirrors_for_replacement_on(&tx, space_path)?;
+        sync_stage_mirrors_for_replacement_on(&tx, space_path, true)?;
 
         // COMMITTED BEFORE the guard is dropped, and the drop is not optional: the
         // mutex is not reentrant, so `get_workflow_graph` below acquires it again. An

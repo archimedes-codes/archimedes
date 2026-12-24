@@ -29,10 +29,6 @@
 
 use rusqlite::params;
 
-use crate::lever::schema::RecordKind;
-
-use super::lever_dirty::{session_record_id, LeverMarker};
-use super::messages::lever_marker_error;
 use super::{Db, DbError};
 
 impl Db {
@@ -66,6 +62,8 @@ impl Db {
     /// that opens a transaction (`record_messages_batch`). NO SITE COUNT IS
     /// QUOTED, deliberately — the rule is the sentence, and a count in a comment
     /// rots while the rule it illustrates does not.
+    ///
+    /// NOT MARKED DIRTY: coding sessions never enter the Lever corpus.
     pub fn set_session_parent_if_unset(
         &self,
         child_id: &str,
@@ -77,17 +75,6 @@ impl Db {
              WHERE id = ?1 AND parent_session_id IS NULL",
             params![child_id, parent_id],
         )?;
-        if n > 0 {
-            // THE SYNC MARKER, under the same guard as the UPDATE: `parent_session_id`
-            // is a column `apply_session` writes back, so a link a second device never
-            // hears about leaves the server's child unnamed. THE `n > 0` GUARD IS THE
-            // WRITE-ONCE DISCIPLINE, not a missing-row courtesy: a second call is
-            // SQL-side a no-op, and a marker on a no-op would re-stamp a queue row for
-            // an edit that never happened.
-            let record = session_record_id(child_id).map_err(lever_marker_error)?;
-            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Session))
-                .map_err(lever_marker_error)?;
-        }
         Ok(n > 0)
     }
 }

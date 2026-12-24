@@ -60,6 +60,8 @@ export const IPC_EVENTS = {
    *  `read_sse_stream` (`lever/remote/controller.rs`) with `deviceId`/`reason`, and the renderer
    *  falls back to Local. Kebab-case like the channel names above it. */
   remoteTargetDisconnected: "remote-target-disconnected",
+  /** A pulled corpus change landed; board and workflow surfaces refresh their active Space. */
+  leverSyncApplied: "lever-sync-applied",
   /**
    * The updater plugin's install-progress event (`lib/update.ts`). Deliberately
    * NOT kebab-case like the ones above — it is the plugin's own

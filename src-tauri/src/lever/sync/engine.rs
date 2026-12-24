@@ -25,11 +25,13 @@ use base64::Engine as _;
 use crate::lever::crypto::{self, VAULT_KEY_SIZE};
 use crate::lever::ids;
 use crate::lever::schema::{self, RecordKind};
-use crate::storage::{ApplyWrite, Db};
+use crate::storage::{ApplyWrite, Db, LeverDirtyEntry};
 
-use super::apply::apply_pulled;
+use super::apply::{apply_pulled_version_checked, is_synced_kind};
 use super::batch::{PushBatch, SealedRecord, DEFAULT_PUSH_BUDGET};
 use super::cursor::{Page, PullSummary, DEFAULT_PULL_LIMIT_BYTES};
+use super::dirty_cells::validated_tombstone_parts;
+use super::events::{merge_cycle_event, DrainParkOutcome, LeverSyncApplied};
 use super::seal::{fresh_nonce, open_payload, CorpusRow, SealError};
 use super::walk;
 use super::{into_push_records, now_millis, SyncError, CORPUS_PAGE_ROWS};
@@ -86,6 +88,19 @@ pub struct SyncCycle {
     pub cursor: i64,
     /// How many pull requests the cycle spent.
     pub pages: usize,
+    /// The Spaces whose rows were applied or deleted, deduplicated.
+    pub affected_spaces: Vec<String>,
+    /// Whether a Task, TaskArtifact or Stage changed (the Tasks board's domains).
+    pub tasks_changed: bool,
+    /// Whether a Stage, WorkflowAction or WorkflowEdge changed (the canvas's domains).
+    pub workflows_changed: bool,
+}
+
+impl SyncCycle {
+    /// Merge one cycle's applied-event payload into this cycle's accumulator.
+    pub fn merge_applied_event(&mut self, event: LeverSyncApplied) {
+        merge_cycle_event(self, event);
+    }
 }
 
 /// What sealing ONE dirty row for the push answered — and THE REASON IS THE POINT, because
@@ -111,8 +126,11 @@ pub(super) enum SealOutcome {
     SealFailed(String),
 }
 
-/// THE REFUSAL FOR "THE ROW MAY SIT PAST THIS PAGE", spelled once so all six arms say it
+/// THE REFUSAL FOR "THE ROW MAY SIT PAST THIS PAGE", spelled once so all arms say it
 /// the same way.
+///
+/// `pub(super)` because [`super::dirty_cells`] — the sibling that now owns the
+/// per-kind cell lookup — spells the same refusal for its keyset arms.
 ///
 /// ⚠ **WHY THIS IS AN ERROR AND NOT AN ABSENCE.** A dirty row is read through a KEYSET read
 /// (`WHERE <key> > ? … ORDER BY <key> ASC LIMIT ?`), and a page that came back FULL means
@@ -131,7 +149,7 @@ pub(super) enum SealOutcome {
 /// already raises for "the record could not be read", and a new variant for one refusal
 /// would be a wider change than the refusal deserves. The sentence carries the KIND and the
 /// row count and NOTHING else: no path, no key, no payload.
-fn past_the_page(kind: &str, rows: usize) -> SyncError {
+pub(super) fn past_the_page(kind: &str, rows: usize) -> SyncError {
     SyncError::Seal(SealError::Json(serde::de::Error::custom(format!(
         "a `{kind}` dirty row's read answered a FULL page ({rows} rows), so the row the record \
          id names may sit past it — the marker is kept rather than dropped, because clearing it \
@@ -202,26 +220,10 @@ impl<'a> SyncEngine<'a> {
         })
     }
 
-    /// Seal and push ONE record ALONE, bypassing the batcher — the SESSION-shaped call,
-    /// and now a thin caller of [`Self::push_tombstone_for_parts`].
-    ///
-    /// The write side of a tombstone: a delete is a record whose payload says it is
-    /// deleted and lever has no delete verb ([`schema::tombstone`], ADR 0147 §4). It
-    /// travels as its own request because a tombstone must not queue behind the
-    /// corpus it deletes.
-    ///
-    /// ⚠ THE ID IS THE **SESSION'S** AND NOT THE DELETED ROW'S, so this is the door for
-    /// "the session is gone", not for "this row is gone". `&["", session_id]` is ADR 0147
-    /// §2's `session` row, which makes it the deleted row's own id for `session` ALONE and
-    /// a phantom for the other five: a Board delete called through here pushes a record no
-    /// row ever used, lever stores it, reports success, and the row stays. Such a delete
-    /// wants [`Self::push_tombstone_for_parts`] with the row's OWN parts, and ADR 0150
-    /// measures what the old shape cost — one kind of six deleted anything.
-    ///
-    /// Kept rather than removed because the two calls are not the same question: a session
-    /// delete has one id and no row to read parts from, and folding it into the parts form
-    /// would make every caller spell `["", session_id]` by hand — which is the hand-written
-    /// parts list `push_tombstone_for_parts`'s doc warns about.
+    /// The session-shaped tombstone door, kept because a session delete has one id
+    /// and no row to read parts from — folding it into the parts form would make
+    /// every caller spell `["", session_id]` by hand. A Board delete wants
+    /// [`Self::push_tombstone_for_parts`] with the row's OWN parts.
     pub async fn push_tombstone(
         &self,
         kind: RecordKind,
@@ -230,98 +232,25 @@ impl<'a> SyncEngine<'a> {
         self.push_tombstone_for_parts(kind, &["", session_id]).await
     }
 
-    /// ⚠ **THIS METHOD HAS ZERO PRODUCTION CALLERS, AND THE REASON IS A DDL DECISION THIS
-    /// BRANCH HAS NOT BEEN GIVEN.** It is recorded here rather than "fixed" with a half-wired
-    /// marker, because a `LeverMarker::deleted` field nothing reads is the write-only shape the
-    /// findings on this branch keep turning up.
+    /// Push one ADR 0150 tombstone under the id `parts` builds — the WRITE side of a
+    /// delete, for a caller that already holds the deleted row's own parts list.
     ///
-    /// THE SHAPE OF THE GAP. A delete made on THIS device has to leave as a tombstone, and the
-    /// engine's push half reads its queue from `lever_dirty` — a table whose columns are
-    /// `(record_id, kind, marked_at)`. There is no column that says "this row is GONE", so a
-    /// delete cannot be queued: the row it names is already deleted, `cells_for` answers no row
-    /// for it, and the cycle counts it as [`SyncCycle::gone`] and clears the marker — which is
-    /// the right answer for a spent EDIT and the wrong one for a delete nobody has sent. So
-    /// device B keeps the row and its next cycle pushes it back.
+    /// ⚠ THE ID IS THE **DELETED ROW'S OWN**, built from the row's OWN parts — this
+    /// method normalises NOTHING. A caller that hand-writes a short `parts` list gets
+    /// a tombstone under a `record_id` no row ever used: lever stores the blob,
+    /// reports success, and the row it was meant to remove stays. The production
+    /// caller is [`Self::sync_once`]'s dirty-push arm, which rebuilds the parts from
+    /// the dirty row's own `record_id` via [`ids::split_record_id`].
     ///
-    /// WHAT THAT COSTS TODAY, measured rather than assumed: **a resurrection on the far side,
-    /// not corruption.** `68ea3b35` fixed the PULL half — a tombstone that arrives now deletes
-    /// the local row, is counted in [`ApplyOutcome::deleted`], stays out of `landed`, and a
-    /// tombstone that acted on nothing is `refused` rather than `skipped` — and a row that is
-    /// pushed back is a normal UPSERT, not a bad write. So this is a MISSING FEATURE rather than
-    /// data loss, and the honest interim is that the panel says deletes do not propagate.
-    ///
-    /// WHY NOT THE THREE OBVIOUS REMEDIES:
-    ///
-    ///   * **A `lever_dirty` column for the deletion.** `kind` already stores a serde spelling
-    ///     and `RecordKind` is a closed enum, so a deletion would need a SENTINEL SPELLING — the
-    ///     fragile-string trap `lever_dirty.rs`'s header exists to refuse, and the round-trip
-    ///     test at `storage/db/tests/lever_dirty.rs` is the pin on it. Rejected.
-    ///   * **A separate small table.** Legitimate, and it needs a ledger bump
-    ///     (`scripts/file-size-baseline.txt` carries `storage/db/mod.rs` at 832 code lines with
-    ///     zero headroom) plus a justification. That is a DDL decision on a database an
-    ///     installed user already has, and it is a PRODUCT call about which deletes propagate,
-    ///     not an implementation one — see the triage below.
-    ///   * **Marking every DELETE site.** The nine sites are not nine user deletes. Of them,
-    ///     the ones that ARE "the user deleted this" are `sessions.rs::delete_session` (the
-    ///     panel's delete), `stages.rs::delete_stage` (a column delete),
-    ///     `messages.rs::rewind_session_messages` (a rewind the user asked for) and
-    ///     `scratchpad.rs::claim_scratchpad_session` (an eviction — a delete the user did not ask
-    ///     for, though it is a delete of a row the user never asked to keep). The rest are NOT:
-    ///     `messages.rs::clear_native_messages` is a RESUME-PATH rewrite whose rows are
-    ///     immediately re-inserted, `retention.rs`'s two prunes are an AGE/SWEEP trim that keeps
-    ///     each child's newest row, `scratchpad.rs::promote_scratchpad_session` deletes a LINK
-    ///     row, and `mod.rs`'s migration `DELETE FROM sessions` reclaims rows from a dropped
-    ///     column. Marking those would push tombstones the user never asked for — a delete the
-    ///     far side cannot undo, because lever has no delete verb and no GC.
-    ///
-    /// SO THE SMALLEST HONEST THING IS THIS RECORD: the wire grammar is finished, tested and
-    /// ready (ADR 0150, `sync/tests/tombstone.rs`), the PULL half is finished, and the
-    /// LOCAL-DELETE half is a feature that needs a DDL decision and a product triage before it
-    /// can be built. Building half of it would put an unconsumed field in `LeverMarker` and a
-    /// dead verb behind it, which is the trap rather than the fix.
-    ///
-    /// ⚠ THE DELETE'S RECORD ID IS THE DELETED ROW'S OWN, built from the row's OWN parts —
-    /// **and this method normalises NOTHING**.
-    ///
-    /// THE DEFECT IT REPLACES. A delete is a RECORD, because lever has no delete verb (ADR
-    /// 0007 Decision 7), so a tombstone that lands under a `record_id` no row ever used
-    /// deletes NOTHING and reports success: lever stores the blob and the row it was meant
-    /// to remove stays. `push_tombstone` built `&["", session_id]` for every kind, which is
-    /// ADR 0147 §2's `session` row and so the deleted row's own id for `session` ALONE —
-    /// for the other five kinds it was a phantom. ADR 0147 §4 accepted that for the three
-    /// Board kinds ("a Board delete pushes nothing"); ADR 0150 measures what the acceptance
-    /// cost and replaces it with this method.
-    ///
-    /// THE EQUALITY HOLDS BECAUSE OF THE CALL SITE. `parts` is joined by the same
-    /// [`crate::lever::ids::record_id`] the live id was joined by, over the same list, so
-    /// the tombstone lands on the row's id **when the caller passes the row's own parts** —
-    /// which means the row's cells, read the way `walk.rs` reads them, and NOT a list a
-    /// caller typed by hand:
-    ///
-    /// - `session` → `["", id]` — an empty subject and the id as the sole component;
-    /// - `message`, keyed → `[session_id, kind, message_key]`;
-    /// - `message`, NULL key → `[session_id, kind, "", row_id]` — FOUR components, the
-    ///   third EMPTY and the row's own `id` last, because `record_id` refuses no empty
-    ///   component and `walk.rs` appends that id as the tiebreak for exactly the majority
-    ///   of prompts that have no key;
-    /// - `native_message` → `[session_id, seq]`;
-    /// - `task` → `[space_path, id]`;
-    /// - `task_artifact` → `["", task_id, key]`, and `stage` → `["", space_path, slug]`.
-    ///
-    /// A caller that hand-writes a two-component `message` list reintroduces the phantom
-    /// row for precisely the NULL-key case above, and nothing here will notice: the refusal
-    /// [`crate::lever::ids::record_id`] makes is an EMPTY parts list and no more.
-    ///
-    /// The envelope's `session_id` is derived from `parts`, never passed in: it is the first
-    /// component for the three kinds whose subject IS a session id, the row's own `id` for
-    /// `session`, and the EMPTY STRING for the three Board kinds — which is
+    /// The envelope's `session_id` is derived from `parts`, never passed in: it is the
+    /// first component for the kinds whose subject IS a session id, the row's own `id`
+    /// for `session`, and the EMPTY STRING for the Board kinds — which is
     /// [`PayloadEnvelope::session_id`]'s rule, and the same answer
-    /// [`crate::lever::sync::seal::CorpusRow::session_id`] gives a corpus row of the same
-    /// kind. NEVER the user id, which is already the AAD's first half.
+    /// [`crate::lever::sync::seal::CorpusRow::session_id`] gives a corpus row of the
+    /// same kind. NEVER the user id, which is already the AAD's first half.
     ///
-    /// `sync/tests/tombstone.rs` is the pin: a tombstone id equals its live row's id for
-    /// all six kinds, `message` under both spellings, read off the wire and opened under
-    /// its own AAD.
+    /// `sync/tests/tombstone.rs` is the pin: a tombstone id equals its live row's id
+    /// for every synced kind, read off the wire and opened under its own AAD.
     pub async fn push_tombstone_for_parts(
         &self,
         kind: RecordKind,
@@ -405,9 +334,16 @@ impl<'a> SyncEngine<'a> {
     /// A cycle that pushed nothing and pulled nothing is still one that persisted the
     /// cursor it was given: the cursor is what makes a re-run cheap.
     pub async fn sync_once(&self) -> Result<SyncCycle, SyncError> {
+        // Capture this before the park and push awaits. Pull acknowledgement must not
+        // clear a local edit or delete that arrived after the cycle began.
+        let pull_queue_snapshot = self.db.take_dirty_snapshot()?;
         // (1) THE PARK, FIRST. Every cycle, before anything else.
         let mut cycle = SyncCycle::default();
-        cycle.parked_drained += self.drain_park().await?;
+        let drained = self.drain_park_tracked().await?;
+        cycle.parked_drained += drained.applied;
+        if let Some(event) = drained.applied_event {
+            cycle.merge_applied_event(event);
+        }
         // (2) THE DIRTY SET. ONE page is sealed and pushed; the ids that landed are
         // cleared, and a push that failed leaves them dirty for the next cycle.
         //
@@ -427,21 +363,93 @@ impl<'a> SyncEngine<'a> {
         // run. The queue is durable and `marked_at`-ordered, so the next cycle re-reads the
         // same head: nothing is lost by stopping here, and the cycle's own pull is not lost
         // by staying.
-        let dirty = self.db.take_dirty(PUSH_DIRTY_PAGE_ROWS)?;
+        let dirty = self.db.take_dirty_entries(PUSH_DIRTY_PAGE_ROWS)?;
         if !dirty.is_empty() {
             let mut batch = PushBatch::with_budget(DEFAULT_PUSH_BUDGET);
-            let mut landed: Vec<String> = Vec::with_capacity(dirty.len());
+            let mut landed: Vec<LeverDirtyEntry> = Vec::with_capacity(dirty.len());
+            let mut legacy: Vec<LeverDirtyEntry> = Vec::new();
             let mut failed = 0usize;
             let mut gone = 0usize;
-            for (record_id, kind) in &dirty {
-                match self.seal_row_for_push(record_id, *kind) {
+            for entry in &dirty {
+                let record_id = &entry.record_id;
+                let kind = entry.kind;
+                if !is_synced_kind(kind) {
+                    // LEGACY CODING-SESSION ROW: never sealed or pushed. Acknowledge only
+                    // the exact queue version read here, so a newer local marker survives.
+                    legacy.push(entry.clone());
+                    continue;
+                }
+                if entry.deleted {
+                    // A dirty tombstone must name the same row it seals. Validate the
+                    // queue row before constructing the envelope: a malformed id, a
+                    // kind disagreement, a wrong key shape, or an over-bound id is a
+                    // local queue failure. Retain it and count it as failed, matching
+                    // the other unsealable dirty rows; the one-page loop still lets
+                    // valid rows behind it proceed and reach the pull.
+                    let parts = match validated_tombstone_parts(record_id, kind) {
+                        Ok(parts) => parts,
+                        Err(error) => {
+                            crate::agent::debuglog::log(&format!(
+                                "lever: tombstone `{record_id}` has an invalid record id \
+                                 ({error}) — it stays dirty and is retried on the next cycle"
+                            ));
+                            failed += 1;
+                            continue;
+                        }
+                    };
+                    let borrowed: Vec<&str> = std::iter::once(parts.subject.as_str())
+                        .chain(parts.components.iter().map(String::as_str))
+                        .collect();
+                    let plaintext = serde_json::to_vec(&schema::tombstone(kind, &borrowed))
+                        .map_err(SealError::Json);
+                    match plaintext {
+                        Ok(plaintext) => {
+                            let nonce = fresh_nonce();
+                            let aad = crypto::build_record_aad(self.user_id, record_id);
+                            let payload = crypto::seal(&self.vault_key, &nonce, &aad, &plaintext)
+                                .map_err(SealError::Crypto);
+                            match payload {
+                                Ok(payload) => {
+                                    let sealed = SealedRecord {
+                                        record_id: record_id.clone(),
+                                        payload,
+                                    };
+                                    if let Some((flushed, _kept)) = batch.push(sealed) {
+                                        self.client
+                                            .push_records(&into_push_records(flushed))
+                                            .await?;
+                                    }
+                                    landed.push(entry.clone());
+                                }
+                                Err(error) => {
+                                    crate::agent::debuglog::log(&format!(
+                                        "lever: tombstone `{record_id}` could not be \
+                                         sealed ({error}) — it stays dirty and is retried \
+                                         on the next cycle"
+                                    ));
+                                    failed += 1;
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            crate::agent::debuglog::log(&format!(
+                                "lever: tombstone `{record_id}` could not be sealed \
+                                 ({error}) — it stays dirty and is retried on the next \
+                                 cycle"
+                            ));
+                            failed += 1;
+                        }
+                    }
+                    continue;
+                }
+                match self.seal_row_for_push(record_id, kind) {
                     SealOutcome::Sealed(sealed) => {
                         if let Some((flushed, _kept)) = batch.push(sealed) {
                             self.client
                                 .push_records(&into_push_records(flushed))
                                 .await?;
                         }
-                        landed.push(record_id.clone());
+                        landed.push(entry.clone());
                     }
                     // ⚠ THE ROW IS GONE: its edit is spent, so the marker is acknowledged and
                     // the loss is COUNTED rather than reported as a push.
@@ -450,7 +458,7 @@ impl<'a> SyncEngine<'a> {
                             "lever: dirty row `{record_id}` names no local row ({reason}) — the \
                              edit is spent, so the marker is cleared and counted as gone"
                         ));
-                        landed.push(record_id.clone());
+                        landed.push(entry.clone());
                         gone += 1;
                     }
                     // ⚠ THE ROW STAYS DIRTY: not cleared, not counted as pushed, and its
@@ -477,11 +485,13 @@ impl<'a> SyncEngine<'a> {
                     .push_records(&into_push_records(flushed))
                     .await?;
             }
-            let ids: Vec<&str> = landed.iter().map(String::as_str).collect();
-            self.db.clear_dirty(&ids)?;
+            let legacy_count = legacy.len();
+            landed.extend(legacy);
+            self.db.clear_dirty_versions(&landed)?;
             // ⚠ THE COUNTS ARE PER FACT, and `pushed` counts ONLY what was SENT — a row
-            // acknowledged because its local row is gone is `gone`, not a push.
-            cycle.pushed += landed.len() - gone;
+            // acknowledged because its local row is gone is `gone`, not a push; a legacy
+            // coding-session row is acknowledged silently and counted in NEITHER.
+            cycle.pushed += landed.len() - gone - legacy_count;
             cycle.gone += gone;
             cycle.failed += failed;
         }
@@ -489,11 +499,27 @@ impl<'a> SyncEngine<'a> {
         // `pull_pages` for why the records leave there and not in a summary.
         let summary = self
             .pull_pages(DEFAULT_PULL_LIMIT_BYTES, |page| {
-                let outcome = apply_pulled(self.db, self.user_id, &self.vault_key, page.records)?;
+                let outcome = apply_pulled_version_checked(
+                    self.db,
+                    self.user_id,
+                    &self.vault_key,
+                    page.records,
+                    &pull_queue_snapshot,
+                )?;
                 cycle.applied += outcome.applied;
                 cycle.deleted += outcome.deleted;
                 cycle.skipped += outcome.skipped;
                 cycle.refused += outcome.refused;
+                if let Some(event) = outcome.applied_event() {
+                    cycle.merge_applied_event(event);
+                }
+                for space in outcome.affected_spaces {
+                    if !cycle.affected_spaces.contains(&space) {
+                        cycle.affected_spaces.push(space);
+                    }
+                }
+                cycle.tasks_changed |= outcome.tasks_changed;
+                cycle.workflows_changed |= outcome.workflows_changed;
                 cycle.conflicts.extend(outcome.conflicts);
                 Ok(outcome.applied)
             })
@@ -549,187 +575,19 @@ impl<'a> SyncEngine<'a> {
 
     /// One dirty row's cells, read by its primary key through the reader for its kind.
     ///
-    /// ⚠ **THE PAGE STARTS BEFORE THE ROW AND THE ROW IS MATCHED INSIDE IT, and the reason is
-    /// that these six reads are KEYSET reads and not lookups.** Every one of them is
-    /// `WHERE <key> > ? … ORDER BY <key> ASC LIMIT ?`, so a caller that passed the row's OWN
-    /// key as the `after` value asked for the rows that sort AFTER it, and a one-row page
-    /// answered with a NEIGHBOUR that a post-filter then rejected. Four of the six kinds were
-    /// marked with a key that is not the empty string — `session`, `message`,
-    /// `native_message` and `task` — so for those the row a dirty marker named could
-    /// essentially never be found; that read as "the row is gone", which cleared the marker,
-    /// and the local edit was lost with no server-side repair.
+    /// THE LOOKUP LIVES IN [`super::dirty_cells`], the sibling that owns the
+    /// per-kind read shapes — this method is the engine's thin delegation, and the
+    /// Workflows v2 kinds' direct primary-key reads live there rather than here so
+    /// this file stays under its 764-code-line baseline.
     ///
-    /// ⚠ **AND A MARKER'S SUBJECT IS NOT ALWAYS THE ROW'S KEY**, which is the second half of
-    /// the same defect and the one a page-size fix would not have caught: a `session` marker
-    /// is `parts = ["", id]`, a `stage` marker is `["", space_path, slug]` and a
-    /// `task_artifact` marker is `["", task_id, key]` (ADR 0147 §2), so for those three the
-    /// SUBJECT is the EMPTY STRING and the key is in the COMPONENTS. The old code compared
-    /// the read's key against `subject` for `session` and `stage` and against `first`/`second`
-    /// for the rest — four different rules, three of them wrong.
-    ///
-    /// THE SPELLINGS NOW, each the read's own surface and no new verb in `storage/db`:
-    ///
-    ///   * **`sessions`, `messages`, `tasks`** are paged from the head of the table —
-    ///     `None`, `0`, `""` — because a marker for `session` carries no position at all, and
-    ///     a `task`'s id is a `tsk_<uuid>` whose place in the ordering is not derivable from
-    ///     the marker;
-    ///   * **the three composite-key kinds** are paged from the smallest key their own kind
-    ///     can name — `(task_id, "")` for an artifact and `(space_path, "")` for a stage, both
-    ///     read off the COMPONENTS — and for `native_messages` from `(subject, i64::MIN)`,
-    ///     which is before every seq the table holds, `seq = 0` included;
-    ///   * **`messages` matches on the row's own cells**, because its record id carries
-    ///     `(session, kind, message_key)` and, for the NULL-key majority, the row's own rowid.
-    ///
-    /// `Ok(None)` IS "THE READ REACHED ITS OWN END AND THE ROW IS NOT IN IT" — the one answer
-    /// that may be read as the row being gone. `Err` IS "THE ROW MAY SIT PAST A FULL PAGE" or
-    /// "THE READ COULD NOT RUN", and the caller keeps the marker on that arm.
+    /// Only the synced kinds reach here — `sync_once` filters legacy coding-session
+    /// rows through `is_synced_kind` before calling `seal_row_for_push`.
     fn cells_for(
         &self,
         kind: RecordKind,
         parts: &ids::RecordIdParts,
     ) -> Result<Option<Vec<(String, serde_json::Value)>>, SyncError> {
-        let subject = parts.subject.as_str();
-        let first = parts.components.first().map(String::as_str).unwrap_or("");
-        let second = parts.components.get(1).map(String::as_str).unwrap_or("");
-        let cells_of = |rows: Vec<(String, Vec<(String, serde_json::Value)>)>| {
-            rows.into_iter().next().map(|(_, cells)| cells)
-        };
-        match kind {
-            // ⚠ PAGED FROM THE HEAD OF THE TABLE AND MATCHED ON `first`: a `session` marker's
-            // subject is the EMPTY STRING and its id is the sole COMPONENT.
-            RecordKind::Session => {
-                let rows = self.db.sessions_page_for_sync(None, self.page_rows)?;
-                if rows.len() >= self.page_rows as usize {
-                    return Err(past_the_page("session", rows.len()));
-                }
-                Ok(cells_of(
-                    rows.into_iter().filter(|(id, _)| id == first).collect(),
-                ))
-            }
-            RecordKind::Message => {
-                // `message_key` is NULLABLE, so the pair is compared as OPTIONS: a row whose
-                // key is absent is the row `walk.rs` names with its own rowid, and comparing
-                // `""` against `None` would miss it.
-                let wanted_key: Option<&str> = if second.is_empty() {
-                    None
-                } else {
-                    Some(second)
-                };
-                let rows = self.db.messages_page_for_sync(0, self.page_rows)?;
-                if rows.len() >= self.page_rows as usize {
-                    return Err(past_the_page("message", rows.len()));
-                }
-                Ok(cells_of(
-                    rows.into_iter()
-                        .map(|(id, cells)| (id.to_string(), cells))
-                        .filter(|(_, cells)| {
-                            let session = cells
-                                .iter()
-                                .find(|(name, _)| name == "session_id")
-                                .and_then(|(_, value)| value.as_str());
-                            let message_kind = cells
-                                .iter()
-                                .find(|(name, _)| name == "kind")
-                                .and_then(|(_, value)| value.as_str());
-                            let message_key = cells
-                                .iter()
-                                .find(|(name, _)| name == "message_key")
-                                .and_then(|(_, value)| value.as_str());
-                            session == Some(subject)
-                                && message_kind == Some(first)
-                                && message_key == wanted_key
-                                && (wanted_key.is_some()
-                                    || cells
-                                        .iter()
-                                        .find(|(name, _)| name == "id")
-                                        .and_then(|(_, value)| value.as_i64())
-                                        .map(|row_id| row_id.to_string())
-                                        .as_deref()
-                                        == parts.components.get(2).map(String::as_str))
-                        })
-                        .collect(),
-                ))
-            }
-            // ⚠ PAGED FROM `(subject, i64::MIN)` AND NOT FROM `seq - 1`, which is the one
-            // spelling that CANNOT reach a row at seq 0: the read's second disjunct is
-            // `session_id = ?1 AND seq > ?2`, so at seq 0 the derived keyset is `seq > -1`
-            // over a column whose values start at zero, and no page size makes the row
-            // reachable. `i64::MIN` is at or before every seq a marker can name, so the page
-            // starts before the row at EVERY seq — which is what "fetch exactly this row" has
-            // to mean over a keyset read whose equality the read cannot express.
-            RecordKind::NativeMessage => {
-                let Some(wanted_seq) = first.parse::<i64>().ok() else {
-                    // ⚠ A SEQ THAT IS NOT A NUMBER IS A MALFORMED ID, and the answer may NOT
-                    // be `Ok(None)`: that reads as "the row is gone", which clears a marker
-                    // whose row may well exist. The refusal is the caller's `SealFailed`, and
-                    // the sentence names the part that would not parse rather than the id.
-                    return Err(SyncError::Seal(SealError::Json(serde::de::Error::custom(
-                        "a `native_message` record id's seq component is not a number",
-                    ))));
-                };
-                let rows =
-                    self.db
-                        .native_messages_page_for_sync(subject, i64::MIN, self.page_rows)?;
-                // ⚠ A SHORT PAGE IS THE SUBJECT'S RUN ENDING INSIDE IT, and that is what
-                // makes `Ok(None)` an honest "the row is not here" rather than "this build
-                // did not look far enough".
-                if rows.len() >= self.page_rows as usize {
-                    return Err(past_the_page("native_message", rows.len()));
-                }
-                Ok(cells_of(
-                    rows.into_iter()
-                        .filter(|((session, seq), _)| session == subject && *seq == wanted_seq)
-                        .map(|((_, _), cells)| (String::new(), cells))
-                        .collect(),
-                ))
-            }
-            // ⚠ PAGED FROM THE HEAD OF THE TABLE: a `task` marker's subject is the Space's
-            // path and its id is a `tsk_<uuid>`, whose place in the ordering is not derivable
-            // from the marker at all.
-            RecordKind::Task => {
-                let rows = self.db.tasks_page_for_sync("", self.page_rows)?;
-                if rows.len() >= self.page_rows as usize {
-                    return Err(past_the_page("task", rows.len()));
-                }
-                Ok(cells_of(
-                    rows.into_iter().filter(|(id, _)| id == first).collect(),
-                ))
-            }
-            // ⚠ `(first, "")`: the predecessor of `(task_id, key)` on that composite key is
-            // the same card with the EMPTY key — before every real key of this card, and
-            // after every other card's.
-            RecordKind::TaskArtifact => {
-                let rows = self
-                    .db
-                    .task_artifacts_page_for_sync(first, "", self.page_rows)?;
-                if rows.len() >= self.page_rows as usize {
-                    return Err(past_the_page("task_artifact", rows.len()));
-                }
-                Ok(cells_of(
-                    rows.into_iter()
-                        .filter(|((task, key), _)| task == first && key == second)
-                        .map(|((_, _), cells)| (String::new(), cells))
-                        .collect(),
-                ))
-            }
-            // ⚠ `(first, "")` AND NOT `(subject, first)`: a `stage` marker's subject is the
-            // EMPTY STRING and BOTH key columns are components, so the predecessor of
-            // `(space_path, slug)` is `(space_path, "")` — before every real slug of this
-            // Space. The old call passed `(subject, slug)`, which is the row ITSELF as an
-            // exclusive bound, so the read answered the next stage in the table.
-            RecordKind::Stage => {
-                let rows = self.db.stages_page_for_sync(first, "", self.page_rows)?;
-                if rows.len() >= self.page_rows as usize {
-                    return Err(past_the_page("stage", rows.len()));
-                }
-                Ok(cells_of(
-                    rows.into_iter()
-                        .filter(|((space, slug), _)| space == first && slug == second)
-                        .map(|((_, _), cells)| (String::new(), cells))
-                        .collect(),
-                ))
-            }
-        }
+        super::dirty_cells::cells_for(self.db, self.page_rows, kind, parts)
     }
 
     /// One sync cycle: push what the caller names as dirty, then pull every page.
@@ -882,15 +740,29 @@ impl<'a> SyncEngine<'a> {
     /// parent, it is a record this build cannot read at all, and retrying it every cycle
     /// would be a permanent cost with no path to success.
     pub async fn drain_park(&self) -> Result<usize, SyncError> {
+        Ok(self.drain_park_tracked().await?.applied)
+    }
+
+    /// Drain the park and report both the applied count and the UI event payload.
+    pub async fn drain_park_tracked(&self) -> Result<DrainParkOutcome, SyncError> {
+        let mut outcome = DrainParkOutcome::default();
         let parked = self.db.take_parked()?;
         if parked.is_empty() {
-            return Ok(0);
+            return Ok(outcome);
         }
         // THE RE-OPENED ROWS GO BACK THROUGH `apply_pulled`, which is the same path a
         // fresh page takes — so a drained record lands with the same kind order, the same
         // never-write columns and the same conflict rule as one that arrived today.
         let mut applied = 0usize;
+        let mut event = super::events::LeverSyncApplied::default();
         for (record_id, kind, payload) in parked {
+            if !super::apply::is_synced_kind(kind) {
+                // LEGACY CODING-SESSION ROW: cleared via `clear_parked` without
+                // applying, so legacy parked rows from older builds drain instead of
+                // wedging. The blob is never re-opened.
+                self.db.clear_parked(&[record_id.as_str()])?;
+                continue;
+            }
             let attempts = self.db.parked_attempts(&record_id)?.unwrap_or(0);
             // THE CAP ARM RETIRES AND DOES NOT DELETE: `retire_parked_row` LOGS the
             // record's cap and leaves the row where it is, so the row a parent may still
@@ -978,10 +850,9 @@ impl<'a> SyncEngine<'a> {
                 continue;
             }
             let write = match opened.kind {
-                RecordKind::Session => self.db.apply_session(&cells),
-                RecordKind::Message => self.db.apply_message(&cells),
-                RecordKind::NativeMessage => self.db.apply_native_message(&cells),
                 RecordKind::Stage => self.db.apply_stage(&cells),
+                RecordKind::WorkflowAction => self.db.apply_workflow_action(&cells),
+                RecordKind::WorkflowEdge => self.db.apply_workflow_edge(&cells),
                 RecordKind::Task | RecordKind::TaskArtifact => {
                     // THE PARK CARRIES NO WIRE `updated_at`, so the conflict comparison has no
                     // clock to compare against and the sentinel is the arm
@@ -1009,10 +880,21 @@ impl<'a> SyncEngine<'a> {
                         self.db.apply_task_artifact(&cells, conflict_clock)
                     }
                 }
+                // LEGACY KINDS ARE UNREACHABLE HERE: the loop's head filters them through
+                // `is_synced_kind` before the blob is re-opened.
+                kind @ (RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage) => {
+                    Err(crate::storage::DbError::Sqlite(
+                        rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!("a legacy {kind:?} parked row reached the writer"),
+                        ))),
+                    ))
+                }
             };
             match write {
                 Ok(ApplyWrite::Written { .. }) => {
                     applied += 1;
+                    event.note_change(self.db, opened.kind, Some(&cells), None, Some(&record_id));
                     self.db.clear_parked(&[record_id.as_str()])?;
                 }
                 Ok(ApplyWrite::Conflict { .. }) => {
@@ -1023,7 +905,10 @@ impl<'a> SyncEngine<'a> {
                 // SPENT rather than parked: there is no row to write into and waiting for a
                 // parent again can never succeed. Cleared, which is what a `RowGone` answer
                 // means everywhere else in this file.
+                // A delete can change the UI even though the drain's public count tracks only
+                // written rows. Record it for the event without changing `applied`.
                 Ok(ApplyWrite::Deleted { .. }) => {
+                    event.note_change(self.db, opened.kind, Some(&cells), None, Some(&record_id));
                     self.db.clear_parked(&[record_id.as_str()])?;
                 }
                 Ok(ApplyWrite::Parked) => {
@@ -1071,15 +956,17 @@ impl<'a> SyncEngine<'a> {
         // APPLIED", so this is the count that word means. A row that was REFUSED, DROPPED or
         // cleared because its local row is gone is not an application either, and it is not
         // counted here: the count is the `Written` arm and nothing else.
-        Ok(applied)
+        outcome.applied = applied;
+        outcome.applied_event = (outcome.applied > 0 || event.has_changes()).then_some(event);
+        Ok(outcome)
     }
 
-    /// Walk the six corpus tables, keyset-paged, ONE PAGE AT A TIME — see [`walk`].
+    /// Walk the three corpus tables, keyset-paged, ONE PAGE AT A TIME — see [`walk`].
     ///
     /// A page iterator and not a row iterator, because the memory bound is the point, and
-    /// the tables are walked in dependency order: `sessions` first, because its id is the
-    /// subject of two other kinds' record ids and the `session_id` of the two message
-    /// tables.
+    /// the tables are walked in dependency order: `stages` and `tasks` before
+    /// `task_artifacts`, whose rows key on a `task_id` that must exist.
+    /// Coding sessions are excluded — see [`walk`].
     fn corpus(&self) -> walk::CorpusWalk<'_> {
         walk::CorpusWalk::new(self.db, self.page_rows)
     }
@@ -1087,8 +974,9 @@ impl<'a> SyncEngine<'a> {
 
 #[cfg(test)]
 mod tests {
-    //! The ENGINE's tests: `seed` walks all six tables and pushes every row, in one
-    //! batch, under the record ids ADR 0147 §2 fixes.
+    //! The ENGINE's tests: `seed` walks the three board tables and pushes every row,
+    //! in one batch, under the record ids ADR 0147 §2 fixes. Coding sessions are
+    //! excluded even when the fixture populates those tables.
     use super::*;
     use crate::types::SessionInfo;
     use rand::Rng as _;
@@ -1114,8 +1002,8 @@ mod tests {
         )
     }
 
-    /// Write one row into each of the six corpus tables, plus a second session so the
-    /// page bound is exercised.
+    /// Write one row into each of the three board tables, plus session/message rows
+    /// that must stay OUT of the corpus (coding sessions never sync).
     fn seed_corpus(db: &Db) {
         // A CUSTOM SPACE, and not the repo's own path: `create_task` seeds a default
         // stage set for the Space it is given, so pointing the fixture at a real
@@ -1202,10 +1090,8 @@ mod tests {
 
         // ── `seed`'s call site ──────────────────────────────────────────────────
         let page = 2;
-        let expected = db.sessions_page_for_sync(None, page).unwrap().len()
-            + db.messages_page_for_sync(0, page).unwrap().len()
-            + db.native_messages_page_for_sync("", 0, page).unwrap().len()
-            + db.tasks_page_for_sync("", page).unwrap().len()
+        // ONLY THE THREE BOARD TABLES: sessions/messages/native_messages are excluded.
+        let expected = db.tasks_page_for_sync("", page).unwrap().len()
             + db.task_artifacts_page_for_sync("", "", page).unwrap().len()
             + db.stages_page_for_sync("", "", page).unwrap().len();
         let engine = SyncEngine::new(&db, &lever, USER, test_key()).with_page_rows(page);
@@ -1294,10 +1180,11 @@ mod tests {
             .collect()
     }
 
-    /// `seed` walks all six tables, seals every row, and pushes it in ONE batch because
-    /// the fixture is tiny — under the record ids ADR 0147 §2 fixes.
+    /// `seed` walks the three board tables, seals every row, and pushes it in ONE batch
+    /// because the fixture is tiny — under the record ids ADR 0147 §2 fixes. Coding
+    /// sessions/messages are excluded even though `seed_corpus` populates them.
     #[tokio::test]
-    async fn seed_pushes_every_row_of_all_six_tables() {
+    async fn seed_pushes_only_board_kinds_and_zero_session_rows() {
         let server = MockServer::start().await;
         let dir = tempfile::TempDir::new().expect("a temp dir");
         let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
@@ -1315,17 +1202,11 @@ mod tests {
         let engine = SyncEngine::new(&db, &lever, USER, test_key()).with_page_rows(2);
         // THE FIGURE IS SUMMED OVER **THE SAME PAGE BOUND THE WALK USES**, and that is
         // not a detail: the readers clamp their limit, so a probe that asked for 100 and
-        // a walk that pages at 2 would count different corpora. The first spelling of
-        // this assertion summed at 100 and reddened against a walk that had (correctly)
-        // walked the smaller figure — the walk was right and the probe was not.
+        // a walk that pages at 2 would count different corpora.
         let page = engine.page_rows();
         // ⚠ `stages` IS PAGED, NOT READ IN ONE GO, and the probe has to say so. The
         // fixture's Space carries `create_task`'s FIVE default stages plus the custom
         // `triage` = SIX rows, and the bound is 2, so the stage table takes three pages.
-        // A single-page probe read 2 and the walk used to return 2 as well — the two
-        // agreed, and both were wrong, which is why this test never reddened on the
-        // truncation. Draining the table to exhaustion is the honest figure: it counts
-        // the table's ROWS rather than its first page.
         let stage_rows = {
             let mut after = (String::new(), String::new());
             let mut total = 0usize;
@@ -1344,15 +1225,13 @@ mod tests {
             }
             total
         };
-        let expected = db.sessions_page_for_sync(None, page).unwrap().len()
-            + db.messages_page_for_sync(0, page).unwrap().len()
-            + db.native_messages_page_for_sync("", 0, page).unwrap().len()
-            + db.tasks_page_for_sync("", page).unwrap().len()
+        // ONLY THE THREE BOARD TABLES: sessions/messages/native_messages are excluded.
+        let expected = db.tasks_page_for_sync("", page).unwrap().len()
             + db.task_artifacts_page_for_sync("", "", page).unwrap().len()
             + stage_rows;
         assert!(
-            expected >= 6,
-            "the fixture has at least one row in each of the six tables: {expected}"
+            expected >= 3,
+            "the fixture has at least one row in each of the three board tables: {expected}"
         );
         assert!(
             stage_rows
@@ -1366,7 +1245,7 @@ mod tests {
         let pushed = engine.seed().await.expect("the seed pushes");
         assert_eq!(
             pushed, expected,
-            "every row of all six tables, counted by the readers at the walk's own bound"
+            "every row of the three board tables, counted by the readers at the walk's own bound"
         );
         let received = server.received_requests().await.expect("requests");
         assert_eq!(received.len(), 1, "one batch, because the corpus is tiny");
@@ -1377,28 +1256,27 @@ mod tests {
             .iter()
             .map(|record| record["record_id"].as_str().expect("an id").to_string())
             .collect();
-        let session_id = format!(
-            "session{}{}arch_seed",
-            ids::RECORD_ID_DELIMITER,
-            ids::RECORD_ID_DELIMITER
+        // ZERO session/message/native_message rows on the wire, even though the fixture
+        // populated those tables.
+        assert!(
+            !ids.iter().any(|id| id.starts_with("session")),
+            "no `session` record is pushed — coding sessions never enter the corpus: {ids:?}"
         );
         assert!(
-            ids.contains(&session_id),
-            "the session's id is ADR §2's three-part form: {ids:?}"
-        );
-        let message_id = format!(
-            "message{}arch_seed{}agent-text{}k1",
-            ids::RECORD_ID_DELIMITER,
-            ids::RECORD_ID_DELIMITER,
-            ids::RECORD_ID_DELIMITER
+            !ids.iter().any(|id| id.starts_with("message")),
+            "no `message` record is pushed: {ids:?}"
         );
         assert!(
-            ids.contains(&message_id),
-            "the message's id is the FOUR-part form: {ids:?}"
+            !ids.iter().any(|id| id.starts_with("native_message")),
+            "no `native_message` record is pushed: {ids:?}"
         );
         assert!(
             ids.iter().any(|id| id.starts_with("task_artifact")),
             "and the artifact's is the composite-key form: {ids:?}"
+        );
+        assert!(
+            ids.iter().any(|id| id.starts_with("stage")),
+            "and a stage row is present: {ids:?}"
         );
         // The corpus is pushed and NOTHING is pulled, so no cursor exists to speak of.
         assert_eq!(

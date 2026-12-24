@@ -6,6 +6,28 @@ superseded-by:
 
 # The lever client fixes TWO conventions it inherits from a server that fixes neither — the `record_id` delimiter and the payload's `v` byte — and both are irreversible, because lever has no delete verb and no GC
 
+## Current amendment — the synced corpus and tombstone rollout
+
+The authority table below historically described six `RecordKind` variants. The current sync
+corpus and deletion rollout are:
+
+- **Five kinds are synced:** `stage`, `task`, `task_artifact`, `workflow_action`, and
+  `workflow_edge`. The other three variants (`session`, `message`, `native_message`) are legacy
+  spellings retained for historical blob compatibility and are skipped by the sync apply path.
+- **`lever_dirty.deleted` is a real migrated column.** `storage/db/lever_dirty.rs::init_schema`
+  adds `deleted INTEGER NOT NULL DEFAULT 0` to existing databases when absent; fresh databases
+  create it in `SCHEMA`.
+- **Production tombstone sites now exist** for Stage and Workflows v2 deletes, including
+  Workflows v2 cascade deletions. Task and TaskArtifact local deletes do not currently enqueue
+  tombstones, and coding-session kinds do not propagate deletes.
+- **Dirty tombstones are validated before sealing.** The engine checks the stored kind, key
+  shape, canonical record id, and `RECORD_ID_MAX_BYTES`; invalid tombstone markers remain dirty
+  and are counted as `failed`, while valid rows behind them still push. This avoids both a wrong
+  wire record and silently clearing a valid deletion marker.
+- **Vault-key delivery uses the existing unlock route.** This tree’s unlock flow calls
+  `GET /v1/sync/vault/key`, which must provide an authenticated, owner-scoped wrapped key.
+  There is no WK lock path by design/process-memory ADR 0149.
+
 ## Status
 
 Accepted. Written BEFORE the first record is pushed, which is not ceremony: the two conventions this
@@ -300,8 +322,37 @@ two-component kinds (`message`, `task_artifact`) expressible with ONE rule inste
 empty when the table has no separate scoping key for that kind, and there is one or two components
 when the table's unique key has one or two columns besides it. `split_record_id` enforces the arity
 that survives the join (`Malformed` below three parts), and `split_record_id ∘ record_id` round-trips
-for all six kinds — pinned inline, one case per row of the table above, because a three-part-only
-implementation passes a `session` test and fails three of the six.
+for all kinds — pinned inline, one case per row of the table above and of the addendum below, because
+a three-part-only implementation passes a `session` test and fails several of the rows.
+
+#### ⚠ §2 addendum — the Workflows v2 kinds: `workflow_action` and `workflow_edge`
+
+Workflows v2 (`workflow_actions` and `workflow_edges`, `src-tauri/src/storage/db/workflow_v2.rs`'s
+`WORKFLOW_V2_SCHEMA`) joins the sync corpus. Both tables have a **globally unique UUID primary key**
+— `act_<uuid>` and `edg_<uuid>` — and neither needs a `space_path` in its record id. The rows are:
+
+| kind | table | `subject` | `component`(s) | why |
+|---|---|---|---|---|
+| `workflow_action` | `workflow_actions` | *(empty)* | `id` (`act_<uuid>`) | the id is GLOBALLY unique, so an empty subject keeps every record id ~51–53 bytes (never near the 256-byte bound even on a deep `space_path`) and avoids binding a machine-local `space_path` into the AAD |
+| `workflow_edge` | `workflow_edges` | *(empty)* | `id` (`edg_<uuid>`) | same rule as `workflow_action` |
+
+```
+workflow_action ␁ ␁ act_<uuid>
+workflow_edge   ␁ ␁ edg_<uuid>
+```
+
+**Why an empty subject and not `space_path`.** `space_path` still travels inside `row` (the payload),
+and a pulled row whose `space_path` disagrees with the local row of the same `id` is REFUSED
+(cross-Space collision — the same rule `apply_task` applies). That guard, not the record id, is what
+protects a Space's graph from another Space's rows. Binding `space_path` into the AAD would also make
+the same graph unwritable from a second checkout path of one repo (a worktree), which the Cross-PC
+Space identity backlog card owns separately.
+
+**Why this addendum is free.** Like the `task_artifact` correction above, no `workflow_action` or
+`workflow_edge` record has ever been pushed: the kinds did not exist in the enum before this
+addendum, so there is no stored blob to orphan. The addendum is recorded here because the table is
+authority and the transcription in `every_column_the_adrs_table_names_is_a_real_column`
+(`src-tauri/src/lever/sync/tests/seal.rs`) is derivative of it.
 
 ### The delimiter: U+0001, and why `:`, `|` and `/` were rejected
 

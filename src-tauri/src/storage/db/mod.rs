@@ -280,6 +280,7 @@ impl Db {
         )?;
         conn.execute_batch(SCHEMA)?;
         workflow_v2::init_schema(&conn)?;
+        lever_dirty::init_schema(&conn)?;
         // A chain interrupted by a process restart: close every run still open.
         //
         // WHY THIS EXISTS. A `workflow_runs` row is OPENED by `Db::workflow_run_step`
@@ -1303,10 +1304,8 @@ CREATE TABLE IF NOT EXISTS lever_sync_state (
 -- onto the one row, and a plain column would let a second row accumulate for a record
 -- the push has already sent.
 CREATE TABLE IF NOT EXISTS lever_dirty (
-    record_id TEXT PRIMARY KEY,
-    kind TEXT NOT NULL,
-    marked_at INTEGER NOT NULL
-);
+    record_id TEXT PRIMARY KEY, kind TEXT NOT NULL,
+    marked_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0);
 -- THE PARK, and the reason it is a table and not a retry counter on `lever_dirty`: the
 -- pull is strictly FORWARD-ONLY (`pull_pages` persists `next_cursor` on `Ok`), so a
 -- record whose parent had not arrived is never re-requested by the next cycle — a
@@ -1574,6 +1573,11 @@ mod tasks;
 mod tenant_filter;
 mod workflow_runs;
 pub(crate) mod workflow_v2;
+// The Workflows v2 SYNC subject, its own sibling by SUBJECT (ADR 0113): the paged
+// read-alls, the direct point reads, the pull writers and the dirty-mark helpers for
+// `workflow_actions` / `workflow_edges`. `workflow_v2` keeps the graph CRUD and calls
+// the dirty-mark helpers declared here, so no call site changed its spelling.
+mod workflow_v2_sync;
 // The LOOP-RUN subject, its own sibling by SUBJECT (ADR 0113): the `workflow_loop_runs`
 // record, its row type and the three verbs that open, advance and close ONE
 // cross-task loop. `workflow_v2` keeps the edge/action graph and re-exports the
@@ -1586,19 +1590,13 @@ mod workflow_v2_loop;
 mod workflow_v2_mirror;
 
 pub use errors::{BoardError, DbError, FieldPatch, HostToolError};
-pub use task_assistant::TaskAssistantSessionRecord;
-
-// THE LEVER QUEUE'S PUBLIC FACE, reached by the same two-hop widening as the three
-// names above (`mod db;` is PRIVATE in `storage/mod.rs`, so a `pub` item in a private
-// sibling needs both hops to be nameable at all). The engine is the only consumer and
-// it lives one crate-level away, in `lever::sync::apply` — which is why these are
-// widened rather than left `pub(super)`: a queue verb the engine cannot spell is a
-// queue nobody drains.
 pub use lever_apply::{ApplyWrite, ParkedRow, PARK_ATTEMPT_CAP};
 pub use lever_dirty::{
     artifact_record_id, lever_row_id, message_record_id, native_message_record_id,
-    session_record_id, stage_record_id, task_record_id, LeverMarker, LeverRow, RecordKindError,
+    session_record_id, stage_record_id, task_record_id, workflow_action_record_id,
+    workflow_edge_record_id, LeverDirtyEntry, LeverMarker, LeverRow, RecordKindError,
 };
+pub use task_assistant::TaskAssistantSessionRecord;
 
 // The Chat tenant's PUBLIC surface: the record its list read returns. The TWO-HOP
 // widening (`pub use` here, then the name in `storage/mod.rs`'s `pub use db::{…}`)
@@ -1625,14 +1623,12 @@ pub use chat_memories::ChatMemoryRow;
 // warnings`. `cwd_matches` stays behind this module: it is `pub(crate)`, it is
 // reached through the two filters that call it, and a `pub use` of a `pub(crate)`
 // item would widen an internal helper into crate API for no consumer.
-pub use tenant_filter::{
-    apply_tenant_exclusions, apply_tenant_exclusions_by_cwd, fold_cwd_exclusions, TenantFilter,
-};
-
-// `Db::open`'s gates and one-time backfills run these data steps.
 use migrations::{
     backfill_session_ready, backfill_session_todos, backfill_spaces_from_sessions,
     seed_session_sort_order, seed_space_sort_order,
+};
+pub use tenant_filter::{
+    apply_tenant_exclusions, apply_tenant_exclusions_by_cwd, fold_cwd_exclusions, TenantFilter,
 };
 
 // The 11 row/view types the split moved to [`rows`]. `storage/mod.rs`'s
@@ -1645,18 +1641,8 @@ use migrations::{
 pub use rows::{
     AdvanceAdvice, Artifact, ArtifactMeta, BoardRow, MoveOutcome, MoveToolOutcome, SessionRecency,
     SpaceRow, StageRow, StageWithTasks, TaskCardView, TaskDetail, TaskNumberRow, TaskRow,
-    TaskSessionRow,
 };
-
-// The two types the decider's read layer answers with. `CardOfSession` is the row
-// [`Db::card_of_session`] returns and `AdvanceAdvice` is what
-// [`Db::workflow_advance_advice`] returns, so both have to be spellable outside
-// `storage/db/` for the same mechanical reason every line above exists: `mod db;` is
-// private in `storage/mod.rs`, so a `pub` item in a private sibling is not nameable
-// past `storage/` without this widening — and a public method whose return type is
-// not nameable is a private-interface leak the compiler rejects outright.
-pub use session_card::CardOfSession;
-
+pub use {rows::TaskSessionRow, session_card::CardOfSession};
 // `MoveAuthor` is the forward gate's discriminator and it is part of `Db::move_task`'s
 // signature, so both of the verb's doors have to be able to NAME it: `commands/tasks.rs`
 // (Person) and `agent/host_tools/exec/board.rs` (Model). It lives in the `tasks` sibling
@@ -1696,9 +1682,8 @@ pub use workflow_runs::{AdvanceVerdict, ChainStop, WorkflowRunRow};
 // and `storage/mod.rs` re-exports the three names below. This is the same widening
 // the `rows` re-export above performs for a private sibling's items. `Db`'s verbs
 // need no line here — they are inherent methods on the already-re-exported `Db`.
-pub use retention::{
-    PrunedCounts, MAX_CLOSED_SUBAGENT_TRANSCRIPT_AGE, VACUUM_FREELIST_THRESHOLD_BYTES,
-};
+pub use retention::PrunedCounts;
+pub use retention::{MAX_CLOSED_SUBAGENT_TRANSCRIPT_AGE, VACUUM_FREELIST_THRESHOLD_BYTES};
 
 // The two auto-chain fallback constants, re-exported because the TEST tree reads
 // them by path. `pub use` for the SAME mechanical reason the retention bounds above
@@ -1717,7 +1702,6 @@ pub use retention::{
 // The earlier sentence here claimed the runtime "must name them by path"; it does
 // not, and it must not.
 pub use auto_guards::{DEFAULT_AUTO_CEILING_USD, DEFAULT_AUTO_MAX_STEPS};
-
 // The `reason` spellings the sentence table in `agent/host_tools/exec/session.rs`
 // matches on, widened to `pub(crate)` for that ONE consumer. The table used to key on
 // literals COPIED from `advise.rs`, so the two tables could drift in total silence —

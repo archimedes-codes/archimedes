@@ -50,7 +50,9 @@
 pub mod apply;
 pub mod batch;
 pub mod cursor;
+pub mod dirty_cells;
 pub mod engine;
+pub mod events;
 // THE TRIGGER (Task 5): which pass runs, in what order, and with which key. A sibling
 // rather than more lines in this barrel, on the size rule this file's own header states
 // for the other six subjects.
@@ -69,6 +71,10 @@ pub use cursor::{
     is_caught_up_echo, Page, PullSummary, DEFAULT_PULL_LIMIT_BYTES, PULL_MAX_LIMIT_BYTES,
 };
 pub use engine::{SyncCycle, SyncEngine};
+pub use events::{
+    LeverSyncApplied, NoopSyncEventSink, SyncEventSink, TauriSyncEventSink,
+    LEVER_SYNC_APPLIED_EVENT,
+};
 // THE TRIGGER'S OWN FACE, re-exported so a caller names `lever::sync::run_once` and not
 // the path that happens to declare it — the rule this barrel already states for its six
 // subjects.

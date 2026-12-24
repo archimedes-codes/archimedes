@@ -276,6 +276,25 @@ pub struct VaultRead {
     pub has_vault_key: bool,
 }
 
+/// The wrapped vault-key bundle returned by `GET /v1/sync/vault/key`.
+///
+/// Unlike [`VaultRead`], this route is the device-authenticated delivery route for
+/// an already-enrolled vault. The wrapped key remains ciphertext: it is returned so
+/// the local password can unwrap the same random [`VAULT_KEY_SIZE`](crate::lever::crypto::VAULT_KEY_SIZE)
+/// key another device enrolled, never to expose key material on a metadata route.
+#[derive(Debug, Clone, Deserialize)]
+pub struct VaultKeyRead {
+    #[serde(default)]
+    pub wrapped_key: Option<String>,
+    #[serde(default)]
+    pub kdf_params: String,
+    #[serde(default)]
+    pub kdf_version: i16,
+    #[serde(default)]
+    pub kdf_salt: String,
+    pub has_vault_key: bool,
+}
+
 /// The body of a `PUT /v1/sync/vault`.
 ///
 /// ⚠ **`kdf_version`'s `skip_serializing_if` IS LOAD-BEARING, NOT TIDINESS.** The field

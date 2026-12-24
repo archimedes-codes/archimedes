@@ -163,9 +163,10 @@ export interface LeverEnrolOutcome {
   /**
    * Whether this process now holds the key it sealed. `true` on every resolved
    * enrolment: `new_vault_key()` runs exactly once per install and its output is never
-   * re-derived, so the sealed row is the only durable copy and no lever route returns a
-   * wrapped key (ADR 0149). ⚠ **THE KEY IS NEVER IN THIS PAYLOAD** — it lives in the
-   * process's memory only, and a restart means the panel prompts again.
+   * re-derived, so the sealed row is the only durable copy written by first-time
+   * enrolment. ⚠ **THE KEY IS NEVER IN THIS PAYLOAD** — it lives in the process's memory
+   * only. After a restart, an already-enrolled device uses `leverUnlock`; first-time
+   * enrolment remains the separate flow for an account with no stored wrap.
    */
   keyHeldInSession: boolean;
 }
@@ -193,6 +194,7 @@ export type LeverEnrolErrorKind =
   | "lever_bad_password"
   | "lever_not_paired"
   | "lever_ownerless"
+  | "lever_already_enrolled"
   | "lever_enrol_crypto"
   | "lever_enrol_seal"
   | "lever_enrol_unauthenticated"
@@ -214,9 +216,10 @@ export type LeverEnrolErrorKind =
  * ⚠ **THE VAULT KEY IS NOT IN THE ANSWER, and that absence is the design.** Rust holds
  * it in the process's memory for the session, keyed on `ownerHint`, because
  * `new_vault_key()` runs exactly once per install and its output is never re-derived:
- * the sealed row is the only durable copy, no lever route returns a wrapped key, and
- * unwrapping needs the very password this machine did not keep. An enrolment that
- * returned the key instead would put 32 raw key bytes on the IPC wire, which is the same
+ * the sealed row is the only durable copy written by first-time enrolment. The separate
+ * unlock flow reads the existing wrapped key through lever's authenticated key-delivery
+ * route (`GET /v1/sync/vault/key`); it does not return the unwrapped key over IPC. An enrolment
+ * that returned the key instead would put 32 raw key bytes on the IPC wire, which is the same
  * leak the Rust side's hand-written `Debug` refuses.
  *
  * A REJECTION IS NOT RETRIED HERE. A 401 means pair again; a 403 means this device has
@@ -231,6 +234,42 @@ export async function leverEnrol(password: string): Promise<LeverEnrolOutcome> {
   // this command's consumer.
   return invoke<LeverEnrolOutcome>("lever_enrol", { password });
 }
+
+/** The persisted pairing and vault-key state shown in Settings → Sync. */
+export interface LeverStatus {
+  paired: boolean;
+  baseUrl?: string | null;
+  /** `null` means Lever could not be reached; it is not a negative enrolment answer. */
+  enrolled: boolean | null;
+  unlocked: boolean;
+}
+
+export interface LeverUnlockOutcome {
+  unlocked: boolean;
+}
+
+/** The structured refusals returned by `lever_unlock`. */
+export type LeverUnlockErrorKind =
+  | "lever_bad_password"
+  | "lever_not_paired"
+  | "lever_ownerless"
+  | "lever_not_enrolled"
+  | "lever_wrong_password"
+  | "lever_unlock_kdf_unsupported"
+  | "lever_unauthenticated"
+  | "lever_forbidden"
+  | "lever_unreachable";
+
+/** Read pairing, enrolment and process-local unlock state. */
+export async function leverStatus(): Promise<LeverStatus> {
+  return invoke<LeverStatus>("lever_status");
+}
+
+/** Unlock an already-enrolled vault with the typed password. */
+export async function leverUnlock(password: string): Promise<LeverUnlockOutcome> {
+  return invoke<LeverUnlockOutcome>("lever_unlock", { password });
+}
+
 // ---------------------------------------------------------------------------
 // The trigger (total sync — seed once, then a cycle on the loop's timer)
 // ---------------------------------------------------------------------------
@@ -267,8 +306,9 @@ export interface LeverSyncOutcome {
   // as a hard-coded `false` on every single call. An always-`false` bool reads as a feature
   // a caller can branch on, which is worse than no field at all.
   //
-  // Recovery needs lever's delivery route (card #37). When it lands, the field comes back
-  // WITH a writer — and if it does not, this comment is the record of why it is not here.
+  // Key recovery uses lever's existing delivery route (`GET /v1/sync/vault/key`) and the
+  // separate unlock flow. The sync outcome still reports only whether the process holds
+  // the key: a caller that wants that fact asks the session-store read, not a new field.
 }
 
 /**
@@ -302,11 +342,12 @@ export type LeverSyncErrorKind =
  * pushes the dirty set and applies every page that comes back (the landed
  * `lever_sync_now`).
  *
- * ⚠ **THE UNWRAPPED KEY IS IN RUST'S PROCESS MEMORY AND NOWHERE ELSE, so a restart
- * re-prompts.** Rust holds it for the life of the process, keyed on the lever user id, and
- * NEVER writes it to disk; a process restart loses it and the enrolment form runs again. A
- * caller must not hold a password or a key past a call — no `useState`, no store, no
- * `localStorage` — and there is nothing in this payload to hold.
+ * ⚠ **THE UNWRAPPED KEY IS IN RUST'S PROCESS MEMORY AND NOWHERE ELSE, so a restart locks
+ * the vault.** Rust holds it for the life of the process, keyed on the lever user id, and
+ * NEVER writes it to disk; a process restart requires `leverUnlock` for an
+ * already-enrolled device, while an account with no stored wrap still needs first-time
+ * enrolment. A caller must not hold a password or a key past a call — no `useState`, no
+ * store, no `localStorage` — and there is nothing in this payload to hold.
  *
  * ⚠ **A SEED ON AN UNENROLLED USER IS REFUSED WITH `lever_not_enrolled`, and the reason is
  * worth reading before changing the branch.** Neither push route is vault-gated, so the

@@ -47,8 +47,8 @@ use url::Url;
 
 use super::types::{
     CurrentDevice, LeverError, Manifest, NotificationKind, NotificationOutcome, PullPage,
-    PushRecord, PushResult, SettingsRead, SettingsWrite, VaultPut, VaultRead, PAIRING_CODE_LEN,
-    PAIRING_CODE_PREFIX, REQUEST_TIMEOUT,
+    PushRecord, PushResult, SettingsRead, SettingsWrite, VaultKeyRead, VaultPut, VaultRead,
+    PAIRING_CODE_LEN, PAIRING_CODE_PREFIX, REQUEST_TIMEOUT,
 };
 
 // ── the pairing code's shape check ────────────────────────────────────────────
@@ -92,6 +92,7 @@ pub(super) const PATH_SETTINGS: &str = "/v1/settings";
 pub(super) const PATH_SYNC_RECORDS: &str = "/v1/sync/records";
 pub(super) const PATH_SYNC_MANIFEST: &str = "/v1/sync/manifest";
 pub(super) const PATH_SYNC_VAULT: &str = "/v1/sync/vault";
+pub(super) const PATH_SYNC_VAULT_KEY: &str = "/v1/sync/vault/key";
 pub(super) const PATH_NOTIFICATIONS: &str = "/v1/notifications";
 
 // ── the control-plane routes ──────────────────────────────────────────────────
@@ -479,6 +480,33 @@ impl LeverClient {
 
         match status {
             StatusCode::OK => serde_json::from_slice(&body).map_err(|e| malformed("vault GET", e)),
+            StatusCode::UNAUTHORIZED => Err(LeverError::Unauthenticated { body: message }),
+            StatusCode::FORBIDDEN => Err(LeverError::Forbidden { body: message }),
+            StatusCode::INTERNAL_SERVER_ERROR => Err(LeverError::Internal { body: message }),
+            StatusCode::SERVICE_UNAVAILABLE => Err(LeverError::Unavailable { body: message }),
+            other => Err(unexpected(other, message)),
+        }
+    }
+
+    /// Read the wrapped vault key and its KDF inputs for an enrolled owner — **200**.
+    ///
+    /// This is the delivery half of vault unlock. The response may carry
+    /// `wrapped_key`; it is ciphertext and is never logged. A miss remains a 200
+    /// with `has_vault_key: false`, matching the metadata route.
+    pub async fn get_vault_key(&self) -> Result<VaultKeyRead, LeverError> {
+        let response = self
+            .get(PATH_SYNC_VAULT_KEY)
+            .send()
+            .await
+            .map_err(LeverError::Transport)?;
+        let status = response.status();
+        let body = read_body(response).await?;
+        let message = error_message(&body);
+
+        match status {
+            StatusCode::OK => {
+                serde_json::from_slice(&body).map_err(|e| malformed("vault key GET", e))
+            }
             StatusCode::UNAUTHORIZED => Err(LeverError::Unauthenticated { body: message }),
             StatusCode::FORBIDDEN => Err(LeverError::Forbidden { body: message }),
             StatusCode::INTERNAL_SERVER_ERROR => Err(LeverError::Internal { body: message }),

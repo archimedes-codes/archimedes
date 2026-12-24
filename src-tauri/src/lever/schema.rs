@@ -24,13 +24,15 @@ use serde::{Deserialize, Serialize};
 /// new envelope, not a wider field.
 pub const PAYLOAD_SCHEMA_VERSION: u8 = 1;
 
-/// The one discriminator the envelope carries, and the six kinds ADR 0147 §2's
-/// table tabulates.
+/// The one discriminator the envelope carries, and the kinds ADR 0147 §2's
+/// table tabulates (plus the §2 addendum's `workflow_action` / `workflow_edge`
+/// rows).
 ///
 /// `rename_all = "snake_case"` is the wire form: `"session"`, `"message"`,
-/// `"native_message"`, `"task"`, `"task_artifact"`, `"stage"`. It is the same six
-/// strings the record-id convention leads with, which is why the two conventions
-/// cannot drift into disagreeing about what a kind IS — one enum, two uses.
+/// `"native_message"`, `"task"`, `"task_artifact"`, `"stage"`,
+/// `"workflow_action"`, `"workflow_edge"`. It is the same strings the record-id
+/// convention leads with, which is why the two conventions cannot drift into
+/// disagreeing about what a kind IS — one enum, two uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordKind {
@@ -40,6 +42,8 @@ pub enum RecordKind {
     Task,
     TaskArtifact,
     Stage,
+    WorkflowAction,
+    WorkflowEdge,
 }
 
 /// The envelope every sealed payload carries. `v` is FIRST in the serialised
@@ -132,16 +136,21 @@ pub fn tombstone(kind: RecordKind, parts: &[&str]) -> PayloadEnvelope {
 /// The `session_id` half of a tombstone envelope, derived from the SAME parts list the
 /// record id is built from.
 ///
-/// Three arms and no invention: the subject when it IS a session id, the sole component
+/// THREE ARMS AND NO INVENTION: the subject when it IS a session id, the sole component
 /// for `session` (whose subject is empty and whose id travels as a component), and `""` for
-/// the three Board kinds. A parts list that is EMPTY has no session id to derive, and the
-/// empty string is the answer that says so without inventing one — the same call
+/// every Board and Workflows kind — `task`, `task_artifact`, `stage`,
+/// `workflow_action`, `workflow_edge` — whose tables hold no session id in any column.
+/// A parts list that is EMPTY has no session id to derive, and the empty string is the answer that says so without inventing one — the same call
 /// [`crate::lever::ids::record_id`] makes when it refuses that list.
 fn tombstone_session_id<'a>(kind: RecordKind, parts: &'a [&'a str]) -> &'a str {
     match kind {
         RecordKind::Session => parts.get(1).copied().unwrap_or(""),
         RecordKind::Message | RecordKind::NativeMessage => parts.first().copied().unwrap_or(""),
-        RecordKind::Task | RecordKind::TaskArtifact | RecordKind::Stage => "",
+        RecordKind::Task
+        | RecordKind::TaskArtifact
+        | RecordKind::Stage
+        | RecordKind::WorkflowAction
+        | RecordKind::WorkflowEdge => "",
     }
 }
 
@@ -186,19 +195,19 @@ mod tests {
         assert!(raw.contains("\"kind\":\"message\""), "snake_case: {raw}");
     }
 
-    /// Every one of the six kinds round-trips, and each spells itself the way the
+    /// Every one of the kinds round-trips, and each spells itself the way the
     /// ADR's table does. A rename of any variant reddens HERE and at the ADR, which
-    /// is the point: the six strings are a wire contract on both sides of it.
+    /// is the point: the strings are a wire contract on both sides of it.
     ///
     /// ⚠ THIS LOOPS THE KINDS, NOT THEIR `session_id`, and the split is deliberate:
     /// what a kind puts in that field is a fact about its ROW, which a kind alone
     /// cannot answer — so the per-kind rule is pinned in `sync/seal.rs`'s
     /// `every_sealed_envelope_carries_its_own_session_id_and_never_the_user` over real
     /// rows, and this test stays about the wire spelling. A tombstone carries a real
-    /// session id for all six spellings (`session_id` is a parameter here), which is
+    /// session id for all kinds (`session_id` is a parameter here), which is
     /// the same rule seen from the other writer.
     #[test]
-    fn all_six_kinds_round_trip_through_their_snake_case_spelling() {
+    fn all_kinds_round_trip_through_their_snake_case_spelling() {
         let expected = [
             (RecordKind::Session, "\"session\""),
             (RecordKind::Message, "\"message\""),
@@ -206,6 +215,8 @@ mod tests {
             (RecordKind::Task, "\"task\""),
             (RecordKind::TaskArtifact, "\"task_artifact\""),
             (RecordKind::Stage, "\"stage\""),
+            (RecordKind::WorkflowAction, "\"workflow_action\""),
+            (RecordKind::WorkflowEdge, "\"workflow_edge\""),
         ];
         for (kind, spelling) in expected {
             let raw = serde_json::to_string(&kind).expect("a kind serialises");
@@ -279,7 +290,7 @@ mod tests {
     }
 
     /// ⚠ THE WIDENED SIGNATURE, per kind: the envelope's `session_id` is derived from the
-    /// parts list, and the THREE Board kinds carry the EMPTY STRING.
+    /// parts list, and the Board and Workflows kinds carry the EMPTY STRING.
     ///
     /// THE HOLE THIS CLOSES. The old signature was `(kind, session_id)`, so a Board delete
     /// had no argument that could carry its scoping key and ADR 0147 §4 said it pushed
@@ -327,6 +338,18 @@ mod tests {
                 RecordKind::Stage,
                 &["", "/home/tester/Coding/x", "doing"],
                 "", /* … nor a stage, whose composite PK is both components */
+            ),
+            // THE WORKFLOWS v2 KINDS: globally unique UUID primary keys with an
+            // EMPTY subject (ADR 0147 §2 addendum), so no session id either.
+            (
+                RecordKind::WorkflowAction,
+                &["", "act_11111111-2222-4333-8444-555555555555"],
+                "",
+            ),
+            (
+                RecordKind::WorkflowEdge,
+                &["", "edg_11111111-2222-4333-8444-555555555555"],
+                "",
             ),
         ];
         for (kind, parts, expected) in cases {

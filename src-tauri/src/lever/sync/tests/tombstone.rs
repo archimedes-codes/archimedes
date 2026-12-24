@@ -105,6 +105,15 @@ fn pushed_ids(requests: &[wiremock::Request]) -> Vec<String> {
 /// list off it, and reads `live_id` from [`CorpusRow::record_id`]. The tests below compare
 /// a tombstone against THAT, so the equality is a claim about the wire and not about a
 /// transcription.
+/// Write one row into each of the three board corpus tables — plus session/message
+/// rows that must stay OUT of the walk — and answer with one row per board kind as
+/// `(kind, parts, live_id)`.
+///
+/// ⚠ THE PARTS AND THE LIVE ID COME OUT OF THE REAL CORPUS WALK AND NOT OUT OF A TABLE
+/// TRANSCRIBED BY HAND. So this fixture drives [`CorpusWalk`] — the same iterator
+/// `SyncEngine::seed` drives — takes the row's OWN parts list off it, and reads
+/// `live_id` from [`CorpusRow::record_id`]. The tests below compare a tombstone against
+/// THAT, so the equality is a claim about the wire and not about a transcription.
 fn corpus_of_every_kind(db: &Db) -> Vec<(RecordKind, Vec<String>, String)> {
     // A FIXTURE SPACE PATH AND NOT A REAL CHECKOUT: `create_task` seeds a default stage
     // set for the Space it is given, so pointing this at a repository would make the
@@ -112,6 +121,7 @@ fn corpus_of_every_kind(db: &Db) -> Vec<(RecordKind, Vec<String>, String)> {
     const SPACE: &str = "/home/tester/Coding/tombstone-grammar-fixture";
     const SESSION: &str = "arch_tombstone_grammar";
 
+    // Coding-session rows are populated to prove they stay OUT of the walk.
     db.record_session(&SessionInfo {
         session_id: SESSION.to_string(),
         cwd: SPACE.into(),
@@ -124,14 +134,6 @@ fn corpus_of_every_kind(db: &Db) -> Vec<(RecordKind, Vec<String>, String)> {
         is_subagent: false,
     })
     .expect("a session writes");
-    // ⚠ TWO `message` WRITES UNDER TWO DIFFERENT `kind` VALUES, and the pair IS the
-    // fixture. `record_message` is `ON CONFLICT(session_id, kind, message_key) DO UPDATE`,
-    // so the two rows cannot collapse into one however SQL reads a NULL — and the two
-    // spellings are then distinguishable by the row's cells rather than by an insertion
-    // order this function does not own. Both production writers that store a user prompt
-    // pass `message_key: None` (`agent/acp/manager.rs:442`,
-    // `agent/session/external/mod.rs:415`), so the NULL-keyed spelling is the MAJORITY
-    // shape of a real corpus and not an edge one.
     db.record_message(SESSION, "agent-text", Some("k1"), "{}")
         .expect("a keyed message writes");
     db.record_message(SESSION, "user", None, "{\"text\":\"first\"}")
@@ -139,10 +141,7 @@ fn corpus_of_every_kind(db: &Db) -> Vec<(RecordKind, Vec<String>, String)> {
     db.insert_native_message(SESSION, 7, "assistant", "{}")
         .expect("a native message writes");
     // ⚠ EXACTLY ONE CARD AND ONE ARTIFACT, because `create_task` SEEDS A DEFAULT STAGE SET
-    // and this fixture asserts ONE ROW PER KIND: a second card would add a `task` row and
-    // the artifact's card would add another. One card, one artifact, and the stages the
-    // card seeds are then the fixture's stages — which is why no `create_stage` call is
-    // needed here and none is made.
+    // and this fixture asserts the board kinds are present.
     let card = db
         .create_task(SPACE, "First card", None, None)
         .expect("a task writes");
@@ -154,33 +153,9 @@ fn corpus_of_every_kind(db: &Db) -> Vec<(RecordKind, Vec<String>, String)> {
     // and no table is truncated; the walk still pages, which is the point.
     let mut walk = CorpusWalk::new(db, 100);
     let mut rows: Vec<(RecordKind, Vec<String>, String)> = Vec::new();
-    let mut message_spellings = 0usize;
     while let Some(page) = walk.next().expect("the corpus walks") {
         for row in &page {
             let kind = row.kind();
-            // ⚠ ONE ROW PER KIND, AND `message` IS THE ONE EXCEPTION THE FIXTURE ALLOWS —
-            // its two spellings are the whole point. A third row of any kind would make
-            // "one row per kind" a claim this function does not keep, so an unexpected
-            // repeat is asserted rather than collected, and the assertion names the table.
-            // ONE ROW PER KIND, and the TWO exceptions are named rather than skipped:
-            // `message` legitimately answers with two rows (its two spellings ARE the
-            // fixture) and `stage` with FIVE, because `create_task` seeds the default
-            // stage set. Anything else repeating would make "one row per kind" a claim
-            // this function does not keep, so it is asserted and not collected.
-            if kind != RecordKind::Message && kind != RecordKind::Stage {
-                // ONE ROW PER KIND, with the two exceptions named rather than skipped:
-                // `message` legitimately answers with two rows (its two spellings ARE the
-                // fixture) and `stage` with the default set `create_task` seeds. Anything
-                // else repeating would make "one row per kind" a claim this function does
-                // not keep, so it is asserted and not collected.
-                assert!(
-                    !rows.iter().any(|(seen, _, _)| *seen == kind),
-                    "{kind:?} answered with MORE THAN ONE ROW, so this fixture is no longer \
-                     one row per kind and the tests below would be comparing a row nobody \
-                     chose. Kinds seen: {:?}",
-                    rows.iter().map(|(seen, _, _)| *seen).collect::<Vec<_>>()
-                );
-            }
             // THE ROW'S OWN PARTS: `[subject] ++ components`. The subject is a property of
             // the KIND read off the row's cells (`CorpusRow::subject`), the components are
             // the key list `walk.rs` computed beside the page — so this is the list a
@@ -194,55 +169,30 @@ fn corpus_of_every_kind(db: &Db) -> Vec<(RecordKind, Vec<String>, String)> {
                 .map(str::to_string)
                 .collect::<Vec<String>>();
             let live_id = row.record_id().expect("the live id builds");
-            if kind == RecordKind::Message {
-                message_spellings += 1;
-            }
             rows.push((kind, parts, live_id));
         }
     }
 
-    // ⚠ BOTH `message` SPELLINGS, counted off the WALK and not off a fixture index — a read
-    // that answered with the keyed row alone would pass every assertion below while hiding
-    // half the corpus, which is the blind spot this file exists to close.
-    assert_eq!(
-        message_spellings, 2,
-        "the walk handed back BOTH `message` spellings — a keyed row and a NULL-keyed one"
-    );
-    assert!(
-        rows.iter()
-            .any(|(kind, parts, _)| *kind == RecordKind::Message
-                && parts.len() == 4
-                && parts[2].is_empty()),
-        "and the NULL-keyed SPELLING is one of them: FOUR parts, the third EMPTY and the \
-         row's own `id` last — `record_id` refuses no empty component, only an empty parts \
-         list. Parts: {:?}",
-        rows.iter()
-            .filter(|(kind, _, _)| *kind == RecordKind::Message)
-            .map(|(_, parts, _)| parts)
-            .collect::<Vec<_>>()
-    );
+    // The walk yields ONLY board kinds — zero `Session`/`Message`/`NativeMessage` rows,
+    // even though the fixture populated those tables.
     let mut kinds: Vec<RecordKind> = rows.iter().map(|(kind, _, _)| *kind).collect();
     kinds.sort_by_key(|kind| format!("{kind:?}"));
     kinds.dedup();
     assert_eq!(
         kinds.len(),
-        6,
-        "all SIX kinds are covered — a dropped kind is a green this file cannot see. Got: {kinds:?}"
+        3,
+        "all THREE board kinds are covered — a dropped kind is a green this file cannot \
+         see. Got: {kinds:?}"
     );
-    // ⚠ ONE ROW PER KIND FOR FIVE OF THE SIX, and `message` and `stage` are the two
-    // exceptions — `message` because its two spellings ARE the fixture, `stage` because
-    // `create_task` seeds the default set. The per-kind figures are therefore asserted and
-    // not one total: a total would have to encode the default stage set's SIZE, which is an
-    // implementation detail of `create_task` and not a claim any test here makes. (An
-    // earlier version asserted a total of 8 and reddened on the measured 12 — the fixture
-    // arguing with a figure it had no reason to know.)
-    for (kind, expected) in [
-        (RecordKind::Session, 1),
-        (RecordKind::Message, 2),
-        (RecordKind::NativeMessage, 1),
-        (RecordKind::Task, 1),
-        (RecordKind::TaskArtifact, 1),
-    ] {
+    assert!(
+        !kinds.iter().any(|k| matches!(
+            k,
+            RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage
+        )),
+        "the walk emitted a coding-session kind — coding sessions never enter the corpus: \
+         {kinds:?}"
+    );
+    for (kind, expected) in [(RecordKind::Task, 1), (RecordKind::TaskArtifact, 1)] {
         let got = rows.iter().filter(|(seen, _, _)| *seen == kind).count();
         assert_eq!(
             got, expected,
@@ -261,18 +211,15 @@ fn corpus_of_every_kind(db: &Db) -> Vec<(RecordKind, Vec<String>, String)> {
     rows
 }
 
-/// ⚠ **A TOMBSTONE'S RECORD ID IS THE DELETED ROW'S OWN ID — for all six kinds, and under
-/// BOTH `message` spellings.**
+/// ⚠ **A TOMBSTONE'S RECORD ID IS THE DELETED ROW'S OWN ID — for every synced board
+/// kind** (`Stage`, `Task`, `TaskArtifact`). Coding sessions are excluded from the
+/// corpus, so their tombstones are skipped on pull rather than pushed.
 ///
 /// THE CLAIM, and it is the acceptance criterion ADR 0150 lands on: a tombstone id EQUALS
 /// its live row's id for every kind the signature accepts. It holds because the call site
 /// passes the row's OWN parts and [`SyncEngine::push_tombstone_for_parts`] normalises
 /// NOTHING — it builds the id with the same [`crate::lever::ids::record_id`] join the live
 /// id used, over the same list.
-///
-/// THE DEFECT IT WAS WRITTEN FOR: `push_tombstone` built `&["", session_id]` for every
-/// kind. That is the row's own id for `session` and a phantom for the other five, so five
-/// of six deletes wrote a row that reported success and removed nothing.
 ///
 /// TWO CLAIMS, not one. The first is the equality, per row, before anything goes on the
 /// wire. The second is the WIRE: every record id the POSTs carried, in order, is the set of
@@ -281,7 +228,7 @@ fn corpus_of_every_kind(db: &Db) -> Vec<(RecordKind, Vec<String>, String)> {
 /// AAD, which is the check that the id on the wire and the id the ciphertext authenticates
 /// under are the same string.
 #[tokio::test]
-async fn a_tombstone_id_equals_the_deleted_row_id_for_every_kind_and_both_message_spellings() {
+async fn a_tombstone_id_equals_the_deleted_row_id_for_every_synced_kind() {
     let server = tombstone_server().await;
     let dir = tempfile::TempDir::new().expect("a temp dir");
     let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
@@ -388,8 +335,13 @@ async fn a_tombstone_id_equals_the_deleted_row_id_for_every_kind_and_both_messag
         expected.len()
     );
     assert!(
-        sent.iter().any(|id| id.starts_with("message")),
-        "the fixture's two `message` rows really are on the wire, under both spellings: {sent:?}"
+        sent.iter().any(|id| id.starts_with("stage")),
+        "the fixture's stage rows really are on the wire: {sent:?}"
+    );
+    assert!(
+        !sent.iter().any(|id| id.starts_with("session"))
+            && !sent.iter().any(|id| id.starts_with("message")),
+        "no coding-session id is on the wire — the corpus excludes them: {sent:?}"
     );
 }
 
@@ -887,4 +839,210 @@ async fn a_parked_task_with_no_wire_stamp_applies_over_a_local_edit_the_min_sent
             .any(|request| request.method.as_str() == "POST"),
         "and the drain spent no request — applying a parked row is a local write"
     );
+}
+
+// ── the TWO-DB END-TO-END: local deletes propagate as tombstones ────────────
+//
+// THE ACCEPTANCE CRITERION, DRIVEN END TO END: PC A creates a workflow graph, syncs it
+// to PC B, deletes an edge/action/stage (and runs `replace_workflow_graph`), runs
+// `sync_once()` on PC A then PC B — and the deleted items VANISH from PC B and the
+// stage mirrors match. The mock server is the WIRE: it records every POST body and
+// replays every GET from what the POSTs stored, so the two engines talk to each other
+// through lever's own routes rather than through shared memory.
+
+/// A lever wire double: every POSTed record is stored by `record_id`, and every GET
+/// replays what is stored, oldest first, with a monotonically increasing cursor.
+/// This is the smallest in-memory lever that `SyncEngine::sync_once` can drive both
+/// directions through.
+struct Wire {
+    records: std::sync::Mutex<Vec<(String, String, i64)>>,
+    cursor: std::sync::Mutex<i64>,
+}
+
+impl Wire {
+    fn new() -> Self {
+        Self {
+            records: std::sync::Mutex::new(Vec::new()),
+            cursor: std::sync::Mutex::new(0),
+        }
+    }
+
+    /// The records stored so far, as `PulledRecord`s, oldest first.
+    fn stored(&self) -> Vec<crate::lever::client::types::PulledRecord> {
+        self.records
+            .lock()
+            .expect("wire lock")
+            .iter()
+            .map(
+                |(record_id, payload, version)| crate::lever::client::types::PulledRecord {
+                    record_id: record_id.clone(),
+                    payload: payload.clone(),
+                    version: *version,
+                    updated_at: "2026-01-01T00:00:00Z".to_string(),
+                },
+            )
+            .collect()
+    }
+}
+
+/// Mount the wire double's routes on a wiremock server.
+async fn mount_wire(server: &MockServer, wire: std::sync::Arc<Wire>) {
+    let post_wire = std::sync::Arc::clone(&wire);
+    Mock::given(method("POST"))
+        .and(path("/v1/sync/records"))
+        .respond_with(move |request: &wiremock::Request| {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let mut next = 0i64;
+            if let Some(array) = body.as_array() {
+                let mut records = post_wire.records.lock().expect("wire lock");
+                for record in array {
+                    if let (Some(id), Some(payload)) =
+                        (record["record_id"].as_str(), record["payload"].as_str())
+                    {
+                        next += 1;
+                        // A re-push of an existing id REPLACES the record (lever's
+                        // `(user_id, record_id)` primary key), it does not duplicate.
+                        records.retain(|(existing, _, _)| existing != id);
+                        records.push((id.to_string(), payload.to_string(), next));
+                    }
+                }
+            }
+            let mut cursor = post_wire.cursor.lock().expect("wire lock");
+            *cursor += next;
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "records": [] }))
+        })
+        .mount(server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/sync/records"))
+        .respond_with(move |_request: &wiremock::Request| {
+            let records = wire.stored();
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "records": records.iter().map(|r| serde_json::json!({
+                    "record_id": r.record_id,
+                    "payload": r.payload,
+                    "version": r.version,
+                    "updated_at": r.updated_at,
+                })).collect::<Vec<_>>(),
+                "next_cursor": *wire.cursor.lock().expect("wire lock"),
+                "truncated": false,
+            }))
+        })
+        .mount(server)
+        .await;
+}
+
+/// PC A creates a workflow graph, syncs to PC B, deletes an edge and an action (and
+/// replaces the graph), runs `sync_once()` on A then B — and the deleted items vanish
+/// from B and the stage mirrors match.
+#[tokio::test]
+async fn a_local_delete_propagates_as_a_tombstone_to_a_second_db() {
+    let server = MockServer::start().await;
+    let wire = std::sync::Arc::new(Wire::new());
+    mount_wire(&server, std::sync::Arc::clone(&wire)).await;
+
+    let key = test_key();
+    let lever = client(&server);
+    let dir_a = tempfile::TempDir::new().expect("a temp dir for PC A");
+    let dir_b = tempfile::TempDir::new().expect("a temp dir for PC B");
+    let db_a = Db::open(&dir_a.path().join("a.db")).expect("PC A's db opens");
+    let db_b = Db::open(&dir_b.path().join("b.db")).expect("PC B's db opens");
+    const SPACE: &str = "/home/tester/Coding/tombstone-e2e-fixture";
+
+    // ── PC A: create a graph ──────────────────────────────────────────────────
+    let action = db_a
+        .create_workflow_action(SPACE, "sequence", Some("Act"), "{}", None)
+        .expect("PC A creates an action");
+    let edge = db_a
+        .upsert_workflow_edge(
+            SPACE, None, "stage", "todo", "out", "action", &action.id, false, None, "new", None,
+        )
+        .expect("PC A creates an edge");
+    let action_record =
+        crate::storage::workflow_action_record_id(&action.id).expect("the id builds");
+    let edge_record = crate::storage::workflow_edge_record_id(&edge.id).expect("the id builds");
+
+    // PC A seeds (pushes the whole corpus), then PC B cycles (pulls what A pushed).
+    let engine_a = SyncEngine::new(&db_a, &lever, USER, key);
+    engine_a.seed().await.expect("PC A seeds");
+    let engine_b = SyncEngine::new(&db_b, &lever, USER, key);
+    engine_b.sync_once().await.expect("PC B cycles");
+    assert!(
+        db_b.workflow_action_cells_for_sync(&action.id)
+            .expect("the read")
+            .is_some(),
+        "PC B received PC A's action"
+    );
+    assert!(
+        db_b.workflow_edge_cells_for_sync(&edge.id)
+            .expect("the read")
+            .is_some(),
+        "PC B received PC A's edge"
+    );
+
+    // ── PC A: delete the action (which cascades the edge) ─────────────────────
+    db_a.delete_workflow_action(SPACE, &action.id)
+        .expect("PC A deletes the action");
+    // The delete enqueued tombstones; PC A cycles to push them, PC B cycles to pull.
+    engine_a
+        .sync_once()
+        .await
+        .expect("PC A cycles after delete");
+    engine_b
+        .sync_once()
+        .await
+        .expect("PC B cycles after A's delete");
+    assert!(
+        db_b.workflow_action_cells_for_sync(&action.id)
+            .expect("the read")
+            .is_none(),
+        "PC B's action row is GONE — the tombstone deleted it"
+    );
+    assert!(
+        db_b.workflow_edge_cells_for_sync(&edge.id)
+            .expect("the read")
+            .is_none(),
+        "PC B's cascaded edge row is GONE — its own tombstone deleted it"
+    );
+
+    // ── PC A: replace the graph, removing every prior id ──────────────────────
+    let action2 = db_a
+        .create_workflow_action(SPACE, "sequence", Some("Act2"), "{}", None)
+        .expect("PC A creates a second action");
+    db_a.replace_workflow_graph(
+        SPACE,
+        &[crate::storage::WorkflowActionInput {
+            id: Some(action2.id.clone()),
+            kind: "sequence".to_string(),
+            label: Some("Act2".to_string()),
+            config_json: "{}".to_string(),
+            position_x: None,
+            position_y: None,
+        }],
+        &[],
+    )
+    .expect("PC A replaces the graph");
+    engine_a
+        .sync_once()
+        .await
+        .expect("PC A cycles after replace");
+    engine_b
+        .sync_once()
+        .await
+        .expect("PC B cycles after A's replace");
+    assert!(
+        db_b.workflow_action_cells_for_sync(&action2.id)
+            .expect("the read")
+            .is_some(),
+        "PC B received the replacement action"
+    );
+
+    // The tombstone for the first action (removed by the replace) reached PC B too.
+    assert!(
+        db_b.workflow_action_cells_for_sync(&action.id)
+            .expect("the read")
+            .is_none(),
+        "the replace's tombstone for the removed action reached PC B"
+    );
+    let _ = (action_record, edge_record);
 }
