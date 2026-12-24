@@ -45,19 +45,18 @@ use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::middleware::{self, Next};
-use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::sse::{KeepAlive, Sse};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::Value;
-use tokio::sync::broadcast;
 
-use crate::agent::{EventSink, PermissionOutcome, SessionManager};
+use crate::agent::{EventSink, SessionManager};
 use crate::lever::remote::auth::{BearerVerifier, Verification};
-use crate::lever::remote::events::{RemoteEventBus, RemoteEventFrame};
+use crate::lever::remote::events::RemoteEventBus;
 use crate::lever::remote::permission::{DisconnectTracker, RemoteDecision};
+use crate::lever::remote::server_events;
 use crate::storage::Db;
 
 /// The server's shared state, carried through axum's `State` extractor.
@@ -484,6 +483,9 @@ async fn permission(
         // disconnect must still be able to cancel the claimed request.
         Ok(true) => {
             state.tracker.answered(&body.session_id, &request_id);
+            state
+                .bus
+                .answered("permission-request", &body.session_id, &request_id);
             Json(serde_json::json!({ "answered": true })).into_response()
         }
         Ok(false) => bad_request("permission request was not pending"),
@@ -512,7 +514,13 @@ async fn interactive(
         .respond_interactive_request(&body.session_id, &request_id, body.result)
         .await
     {
-        Ok(_) => Json(serde_json::json!({ "answered": true })).into_response(),
+        Ok(true) => {
+            state
+                .bus
+                .answered("interactive-request", &body.session_id, &request_id);
+            Json(serde_json::json!({ "answered": true })).into_response()
+        }
+        Ok(false) => bad_request("interactive request was not pending"),
         Err(e) => bad_request(&e.to_string()),
     }
 }
@@ -543,15 +551,12 @@ async fn events(
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    let receiver = state.bus.subscribe();
+    let (receiver, pending) = state.bus.subscribe_with_pending();
     let stream_ordinal = state.tracker.register_stream();
-    let guard = StreamGuard {
-        tracker: state.tracker.clone(),
-        ordinal: stream_ordinal,
-        sessions: state.sessions.clone(),
-    };
-    let stream = event_stream(
+    let guard = server_events::StreamGuard::new(&state, stream_ordinal);
+    let stream = server_events::event_stream(
         receiver,
+        pending,
         guard,
         state.clone(),
         authorization,
@@ -564,165 +569,6 @@ async fn events(
                 .text("keepalive"),
         )
         .into_response()
-}
-
-/// Holds the R2 state for one SSE stream and fires the disconnect
-/// cancellation when dropped.
-struct StreamGuard {
-    tracker: DisconnectTracker,
-    ordinal: u64,
-    sessions: Arc<SessionManager>,
-}
-
-impl Drop for StreamGuard {
-    fn drop(&mut self) {
-        // R2: the stream is gone. Cancel every request it owned and had not
-        // answered, immediately, through the same path the local UI uses.
-        for (session_id, request_id) in self.tracker.drain(self.ordinal) {
-            let sessions = self.sessions.clone();
-            tokio::spawn(async move {
-                let _ = sessions
-                    .respond_permission(&session_id, &request_id, PermissionOutcome::Cancelled)
-                    .await;
-            });
-        }
-    }
-}
-
-/// The state carried by one controller SSE stream.
-///
-/// `unfold` owns this value for the whole stream. When the stream is dropped —
-/// disconnect, server shutdown, gate closure, or failed re-verification — the
-/// state (and therefore [`StreamGuard`]) is dropped and R2 fires.
-struct EventStreamState {
-    receiver: broadcast::Receiver<RemoteEventFrame>,
-    guard: StreamGuard,
-    state: ServerState,
-    authorization: Option<String>,
-    shutdown: tokio_util::sync::CancellationToken,
-    next_reverify: tokio::time::Instant,
-    next_gate_poll: tokio::time::Instant,
-}
-
-impl EventStreamState {
-    fn new(
-        receiver: broadcast::Receiver<RemoteEventFrame>,
-        guard: StreamGuard,
-        state: ServerState,
-        authorization: Option<String>,
-        shutdown: tokio_util::sync::CancellationToken,
-    ) -> Self {
-        Self {
-            receiver,
-            guard,
-            state,
-            authorization,
-            shutdown,
-            next_reverify: tokio::time::Instant::now() + STREAM_REVERIFY_INTERVAL,
-            next_gate_poll: tokio::time::Instant::now() + STREAM_GATE_POLL_INTERVAL,
-        }
-    }
-
-    /// Wait for the next bus frame, or finish the stream when either lifecycle
-    /// check fails. A lagging bus fails closed: `next_event` returns `None`,
-    /// closing the stream and dropping the R2 guard instead of skipping frames.
-    async fn next_event(&mut self) -> Option<Result<Event, std::convert::Infallible>> {
-        let reverify = tokio::time::sleep_until(self.next_reverify);
-        let gate_poll = tokio::time::sleep_until(self.next_gate_poll);
-        let shutdown = self.shutdown.cancelled();
-        tokio::pin!(reverify);
-        tokio::pin!(gate_poll);
-        tokio::pin!(shutdown);
-        loop {
-            tokio::select! {
-                _ = &mut shutdown => return None,
-                _ = &mut reverify => {
-                    if !self.authorized().await {
-                        return None;
-                    }
-                    self.next_reverify = tokio::time::Instant::now() + STREAM_REVERIFY_INTERVAL;
-                    reverify.as_mut().reset(self.next_reverify);
-                }
-                _ = &mut gate_poll => {
-                    if !(self.state.control_enabled)() {
-                        return None;
-                    }
-                    self.next_gate_poll = tokio::time::Instant::now() + STREAM_GATE_POLL_INTERVAL;
-                    gate_poll.as_mut().reset(self.next_gate_poll);
-                }
-                frame = self.receiver.recv() => {
-                    match frame {
-                        Ok(frame) => {
-                            if frame.kind == "permission-request" {
-                                if let Some((session_id, request_id)) = permission_claim(&frame) {
-                                    self.guard.tracker.claim(
-                                        self.guard.ordinal,
-                                        &session_id,
-                                        &request_id,
-                                    );
-                                }
-                            }
-                            let data = frame.to_wire().to_string();
-                            return Some(Ok(Event::default().data(data)));
-                        }
-                        Err(broadcast::error::RecvError::Lagged(_)) => {
-                            // A controller stream is authoritative, not an observability
-                            // tap: skipped frames can carry permission claims and their
-                            // absence must not leave an unauthorised stream running.
-                            return None;
-                        }
-                        Err(broadcast::error::RecvError::Closed) => return None,
-                    }
-                }
-            }
-        }
-    }
-
-    /// Re-read the gate and verify the original controller bearer. Both halves
-    /// must hold; there is no stale-verifier fallback.
-    async fn authorized(&self) -> bool {
-        if !(self.state.control_enabled)() {
-            return false;
-        }
-        let Some(verifier) = self.state.verifier.as_ref() else {
-            return false;
-        };
-        matches!(
-            verifier.verify(self.authorization.as_deref()).await,
-            Verification::Verified { .. }
-        )
-    }
-}
-
-/// Build the safe, `Unpin` stream used by axum's SSE response.
-fn event_stream(
-    receiver: broadcast::Receiver<RemoteEventFrame>,
-    guard: StreamGuard,
-    state: ServerState,
-    authorization: Option<String>,
-    shutdown: tokio_util::sync::CancellationToken,
-) -> futures_util::stream::BoxStream<'static, Result<Event, std::convert::Infallible>> {
-    let stream_state = EventStreamState::new(receiver, guard, state, authorization, shutdown);
-    futures_util::stream::unfold(stream_state, |mut stream_state| async move {
-        let event = stream_state.next_event().await;
-        event.map(|event| (event, stream_state))
-    })
-    .boxed()
-}
-
-/// Extract the ownership key from a real `permission-request` frame.
-fn permission_claim(frame: &RemoteEventFrame) -> Option<(String, String)> {
-    let session_id = frame
-        .payload
-        .get("sessionId")
-        .and_then(Value::as_str)?
-        .to_string();
-    let request_id = frame
-        .payload
-        .get("requestId")
-        .and_then(Value::as_str)?
-        .to_string();
-    (!session_id.is_empty() && !request_id.is_empty()).then_some((session_id, request_id))
 }
 
 /// The `controlEnabled` gate, polled by every handler.
@@ -769,11 +615,13 @@ fn internal(message: &str) -> axum::response::Response {
 
 #[cfg(test)]
 mod tests {
-    use std::convert::Infallible;
+    use futures_util::StreamExt;
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+    use crate::lever::remote::events::RemoteEventFrame;
+    use crate::lever::remote::server_events;
     use crate::lever::store::LeverCredential;
 
     struct NoopSink;
@@ -806,16 +654,17 @@ mod tests {
 
     fn test_stream(
         state: &ServerState,
-    ) -> futures_util::stream::BoxStream<'static, Result<Event, Infallible>> {
+    ) -> futures_util::stream::BoxStream<
+        'static,
+        Result<axum::response::sse::Event, std::convert::Infallible>,
+    > {
         let tracker = state.tracker.clone();
         let ordinal = tracker.register_stream();
-        let guard = StreamGuard {
-            tracker: tracker.clone(),
-            ordinal,
-            sessions: state.sessions.clone(),
-        };
-        event_stream(
-            state.bus.subscribe(),
+        let guard = server_events::StreamGuard::new(state, ordinal);
+        let (receiver, pending) = state.bus.subscribe_with_pending();
+        server_events::event_stream(
+            receiver,
+            pending,
             guard,
             state.clone(),
             Some("Bearer caller-token".to_string()),
@@ -828,7 +677,6 @@ mod tests {
         let directory = tempfile::tempdir().expect("test directory");
         let enabled = Arc::new(AtomicBool::new(true));
         let state = test_state(directory.path(), None, enabled);
-        let receiver = state.bus.subscribe();
         for index in 0..=256 {
             state
                 .bus
@@ -839,13 +687,11 @@ mod tests {
         }
         let tracker = state.tracker.clone();
         let ordinal = tracker.register_stream();
-        let guard = StreamGuard {
-            tracker: tracker.clone(),
-            ordinal,
-            sessions: state.sessions.clone(),
-        };
-        let mut stream = event_stream(
+        let guard = server_events::StreamGuard::new(&state, ordinal);
+        let (receiver, pending) = state.bus.subscribe_with_pending();
+        let mut stream = server_events::event_stream(
             receiver,
+            pending,
             guard,
             state.clone(),
             Some("Bearer caller-token".to_string()),
@@ -854,6 +700,39 @@ mod tests {
 
         assert!(stream.next().await.is_none(), "a lag closes the stream");
         assert_eq!(tracker.stream_count(), 0, "the R2 guard is dropped");
+    }
+
+    #[tokio::test]
+    async fn sse_replays_a_permission_request_that_predated_the_stream() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let enabled = Arc::new(AtomicBool::new(true));
+        let state = test_state(directory.path(), None, enabled);
+        state.bus.publish(RemoteEventFrame::new(
+            "permission-request",
+            serde_json::json!({ "sessionId": "s1", "requestId": "p1" }),
+        ));
+        let tracker = state.tracker.clone();
+        let ordinal = tracker.register_stream();
+        let guard = server_events::StreamGuard::new(&state, ordinal);
+        let (receiver, pending) = state.bus.subscribe_with_pending();
+        let stream = server_events::event_stream(
+            receiver,
+            pending,
+            guard,
+            state.clone(),
+            Some("Bearer caller-token".to_string()),
+            tracker.stream_shutdown(),
+        );
+
+        let mut body = Sse::new(stream)
+            .into_response()
+            .into_body()
+            .into_data_stream();
+        let data = body.next().await.expect("replayed request").unwrap();
+        let data = String::from_utf8_lossy(&data);
+        assert!(data.contains("permission-request"));
+        assert!(data.contains("p1"));
+        assert_eq!(tracker.drain(ordinal).len(), 1);
     }
 
     #[tokio::test(start_paused = true)]

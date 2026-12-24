@@ -1890,12 +1890,16 @@ describe("the scanner actually reads the tree", () => {
     // SPREADS `vi.importActual` to pin hydration and boot/banner races. NO mocker
     // is REMOVED. ⚠ THE CENSUS IS THE MEASUREMENT, not the arithmetic: the walk
     // was run with the file in place and 101/99 is what it reported.
-    expect(mockers).toHaveLength(101);
+    // And 101 -> 102 (spread 99 -> 100) for the target-scoped resume race:
+    // `src/store/resumeIpc.test.ts` mocks the barrel the documented way and
+    // SPREADS `vi.importActual`. NO mocker is REMOVED. The walk was run with
+    // the file in place and 102/100 is what it reported.
+    expect(mockers).toHaveLength(102);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(99);
+    ).toBe(100);
   });
 });
 

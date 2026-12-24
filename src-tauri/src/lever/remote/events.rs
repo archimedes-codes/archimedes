@@ -14,7 +14,7 @@
 //!   A production tee is bound to [`ActiveTargetState`] so a target switch
 //!   cannot deliver a local event into the target-scoped renderer.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -111,20 +111,44 @@ impl RemoteEventFrame {
 /// A tokio `broadcast` channel of [`RemoteEventFrame`], shared by `Arc`.
 ///
 /// Cloning is cheap (one `Arc`), and every clone can `subscribe()` for its own
-/// receiver. The bus is a BEST-EFFORT tap: a subscriber that is too slow lags and
-/// misses frames rather than blocking the emitter. That is the correct behaviour
-/// for an observability channel — it is not a queue and it never applies
-/// backpressure to the session router.
+/// receiver. The bus is a BEST-EFFORT tap for live frames: a subscriber that is
+/// too slow lags and misses frames rather than blocking the emitter. It also
+/// retains the latest unanswered permission/interactive request per kind and
+/// session so a newly opened controller stream can replay pending questions.
 #[derive(Clone)]
 pub struct RemoteEventBus {
     sender: broadcast::Sender<RemoteEventFrame>,
+    pending_requests: crate::lever::remote::pending_requests::PendingRequestLog,
+    handoff: Arc<Mutex<()>>,
 }
 
 impl RemoteEventBus {
     /// A new bus with the standard capacity.
     pub fn new() -> Self {
         let (sender, _) = broadcast::channel(BUS_CAPACITY);
-        Self { sender }
+        Self {
+            sender,
+            pending_requests: crate::lever::remote::pending_requests::PendingRequestLog::new(),
+            handoff: Arc::new(Mutex::new(())),
+        }
+    }
+
+    fn handoff(&self) -> std::sync::MutexGuard<'_, ()> {
+        // This mutex guards ONE shared resource: the atomic relationship between
+        // the pending snapshot and the live subscription. A panic can leave the
+        // two views disagreeing, so recover neither silently nor partially.
+        self.handoff
+            .lock()
+            .expect("remote event handoff mutex poisoned: atomic snapshot required")
+    }
+
+    /// Publish a frame while the handoff lock is held. The lock makes the
+    /// pending snapshot and the live subscription one atomic operation.
+    fn publish_locked(&self, frame: RemoteEventFrame) -> usize {
+        self.pending_requests.observe(&frame);
+        // `broadcast::Sender::send` fails only when there are no receivers, which
+        // is the normal "nobody listening" state — not an error to propagate.
+        self.sender.send(frame).unwrap_or(0)
     }
 
     /// Publish a frame to every current subscriber, non-blocking.
@@ -133,15 +157,46 @@ impl RemoteEventBus {
     /// subscribed — which is the normal state before a controller bridge exists,
     /// and is NOT an error.
     pub fn publish(&self, frame: RemoteEventFrame) -> usize {
-        // `broadcast::Sender::send` fails only when there are no receivers, which
-        // is the normal "nobody listening" state — not an error to propagate.
-        self.sender.send(frame).unwrap_or(0)
+        // This is the single shared handoff resource. A panic while it is held
+        // can leave a publisher and a subscriber with different snapshots, so
+        // do not silently recover and continue with a partial handoff.
+        let _handoff = self.handoff();
+        self.publish_locked(frame)
     }
 
     /// Subscribe to new frames. The receiver lags (misses frames) rather than
     /// blocking when it falls too far behind.
     pub fn subscribe(&self) -> broadcast::Receiver<RemoteEventFrame> {
         self.sender.subscribe()
+    }
+
+    /// Subscribe to new frames and return the requests pending at this instant.
+    ///
+    /// Subscribe FIRST so a request emitted between the snapshot and this
+    /// receiver cannot be lost. The stream sends the snapshot and then follows
+    /// this receiver; duplicate pending frames are harmless because the request
+    /// id is stable.
+    pub fn subscribe_with_pending(
+        &self,
+    ) -> (broadcast::Receiver<RemoteEventFrame>, Vec<RemoteEventFrame>) {
+        let _handoff = self.handoff();
+        let receiver = self.sender.subscribe();
+        let pending = self.pending_requests.replay();
+        (receiver, pending)
+    }
+
+    /// Forget a request after its answer has been delivered and tell connected
+    /// controllers through the existing kind-agnostic close frame.
+    pub fn answered(&self, kind: &str, session_id: &str, request_id: &str) {
+        // Removing the pending entry and publishing its close frame must be one
+        // handoff, or subscribe_with_pending can replay an already-answered
+        // request between those two operations.
+        let _handoff = self.handoff();
+        self.pending_requests.answered(kind, session_id, request_id);
+        self.publish_locked(RemoteEventFrame::new(
+            "interactive-request-close",
+            serde_json::json!({ "sessionId": session_id, "requestId": request_id }),
+        ));
     }
 
     /// How many receivers are currently subscribed.

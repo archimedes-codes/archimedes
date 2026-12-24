@@ -272,6 +272,33 @@ async fn stop_server(
     }
 }
 
+/// Lever accepts at most eight LAN hints per beat. Prefer the same address
+/// families the controller tries first, retain stable ordering within each
+/// class, and truncate before serializing. Sending every interface address can
+/// make Lever reject the whole beat and close the listener.
+fn bounded_lan_addrs(addrs: Vec<std::net::IpAddr>) -> Vec<std::net::IpAddr> {
+    const MAX_LAN_ADDRS: usize = 8;
+    let mut preferred: Vec<_> = addrs
+        .into_iter()
+        .map(|addr| (super::lan_addrs::lan_addr_preference(&addr), addr))
+        .collect();
+    preferred.sort_by_key(|(preference, _)| *preference);
+    preferred
+        .into_iter()
+        .map(|(_, addr)| addr)
+        .take(MAX_LAN_ADDRS)
+        .collect()
+}
+
+/// Build the current endpoint for one beat. The enumeration is injected so the
+/// wire payload can be tested without depending on this host's interfaces.
+fn beat_endpoint(snapshot: &LanEndpoint, addrs: Vec<std::net::IpAddr>) -> LanEndpoint {
+    LanEndpoint {
+        port: snapshot.port,
+        addrs: bounded_lan_addrs(addrs),
+    }
+}
+
 /// Send the real presence beat, preserving the LAN hints carried by `9ad3f14`.
 ///
 /// THE ADDRESSES ARE RE-ENUMERATED FOR EVERY BEAT, not captured at listener
@@ -285,6 +312,23 @@ async fn beat(
     credential: &LeverCredential,
     tls_pin: super::tls_identity::TlsPin,
 ) -> Result<(), String> {
+    beat_with_addrs(
+        endpoint,
+        credential,
+        tls_pin,
+        super::lan_addrs::local_advertisable_addrs(),
+    )
+    .await
+}
+
+/// Send one beat with an explicit address enumeration. Production supplies the
+/// OS enumeration; tests supply a deterministic set and inspect the wire body.
+async fn beat_with_addrs(
+    endpoint: &Arc<std::sync::Mutex<Option<LanEndpoint>>>,
+    credential: &LeverCredential,
+    tls_pin: super::tls_identity::TlsPin,
+    addrs: Vec<std::net::IpAddr>,
+) -> Result<(), String> {
     let url = Url::parse(&credential.base_url)
         .map_err(|error| format!("invalid lever base URL: {error}"))?;
     let client = LeverClient::new(url, credential.token.clone());
@@ -295,10 +339,7 @@ async fn beat(
     // Re-enumerate the advertisable addresses for THIS beat, keeping the
     // bound port. A network change between beats is picked up on the next
     // beat rather than requiring a remote-control restart.
-    let current = LanEndpoint {
-        port: snapshot.port,
-        addrs: super::lan_addrs::local_advertisable_addrs(),
-    };
+    let current = beat_endpoint(&snapshot, addrs);
     // Publish the refreshed endpoint back so a reader of the shared state
     // sees the current addresses too.
     *endpoint.lock().unwrap_or_else(|p| p.into_inner()) = Some(current.clone());
@@ -328,6 +369,83 @@ mod tests {
     use crate::agent::{EventSink, SessionManager};
     use crate::lever::remote::events::{RemoteEventBus, TeeEventSink};
     use crate::storage::Db;
+
+    #[test]
+    fn beat_addresses_prefer_controller_candidates_before_the_cap() {
+        let addrs = vec![
+            "169.254.1.1".parse().unwrap(),
+            "fd00::1".parse().unwrap(),
+            "192.168.1.20".parse().unwrap(),
+            "10.0.0.2".parse().unwrap(),
+        ];
+        let bounded = bounded_lan_addrs(addrs);
+        assert_eq!(
+            bounded,
+            vec![
+                "192.168.1.20".parse::<std::net::IpAddr>().unwrap(),
+                "10.0.0.2".parse::<std::net::IpAddr>().unwrap(),
+                "fd00::1".parse::<std::net::IpAddr>().unwrap(),
+                "169.254.1.1".parse::<std::net::IpAddr>().unwrap(),
+            ]
+        );
+    }
+
+    #[test]
+    fn beat_addresses_are_capped_at_levers_limit() {
+        let addrs = (0..12)
+            .map(|index| std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, index + 1)))
+            .collect();
+        let bounded = bounded_lan_addrs(addrs);
+        assert_eq!(bounded.len(), 8);
+        assert_eq!(
+            bounded[0],
+            "192.168.1.1".parse::<std::net::IpAddr>().unwrap()
+        );
+        assert_eq!(
+            bounded[7],
+            "192.168.1.8".parse::<std::net::IpAddr>().unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn beat_sends_at_most_eight_preferred_lan_addresses() {
+        let lever = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/v1/control/beat"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "expires_at": "2026-12-24T00:00:00Z",
+                "will": "offline"
+            })))
+            .expect(1)
+            .mount(&lever)
+            .await;
+
+        let endpoint = Arc::new(std::sync::Mutex::new(Some(LanEndpoint {
+            port: 43210,
+            addrs: Vec::new(),
+        })));
+        let identity =
+            super::super::tls_identity::TlsIdentity::generate().expect("test TLS identity");
+        let credential = credential(&lever, "token");
+        let addrs = (0..12)
+            .map(|index| std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, index + 1)))
+            .collect();
+
+        beat_with_addrs(&endpoint, &credential, identity.pin(), addrs)
+            .await
+            .expect("bounded beat is accepted");
+
+        let requests = lever.received_requests().await.expect("recorded beat");
+        assert_eq!(requests.len(), 1);
+        let body: serde_json::Value =
+            serde_json::from_slice(&requests[0].body).expect("beat JSON body");
+        let lan_addrs = body["lan_addrs"].as_array().expect("LAN address payload");
+        assert_eq!(lan_addrs.len(), 8);
+        assert_eq!(lan_addrs[0], "192.168.1.1:43210");
+        assert_eq!(lan_addrs[7], "192.168.1.8:43210");
+        assert!(lan_addrs.iter().all(|address| address.as_str().is_some()));
+        lever.verify().await;
+    }
 
     struct NoopSink;
 

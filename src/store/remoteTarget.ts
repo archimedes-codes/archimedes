@@ -26,6 +26,13 @@ import { useModelCatalog } from "./modelCatalog";
 import { useAppBoot, invalidateAppBoot } from "./appBoot";
 import { resetTaskLaunchInFlight } from "./taskLaunch";
 import type { StoreApi } from "zustand";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+  nextTargetGeneration,
+} from "./targetGeneration";
+
+export { currentTargetGeneration };
 
 /**
  * THE ACTIVE TARGET, and the orchestration that moves between Local and a
@@ -174,23 +181,7 @@ async function resetTargetScopedStores(): Promise<boolean | null> {
   return booted;
 }
 
-/** A monotonic operation token. Every switch/hydrate response checks it before
- *  painting, so a late IPC response cannot overwrite a newer target or reset. */
-let targetGeneration = 0;
-
-function nextTargetGeneration(): number {
-  targetGeneration += 1;
-  return targetGeneration;
-}
-
-function isCurrentTargetGeneration(generation: number): boolean {
-  return generation === targetGeneration;
-}
-
 /** Read the current target-operation generation for App's stale-boot guard. */
-export function currentTargetGeneration(): number {
-  return targetGeneration;
-}
 
 function targetDeviceId(target: ActiveTarget): string | null {
   return target.kind === "remote" ? target.deviceId : null;

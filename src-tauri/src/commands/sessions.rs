@@ -15,6 +15,7 @@ use crate::agent::{
     StopReason,
 };
 use crate::lever::remote::controller::ActiveTargetState;
+use crate::lever::remote::events::RemoteEventBus;
 
 /// `EventSink` backed by `AppHandle::emit`.
 ///
@@ -177,6 +178,7 @@ pub async fn close_session(
 pub async fn respond_permission(
     state: State<'_, Arc<SessionManager>>,
     active: State<'_, Arc<ActiveTargetState>>,
+    bus: State<'_, Arc<RemoteEventBus>>,
     session_id: String,
     request_id: String,
     outcome: PermissionOutcome,
@@ -223,6 +225,8 @@ pub async fn respond_permission(
         eprintln!(
             "respond_permission: no pending entry for session {session_id} request {request_id}"
         );
+    } else {
+        bus.answered("permission-request", &session_id, &request_id);
     }
     Ok(())
 }
@@ -244,6 +248,7 @@ pub async fn respond_permission(
 pub async fn respond_interactive_request(
     state: State<'_, Arc<SessionManager>>,
     active: State<'_, Arc<ActiveTargetState>>,
+    bus: State<'_, Arc<RemoteEventBus>>,
     session_id: String,
     request_id: String,
     result: Value,
@@ -268,6 +273,8 @@ pub async fn respond_interactive_request(
     )?;
     if !hit {
         eprintln!("respond_interactive_request: no pending entry for session {session_id} request {request_id}");
+    } else {
+        bus.answered("interactive-request", &session_id, &request_id);
     }
     Ok(())
 }

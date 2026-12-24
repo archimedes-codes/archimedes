@@ -92,6 +92,36 @@ pub fn is_advertisable(addr: IpAddr) -> bool {
     }
 }
 
+/// Preference used when a beat must fit Lever's eight-address limit.
+///
+/// RFC1918 IPv4 addresses are the most useful general LAN hints, followed by
+/// IPv6 ULA and then link-local addresses. The order matches the controller's
+/// candidate order, so a bounded beat does not hide the addresses a controller
+/// would try first behind less useful link-local interfaces.
+pub fn lan_addr_preference(addr: &IpAddr) -> u8 {
+    match addr {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            if o[0] == 10
+                || (o[0] == 172 && (16..=31).contains(&o[1]))
+                || (o[0] == 192 && o[1] == 168)
+            {
+                0
+            } else {
+                2
+            }
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            if s[0] & 0xfe00 == 0xfc00 {
+                1
+            } else {
+                2
+            }
+        }
+    }
+}
+
 /// Enumerate this host's advertisable interface addresses.
 ///
 /// Returns every local address that [`is_advertisable`] accepts, deduplicated

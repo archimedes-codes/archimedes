@@ -58,10 +58,12 @@ pub mod auth;
 pub mod controller;
 pub mod events;
 pub mod lan_addrs;
+pub mod pending_requests;
 pub mod permission;
 pub mod pinned_client;
 pub mod presence_loop;
 pub mod server;
+pub mod server_events;
 pub mod tls_identity;
 pub mod tls_listener;
 
