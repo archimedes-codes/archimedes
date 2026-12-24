@@ -189,6 +189,7 @@ impl SessionManager {
                 &model.id,
                 thinking_level.as_deref(),
                 None,
+                &settings.enabled_tools,
                 Arc::clone(sink),
                 self.driver.db.clone(),
             )
@@ -286,6 +287,7 @@ impl SessionManager {
                 error: format!("no models available for external harness '{harness_id}'"),
             })?;
 
+        let enabled_tools = load_settings(&self.config_dir).enabled_tools;
         let started = self
             .acp_manager
             .start_session(
@@ -295,6 +297,7 @@ impl SessionManager {
                 &model.id,
                 thinking_level.as_deref(),
                 binding.external_session_id.as_deref(),
+                &enabled_tools,
                 Arc::clone(sink),
                 Some(Arc::clone(db)),
             )

@@ -17,9 +17,9 @@ use tokio::sync::{mpsc, oneshot, Mutex as AsyncMutex};
 use crate::agent::childproc::command as childproc_command;
 
 use super::protocol::{
-    parse_inbound_line, AcpContentBlock, ClientInfo, InboundJsonRpc, InitializeParams,
-    InitializeResult, JsonRpcError, JsonRpcNotification, JsonRpcOutboundResponse, JsonRpcRequest,
-    SessionCancelParams, SessionCloseParams, SessionLoadParams, SessionLoadResult,
+    parse_inbound_line, AcpContentBlock, AcpMcpServer, ClientInfo, InboundJsonRpc,
+    InitializeParams, InitializeResult, JsonRpcError, JsonRpcNotification, JsonRpcOutboundResponse,
+    JsonRpcRequest, SessionCancelParams, SessionCloseParams, SessionLoadParams, SessionLoadResult,
     SessionNewParams, SessionNewResult, SessionPromptParams, SessionPromptResult,
     SessionSetConfigOptionParams, SessionSetConfigOptionResult, ACP_PROTOCOL_VERSION,
 };
@@ -337,25 +337,31 @@ impl AcpClient {
         self.request("initialize", &params).await
     }
 
-    /// Create a new ACP session rooted at `cwd`.
-    pub async fn session_new(&self, cwd: &Path) -> Result<SessionNewResult, AcpError> {
+    /// Create a new ACP session rooted at `cwd`, attaching any `mcp_servers`.
+    pub async fn session_new(
+        &self,
+        cwd: &Path,
+        mcp_servers: Vec<AcpMcpServer>,
+    ) -> Result<SessionNewResult, AcpError> {
         let params = SessionNewParams {
             cwd: cwd.to_string_lossy().to_string(),
-            mcp_servers: Vec::new(),
+            mcp_servers,
         };
         self.request("session/new", &params).await
     }
 
-    /// Resume an existing ACP session by its `external_session_id`.
+    /// Resume an existing ACP session by its `external_session_id`, attaching any
+    /// `mcp_servers`.
     pub async fn session_load(
         &self,
         session_id: &str,
         cwd: &Path,
+        mcp_servers: Vec<AcpMcpServer>,
     ) -> Result<SessionLoadResult, AcpError> {
         let params = SessionLoadParams {
             session_id: session_id.to_string(),
             cwd: cwd.to_string_lossy().to_string(),
-            mcp_servers: Vec::new(),
+            mcp_servers,
         };
         self.request("session/load", &params).await
     }
@@ -485,7 +491,8 @@ mod tests {
                     "protocolVersion": 1,
                     "agentCapabilities": {
                         "loadSession": true,
-                        "promptCapabilities": { "image": true }
+                        "promptCapabilities": { "image": true },
+                        "mcpCapabilities": { "http": true }
                     },
                     "agentInfo": { "name": "FakeACP", "version": "0.1" }
                 }
@@ -499,6 +506,12 @@ mod tests {
             let line = lines.next_line().await.unwrap().unwrap();
             let req: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(req["method"], "session/new");
+            assert_eq!(req["params"]["mcpServers"][0]["type"], "http");
+            assert_eq!(req["params"]["mcpServers"][0]["name"], "archimedes");
+            assert_eq!(
+                req["params"]["mcpServers"][0]["url"],
+                "http://127.0.0.1:9999/mcp"
+            );
             let id = req["id"].as_u64().unwrap();
             let resp = json!({
                 "jsonrpc": "2.0",
@@ -579,8 +592,19 @@ mod tests {
         assert_eq!(init.protocol_version, 1);
         assert!(init.agent_capabilities.load_session);
         assert!(init.agent_capabilities.prompt_capabilities.image);
+        assert!(init.agent_capabilities.mcp_capabilities.http);
 
-        let created = client.session_new(Path::new("/tmp")).await.unwrap();
+        let created = client
+            .session_new(
+                Path::new("/tmp"),
+                vec![AcpMcpServer::Http {
+                    name: "archimedes".to_string(),
+                    url: "http://127.0.0.1:9999/mcp".to_string(),
+                    headers: vec![],
+                }],
+            )
+            .await
+            .unwrap();
         assert_eq!(created.session_id, "ext-sess-1");
         assert_eq!(created.config_options.len(), 1);
 

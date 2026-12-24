@@ -50,7 +50,10 @@ pub async fn probe_acp_harness(
 
     let probe = async {
         client.initialize().await.map_err(|e| e.to_string())?;
-        let created = client.session_new(&cwd).await.map_err(|e| e.to_string())?;
+        let created = client
+            .session_new(&cwd, Vec::new())
+            .await
+            .map_err(|e| e.to_string())?;
         let models = extract_discovered_models(&created);
         client.close_and_kill(Some(&created.session_id)).await;
         Ok::<Vec<DiscoveredAcpModel>, String>(models)
