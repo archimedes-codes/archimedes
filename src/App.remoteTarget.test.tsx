@@ -92,8 +92,10 @@ const target: RemoteTargetSummary = {
   deviceId: "dev-1",
   name: "Workstation",
   lanAddrs: ["192.168.1.20:43210"],
-  will: "online",
-  expiresAt: "2026-12-23T20:00:00Z",
+  // `will` is the disappearance declaration, not a liveness signal.
+  will: "offline",
+  // A lease far in the future: the target is live.
+  expiresAt: "2999-12-23T20:00:00Z",
   isSelf: false,
 };
 

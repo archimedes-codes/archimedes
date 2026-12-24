@@ -223,38 +223,59 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
     // one must not invalidate that switch's generation and strand `switching`.
     if (get().switching) return null;
     const generation = nextTargetGeneration();
+    // The active target and the discoverable list are INDEPENDENT reads.
+    // `remoteListTargets()` rejects when the install is unpaired or Lever is
+    // unreachable; that must never block the active-target read, or a paired
+    // install that cannot reach Lever would hydrate `null` and the app would
+    // skip its local boot entirely. Read the active target first, then let
+    // discovery fail on its own (the cached `targets` list stays as the
+    // dropdown's backstop).
+    let info;
     try {
-      const [info, list] = await Promise.all([
-        remoteGetActiveTarget(),
-        remoteListTargets(),
-      ]);
-      if (!isCurrentTargetGeneration(generation)) return null;
-      const activeTarget = activeTargetFromInfo(info);
-      const changed =
-        activeTarget.kind !== get().activeTarget.kind ||
-        targetDeviceId(activeTarget) !== targetDeviceId(get().activeTarget);
-      if (get().switching) {
-        return null;
-      }
-      set({ activeTarget, targets: list.targets, error: null });
-      // App re-runs its ordinary boot fetch after hydration. Reset the
-      // target-scoped stores here so the old target's rows cannot paint while
-      // that fetch is in flight; do not persist Rust's state ourselves.
-      if (activeTarget.kind === "remote" || changed) {
-        invalidateAppBoot();
-        resetTaskLaunchInFlight();
-        raiseReadyFence();
-        for (const store of TARGET_SCOPED_STORES) {
-          store.setState(store.getInitialState(), true);
-        }
-      }
-      return generation;
+      info = await remoteGetActiveTarget();
     } catch (err) {
       if (isCurrentTargetGeneration(generation)) {
         set({ error: describeIpcError(err) });
       }
       return null;
     }
+    if (!isCurrentTargetGeneration(generation)) return null;
+    let activeTarget: ActiveTarget;
+    try {
+      activeTarget = activeTargetFromInfo(info);
+    } catch (err) {
+      if (isCurrentTargetGeneration(generation)) {
+        set({ error: describeIpcError(err) });
+      }
+      return null;
+    }
+    const changed =
+      activeTarget.kind !== get().activeTarget.kind ||
+      targetDeviceId(activeTarget) !== targetDeviceId(get().activeTarget);
+    if (get().switching) {
+      return null;
+    }
+    let list: { targets: RemoteTargetSummary[] } = { targets: get().targets };
+    try {
+      list = await remoteListTargets();
+    } catch {
+      // Discovery failed (unpaired or Lever unreachable): keep the cached
+      // list. This is a non-fatal degradation, not a hydration failure.
+    }
+    if (!isCurrentTargetGeneration(generation)) return null;
+    set({ activeTarget, targets: list.targets, error: null });
+    // App re-runs its ordinary boot fetch after hydration. Reset the
+    // target-scoped stores here so the old target's rows cannot paint while
+    // that fetch is in flight; do not persist Rust's state ourselves.
+    if (activeTarget.kind === "remote" || changed) {
+      invalidateAppBoot();
+      resetTaskLaunchInFlight();
+      raiseReadyFence();
+      for (const store of TARGET_SCOPED_STORES) {
+        store.setState(store.getInitialState(), true);
+      }
+    }
+    return generation;
   },
 
   handleDisconnected: async (deviceId) => {

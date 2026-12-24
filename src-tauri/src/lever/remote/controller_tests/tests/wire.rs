@@ -2,9 +2,36 @@
 
 use serde_json::json;
 
-use super::super::{parse_sse_event, summary_from_control_target, RemoteTargetSummary};
+use super::super::{
+    find_double_newline, parse_sse_event, summary_from_control_target, RemoteTargetSummary,
+};
 use crate::lever::client::control::ControlTarget;
 use crate::lever::remote::events::RemoteEventFrame;
+
+/// The byte-level delimiter scan must find `\n\n` at the right offset, including
+/// when a multi-byte UTF-8 character sits immediately before the delimiter —
+/// the scan operates on BYTES so a delimiter is never confused with part of a
+/// character, which is exactly the corruption the per-chunk `from_utf8_lossy`
+/// reader introduced.
+#[test]
+fn find_double_newline_locates_the_delimiter_in_raw_bytes() {
+    assert_eq!(find_double_newline(b"data: x\n\n"), Some(7));
+    assert_eq!(find_double_newline(b"no delimiter here"), None);
+    // A multi-byte character (é = 0xC3 0xA9) directly before the delimiter.
+    let mut buf = b"data: caf".to_vec();
+    buf.extend_from_slice("é".as_bytes());
+    buf.extend_from_slice(b"\n\n");
+    let pos = find_double_newline(&buf).expect("delimiter present");
+    assert_eq!(&buf[pos..], b"\n\n");
+    // The bytes before the delimiter are exactly the event block, character
+    // intact — no replacement characters.
+    let event = String::from_utf8_lossy(&buf[..pos]);
+    assert!(
+        event.contains('é'),
+        "the character survives intact: {event:?}"
+    );
+    assert!(!event.contains('\u{FFFD}'), "no replacement characters");
+}
 
 #[test]
 fn parse_sse_event_extracts_a_frame_from_data_line() {

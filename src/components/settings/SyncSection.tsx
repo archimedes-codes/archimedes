@@ -246,9 +246,11 @@ function ControlCard({
                 {!lever.controlEnabled && <SettingsBadge>Off</SettingsBadge>}
               </div>
               <MutedCaption as="p" className="mt-1">
-                Opens this device&apos;s remote event stream and control routes on the
-                lever deployment. Local only: it is not synced to other devices and
-                does not change what gets synced. Off by default.
+                Opens an HTTP listener on this computer&apos;s network
+                interfaces: other devices on the LAN can reach this computer&apos;s
+                remote event stream and control routes, and access requires a
+                same-user credential. Local only: it is not synced to other
+                devices and does not change what gets synced. Off by default.
               </MutedCaption>
             </div>
             <Switch

@@ -194,6 +194,14 @@ thiserror = "2"
 # (default features off) avoids a system-OpenSSL build dependency;
 # `stream` provides `bytes_stream`, `json` the request body.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+# `socket2` (already in `Cargo.lock` at 0.6.5 as a transitive dep — no new
+# package enters the graph): the Target LAN server binds a DUAL-STACK socket
+# (IPv6 wildcard with `IPV6_V6ONLY` off) so one listener accepts both IPv4 and
+# IPv6 connections, matching the address families the presence beat
+# advertises. std's `TcpListener` cannot clear `IPV6_V6ONLY`, so the explicit
+# socket is required; the IPv4-only fallback covers platforms that refuse the
+# dual-stack bind.
+socket2 = "0.6"
 # `url` (already a transitive `reqwest` dep — no new crate): parsing the
 # base URL's PATH for the Anthropic-wire `/v1` normalization (ADR 0024 —
 # mirroring ZCode's `normalizeAnthropicBaseURL`, which operates on the

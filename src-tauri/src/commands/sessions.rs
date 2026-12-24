@@ -110,8 +110,13 @@ pub async fn send_prompt(
             });
         }
         let body = serde_json::json!({ "sessionId": session_id, "text": text });
+        // The prompt route awaits the whole agent turn — routinely longer
+        // than the short-route 30 s timeout — so it uses the no-total-timeout
+        // variant. A 30 s cutoff here would fail the controller while the
+        // target is still working and the renderer would unlock the composer
+        // over a live turn.
         let value = controller
-            .post_json("/remote/v1/sessions/prompt", &body)
+            .post_json_long("/remote/v1/sessions/prompt", &body)
             .await
             .map_err(crate::agent::SessionError::Io)?;
         let reason: String = value

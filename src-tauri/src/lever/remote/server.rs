@@ -155,18 +155,47 @@ async fn authenticate_and_gate(
     }
 }
 
-/// Bind `0.0.0.0:0`, serve `router`, and shut down gracefully on `shutdown`.
+/// Bind a dual-stack listener, serve `router`, and shut down gracefully on
+/// `shutdown`.
 ///
-/// Returns the bound [`LanEndpoint`](super::lan_addrs::LanEndpoint) so the
-/// presence loop can put the port and addresses in its beat, and a
+/// Tries an IPv6 wildcard socket with `IPV6_V6ONLY` off, accepting BOTH IPv4
+/// and IPv6 on one socket — matching the families the beat advertises. The old
+/// `0.0.0.0` IPv4-only bind advertised IPv6 ULA addresses no socket accepted.
+/// Falls back to the IPv4 wildcard (and IPv4-only advertisement) where the
+/// platform refuses the dual-stack bind.
+///
+/// Returns the bound [`LanEndpoint`](super::lan_addrs::LanEndpoint) and a
 /// [`tokio::task::JoinHandle`] that resolves when the server has stopped.
 pub async fn serve(
     state: ServerState,
     shutdown: tokio_util::sync::CancellationToken,
 ) -> Result<(super::lan_addrs::LanEndpoint, tokio::task::JoinHandle<()>), std::io::Error> {
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await?;
+    use socket2::{Domain, Protocol, Socket, Type};
+
+    // Dual-stack first; IPv4-only fallback where the platform refuses it.
+    let (listener, dual_stack): (tokio::net::TcpListener, bool) =
+        match Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP)) {
+            Ok(socket) => {
+                let _ = socket.set_only_v6(false);
+                let bind_addr: std::net::SocketAddr = "[::]:0".parse().unwrap();
+                if socket.bind(&bind_addr.into()).is_ok() && socket.listen(128).is_ok() {
+                    socket.set_nonblocking(true).expect("socket nonblocking");
+                    let std_listener: std::net::TcpListener = socket.into();
+                    let listener = tokio::net::TcpListener::from_std(std_listener)
+                        .expect("listener into tokio");
+                    (listener, true)
+                } else {
+                    (tokio::net::TcpListener::bind("0.0.0.0:0").await?, false)
+                }
+            }
+            Err(_) => (tokio::net::TcpListener::bind("0.0.0.0:0").await?, false),
+        };
     let port = listener.local_addr()?.port();
-    let addrs = super::lan_addrs::local_advertisable_addrs();
+    // Advertise only the families the listener can actually serve.
+    let addrs: Vec<std::net::IpAddr> = super::lan_addrs::local_advertisable_addrs()
+        .into_iter()
+        .filter(|addr| dual_stack || addr.is_ipv4())
+        .collect();
     let endpoint = super::lan_addrs::LanEndpoint { port, addrs };
     let app = router(state.clone());
     let tracker = state.tracker.clone();
@@ -210,7 +239,11 @@ async fn sessions(
 
 #[derive(Debug, Deserialize)]
 struct SessionsQuery {
-    #[serde(default)]
+    // The controller proxy sends the camelCase wire spelling
+    // (`includeArchived=true`); serde must alias it onto the snake_case field
+    // or the key is silently ignored and the field defaults to `false`, which
+    // would drop archived sessions from the remote boot.
+    #[serde(default, alias = "includeArchived")]
     include_archived: bool,
 }
 

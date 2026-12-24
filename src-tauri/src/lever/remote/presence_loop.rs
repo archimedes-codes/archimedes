@@ -258,6 +258,13 @@ async fn stop_server(
 }
 
 /// Send the real presence beat, preserving the LAN hints carried by `9ad3f14`.
+///
+/// THE ADDRESSES ARE RE-ENUMERATED FOR EVERY BEAT, not captured at listener
+/// start. The bound PORT stays fixed (the listener owns it), but the interface
+/// addresses are read fresh from the OS on each beat: an app that starts
+/// before Wi-Fi connects, or a laptop that changes networks, would otherwise
+/// keep publishing an empty or stale address list indefinitely, and other
+/// devices could not reach the target until remote control was restarted.
 async fn beat(
     endpoint: &Arc<std::sync::Mutex<Option<LanEndpoint>>>,
     credential: &LeverCredential,
@@ -265,11 +272,21 @@ async fn beat(
     let url = Url::parse(&credential.base_url)
         .map_err(|error| format!("invalid lever base URL: {error}"))?;
     let client = LeverClient::new(url, credential.token.clone());
-    let endpoint = endpoint.lock().unwrap_or_else(|p| p.into_inner()).clone();
-    let Some(endpoint) = endpoint else {
+    let snapshot = endpoint.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let Some(snapshot) = snapshot else {
         return Err("listener endpoint is not available".to_string());
     };
-    let lan_addrs = endpoint.lan_addrs_payload();
+    // Re-enumerate the advertisable addresses for THIS beat, keeping the
+    // bound port. A network change between beats is picked up on the next
+    // beat rather than requiring a remote-control restart.
+    let current = LanEndpoint {
+        port: snapshot.port,
+        addrs: super::lan_addrs::local_advertisable_addrs(),
+    };
+    // Publish the refreshed endpoint back so a reader of the shared state
+    // sees the current addresses too.
+    *endpoint.lock().unwrap_or_else(|p| p.into_inner()) = Some(current.clone());
+    let lan_addrs = current.lan_addrs_payload();
     debuglog::log(&format!(
         "lever remote: beat (will=offline, lan_addrs={:?})",
         lan_addrs

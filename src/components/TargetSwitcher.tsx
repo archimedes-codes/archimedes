@@ -30,10 +30,14 @@ import { cn } from "./lib/utils";
  * hide one that just appeared). The fetch failure degrades to the cached list,
  * never to an empty menu that looks like "no targets paired".
  *
- * THE LIST holds "This PC (Local)" plus the online paired targets. Online is
- * `will !== "offline"` — the presence beat's own vocabulary — and each row
- * carries a LAN reachability indicator: a `Wifi` glyph when the summary has at
- * least one `lanAddrs` entry (the connect dial has something to dial) and a
+ * THE LIST holds "This PC (Local)" plus the live paired targets. Liveness is
+ * the PRESENCE LEASE, not the beat's `will`: `will` declares what a target's
+ * disappearance means (`offline`/`busy`/`shutdown`) and this implementation
+ * beats with `will: "offline"` on every tick, so filtering on it would hide
+ * every healthy target. A target whose lease (`expiresAt`) has not yet passed
+ * is live; one whose lease has lapsed is not offered. Each row carries a LAN
+ * reachability indicator: a `Wifi` glyph when the summary has at least one
+ * `lanAddrs` entry (the connect dial has something to dial) and a
  * `WifiOff` glyph when it does not. The indicator is informational; the row is
  * still selectable, because Rust's dial re-resolves candidates itself.
  *
@@ -84,7 +88,13 @@ export default function TargetSwitcher() {
   }, [open, switching]);
 
   const shown = freshTargets ?? targets;
-  const online = shown.filter((t) => t.will !== "offline" && !t.isSelf);
+  // Liveness = the presence lease has not lapsed. `will` is the beat's
+  // disappearance declaration (this implementation always beats
+  // `will: "offline"`), so it must NOT be used as a liveness filter.
+  const now = Date.now();
+  const online = shown.filter(
+    (t) => !t.isSelf && (!t.expiresAt || Date.parse(t.expiresAt) > now),
+  );
   const isRemote = activeTarget.kind === "remote";
 
   return (

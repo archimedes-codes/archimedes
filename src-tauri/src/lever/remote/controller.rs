@@ -705,11 +705,45 @@ impl RemoteController {
     ///
     /// Used by the command proxy for the write routes (`/remote/v1/sessions/*`,
     /// `/remote/v1/permissions/{id}`, `/remote/v1/interactive/{id}`).
+    ///
+    /// The 30 s total timeout fits the short routes (start, close, cancel,
+    /// permission answers, config). It does NOT fit `/remote/v1/sessions/prompt`:
+    /// that route awaits the whole agent turn, which routinely exceeds 30 s
+    /// (and a permission question left open for 30 s would otherwise fail the
+    /// controller while work is still active on the target). Such routes use
+    /// [`post_json_long`](Self::post_json_long), which carries no total
+    /// timeout — only the transport's own connect timeout.
     pub async fn post_json(&self, path: &str, body: &Value) -> Result<Value, String> {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| format!("remote: could not build client: {e}"))?;
+        self.post_json_with(&client, path, body).await
+    }
+
+    /// A POST to a target route that waits for a LONG-RUNNING operation (the
+    /// prompt route: the response arrives only when the agent turn ends).
+    ///
+    /// Deliberately NO total `.timeout()`: a total timeout would kill the
+    /// request while the target is still working, leaving the renderer to mark
+    /// the turn complete and unlock the composer while the turn is live. The
+    /// client keeps reqwest's default connect timeout; the stream/SSE path
+    /// ([`connect`]) follows the same no-total-timeout policy for a
+    /// long-lived response.
+    pub async fn post_json_long(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let client = reqwest::Client::builder()
+            .build()
+            .map_err(|e| format!("remote: could not build client: {e}"))?;
+        self.post_json_with(&client, path, body).await
+    }
+
+    /// The shared POST body: send `body` as JSON and return the parsed reply.
+    async fn post_json_with(
+        &self,
+        client: &reqwest::Client,
+        path: &str,
+        body: &Value,
+    ) -> Result<Value, String> {
         let url = self
             .base_url
             .join(path)
@@ -797,11 +831,25 @@ fn order_candidates(addrs: &[String]) -> Vec<String> {
     rfc1918
 }
 
+/// The maximum bytes buffered for ONE incomplete SSE event before the stream
+/// is closed. A well-formed frame is a few hundred bytes at most; a faulty or
+/// hostile target that never emits the blank-line delimiter would otherwise
+/// grow this buffer for the lifetime of the stream and exhaust memory.
+pub const SSE_MAX_EVENT_BYTES: usize = 64 * 1024;
+
 /// Read the SSE stream to the end, forwarding every frame through
 /// `emit_local_only`. On drop/error, ask the state to mark this exact
 /// connection disconnected. The reader does not emit directly: only the
 /// Remote-to-Local transition in `ActiveTargetState` does, so an explicit
 /// disconnect and a natural EOF cannot both emit the event.
+///
+/// BYTES ARE BUFFERED, NOT DECODED PER CHUNK. TCP chunks can end partway
+/// through a multi-byte UTF-8 character; decoding each chunk separately with
+/// `from_utf8_lossy` would insert replacement characters and corrupt streamed
+/// text and paths. The raw bytes accumulate until a complete event (delimited
+/// by a blank line) is available, and only THEN is the event decoded. The
+/// incomplete-event buffer is capped at [`SSE_MAX_EVENT_BYTES`]: exceeding it
+/// closes the stream rather than letting memory grow without bound.
 async fn read_sse_stream(
     response: reqwest::Response,
     sink: Arc<TeeEventSink>,
@@ -812,20 +860,27 @@ async fn read_sse_stream(
 ) {
     use futures_util::StreamExt;
 
-    let mut buffer = String::new();
+    let mut buffer: Vec<u8> = Vec::new();
     let mut stream = response.bytes_stream();
     let mut reason = String::from("stream ended");
     while let Some(chunk) = stream.next().await {
         match chunk {
             Ok(bytes) => {
-                buffer.push_str(&String::from_utf8_lossy(&bytes));
+                buffer.extend_from_slice(&bytes);
                 // Parse complete SSE events (delimited by a blank line).
-                while let Some(pos) = buffer.find("\n\n") {
-                    let event = buffer[..pos].to_string();
-                    buffer = buffer[pos + 2..].to_string();
+                // Decode each COMPLETE event only — never a partial chunk.
+                while let Some(pos) = find_double_newline(&buffer) {
+                    let event_bytes: Vec<u8> = buffer.drain(..pos + 2).collect();
+                    let event = String::from_utf8_lossy(&event_bytes[..pos]).into_owned();
                     if let Some(frame) = parse_sse_event(&event) {
                         sink.emit_local_only(&frame.kind, frame.payload);
                     }
+                }
+                if buffer.len() > SSE_MAX_EVENT_BYTES {
+                    reason = format!(
+                        "stream error: incomplete event exceeds {SSE_MAX_EVENT_BYTES} bytes"
+                    );
+                    break;
                 }
             }
             Err(e) => {
@@ -844,6 +899,13 @@ async fn read_sse_stream(
     debuglog::log(&format!(
         "lever remote: SSE stream to {device_id} closed ({reason})"
     ));
+}
+
+/// Find the first SSE event delimiter (`\n\n`) in a raw byte buffer, returning
+/// the byte offset of the delimiter's start. Works on bytes so a delimiter is
+/// never split across a multi-byte character boundary.
+fn find_double_newline(buffer: &[u8]) -> Option<usize> {
+    buffer.windows(2).position(|window| window == b"\n\n")
 }
 
 /// Parse one SSE event block into a [`RemoteEventFrame`], if it carries a
