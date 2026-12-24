@@ -1875,13 +1875,17 @@ describe("the scanner actually reads the tree", () => {
     // `remoteDisconnect` wrappers it drives are exactly the calls a real
     // `invoke` would reject in jsdom. NO mocker is REMOVED. ⚠ THE CENSUS IS THE
     // MEASUREMENT, not the arithmetic: the walk was run with the file in place
-    // and 100/98 is what it reported.
-    expect(mockers).toHaveLength(100);
+    // And 100 -> 101 (spread 98 -> 99) for the final target-state review:
+    // `src/App.remoteTarget.test.tsx` mocks the barrel the documented way and
+    // SPREADS `vi.importActual` to pin hydration and boot/banner races. NO mocker
+    // is REMOVED. ⚠ THE CENSUS IS THE MEASUREMENT, not the arithmetic: the walk
+    // was run with the file in place and 101/99 is what it reported.
+    expect(mockers).toHaveLength(101);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(98);
+    ).toBe(99);
   });
 });
 

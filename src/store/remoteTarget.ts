@@ -83,13 +83,17 @@ export interface RemoteTargetState {
   switchKind: "remote" | "local" | null;
   /** Device whose replacement connect is in flight, if any. */
   connectingDeviceId: string | null;
+  /** Monotonic nonce for user-initiated switches; forced disconnect fallbacks
+   *  leave it unchanged so their own notice can be recorded. */
+  switchNonce: number;
   /** `describeIpcError(err)` for the last failed switch or fetch, or `null`. */
   error: string | null;
 
   /** Re-read the active target and the discoverable list from Rust.
-   *  A target change also resets target-scoped stores; App performs the boot
-   *  re-seed afterwards so there is only one boot fetch per hydration. */
-  hydrate: () => Promise<void>;
+   *  Resolves to the target generation that completed hydration, or `null`
+   *  when hydration failed or was superseded. App uses the generation to
+   *  prevent a stale hydration from starting a boot against a newer switch. */
+  hydrate: () => Promise<number | null>;
   /** Connect to a paired target, then reset every target-scoped store. */
   switchToRemote: (target: RemoteTargetSummary) => Promise<void>;
   /** Disconnect back to Local, then reset every target-scoped store.
@@ -178,6 +182,11 @@ function isCurrentTargetGeneration(generation: number): boolean {
   return generation === targetGeneration;
 }
 
+/** Read the current target-operation generation for App's stale-boot guard. */
+export function currentTargetGeneration(): number {
+  return targetGeneration;
+}
+
 function targetDeviceId(target: ActiveTarget): string | null {
   return target.kind === "remote" ? target.deviceId : null;
 }
@@ -187,7 +196,10 @@ function activeTargetFromInfo(info: {
   isRemote: boolean;
   target: RemoteTargetSummary | null;
 }): ActiveTarget {
-  if (info.isRemote && info.target !== null) {
+  if (info.isRemote) {
+    if (info.target === null) {
+      throw new Error("remote target hydration returned isRemote=true with no target");
+    }
     return {
       kind: "remote",
       deviceId: info.target.deviceId,
@@ -203,25 +215,26 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
   switching: false,
   switchKind: null,
   connectingDeviceId: null,
+  switchNonce: 0,
   error: null,
 
   hydrate: async () => {
     // A switch owns the target and its boot re-seed. Starting hydration during
     // one must not invalidate that switch's generation and strand `switching`.
-    if (get().switching) return;
+    if (get().switching) return null;
     const generation = nextTargetGeneration();
     try {
       const [info, list] = await Promise.all([
         remoteGetActiveTarget(),
         remoteListTargets(),
       ]);
-      if (!isCurrentTargetGeneration(generation)) return;
+      if (!isCurrentTargetGeneration(generation)) return null;
       const activeTarget = activeTargetFromInfo(info);
       const changed =
         activeTarget.kind !== get().activeTarget.kind ||
         targetDeviceId(activeTarget) !== targetDeviceId(get().activeTarget);
       if (get().switching) {
-        return;
+        return null;
       }
       set({ activeTarget, targets: list.targets, error: null });
       // App re-runs its ordinary boot fetch after hydration. Reset the
@@ -235,10 +248,12 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
           store.setState(store.getInitialState(), true);
         }
       }
+      return generation;
     } catch (err) {
       if (isCurrentTargetGeneration(generation)) {
         set({ error: describeIpcError(err) });
       }
+      return null;
     }
   },
 
@@ -263,6 +278,7 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
       switching: true,
       switchKind: "remote",
       connectingDeviceId: target.deviceId,
+      switchNonce: get().switchNonce + 1,
       targets: [],
       error: null,
     });
@@ -292,7 +308,12 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
       set({ error: message });
     } finally {
       if (isCurrentTargetGeneration(generation)) {
-        set({ switching: false, switchKind: null, connectingDeviceId: null });
+        set({
+          switching: false,
+          switchKind: null,
+          connectingDeviceId: null,
+          switchNonce: get().switchNonce + 1,
+        });
       }
     }
   },
@@ -305,6 +326,7 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
       switching: true,
       switchKind: "local",
       connectingDeviceId: null,
+      switchNonce: force ? get().switchNonce : get().switchNonce + 1,
       targets: [],
       error: null,
     });
@@ -333,7 +355,12 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
       set({ error: message });
     } finally {
       if (isCurrentTargetGeneration(generation)) {
-        set({ switching: false, switchKind: null, connectingDeviceId: null });
+        set({
+          switching: false,
+          switchKind: null,
+          connectingDeviceId: null,
+          switchNonce: force ? get().switchNonce : get().switchNonce + 1,
+        });
       }
     }
   },

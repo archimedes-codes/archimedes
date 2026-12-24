@@ -28,7 +28,7 @@ import {
   useAppMode,
 } from "./store/appMode";
 import { useAppBoot } from "./store/appBoot";
-import { useRemoteTarget } from "./store/remoteTarget";
+import { currentTargetGeneration, useRemoteTarget } from "./store/remoteTarget";
 import { useModelCatalog } from "./store/modelCatalog";
 import { usePermissions } from "./store/permissions";
 import { useInteractive } from "./store/interactive";
@@ -90,6 +90,7 @@ function App() {
   const [remoteDropNotice, setRemoteDropNotice] = useState<{
     deviceId: string;
     reason: string;
+    switchNonce: number;
   } | null>(null);
 
   // Attention alerts (ADR 0038/0039): arm the OS notification when a Session
@@ -191,14 +192,19 @@ function App() {
     // back to Local so the ordinary fresh-install rule applies again.
     unlistenPromises.push(
       listenRemoteTargetDisconnected((payload) => {
+        const switchNonce = useRemoteTarget.getState().switchNonce;
         void useRemoteTarget
           .getState()
           .handleDisconnected(payload.deviceId)
           .then((handled) => {
-            if (handled) {
+            if (
+              handled &&
+              switchNonce === useRemoteTarget.getState().switchNonce
+            ) {
               setRemoteDropNotice({
                 deviceId: payload.deviceId,
                 reason: payload.reason,
+                switchNonce,
               });
             }
           });
@@ -561,6 +567,7 @@ function App() {
    *  drives the fetch directly) while the retry the PERSON presses stays one
    *  gesture that does both halves. */
   const requestBootRetry = () => {
+    setRemoteDropNotice(null);
     setBootRunNonce((n) => n + 1);
   };
   const onboardingOpen = useOnboarding((s) => s.open);
@@ -569,6 +576,16 @@ function App() {
   // the fallback-to-Local all see the same value.
   const activeTarget = useRemoteTarget((s) => s.activeTarget);
   const isRemoteTarget = activeTarget.kind === "remote";
+  const switchNonce = useRemoteTarget((s) => s.switchNonce);
+  const previousSwitchNonce = useRef(switchNonce);
+  useEffect(() => {
+    if (switchNonce !== previousSwitchNonce.current) {
+      previousSwitchNonce.current = switchNonce;
+      setRemoteDropNotice((notice) =>
+        notice !== null && notice.switchNonce < switchNonce ? null : notice,
+      );
+    }
+  }, [switchNonce]);
   const mode = useAppMode((s) => s.mode);
   const setMode = useAppMode((s) => s.setMode);
   const applyLaunchMode = useAppMode((s) => s.applyLaunchMode);
@@ -606,6 +623,7 @@ function App() {
   // `expect(taskNumbers).toHaveBeenCalledTimes(1)`.
   const bootAttempted = useRef(false);
   useEffect(() => {
+    let cancelled = false;
     // THE TRIO MOVED INTO THE STORE (`store/appBoot.retryBoot`), and the reason is
     // the retry: an error line whose way out lives inside a component can only be
     // driven by mounting that component, and `App` mounts the whole window. The
@@ -652,14 +670,19 @@ function App() {
     // no rejection to catch, and a store that ever DID rethrow would surface as a
     // failed mount effect rather than being silently read as a success.
     void (async () => {
+      let generation = currentTargetGeneration();
       // Rust is authoritative for ActiveTarget. Hydrate before the boot trio so
       // a Remote launch resets target-scoped stores before their reads are
       // re-seeded. The Tauri internals object is present in the real webview and
       // absent in jsdom; guarding it keeps DOM-only renders from issuing IPC.
       if ("__TAURI_INTERNALS__" in window) {
-        await useRemoteTarget.getState().hydrate();
+        const hydratedGeneration = await useRemoteTarget.getState().hydrate();
+        if (cancelled || hydratedGeneration === null) return;
+        generation = hydratedGeneration;
       }
+      if (generation !== currentTargetGeneration()) return;
       const booted = await useAppBoot.getState().retryBoot();
+      if (cancelled || generation !== currentTargetGeneration()) return;
       if (booted !== null) setBootSpacesLoaded(booted);
       if (booted === null) return;
 
@@ -672,6 +695,9 @@ function App() {
       }
       void useSessions.getState().refreshTaskNumbers();
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [bootRunNonce]);
 
   // First-run onboarding trigger: once boot spaces AND settings have loaded

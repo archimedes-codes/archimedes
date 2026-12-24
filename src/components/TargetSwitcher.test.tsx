@@ -374,6 +374,38 @@ describe("TargetSwitcher — hydration and target-switch races", () => {
     expect(useRemoteTarget.getState().switching).toBe(false);
   });
 
+  it("rejects an inconsistent remote payload instead of writing Local", async () => {
+    mockedRemoteGetActiveTarget.mockResolvedValue({ isRemote: true, target: null });
+
+    await expect(useRemoteTarget.getState().hydrate()).resolves.toBeNull();
+
+    expect(useRemoteTarget.getState().activeTarget).toEqual({ kind: "local" });
+    expect(useRemoteTarget.getState().error).toContain("isRemote=true");
+  });
+
+  it("reports a hydration superseded by a switch without publishing its target", async () => {
+    let finishHydration!: (
+      value: { isRemote: boolean; target: RemoteTargetSummary | null },
+    ) => void;
+    mockedRemoteGetActiveTarget.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishHydration = resolve;
+        }),
+    );
+    const hydrating = useRemoteTarget.getState().hydrate();
+    const switching = useRemoteTarget.getState().switchToRemote(pairedTarget());
+    finishHydration({ isRemote: true, target: pairedTarget({ deviceId: "stale" }) });
+
+    await expect(hydrating).resolves.toBeNull();
+    await switching;
+    expect(useRemoteTarget.getState().activeTarget).toEqual({
+      kind: "remote",
+      deviceId: "dev-1",
+      name: "Workstation",
+    });
+  });
+
   it("surfaces a failed boot re-seed as a switch error", async () => {
     mockedListSpaces.mockRejectedValue("the spaces table is locked");
 

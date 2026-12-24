@@ -306,9 +306,13 @@ pub async fn resume_session(
 pub async fn rewind_session(
     sink: State<'_, Arc<dyn EventSink>>,
     state: State<'_, Arc<SessionManager>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     session_id: String,
     trailing_user_count: usize,
 ) -> Result<(), crate::agent::SessionError> {
+    active
+        .ensure_local("rewind_session")
+        .map_err(crate::agent::SessionError::Io)?;
     logged(
         "rewind_session",
         state

@@ -68,6 +68,12 @@ async fn local_mutation_guard_refuses_remote_and_allows_local() {
         "reorder_spaces",
         "delete_space",
         "set_space_trusted",
+        "rewind_session",
+        "start_task_session",
+        "chat_start_session",
+        "chat_ensure_scratchpad_session",
+        "scratchpad_ensure_session",
+        "task_assistant_start_session",
     ] {
         let error = state
             .ensure_local(command)

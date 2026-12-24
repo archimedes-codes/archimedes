@@ -613,7 +613,12 @@ impl EventStreamState {
                             let data = frame.to_wire().to_string();
                             return Some(Ok(Event::default().data(data)));
                         }
-                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            // A controller stream is authoritative, not an observability
+                            // tap: skipped frames can carry permission claims and their
+                            // absence must not leave an unauthorised stream running.
+                            return None;
+                        }
                         Err(broadcast::error::RecvError::Closed) => return None,
                     }
                 }
@@ -763,6 +768,39 @@ mod tests {
             Some("Bearer caller-token".to_string()),
             tracker.stream_shutdown(),
         )
+    }
+
+    #[tokio::test]
+    async fn sse_stream_closes_when_the_bus_lag_is_detected() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let enabled = Arc::new(AtomicBool::new(true));
+        let state = test_state(directory.path(), None, enabled);
+        let receiver = state.bus.subscribe();
+        for index in 0..=256 {
+            state
+                .bus
+                .publish(crate::lever::remote::events::RemoteEventFrame::new(
+                    "test",
+                    serde_json::json!({ "index": index }),
+                ));
+        }
+        let tracker = state.tracker.clone();
+        let ordinal = tracker.register_stream();
+        let guard = StreamGuard {
+            tracker: tracker.clone(),
+            ordinal,
+            sessions: state.sessions.clone(),
+        };
+        let mut stream = event_stream(
+            receiver,
+            guard,
+            state.clone(),
+            Some("Bearer caller-token".to_string()),
+            tracker.stream_shutdown(),
+        );
+
+        assert!(stream.next().await.is_none(), "a lag closes the stream");
+        assert_eq!(tracker.stream_count(), 0, "the R2 guard is dropped");
     }
 
     #[tokio::test(start_paused = true)]
