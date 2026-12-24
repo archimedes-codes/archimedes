@@ -572,8 +572,8 @@ impl EventStreamState {
     }
 
     /// Wait for the next bus frame, or finish the stream when either lifecycle
-    /// check fails. Lagged bus frames are skipped just as they are for the
-    /// observability bus's other consumers.
+    /// check fails. A lagging bus fails closed: `next_event` returns `None`,
+    /// closing the stream and dropping the R2 guard instead of skipping frames.
     async fn next_event(&mut self) -> Option<Result<Event, std::convert::Infallible>> {
         let reverify = tokio::time::sleep_until(self.next_reverify);
         let gate_poll = tokio::time::sleep_until(self.next_gate_poll);
