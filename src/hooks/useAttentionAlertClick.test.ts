@@ -13,6 +13,7 @@ import {
   subscribeAttentionFocus,
 } from "../lib/attentionFocusSignal";
 import { useAttentionAlertClick } from "./useAttentionAlertClick";
+import { useRemoteTarget } from "../store/remoteTarget";
 
 /**
  * The APP-SCOPED Attention-alert click listener, tested through the hook that
@@ -112,6 +113,7 @@ const archivedRow = {
 };
 
 beforeEach(() => {
+  useRemoteTarget.setState(useRemoteTarget.getInitialState(), true);
   // The focus signal is MODULE-scoped: it outlives every case in this file (see
   // the warning in `lib/attentionFocusSignal.ts`). A leaked pending request
   // makes a later case's "the signal is null" assertion fail for the wrong
@@ -140,6 +142,14 @@ beforeEach(() => {
 });
 
 describe("useAttentionAlertClick (the app-scoped attention-alert click listener)", () => {
+  it("does not register a listener while Remote", () => {
+    useRemoteTarget.setState({
+      activeTarget: { kind: "remote", deviceId: "dev-1", name: "Workstation" },
+    });
+    renderHost();
+    expect(listenAttentionAlertClicked).not.toHaveBeenCalled();
+  });
+
   it("registers once per mount and awaits the pending registration on unmount (the StrictMode double-mount shape)", async () => {
     const unlisten = vi.fn();
     vi.mocked(listenAttentionAlertClicked).mockResolvedValue(unlisten);

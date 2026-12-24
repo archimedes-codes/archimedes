@@ -15,13 +15,14 @@
 //! * [`RemoteController`] / [`ActiveTargetState`] — the HTTP+SSE client half.
 //!   `connect` dials candidate `lan_addrs` in preference order (RFC1918 IPv4 →
 //!   IPv6 ULA → link-local), opens `GET /remote/v1/events` on a non-timeout
-//!   reqwest client, and spawns an SSE reader that forwards every
-//!   [`RemoteEventFrame`] through `TeeEventSink::emit_local_only` DIRECTLY to
-//!   the inner sink (the `TauriSink`) — bypassing [`RemoteEventBus`] so a
-//!   remote frame never comes back as a local echo. On SSE drop/error the
-//!   reader emits `remote-target-disconnected` with `deviceId`/`reason` and
-//!   marks the state disconnected. `disconnect` aborts the reader, closes the
-//!   TCP connection (triggering the Target's R2 guard), and resets to Local.
+//!   reqwest client, and spawns an SSE reader that validates the installed
+//!   device and connection before forwarding frames through
+//!   [`TeeEventSink::emit_remote`] DIRECTLY to the inner sink (the `TauriSink`)
+//!   — bypassing [`RemoteEventBus`] so a remote frame never comes back as a
+//!   local echo. On SSE drop/error the reader emits
+//!   `remote-target-disconnected` with `deviceId`/`reason` and marks the state
+//!   disconnected. `disconnect` aborts the reader, closes the TCP connection
+//!   (triggering the Target's R2 guard), and resets to Local.
 //!
 //! # WHY DIRECT TO THE SINK AND NOT THE BUS
 //!
@@ -30,9 +31,9 @@
 //! arrives from a TARGET is a REMOTE event — publishing it to the bus would
 //! tell every local subscriber "this device emitted it", which is false and
 //! would echo the remote frame straight back into the Target's own stream
-//! (an infinite loop). So the bridge forwards through
-//! [`TeeEventSink::emit_local_only`], which reaches the inner sink (the
-//! webview) and stops there — no bus echo, no loop.
+//! (an infinite loop). The reader therefore calls
+//! [`TeeEventSink::emit_remote`], which checks both device and connection IDs
+//! under the lifecycle lock before delivering to the current webview.
 
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -264,6 +265,49 @@ impl ActiveTargetState {
     /// Whether a remote target is currently connected.
     pub fn is_remote(&self) -> bool {
         matches!(&self.lock().target, ActiveTarget::Remote(_))
+    }
+
+    /// Run `emit` only while this state is Local.
+    ///
+    /// The lock is held across the callback so a target switch cannot occur
+    /// between the check and webview delivery. The callback is a best-effort
+    /// sink emit and does not re-enter the lifecycle mutex.
+    pub fn with_local<T>(&self, emit: impl FnOnce() -> T) -> Option<T> {
+        let lifecycle = self.lock();
+        matches!(&lifecycle.target, ActiveTarget::Local).then(emit)
+    }
+
+    /// Check and emit while holding the lifecycle lock.
+    ///
+    /// The lock is held across the inner `emit` so a target switch cannot slip
+    /// between the identity check and delivery. The sink is best-effort and does
+    /// not call back into `ActiveTargetState`, so this does not re-enter the
+    /// lifecycle mutex.
+    pub fn with_current_connection<T>(
+        &self,
+        device_id: &str,
+        connection_id: u64,
+        emit: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let lifecycle = self.lock();
+        let current = match &lifecycle.target {
+            ActiveTarget::Remote(controller) => {
+                controller.summary.device_id == device_id
+                    && controller.connection_id == connection_id
+            }
+            ActiveTarget::Local => false,
+        };
+        current.then(emit)
+    }
+
+    /// Whether `device_id` and `connection_id` still name the installed target.
+    ///
+    /// Both parts are checked: device ids can be reused across connections, and
+    /// a reader from an older connection must not publish into a newer
+    /// workspace even when the user reconnected to the same device.
+    pub fn is_current_connection(&self, device_id: &str, connection_id: u64) -> bool {
+        self.with_current_connection(device_id, connection_id, || ())
+            .is_some()
     }
 
     /// The connected controller, when Remote. `None` when Local.
@@ -873,7 +917,7 @@ async fn read_sse_stream(
                     let event_bytes: Vec<u8> = buffer.drain(..pos + 2).collect();
                     let event = String::from_utf8_lossy(&event_bytes[..pos]).into_owned();
                     if let Some(frame) = parse_sse_event(&event) {
-                        sink.emit_local_only(&frame.kind, frame.payload);
+                        sink.emit_remote(&device_id, connection_id, &frame.kind, frame.payload);
                     }
                 }
                 if buffer.len() > SSE_MAX_EVENT_BYTES {

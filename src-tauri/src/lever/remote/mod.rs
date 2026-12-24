@@ -8,8 +8,8 @@
 //!   lever's control stream carries.
 //! * [`RemoteEventBus`] — a tokio `broadcast` channel of those frames, so a
 //!   later controller bridge can SUBSCRIBE without blocking the event path.
-//! * [`TeeEventSink`] — an [`EventSink`] decorator that forwards every event to
-//!   the inner sink (the Tauri emitter) AND to the bus, non-blocking.
+//! * [`TeeEventSink`] — an [`EventSink`] decorator that taps local events onto
+//!   the bus in both modes and forwards them to the webview only in Local.
 //! * **The Target LAN server** — an opt-in axum HTTP+SSE server (`server.rs`)
 //!   that lets a controller on the same LAN drive this device's sessions, with
 //!   R1/R2 permission enforcement (`permission.rs`), same-user bearer
@@ -19,10 +19,10 @@
 //! # WHY A TEE AND NOT A REPLACE
 //!
 //! The session router emits every `RpcEvent` through one [`EventSink`]. Replacing
-//! that sink with a bus-only sink would silence the webview — every session
-//! update the UI renders would stop arriving. The tee keeps the existing path
-//! byte-identical and adds the bus as a SECOND destination, so the control plane
-//! observes what the UI already sees without changing a single render path.
+//! that sink with a bus-only sink would silence the Local webview. In Local the
+//! tee keeps the existing webview path and adds the bus as a second destination;
+//! in Remote it keeps the local bus tap but suppresses the inner webview delivery.
+//! The Target's SSE frames enter through the separate connection-checked path.
 //!
 //! # WHY NON-BLOCKING
 //!
@@ -145,8 +145,8 @@ pub fn install_presence<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<(), St
 /// * `Arc<dyn EventSink>` — the tee as the trait object (the existing commands
 ///   resolve this).
 /// * `Arc<TeeEventSink>` — the tee under its concrete type, so the remote
-///   commands can retrieve it for `emit_local_only` (not on the `EventSink`
-///   trait).
+///   controller can retrieve it for connection-checked SSE delivery and
+///   lifecycle notices (not both operations are on the `EventSink` trait).
 /// * `Arc<ActiveTargetState>` — the active-target state, Local by default.
 ///   Managed here (not in `run().setup()`) so the headless IPC tests
 ///   (`tests/ipc.rs`) can resolve it without panicking.
@@ -162,12 +162,12 @@ pub fn manage_controller_state<R: tauri::Runtime>(
     app.manage(bus.clone());
     let inner: Arc<dyn crate::agent::EventSink> =
         Arc::new(crate::commands::sessions::TauriSink(app.handle().clone()));
-    let tee = Arc::new(TeeEventSink::new(inner, (*bus).clone()));
+    let active_target = Arc::new(controller::ActiveTargetState::new());
+    app.manage(active_target.clone());
+    let tee = Arc::new(TeeEventSink::new(inner, (*bus).clone()).with_active_target(&active_target));
     let sink: Arc<dyn crate::agent::EventSink> = tee.clone();
     app.manage(sink.clone());
     app.manage(tee);
-    let active_target = Arc::new(controller::ActiveTargetState::new());
-    app.manage(active_target);
     sink
 }
 

@@ -9,10 +9,10 @@
 //! * [`RemoteEventBus`] — a tokio `broadcast` channel of frames. Cheap to clone
 //!   (it is an `Arc` over the sender), and every clone can `subscribe()` for its
 //!   own receiver.
-//! * [`TeeEventSink`] — an [`EventSink`] decorator: every `emit` goes to the inner
-//!   sink AND to the bus, non-blocking. This is the decorator `lib.rs` installs
-//!   around `TauriSink`, so the webview path is unchanged and the control plane
-//!   gets a tap.
+//! * [`TeeEventSink`] — an [`EventSink`] decorator: local events go to the bus
+//!   in both modes, while the inner webview sink receives them only in Local.
+//!   A production tee is bound to [`ActiveTargetState`] so a target switch
+//!   cannot deliver a local event into the target-scoped renderer.
 
 use std::sync::Arc;
 
@@ -21,6 +21,54 @@ use serde_json::Value;
 use tokio::sync::broadcast;
 
 use crate::agent::EventSink;
+use crate::lever::remote::controller::ActiveTargetState;
+
+/// Deliver one OS attention notification only while this installation is Local.
+///
+/// This intentionally holds the lifecycle lock across the OS delivery so a
+/// target switch cannot slip between the state check and the notification.
+pub(crate) fn deliver_local<R, T>(
+    app: &tauri::AppHandle<R>,
+    deliver: impl FnOnce() -> T,
+) -> Option<T>
+where
+    R: tauri::Runtime,
+{
+    with_local(app, deliver)
+}
+
+/// Run `action` only while this app handle is Local.
+///
+/// Missing managed state is treated as Local, preserving standalone attention
+/// and unit tests. The lifecycle lock is held across `action` so a target
+/// switch cannot occur between the check and delivery. Callers must not invoke
+/// another lifecycle-guarded helper from inside `action`.
+pub(crate) fn with_local<R, T>(app: &tauri::AppHandle<R>, action: impl FnOnce() -> T) -> Option<T>
+where
+    R: tauri::Runtime,
+{
+    use tauri::Manager;
+    let Some(state) = app.try_state::<Arc<ActiveTargetState>>() else {
+        return Some(action());
+    };
+    state.inner().with_local(action)
+}
+
+/// Deliver a local attention event only while this installation is Local.
+///
+/// Attention delivery predates the session tee and emits directly through
+/// `AppHandle`; use the same lifecycle state so those events cannot populate
+/// the target-scoped renderer stores on Remote.
+pub(crate) fn emit_local_attention<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    event: &str,
+    payload: serde_json::Value,
+) {
+    use tauri::Emitter;
+    with_local(app, || {
+        let _ = app.emit(event, payload);
+    });
+}
 
 /// How many frames the bus holds before a slow subscriber starts lagging.
 ///
@@ -108,26 +156,42 @@ impl Default for RemoteEventBus {
     }
 }
 
-/// An [`EventSink`] decorator that forwards every event to BOTH the inner sink
-/// and a [`RemoteEventBus`].
+/// An [`EventSink`] decorator that taps local events onto a [`RemoteEventBus`]
+/// and, in Local mode, forwards them to the inner webview sink.
 ///
-/// The inner sink is the existing path (in production, `TauriSink`); the bus is
-/// the new tap. Both halves are best-effort: the inner sink's result is discarded
-/// exactly as the existing `TauriSink` discards it, and the bus send never blocks.
+/// A standalone tee (the Target server and small unit tests) has no lifecycle
+/// binding and preserves the original both-destinations behavior. Production
+/// binds the tee to [`ActiveTargetState`], so local events remain observable on
+/// the bus but do not enter the Remote webview.
 ///
-/// `emit_local_only` is the path a later controller bridge uses to inject an event
-/// that must reach the webview WITHOUT being echoed onto the bus — so a local
-/// action never comes back as a "remote" frame. It forwards to the inner sink
-/// only.
+/// [`TeeEventSink::emit_local_only`] is the controller lifecycle path: notices
+/// must reach the renderer after Rust has returned to Local, without an echo
+/// onto the local bus.
 pub struct TeeEventSink {
     inner: Arc<dyn EventSink>,
     bus: RemoteEventBus,
+    active_target: Option<std::sync::Weak<ActiveTargetState>>,
 }
 
 impl TeeEventSink {
     /// Wrap `inner`, tapping every event onto `bus`.
     pub fn new(inner: Arc<dyn EventSink>, bus: RemoteEventBus) -> Self {
-        Self { inner, bus }
+        Self {
+            inner,
+            bus,
+            active_target: None,
+        }
+    }
+
+    /// Bind the tee to the lifecycle state used by the controller.
+    ///
+    /// The weak reference avoids an ownership cycle: `ActiveTargetState` owns
+    /// the controller, and the controller owns this tee. Production wires this
+    /// in `manage_controller_state`; the optional form keeps small event-sink
+    /// unit tests independent of a live connection.
+    pub fn with_active_target(mut self, active_target: &Arc<ActiveTargetState>) -> Self {
+        self.active_target = Some(Arc::downgrade(active_target));
+        self
     }
 
     /// The bus this tee taps onto, for a caller that wants to subscribe.
@@ -135,11 +199,29 @@ impl TeeEventSink {
         &self.bus
     }
 
+    /// Emit a frame from the installed Remote connection to the inner sink.
+    ///
+    /// Unlike `emit_local_only`, this path checks the lifecycle before delivery.
+    /// A reader that loses a target switch between parsing a frame and emitting
+    /// it is dropped instead of contaminating the newly selected workspace. The
+    /// frame is never echoed onto the local bus.
+    pub fn emit_remote(&self, device_id: &str, connection_id: u64, event: &str, payload: Value) {
+        let Some(active) = self
+            .active_target
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        else {
+            return;
+        };
+        active.with_current_connection(device_id, connection_id, || {
+            self.inner.emit(event, payload);
+        });
+    }
+
     /// Emit to the inner sink ONLY — no bus echo.
     ///
-    /// This is the path for a later controller bridge: an event that originated
-    /// LOCALLY must reach the webview without coming back as a remote frame. It
-    /// forwards to the inner sink and stops there.
+    /// This is the path for controller lifecycle notices, which must still reach
+    /// the renderer when Rust has already returned to Local.
     pub fn emit_local_only(&self, event: &str, payload: Value) {
         self.inner.emit(event, payload);
     }
@@ -147,13 +229,26 @@ impl TeeEventSink {
 
 impl EventSink for TeeEventSink {
     fn emit(&self, event: &str, payload: Value) {
-        // (1) The inner sink FIRST — the existing path, byte-identical.
-        self.inner.emit(event, payload.clone());
-        // (2) The bus SECOND, non-blocking. The frame's kind is the event name;
-        // the payload is carried verbatim. A bus with no subscribers is the
-        // normal state and costs nothing.
+        // Keep the local control-plane tap in both modes. A Remote workspace is
+        // a view of the Target, not permission to stop observing this device's
+        // own sessions.
         self.bus
-            .publish(RemoteEventFrame::new(event.to_string(), payload));
+            .publish(RemoteEventFrame::new(event.to_string(), payload.clone()));
+
+        // The inner sink is the local webview bus. While Remote, local agent
+        // events must not enter the target-scoped renderer stores; the selected
+        // Target's SSE frames are delivered separately by `emit_remote`.
+        let Some(active) = self
+            .active_target
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+        else {
+            // A standalone tee (used by the Target server and small unit tests)
+            // has no controller lifecycle. Preserve its original Local behavior.
+            self.inner.emit(event, payload);
+            return;
+        };
+        active.with_local(|| self.inner.emit(event, payload));
     }
 }
 

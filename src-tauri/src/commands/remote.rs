@@ -88,10 +88,8 @@ pub fn remote_get_active_target(state: State<'_, Arc<ActiveTargetState>>) -> Act
 /// addresses. On success the state flips to Remote and every proxied command
 /// forwards to the target.
 ///
-/// Takes the managed `Arc<TeeEventSink>` — the SSE bridge needs
-/// `emit_local_only`, which is not on the `EventSink` trait. lib.rs manages
-/// the tee under BOTH `Arc<dyn EventSink>` (for the existing commands) and
-/// `Arc<TeeEventSink>` (for this command).
+/// Takes the managed `Arc<TeeEventSink>` — the SSE reader uses its
+/// connection-checked delivery path and lifecycle notices use `emit_local_only`.
 #[tauri::command]
 pub async fn remote_connect(
     state: State<'_, Arc<ActiveTargetState>>,

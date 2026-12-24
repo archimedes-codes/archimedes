@@ -584,6 +584,12 @@ function App() {
       setRemoteDropNotice((notice) =>
         notice !== null && notice.switchNonce < switchNonce ? null : notice,
       );
+      // Tasks and Workflows read this installation's local database. They are
+      // disabled on Remote, and an already-open local view must not survive a
+      // target switch and paint the previous target's state.
+      setView((current) =>
+        current === "board" || current === "workflows" ? "workspace" : current,
+      );
     }
   }, [switchNonce]);
   const mode = useAppMode((s) => s.mode);
@@ -686,14 +692,15 @@ function App() {
       if (booted !== null) setBootSpacesLoaded(booted);
       if (booted === null) return;
 
-      // The model catalog and Task badge map are auxiliary reads, not boot-trio
-      // arms. Keep their existing one-shot behavior, but do not start them before
-      // hydration has had a chance to reset target-scoped state.
-      if (bootAttempted.current === false) {
-        bootAttempted.current = true;
-        void useModelCatalog.getState().loadModels();
+      // The model catalog and Task badge map are Local-only auxiliary reads.
+      // Remote startup must not issue them after the backend has refused them.
+      if (useRemoteTarget.getState().activeTarget.kind === "local") {
+        if (bootAttempted.current === false) {
+          bootAttempted.current = true;
+          void useModelCatalog.getState().loadModels();
+        }
+        void useSessions.getState().refreshTaskNumbers();
       }
-      void useSessions.getState().refreshTaskNumbers();
     })();
     return () => {
       cancelled = true;

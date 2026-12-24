@@ -152,9 +152,12 @@ const TARGET_SCOPED_STORES: readonly StoreApi<unknown>[] = [
  *     `listSpaces` / `sessionRecency`) against the NEW target. It never
  *     rejects (it captures into `useAppBoot.error`), so the `await` cannot
  *     produce an unhandled rejection.
- *  5. `useSessions.refreshTaskNumbers()` and `useModelCatalog.loadModels()`
- *     are fire-and-forget: a late arrival paints a badge or a catalog a tick
- *     later, and neither has an ordering constraint against the boot trio.
+ *  5. In Local, `useSessions.refreshTaskNumbers()` and
+ *     `useModelCatalog.loadModels()` are fire-and-forget: a late arrival paints
+ *     a badge or a catalog a tick later, and neither has an ordering constraint
+ *     against the boot trio. On Remote those commands are local-data IPC and
+ *     are refused by the backend, so the stores stay reset instead of issuing
+ *     knowingly invalid reads.
  */
 async function resetTargetScopedStores(): Promise<boolean | null> {
   invalidateAppBoot();
@@ -164,8 +167,10 @@ async function resetTargetScopedStores(): Promise<boolean | null> {
     store.setState(store.getInitialState(), true);
   }
   const booted = await useAppBoot.getState().retryBoot();
-  void useSessions.getState().refreshTaskNumbers();
-  void useModelCatalog.getState().loadModels();
+  if (useRemoteTarget.getState().activeTarget.kind === "local") {
+    void useSessions.getState().refreshTaskNumbers();
+    void useModelCatalog.getState().loadModels();
+  }
   return booted;
 }
 

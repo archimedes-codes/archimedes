@@ -21,9 +21,8 @@ async fn sse_events_land_on_mock_sink_without_bus_echo() {
     let recorder = Arc::new(StdRecorder::default());
     let bus = RemoteEventBus::new();
     let mut bus_receiver = bus.subscribe();
-    let tee = Arc::new(TeeEventSink::new(recorder.clone(), bus.clone()));
-
     let state = Arc::new(ActiveTargetState::new());
+    let tee = Arc::new(TeeEventSink::new(recorder.clone(), bus.clone()).with_active_target(&state));
     state
         .connect(loopback_target(addr), dummy_credential(), tee)
         .await
@@ -32,7 +31,8 @@ async fn sse_events_land_on_mock_sink_without_bus_echo() {
     // Give the SSE reader a moment to forward the frames.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
-    // The mock sink must have received BOTH frames via emit_local_only.
+    // The mock sink must have received BOTH frames through the current
+    // connection's remote-delivery path.
     let seen = recorder.seen();
     assert!(
         seen.iter().any(|(k, _)| k == "agent_start"),
@@ -54,6 +54,105 @@ async fn sse_events_land_on_mock_sink_without_bus_echo() {
 }
 
 #[tokio::test]
+async fn local_events_stay_on_the_bus_but_leave_the_remote_webview() {
+    let addr = spawn_holding_target().await;
+    let recorder = Arc::new(StdRecorder::default());
+    let bus = RemoteEventBus::new();
+    let mut receiver = bus.subscribe();
+    let state = Arc::new(ActiveTargetState::new());
+    let tee = Arc::new(TeeEventSink::new(recorder.clone(), bus).with_active_target(&state));
+    state
+        .connect(loopback_target(addr), dummy_credential(), tee.clone())
+        .await
+        .expect("connect succeeds");
+
+    crate::agent::EventSink::emit(&*tee, "session-update", json!({ "sessionId": "local" }));
+
+    assert!(
+        recorder.seen().is_empty(),
+        "local events do not enter the Remote webview"
+    );
+    assert_eq!(
+        receiver
+            .try_recv()
+            .expect("the local bus still taps local events")
+            .kind,
+        "session-update"
+    );
+    state.disconnect();
+}
+
+#[tokio::test]
+async fn stale_remote_frames_cannot_enter_a_replacement_workspace() {
+    let first = spawn_holding_target().await;
+    let second = spawn_holding_target().await;
+    let recorder = Arc::new(StdRecorder::default());
+    let bus = RemoteEventBus::new();
+    let state = Arc::new(ActiveTargetState::new());
+    let tee = Arc::new(TeeEventSink::new(recorder.clone(), bus).with_active_target(&state));
+    state
+        .connect(loopback_target(first), dummy_credential(), tee.clone())
+        .await
+        .expect("first connect");
+    let old = state.controller().expect("first controller");
+    let old_connection = old.connection_id;
+    let device = old.summary.device_id.clone();
+
+    state
+        .connect(loopback_target(second), dummy_credential(), tee.clone())
+        .await
+        .expect("replacement connect");
+    tee.emit_remote(
+        &device,
+        old_connection,
+        "session-update",
+        json!({ "sessionId": "stale" }),
+    );
+    assert!(
+        recorder.seen().is_empty(),
+        "the old connection is not current"
+    );
+
+    let current = state.controller().expect("replacement controller");
+    tee.emit_remote(
+        &current.summary.device_id,
+        current.connection_id,
+        "session-update",
+        json!({ "sessionId": "current" }),
+    );
+    assert_eq!(
+        recorder.seen().len(),
+        1,
+        "the current connection is delivered"
+    );
+    state.disconnect();
+}
+
+#[tokio::test]
+async fn disconnect_notice_reaches_the_webview_after_returning_to_local() {
+    let addr = spawn_holding_target().await;
+    let recorder = Arc::new(StdRecorder::default());
+    let bus = RemoteEventBus::new();
+    let state = Arc::new(ActiveTargetState::new());
+    let tee = Arc::new(TeeEventSink::new(recorder.clone(), bus).with_active_target(&state));
+    state
+        .connect(loopback_target(addr), dummy_credential(), tee.clone())
+        .await
+        .expect("connect succeeds");
+
+    state.disconnect();
+
+    assert!(!state.is_remote());
+    assert!(
+        recorder
+            .seen()
+            .iter()
+            .any(|(kind, _)| kind == "remote-target-disconnected"),
+        "the lifecycle notice must survive the Remote-to-Local transition"
+    );
+}
+
+#[tokio::test]
 async fn sse_stream_drop_emits_disconnected_and_marks_state() {
     // An empty SSE stream: the reader sees the stream end immediately and
     // must emit `remote-target-disconnected` and flip the state to Local.
@@ -61,9 +160,8 @@ async fn sse_stream_drop_emits_disconnected_and_marks_state() {
 
     let recorder = Arc::new(StdRecorder::default());
     let bus = RemoteEventBus::new();
-    let tee = Arc::new(TeeEventSink::new(recorder.clone(), bus));
-
     let state = Arc::new(ActiveTargetState::new());
+    let tee = Arc::new(TeeEventSink::new(recorder.clone(), bus).with_active_target(&state));
     state
         .connect(loopback_target(addr), dummy_credential(), tee)
         .await

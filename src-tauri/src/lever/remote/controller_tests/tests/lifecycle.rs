@@ -6,12 +6,59 @@
 
 use std::sync::Arc;
 
+use tauri::Manager;
+
 use super::{
     dummy_credential, loopback_target, spawn_gated_probe_target, spawn_holding_target,
     spawn_stream_gated_target, wait_for_deferred_drop, StdRecorder,
 };
 use crate::lever::remote::controller::ActiveTargetState;
-use crate::lever::remote::events::{RemoteEventBus, TeeEventSink};
+use crate::lever::remote::events::{
+    emit_local_attention, with_local, RemoteEventBus, TeeEventSink,
+};
+use tauri::Listener;
+
+#[tokio::test]
+async fn local_guard_allows_local_and_suppresses_remote_delivery() {
+    let ctx = tauri::test::mock_context(tauri::test::noop_assets());
+    let app = tauri::test::mock_builder()
+        .build(ctx)
+        .expect("mock app builds");
+    let state = Arc::new(ActiveTargetState::new());
+    app.manage(state.clone());
+    let handle = app.handle().clone();
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = events.clone();
+    let _listener = handle.listen("attention-alert-clicked", move |event| {
+        seen.lock().unwrap().push(event.payload().to_string());
+    });
+
+    assert_eq!(with_local(&handle, || 1), Some(1));
+    emit_local_attention(
+        &handle,
+        "attention-alert-clicked",
+        serde_json::json!({ "token": "local" }),
+    );
+    assert_eq!(events.lock().unwrap().len(), 1);
+
+    let addr = spawn_holding_target().await;
+    let recorder = Arc::new(StdRecorder::default());
+    let bus = RemoteEventBus::new();
+    let tee = Arc::new(TeeEventSink::new(recorder, bus));
+    state
+        .connect(loopback_target(addr), dummy_credential(), tee)
+        .await
+        .expect("remote connection for delivery guard");
+
+    assert_eq!(with_local(&handle, || 2), None);
+    emit_local_attention(
+        &handle,
+        "attention-alert-clicked",
+        serde_json::json!({ "token": "remote" }),
+    );
+    assert_eq!(events.lock().unwrap().len(), 1);
+    state.disconnect();
+}
 
 #[tokio::test]
 async fn a_second_connect_replaces_the_live_controller_without_a_stale_event() {

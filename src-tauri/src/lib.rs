@@ -529,7 +529,7 @@ pub fn run() {
                 .arg(crate::commands::autostart_launch::LAUNCH_MARKER)
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(crate::remote_invoke_handler![
             commands::app_info,
             commands::sessions::start_session,
             commands::sessions::send_prompt,

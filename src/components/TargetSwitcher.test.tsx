@@ -184,6 +184,8 @@ describe("TargetSwitcher — the compact target dropdown", () => {
     expect(useModelCatalog.getState().models).toEqual([]);
     // The boot trio was re-run against the new target.
     expect(retryBoot).toHaveBeenCalled();
+    expect(useSessions.getState().taskNumbers).toEqual({});
+    expect(useModelCatalog.getState().models).toEqual([]);
     retryBoot.mockRestore();
   });
 

@@ -6,6 +6,7 @@ import {
 import { useSessions } from "../store/sessions";
 import { useAppMode } from "../store/appMode";
 import { raiseAttentionFocus } from "../lib/attentionFocusSignal";
+import { useRemoteTarget } from "../store/remoteTarget";
 import type { AppView } from "../lib/appView";
 
 // `App`'s content-area view union, imported from `lib/appView.ts` — the ONE
@@ -81,7 +82,9 @@ import type { AppView } from "../lib/appView";
 export function useAttentionAlertClick(
   setView: Dispatch<SetStateAction<AppView>>,
 ): void {
+  const isRemoteTarget = useRemoteTarget((s) => s.activeTarget.kind === "remote");
   useEffect(() => {
+    if (isRemoteTarget) return;
     const unlistenPromise = listenAttentionAlertClicked((payload) => {
       const token = payload.token;
 
@@ -128,5 +131,5 @@ export function useAttentionAlertClick(
     return () => {
       unlistenPromise.then((unlisten) => unlisten()).catch(() => {});
     };
-  }, [setView]);
+  }, [setView, isRemoteTarget]);
 }

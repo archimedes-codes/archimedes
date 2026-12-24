@@ -8,10 +8,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use tauri::Emitter;
-
 use crate::agent::debuglog;
 use crate::attention::{AlertText, Delivery};
+use crate::lever::remote::events::{deliver_local, emit_local_attention};
 
 use super::Outcome;
 
@@ -533,7 +532,8 @@ fn watch<R: tauri::Runtime>(signals: zbus::blocking::MessageIterator, app: tauri
                     "attention: alert CLICKED (id={server_id}) — emitting \
                      attention-alert-clicked"
                 ));
-                let _ = app.emit(
+                emit_local_attention(
+                    &app,
                     "attention-alert-clicked",
                     serde_json::json!({ "token": token }),
                 );
@@ -587,25 +587,27 @@ pub fn production<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Delivery {
     // closure, so it holds a clone of the app's own.
     let app = app.clone();
     Arc::new(move |text: &AlertText| {
-        let outcome = session_bus_delivery(text);
-        // The thread comes up alongside the connection it subscribes on, and
-        // only once (see `start_signal_thread`). Deliberately AFTER the send:
-        // a subscription that fails must not cost the user the alert, and the
-        // click of THIS alert can only arrive after a human reads it, which is
-        // later than the line below regardless.
-        if let Some(connection) = connection() {
-            start_signal_thread(app.clone(), &connection);
-        }
-        // The cue, on a send that was not refused (ADR 0133): on Linux play it
-        // natively in Rust (`sound::play_native`) rather than emitting
-        // `attention-alert-sound` to WebKitGTK — `<audio>` inside an AppImage
-        // triggers `MediaPlayerPrivateGStreamer::createAudioSink()` abort()
-        // because Tauri's AppRun points `GST_PLUGIN_SYSTEM_PATH_1_0` at a
-        // nonexistent bundled dir, killing `WebKitWebProcess`.
-        if let Some(sound) = super::cue_for(&outcome, &text.sound) {
-            crate::attention::sound::play_native(sound);
-            debuglog::log(&super::cue_trace(sound));
-        }
-        debuglog::log(&super::delivery_trace(&outcome));
+        deliver_local(&app, || {
+            let outcome = session_bus_delivery(text);
+            // The thread comes up alongside the connection it subscribes on, and
+            // only once (see `start_signal_thread`). Deliberately AFTER the send:
+            // a subscription that fails must not cost the user the alert, and the
+            // click of THIS alert can only arrive after a human reads it, which is
+            // later than the line below regardless.
+            if let Some(connection) = connection() {
+                start_signal_thread(app.clone(), &connection);
+            }
+            // The cue, on a send that was not refused (ADR 0133): on Linux play it
+            // natively in Rust (`sound::play_native`) rather than emitting
+            // `attention-alert-sound` to WebKitGTK — `<audio>` inside an AppImage
+            // triggers `MediaPlayerPrivateGStreamer::createAudioSink()` abort()
+            // because Tauri's AppRun points `GST_PLUGIN_SYSTEM_PATH_1_0` at a
+            // nonexistent bundled dir, killing `WebKitWebProcess`.
+            if let Some(sound) = super::cue_for(&outcome, &text.sound) {
+                crate::attention::sound::play_native(sound);
+                debuglog::log(&super::cue_trace(sound));
+            }
+            debuglog::log(&super::delivery_trace(&outcome));
+        });
     })
 }
