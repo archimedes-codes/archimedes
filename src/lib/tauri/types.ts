@@ -1169,15 +1169,15 @@ export type AcpSessionUpdate =
       /** The reason a compaction was triggered — see `CompactionReason`. */
       reason: CompactionReason;
     }
-  | {
-      /** (ADR 0048) An Abandoned attempt's reply is RetRACTED: every
-       * agent-text / agent-thought message with this `messageId` is dropped.
-       * Silent when nothing was streamed under it. The discard line arrives
-       * separately as a `{stamp}:retract:N` chunk (ADR 0049 stamps it), so it
-       * survives. */
-      sessionUpdate: "message_retracted";
-      messageId: string;
-    };
+  /** (ADR 0048) An Abandoned attempt's reply is RetRACTED: every
+   * agent-text / agent-thought message with this `messageId` is dropped.
+   * Silent when nothing was streamed under it. The discard line arrives
+   * separately as a `{stamp}:retract:N` chunk (ADR 0049 stamps it), so it
+   * survives. */
+  | { sessionUpdate: "message_retracted"; messageId: string }
+  /** Ephemeral `mark_done` advance advice emitted by the loopback ACP MCP bridge
+   * on the existing `session-update` event (ignored by the transcript reducer). */
+  | { sessionUpdate: "advance_advice"; advanceAdvice: AdvanceAdvice };
 
 export interface SessionUpdatePayload {
   sessionId: string;

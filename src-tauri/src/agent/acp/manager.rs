@@ -67,6 +67,19 @@ struct PendingAcpPermission {
     responder: AcpResponder,
 }
 
+struct GatedEventSink {
+    inner: Arc<dyn EventSink>,
+    closed: Arc<AtomicBool>,
+}
+
+impl EventSink for GatedEventSink {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        if !self.closed.load(Ordering::SeqCst) {
+            self.inner.emit(event, payload);
+        }
+    }
+}
+
 /// Manages all live external ACP sessions owned by the desktop Supervisor.
 #[derive(Default)]
 pub struct AcpSessionManager {
@@ -157,11 +170,16 @@ impl AcpSessionManager {
                         .await
                     {
                         Ok(bridge) => {
+                            let mcp_sink: Arc<dyn EventSink> = Arc::new(GatedEventSink {
+                                inner: Arc::clone(&sink),
+                                closed: Arc::clone(&expected_close),
+                            });
                             let (token, server) = bridge.register(RegisteredAcpSession {
                                 session_id: session_id.to_string(),
                                 cwd: cwd.to_path_buf(),
                                 db: Arc::clone(db_ref),
                                 enabled_tools: enabled_tools.to_vec(),
+                                sink: Some(mcp_sink),
                             });
                             *mcp_token_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(token);
                             mcp_servers.push(server);
@@ -593,6 +611,38 @@ fn acp_err_to_session(err: AcpError) -> SessionError {
 }
 
 #[cfg(test)]
+impl AcpSessionManager {
+    pub(crate) fn insert_test_session(
+        &self,
+        session_id: &str,
+        cwd: PathBuf,
+        supports_images: bool,
+        client: Arc<AcpClient>,
+    ) {
+        let my_instance_id = self.next_instance_id.fetch_add(1, Ordering::Relaxed) + 1;
+        self.sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                session_id.to_string(),
+                LiveAcpSession {
+                    instance_id: my_instance_id,
+                    harness_id: "test-acp".to_string(),
+                    external_session_id: format!("ext-{session_id}"),
+                    cwd,
+                    supports_images,
+                    model_option_id: "model".to_string(),
+                    thought_option_id: "thought_level".to_string(),
+                    client,
+                    accumulator: Arc::new(StdMutex::new(AcpTurnAccumulator::default())),
+                    expected_close: Arc::new(AtomicBool::new(false)),
+                    mcp_token: Arc::new(StdMutex::new(None)),
+                },
+            );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::Value;
@@ -663,6 +713,27 @@ mod tests {
         assert!(
             sink.0.lock().unwrap().is_empty(),
             "expected close must suppress session-update and session-closed emits"
+        );
+    }
+
+    #[test]
+    fn gated_event_sink_suppresses_emits_after_expected_close() {
+        let inner = Arc::new(CaptureSink::default());
+        let closed = Arc::new(AtomicBool::new(false));
+        let gated = GatedEventSink {
+            inner: inner.clone(),
+            closed: Arc::clone(&closed),
+        };
+
+        gated.emit("session-update", json!({ "n": 1 }));
+        assert_eq!(inner.0.lock().unwrap().len(), 1);
+
+        closed.store(true, Ordering::SeqCst);
+        gated.emit("session-update", json!({ "n": 2 }));
+        assert_eq!(
+            inner.0.lock().unwrap().len(),
+            1,
+            "post-close emit through GatedEventSink must be suppressed"
         );
     }
 }

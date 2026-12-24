@@ -186,6 +186,11 @@ export function isAdvanceAdvice(v: unknown): v is AdvanceAdvice {
  * If a partial carrying an instruction is ever OBSERVED, the right fix is to settle
  * finality where finality is decided — the normaliser — and not to guess at it here. */
 export function readAdvanceAdvice(update: AcpSessionUpdate): AdvanceAdvice | null {
+  // Ephemeral advice frame emitted by the loopback ACP MCP bridge for `mark_done`
+  // (ignored by the transcript reducer so no duplicate tool card is created).
+  if (update.sessionUpdate === "advance_advice") {
+    return isAdvanceAdvice(update.advanceAdvice) ? update.advanceAdvice : null;
+  }
   // THE FRAME PIN. `tool_call` is the announcement — the tool has not run, so there
   // is no decision to read, whatever a fixture claims is sitting under it.
   if (update.sessionUpdate !== "tool_call_update") return null;

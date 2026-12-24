@@ -14,10 +14,77 @@ use tokio::net::TcpStream;
 
 use super::{handle_mcp_message, RegisteredAcpSession, MCP_PATH};
 
+const MAX_REQUEST_LINE_BYTES: usize = 8 * 1024;
+const MAX_HEADER_LINE_BYTES: usize = 16 * 1024;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HEADER_COUNT: usize = 128;
+const MAX_CHUNK_LINE_BYTES: usize = 1024;
+const MAX_CHUNK_TRAILERS_BYTES: usize = 8 * 1024;
+const MAX_CHUNK_TRAILER_COUNT: usize = 64;
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 const IDLE_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
+enum LineReadError {
+    TooLong,
+    InvalidUtf8,
+    UnexpectedEof,
+    Io,
+    Timeout,
+}
+
+/// Read one `\n`-terminated UTF-8 line without buffering more than `max_bytes`
+/// bytes (including the trailing `\n`). Returns `Ok(None)` on clean EOF before
+/// any byte is read, and returns `Err(LineReadError::TooLong)` the instant the
+/// incoming bytes exceed `max_bytes` without waiting for a newline.
+async fn read_line_bounded<R: AsyncBufReadExt + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, LineReadError> {
+    if max_bytes == 0 {
+        return Err(LineReadError::TooLong);
+    }
+    let mut buf = Vec::new();
+    let deadline = tokio::time::Instant::now() + IDLE_READ_TIMEOUT;
+    loop {
+        let remaining_time = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining_time.is_zero() {
+            return Err(LineReadError::Timeout);
+        }
+        let chunk = match tokio::time::timeout(remaining_time, reader.fill_buf()).await {
+            Ok(Ok(c)) => c,
+            Ok(Err(_)) => return Err(LineReadError::Io),
+            Err(_) => return Err(LineReadError::Timeout),
+        };
+        if chunk.is_empty() {
+            return if buf.is_empty() {
+                Ok(None)
+            } else {
+                Err(LineReadError::UnexpectedEof)
+            };
+        }
+
+        if let Some(nl_pos) = chunk.iter().position(|&b| b == b'\n') {
+            let take = nl_pos + 1;
+            if buf.len().saturating_add(take) > max_bytes {
+                return Err(LineReadError::TooLong);
+            }
+            buf.extend_from_slice(&chunk[..take]);
+            reader.consume(take);
+            return String::from_utf8(buf)
+                .map(Some)
+                .map_err(|_| LineReadError::InvalidUtf8);
+        }
+
+        // No `\n` in this chunk: even a single trailing `\n` would push the
+        // line past `max_bytes` if we already reached `max_bytes` bytes.
+        if buf.len().saturating_add(chunk.len()) >= max_bytes {
+            return Err(LineReadError::TooLong);
+        }
+        buf.extend_from_slice(chunk);
+        let consumed = chunk.len();
+        reader.consume(consumed);
+    }
+}
 
 struct HttpRequest {
     method: String,
@@ -87,11 +154,19 @@ where
     R: AsyncBufReadExt + AsyncReadExt + Unpin,
     W: AsyncWriteExt + Unpin,
 {
-    let mut request_line = String::new();
-    match tokio::time::timeout(IDLE_READ_TIMEOUT, reader.read_line(&mut request_line)).await {
-        Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return ReadRequestOutcome::Eof,
-        Ok(Ok(_)) => {}
-    }
+    let request_line = match read_line_bounded(reader, MAX_REQUEST_LINE_BYTES).await {
+        Ok(Some(line)) => line,
+        Ok(None)
+        | Err(LineReadError::UnexpectedEof | LineReadError::Io | LineReadError::Timeout) => {
+            return ReadRequestOutcome::Eof;
+        }
+        Err(LineReadError::TooLong) => {
+            return ReadRequestOutcome::BadRequest("request line too large");
+        }
+        Err(LineReadError::InvalidUtf8) => {
+            return ReadRequestOutcome::BadRequest("malformed request line");
+        }
+    };
 
     let trimmed = request_line.trim_end_matches(['\r', '\n']);
     let mut parts = trimmed.split_whitespace();
@@ -106,22 +181,37 @@ where
         .to_string();
 
     let mut headers = HashMap::new();
+    let mut header_count = 0usize;
     let mut total_header_bytes = request_line.len();
     loop {
-        if headers.len() >= MAX_HEADER_COUNT {
-            return ReadRequestOutcome::BadRequest("too many headers");
-        }
-        let mut line = String::new();
-        match tokio::time::timeout(IDLE_READ_TIMEOUT, reader.read_line(&mut line)).await {
-            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return ReadRequestOutcome::Eof,
-            Ok(Ok(n)) => total_header_bytes += n,
-        }
-        if total_header_bytes > MAX_HEADER_BYTES {
+        let Some(remaining) = MAX_HEADER_BYTES
+            .checked_sub(total_header_bytes)
+            .filter(|&r| r > 0)
+        else {
             return ReadRequestOutcome::BadRequest("headers too large");
-        }
+        };
+        let line_cap = remaining.min(MAX_HEADER_LINE_BYTES);
+        let line = match read_line_bounded(reader, line_cap).await {
+            Ok(Some(line)) => line,
+            Ok(None)
+            | Err(LineReadError::UnexpectedEof | LineReadError::Io | LineReadError::Timeout) => {
+                return ReadRequestOutcome::Eof;
+            }
+            Err(LineReadError::TooLong) => {
+                return ReadRequestOutcome::BadRequest("headers too large");
+            }
+            Err(LineReadError::InvalidUtf8) => {
+                return ReadRequestOutcome::BadRequest("malformed header");
+            }
+        };
+        total_header_bytes += line.len();
         let stripped = line.trim_end_matches(['\r', '\n']);
         if stripped.is_empty() {
             break;
+        }
+        header_count += 1;
+        if header_count > MAX_HEADER_COUNT {
+            return ReadRequestOutcome::BadRequest("too many headers");
         }
         let Some((name, value)) = stripped.split_once(':') else {
             return ReadRequestOutcome::BadRequest("malformed header");
@@ -198,28 +288,40 @@ async fn read_chunked_body<R: AsyncBufReadExt + AsyncReadExt + Unpin>(
 ) -> Result<Vec<u8>, BodyReadError> {
     let mut out = Vec::new();
     loop {
-        let mut size_line = String::new();
-        let n = tokio::time::timeout(IDLE_READ_TIMEOUT, reader.read_line(&mut size_line))
+        let Some(size_line) = read_line_bounded(reader, MAX_CHUNK_LINE_BYTES)
             .await
             .map_err(|_| BodyReadError::Malformed)?
-            .map_err(|_| BodyReadError::Malformed)?;
-        if n == 0 {
+        else {
             return Err(BodyReadError::Malformed);
-        }
+        };
         let hex = size_line
             .trim()
             .split_once(';')
             .map_or(size_line.trim(), |(h, _)| h.trim());
         let chunk_len = usize::from_str_radix(hex, 16).map_err(|_| BodyReadError::Malformed)?;
         if chunk_len == 0 {
+            let mut trailer_count = 0usize;
+            let mut trailer_bytes = 0usize;
             loop {
-                let mut trailer = String::new();
-                let tn = tokio::time::timeout(IDLE_READ_TIMEOUT, reader.read_line(&mut trailer))
+                let Some(remaining) = MAX_CHUNK_TRAILERS_BYTES
+                    .checked_sub(trailer_bytes)
+                    .filter(|&r| r > 0)
+                else {
+                    return Err(BodyReadError::Malformed);
+                };
+                let Some(trailer) = read_line_bounded(reader, remaining.min(MAX_CHUNK_LINE_BYTES))
                     .await
                     .map_err(|_| BodyReadError::Malformed)?
-                    .map_err(|_| BodyReadError::Malformed)?;
-                if tn == 0 || trailer.trim_end_matches(['\r', '\n']).is_empty() {
+                else {
+                    return Err(BodyReadError::Malformed);
+                };
+                trailer_bytes += trailer.len();
+                if trailer.trim_end_matches(['\r', '\n']).is_empty() {
                     break;
+                }
+                trailer_count += 1;
+                if trailer_count > MAX_CHUNK_TRAILER_COUNT {
+                    return Err(BodyReadError::Malformed);
                 }
             }
             return Ok(out);

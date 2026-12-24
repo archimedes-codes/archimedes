@@ -23,6 +23,7 @@ use rand::RngCore;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
+use crate::agent::events::EventSink;
 use crate::agent::host_tools::{host_tool_specs, run_with_ctx, HostToolContext};
 use crate::agent::tools::ContentBlock;
 use crate::storage::Db;
@@ -46,6 +47,9 @@ pub struct RegisteredAcpSession {
     pub cwd: PathBuf,
     pub db: Arc<Db>,
     pub enabled_tools: Vec<String>,
+    /// Optional event sink used to forward `mark_done`'s `advanceAdvice` on the
+    /// existing `session-update` event (ADR 0134).
+    pub sink: Option<Arc<dyn EventSink>>,
 }
 
 /// Loopback Streamable HTTP MCP server shared by all live ACP sessions.
@@ -340,6 +344,23 @@ async fn handle_tools_call(session: &RegisteredAcpSession, id: Value, params: Va
 
     match run_with_ctx(&ctx, Some(&session.session_id), false, name, arguments).await {
         Ok(result) => {
+            if !result.is_error {
+                if let (Some(sink), Some(advice)) = (
+                    session.sink.as_ref(),
+                    result.details.as_ref().and_then(|d| d.get("advanceAdvice")),
+                ) {
+                    sink.emit(
+                        "session-update",
+                        json!({
+                            "sessionId": session.session_id,
+                            "update": {
+                                "sessionUpdate": "advance_advice",
+                                "advanceAdvice": advice,
+                            }
+                        }),
+                    );
+                }
+            }
             let content: Vec<Value> = result
                 .content
                 .into_iter()

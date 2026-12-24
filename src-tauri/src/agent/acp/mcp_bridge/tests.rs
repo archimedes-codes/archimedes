@@ -1,5 +1,6 @@
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -7,10 +8,20 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 
 use crate::agent::acp::protocol::AcpMcpServer;
+use crate::agent::events::EventSink;
 use crate::storage::Db;
 use crate::types::SessionInfo;
 
 use super::{AcpMcpBridge, RegisteredAcpSession, ARCHIMEDES_MCP_SERVER_NAME};
+
+#[derive(Default)]
+struct CaptureSink(StdMutex<Vec<(String, Value)>>);
+
+impl EventSink for CaptureSink {
+    fn emit(&self, event: &str, payload: Value) {
+        self.0.lock().unwrap().push((event.to_string(), payload));
+    }
+}
 
 fn open_test_db() -> (TempDir, Arc<Db>, PathBuf) {
     let dir = TempDir::new().unwrap();
@@ -57,6 +68,7 @@ async fn bridge_serves_host_tools_and_enforces_auth_and_session_lifecycle() {
         cwd: space.clone(),
         db: Arc::clone(&db),
         enabled_tools: Vec::new(),
+        sink: None,
     });
 
     let AcpMcpServer::Http { name, url, headers } = server_desc;
@@ -333,6 +345,7 @@ async fn bridge_respects_enabled_tools_allowlist() {
         cwd: space,
         db,
         enabled_tools: vec!["list_board".to_string(), "get_task".to_string()],
+        sink: None,
     });
 
     let (_, text) = post_mcp(
@@ -398,6 +411,7 @@ async fn bridge_handles_keep_alive_chunked_and_expect_continue() {
         cwd: space,
         db,
         enabled_tools: Vec::new(),
+        sink: None,
     });
 
     let stream = TcpStream::connect(("127.0.0.1", bridge.port()))
@@ -441,4 +455,215 @@ async fn bridge_handles_keep_alive_chunked_and_expect_continue() {
     let (status2, resp_body2) = read_one_http_response(&mut reader).await;
     assert!(status2.starts_with("HTTP/1.1 200 OK"), "{status2:?}");
     assert!(resp_body2.contains(r#""id":2"#), "{resp_body2:?}");
+}
+
+#[tokio::test]
+async fn mark_done_emits_advance_advice_on_session_update_without_double_counting_steps() {
+    let (_dir, db, space) = open_test_db();
+    let space_str = space.to_string_lossy().to_string();
+    db.upsert_space(&space_str, false).unwrap();
+    db.set_auto_guards(&space_str, Some(1), None).unwrap();
+
+    let task = db
+        .create_task(&space_str, "Auto advance over ACP", None, Some("research"))
+        .unwrap();
+    db.set_stage_auto(&space_str, "research", true).unwrap();
+
+    let session_id = "acp-sess-adv";
+    db.record_session(&SessionInfo {
+        session_id: session_id.to_string(),
+        cwd: space.clone(),
+        capabilities: json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .unwrap();
+    db.link_session(&task.id, session_id, Some("research"))
+        .unwrap();
+
+    let sink = Arc::new(CaptureSink::default());
+    let bridge = AcpMcpBridge::start().await.unwrap();
+    let (token, AcpMcpServer::Http { url, .. }) = bridge.register(RegisteredAcpSession {
+        session_id: session_id.to_string(),
+        cwd: space.clone(),
+        db: Arc::clone(&db),
+        enabled_tools: Vec::new(),
+        sink: Some(sink.clone()),
+    });
+
+    let (status, text) = post_mcp(
+        &url,
+        Some(&token),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "mark_done", "arguments": {} }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let done_res: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(done_res["result"]["isError"], false);
+
+    // The bridge must forward `advanceAdvice` on the existing `session-update` event.
+    let emitted = sink.0.lock().unwrap().clone();
+    let advice_event = emitted
+        .iter()
+        .find(|(ev, payload)| {
+            ev == "session-update" && payload["update"]["sessionUpdate"] == "advance_advice"
+        })
+        .expect("mark_done over MCP bridge must emit session-update with advance_advice");
+    assert_eq!(advice_event.1["sessionId"], session_id);
+    let advice = &advice_event.1["update"]["advanceAdvice"];
+    assert_eq!(advice["advance"], true);
+    assert_eq!(advice["destination"]["slug"], "approved");
+    assert_eq!(advice["maxSteps"], 1);
+    assert_eq!(advice["taskId"], task.id);
+
+    // Once the frontend claim path launches the next session and links it, the
+    // post-turn settle fallback sees `already_advanced` and does NOT spend step 2.
+    db.record_session(&SessionInfo {
+        session_id: "acp-sess-next".to_string(),
+        cwd: space.clone(),
+        capabilities: json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .unwrap();
+    db.link_session(&task.id, "acp-sess-next", Some("approved"))
+        .unwrap();
+    let settle_advice = db.workflow_advance_advice(session_id, None, None).unwrap();
+    assert!(!settle_advice.advance);
+    assert_eq!(settle_advice.reason, "already_advanced");
+    assert!(settle_advice.already_launched);
+}
+
+#[tokio::test]
+async fn bridge_rejects_oversized_request_line_without_newline() {
+    let (_dir, db, space) = open_test_db();
+    let bridge = AcpMcpBridge::start().await.unwrap();
+    let _ = bridge.register(RegisteredAcpSession {
+        session_id: "acp-sess-oversize-req".to_string(),
+        cwd: space,
+        db,
+        enabled_tools: Vec::new(),
+        sink: None,
+    });
+
+    let stream = TcpStream::connect(("127.0.0.1", bridge.port()))
+        .await
+        .unwrap();
+    let (read_half, mut write_half) = stream.into_split();
+    let mut reader = BufReader::new(read_half);
+
+    // Send > 8 KiB with NO newline and NO credentials — must reject immediately.
+    let huge = vec![b'A'; 10 * 1024];
+    let _ = write_half.write_all(&huge).await;
+
+    let (status, _) =
+        tokio::time::timeout(Duration::from_secs(2), read_one_http_response(&mut reader))
+            .await
+            .expect("oversized request line without newline must be rejected immediately");
+    assert!(status.starts_with("HTTP/1.1 400"), "got {status:?}");
+}
+
+#[tokio::test]
+async fn bridge_rejects_oversized_header_line_without_newline() {
+    let (_dir, db, space) = open_test_db();
+    let bridge = AcpMcpBridge::start().await.unwrap();
+    let _ = bridge.register(RegisteredAcpSession {
+        session_id: "acp-sess-oversize-hdr".to_string(),
+        cwd: space,
+        db,
+        enabled_tools: Vec::new(),
+        sink: None,
+    });
+
+    let stream = TcpStream::connect(("127.0.0.1", bridge.port()))
+        .await
+        .unwrap();
+    let (read_half, mut write_half) = stream.into_split();
+    let mut reader = BufReader::new(read_half);
+
+    // Valid request line followed by a header exceeding MAX_HEADER_BYTES with NO newline.
+    write_half
+        .write_all(b"POST /mcp HTTP/1.1\r\nX-Pad: ")
+        .await
+        .unwrap();
+    let huge = vec![b'B'; 70 * 1024];
+    let _ = write_half.write_all(&huge).await;
+
+    let (status, _) =
+        tokio::time::timeout(Duration::from_secs(2), read_one_http_response(&mut reader))
+            .await
+            .expect("oversized header line without newline must be rejected immediately");
+    assert!(status.starts_with("HTTP/1.1 400"), "got {status:?}");
+}
+
+#[tokio::test]
+async fn bridge_rejects_oversized_chunk_size_and_trailer_lines_without_newline() {
+    let (_dir, db, space) = open_test_db();
+    let bridge = AcpMcpBridge::start().await.unwrap();
+    let (token, _) = bridge.register(RegisteredAcpSession {
+        session_id: "acp-sess-oversize-chunk".to_string(),
+        cwd: space,
+        db,
+        enabled_tools: Vec::new(),
+        sink: None,
+    });
+
+    // Case 1: oversized chunk-size line with no newline.
+    {
+        let stream = TcpStream::connect(("127.0.0.1", bridge.port()))
+            .await
+            .unwrap();
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+
+        let head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nTransfer-Encoding: chunked\r\n\r\n"
+        );
+        write_half.write_all(head.as_bytes()).await.unwrap();
+        let huge_chunk_size = vec![b'f'; 2048];
+        let _ = write_half.write_all(&huge_chunk_size).await;
+
+        let (status, _) =
+            tokio::time::timeout(Duration::from_secs(2), read_one_http_response(&mut reader))
+                .await
+                .expect("oversized chunk-size line without newline must be rejected immediately");
+        assert!(status.starts_with("HTTP/1.1 400"), "got {status:?}");
+    }
+
+    // Case 2: oversized chunk trailer line with no newline.
+    {
+        let stream = TcpStream::connect(("127.0.0.1", bridge.port()))
+            .await
+            .unwrap();
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+
+        let head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-Trailer: "
+        );
+        write_half.write_all(head.as_bytes()).await.unwrap();
+        let huge_trailer = vec![b'x'; 2048];
+        let _ = write_half.write_all(&huge_trailer).await;
+
+        let (status, _) =
+            tokio::time::timeout(Duration::from_secs(2), read_one_http_response(&mut reader))
+                .await
+                .expect(
+                    "oversized chunk trailer line without newline must be rejected immediately",
+                );
+        assert!(status.starts_with("HTTP/1.1 400"), "got {status:?}");
+    }
 }

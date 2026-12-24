@@ -1199,4 +1199,40 @@ is the failure an engine-side swap of the emission order would ship",
       expect(msg.at).toEqual(9000);
     });
   });
+
+  describe("advance_advice ephemeral frame", () => {
+    it("is a strict no-op on both single and batched transcript reducers", () => {
+      const existing: Message[] = [
+        { kind: "user", text: "done?", at: 100 },
+      ];
+      const frame: AcpSessionUpdate = {
+        sessionUpdate: "advance_advice",
+        advanceAdvice: {
+          advance: true,
+          stop: null,
+          destination: {
+            slug: "approved",
+            label: "Approved",
+            sortOrder: 1,
+            auto: false,
+            onEnter: "none",
+            onEnterSkill: null,
+            promptPrefix: null,
+            nextSlugs: [],
+            spacePath: "/w/alpha",
+          },
+          reason: "advanced",
+          maxSteps: 20,
+          ceilingUsd: null,
+          taskId: "t1",
+          spacePath: "/w/alpha",
+          alreadyLaunched: false,
+          startsNothing: false,
+        },
+      };
+
+      expect(applySessionUpdate(existing, frame, 200)).toBe(existing);
+      expect(applySessionUpdateBatch(existing, [frame], 200)).toBe(existing);
+    });
+  });
 });
