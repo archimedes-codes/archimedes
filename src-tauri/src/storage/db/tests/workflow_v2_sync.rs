@@ -368,6 +368,90 @@ fn set_stage_position_marks_the_stage_dirty() {
     );
 }
 
+/// A wrong-Space delete is a no-op and publishes no global tombstones.
+#[test]
+fn no_op_deletes_do_not_publish_other_spaces_tombstones() {
+    let (_dir, db) = fresh();
+    let owner = "/home/tester/Coding/wf-v2-sync-owner";
+    let other = "/home/tester/Coding/wf-v2-sync-other";
+    let action = db
+        .create_workflow_action(owner, "sequence", Some("Then"), "{}", None)
+        .expect("the owner action writes");
+    db.create_stage(owner, "todo", "To do", None)
+        .expect("the owner stage writes");
+    db.create_stage(owner, "doing", "Doing", None)
+        .expect("the owner destination writes");
+    let edge = db
+        .upsert_workflow_edge(
+            owner, None, "stage", "todo", "out", "action", &action.id, false, None, "new", None,
+        )
+        .expect("the owner edge writes");
+    let dirty = db.take_dirty(100).expect("the fixture queue reads");
+    let ids: Vec<&str> = dirty.iter().map(|(record, _)| record.as_str()).collect();
+    db.clear_dirty(&ids).expect("the fixture queue drains");
+
+    db.delete_workflow_edge(other, &edge.id)
+        .expect("a wrong-Space delete is a no-op");
+    db.delete_workflow_action(other, &action.id)
+        .expect("a wrong-Space action delete is a no-op");
+
+    assert!(
+        db.get_workflow_graph(owner)
+            .expect("the owner graph reads")
+            .edges
+            .iter()
+            .any(|row| row.id == edge.id),
+        "the owner edge survives the wrong-Space delete"
+    );
+    assert!(
+        db.get_workflow_graph(owner)
+            .expect("the owner graph reads")
+            .actions
+            .iter()
+            .any(|row| row.id == action.id),
+        "the owner action survives the wrong-Space delete"
+    );
+    assert!(
+        db.take_dirty(100).expect("the queue reads").is_empty(),
+        "a no-op delete publishes no action or edge tombstone"
+    );
+}
+
+/// Every edge materialized by the lazy stage migration is marked dirty in its
+/// transaction, not only the stage that triggered the migration.
+#[test]
+fn lazy_migration_marks_every_materialized_edge_dirty() {
+    let (_dir, db) = fresh();
+    let space = "/home/tester/Coding/wf-v2-sync-lazy-migration";
+    db.create_stage(space, "todo", "To do", None)
+        .expect("the first stage writes");
+    db.create_stage(space, "doing", "Doing", None)
+        .expect("the second stage writes");
+    db.set_stage_next(space, "todo", &["doing".to_string()], &[None])
+        .expect("a legacy transition writes");
+    let legacy_stage = crate::storage::stage_record_id(space, "todo").expect("the stage id");
+    let dirty = db.take_dirty(100).expect("the queue reads");
+    let ids: Vec<&str> = dirty.iter().map(|(record, _)| record.as_str()).collect();
+    db.clear_dirty(&ids).expect("the fixture queue drains");
+
+    let graph = db
+        .get_workflow_graph(space)
+        .expect("the first graph read runs lazy migration");
+    assert_eq!(graph.edges.len(), 1, "one legacy edge is materialized");
+    let migrated = workflow_edge_record_id(&graph.edges[0].id).expect("the edge id builds");
+    let dirty = db.take_dirty(100).expect("the migrated queue reads");
+    assert!(
+        dirty.iter().any(|(record, kind)| {
+            record == &migrated && *kind == crate::lever::schema::RecordKind::WorkflowEdge
+        }),
+        "the migrated edge is dirty, not merely the stage that triggered migration: {dirty:?}"
+    );
+    assert!(
+        !dirty.iter().any(|(record, _)| record == &legacy_stage),
+        "the pre-existing stage marker was drained by the fixture"
+    );
+}
+
 /// `replace_workflow_graph` marks every inserted action and edge dirty, inside the
 /// same transaction as the writes.
 #[test]

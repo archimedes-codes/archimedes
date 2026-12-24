@@ -787,6 +787,55 @@ fn recreating_a_deleted_row_clears_its_tombstone_mark() {
     );
 }
 
+/// A newer local edit or delete survives acknowledgement of an older queue version.
+#[test]
+fn version_checked_clear_preserves_a_newer_delete() {
+    let (_dir, db) = fresh();
+    let record = crate::storage::db::task_record_id("/space/one", "tsk_version")
+        .expect("a task row has a record id");
+    db.mark_dirty(&LeverMarker::of(&record, RecordKind::Task))
+        .expect("the old live mark writes");
+    let pushed = db
+        .take_dirty_entries(10)
+        .expect("the old push snapshot reads");
+    assert_eq!(pushed.len(), 1);
+
+    let conn = rusqlite::Connection::open(db.path()).expect("an independent connection");
+    Db::mark_tombstone_in(&conn, &LeverMarker::of(&record, RecordKind::Task))
+        .expect("the newer delete writes");
+    assert!(
+        pushed[0].revision != db.take_dirty_entries(10).expect("the new queue reads")[0].revision,
+        "the delete has a fresh queue revision token"
+    );
+
+    db.clear_dirty_versions(&pushed)
+        .expect("acknowledging the old push does not fail");
+    let active = db
+        .take_dirty_entries(10)
+        .expect("the queue reads after clear");
+    assert_eq!(active.len(), 1, "the newer tombstone remains active");
+    assert!(active[0].deleted, "the surviving marker is the delete");
+    assert!(active[0].revision != pushed[0].revision);
+
+    // A newer live edit gets the same protection: it must not be cleared by the
+    // acknowledgement for the version that was sent before the edit.
+    let current = db.take_dirty_entries(10).expect("the current queue reads");
+    let newer = current[0].clone();
+    db.mark_dirty(&LeverMarker::of(&record, RecordKind::Task))
+        .expect("a newer live edit writes");
+    db.clear_dirty_versions(std::slice::from_ref(&newer))
+        .expect("acknowledging the prior live version succeeds");
+    let after_edit = db
+        .take_dirty_entries(10)
+        .expect("the queue reads after edit");
+    assert_eq!(after_edit.len(), 1, "the newer live edit remains active");
+    assert!(
+        !after_edit[0].deleted,
+        "the surviving marker is the live edit"
+    );
+    assert!(after_edit[0].revision > newer.revision);
+}
+
 /// A legacy database whose `lever_dirty` table lacks `deleted` upgrades cleanly on
 /// `Db::open`: `lever_dirty::init_schema` adds the column with `DEFAULT 0`, and every
 /// pre-existing row reads back as a live (non-deleted) mark.
@@ -816,6 +865,10 @@ fn a_legacy_lever_dirty_table_without_deleted_upgrades_on_open() {
         "the pre-existing row reads back as deleted = false (the column's DEFAULT 0)"
     );
     assert_eq!(entries[0].kind, RecordKind::Task);
+    assert_eq!(
+        entries[0].revision, 0,
+        "the upgraded row starts at the first exact acknowledgement version"
+    );
 
     // The column is really there now — a tombstone mark can be written.
     let conn = rusqlite::Connection::open(&path).expect("an independent connection");

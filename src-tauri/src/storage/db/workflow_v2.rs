@@ -625,15 +625,14 @@ impl Db {
                 |r| r.get(0),
             )
             .optional()?;
-        guard.execute(
+        let deleted_edges = guard.execute(
             "DELETE FROM workflow_edges WHERE space_path = ?1 AND id = ?2",
             params![space_path, edge_id],
         )?;
-        // THE TOMBSTONE MARKER, under the same guard as the delete: the row is GONE,
-        // so the engine pushes an ADR 0150 tombstone under the edge's own record id
-        // on the next cycle — without it the far side keeps the edge and its next
-        // push resurrects it.
-        mark_workflow_edge_tombstone_in(&guard, edge_id)?;
+        // A no-op delete must not publish a global tombstone for another Space's row.
+        if deleted_edges > 0 {
+            mark_workflow_edge_tombstone_in(&guard, edge_id)?;
+        }
         if let Some((kind, src_id)) = source {
             if kind == "stage" {
                 sync_stage_mirror_on(&guard, space_path, &src_id, true)?;
@@ -727,10 +726,22 @@ impl Db {
         space_path: &str,
         action_id: &str,
     ) -> Result<(), BoardError> {
-        let guard = self.conn.lock().expect("db mutex poisoned");
+        let mut guard = self.conn.lock().expect("db mutex poisoned");
+        let tx = guard.transaction()?;
+        // The action delete is the ownership check and the first write. A wrong-
+        // Space delete returns before any cascade or tombstone; a successful delete
+        // keeps the action, edge cascade, tombstones, and mirror updates in one
+        // transaction so a marker failure cannot leave a half-deleted graph.
+        let deleted_actions = tx.execute(
+            "DELETE FROM workflow_actions WHERE space_path = ?1 AND id = ?2",
+            params![space_path, action_id],
+        )?;
+        if deleted_actions == 0 {
+            return Ok(());
+        }
         // Collect stages whose outgoing edges point at this action so we can re-sync.
         let affected_stages: Vec<String> = {
-            let mut stmt = guard.prepare(
+            let mut stmt = tx.prepare(
                 "SELECT DISTINCT source_id FROM workflow_edges \
                  WHERE space_path = ?1 AND source_kind = 'stage' \
                  AND target_kind = 'action' AND target_id = ?2",
@@ -740,41 +751,32 @@ impl Db {
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
-        // THE CASCADE'S EDGE IDS, read BEFORE the delete erases the evidence: every
-        // `workflow_edges` row this delete removes is itself a deleted record and
-        // needs its own tombstone, or the far side keeps the edge pointing at an
-        // action that no longer exists.
+        // THE CASCADE'S EDGE IDS come from DELETE ... RETURNING, not from a
+        // pre-delete SELECT: only rows this statement actually removed are
+        // tombstoned. The predicates remain scoped to the supplied Space.
         let cascade_edges: Vec<String> = {
-            let mut stmt = guard.prepare(
-                "SELECT id FROM workflow_edges WHERE space_path = ?1 \
+            let mut stmt = tx.prepare(
+                "DELETE FROM workflow_edges WHERE space_path = ?1 \
                  AND ((source_kind = 'action' AND source_id = ?2) \
-                      OR (target_kind = 'action' AND target_id = ?2))",
+                      OR (target_kind = 'action' AND target_id = ?2)) \
+                 RETURNING id",
             )?;
             let rows = stmt
                 .query_map(params![space_path, action_id], |r| r.get(0))?
                 .collect::<Result<Vec<_>, _>>()?;
             rows
         };
-        guard.execute(
-            "DELETE FROM workflow_edges WHERE space_path = ?1 \
-             AND ((source_kind = 'action' AND source_id = ?2) \
-                  OR (target_kind = 'action' AND target_id = ?2))",
-            params![space_path, action_id],
-        )?;
-        guard.execute(
-            "DELETE FROM workflow_actions WHERE space_path = ?1 AND id = ?2",
-            params![space_path, action_id],
-        )?;
-        // THE TOMBSTONE MARKERS, under the same guard: the action AND every edge the
-        // cascade removed are deleted records, and each needs its own ADR 0150
-        // tombstone on the next cycle.
-        mark_workflow_action_tombstone_in(&guard, action_id)?;
+        // THE TOMBSTONE MARKERS, under the same transaction: the action AND every edge
+        // the cascade removed are deleted records, and each needs its own ADR 0150
+        // tombstone on the next cycle. A no-op delete returned above publishes nothing.
+        mark_workflow_action_tombstone_in(&tx, action_id)?;
         for edge_id in &cascade_edges {
-            mark_workflow_edge_tombstone_in(&guard, edge_id)?;
+            mark_workflow_edge_tombstone_in(&tx, edge_id)?;
         }
         for slug in affected_stages {
-            sync_stage_mirror_on(&guard, space_path, &slug, true)?;
+            sync_stage_mirror_on(&tx, space_path, &slug, true)?;
         }
+        tx.commit()?;
         Ok(())
     }
 

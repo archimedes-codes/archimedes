@@ -1305,8 +1305,7 @@ CREATE TABLE IF NOT EXISTS lever_sync_state (
 -- the push has already sent.
 CREATE TABLE IF NOT EXISTS lever_dirty (
     record_id TEXT PRIMARY KEY, kind TEXT NOT NULL,
-    marked_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0
-);
+    marked_at INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0);
 -- THE PARK, and the reason it is a table and not a retry counter on `lever_dirty`: the
 -- pull is strictly FORWARD-ONLY (`pull_pages` persists `next_cursor` on `Ok`), so a
 -- record whose parent had not arrived is never re-requested by the next cycle — a

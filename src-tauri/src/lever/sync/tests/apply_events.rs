@@ -8,7 +8,7 @@ use rand::Rng as _;
 
 use crate::lever::crypto::VAULT_KEY_SIZE;
 use crate::lever::schema::RecordKind;
-use crate::lever::sync::apply::apply_pulled;
+use crate::lever::sync::apply::{apply_pulled, apply_pulled_version_checked};
 use crate::lever::sync::events::{LeverSyncApplied, SyncEventSink};
 use crate::lever::sync::seal::CorpusRow;
 use crate::storage::Db;
@@ -114,6 +114,60 @@ fn a_pulled_stage_reports_its_space_and_both_domains() {
             tasks: true,
             workflows: true,
         }
+    );
+}
+
+#[test]
+fn pull_acknowledgement_preserves_a_newer_local_delete() {
+    let (_dir, db) = fresh();
+    let key = test_key();
+    let stage_cells = vec![
+        ("space_path".to_string(), serde_json::json!(SPACE)),
+        ("slug".to_string(), serde_json::json!("pulled")),
+        ("label".to_string(), serde_json::json!("Pulled stage")),
+        ("on_enter".to_string(), serde_json::Value::Null),
+        ("on_enter_skill".to_string(), serde_json::Value::Null),
+        ("next_slugs".to_string(), serde_json::Value::Null),
+        ("next_outcomes".to_string(), serde_json::Value::Null),
+        ("auto".to_string(), serde_json::json!(0)),
+        ("prompt_prefix".to_string(), serde_json::Value::Null),
+        ("position_x".to_string(), serde_json::Value::Null),
+        ("position_y".to_string(), serde_json::Value::Null),
+    ];
+    let record = sealed(
+        &key,
+        RecordKind::Stage,
+        vec![SPACE.to_string(), "pulled".to_string()],
+        stage_cells,
+    );
+    db.create_stage(SPACE, "pulled", "Local stage", None)
+        .expect("the local stage writes");
+    let snapshot = db.take_dirty_snapshot().expect("the snapshot reads");
+    assert!(
+        !snapshot.is_empty(),
+        "the fixture starts with a local marker"
+    );
+
+    let mut conn = rusqlite::Connection::open(db.path()).expect("an independent connection");
+    let tx = conn.transaction().expect("a transaction for the marker");
+    Db::mark_tombstone_many_on(
+        &tx,
+        &[crate::storage::LeverMarker::of(
+            &record.record_id,
+            RecordKind::Stage,
+        )],
+    )
+    .expect("a newer local delete writes during the pull");
+    tx.commit().expect("the marker commits");
+
+    apply_pulled_version_checked(&db, USER, &key, std::slice::from_ref(&record), &snapshot)
+        .expect("the pulled record applies");
+    let active = db.take_dirty_snapshot().expect("the queue reads");
+    assert!(
+        active
+            .iter()
+            .any(|entry| entry.record_id == record.record_id && entry.deleted),
+        "the newer tombstone survives acknowledgement of the older snapshot: {active:?}"
     );
 }
 

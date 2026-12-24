@@ -45,7 +45,7 @@ use base64::Engine as _;
 use crate::lever::client::types::PulledRecord;
 use crate::lever::crypto::VAULT_KEY_SIZE;
 use crate::lever::schema::RecordKind;
-use crate::storage::{ApplyWrite, Db};
+use crate::storage::{ApplyWrite, Db, LeverDirtyEntry};
 
 use super::events::LeverSyncApplied;
 use super::seal::{open_payload, SealError};
@@ -162,6 +162,20 @@ pub fn apply_pulled(
     user_id: &str,
     vault_key: &[u8; VAULT_KEY_SIZE],
     records: &[PulledRecord],
+) -> Result<ApplyOutcome, SyncError> {
+    let queue_snapshot = db.take_dirty_snapshot()?;
+    apply_pulled_version_checked(db, user_id, vault_key, records, &queue_snapshot)
+}
+
+/// Apply pulled records while acknowledging only queue entries captured before this
+/// call. A local edit or delete that arrives during the write-back gets a new revision
+/// and therefore remains in the active queue.
+pub fn apply_pulled_version_checked(
+    db: &Db,
+    user_id: &str,
+    vault_key: &[u8; VAULT_KEY_SIZE],
+    records: &[PulledRecord],
+    queue_snapshot: &[LeverDirtyEntry],
 ) -> Result<ApplyOutcome, SyncError> {
     let mut opened: Vec<OpenedRecord> = Vec::with_capacity(records.len());
     let mut parked_ids: Vec<String> = Vec::new();
@@ -443,9 +457,11 @@ pub fn apply_pulled(
     for space in &workflow_spaces {
         db.resync_stage_mirrors_for_space(space)?;
     }
-    // THE QUEUE'S OTHER END, and it is EXACTLY THE APPLIED SET — no more. `apply_pulled`
-    // never selects `lever_dirty`; it only tells the queue what it finished with, and
-    // the rule is that a record leaves the queue only once it has LANDDED:
+    // THE QUEUE'S OTHER END, and it is EXACTLY THE APPLIED SET — no more. The
+    // caller supplies the queue snapshot captured before this function's writes;
+    // `clear_dirty_versions` then acknowledges only those exact versions. A local
+    // edit or delete that arrives during write-back receives a new revision and
+    // survives, including a recovery mark written by the conflict arm below.
     //
     // - a record that LANDED is cleared, which is the whole point;
     // - a record that was REFUSED stays dirty, so a later cycle tries it again;
@@ -454,16 +470,17 @@ pub fn apply_pulled(
     //   a push as well. Clearing it here would leave a record the pull understands and
     //   the queue has forgotten — the same permanent loss the park exists to prevent, on
     //   the other side of the queue.
-    // - a CONFLICT is cleared, because the local row won and the pulled copy is spent;
-    //   the LOCAL version was marked dirty above, so it goes back out.
+    // - a CONFLICT is not acknowledged here: its recovery mark is written during this
+    //   call and must survive to the next push.
     //
-    // ⚠ AND A TOMBSTONE IS NOT IN THIS SET AT ALL, because it never reaches `opened`: a
-    // delete is handled in the OPEN loop above the kind pass, and its row is GONE — there
-    // is no local version to push and nothing to acknowledge. That absence is the
-    // difference between a delete that landed and one that was observed: a tombstone
-    // that acted on nothing is `refused`, stays dirty, and leaves the residue visible.
-    let landed: Vec<&str> = acknowledged.iter().map(String::as_str).collect();
-    db.clear_dirty(&landed)?;
+    // A tombstone that acted on nothing is `refused`, stays dirty, and leaves the
+    // residue visible; only a delete that actually landed enters `acknowledged`.
+    let landed: Vec<LeverDirtyEntry> = queue_snapshot
+        .iter()
+        .filter(|entry| acknowledged.contains(&entry.record_id))
+        .cloned()
+        .collect();
+    db.clear_dirty_versions(&landed)?;
     Ok(outcome)
 }
 

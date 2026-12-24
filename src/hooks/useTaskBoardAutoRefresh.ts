@@ -280,7 +280,9 @@ export function useTaskBoardAutoRefresh(spacePath: string | null): void {
     const subscription = listenLeverSyncApplied((payload) => {
       if (disposed) return;
       if (payload.spacePaths.length > 0 && !payload.spacePaths.includes(spacePath)) return;
-      if (payload.tasks) void useTasks.getState().refresh(spacePath).catch(() => undefined);
+      if (payload.tasks || payload.workflows) {
+        void useTasks.getState().refresh(spacePath).catch(() => undefined);
+      }
       if (payload.workflows) {
         void useWorkflowGraph.getState().load(spacePath).catch(() => undefined);
       }

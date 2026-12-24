@@ -25,9 +25,9 @@ use base64::Engine as _;
 use crate::lever::crypto::{self, VAULT_KEY_SIZE};
 use crate::lever::ids;
 use crate::lever::schema::{self, RecordKind};
-use crate::storage::{ApplyWrite, Db};
+use crate::storage::{ApplyWrite, Db, LeverDirtyEntry};
 
-use super::apply::apply_pulled;
+use super::apply::{apply_pulled_version_checked, is_synced_kind};
 use super::batch::{PushBatch, SealedRecord, DEFAULT_PUSH_BUDGET};
 use super::cursor::{Page, PullSummary, DEFAULT_PULL_LIMIT_BYTES};
 use super::dirty_cells::validated_tombstone_parts;
@@ -334,6 +334,9 @@ impl<'a> SyncEngine<'a> {
     /// A cycle that pushed nothing and pulled nothing is still one that persisted the
     /// cursor it was given: the cursor is what makes a re-run cheap.
     pub async fn sync_once(&self) -> Result<SyncCycle, SyncError> {
+        // Capture this before the park and push awaits. Pull acknowledgement must not
+        // clear a local edit or delete that arrived after the cycle began.
+        let pull_queue_snapshot = self.db.take_dirty_snapshot()?;
         // (1) THE PARK, FIRST. Every cycle, before anything else.
         let mut cycle = SyncCycle::default();
         let drained = self.drain_park_tracked().await?;
@@ -363,19 +366,17 @@ impl<'a> SyncEngine<'a> {
         let dirty = self.db.take_dirty_entries(PUSH_DIRTY_PAGE_ROWS)?;
         if !dirty.is_empty() {
             let mut batch = PushBatch::with_budget(DEFAULT_PUSH_BUDGET);
-            let mut landed: Vec<String> = Vec::with_capacity(dirty.len());
-            let mut legacy: Vec<String> = Vec::new();
+            let mut landed: Vec<LeverDirtyEntry> = Vec::with_capacity(dirty.len());
+            let mut legacy: Vec<LeverDirtyEntry> = Vec::new();
             let mut failed = 0usize;
             let mut gone = 0usize;
             for entry in &dirty {
                 let record_id = &entry.record_id;
                 let kind = entry.kind;
-                if !super::apply::is_synced_kind(kind) {
-                    // LEGACY CODING-SESSION ROW: never sealed or pushed. Its record id
-                    // is cleared so legacy dirty queues from older builds drain
-                    // automatically instead of wedging — and it is NOT counted as
-                    // `pushed`, because nothing was sent.
-                    legacy.push(record_id.clone());
+                if !is_synced_kind(kind) {
+                    // LEGACY CODING-SESSION ROW: never sealed or pushed. Acknowledge only
+                    // the exact queue version read here, so a newer local marker survives.
+                    legacy.push(entry.clone());
                     continue;
                 }
                 if entry.deleted {
@@ -418,7 +419,7 @@ impl<'a> SyncEngine<'a> {
                                             .push_records(&into_push_records(flushed))
                                             .await?;
                                     }
-                                    landed.push(record_id.clone());
+                                    landed.push(entry.clone());
                                 }
                                 Err(error) => {
                                     crate::agent::debuglog::log(&format!(
@@ -448,7 +449,7 @@ impl<'a> SyncEngine<'a> {
                                 .push_records(&into_push_records(flushed))
                                 .await?;
                         }
-                        landed.push(record_id.clone());
+                        landed.push(entry.clone());
                     }
                     // ⚠ THE ROW IS GONE: its edit is spent, so the marker is acknowledged and
                     // the loss is COUNTED rather than reported as a push.
@@ -457,7 +458,7 @@ impl<'a> SyncEngine<'a> {
                             "lever: dirty row `{record_id}` names no local row ({reason}) — the \
                              edit is spent, so the marker is cleared and counted as gone"
                         ));
-                        landed.push(record_id.clone());
+                        landed.push(entry.clone());
                         gone += 1;
                     }
                     // ⚠ THE ROW STAYS DIRTY: not cleared, not counted as pushed, and its
@@ -486,11 +487,10 @@ impl<'a> SyncEngine<'a> {
             }
             let legacy_count = legacy.len();
             landed.extend(legacy);
-            let ids: Vec<&str> = landed.iter().map(String::as_str).collect();
-            self.db.clear_dirty(&ids)?;
+            self.db.clear_dirty_versions(&landed)?;
             // ⚠ THE COUNTS ARE PER FACT, and `pushed` counts ONLY what was SENT — a row
             // acknowledged because its local row is gone is `gone`, not a push; a legacy
-            // coding-session row is cleared silently and counted in NEITHER.
+            // coding-session row is acknowledged silently and counted in NEITHER.
             cycle.pushed += landed.len() - gone - legacy_count;
             cycle.gone += gone;
             cycle.failed += failed;
@@ -499,7 +499,13 @@ impl<'a> SyncEngine<'a> {
         // `pull_pages` for why the records leave there and not in a summary.
         let summary = self
             .pull_pages(DEFAULT_PULL_LIMIT_BYTES, |page| {
-                let outcome = apply_pulled(self.db, self.user_id, &self.vault_key, page.records)?;
+                let outcome = apply_pulled_version_checked(
+                    self.db,
+                    self.user_id,
+                    &self.vault_key,
+                    page.records,
+                    &pull_queue_snapshot,
+                )?;
                 cycle.applied += outcome.applied;
                 cycle.deleted += outcome.deleted;
                 cycle.skipped += outcome.skipped;

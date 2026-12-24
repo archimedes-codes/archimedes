@@ -195,6 +195,9 @@ pub(super) fn seed_edges_from_stages_on(
                     session_mode,
                 ],
             )?;
+            // The lazy migration is a local graph write too: every materialized edge
+            // must reach the dirty queue, not only the edge that triggered the migration.
+            mark_workflow_edge_dirty_in(conn, &id)?;
         }
     }
     Ok(())
