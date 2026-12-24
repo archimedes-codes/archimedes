@@ -1,222 +1,26 @@
-//! The remote module's test tree.
+//! Shared fixtures for the remote module's router, ACP, and authentication
+//! tests.
 //!
-//! Four subjects, mirrored one section each:
-//!
-//! * **R1** — a malicious `option_id`/`decision` body returns 400/422 and
-//!   never mutates trust/settings; the closed [`RemoteDecision`] type is the
-//!   structural guarantee and these tests are its behavioural proof;
-//! * **R2** — a disconnect cancels a pending permission through the tracker;
-//! * **auth** — reject missing/different-user/revoked tokens and disabled
-//!   control, driven through the verifier's pure arms (the lever side is
-//!   covered by the `client/tests/` tree, which drives real sockets);
-//! * **loopback** — the LAN address filter accepts RFC1918/ULA/link-local
-//!   and refuses loopback/public, and the `LanEndpoint` payload brackets
-//!   IPv6 correctly.
-//!
-//! The tests live in their own file (not inline) so the production files stay
-//! under the 800-code-line gate; the test class gate (1,000) governs this
-//! file.
+//! The subject-specific permission and authentication tests live in `tests/`.
+//! This parent module retains the verifier fixtures they share with the
+//! production-router tests.
 
 use std::io::Write as _;
 use std::sync::Arc;
 
 use serde_json::json;
 
-use super::auth::{bearer_token, BearerVerifier, Refusal, Verification};
+use super::auth::BearerVerifier;
 use super::events::{RemoteEventBus, TeeEventSink};
-use super::permission::{DisconnectTracker, RemoteDecision};
+use super::permission::DisconnectTracker;
 use super::server::{serve, ServerState};
 
-use crate::agent::{EventSink, PermissionOutcome, SessionManager};
+use crate::agent::{EventSink, SessionManager};
 use crate::lever::remote::events::RemoteEventFrame;
 use crate::storage::Db;
 
-// ── R1: the closed decision vocabulary ───────────────────────────────────────
-
-/// `allow` and `reject` deserialize; nothing else does.
-#[test]
-fn remote_decision_deserializes_only_allow_and_reject() {
-    let allow: RemoteDecision = serde_json::from_value(json!("allow")).expect("allow parses");
-    let reject: RemoteDecision = serde_json::from_value(json!("reject")).expect("reject parses");
-    assert_eq!(allow, RemoteDecision::Allow);
-    assert_eq!(reject, RemoteDecision::Reject);
-}
-
-/// A body carrying an `option_id` is REFUSED — `deny_unknown_fields` makes
-/// the smuggled key unrepresentable.
-#[test]
-fn remote_decision_refuses_an_option_id_key() {
-    let result = serde_json::from_value::<RemoteDecision>(json!({
-        "decision": "allow",
-        "option_id": "trust-space"
-    }));
-    assert!(
-        result.is_err(),
-        "a body with option_id must not deserialize into RemoteDecision"
-    );
-}
-
-/// A body carrying a `value` is REFUSED for the same reason.
-#[test]
-fn remote_decision_refuses_a_value_key() {
-    let result = serde_json::from_value::<RemoteDecision>(json!({
-        "decision": "allow",
-        "value": "/home/user/.ssh"
-    }));
-    assert!(
-        result.is_err(),
-        "a body with value must not deserialize into RemoteDecision"
-    );
-}
-
-/// A body with an unknown `decision` spelling is REFUSED.
-#[test]
-fn remote_decision_refuses_an_unknown_decision_spelling() {
-    let result = serde_json::from_value::<RemoteDecision>(json!({ "decision": "trust-space" }));
-    assert!(
-        result.is_err(),
-        "trust-space is not a RemoteDecision spelling"
-    );
-}
-
-/// The translation produces `Selected { option_id: "allow"/"reject", value: None }`
-/// and NOTHING else — no arm can produce `trust-space` or a `Some(value)`.
-#[test]
-fn the_translation_produces_only_allow_or_reject_with_no_value() {
-    let allow = RemoteDecision::Allow.into_outcome();
-    assert_eq!(
-        allow,
-        PermissionOutcome::Selected {
-            option_id: "allow".to_string(),
-            value: None,
-        },
-        "allow translates to Selected{{allow, None}}"
-    );
-    let reject = RemoteDecision::Reject.into_outcome();
-    assert_eq!(
-        reject,
-        PermissionOutcome::Selected {
-            option_id: "reject".to_string(),
-            value: None,
-        },
-        "reject translates to Selected{{reject, None}}"
-    );
-    // The forbidden outcomes are unrepresentable: there is no arm that
-    // produces them, and the type system makes that structural.
-    assert!(
-        !matches!(
-            allow,
-            PermissionOutcome::Selected {
-                ref option_id,
-                ..
-            } if option_id == "trust-space" || option_id == "allow-directory"
-        ),
-        "the translation can never produce a trust-space or allow-directory id"
-    );
-}
-
-// ── R2: the disconnect tracker ───────────────────────────────────────────────
-
-/// A stream that owned a pending request and disconnects drains it.
-#[test]
-fn a_disconnect_drains_every_unanswered_request_the_stream_owned() {
-    let tracker = DisconnectTracker::new();
-    let stream = tracker.register_stream();
-    tracker.claim(stream, "session-1", "request-1");
-    tracker.claim(stream, "session-1", "request-2");
-    let drained = tracker.drain(stream);
-    assert_eq!(drained.len(), 2, "both pending requests are drained");
-    assert!(
-        drained.contains(&("session-1".to_string(), "request-1".to_string())),
-        "request-1 is in the drain"
-    );
-    assert!(
-        drained.contains(&("session-1".to_string(), "request-2".to_string())),
-        "request-2 is in the drain"
-    );
-    assert_eq!(tracker.stream_count(), 0, "the stream is gone after drain");
-}
-
-/// An answered request is NOT drained on disconnect.
-#[test]
-fn an_answered_request_is_not_cancelled_on_disconnect() {
-    let tracker = DisconnectTracker::new();
-    let stream = tracker.register_stream();
-    tracker.claim(stream, "session-1", "request-1");
-    tracker.claim(stream, "session-1", "request-2");
-    // request-1 was answered before the disconnect.
-    tracker.answered("session-1", "request-1");
-    let drained = tracker.drain(stream);
-    assert_eq!(drained.len(), 1, "only the unanswered request is drained");
-    assert_eq!(
-        drained[0],
-        ("session-1".to_string(), "request-2".to_string()),
-        "request-2 is the one still pending"
-    );
-}
-
-/// A drain on a stream that was never registered is a no-op, not a panic.
-#[test]
-fn draining_an_unknown_stream_is_a_no_op() {
-    let tracker = DisconnectTracker::new();
-    let drained = tracker.drain(999);
-    assert!(drained.is_empty(), "an unknown stream drains nothing");
-}
-
-/// A claim on a stream that was drained (disconnected) is a no-op.
-#[test]
-fn claiming_on_a_drained_stream_is_a_no_op() {
-    let tracker = DisconnectTracker::new();
-    let stream = tracker.register_stream();
-    tracker.claim(stream, "session-1", "request-1");
-    tracker.drain(stream);
-    tracker.claim(stream, "session-1", "request-2");
-    assert_eq!(tracker.stream_count(), 0, "the stream stays gone");
-}
-
-// ── auth: the bearer token shape and the verification arms ───────────────────
-
-/// `Bearer <token>` extracts the token; anything else does not.
-#[test]
-fn bearer_token_extracts_only_a_bearer_scheme() {
-    assert_eq!(bearer_token("Bearer abc123"), Some("abc123"));
-    assert_eq!(bearer_token("bearer abc123"), Some("abc123"));
-    assert_eq!(bearer_token("BEARER abc123"), Some("abc123"));
-    assert_eq!(bearer_token("Basic abc123"), None);
-    assert_eq!(bearer_token("Bearer"), None);
-    assert_eq!(bearer_token("Bearer "), None);
-    assert_eq!(bearer_token(""), None);
-    assert_eq!(bearer_token("Bearer  abc"), Some("abc"));
-}
-
-/// The verification arms are exhaustive and fail-closed: every `Refused`
-/// variant is a refusal, and there is no "allow anyway" arm.
-#[test]
-fn every_refusal_variant_is_a_refusal() {
-    let refusals = [
-        Refusal::MissingToken,
-        Refusal::Transport("boom".to_string()),
-        Refusal::Unauthenticated,
-        Refusal::Forbidden,
-        Refusal::Malformed("bad body".to_string()),
-        Refusal::Unexpected(500),
-        Refusal::EmptyOwner,
-        Refusal::OwnerMismatch,
-        Refusal::LocalOwnerless,
-    ];
-    for refusal in refusals {
-        let verification = Verification::Refused(refusal);
-        assert!(
-            matches!(verification, Verification::Refused(_)),
-            "every Refusal variant must produce Verification::Refused"
-        );
-    }
-}
-
-// ── auth: real verification against lever's current-device route ─────────────
-
 /// A credential pointing at a wiremock deployment.
-fn verifier_credential(
+pub(super) fn verifier_credential(
     server: &wiremock::MockServer,
     owner: &str,
 ) -> crate::lever::store::LeverCredential {
@@ -229,7 +33,7 @@ fn verifier_credential(
 }
 
 /// The four-key current-device body used by the real client.
-fn current_device(owner: &str) -> serde_json::Value {
+pub(super) fn current_device(owner: &str) -> serde_json::Value {
     json!({
         "name": "Target",
         "created_at": "2026-12-01T00:00:00Z",
@@ -240,150 +44,16 @@ fn current_device(owner: &str) -> serde_json::Value {
 }
 
 /// Mount the real `GET /v1/devices/current` response used by verification.
-async fn mount_current_device(server: &wiremock::MockServer, status: u16, body: serde_json::Value) {
+pub(super) async fn mount_current_device(
+    server: &wiremock::MockServer,
+    status: u16,
+    body: serde_json::Value,
+) {
     wiremock::Mock::given(wiremock::matchers::method("GET"))
         .and(wiremock::matchers::path("/v1/devices/current"))
         .respond_with(wiremock::ResponseTemplate::new(status).set_body_json(body))
         .mount(server)
         .await;
-}
-
-#[tokio::test]
-async fn bearer_verifier_accepts_the_same_user() {
-    let server = wiremock::MockServer::start().await;
-    mount_current_device(&server, 200, current_device("owner-1")).await;
-    let verifier = BearerVerifier::new(&verifier_credential(&server, "owner-1"))
-        .expect("a valid credential produces a verifier");
-
-    let result = verifier.verify(Some("Bearer caller-token")).await;
-    assert_eq!(
-        result,
-        Verification::Verified {
-            owner_id: "owner-1".to_string()
-        }
-    );
-    let requests = server.received_requests().await.expect("requests recorded");
-    assert_eq!(requests.len(), 1, "verification really called lever");
-    assert_eq!(
-        requests[0]
-            .headers
-            .get("Authorization")
-            .and_then(|value| value.to_str().ok()),
-        Some("Bearer caller-token"),
-        "the caller's token, not the local token, is verified"
-    );
-}
-
-#[tokio::test]
-async fn bearer_verifier_refuses_a_different_user() {
-    let server = wiremock::MockServer::start().await;
-    mount_current_device(&server, 200, current_device("owner-2")).await;
-    let verifier = BearerVerifier::new(&verifier_credential(&server, "owner-1")).unwrap();
-
-    assert_eq!(
-        verifier.verify(Some("Bearer caller-token")).await,
-        Verification::Refused(Refusal::OwnerMismatch)
-    );
-}
-
-#[tokio::test]
-async fn bearer_verifier_refuses_empty_and_local_ownerless_values() {
-    let server = wiremock::MockServer::start().await;
-    mount_current_device(&server, 200, current_device("")).await;
-    let verifier = BearerVerifier::new(&verifier_credential(&server, "owner-1")).unwrap();
-    assert_eq!(
-        verifier.verify(Some("Bearer caller-token")).await,
-        Verification::Refused(Refusal::EmptyOwner)
-    );
-
-    let local_server = wiremock::MockServer::start().await;
-    mount_current_device(&local_server, 200, current_device("owner-1")).await;
-    let local_verifier =
-        BearerVerifier::new(&verifier_credential(&local_server, "")).expect("verifier");
-    assert_eq!(
-        local_verifier.verify(Some("Bearer caller-token")).await,
-        Verification::Refused(Refusal::LocalOwnerless)
-    );
-}
-
-#[tokio::test]
-async fn bearer_verifier_refuses_revoked_unauthorized_and_forbidden_responses() {
-    for (status, expected) in [(401, Refusal::Unauthenticated), (403, Refusal::Forbidden)] {
-        let server = wiremock::MockServer::start().await;
-        mount_current_device(&server, status, json!({ "error": "refused" })).await;
-        let verifier =
-            BearerVerifier::new(&verifier_credential(&server, "owner-1")).expect("verifier");
-        assert_eq!(
-            verifier.verify(Some("Bearer caller-token")).await,
-            Verification::Refused(expected)
-        );
-    }
-}
-
-#[tokio::test]
-async fn bearer_verifier_refuses_malformed_and_transport_failures() {
-    let malformed = wiremock::MockServer::start().await;
-    wiremock::Mock::given(wiremock::matchers::method("GET"))
-        .and(wiremock::matchers::path("/v1/devices/current"))
-        .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("not json"))
-        .mount(&malformed)
-        .await;
-    let verifier = BearerVerifier::new(&verifier_credential(&malformed, "owner-1")).unwrap();
-    assert!(matches!(
-        verifier.verify(Some("Bearer caller-token")).await,
-        Verification::Refused(Refusal::Malformed(_))
-    ));
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("transport listener");
-    let address = listener.local_addr().expect("transport address");
-    drop(listener);
-    let credential = crate::lever::store::LeverCredential {
-        base_url: format!("http://{address}"),
-        token: "local-device-token".to_string(),
-        owner_hint: "owner-1".to_string(),
-        paired_at: 1,
-    };
-    let verifier = BearerVerifier::new(&credential).expect("verifier");
-    assert!(matches!(
-        verifier.verify(Some("Bearer caller-token")).await,
-        Verification::Refused(Refusal::Transport(_))
-    ));
-}
-
-#[tokio::test]
-async fn managed_verifier_refuses_after_credential_replacement_or_removal() {
-    let server = wiremock::MockServer::start().await;
-    mount_current_device(&server, 200, current_device("owner-1")).await;
-    let directory = tempfile::tempdir().expect("credential dir");
-    let credential = verifier_credential(&server, "owner-1");
-    let path = crate::lever::store::credential_path_in(directory.path());
-    crate::lever::store::save(&path, &credential).expect("credential saved");
-    let verifier = BearerVerifier::from_managed(&credential, directory.path()).unwrap();
-
-    assert!(matches!(
-        verifier.verify(Some("Bearer caller-token")).await,
-        Verification::Verified { .. }
-    ));
-    let replacement = crate::lever::store::LeverCredential {
-        token: "replacement-token".to_string(),
-        ..credential.clone()
-    };
-    crate::lever::store::save(&path, &replacement).expect("replacement saved");
-    assert_eq!(
-        verifier.verify(Some("Bearer caller-token")).await,
-        Verification::Refused(Refusal::Unauthenticated),
-        "the old verifier must not authorize after re-pairing"
-    );
-
-    crate::lever::store::save(&path, &credential).expect("credential restored");
-    crate::lever::store::clear(&path).expect("credential removed");
-    assert_eq!(
-        verifier.verify(Some("Bearer caller-token")).await,
-        Verification::Refused(Refusal::Unauthenticated),
-        "the old verifier must not authorize after revocation"
-    );
 }
 
 // ── production router: real authentication and gate middleware ───────────────
@@ -876,6 +546,12 @@ fn recorded_permission_responses(directory: &std::path::Path) -> Vec<serde_json:
 
 use self::router::{remote_route_cases, send_route_case};
 
+#[cfg(test)]
+#[path = "tests/auth.rs"]
+mod auth_tests;
+#[cfg(test)]
+#[path = "tests/permission.rs"]
+mod permission_tests;
 #[cfg(test)]
 #[path = "tests/router.rs"]
 mod router;
