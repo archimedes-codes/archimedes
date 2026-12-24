@@ -189,6 +189,7 @@ impl SessionManager {
                 &model.id,
                 thinking_level.as_deref(),
                 None,
+                &settings.enabled_tools,
                 Arc::clone(sink),
                 self.driver.db.clone(),
             )
@@ -286,6 +287,7 @@ impl SessionManager {
                 error: format!("no models available for external harness '{harness_id}'"),
             })?;
 
+        let enabled_tools = load_settings(&self.config_dir).enabled_tools;
         let started = self
             .acp_manager
             .start_session(
@@ -295,6 +297,7 @@ impl SessionManager {
                 &model.id,
                 thinking_level.as_deref(),
                 binding.external_session_id.as_deref(),
+                &enabled_tools,
                 Arc::clone(sink),
                 Some(Arc::clone(db)),
             )
@@ -409,10 +412,13 @@ impl SessionManager {
             });
         }
 
-        // Persist the user's clean message in SQLite (never the handoff preamble).
+        // Persist the user's clean message in SQLite (never the handoff preamble)
+        // and clear any saved `mark_done` claim before dispatching the new turn,
+        // matching the native prompt path in `session/mod.rs`.
         if let Some(db) = &self.driver.db {
             let payload = user_message_payload(text, images);
             let _ = db.record_message(session_id, "user", None, &payload.to_string());
+            let _ = db.set_session_ready(session_id, Some(false), None);
         }
 
         let effective_text = match self.take_handoff_preamble(session_id) {
@@ -665,6 +671,119 @@ mod tests {
                 s.parked_native_handoff
             )),
             Some((false, false))
+        );
+    }
+
+    #[tokio::test]
+    async fn try_send_prompt_external_clears_ready_on_accepted_prompt_only() {
+        use crate::agent::acp::client::{AcpClient, AcpClientCallbacks};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let dir = TempDir::new().unwrap();
+        let space = dir.path().join("space");
+        std::fs::create_dir_all(&space).unwrap();
+        let space_str = space.to_string_lossy().to_string();
+
+        let db = Arc::new(Db::open(&dir.path().join("db.sqlite")).unwrap());
+        let mut mgr = SessionManager::new(dir.path().to_path_buf());
+        mgr.attach_db(Arc::clone(&db));
+
+        let session_id = "ext-ready-1";
+        db.record_session(&SessionInfo {
+            session_id: session_id.to_string(),
+            cwd: space.clone(),
+            capabilities: json!({}),
+            config_options: None,
+            archived: false,
+            title: None,
+            context_usage: None,
+            cost_usd: None,
+            is_subagent: false,
+        })
+        .unwrap();
+        let task = db
+            .create_task(&space_str, "ACP done mark task", None, Some("research"))
+            .unwrap();
+        db.link_session(&task.id, session_id, Some("research"))
+            .unwrap();
+        assert!(db
+            .set_session_ready(session_id, Some(true), Some("approved"))
+            .unwrap());
+
+        // Wire a live duplex-backed ACP client with `supports_images = false`.
+        let (server_to_client_read, mut server_to_client_write) = tokio::io::duplex(4096);
+        let (client_to_server_read, client_to_server_write) = tokio::io::duplex(4096);
+        let client = Arc::new(AcpClient::from_io(
+            server_to_client_read,
+            client_to_server_write,
+            None,
+            AcpClientCallbacks::default(),
+        ));
+        mgr.acp_manager
+            .insert_test_session(session_id, space.clone(), false, client);
+
+        let is_card_ready = || {
+            db.get_board(&space_str)
+                .unwrap()
+                .into_iter()
+                .flat_map(|col| col.tasks)
+                .find(|c| c.task.id == task.id)
+                .unwrap()
+                .ready
+        };
+        assert!(is_card_ready(), "precondition: ready mark must start true");
+
+        // 1. A rejected external prompt (unsupported image) must NOT clear the done mark.
+        let img = ImagePayload {
+            name: "shot.png".to_string(),
+            mime_type: "image/png".to_string(),
+            data: "aGVsbG8=".to_string(),
+            size_bytes: 5,
+        };
+        let err = mgr
+            .send_prompt_with_images(session_id, "look at this".to_string(), vec![img])
+            .await
+            .unwrap_err();
+        assert!(matches!(err, SessionError::InvalidPrompt { .. }), "{err:?}");
+        assert!(
+            is_card_ready(),
+            "rejected external prompt must leave saved ready mark intact"
+        );
+
+        // 2. An accepted external prompt must clear the saved ready mark before dispatch.
+        let server_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(client_to_server_read);
+            let mut line = String::new();
+            reader.read_line(&mut line).await.unwrap();
+            let req: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(req["method"], "session/prompt");
+            let resp = json!({
+                "jsonrpc": "2.0",
+                "id": req["id"],
+                "result": { "stopReason": "end_turn" }
+            });
+            server_to_client_write
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+            server_to_client_write.flush().await.unwrap();
+        });
+
+        let stop = mgr
+            .send_prompt_with_images(session_id, "continue work".to_string(), Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(stop, StopReason::EndTurn);
+        server_task.await.unwrap();
+
+        assert!(
+            !is_card_ready(),
+            "accepted external prompt must clear saved ready mark"
+        );
+        let advice = db.workflow_advance_advice(session_id, None, None).unwrap();
+        assert_eq!(
+            advice.reason, "unclaimed",
+            "cleared ready mark must read as unclaimed"
         );
     }
 }

@@ -228,6 +228,19 @@ describe("readAdvanceAdvice — the frame decides", () => {
     expect(read).toEqual(payload);
   });
 
+  it("reads the advice off an advance_advice frame and rejects malformed payloads on it", () => {
+    const payload = advice();
+    expect(
+      readAdvanceAdvice({ sessionUpdate: "advance_advice", advanceAdvice: payload }),
+    ).toEqual(payload);
+    expect(
+      readAdvanceAdvice({
+        sessionUpdate: "advance_advice",
+        advanceAdvice: { reason: "advanced" } as unknown as AdvanceAdvice,
+      }),
+    ).toBeNull();
+  });
+
   it("returns null when the SAME payload sits on a tool_call (the wrong frame)", () => {
     // THE FRAME PIN. `tool_call` announces a call — the tool has not run yet, so no
     // decision exists. Accepting it would launch the next link before Rust answered,

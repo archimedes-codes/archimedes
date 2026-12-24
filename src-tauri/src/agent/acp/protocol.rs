@@ -153,6 +153,37 @@ pub struct AgentCapabilities {
     pub load_session: bool,
     #[serde(default)]
     pub prompt_capabilities: PromptCapabilities,
+    #[serde(default)]
+    pub mcp_capabilities: McpCapabilities,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct McpCapabilities {
+    #[serde(default)]
+    pub http: bool,
+    #[serde(default)]
+    pub sse: bool,
+}
+
+/// Custom HTTP header entry in an ACP `McpServer` HTTP descriptor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpHttpHeader {
+    pub name: String,
+    pub value: String,
+}
+
+/// An MCP server descriptor passed in ACP `session/new` and `session/load`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AcpMcpServer {
+    Http {
+        name: String,
+        url: String,
+        #[serde(default)]
+        headers: Vec<AcpHttpHeader>,
+    },
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -172,7 +203,7 @@ pub struct PromptCapabilities {
 #[serde(rename_all = "camelCase")]
 pub struct SessionNewParams {
     pub cwd: String,
-    pub mcp_servers: Vec<Value>,
+    pub mcp_servers: Vec<AcpMcpServer>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -180,7 +211,7 @@ pub struct SessionNewParams {
 pub struct SessionLoadParams {
     pub session_id: String,
     pub cwd: String,
-    pub mcp_servers: Vec<Value>,
+    pub mcp_servers: Vec<AcpMcpServer>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -524,6 +555,52 @@ mod tests {
                     thinking_levels: vec![],
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn initialize_result_deserializes_mcp_capabilities_and_serializes_http_server() {
+        // Real `agy acp` emits BOTH camelCase and snake_case keys simultaneously
+        // (`loadSession` + `load_session`, `mcpCapabilities` + `mcp_capabilities`).
+        // A serde `alias` on the same field fails with `duplicate field`.
+        let init: InitializeResult = serde_json::from_value(json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {
+                "loadSession": true,
+                "load_session": true,
+                "promptCapabilities": { "image": true, "audio": true, "embeddedContext": true },
+                "mcpCapabilities": { "http": true, "sse": false },
+                "mcp_capabilities": { "http": true, "sse": false }
+            }
+        }))
+        .unwrap();
+        assert!(init.agent_capabilities.load_session);
+        assert!(init.agent_capabilities.mcp_capabilities.http);
+        assert!(!init.agent_capabilities.mcp_capabilities.sse);
+
+        let params = SessionNewParams {
+            cwd: "/workspace".to_string(),
+            mcp_servers: vec![AcpMcpServer::Http {
+                name: "archimedes".to_string(),
+                url: "http://127.0.0.1:4242/mcp".to_string(),
+                headers: vec![AcpHttpHeader {
+                    name: "Authorization".to_string(),
+                    value: "Bearer secret".to_string(),
+                }],
+            }],
+        };
+        let encoded = serde_json::to_value(&params).unwrap();
+        assert_eq!(
+            encoded,
+            json!({
+                "cwd": "/workspace",
+                "mcpServers": [{
+                    "type": "http",
+                    "name": "archimedes",
+                    "url": "http://127.0.0.1:4242/mcp",
+                    "headers": [{ "name": "Authorization", "value": "Bearer secret" }]
+                }]
+            })
         );
     }
 }

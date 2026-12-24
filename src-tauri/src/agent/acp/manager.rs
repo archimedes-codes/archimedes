@@ -23,9 +23,10 @@ use crate::agent::session::StopReason;
 use crate::storage::Db;
 
 use super::client::{AcpClient, AcpClientCallbacks, AcpError, AcpResponder};
+use super::mcp_bridge::{AcpMcpBridge, RegisteredAcpSession};
 use super::protocol::{
     permission_cancelled_result, permission_selected_result, AcpConfigOption, AcpContentBlock,
-    AcpPermissionRequest,
+    AcpMcpServer, AcpPermissionRequest,
 };
 use super::translate::{map_stop_reason, translate_permission_request, AcpTurnAccumulator};
 
@@ -58,6 +59,7 @@ struct LiveAcpSession {
     client: Arc<AcpClient>,
     accumulator: Arc<StdMutex<AcpTurnAccumulator>>,
     expected_close: Arc<AtomicBool>,
+    mcp_token: Arc<StdMutex<Option<String>>>,
 }
 
 struct PendingAcpPermission {
@@ -65,11 +67,25 @@ struct PendingAcpPermission {
     responder: AcpResponder,
 }
 
+struct GatedEventSink {
+    inner: Arc<dyn EventSink>,
+    closed: Arc<AtomicBool>,
+}
+
+impl EventSink for GatedEventSink {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        if !self.closed.load(Ordering::SeqCst) {
+            self.inner.emit(event, payload);
+        }
+    }
+}
+
 /// Manages all live external ACP sessions owned by the desktop Supervisor.
 #[derive(Default)]
 pub struct AcpSessionManager {
     sessions: Arc<StdMutex<HashMap<String, LiveAcpSession>>>,
     pending_permissions: Arc<StdMutex<HashMap<String, PendingAcpPermission>>>,
+    mcp_bridge: Arc<tokio::sync::OnceCell<Arc<AcpMcpBridge>>>,
     next_perm_id: AtomicU64,
     next_instance_id: AtomicU64,
 }
@@ -116,11 +132,13 @@ impl AcpSessionManager {
         initial_model_id: &str,
         initial_thought_level: Option<&str>,
         resume_external_id: Option<&str>,
+        enabled_tools: &[String],
         sink: Arc<dyn EventSink>,
         db: Option<Arc<Db>>,
     ) -> Result<AcpStartedSession, SessionError> {
         let accumulator = Arc::new(StdMutex::new(AcpTurnAccumulator::default()));
         let expected_close = Arc::new(AtomicBool::new(false));
+        let mcp_token_slot: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));
         let my_instance_id = self.next_instance_id.fetch_add(1, Ordering::Relaxed) + 1;
 
         let callbacks = self.build_callbacks(
@@ -129,6 +147,7 @@ impl AcpSessionManager {
             spec.auto_approve,
             Arc::clone(&accumulator),
             Arc::clone(&expected_close),
+            Arc::clone(&mcp_token_slot),
             Arc::clone(&sink),
             db.clone(),
         );
@@ -142,18 +161,56 @@ impl AcpSessionManager {
             let init = client.initialize().await.map_err(acp_err_to_session)?;
             let supports_images = init.agent_capabilities.prompt_capabilities.image;
 
+            let mut mcp_servers: Vec<AcpMcpServer> = Vec::new();
+            if init.agent_capabilities.mcp_capabilities.http {
+                if let Some(db_ref) = &db {
+                    match self
+                        .mcp_bridge
+                        .get_or_try_init(|| async { AcpMcpBridge::start().await.map(Arc::new) })
+                        .await
+                    {
+                        Ok(bridge) => {
+                            let mcp_sink: Arc<dyn EventSink> = Arc::new(GatedEventSink {
+                                inner: Arc::clone(&sink),
+                                closed: Arc::clone(&expected_close),
+                            });
+                            let (token, server) = bridge.register(RegisteredAcpSession {
+                                session_id: session_id.to_string(),
+                                cwd: cwd.to_path_buf(),
+                                db: Arc::clone(db_ref),
+                                enabled_tools: enabled_tools.to_vec(),
+                                sink: Some(mcp_sink),
+                            });
+                            *mcp_token_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(token);
+                            mcp_servers.push(server);
+                        }
+                        Err(err) => {
+                            crate::agent::debuglog::log(&format!(
+                                "acp-mcp-bridge: failed to start for session '{session_id}': {err}"
+                            ));
+                        }
+                    }
+                }
+            }
+
             let (external_session_id, mut config_options) = if let (Some(ext_id), true) =
                 (resume_external_id, init.agent_capabilities.load_session)
             {
-                match client.session_load(ext_id, cwd).await {
+                match client.session_load(ext_id, cwd, mcp_servers.clone()).await {
                     Ok(loaded) => (ext_id.to_string(), loaded.config_options),
                     Err(_) => {
-                        let created = client.session_new(cwd).await.map_err(acp_err_to_session)?;
+                        let created = client
+                            .session_new(cwd, mcp_servers)
+                            .await
+                            .map_err(acp_err_to_session)?;
                         (created.session_id, created.config_options)
                     }
                 }
             } else {
-                let created = client.session_new(cwd).await.map_err(acp_err_to_session)?;
+                let created = client
+                    .session_new(cwd, mcp_servers)
+                    .await
+                    .map_err(acp_err_to_session)?;
                 (created.session_id, created.config_options)
             };
 
@@ -212,11 +269,13 @@ impl AcpSessionManager {
             Ok(Ok(res)) => res,
             Ok(Err(err)) => {
                 expected_close.store(true, Ordering::SeqCst);
+                unregister_mcp_token(&self.mcp_bridge, &mcp_token_slot);
                 client.close_and_kill(None).await;
                 return Err(err);
             }
             Err(_) => {
                 expected_close.store(true, Ordering::SeqCst);
+                unregister_mcp_token(&self.mcp_bridge, &mcp_token_slot);
                 client.close_and_kill(None).await;
                 return Err(SessionError::Io(format!(
                     "timed out starting ACP harness '{}'",
@@ -241,6 +300,7 @@ impl AcpSessionManager {
                     client,
                     accumulator,
                     expected_close,
+                    mcp_token: mcp_token_slot,
                 },
             );
 
@@ -377,6 +437,7 @@ impl AcpSessionManager {
             return false;
         };
         live.expected_close.store(true, Ordering::SeqCst);
+        unregister_mcp_token(&self.mcp_bridge, &live.mcp_token);
 
         // Clear any pending permissions for this session.
         {
@@ -401,6 +462,7 @@ impl AcpSessionManager {
         auto_approve: bool,
         accumulator: Arc<StdMutex<AcpTurnAccumulator>>,
         expected_close: Arc<AtomicBool>,
+        mcp_token: Arc<StdMutex<Option<String>>>,
         sink: Arc<dyn EventSink>,
         db: Option<Arc<Db>>,
     ) -> AcpClientCallbacks {
@@ -421,6 +483,8 @@ impl AcpSessionManager {
         let sid_exit = session_id.to_string();
         let sessions_exit = Arc::clone(&self.sessions);
         let perms_exit = Arc::clone(&self.pending_permissions);
+        let mcp_bridge_exit = Arc::clone(&self.mcp_bridge);
+        let mcp_token_exit = mcp_token;
         let sink_exit = sink;
         let expected_exit = expected_close;
 
@@ -488,6 +552,7 @@ impl AcpSessionManager {
                 sink_req.emit("permission-request", payload);
             }),
             on_exit: Arc::new(move |_reason| {
+                unregister_mcp_token(&mcp_bridge_exit, &mcp_token_exit);
                 {
                     let mut guard = sessions_exit.lock().unwrap_or_else(|p| p.into_inner());
                     if guard.get(&sid_exit).map(|s| s.instance_id) == Some(my_instance_id) {
@@ -525,6 +590,16 @@ impl AcpSessionManager {
     }
 }
 
+fn unregister_mcp_token(
+    bridge_cell: &tokio::sync::OnceCell<Arc<AcpMcpBridge>>,
+    token_slot: &StdMutex<Option<String>>,
+) {
+    let token = token_slot.lock().unwrap_or_else(|p| p.into_inner()).take();
+    if let (Some(token), Some(bridge)) = (token, bridge_cell.get()) {
+        bridge.unregister(&token);
+    }
+}
+
 fn acp_err_to_session(err: AcpError) -> SessionError {
     match err {
         AcpError::Spawn(msg) => SessionError::Io(format!("failed to spawn ACP harness: {msg}")),
@@ -532,6 +607,38 @@ fn acp_err_to_session(err: AcpError) -> SessionError {
             error: format!("ACP error ({}): {}", rpc.code, rpc.message),
         },
         other => SessionError::Io(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+impl AcpSessionManager {
+    pub(crate) fn insert_test_session(
+        &self,
+        session_id: &str,
+        cwd: PathBuf,
+        supports_images: bool,
+        client: Arc<AcpClient>,
+    ) {
+        let my_instance_id = self.next_instance_id.fetch_add(1, Ordering::Relaxed) + 1;
+        self.sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(
+                session_id.to_string(),
+                LiveAcpSession {
+                    instance_id: my_instance_id,
+                    harness_id: "test-acp".to_string(),
+                    external_session_id: format!("ext-{session_id}"),
+                    cwd,
+                    supports_images,
+                    model_option_id: "model".to_string(),
+                    thought_option_id: "thought_level".to_string(),
+                    client,
+                    accumulator: Arc::new(StdMutex::new(AcpTurnAccumulator::default())),
+                    expected_close: Arc::new(AtomicBool::new(false)),
+                    mcp_token: Arc::new(StdMutex::new(None)),
+                },
+            );
     }
 }
 
@@ -560,6 +667,7 @@ mod tests {
             false,
             Arc::new(StdMutex::new(AcpTurnAccumulator::default())),
             Arc::clone(&expected_old),
+            Arc::new(StdMutex::new(None)),
             sink.clone(),
             None,
         );
@@ -586,6 +694,7 @@ mod tests {
                 client: client_new,
                 accumulator: Arc::new(StdMutex::new(AcpTurnAccumulator::default())),
                 expected_close: Arc::new(AtomicBool::new(false)),
+                mcp_token: Arc::new(StdMutex::new(None)),
             },
         );
 
@@ -604,6 +713,27 @@ mod tests {
         assert!(
             sink.0.lock().unwrap().is_empty(),
             "expected close must suppress session-update and session-closed emits"
+        );
+    }
+
+    #[test]
+    fn gated_event_sink_suppresses_emits_after_expected_close() {
+        let inner = Arc::new(CaptureSink::default());
+        let closed = Arc::new(AtomicBool::new(false));
+        let gated = GatedEventSink {
+            inner: inner.clone(),
+            closed: Arc::clone(&closed),
+        };
+
+        gated.emit("session-update", json!({ "n": 1 }));
+        assert_eq!(inner.0.lock().unwrap().len(), 1);
+
+        closed.store(true, Ordering::SeqCst);
+        gated.emit("session-update", json!({ "n": 2 }));
+        assert_eq!(
+            inner.0.lock().unwrap().len(),
+            1,
+            "post-close emit through GatedEventSink must be suppressed"
         );
     }
 }

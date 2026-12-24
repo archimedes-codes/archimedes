@@ -9,6 +9,7 @@ pub mod client;
 pub mod discovery;
 pub mod handoff;
 pub mod manager;
+pub mod mcp_bridge;
 pub mod protocol;
 pub mod translate;
 pub mod usage;
