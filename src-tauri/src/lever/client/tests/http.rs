@@ -1157,3 +1157,26 @@ async fn a_body_that_contradicts_its_status_is_not_coerced_into_an_empty_value()
         "a 200 with no `records` is a contract disagreement, not an empty page"
     );
 }
+
+/// A `CurrentDevice` body WITHOUT the optional `id` key still deserializes — old
+/// fixtures and pre-`id` lever bodies parse to `id: None`.
+#[tokio::test]
+async fn a_current_device_without_id_still_deserializes() {
+    let server = MockServer::start().await;
+    mount(
+        mock(&server, "GET", PATH_DEVICES_CURRENT).respond_with(
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "name": "laptop", "created_at": "2026-12-01T00:00:00Z",
+                "last_used_at": null, "owner_id": "usr_0123456789abcdef"
+            })),
+        ),
+        &server,
+    )
+    .await;
+    let device = client(&server)
+        .current_device()
+        .await
+        .expect("a body without the optional id key still parses");
+    assert!(device.id.is_none(), "an absent id key reads as None");
+    assert_eq!(device.owner_id, "usr_0123456789abcdef");
+}

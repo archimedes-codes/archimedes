@@ -91,7 +91,9 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::agent::worker::manager::WorkerManager;
+use crate::agent::SessionError::Io;
 use crate::agent::{debuglog, EventSink, SessionError, SessionInfo, SessionManager, TasksError};
+use crate::lever::remote::controller::ActiveTargetState;
 use crate::storage::{
     AdvanceAdvice, AdvanceVerdict, Artifact, ArtifactMeta, AutoGuards, BatchingPersistence, Db,
     FieldPatch, MoveAuthor, StageRow, StageWithTasks, TaskNumberRow, TaskRow, TaskSessionRow,
@@ -2021,17 +2023,9 @@ pub(crate) async fn start_task_session_inner(
     let link = tauri::async_runtime::spawn_blocking(move || {
         write_task_session_link(&db, &task_id, &session_id, stage_slug.as_deref())
     })
-    .await;
-    // Two layers, two meanings: the JOIN failing is a bug in this file (the
-    // closure is pure against owned arguments and one `Arc<Db>`), the inner
-    // `Err` is the database or the missing Task. Both map into `SessionError`;
-    // neither is swallowed.
-    match link {
-        Ok(inner) => inner,
-        Err(join) => Err(SessionError::Io(format!(
-            "task-link write thread failed: {join}"
-        ))),
-    }?;
+    .await
+    .map_err(|join| SessionError::Io(format!("task-link write thread failed: {join}")))?;
+    link?;
     Ok(info)
 }
 
@@ -2051,10 +2045,12 @@ pub async fn start_task_session(
     sink: State<'_, Arc<dyn EventSink>>,
     state: State<'_, Arc<SessionManager>>,
     db: State<'_, Arc<Db>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     cwd: String,
     task_id: String,
     stage_slug: Option<String>,
 ) -> Result<SessionInfo, SessionError> {
+    active.ensure_local("start_task_session").map_err(Io)?;
     let result = start_task_session_inner(
         state.inner(),
         db.inner().clone(),

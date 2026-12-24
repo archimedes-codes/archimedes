@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import {
   leverEnrol,
   leverPair,
@@ -56,6 +56,7 @@ function settingsWith(lever: Partial<NonNullable<AppSettings["lever"]>> = {}) {
       enabled: false,
       notifyQuestions: false,
       notifyFinished: false,
+      controlEnabled: false,
       ...lever,
     },
   });
@@ -96,8 +97,9 @@ describe("SyncSection — the enable switch", () => {
     const toggle = screen.getByRole("switch", { name: "Sync this device" });
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     // The badge is the visible half of "opt-in": a fresh install must not look like it
-    // is already sending anything.
-    expect(screen.getByText("Off")).toBeTruthy();
+    // is already sending anything. Scoped to the enable card because the new
+    // remote-control card renders its own `Off` badge too.
+    expect(within(screen.getByTestId("sync-enable-card")).getByText("Off")).toBeTruthy();
   });
 
   it("saves `{ lever: { …, enabled: true } }` and CARRIES the other two flags through", () => {
@@ -119,6 +121,7 @@ describe("SyncSection — the enable switch", () => {
         enabled: true,
         notifyQuestions: true,
         notifyFinished: true,
+        controlEnabled: false,
       },
     });
   });
@@ -133,6 +136,7 @@ describe("SyncSection — the enable switch", () => {
         enabled: false,
         notifyQuestions: false,
         notifyFinished: true,
+        controlEnabled: false,
       },
     });
   });
@@ -148,7 +152,7 @@ describe("SyncSection — the enable switch", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     fireEvent.click(toggle);
     expect(onSave).toHaveBeenCalledWith({
-      lever: { enabled: true, notifyQuestions: false, notifyFinished: false },
+      lever: { enabled: true, notifyQuestions: false, notifyFinished: false, controlEnabled: false },
     });
   });
 
@@ -159,6 +163,57 @@ describe("SyncSection — the enable switch", () => {
     );
     expect(container.innerHTML).toBe("");
     expect(onSave).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 1b. the local-only control switch
+// ---------------------------------------------------------------------------
+
+describe("SyncSection — the local-only control switch", () => {
+  it("renders off on a fresh install and says so", () => {
+    renderSection();
+
+    expect(screen.getByTestId("sync-control-card")).toBeTruthy();
+    const toggle = screen.getByRole("switch", { name: "Remote control (this device only)" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getAllByText("Off").length).toBeGreaterThan(0);
+  });
+
+  it("saves `{ lever: { …, controlEnabled: true } }` and CARRIES the other flags through", () => {
+    const onSave = renderSection({
+      enabled: true,
+      notifyQuestions: true,
+      notifyFinished: true,
+      controlEnabled: false,
+    });
+
+    fireEvent.click(screen.getByRole("switch", { name: "Remote control (this device only)" }));
+
+    // ⚠ THE SPREAD IS THE CLAIM, same rule as the enable switch: a patch that named
+    // only `controlEnabled` would silently turn the sync and notification flags OFF
+    // on every toggle.
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave).toHaveBeenCalledWith({
+      lever: {
+        enabled: true,
+        notifyQuestions: true,
+        notifyFinished: true,
+        controlEnabled: true,
+      },
+    });
+  });
+
+  it("reads a MISSING `lever` sub-document as all-off for the control switch too", () => {
+    const onSave = vi.fn();
+    render(<SyncSection settings={makeSettings()} onSave={onSave} />);
+
+    const toggle = screen.getByRole("switch", { name: "Remote control (this device only)" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(toggle);
+    expect(onSave).toHaveBeenCalledWith({
+      lever: { enabled: false, notifyQuestions: false, notifyFinished: false, controlEnabled: true },
+    });
   });
 });
 

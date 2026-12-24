@@ -7,6 +7,7 @@ use tauri::State;
 
 use crate::agent::errors::HistoryError;
 use crate::agent::{EventSink, SessionError, SessionInfo, SessionManager};
+use crate::lever::remote::controller::ActiveTargetState;
 use crate::storage::{Db, TaskAssistantSessionRecord};
 
 pub(crate) async fn task_assistant_start_session_inner(
@@ -41,8 +42,12 @@ pub(crate) fn task_assistant_list_sessions_inner(
 pub async fn task_assistant_start_session(
     sink: State<'_, Arc<dyn EventSink>>,
     sessions: State<'_, Arc<SessionManager>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     space_path: String,
 ) -> Result<SessionInfo, SessionError> {
+    active
+        .ensure_local("task_assistant_start_session")
+        .map_err(SessionError::Io)?;
     task_assistant_start_session_inner(sessions.inner(), sink.inner(), space_path).await
 }
 

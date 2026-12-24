@@ -8,7 +8,6 @@ import {
   loadHistory,
   reorderSessions as reorderSessionsCommand,
   reorderSpaces as reorderSpacesCommand,
-  resumeSession as resumeSessionCommand,
   setSessionArchived as setSessionArchivedCommand,
   setSpaceTrusted as setSpaceTrustedCommand,
   startSession as startSessionCommand,
@@ -40,7 +39,7 @@ import {
 import { openNewSpaceDialog } from "../lib/newSpaceDialogState";
 import type { SessionUpdateBatchItem } from "../lib/batchSessionUpdates";
 import type { Message } from "../lib/sessionTypes";
-import { isStaleCompactionStart, mergeDedupeKey } from "../lib/transcript/identity";
+import { isStaleCompactionStart } from "../lib/transcript/identity";
 import {
   applySessionUpdate,
   applySessionUpdateBatch,
@@ -52,6 +51,7 @@ import { useSubagents } from "./subagents";
 import { useInteractive, type ChecklistItem } from "./interactive";
 import { useQueuedPrompts } from "./queuedPrompts";
 import { collectLiveTranscriptIds } from "./transcriptPins";
+import { resumeSessionForStore } from "./resumeSession";
 
 export const INITIAL_HISTORY_PAGE = 400;
 export const OLDER_HISTORY_PAGE = 300;
@@ -2313,259 +2313,11 @@ export const useSessions = create<SessionsState>((set, get) => ({
     );
   },
 
-  resumeSession: async (sessionId) => {
-    const state = get();
-    // Search ALL THREE lists: an archived session must be resumable from
-    // the Archived section (otherwise this throws `unknown session`).
-    const session = [
-      ...state.sessions,
-      ...state.historySessions,
-      ...state.archivedSessions,
-    ].find((s) => s.sessionId === sessionId);
-    if (!session) throw new Error(`unknown session: ${sessionId}`);
-    const info = await resumeSessionCommand(sessionId, session.cwd);
-    // STICKY: `archivedSessions` is deliberately NOT touched — a resumed
-    // archived session stays in it while live (the Archived view filters
-    // out live ids).
-    set((st) => ({
-      sessions: [
-        ...st.sessions.filter((s) => s.sessionId !== sessionId),
-        info,
-      ],
-      historySessions: st.historySessions.filter(
-        (s) => s.sessionId !== sessionId,
-      ),
-      activeSessionId: st.activeSessionId ?? sessionId,
-      // A successful resume clears the stalled state (the Supervisor
-      // re-spawned the Worker — the banner hides; the `session-stalled`
-      // bookkeeping is backend-side, this is the frontend's view).
-      stalled: { ...st.stalled, [sessionId]: undefined },
-      configOptions: info.configOptions
-        ? { ...st.configOptions, [sessionId]: info.configOptions }
-        : st.configOptions,
-    }));
-    // Seed the cost accumulator from the row (issue #105, Trap 3). The map lost
-    // this session's entry when it closed (`dismissSession`), so without this
-    // the next priced frame after a resume is THAT CALL's cost alone and the
-    // figure the user saw before the reload silently drops. `seedCostFromRow`
-    // writes the key DIRECTLY — never `applyCost`, which normalises AND SUMS and
-    // would add a stored TOTAL to itself. Cross-store writes are already the
-    // pattern here (`sessionLifecycle.ts` reaches `dismissSession` the same way).
-    //
-    // `!= null`, not a truthiness test: a stored `0` is a FIGURE (D5) and must
-    // seed `$0.00`; only `null`/absent ("no call ever reported a cost") seeds
-    // nothing — and seeding nothing matters, because an entry holding
-    // `costUsd: null` is a live REPORT that `costUsdOf` treats as "render
-    // nothing", which would suppress the row figure it just read.
-    if (info.costUsd != null) {
-      useInteractive.getState().seedCostFromRow(sessionId, info.costUsd);
-    }
-    // ACP `session/load` does not re-stream the transcript — reload it from
-    // the persisted history so the pane shows the conversation on resume.
-    void (async () => {
-      try {
-        // Invalidate in-flight older-page loads at the start of resume
-        // without bumping `generation` (Virtuoso remount key).
-        // Keep `loadingMore: true` while the resume reload is pending so
-        // subsequent `loadOlderHistory` calls refuse to start.
-        set((st) => {
-          const prev = st.history[sessionId];
-          const prevEpoch = prev?.epoch ?? 0;
-          return {
-            history: {
-              ...st.history,
-              [sessionId]: prev
-                ? { ...prev, epoch: prevEpoch + 1, loadingMore: true }
-                : {
-                    oldestRowId: null,
-                    hasMore: false,
-                    loadingMore: true,
-                    generation: 0,
-                    epoch: 1,
-                  },
-            },
-          };
-        });
-        // The reload is fire-and-forget (NOT awaited by the caller): a
-        // `send()` on the resumed session adds the user message to
-        // `messages[sessionId]` WHILE the reload is in flight. Applying the
-        // reloaded rows verbatim would WIPE that message (the reload
-        // predates its persistence — the user message is `record_message`d
-        // by `send_prompt`, which runs after the reload starts). Merge
-        // instead: the reloaded rows, then any messages added after the
-        // reload started, appended after.
-        const prior = get().messages[sessionId] ?? [];
-        const page = await loadHistory(sessionId, { limit: INITIAL_HISTORY_PAGE });
-        // The user may have switched away while the fetch was in flight.
-        if (get().activeSessionId !== sessionId) {
-          set((st) => {
-            const entry = st.history[sessionId];
-            if (!entry) return st;
-            return {
-              history: {
-                ...st.history,
-                [sessionId]: { ...entry, loadingMore: false },
-              },
-            };
-          });
-          return;
-        }
-        // Seed the disposition FIRST, then write the transcript — the same
-        // ordering `openSession` uses, and the same deliberate deviation from the
-        // `todos` / `seedCostFromRow` "only when absent" rule documented there:
-        // the row is the record of what actually ended the newest turn, so after a
-        // restart it overwrites a stale map entry, and a page with no disposition
-        // writes NOTHING.
-        const disposition = dispositionFromRows(page.rows);
-        if (disposition) {
-          set((state) => ({
-            stopReasons: { ...state.stopReasons, [sessionId]: disposition },
-          }));
-        }
-        const reloaded = page.rows.flatMap(rowToMessages);
-        // WHAT ARRIVED WHILE WE WERE LOADING — selected by IDENTITY, never by
-        // position (ADR 0050). `slice(prior.length)` assumed the array could
-        // only grow across the await; a Retraction (ADR 0048) REMOVES a
-        // message, which shifts every index left and silently dropped a prompt
-        // the user sent in the window — and dropped the retry that reused a
-        // retracted id, and anything prepended. Identity is `mergeDedupeKey` +
-        // the message's own `at`, COUNTED: two identical messages in the same
-        // millisecond are two messages, and the second is the new one. Where
-        // identity cannot decide we KEEP the message — a duplicated bubble
-        // beats a lost prompt. Three duplications are accepted, one per mutator
-        // of the window: a live thought (its persisted key is `{stamp}:m1#1`, so
-        // it can never match its own row), a pre-existing message the reducer
-        // MUTATES in place (`applySessionUpdate`'s same-`messageId` append, or a
-        // `tool_call_update` rewriting a card), and a `pending` tool call that
-        // `handleSessionClosed`'s `finalizeSessionMessages` flips to `failed`
-        // mid-window. `mergeDedupeKey` is content-inclusive — `|<text>` for
-        // text, `|<title>|<status>` for a tool card — so a changed message is
-        // simply no longer "in the snapshot"; all three replace the old rule's
-        // silent truncation of the streamed tail.
-        const current = get().messages[sessionId] ?? [];
-        let added: Message[];
-        if (current === prior) {
-          // Nothing landed during the window — the overwhelmingly common case.
-          // Every store write that adds or removes a message REPLACES the
-          // array (the reducer's arms spread, `addUserMessage` spreads,
-          // `finalizeSessionMessages` maps, and the batch reducer stores only
-          // what the pure reducer returned — nothing pushes or pops in place),
-          // so reference equality proves it. This fast path skips the identity
-          // pass and its multiset counting over the LIVE snapshot, and that is
-          // all it skips: `mergeDedupeKey`'s `user` case concatenates every
-          // attachment's FULL base64 `data`, so keying the live snapshot of an
-          // attachment-heavy session on every resume would allocate a copy of
-          // every attachment to conclude that nothing changed. The RELOADED
-          // side is untouched by this branch — the dedupe pass below still keys
-          // every reloaded row, and `rowToMessages` has already hydrated each
-          // persisted `user` row with its full base64 `data`, so an
-          // attachment-heavy resume still allocates a copy of every attachment,
-          // just from the other side: that O(n) allocation lives there, not
-          // here.
-          //
-          // The premise is that no write mutates a transcript in place, so
-          // `current === prior` proves nothing landed — which is exactly what
-          // SILENCE takes, and why it is cheap rather than what it avoids. One
-          // write shape breaks it: a `tool_call_update` whose content changes
-          // nothing still returns a fresh array, so it re-keys the slow path.
-          // Correct (the identity pass selects nothing) but not O(1).
-          added = [];
-        } else {
-          const priorCount = new Map<string, number>();
-          for (const m of prior) {
-            const k = `${mergeDedupeKey(m)}|${m.at}`;
-            priorCount.set(k, (priorCount.get(k) ?? 0) + 1);
-          }
-          const seenNow = new Map<string, number>();
-          added = current.filter((m) => {
-            const k = `${mergeDedupeKey(m)}|${m.at}`;
-            const nth = (seenNow.get(k) ?? 0) + 1;
-            seenNow.set(k, nth);
-            return nth > (priorCount.get(k) ?? 0);
-          });
-        }
-        // DEDUPE the merge: `send_prompt`'s `record_message` can commit
-        // the new user message BEFORE the history query reads — then the
-        // reloaded rows INCLUDE it while `added` still holds its local
-        // copy, and appending verbatim would render the prompt TWICE
-        // (attachments included). Drop an `added` message already present
-        // in the reloaded rows on the SAME `mergeDedupeKey` the identity pass
-        // above uses — so the match is id AND content together
-        // (`tool-call|<id>|<title>|<status>`, `agent-text|<messageId>|<text>`),
-        // and for a `user` message (NO id on either side) `user|<text>|<images>`
-        // — but ONLY when the matching reloaded row is NEWER-OR-EQUAL by
-        // timestamp. Content alone is ambiguous because user messages have
-        // no stable id: the matching reloaded row is either the SAME
-        // message committed after the local copy was created (committed-
-        // before-read: the DB commit's `createdAt` >= the local `at` =
-        // `Date.now()` at `addUserMessage` time → dedup, no duplicate)
-        // or an OLDER re-sent prompt (the reloaded row predates the new
-        // message's creation time → the new turn is NOT a duplicate and
-        // must be kept). Equal timestamps dedup (the safe direction).
-        const reloadedKeys = new Set<string>();
-        const reloadedUserAt = new Map<string, number>();
-        for (const m of reloaded) {
-          const key = mergeDedupeKey(m);
-          if (m.kind === "user") {
-            // Several reloaded rows can share a content key (the prompt was
-            // re-sent earlier): the LATEST one is the only one that could
-            // be the just-committed message.
-            reloadedUserAt.set(key, Math.max(reloadedUserAt.get(key) ?? 0, m.at));
-          } else {
-            reloadedKeys.add(key);
-          }
-        }
-        const fresh = added.filter((m) => {
-          const key = mergeDedupeKey(m);
-          if (m.kind === "user") {
-            const reloadedAt = reloadedUserAt.get(key);
-            return reloadedAt === undefined || reloadedAt < m.at;
-          }
-          return !reloadedKeys.has(key);
-        });
-        if (
-          Array.isArray(page.todos) &&
-          page.todos.length > 0 &&
-          !(sessionId in useInteractive.getState().todos)
-        ) {
-          useInteractive
-            .getState()
-            .applyTodoUpdate(sessionId, { todos: page.todos as ChecklistItem[] });
-        }
-        set((st) => {
-          const prevHist = st.history[sessionId];
-          const prevGen = prevHist?.generation ?? 0;
-          const currentEpoch = prevHist?.epoch ?? 0;
-          return {
-            messages: { ...st.messages, [sessionId]: [...reloaded, ...fresh] },
-            history: {
-              ...st.history,
-              [sessionId]: {
-                oldestRowId: page.rows[0]?.id ?? null,
-                hasMore: page.hasMore,
-                loadingMore: false,
-                generation: prevGen + 1,
-                epoch: currentEpoch,
-              },
-            },
-          };
-        });
-      } catch (err) {
-        console.error(`failed to load history for ${sessionId}`, err);
-        set((st) => {
-          const entry = st.history[sessionId];
-          if (!entry) return st;
-          return {
-            history: {
-              ...st.history,
-              [sessionId]: { ...entry, loadingMore: false },
-            },
-          };
-        });
-      }
-    })();
-    return info;
-  },
+  resumeSession: (sessionId) =>
+    resumeSessionForStore(
+      { setState: set, getState: get },
+      sessionId,
+    ),
 
   loadOlderHistory: async (sessionId: string) => {
     const sessionHistory = get().history[sessionId];

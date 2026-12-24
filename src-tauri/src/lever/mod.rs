@@ -32,6 +32,11 @@ pub mod ids;
 // calls. It is declared HERE because this file created it, which is the rule stated
 // above — and no sibling in this wave is editing this line.
 pub mod notify;
+// THE CONTROL PLANE's LOCAL event path (Task 2): `RemoteEventFrame`,
+// `RemoteEventBus` and the `TeeEventSink` decorator that taps every session event
+// onto the bus without changing the webview path. Declared here because this file
+// owns the module tree; the control ROUTES live in `client/control.rs`.
+pub mod remote;
 pub mod schema;
 pub mod settings;
 pub mod store;

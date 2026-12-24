@@ -96,7 +96,10 @@ extract_registered() {
   # an extraction that found nothing must reach the VACUITY FLOOR, which is what
   # decides — loudly — that a blind walk happened.
   local block
-  block="$(sed -n '/invoke_handler(tauri::generate_handler!\[/,/^        \])/p' "$lib")"
+  # The window accepts both the original literal handler and the Remote-guarded
+  # macro used by this branch. The closing delimiter is the builder-call indent,
+  # so the extraction still covers the whole command list and nothing after it.
+  block="$(sed -n '/invoke_handler(\(tauri::generate_handler!\|crate::remote_invoke_handler!\)\[/,/^        \])/p' "$lib")"
   if [[ -z "$block" ]]; then
     printf 'error: no generate_handler! block found in %s (the extraction window no longer matches the source)\n' "$lib" >&2
     return 1

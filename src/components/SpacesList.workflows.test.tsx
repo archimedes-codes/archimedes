@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 
 import SpacesList from "./SpacesList";
 import { resetModuleFlags, resetStores } from "../test/resetStores";
+import { useRemoteTarget } from "../store/remoteTarget";
 import { clearSkillCatalogCache } from "../hooks/useSkillCatalog";
 import { clearAgentCatalogCache } from "../hooks/useAgentCatalog";
 
@@ -59,6 +60,7 @@ beforeEach(() => {
   // `src/test/resetStores.ts`'s header).
   resetStores();
   resetModuleFlags();
+  useRemoteTarget.setState(useRemoteTarget.getInitialState(), true);
   clearSkillCatalogCache();
   clearAgentCatalogCache();
 });
@@ -163,6 +165,29 @@ describe("the Workflows door", () => {
     fireEvent.click(screen.getByRole("button", { name: "Workflows" }));
     expect(onOpenWorkflows).toHaveBeenCalledTimes(1);
     expect(onReturnToWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("disables the local Tasks and Workflows doors on a remote target", () => {
+    const onOpenWorkflows = vi.fn();
+    const onOpenBoard = vi.fn();
+    useRemoteTarget.setState({
+      activeTarget: { kind: "remote", deviceId: "dev-1", name: "Workstation" },
+    });
+    render(
+      <SpacesList
+        onOpenWorkflows={onOpenWorkflows}
+        onOpenBoard={onOpenBoard}
+      />,
+    );
+
+    const workflows = screen.getByRole("button", { name: "Workflows" }) as HTMLButtonElement;
+    const tasks = screen.getByRole("button", { name: "Tasks" }) as HTMLButtonElement;
+    expect(workflows.disabled).toBe(true);
+    expect(tasks.disabled).toBe(true);
+    fireEvent.click(workflows);
+    fireEvent.click(tasks);
+    expect(onOpenWorkflows).not.toHaveBeenCalled();
+    expect(onOpenBoard).not.toHaveBeenCalled();
   });
 
   it("renders without an onOpenWorkflows prop and clicking it does not throw", () => {

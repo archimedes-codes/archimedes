@@ -28,6 +28,7 @@ import type {
   SubagentSessionStartedPayload,
   WindowFrameState,
 } from "./types";
+import type { RemoteTargetDisconnectedPayload } from "./commands/remote";
 // ---------------------------------------------------------------------------
 // Events (listen) — register once in App.tsx and dispatch into the stores
 // ---------------------------------------------------------------------------
@@ -184,5 +185,33 @@ export async function listenAttentionAlertSound(
     IPC_EVENTS.attentionAlertSound,
     (event) => callback(event.payload),
   );
+}
+
+/**
+ * The SSE stream to the connected remote target dropped or errored (the Rust
+ * reader in `lever/remote/controller.rs` emits `remote-target-disconnected`
+ * with `deviceId`/`reason` and flips the ActiveTarget state back to Local).
+ * The renderer's handler resets the target-scoped stores and returns cleanly
+ * to Local.
+ *
+ * jsdom has no Tauri event bus, so `listen()` REJECTS there. The `.catch` is
+ * therefore load-bearing, not decorative: an unhandled rejection inside a
+ * mount effect would surface as a test failure in every file that mounts the
+ * app shell without mocking this wrapper. The catch swallows ONLY the
+ * registration failure — the callback itself is unaffected.
+ */
+export async function listenRemoteTargetDisconnected(
+  callback: (payload: RemoteTargetDisconnectedPayload) => void,
+): Promise<() => void> {
+  try {
+    return await listen<RemoteTargetDisconnectedPayload>(
+      IPC_EVENTS.remoteTargetDisconnected,
+      (event) => callback(event.payload),
+    );
+  } catch {
+    // jsdom (no `window.__TAURI_INTERNALS__`): the registration never lands,
+    // and a resolved no-op unlisten keeps the caller's cleanup uniform.
+    return () => undefined;
+  }
 }
 

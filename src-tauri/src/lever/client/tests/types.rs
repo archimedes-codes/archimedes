@@ -34,8 +34,10 @@ use wiremock::{MockServer, ResponseTemplate};
 use super::super::http::is_pairing_code_shaped;
 use super::super::http::LeverClient;
 use super::super::http::{
-    join, PATH_DEVICES_CURRENT, PATH_NOTIFICATIONS, PATH_PAIRING_CLAIM, PATH_SETTINGS,
-    PATH_SYNC_MANIFEST, PATH_SYNC_RECORDS, PATH_SYNC_VAULT, PATH_SYNC_VAULT_KEY,
+    join, PATH_CONTROL_BEAT, PATH_CONTROL_COMMANDS, PATH_CONTROL_RECENT_COMMANDS,
+    PATH_CONTROL_RELEASE, PATH_CONTROL_STREAM, PATH_CONTROL_TARGETS, PATH_DEVICES_CURRENT,
+    PATH_NOTIFICATIONS, PATH_PAIRING_CLAIM, PATH_SETTINGS, PATH_SYNC_MANIFEST, PATH_SYNC_RECORDS,
+    PATH_SYNC_VAULT, PATH_SYNC_VAULT_KEY,
 };
 use super::super::types::{LeverError, PAIRING_CODE_LEN};
 use super::support::{error_body, mock, mount, CODE, TOKEN};
@@ -59,11 +61,17 @@ fn every_path_constant_has_no_trailing_slash() {
         PATH_SYNC_VAULT,
         PATH_SYNC_VAULT_KEY,
         PATH_NOTIFICATIONS,
+        PATH_CONTROL_BEAT,
+        PATH_CONTROL_RELEASE,
+        PATH_CONTROL_TARGETS,
+        PATH_CONTROL_STREAM,
+        PATH_CONTROL_COMMANDS,
+        PATH_CONTROL_RECENT_COMMANDS,
     ];
     assert_eq!(
         paths.len(),
-        8,
-        "eight routes, one per method the card's table names"
+        14,
+        "fourteen routes: eight sync/settings routes plus six control-plane routes"
     );
     for route in paths {
         assert!(

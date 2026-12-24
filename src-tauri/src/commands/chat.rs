@@ -20,6 +20,7 @@ use tauri::State;
 
 use crate::agent::errors::HistoryError;
 use crate::agent::{EventSink, SessionError, SessionInfo, SessionManager};
+use crate::lever::remote::controller::ActiveTargetState;
 use crate::storage::{ChatSessionRecord, Db};
 
 pub(crate) async fn chat_start_session_inner(
@@ -59,7 +60,11 @@ pub(crate) async fn chat_promote_scratchpad_session_inner(
 pub async fn chat_start_session(
     sink: State<'_, Arc<dyn EventSink>>,
     sessions: State<'_, Arc<SessionManager>>,
+    active: State<'_, Arc<ActiveTargetState>>,
 ) -> Result<SessionInfo, SessionError> {
+    active
+        .ensure_local("chat_start_session")
+        .map_err(SessionError::Io)?;
     chat_start_session_inner(sessions.inner(), sink.inner()).await
 }
 
@@ -86,7 +91,11 @@ pub async fn chat_list_sessions(
 pub async fn chat_ensure_scratchpad_session(
     sink: State<'_, Arc<dyn EventSink>>,
     sessions: State<'_, Arc<SessionManager>>,
+    active: State<'_, Arc<ActiveTargetState>>,
 ) -> Result<SessionInfo, SessionError> {
+    active
+        .ensure_local("chat_ensure_scratchpad_session")
+        .map_err(SessionError::Io)?;
     chat_ensure_scratchpad_session_inner(sessions.inner(), sink.inner()).await
 }
 

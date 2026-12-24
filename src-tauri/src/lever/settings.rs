@@ -51,9 +51,81 @@
 //! into a 428 in production.
 
 use crate::agent::debuglog;
-use crate::config::LeverSettings;
+use serde::{Deserialize, Serialize};
+
 use crate::lever::client::http::LeverClient;
 use crate::lever::client::types::{LeverError, SettingsRead};
+
+/// The lever client's sync preferences — the sub-document that travels.
+///
+/// THE SYNCED FLAGS AND NOTHING ELSE, on purpose: the payload a second device
+/// receives is decided here, and "which model did I pick" is not part of syncing
+/// a client. [`LeverSettings::control_enabled`] is a FOURTH field of the struct
+/// but is NOT one of the synced flags — it is a LOCAL-ONLY switch for the control
+/// plane (the remote event stream and command routes) and is deliberately left
+/// out of [`SettingsSync::project`], so toggling it never pushes a document and
+/// never reads as a sync change.
+/// See [`crate::config::Settings::lever`] for why the whole `Settings` struct is
+/// not the payload.
+///
+/// ⚠ **`enabled: false` IS THE SHIPPING DEFAULT AND IT IS THE PROPERTY THIS WHOLE
+/// FEATURE RESTS ON.** The integration sends the user's state to a server THEY
+/// configured, so it is opt-in: a fresh install has never heard of lever, holds no
+/// device credential, and must send NOTHING until a person pairs and then turns it
+/// on. `lever::sync_loop`'s first act on every tick is to read this flag, so `false`
+/// means no request leaves the process at all — not "a request that does nothing".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeverSettings {
+    /// Whether the client syncs at all. **`false` on a fresh install** — see the
+    /// struct's doc.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Notify on this device when another device asks a question (lever's
+    /// notification route). Opt-in per flag, so a person who wants the corpus but
+    /// not the pings can say so.
+    #[serde(default)]
+    pub notify_questions: bool,
+    /// Notify on this device when another device finishes a session. Same argument.
+    #[serde(default)]
+    pub notify_finished: bool,
+    /// LOCAL-ONLY opt-in for the lever control plane: the remote event stream
+    /// (`RemoteEventBus`) and the control routes (`beat`, `release`, `targets`,
+    /// `stream`, `commands`, `commands/recent`). **`false` by default**, like
+    /// [`Self::enabled`], because opening a control stream is a second channel to
+    /// the same server and must be a separate, explicit choice.
+    ///
+    /// ⚠ **NOT SYNCED.** This field is excluded from
+    /// [`SettingsSync::project`] on purpose: it configures THIS device's
+    /// control-plane behaviour, not the corpus a second device receives. A document
+    /// that carried `controlEnabled` would either leak a local preference to the
+    /// far side or turn the control plane on there without that device's person
+    /// having chosen it. The field still round-trips through `settings.json` like
+    /// every other local preference.
+    #[serde(default)]
+    pub control_enabled: bool,
+}
+
+/// HAND-WRITTEN (do NOT `#[derive(Default)]`).
+///
+/// A derived `Default` on this struct would happen to give `enabled: false` today,
+/// because `bool`'s own default is `false` — and that is EXACTLY why it must not be
+/// used: the value would be an artefact of field order rather than a decision, it
+/// would look correct, and reordering the three fields (or inserting a non-`bool`
+/// first) would change what a fresh install ships with NO compile error and NO
+/// reddened test. `enabled: false` is the property that keeps the whole integration
+/// opt-in on a fresh install, so it is stated as a literal here where it can be
+/// read and changed by someone who means to.
+impl Default for LeverSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            notify_questions: false,
+            notify_finished: false,
+            control_enabled: false,
+        }
+    }
+}
 
 /// The `If-Match` a FIRST push sends: `"0"`, which creates the row at version 1.
 ///
@@ -142,6 +214,14 @@ impl SettingsSync {
     /// and the payload a second device receives is a decision, not a side effect of
     /// a field being added. `a_projection_carries_exactly_three_keys` pins the key
     /// set.
+    ///
+    /// ⚠ **`control_enabled` IS DELIBERATELY ABSENT.** It is a LOCAL-ONLY switch for
+    /// this device's control plane (the remote event stream and the control routes),
+    /// not a preference a second device receives. A `to_value` projection would have
+    /// carried it to the far side and — worse — turned the control plane on there
+    /// without that device's person having chosen it. The hand-written `json!` is
+    /// what keeps the field out: adding it to `LeverSettings` cannot add it to the
+    /// wire, which is the entire point of not using `to_value` here.
     pub fn project(lever: &LeverSettings) -> serde_json::Value {
         serde_json::json!({
             "enabled": lever.enabled,
@@ -400,11 +480,14 @@ mod tests {
     }
 
     /// The three flags a test turns on, so no assertion can pass on the default.
+    /// `control_enabled` is LOCAL-ONLY and stays `false` here on purpose: the
+    /// projection tests below assert it never reaches the wire.
     fn on() -> LeverSettings {
         LeverSettings {
             enabled: true,
             notify_questions: true,
             notify_finished: false,
+            control_enabled: false,
         }
     }
 
@@ -448,6 +531,33 @@ mod tests {
                 "the projection leaked {leaked}: {text}"
             );
         }
+    }
+
+    /// ⚠ **`control_enabled` NEVER REACHES THE WIRE, EVEN WHEN SET.** It is a
+    /// LOCAL-ONLY switch for this device's control plane. A projection that grew to
+    /// include it would leak a local preference to the far side and turn the control
+    /// plane on there without that device's person having chosen it — which is exactly
+    /// why `project` is a hand-written `json!` and not a `to_value`.
+    #[test]
+    fn control_enabled_is_excluded_from_the_projection_even_when_set() {
+        let lever = LeverSettings {
+            control_enabled: true,
+            ..on()
+        };
+        let document = SettingsSync::project(&lever);
+        assert_eq!(
+            document.as_object().map_or(0, serde_json::Map::len),
+            3,
+            "the projection stays at three keys no matter what the struct carries"
+        );
+        assert!(
+            document.get("controlEnabled").is_none() && document.get("control_enabled").is_none(),
+            "the local-only switch must not appear on the wire: {document}"
+        );
+        assert!(
+            !document.to_string().contains("controlEnabled"),
+            "no spelling of the field may leak: {document}"
+        );
     }
 
     // ── the first push and the chain ───────────────────────────────────────────

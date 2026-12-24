@@ -4,6 +4,7 @@ import { createElement, type ReactElement } from "react";
 import { listenAttentionAlertSound } from "../lib/tauri";
 import { playAlertCue } from "../lib/alertSound";
 import { useAttentionAlertSound } from "./useAttentionAlertSound";
+import { useRemoteTarget } from "../store/remoteTarget";
 
 /**
  * The APP-SCOPED Attention-alert cue listener, tested through the hook that owns
@@ -70,12 +71,21 @@ function soundCallback(): (payload: { sound: string }) => void {
 }
 
 beforeEach(() => {
+  useRemoteTarget.setState(useRemoteTarget.getInitialState(), true);
   vi.mocked(listenAttentionAlertSound).mockClear();
   vi.mocked(listenAttentionAlertSound).mockResolvedValue(() => {});
   vi.mocked(playAlertCue).mockClear();
 });
 
 describe("useAttentionAlertSound (the app-scoped attention-alert cue listener)", () => {
+  it("does not register a listener while Remote", () => {
+    useRemoteTarget.setState({
+      activeTarget: { kind: "remote", deviceId: "dev-1", name: "Workstation" },
+    });
+    renderHost();
+    expect(listenAttentionAlertSound).not.toHaveBeenCalled();
+  });
+
   it("registers once per mount", () => {
     renderHost();
     expect(listenAttentionAlertSound).toHaveBeenCalledTimes(1);

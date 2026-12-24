@@ -33,6 +33,7 @@ pub mod storage;
 pub mod test_support;
 pub mod text;
 pub mod types;
+mod window_title;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -48,8 +49,8 @@ use crate::agent::worker::manager::{WorkerFactory, WorkerManager};
 // `webview_focus_trace` and `worker_program_from` are reached only by the tests
 // below, so importing them here would be an unused import.
 use crate::agent::{
-    crashlog, debuglog, diagnostics, provider_auth, EventSink, SessionManagerBuilder,
-    SubagentSessionManager, TranscriptPersister,
+    crashlog, debuglog, diagnostics, provider_auth, SessionManagerBuilder, SubagentSessionManager,
+    TranscriptPersister,
 };
 use crate::commands::key_focus::{
     focus_probe_trace, grab_webview_key_focus, key_focus_grab_needed, KeyFocusTrigger,
@@ -151,9 +152,14 @@ fn init_dir_deps<R: tauri::Runtime>(
     // fails at runtime with "state not managed for field `sink`".
     // (`Arc::<dyn EventSink>::new` doesn't compile because `dyn EventSink`
     // is unsized, so the coercion is spelled as an annotated binding.)
-    let sink: Arc<dyn EventSink> = Arc::new(commands::sessions::TauriSink(app.handle().clone()));
-    app.manage(sink.clone());
-
+    //
+    // ⚠ THE SINK IS NOW A TEE: `TeeEventSink` wraps the `TauriSink` and forwards
+    // every event to BOTH the webview (inner sink) and the lever control plane's
+    // `RemoteEventBus` (non-blocking). The webview path is byte-identical — the
+    // tee's inner half IS the `TauriSink` — and the bus is a best-effort tap for
+    // the later controller bridge. The tee is managed under the SAME trait-object
+    // type, so every existing `State<Arc<dyn EventSink>>` resolution keeps working.
+    let sink = lever::remote::manage_controller_state(app);
     // (#155, Task 3) The batching decorator, installed at the ONE production
     // seam the per-frame store writes flow through. `persister` holds it as
     // `Arc<dyn FulcrumPersistence>` (that is the field type
@@ -520,7 +526,7 @@ pub fn run() {
                 .arg(crate::commands::autostart_launch::LAUNCH_MARKER)
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(crate::remote_invoke_handler![
             commands::app_info,
             commands::sessions::start_session,
             commands::sessions::send_prompt,
@@ -891,6 +897,11 @@ pub fn run() {
             // and a `pub use` does not carry either. `commands/lever.rs` re-exports the
             // command for CALLERS; this line has to name the declaring module.
             commands::lever::sync::lever_sync_now,
+            // The remote-switcher controller commands (Task 4).
+            commands::remote::remote_list_targets,
+            commands::remote::remote_get_active_target,
+            commands::remote::remote_connect,
+            commands::remote::remote_disconnect,
             commands::open::external_open,
             commands::window_state::get_window_state,
             commands::window_state::raise_attention_window,
@@ -950,7 +961,7 @@ pub fn run() {
             // refresher (`setup_dirs_with_factory` is the test-facing entry
             // and starts NO loop — see the seam's docs).
             setup_dirs_with_factory_refresher(app, config_dir, app_data_dir, None)?;
-            sync_main_window_title(app);
+            window_title::sync_main_window_title(app);
 
             // THE LEVER PAIRER, and its ONLY construction site. One line, because a
             // pairer needs no dirs and no credential: pairing is what CREATES the
@@ -1004,6 +1015,11 @@ pub fn run() {
             // against the file the UI is writing on every tick. `state` is the same
             // handle `app.manage(db)` stored above and the retention loop is given.
             let lever_db = app.state::<Arc<Db>>().inner().clone();
+            // THE TARGET LAN PRESENCE LOOP (Task 3): setup lives in the remote
+            // module so lib.rs stays within its size baseline. Err = "no loop".
+            if let Err(r) = lever::remote::install_presence(app) {
+                crate::agent::debuglog::log(&format!("lever remote: not started ({r})"));
+            }
             if let Err(reason) = lever::sync_loop::install_tauri(lever_config_dir, lever_db, app) {
                 crate::agent::debuglog::log(&format!(
                     "lever sync: not started ({reason}) — the app is unaffected"
@@ -1056,27 +1072,6 @@ pub fn run() {
     // current-thread runtime drives it (a short-lived, bounded block —
     // the process is exiting anyway).
     app.run(run_event_callback);
-}
-
-/// Returns the configured `productName` when present and non-blank.
-fn resolved_product_name(config: &tauri::Config) -> Option<&str> {
-    config
-        .product_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-/// Syncs the `"main"` window title from `productName` so a `--config` overlay
-/// (e.g. `make dev` setting `"productName": "ArchimedesDev"`) updates the
-/// native window title without having to duplicate the `app.windows` array in
-/// the overlay (RFC 7396 merge replaces arrays wholesale).
-fn sync_main_window_title<R: tauri::Runtime>(app: &tauri::App<R>) {
-    if let Some(name) = resolved_product_name(app.config()) {
-        if let Some(main_win) = app.get_webview_window("main") {
-            let _ = main_win.set_title(name);
-        }
-    }
 }
 
 /// The `app.run` callback, EXTRACTED from `run` so the `Exit` arm is reachable
@@ -1650,15 +1645,21 @@ mod tests {
             tauri::test::mock_context(tauri::test::noop_assets());
         ctx.config_mut().product_name = Some("ArchimedesDev".into());
         assert_eq!(
-            super::resolved_product_name(ctx.config()),
+            crate::window_title::resolved_product_name(ctx.config()),
             Some("ArchimedesDev")
         );
 
         ctx.config_mut().product_name = Some("   ".into());
-        assert_eq!(super::resolved_product_name(ctx.config()), None);
+        assert_eq!(
+            crate::window_title::resolved_product_name(ctx.config()),
+            None
+        );
 
         ctx.config_mut().product_name = None;
-        assert_eq!(super::resolved_product_name(ctx.config()), None);
+        assert_eq!(
+            crate::window_title::resolved_product_name(ctx.config()),
+            None
+        );
     }
 
     #[test]
@@ -1669,13 +1670,13 @@ mod tests {
             .build(ctx)
             .expect("mock app should build");
         // No "main" window yet — must be a safe no-op.
-        super::sync_main_window_title(&app);
+        crate::window_title::sync_main_window_title(&app);
 
         let _win = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
             .title("Archimedes")
             .build()
             .expect("main window should build");
-        super::sync_main_window_title(&app);
+        crate::window_title::sync_main_window_title(&app);
     }
 
     // ── The macOS Dock door (`RunEvent::Reopen`) ────────────────────────────
