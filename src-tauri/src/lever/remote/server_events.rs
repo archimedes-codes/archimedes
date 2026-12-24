@@ -93,8 +93,20 @@ impl EventStreamState {
     }
 
     /// Return the next replayed or live frame, or end the stream when either
-    /// lifecycle check fails. A lagging bus fails closed.
+    /// lifecycle check fails. A lagging bus fails closed. Authorization and
+    /// the control gate are checked BEFORE yielding each replayed frame: a
+    /// slow controller must not drain a backlog of questions after revocation.
     async fn next_event(&mut self) -> Option<Result<Event, Infallible>> {
+        // A replay is a backlog of requests, not an idle stream. Check the
+        // credential before EVERY replayed frame so revocation during a slow
+        // drain cannot reveal queued questions. Live frames retain the normal
+        // periodic verification cadence below.
+        if self.shutdown.is_cancelled() || !(self.state.control_enabled)() {
+            return None;
+        }
+        if self.pending.len() != 0 && !self.authorized().await {
+            return None;
+        }
         if let Some(frame) = self.pending.next() {
             return Some(Ok(frame_event(frame, &self.guard)));
         }

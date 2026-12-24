@@ -658,25 +658,68 @@ mod tests {
         'static,
         Result<axum::response::sse::Event, std::convert::Infallible>,
     > {
+        test_stream_with_verifier(state, state.verifier.clone())
+    }
+
+    fn test_stream_with_verifier(
+        state: &ServerState,
+        verifier: Option<BearerVerifier>,
+    ) -> futures_util::stream::BoxStream<
+        'static,
+        Result<axum::response::sse::Event, std::convert::Infallible>,
+    > {
         let tracker = state.tracker.clone();
         let ordinal = tracker.register_stream();
         let guard = server_events::StreamGuard::new(state, ordinal);
         let (receiver, pending) = state.bus.subscribe_with_pending();
+        let mut state = state.clone();
+        state.verifier = verifier;
         server_events::event_stream(
             receiver,
             pending,
             guard,
-            state.clone(),
+            state,
             Some("Bearer caller-token".to_string()),
             tracker.stream_shutdown(),
         )
     }
 
+    async fn accept_verification(lever: &wiremock::MockServer) {
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/v1/devices/current"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "name": "Target",
+                    "created_at": "2026-12-01T00:00:00Z",
+                    "last_used_at": null,
+                    "owner_id": "owner-1",
+                    "id": "device-1"
+                })),
+            )
+            .mount(lever)
+            .await;
+    }
+
     #[tokio::test]
     async fn sse_stream_closes_when_the_bus_lag_is_detected() {
         let directory = tempfile::tempdir().expect("test directory");
+        let lever = wiremock::MockServer::start().await;
+        accept_verification(&lever).await;
+        let credential = LeverCredential {
+            base_url: lever.uri(),
+            token: "local-token".to_string(),
+            owner_hint: "owner-1".to_string(),
+            paired_at: 1,
+        };
+        let verifier = BearerVerifier::new(&credential).expect("verifier");
         let enabled = Arc::new(AtomicBool::new(true));
-        let state = test_state(directory.path(), None, enabled);
+        let state = test_state(directory.path(), Some(verifier), enabled);
+        let tracker = state.tracker.clone();
+        let ordinal = tracker.register_stream();
+        let guard = server_events::StreamGuard::new(&state, ordinal);
+        // Subscribe BEFORE publishing the burst. Subscribing afterwards would
+        // leave this receiver with no unread frames and could not exercise lag.
+        let (receiver, pending) = state.bus.subscribe_with_pending();
         for index in 0..=256 {
             state
                 .bus
@@ -685,10 +728,6 @@ mod tests {
                     serde_json::json!({ "index": index }),
                 ));
         }
-        let tracker = state.tracker.clone();
-        let ordinal = tracker.register_stream();
-        let guard = server_events::StreamGuard::new(&state, ordinal);
-        let (receiver, pending) = state.bus.subscribe_with_pending();
         let mut stream = server_events::event_stream(
             receiver,
             pending,
@@ -703,26 +742,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sse_replay_rechecks_revocation_before_yielding_a_pending_request() {
+        let directory = tempfile::tempdir().expect("test directory");
+        let credential = LeverCredential {
+            base_url: "http://127.0.0.1:1".to_string(),
+            token: "local-token".to_string(),
+            owner_hint: "owner-1".to_string(),
+            paired_at: 1,
+        };
+        let path = crate::lever::store::credential_path_in(directory.path());
+        crate::lever::store::save(&path, &credential).expect("credential saved");
+        let verifier =
+            BearerVerifier::from_managed(&credential, directory.path()).expect("managed verifier");
+        let enabled = Arc::new(AtomicBool::new(true));
+        let state = test_state(directory.path(), Some(verifier), enabled);
+        state.bus.publish(RemoteEventFrame::new(
+            "permission-request",
+            serde_json::json!({ "sessionId": "s1", "requestId": "p1" }),
+        ));
+        let mut stream = test_stream(&state);
+
+        crate::lever::store::clear(&path).expect("credential revoked");
+        assert!(
+            stream.next().await.is_none(),
+            "a revoked controller must not receive a replayed pending request"
+        );
+    }
+
+    #[tokio::test]
     async fn sse_replays_a_permission_request_that_predated_the_stream() {
         let directory = tempfile::tempdir().expect("test directory");
+        let lever = wiremock::MockServer::start().await;
+        accept_verification(&lever).await;
+        let credential = LeverCredential {
+            base_url: lever.uri(),
+            token: "local-token".to_string(),
+            owner_hint: "owner-1".to_string(),
+            paired_at: 1,
+        };
+        let verifier = BearerVerifier::new(&credential).expect("verifier");
         let enabled = Arc::new(AtomicBool::new(true));
-        let state = test_state(directory.path(), None, enabled);
+        let state = test_state(directory.path(), Some(verifier), enabled);
         state.bus.publish(RemoteEventFrame::new(
             "permission-request",
             serde_json::json!({ "sessionId": "s1", "requestId": "p1" }),
         ));
         let tracker = state.tracker.clone();
-        let ordinal = tracker.register_stream();
-        let guard = server_events::StreamGuard::new(&state, ordinal);
-        let (receiver, pending) = state.bus.subscribe_with_pending();
-        let stream = server_events::event_stream(
-            receiver,
-            pending,
-            guard,
-            state.clone(),
-            Some("Bearer caller-token".to_string()),
-            tracker.stream_shutdown(),
-        );
+        let stream = test_stream(&state);
 
         let mut body = Sse::new(stream)
             .into_response()
@@ -732,7 +798,7 @@ mod tests {
         let data = String::from_utf8_lossy(&data);
         assert!(data.contains("permission-request"));
         assert!(data.contains("p1"));
-        assert_eq!(tracker.drain(ordinal).len(), 1);
+        assert_eq!(tracker.stream_count(), 1, "the replayed claim is owned");
     }
 
     #[tokio::test(start_paused = true)]
