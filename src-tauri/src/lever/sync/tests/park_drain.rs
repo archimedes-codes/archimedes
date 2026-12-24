@@ -35,7 +35,9 @@ use crate::lever::client::http::LeverClient;
 use crate::lever::crypto;
 use crate::lever::schema::RecordKind;
 use crate::lever::sync::engine::SyncEngine;
+use crate::lever::sync::events::LeverSyncApplied;
 use crate::lever::sync::seal::{open_payload, CorpusRow};
+use crate::lever::sync::Trigger;
 use crate::storage::Db;
 use base64::Engine as _;
 
@@ -63,6 +65,13 @@ async fn idle_server() -> MockServer {
         })))
         .mount(&server)
         .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/sync/records"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "records": [], "next_cursor": 0, "truncated": false,
+        })))
+        .mount(&server)
+        .await;
     server
 }
 
@@ -73,44 +82,158 @@ fn fresh() -> (crate::test_support::ScratchDir, Db) {
     (dir, db)
 }
 
-/// Seal ONE session row under `key` and hand the engine's own park the SEALED blob,
+/// Seal ONE TASK row under `key` and hand the engine's own park the SEALED blob,
 /// exactly as `apply_pulled` parks a record whose parent is missing. The payload column
 /// is the WIRE spelling — base64 of the sealed blob, which is what `park` stores from a
 /// real pull and what the drain DECODES before the re-open — and the record id is the
-/// session row's own id.
-fn park_a_sealed_session(db: &Db, key: &[u8; crypto::VAULT_KEY_SIZE], session_id: &str) -> String {
+/// task row's own id.
+///
+/// Retargeted from `Session` to `Task`: coding sessions never enter the corpus, so the
+/// drain's positive path is a synced board kind.
+fn park_a_sealed_task(db: &Db, key: &[u8; crypto::VAULT_KEY_SIZE], task_id: &str) -> String {
     let row = CorpusRow::of(
-        RecordKind::Session,
-        vec![session_id.to_string()],
-        session_cells(session_id),
+        RecordKind::Task,
+        vec![SPACE.to_string(), task_id.to_string()],
+        task_cells(task_id),
     );
     let record_id = row.record_id().expect("the fixture row yields an id");
     let payload = base64::engine::general_purpose::STANDARD.encode(
         row.seal_under(USER, key, &record_id)
             .expect("the fixture row seals"),
     );
-    db.park(&record_id, RecordKind::Session, &payload, "a fixture")
+    db.park(&record_id, RecordKind::Task, &payload, "a fixture")
         .expect("the park writes");
     record_id
 }
 
-/// A `sessions` row's cells as `apply_session`'s reader requires — the three it
-/// demands (`id`, `cwd`, `created_at`) plus the two integers (`is_subagent`,
-/// `archived`) that are NOT optional, because a fixture row missing them would be
-/// REFUSED by its writer and the drain would never reach the arm under test.
-fn session_cells(session_id: &str) -> Vec<(String, serde_json::Value)> {
+/// A `tasks` row's cells as `apply_task`'s reader requires.
+fn task_cells(task_id: &str) -> Vec<(String, serde_json::Value)> {
     vec![
-        ("id".to_string(), serde_json::json!(session_id)),
-        ("cwd".to_string(), serde_json::json!(SPACE)),
+        ("id".to_string(), serde_json::json!(task_id)),
+        ("space_path".to_string(), serde_json::json!(SPACE)),
+        ("number".to_string(), serde_json::json!(1)),
+        ("title".to_string(), serde_json::json!("Parked card")),
+        ("body".to_string(), serde_json::Value::Null),
+        ("spec_path".to_string(), serde_json::Value::Null),
+        ("stage_slug".to_string(), serde_json::json!("todo")),
+        ("sort_order".to_string(), serde_json::json!(0)),
         (
             "created_at".to_string(),
             serde_json::json!(1_700_000_000_000i64),
         ),
-        ("title".to_string(), serde_json::Value::Null),
-        ("capabilities_json".to_string(), serde_json::json!("{}")),
-        ("archived".to_string(), serde_json::json!(0)),
-        ("is_subagent".to_string(), serde_json::json!(0)),
+        (
+            "updated_at".to_string(),
+            serde_json::json!(1_700_000_000_000i64),
+        ),
+        ("tags".to_string(), serde_json::Value::Null),
     ]
+}
+
+/// ⚠ A LEGACY PARKED `Session` ROW IS CLEARED WITHOUT APPLYING — the drain's loop head
+/// filters it through `is_synced_kind` before the blob is re-opened, so legacy parked
+/// rows from older builds drain instead of wedging.
+#[tokio::test]
+async fn a_legacy_parked_session_row_is_cleared_without_applying() {
+    let (_dir, db) = fresh();
+    let key = test_key();
+    // Park a SEALED session row under its own kind, as an older build would have.
+    let row = CorpusRow::of(
+        RecordKind::Session,
+        vec!["drain_legacy".to_string()],
+        vec![
+            ("id".to_string(), serde_json::json!("drain_legacy")),
+            ("cwd".to_string(), serde_json::json!(SPACE)),
+            (
+                "created_at".to_string(),
+                serde_json::json!(1_700_000_000_000i64),
+            ),
+            ("capabilities_json".to_string(), serde_json::json!("{}")),
+            ("is_subagent".to_string(), serde_json::json!(0)),
+            ("archived".to_string(), serde_json::json!(0)),
+        ],
+    );
+    let record_id = row.record_id().expect("the fixture row yields an id");
+    let payload = base64::engine::general_purpose::STANDARD.encode(
+        row.seal_under(USER, &key, &record_id)
+            .expect("the fixture row seals"),
+    );
+    db.park(
+        &record_id,
+        RecordKind::Session,
+        &payload,
+        "a legacy fixture",
+    )
+    .expect("the park writes");
+
+    let server = idle_server().await;
+    let lever = LeverClient::new(
+        Url::parse(&server.uri()).expect("a wiremock URI is a URL"),
+        "lever_dev_test-device-token-not-a-real-credential-00".to_string(),
+    );
+    let engine = SyncEngine::new(&db, &lever, USER, key);
+
+    let drained = engine.drain_park().await.expect("the drain runs");
+    assert_eq!(drained, 0, "a legacy row applies nothing");
+    assert_eq!(
+        db.parked_count().expect("reads"),
+        0,
+        "the legacy parked row was CLEARED without applying"
+    );
+    assert!(
+        db.session("drain_legacy").expect("reads").is_none(),
+        "and no session row was written"
+    );
+}
+
+#[tokio::test]
+async fn a_parked_task_drain_reports_its_space_and_task_domain() {
+    let (_dir, db) = fresh();
+    let key = test_key();
+    park_a_sealed_task(&db, &key, "tsk_drain_event");
+    let server = idle_server().await;
+    let lever = LeverClient::new(
+        Url::parse(&server.uri()).expect("a wiremock URI is a URL"),
+        "lever_dev_test-device-token-not-a-real-credential-00".to_string(),
+    );
+    let engine = SyncEngine::new(&db, &lever, USER, key);
+
+    let drained = engine
+        .drain_park_tracked()
+        .await
+        .expect("the tracked drain runs");
+    assert_eq!(drained.applied, 1, "the parked task applied");
+    assert_eq!(db.parked_count().expect("reads"), 0, "the park drained");
+    assert_eq!(
+        drained.applied_event,
+        Some(LeverSyncApplied {
+            space_paths: vec![SPACE.to_string()],
+            tasks: true,
+            workflows: false,
+        })
+    );
+    assert!(db.get_task("tsk_drain_event").expect("reads").is_some());
+
+    park_a_sealed_task(&db, &key, "tsk_drain_event_cycle");
+    let outcome = crate::lever::sync::run_once(&db, &lever, USER, key, Trigger::Cycle)
+        .await
+        .expect("the cycle runs");
+    assert_eq!(outcome.applied, 0, "the drain is counted separately");
+    assert_eq!(
+        outcome.applied_event,
+        Some(LeverSyncApplied {
+            space_paths: vec![SPACE.to_string()],
+            tasks: true,
+            workflows: false,
+        }),
+        "a park-only cycle still reaches the UI"
+    );
+
+    let cycle = engine.sync_once().await.expect("the cycle runs");
+    assert_eq!(cycle.parked_drained, 0, "the park was already drained");
+    assert_eq!(cycle.applied, 0, "an empty cycle applied nothing");
+    assert_eq!(cycle.deleted, 0, "an empty cycle deleted nothing");
+    assert!(cycle.affected_spaces.is_empty());
+    assert!(!cycle.tasks_changed && !cycle.workflows_changed);
 }
 
 /// ⚠ THE CAP ARM RETIRES THE ROW AND DOES NOT DELETE IT — and the NEXT drain neither
@@ -131,7 +254,7 @@ fn session_cells(session_id: &str) -> Vec<(String, serde_json::Value)> {
 async fn a_row_at_the_cap_is_retired_not_deleted_and_the_next_drain_leaves_it_alone() {
     let (_dir, db) = fresh();
     let key = test_key();
-    let record_id = park_a_sealed_session(&db, &key, "drain_at_cap");
+    let record_id = park_a_sealed_task(&db, &key, "tsk_drain_at_cap");
     while db.parked_attempts(&record_id).expect("reads").unwrap_or(0)
         < crate::storage::PARK_ATTEMPT_CAP
     {
@@ -203,9 +326,9 @@ async fn an_unopenable_blob_is_still_dropped_rather_than_retired() {
     // point of pinning them side by side.
     let other = test_key();
     let row = CorpusRow::of(
-        RecordKind::Session,
-        vec!["drain_unopenable".to_string()],
-        session_cells("drain_unopenable"),
+        RecordKind::Task,
+        vec![SPACE.to_string(), "tsk_drain_unopenable".to_string()],
+        task_cells("tsk_drain_unopenable"),
     );
     let record_id = row.record_id().expect("the fixture row yields an id");
     let sealed = row
@@ -216,7 +339,7 @@ async fn an_unopenable_blob_is_still_dropped_rather_than_retired() {
     // before the re-open. Sealing bytes parked raw would fail the base64 arm and make
     // this test pass for the wrong reason.
     let wire = base64::engine::general_purpose::STANDARD.encode(&sealed);
-    db.park(&record_id, RecordKind::Session, &wire, "a fixture")
+    db.park(&record_id, RecordKind::Task, &wire, "a fixture")
         .expect("the park writes");
 
     // THE FIXTURE'S FAILURE IS THE CRYPTO ARM THIS TEST MEANS TO EXERCISE — re-opened
@@ -252,21 +375,21 @@ async fn a_row_the_writer_reports_gone_is_cleared_not_retained() {
     );
     let engine = SyncEngine::new(&db, &lever, USER, key);
 
-    let record_id = park_a_sealed_session(&db, &key, "drain_gone");
+    let record_id = park_a_sealed_task(&db, &key, "tsk_drain_gone");
     let drained = engine.drain_park().await.expect("the drain runs");
-    assert_eq!(drained, 1, "the parked session applied");
+    assert_eq!(drained, 1, "the parked task applied");
     assert_eq!(db.parked_count().expect("reads"), 0, "and the park drained");
 
     // THE ROW IT NAMED IS GONE, so the next cycle's drain answers `Deleted` and the
     // parked copy is spent rather than parked.
-    db.delete_session("drain_gone").expect("the delete writes");
-    db.park(
-        &record_id,
-        RecordKind::Session,
-        "bm90LWEtYmxvYg",
-        "re-seeded",
-    )
-    .expect("the re-park writes");
+    {
+        let writer = rusqlite::Connection::open(db.path()).expect("an independent connection");
+        writer
+            .execute("DELETE FROM tasks WHERE id = ?1", ["tsk_drain_gone"])
+            .expect("the delete writes");
+    }
+    db.park(&record_id, RecordKind::Task, "bm90LWEtYmxvYg", "re-seeded")
+        .expect("the re-park writes");
 
     let second = engine.drain_park().await.expect("the drain runs");
     assert_eq!(second, 0, "a gone row applies nothing");
@@ -314,7 +437,7 @@ async fn a_transient_write_failure_retains_the_row_and_the_cap_retires_it_later(
     // are RETAIN and BUMP: the row stays (a delete here would destroy the only local
     // copy of a record lever will never re-send) and the count moves, because the cap is
     // the only thing that will ever stop a row whose write keeps failing.
-    let record_id = park_a_sealed_session(&db, &key, "drain_transient");
+    let record_id = park_a_sealed_task(&db, &key, "tsk_drain_transient");
     db.bump_parked_attempts(&record_id)
         .expect("the bump writes");
     assert_eq!(

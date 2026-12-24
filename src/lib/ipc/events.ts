@@ -56,6 +56,8 @@ export const IPC_EVENTS = {
   /** Rust delivered an Attention alert and the app owns the noise (ADR 0133): the cue is played
    *  here because the focus drop happens in Rust, so only Rust knows the alert survived. */
   attentionAlertSound: "attention-alert-sound",
+  /** A pulled corpus change landed; board and workflow surfaces refresh their active Space. */
+  leverSyncApplied: "lever-sync-applied",
   /**
    * The updater plugin's install-progress event (`lib/update.ts`). Deliberately
    * NOT kebab-case like the ones above — it is the plugin's own

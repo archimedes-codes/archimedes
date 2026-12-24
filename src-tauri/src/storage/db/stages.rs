@@ -410,6 +410,14 @@ impl Db {
              WHERE space_path = ?1 AND slug = ?2",
             params![space_path, slug, x, y],
         )?;
+        // THE SYNC MARKER, under the same guard as the UPDATE: `position_x` /
+        // `position_y` are columns `apply_stage` writes back, so a canvas drag a
+        // second device never hears about leaves its node layout stale. An
+        // over-bound id is NOT a local failure — the row SAVED and the queue gets
+        // no marker for it.
+        if let Some(record) = syncable_stage_record_id(space_path, slug) {
+            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Stage))?;
+        }
         stage_row_by_slug(&guard, space_path, slug)
     }
 
@@ -628,6 +636,14 @@ impl Db {
             .map(|record| LeverMarker::of(record, RecordKind::Task))
             .collect();
         Db::mark_dirty_many_on(&tx, &markers)?;
+        // THE STAGE'S OWN TOMBSTONE MARKER, in the same transaction: the row is
+        // DELETED, so the engine pushes an ADR 0150 tombstone under the stage's own
+        // record id on the next cycle — without it the far side keeps the column and
+        // its next push resurrects it. An over-bound id skips its OWN marker (logged
+        // by the helper) and must not fail the relocated cards' markers.
+        if let Some(record) = syncable_stage_record_id(space_path, slug) {
+            Db::mark_tombstone_many_on(&tx, &[LeverMarker::of(&record, RecordKind::Stage)])?;
+        }
         tx.commit()?;
         Ok(relocated)
     }

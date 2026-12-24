@@ -318,14 +318,14 @@ fn one_hundred_records_never_share_a_nonce() {
 /// [`CorpusRow`]s in the order ADR 0147 §2's table lists them, each paired with the
 /// `session_id` its envelope's field MUST carry.
 ///
-/// Built from the READ PATH and not from six hand-written cell lists, which is the
+/// Built from the READ PATH and not from hand-written cell lists, which is the
 /// point of the fixture: the pin's claim is about what a row of each table carries,
 /// so the row has to come out of that table. A fixture spelled by hand would be
 /// testing the fixture.
 ///
-/// Three of the six answers are a session id and three are `""` — `tasks`,
-/// `task_artifacts` and `stages` hold no session id in ANY column, so there is
-/// nothing for those rows to carry (ADR 0147 §3's amendment).
+/// The session-carrying kinds answer a session id; the Board kinds answer `""` —
+/// `tasks`, `task_artifacts` and `stages` hold no session id in ANY column, so
+/// there is nothing for those rows to carry (ADR 0147 §3's amendment).
 fn rows_of_each_kind_in_one_db() -> (tempfile::TempDir, Vec<(RecordKind, CorpusRow, String)>) {
     let dir = tempfile::TempDir::new().expect("a temp dir");
     let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
@@ -397,7 +397,6 @@ fn rows_of_each_kind_in_one_db() -> (tempfile::TempDir, Vec<(RecordKind, CorpusR
     let stages = db
         .stages_page_for_sync("", "", 1)
         .expect("stages_page_for_sync");
-
     // The components are the kind's own key parts per ADR 0147 §2 — the same
     // `walk.rs` supplies on the production path — and they are NOT what this fixture
     // is about: the assertion below reads the envelope's `session_id`, which comes
@@ -1018,6 +1017,8 @@ fn the_vault_aad_is_the_record_aad_with_the_marker() {
         RecordKind::Task,
         RecordKind::TaskArtifact,
         RecordKind::Stage,
+        RecordKind::WorkflowAction,
+        RecordKind::WorkflowEdge,
     ] {
         let id = ids::record_id(kind, &[""]).expect("an empty subject is legal for the three");
         assert_ne!(
@@ -1191,6 +1192,8 @@ fn every_column_the_adrs_table_names_is_a_real_column() {
             &["task_id", "key"],
         ),
         (RecordKind::Stage, "stages", &[], &["space_path", "slug"]),
+        (RecordKind::WorkflowAction, "workflow_actions", &[], &["id"]),
+        (RecordKind::WorkflowEdge, "workflow_edges", &[], &["id"]),
     ];
 
     let dir = tempfile::TempDir::new().expect("a temp dir");

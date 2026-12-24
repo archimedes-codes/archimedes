@@ -910,11 +910,8 @@ fn a_paired_device_seeds_and_then_a_second_device_s_row_arrives() {
             .await;
         // THE CORPUS ROW THE "SECOND DEVICE" SENDS, sealed under the SAME key so this
         // device can open it — which is the whole point of one vault key per user.
-        // ⚠ `is_subagent: 0`, because the corpus walk EXCLUDES subagent sessions
-        // (`sessions.is_subagent = 0`, stated in this barrel's own header) and a row marked
-        // otherwise is one no device pushes — so a fixture that left it at 1 would be testing
-        // a row that cannot arrive.
-        let other = sealed_session_record(&key, "s_sync_e2e");
+        // Retargeted from `Session` to `Stage`: coding sessions never enter the corpus.
+        let other = sealed_stage_record(&key, "/space", "s_sync_e2e");
         let sink = Arc::clone(&pushed);
         Mock::given(method("POST"))
             .and(path("/v1/sync/records"))
@@ -1021,10 +1018,13 @@ fn a_paired_device_seeds_and_then_a_second_device_s_row_arrives() {
          what it pulled"
     );
     assert_eq!(cycle.cursor, 7, "and the cursor followed the page's own");
+    let stages = db
+        .stages_page_for_sync("", "", 10)
+        .expect("the stage reads");
     assert!(
-        db.session("s_sync_e2e")
-            .expect("the session reads")
-            .is_some(),
+        stages
+            .iter()
+            .any(|((space, slug), _)| space == "/space" && slug == "s_sync_e2e"),
         "which is the plan's `done-when`: a paired second device's edits arrive"
     );
 
@@ -1124,33 +1124,33 @@ fn the_row_s_own_salt_and_count_are_what_the_unwrap_is_given() {
 /// One corpus row sealed under `key`, in the shape a pull hands over — the SECOND
 /// device's edit, which this device can only open because both hold one user's key.
 ///
-/// ⚠ **`is_subagent` IS 0 AND THAT IS LOAD-BEARING, not decoration:** the corpus walk
-/// filters `sessions.is_subagent = 0` (this barrel's header says why the filter has to be
-/// repeated on both transcript read-alls), so a subagent row is one no device pushes and
-/// one a pull therefore never carries. A fixture that left it at 1 would assert a row that
-/// cannot arrive.
+/// Retargeted from `Session` to `Stage`: coding sessions never enter the corpus, so a
+/// pulled session record would be skipped, not applied.
 ///
 /// ⚠ **THE FIXTURE SEALS WITH THE SAME [`CorpusRow`] THE WALK USES**, on the reason
 /// `lever/sync/tests/apply.rs`'s header gives: a test that hand-built a `PulledRecord`'s
 /// payload would be testing its own spelling of the envelope rather than the reader's.
-fn sealed_session_record(
+fn sealed_stage_record(
     key: &[u8; VAULT_KEY_SIZE],
-    session_id: &str,
+    space_path: &str,
+    slug: &str,
 ) -> crate::lever::client::types::PulledRecord {
     let cells: Vec<(String, serde_json::Value)> = vec![
-        ("id".to_string(), serde_json::json!(session_id)),
-        ("cwd".to_string(), serde_json::json!("/space")),
-        (
-            "created_at".to_string(),
-            serde_json::json!(1_700_000_000_000i64),
-        ),
-        ("capabilities_json".to_string(), serde_json::json!("{}")),
-        ("is_subagent".to_string(), serde_json::json!(0)),
-        ("archived".to_string(), serde_json::json!(0)),
+        ("space_path".to_string(), serde_json::json!(space_path)),
+        ("slug".to_string(), serde_json::json!(slug)),
+        ("label".to_string(), serde_json::json!("A stage")),
+        ("on_enter".to_string(), serde_json::Value::Null),
+        ("on_enter_skill".to_string(), serde_json::Value::Null),
+        ("next_slugs".to_string(), serde_json::Value::Null),
+        ("next_outcomes".to_string(), serde_json::Value::Null),
+        ("auto".to_string(), serde_json::json!(0)),
+        ("prompt_prefix".to_string(), serde_json::Value::Null),
+        ("position_x".to_string(), serde_json::Value::Null),
+        ("position_y".to_string(), serde_json::Value::Null),
     ];
     let row = seal::CorpusRow::of(
-        crate::lever::schema::RecordKind::Session,
-        vec![session_id.to_string()],
+        crate::lever::schema::RecordKind::Stage,
+        vec![space_path.to_string(), slug.to_string()],
         cells,
     );
     let record_id = row.record_id().expect("the fixture row yields an id");

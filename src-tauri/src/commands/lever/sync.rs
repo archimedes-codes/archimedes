@@ -17,15 +17,18 @@
 //! never written to disk**: `SyncEngine::new`'s doc states why a key is not a field of
 //! any store — *"a type with a field is a thing a logger can render, and there is no
 //! logger in this tree that may hold a password or a key"* — and ADR 0149 rejects a
-//! clear-text local copy outright. **A PROCESS RESTART RE-PROMPTS**: the panel's enrolment
-//! form runs again, and until it does a pass refuses with `lever_not_enrolled`. That is
-//! the honest cost of never writing a key down, and it is stated in the command's own doc
-//! comment because a user meeting it needs to know it is not a bug.
+//! clear-text local copy outright. **A PROCESS RESTART LOCKS THE VAULT**: the panel's
+//! Unlock card accepts the password for an already-enrolled account, while a device with
+//! no stored wrap still needs first-time enrolment. Until the key is held, a pass refuses
+//! with `lever_not_enrolled`. That is the honest cost of never writing a key down, and it
+//! is stated in the command's own doc comment because a user meeting it needs to know it
+//! is not a bug.
 //!
 //! ⚠ **AND THE PASSWORD IS NOT A PARAMETER OF ANYTHING HERE.** Unwrapping needs it, and
-//! `GET /v1/sync/vault` never returns a wrapped key (ADR 0149), so a restart cannot
-//! recover silently — the command refuses and names the form to open rather than
-//! inventing a key. That is the difference between a prompt and a silent hang.
+//! the current unlock flow reads the wrapped key from `GET /v1/sync/vault/key` (the
+//! enrollment route itself still uses `GET /v1/sync/vault`). A restart cannot recover
+//! silently — the command refuses and the panel offers unlock rather than inventing a key.
+//! That is the difference between a prompt and a silent hang.
 //!
 //! ⚠ **REFUSING TO SEED AN UNENROLLED USER IS THE REASON THIS FILE'S FIRST CHECK IS
 //! THERE AT ALL.** `GET /v1/sync/vault` answers **200** with `has_vault_key: false` for
@@ -46,7 +49,7 @@ use crate::commands::lever::LeverCredentialDir;
 use crate::lever::client::types::{LeverError, VaultRead};
 use crate::lever::crypto::VAULT_KEY_SIZE;
 use crate::lever::store;
-use crate::lever::sync::{run, run_once, SyncError, Trigger};
+use crate::lever::sync::{run, run_once, NoopSyncEventSink, SyncError, SyncEventSink, Trigger};
 use crate::storage::Db;
 
 /// Which pass the user asked for — the two words `lever_sync_now`'s `mode` argument
@@ -129,9 +132,9 @@ pub struct LeverSyncOutcome {
     // hard-coded `false` at its one construction site. An always-`false` bool reads as a
     // feature a caller can branch on, which is worse than no field at all.
     //
-    // Recovery needs lever's delivery route (card #37), and until that lands the honest
-    // shape is no field: a caller that wants to know whether the key is held asks
-    // `take_vault_key`, which is the read that actually answers it.
+    // Key recovery uses lever's existing delivery route (`GET /v1/sync/vault/key`) and the
+    // separate unlock flow. The sync outcome still reports only whether the process holds
+    // the key: a caller that wants that fact asks `take_vault_key`, the read that answers it.
 }
 
 /// The ways a pass is refused, each with its own `kind()` on the wire.
@@ -155,17 +158,15 @@ pub struct LeverSyncOutcome {
 pub enum LeverSyncError {
     /// ⚠ **THE REFUSAL THE RESIDUE REPORT CALLS "THE WORST UX SHAPE AVAILABLE."**
     ///
-    /// Raised in THREE states, all of which mean the same thing to the user — "enrol a
-    /// password first": the vault row says no wrap is stored (`has_vault_key: false`,
-    /// which arrives as a **200** and never a 404); this process holds no key for the
-    /// owner, which is the state every restart lands in; or the owner's credential is
-    /// empty, so there is no AAD to seal under.
+    /// Raised when the vault row says no wrap is stored (`has_vault_key: false`, which
+    /// arrives as a **200** and never a 404), when this process holds no key for an
+    /// already-enrolled owner after a restart, or when the owner's credential is empty.
     ///
     /// ⚠ WHY A SEED IS REFUSED RATHER THAN ALLOWED: neither push route is vault-gated, so
     /// without this check a device can push a whole corpus having never wrapped a key,
     /// with no warning that recovery will not work — and lever has no delete verb and no
     /// GC, so those rows are permanent.
-    #[error("lever sync: this install has not enrolled an encryption password, so it cannot sync (enrol one first)")]
+    #[error("lever sync: this install has not enrolled an encryption password, or this device is locked; enrol a password first if needed, otherwise unlock the vault")]
     NotEnrolled,
 
     /// This install holds no `lever-device.json`, so there is no server to sync with.
@@ -326,7 +327,23 @@ pub trait SyncDriver: Send + Sync + 'static {
 /// RUNTIME, so a command that drove the engine directly would have hit the second one on
 /// every call, so the driver builds a runtime of its OWN and blocks on that — a fresh
 /// scheduler with no context to refuse — rather than blocking on the ambient one.
-pub struct HttpDriver;
+pub struct HttpDriver {
+    sink: Arc<dyn SyncEventSink>,
+}
+
+impl Default for HttpDriver {
+    fn default() -> Self {
+        Self {
+            sink: Arc::new(NoopSyncEventSink),
+        }
+    }
+}
+
+impl HttpDriver {
+    pub fn with_sink(sink: Arc<dyn SyncEventSink>) -> Self {
+        Self { sink }
+    }
+}
 
 impl SyncDriver for HttpDriver {
     fn run(
@@ -347,7 +364,8 @@ impl SyncDriver for HttpDriver {
         let vault_key = take_vault_key(&owner.owner_hint).ok_or_else(|| {
             debuglog::log(
                 "lever sync: REFUSED — this process holds no vault key for the owner, which is \
-                 what a restart looks like; the panel's enrolment form has to run again",
+                 what a restart looks like; unlock the already-enrolled vault, or enrol first \
+                 if this account has no wrapped key",
             );
             LeverSyncError::NotEnrolled
         })?;
@@ -367,6 +385,9 @@ impl SyncDriver for HttpDriver {
                 .await
                 .map_err(LeverSyncError::from)
         })?;
+        if let Some(event) = outcome.applied_event.clone() {
+            self.sink.emit_applied(event);
+        }
         // ⚠ THE ONE LINE THIS FILE WRITES ABOUT A PASS. It carries the MODE and the
         // COUNTS and NOT the key, the blob, the password or a single record id.
         debuglog::log(&format!(
@@ -393,14 +414,14 @@ impl SyncDriver for HttpDriver {
 /// pushes the dirty set and applies every page that comes back.
 ///
 /// ⚠ **THE UNWRAPPED KEY IS IN THIS PROCESS'S MEMORY AND NOWHERE ELSE, so a restart
-/// re-prompts.** [`lever_enrol`] holds the key it sealed for the life of the process;
+/// locks the vault.** [`lever_enrol`] holds the key it sealed for the life of the process;
 /// this command reads it from there through [`take_vault_key`], keyed on the lever user
 /// id, and NEVER writes it to disk — `SyncEngine::new`'s doc says why a key is not a
 /// field of any store, and ADR 0149 rejects a clear-text local copy outright. **A process
-/// restart therefore loses it, the panel's enrolment form runs again, and until it does
-/// this command refuses with `lever_not_enrolled`.** That is the honest cost of never
-/// writing a key down and it is stated here because a user meeting it needs to know it is
-/// not a bug.
+/// restart therefore requires the Unlock card for an already-enrolled device; a device
+/// without a stored wrap still uses first-time enrolment.** Until the key is held, this
+/// command refuses with `lever_not_enrolled`. That is the honest cost of never writing a
+/// key down and it is stated here because a user meeting it needs to know it is not a bug.
 ///
 /// ⚠ **A SEED ON AN UNENROLLED USER IS REFUSED, and the reason is worth stating because
 /// the alternative is worse.** `GET /v1/sync/vault` answers **200** with
@@ -419,12 +440,15 @@ impl SyncDriver for HttpDriver {
 ///    [`LeverSyncError::NotEnrolled`]. **A MISS IS A 200 WITH `has_vault_key: false`,
 ///    NEVER A 404.**
 /// 4. This process holds a key for the owner → else
-///    [`LeverSyncError::NotEnrolled`], because a restart looks exactly like this.
+///    [`LeverSyncError::NotEnrolled`], because a restart is the locked state. The panel
+///    uses `leverStatus` to offer unlock for an already-enrolled device; first-time
+///    enrolment remains the remedy only when the vault row has no wrap.
 /// 5. The pass runs on a runtime this file owns (see [`HttpDriver`]) and the counts come
 ///    back. **THE KEY IS AN ARGUMENT TO THE ENGINE AND NOTHING ELSE**: no log line, no
 ///    error variant and no field of [`LeverSyncOutcome`] can hold it.
 #[tauri::command]
 pub async fn lever_sync_now(
+    app: tauri::AppHandle,
     state: tauri::State<'_, Arc<LeverCredentialDir>>,
     db: tauri::State<'_, Arc<Db>>,
     mode: String,
@@ -436,7 +460,11 @@ pub async fn lever_sync_now(
     let credential_dir = state.0.clone();
     let db = db.inner().clone();
     sync_now_body(&credential_dir, &db, mode, |mode| {
-        HttpDriver.run(mode, &credential_dir, &db)
+        HttpDriver::with_sink(crate::lever::sync::events::tauri_sink(&app)).run(
+            mode,
+            &credential_dir,
+            &db,
+        )
     })
 }
 
@@ -480,7 +508,8 @@ pub fn sync_now_body(
     //     is vault-gated, so without this check a device can push a whole corpus having
     //     never wrapped a key, with no warning that recovery will not work.
     //   * **THE SESSION STORE answers "can THIS PROCESS seal right now"** — which is a
-    //     restart, and it is refused with the same kind because the remedy is the same form.
+    //     restart, and it is refused with the same kind because the panel distinguishes
+    //     unlock from first-time enrolment using the row's status.
     //
     // ⚠ **SO A HELD KEY DOES NOT SKIP THE ROW, and the reason a first spelling skipped it is
     // wrong:** a held key proves an enrolment happened in THIS PROCESS, not that the row is
@@ -511,14 +540,15 @@ pub fn sync_now_body(
         LeverSyncError::Seal(error)
     })?;
 
-    // (3b) ⚠ THE SESSION KEY, and `false` here is the RESTART: the row says a wrap is
-    // stored and this process holds nothing, because a key lives in memory only (ADR 0149).
-    // The kind is the SAME as the row's refusal, because the remedy is the same form — which
-    // is the honest collapse, and the log line is what says which one fired.
+    // (3b) ⚠ THE SESSION KEY, and `false` here is the LOCKED state after a restart: the
+    // row says a wrap is stored and this process holds nothing, because a key lives in
+    // memory only (ADR 0149). The kind is the SAME as the row's refusal for wire
+    // compatibility; the log line and panel distinguish unlock from first-time enrolment.
     if !take_vault_key(&owner.owner_hint).is_some() {
         debuglog::log(
             "lever sync: REFUSED — this process holds no vault key for the owner, which is what \
-             a restart looks like; the panel's enrolment form has to run again",
+             a restart looks like; unlock the already-enrolled vault, or enrol first if this \
+             account has no wrapped key",
         );
         return Err(LeverSyncError::NotEnrolled);
     }

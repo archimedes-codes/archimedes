@@ -6,6 +6,34 @@ superseded-by:
 
 # A delete travels under the DELETED ROW'S OWN `record_id` — and the grammar for all six kinds was settled by EXECUTING `ids::record_id`'s join, because a tombstone built from `(kind, session_id)` deletes one kind of six and writes a phantom row for the other five
 
+## Current amendment — synced kinds and production delete sites
+
+The historical text above describes the grammar when the ADR was written. The current tree is
+more precise and is recorded here without changing the ADR's name or number:
+
+- The production corpus has **five synced kinds**: `stage`, `task`, `task_artifact`,
+  `workflow_action`, and `workflow_edge`. `session`, `message`, and `native_message` remain
+  deserializable for historical Lever blobs but are skipped on pull and legacy dirty rows are
+  drained without being pushed.
+- `lever_dirty` now has a `deleted INTEGER NOT NULL DEFAULT 0` column. The migration lives in
+  `storage/db/lever_dirty.rs::init_schema`, probes `pragma_table_info`, and adds the column with
+  `ALTER TABLE` only when it is absent. A fresh schema creates it directly.
+- Production tombstone call sites exist for Stage deletion (`delete_stage`) and Workflows v2
+  deletion/replacement (`delete_workflow_edge`, `delete_workflow_action`, and
+  `replace_workflow_graph`, including cascade edges). The dirty-push arm rebuilds a tombstone
+  from the deleted row's own record id.
+- Task and TaskArtifact deletion does **not** currently have a production local-delete call site
+  that enqueues a tombstone. Coding-session kinds remain non-propagating by design: their local
+  rows are not synced, and historical tombstones are skipped rather than applied.
+- The dirty-push arm validates that a queued tombstone's kind, key shape, canonical id, and
+  256-byte bound agree before sealing. An invalid tombstone marker stays dirty and is counted
+  as `failed`; valid tombstones behind it are still sent and cleared normally. This prevents a
+  wrong/unaddressable tombstone from being sent without silently clearing a valid deletion row.
+  The one-page dirty loop continues to the pull even when a retained marker is at the head.
+- The existing unlock flow calls `GET /v1/sync/vault/key`, which must provide an
+  authenticated, owner-scoped wrapped key. There is no WK lock path by design/process-memory
+  ADR 0149; this flow must not be redesigned here.
+
 ## Status
 
 Accepted. **It amends ADR 0147 in two places and reverses one of its Consequences clauses.**

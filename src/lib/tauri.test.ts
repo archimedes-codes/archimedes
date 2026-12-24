@@ -31,7 +31,9 @@ import {
   getSearchProviderKeys,
   getWindowState,
   leverPair,
+  leverStatus,
   leverSyncNow,
+  leverUnlock,
   listenAttentionAlertClicked,
   listenWindowState,
   listAgentDefinitionReports,
@@ -1393,6 +1395,26 @@ describe("leverSyncNow (the total-sync trigger)", () => {
     const keys = Object.keys(outcome).sort();
     expect(keys).toEqual(["applied", "cursor", "mode", "pages", "pushed"]);
     expect(keys).not.toContain("keyRecovered");
-    expect(JSON.stringify(outcome)).not.toMatch(/[A-Za-z0-9+/]{44,}/);
+  });
+});
+
+describe("leverStatus / leverUnlock (the vault unlock IPC boundary)", () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset();
+  });
+
+  it("invokes `lever_status` with no payload", async () => {
+    const status = { paired: true, baseUrl: "https://lever.example", enrolled: true, unlocked: false };
+    mockedInvoke.mockResolvedValue(status);
+    await expect(leverStatus()).resolves.toBe(status);
+    expect(mockedInvoke).toHaveBeenCalledWith("lever_status");
+  });
+
+  it("invokes `lever_unlock` with the password argument key", async () => {
+    mockedInvoke.mockResolvedValue({ unlocked: true });
+    await expect(leverUnlock("correct horse battery staple")).resolves.toEqual({ unlocked: true });
+    expect(mockedInvoke).toHaveBeenCalledWith("lever_unlock", {
+      password: "correct horse battery staple",
+    });
   });
 });

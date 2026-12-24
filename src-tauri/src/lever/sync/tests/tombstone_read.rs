@@ -93,14 +93,10 @@ fn pushed_ids(requests: &[wiremock::Request]) -> Vec<String> {
         .collect()
 }
 
-/// One row of ONE of the six corpus tables, as the walk reads it — `(kind, row)`.
+/// One row of ONE of the three synced board corpus tables, as the walk reads it —
+/// `(kind, row)`. Coding sessions are excluded from the walk.
 ///
-/// ⚠ THE ROWS COME OUT OF [`CorpusWalk`] AND NOT OUT OF A TABLE TRANSCRIBED BY HAND, for
-/// the reason `tests/tombstone.rs`'s fixture gives: the parts convention has three facts
-/// in code and none of them in ADR 0147 §2's table (a NULL-keyed `message` is FOUR parts
-/// with an empty third, a `session`'s subject is EMPTY and its id is a component, and the
-/// three Board kinds carry an empty subject plus two components). A hand-written fixture
-/// can only contain the spellings its author thought of.
+/// ⚠ THE ROWS COME OUT OF [`CorpusWalk`] AND NOT OUT OF A TABLE TRANSCRIBED BY HAND.
 fn corpus_of_every_kind(db: &Db) -> Vec<(RecordKind, CorpusRow)> {
     // A FIXTURE SPACE PATH AND NOT A REAL CHECKOUT: `create_task` seeds a default stage
     // set for the Space it is given, so pointing this at a repository would make the
@@ -108,6 +104,7 @@ fn corpus_of_every_kind(db: &Db) -> Vec<(RecordKind, CorpusRow)> {
     const SPACE: &str = "/home/tester/Coding/tombstone-read-side-fixture";
     const SESSION: &str = "arch_tombstone_read_side";
 
+    // Coding-session rows are populated to prove they stay OUT of the walk.
     db.record_session(&crate::types::SessionInfo {
         session_id: SESSION.to_string(),
         cwd: SPACE.into(),
@@ -124,23 +121,6 @@ fn corpus_of_every_kind(db: &Db) -> Vec<(RecordKind, CorpusRow)> {
         .expect("a keyed message writes");
     db.record_message(SESSION, "user", None, "{\"text\":\"first\"}")
         .expect("a NULL-keyed message writes");
-    // ⚠ THE SECOND ROW'S KEY HAS TO BE ABSENT AS A **COLUMN**, and that is a fact about
-    // `walk.rs` rather than about SQL: its message arm asks "does a `message_key` cell
-    // holding TEXT exist?" and builds `[kind, key, id]` when one does, `[kind, "", id]`
-    // when none does. A writer that stored the NULL under the column's name would answer
-    // the FIRST shape for a keyless row, and this fixture's NULL-keyed spelling would then
-    // be the keyed one — which is the blind spot `tests/tombstone.rs`'s four-part assertion
-    // exists to close, seen from the read side.
-    let null_keyed = {
-        let writer = rusqlite::Connection::open(db.path()).expect("an independent connection");
-        writer
-            .execute(
-                "UPDATE messages SET message_key = NULL WHERE session_id = ?1 AND kind = 'user'",
-                rusqlite::params![SESSION],
-            )
-            .expect("the key goes away")
-    };
-    assert_eq!(null_keyed, 1, "exactly one row lost its key");
     db.insert_native_message(SESSION, 7, "assistant", "{}")
         .expect("a native message writes");
     let card = db
@@ -150,21 +130,15 @@ fn corpus_of_every_kind(db: &Db) -> Vec<(RecordKind, CorpusRow)> {
         .expect("an artifact writes");
 
     let rows = walk_every_kind(db);
-    // THE PREMISE, and it is the reason the six assertions below cover BOTH `message`
-    // spellings: the walk handed back a NULL-keyed `message` row whose components carry the
-    // row's own `id` as the tiebreak — the FOUR-part spelling `walk.rs` appends. Without it
-    // this fixture would exercise the keyed spelling twice and call the corpus covered.
+    // The walk yields ONLY board kinds — zero `Session`/`Message`/`NativeMessage` rows.
     assert!(
-        rows.iter().any(|(kind, row)| {
-            *kind == RecordKind::Message
-                && row.components().len() == 3
-                && row.components()[1].is_empty()
-        }),
-        "the fixture holds a NULL-keyed `message` row: {:?}",
-        rows.iter()
-            .filter(|(kind, _)| *kind == RecordKind::Message)
-            .map(|(_, row)| row.components())
-            .collect::<Vec<_>>()
+        !rows.iter().any(|(kind, _)| matches!(
+            kind,
+            RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage
+        )),
+        "the walk emitted a coding-session kind — coding sessions never enter the corpus: \
+         {:?}",
+        rows.iter().map(|(kind, _)| *kind).collect::<Vec<_>>()
     );
     rows
 }
@@ -267,20 +241,20 @@ fn tombstone_for_parts(
 /// answer `Rejected` instead of `Deleted`, or dropping the arm from `apply_pulled` —
 /// reddens all six kinds at once, because the fixture asserts each row is GONE and each
 /// outcome is counted as a delete.
+/// THE ROW A TOMBSTONE NAMES IS GONE, for every synced board kind (`Stage`, `Task`,
+/// `TaskArtifact`). Coding sessions are excluded from the corpus — their tombstones are
+/// skipped on pull (pinned by `a_legacy_session_tombstone_is_skipped_and_leaves_the_local_row_intact`
+/// in `tests/apply.rs`).
 #[test]
-fn a_pulled_tombstone_deletes_the_local_row_for_every_kind() {
+fn a_pulled_tombstone_deletes_the_local_row_for_every_synced_kind() {
     let dir = tempfile::TempDir::new().expect("a temp dir");
     let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
     let key = test_key();
     let corpus = corpus_of_every_kind(&db);
-    // THE PREMISE, and it is the reason the six assertions below mean anything: the
-    // fixture really holds rows of all six kinds, so "the row is gone" is a change and
-    // not the absence of a row that was never there.
+    // THE PREMISE: the fixture really holds rows of all three synced kinds, so "the row
+    // is gone" is a change and not the absence of a row that was never there.
     let kinds: Vec<RecordKind> = corpus.iter().map(|(kind, _)| *kind).collect();
     for kind in [
-        RecordKind::Session,
-        RecordKind::Message,
-        RecordKind::NativeMessage,
         RecordKind::Task,
         RecordKind::TaskArtifact,
         RecordKind::Stage,
@@ -291,58 +265,13 @@ fn a_pulled_tombstone_deletes_the_local_row_for_every_kind() {
         );
     }
     let before = corpus.len();
-    // THE PREMISE, and it is the reason the six assertions below cover BOTH `message`
-    // spellings: the walk handed back a FOUR-part `message` id, whose third part is EMPTY —
-    // the NULL-keyed tiebreak `walk.rs` appends. Without it this test would exercise the
-    // keyed spelling twice and call the corpus covered.
-    assert!(
-        corpus.iter().any(|(kind, row)| {
-            *kind == RecordKind::Message
-                && row.components().len() == 3
-                && row.components()[1].is_empty()
-        }),
-        "the fixture holds a NULL-keyed `message` row, spelled with FOUR parts and an EMPTY \
-         third: {:?}",
-        corpus
-            .iter()
-            .filter(|(kind, _)| *kind == RecordKind::Message)
-            .map(|(_, row)| row.components())
-            .collect::<Vec<_>>()
-    );
 
-    // ⚠ THE SIX KINDS ARE DELETED IN SIX **SEPARATE** `apply_pulled` CALLS, one per row, and
-    // the reason is a measurement rather than a preference: a delete of the SESSION cascades
-    // to its `messages` and `native_messages` (the FK is live), so one batch carrying all six
-    // would let the session's delete clear the rows the other four kinds' assertions were
-    // waiting for — and the test would report four deletes that were four no-ops. Batching is
-    // the WIRE's shape and `a_deleted_row_is_not_pushed_back_on_the_next_cycle` drives a real
-    // cycle; this test's claim is per kind, so it is measured per kind.
-    //
-    // ⚠ AND THE SESSION — WHICH IS THE ONE WHOSE DELETE CARRIES THE TRANSCRIPT — IS DELETED
-    // **LAST**, because it is the one row whose delete reaches rows this loop has not yet
-    // reached. That ordering is the fixture's and it is stated here rather than discovered:
-    // the four kinds that are NOT session-scoped are deleted while their rows are still in
-    // their tables, and the session's own delete is then measured against its cascade.
-    let mut report: Vec<String> = Vec::new();
-    // ⚠ ONE `apply_pulled` CALL PER ROW, and the reason is a measurement rather than a
+    // ONE `apply_pulled` CALL PER ROW, and the reason is a measurement rather than a
     // preference: `apply_pulled` takes a PAGE, and a page is what the wire carries — so a
-    // fixture that batched all twelve rows would be testing the batcher's kind order rather
-    // than the delete. Each row is delivered alone, which is the shape a tombstone actually
-    // arrives in (a delete travels as its own record — `push_tombstone_for_parts` sends one).
-    //
-    // ⚠ AND THE CASCADE IS ASSERTED AT THE ITERATION THAT CAUSES IT: the session's delete
-    // takes its `messages` and `native_messages` with it (`REFERENCES sessions(id) ON DELETE
-    // CASCADE`, the `foreign_keys` pragma live), so the two transcript rows are gone before
-    // their own turns come and their own turns answer "already gone". That is `delete_session`'s
-    // own behaviour and not a defect — a transcript whose session is gone is not a row any
-    // device can display — but a test that did not say so would read as a delete that removed
-    // a row it never named.
-    let messages_before = db
-        .messages_for("arch_tombstone_read_side")
-        .expect("reads")
-        .len();
-    assert_eq!(messages_before, 2, "the fixture holds two transcript rows");
-    let mut transcript_cascade_measured = false;
+    // fixture that batched all rows would be testing the batcher's kind order rather
+    // than the delete. Each row is delivered alone, which is the shape a tombstone
+    // actually arrives in (a delete travels as its own record).
+    let mut report: Vec<String> = Vec::new();
     for (kind, row) in &corpus {
         let record_id = row.record_id().expect("the row's own id");
         // THE PREMISE, read from the row's OWN TABLE and not from the corpus walk: a walk
@@ -350,6 +279,13 @@ fn a_pulled_tombstone_deletes_the_local_row_for_every_kind() {
         // run of this file read it that way and reported two `message` deletes that were two
         // no-ops.
         let present_before = row_present(&db, row);
+        assert!(
+            present_before,
+            "{kind:?}: THE PREMISE — the row `{record_id}` is in its own table before the \
+             delete. This direct probe is intentionally independent of the corpus walk: a \
+             wrong per-kind binding (notably Stage's empty subject plus two components) must \
+             fail here rather than make the delete look successful"
+        );
         let payload = tombstone_for(*kind, row, &key);
         let record = crate::lever::client::types::PulledRecord {
             record_id: record_id.clone(),
@@ -359,38 +295,6 @@ fn a_pulled_tombstone_deletes_the_local_row_for_every_kind() {
         };
         let outcome = apply_pulled(&db, USER, &key, std::slice::from_ref(&record))
             .unwrap_or_else(|error| panic!("{kind:?}: the apply runs: {error}"));
-        // ⚠ THE CASCADE, asserted on the one kind that can show it: the session's delete
-        // carries its transcript with it. That is `delete_session`'s own behaviour and not a
-        // defect — a transcript whose session is gone is not a row any device can display —
-        // and saying so here is what stops a reader mistaking it for a delete that removed a
-        // row it never named.
-        if *kind == RecordKind::Session {
-            let after = db
-                .messages_for("arch_tombstone_read_side")
-                .expect("reads")
-                .len();
-            assert_eq!(
-                after, 0,
-                "the session's delete CARRIED its transcript with it — the cascade is the \
-                 table's own (`REFERENCES sessions(id) ON DELETE CASCADE`) and not this \
-                 verb's"
-            );
-            transcript_cascade_measured = true;
-        }
-        // AND THE ROWS THE CASCADE TOOK ANSWER "ALREADY GONE", which is the honest answer and
-        // not a refusal of a delete that could have landed: their own turns come after the
-        // session's, and a tombstone for a row that is already gone has nothing to do.
-        if *kind != RecordKind::Session
-            && transcript_cascade_measured
-            && matches!(kind, RecordKind::Message | RecordKind::NativeMessage)
-        {
-            assert_eq!(
-                outcome.refused, 1,
-                "{kind:?}: its row went with the SESSION's cascade, so this tombstone had \
-                 nothing to delete and says so — {outcome:?}"
-            );
-            continue;
-        }
         let answer = db
             .apply_tombstone(&record.record_id)
             .map(|write| format!("{write:?}"))
@@ -411,12 +315,6 @@ fn a_pulled_tombstone_deletes_the_local_row_for_every_kind() {
                 report.join("\n")
             );
         }
-        assert!(
-            present_before,
-            "{kind:?}: THE PREMISE — the row `{record_id}` was in its table BEFORE the delete, \
-             so the delete below is a change and not the absence of a row that was never \
-             there"
-        );
         assert_eq!(
             outcome.deleted_records,
             vec![record_id.as_str()],
@@ -450,53 +348,373 @@ fn a_pulled_tombstone_deletes_the_local_row_for_every_kind() {
     );
 }
 
-/// Is the row `row` still in its OWN TABLE? ONE statement per kind, and the predicate is the
-/// one `tombstone_key` builds for the same parts — which is the point: the probe and the
-/// delete have to agree about what "the row" is, or the premise measures a different fact from
-/// the one the delete acts on.
+/// ⚠ **A PULL OF ONLY SUCCESSFUL TOMBSTONES REPORTS THE DELETIONS** — the cycle's own
+/// count, not the applier's. Retargeted from `Session` to `Stage`: coding sessions
+/// never enter the corpus, so a session tombstone is now skipped, not deleted.
+#[tokio::test]
+async fn a_cycle_of_only_tombstones_reports_the_deletions() {
+    let dir = tempfile::TempDir::new().expect("a temp dir");
+    let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+    let key = test_key();
+    const SPACE: &str = "/home/tester/Coding/tombstone-cycle-fixture";
+    // ONE LIVE STAGE ROW, so the tombstone has a row to delete.
+    db.create_stage(SPACE, "doomed", "Doomed", None)
+        .expect("the stage writes");
+    let record_id = crate::storage::stage_record_id(SPACE, "doomed").expect("the stage's id");
+
+    // THE TOMBSTONE, sealed under the row's OWN id — the way device A's delete travels.
+    let envelope = crate::lever::schema::tombstone(RecordKind::Stage, &["", SPACE, "doomed"]);
+    let plaintext = serde_json::to_vec(&envelope).expect("the envelope serialises");
+    let nonce = crate::lever::sync::fresh_nonce();
+    let aad = crypto::build_record_aad(USER, &record_id);
+    let blob = crypto::seal(&key, &nonce, &aad, plaintext.as_slice()).expect("the tombstone seals");
+    let tombstone = crate::lever::client::types::PulledRecord {
+        record_id: record_id.clone(),
+        payload: base64::engine::general_purpose::STANDARD.encode(blob),
+        version: 1,
+        updated_at: "2026-12-16T00:00:00Z".to_string(),
+    };
+
+    // THE CYCLE'S OWN CALLBACK, driven the way `sync_once` drives it: the applier
+    // counts the delete, and the CYCLE must carry the count out.
+    let mut cycle = crate::lever::sync::SyncCycle::default();
+    let outcome = apply_pulled(&db, USER, &key, std::slice::from_ref(&tombstone))
+        .expect("the tombstone applies");
+    cycle.deleted += outcome.deleted;
+    assert_eq!(outcome.deleted, 1, "the applier counted the delete");
+    assert_eq!(
+        cycle.deleted, 1,
+        "the cycle's accumulation carries the delete out"
+    );
+    let stages = db
+        .stages_page_for_sync("", "", 10)
+        .expect("the corpus reads");
+    assert!(
+        !stages
+            .iter()
+            .any(|((space, slug), _)| space == SPACE && slug == "doomed"),
+        "and the row is gone from the corpus"
+    );
+}
+
+/// ⚠ A LEGACY `Session` TOMBSTONE IS SKIPPED, NOT APPLIED — counted in `skipped` with
+/// `refused == 0`, `applied == 0`, `deleted == 0` — and `db.apply_tombstone` is NOT
+/// called, so local coding sessions are protected from old Lever tombstones.
+#[test]
+fn a_legacy_session_tombstone_is_skipped_and_leaves_the_local_row_intact() {
+    let dir = tempfile::TempDir::new().expect("a temp dir");
+    let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+    let key = test_key();
+    const SPACE: &str = "/home/tester/Coding/legacy-tombstone-fixture";
+    let session_id = "arch_legacy_tombstone";
+    db.record_session(&crate::types::SessionInfo {
+        session_id: session_id.to_string(),
+        cwd: SPACE.into(),
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("the session writes");
+    db.set_session_title_stage(session_id, "Local title", 0, 5)
+        .expect("the title stage writes");
+    let record_id = crate::storage::session_record_id(session_id).expect("the session's id");
+
+    let envelope = crate::lever::schema::tombstone(RecordKind::Session, &["", session_id]);
+    let plaintext = serde_json::to_vec(&envelope).expect("the envelope serialises");
+    let nonce = crate::lever::sync::fresh_nonce();
+    let aad = crypto::build_record_aad(USER, &record_id);
+    let blob = crypto::seal(&key, &nonce, &aad, plaintext.as_slice()).expect("the tombstone seals");
+    let tombstone = crate::lever::client::types::PulledRecord {
+        record_id: record_id.clone(),
+        payload: base64::engine::general_purpose::STANDARD.encode(blob),
+        version: 1,
+        updated_at: "2026-12-16T00:00:00Z".to_string(),
+    };
+
+    let outcome = apply_pulled(&db, USER, &key, std::slice::from_ref(&tombstone))
+        .expect("the tombstone is skipped cleanly");
+    assert_eq!(
+        outcome.skipped, 1,
+        "the legacy tombstone is counted as skipped"
+    );
+    assert_eq!(outcome.refused, 0, "… and it is not a refusal");
+    assert_eq!(outcome.applied, 0, "… and nothing was applied");
+    assert_eq!(outcome.deleted, 0, "… and no row was deleted");
+
+    // The local session SURVIVES — the tombstone did not delete it.
+    let row = db
+        .session(session_id)
+        .expect("reads")
+        .expect("… and is still there");
+    assert_eq!(
+        row.title.as_deref(),
+        Some("Local title"),
+        "the local coding session is intact — the legacy tombstone did not touch it"
+    );
+}
+
+/// ⚠ A REFUSED RECORD STAYS DIRTY — `clear_dirty` acknowledges only the records the
+/// writer actually ACTED ON, and the function's own rule says so in as many words:
+/// "a record that was REFUSED stays dirty, so a later cycle tries it again."
 ///
-/// ⚠ THE VALUES COME OFF `split_record_id`'s PARTS AND NOT OFF THE ROW'S CELLS, and the reason
-/// is two defects this probe spent an afternoon on. The first read a `message` row's key at a
-/// FIXED index, which is the keyed spelling's index and an out-of-bounds on the NULL-keyed
-/// one — a probe that panics on half the corpus it claims to cover. The second re-assembled
-/// the parts from `CorpusRow::subject`, which is the row's `space_path` for a `task` while the
-/// ID's subject is its FIRST COMPONENT — so the probe bound a card's Space to its id and
-/// answered "the row is not here" for a card that was. `split_record_id` is the inverse of the
-/// join the id was built by, so it is the only spelling that is right for all six kinds.
+/// THE ACK BUG this pin stands against: the `landed` filter was "not conflicted AND
+/// not parked" and NOTHING else, so a record that hit `Ok(ApplyWrite::Rejected)` —
+/// or a tombstone that acted on nothing — was STILL in `opened` and STILL cleared.
+/// Two loss mechanisms ride on that: a refused record that was ALSO a local dirty
+/// row loses its marker with no local version to push back out (a lost local
+/// edit); a refused TOMBSTONE loses its marker leaving the tombstoned row live
+/// locally to be pushed again — the resurrection this file exists to prevent.
+#[test]
+fn a_refused_record_stays_dirty_and_only_the_acted_upon_records_are_cleared() {
+    let dir = tempfile::TempDir::new().expect("a temp dir");
+    let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+    let key = test_key();
+    const SPACE: &str = "/home/tester/Coding/refused-ack-fixture";
+
+    // (1) THE REFUSAL: a `stage` record whose payload is a TOMBSTONE that acted
+    // on nothing — the row it names was already gone. `apply_tombstone` ANSWERS
+    // `Ok(ApplyWrite::Rejected)` ("the row this tombstone names is already gone"),
+    // and `apply_pulled`'s open loop counts it `refused` and continues.
+    let refused_id =
+        crate::storage::stage_record_id(SPACE, "already_gone").expect("the tombstone's id builds");
+    let envelope = crate::lever::schema::tombstone(RecordKind::Stage, &["", SPACE, "already_gone"]);
+    let plaintext = serde_json::to_vec(&envelope).expect("the envelope serialises");
+    let nonce = crate::lever::sync::fresh_nonce();
+    let aad = crypto::build_record_aad(USER, &refused_id);
+    let blob = crypto::seal(&key, &nonce, &aad, plaintext.as_slice()).expect("the tombstone seals");
+    let refused = crate::lever::client::types::PulledRecord {
+        record_id: refused_id.clone(),
+        payload: base64::engine::general_purpose::STANDARD.encode(blob),
+        version: 1,
+        updated_at: "2026-12-16T00:00:00Z".to_string(),
+    };
+
+    // (2) A LOCAL DIRTY MARKER for the very same record — the shape the loss rides
+    // on: a record that is BOTH unappliable here and pending a local push.
+    let marker = crate::storage::LeverMarker::of(&refused_id, RecordKind::Stage);
+    db.mark_dirty(&marker)
+        .expect("the pre-seeded marker writes");
+
+    // (3) AND ONE RECORD THAT DOES LAND, on the same page, so the assertion is
+    // about the SET and not about "everything stays dirty". ⚠ THE LANDER IS A
+    // TOMBSTONE WHOSE DELETE LANDS, and that is deliberate: a `Written` record's id
+    // was never in `opened`, so a Written-only fixture would pass the OLD filter
+    // vacuously (nothing to clear) — a delete that acted carries its id in
+    // `deleted_records` and is the one arm whose id IS in the queue's vocabulary.
+    db.create_stage(SPACE, "landing_row", "Landing", None)
+        .expect("the landing row writes");
+    let landing_id =
+        crate::storage::stage_record_id(SPACE, "landing_row").expect("the landing row's id");
+    let landing_envelope =
+        crate::lever::schema::tombstone(RecordKind::Stage, &["", SPACE, "landing_row"]);
+    let landing_plaintext = serde_json::to_vec(&landing_envelope).expect("it serialises");
+    let landing_nonce = crate::lever::sync::fresh_nonce();
+    let landing_aad = crypto::build_record_aad(USER, &landing_id);
+    let landing_blob = crypto::seal(
+        &key,
+        &landing_nonce,
+        &landing_aad,
+        landing_plaintext.as_slice(),
+    )
+    .expect("the landing tombstone seals");
+    let landing = crate::lever::client::types::PulledRecord {
+        record_id: landing_id.clone(),
+        payload: base64::engine::general_purpose::STANDARD.encode(landing_blob),
+        version: 1,
+        updated_at: "2026-12-16T00:00:00Z".to_string(),
+    };
+
+    let mut page = vec![refused, landing];
+    page.reverse(); // kind order re-sorts; the reversal proves the filter is a SET
+    let outcome = apply_pulled(&db, USER, &key, &page).expect("the page applies cleanly");
+
+    assert_eq!(
+        outcome.refused, 1,
+        "the tombstone that acted on nothing is refused — the residue is HERE on \
+         purpose: a delete that landed nowhere is a refusal, not a skip"
+    );
+    assert_eq!(
+        outcome.deleted, 1,
+        "… and the tombstone whose row WAS there deleted it on the SAME page"
+    );
+    assert_eq!(
+        outcome.deleted_records,
+        vec![landing_id.clone()],
+        "the landed delete names the row it deleted"
+    );
+
+    let queue = db.take_dirty(i64::MAX).expect("the queue reads");
+    let queue_ids: Vec<&str> = queue.iter().map(|(id, _)| id.as_str()).collect();
+    assert!(
+        queue_ids.contains(&refused_id.as_str()),
+        "⚠ THE REFUSED RECORD'S MARKER IS STILL THERE — a refusal is not an \
+         acknowledgement, and clearing it lost the local edit with no version to \
+         push back out. Queue: {queue_ids:?}"
+    );
+    assert!(
+        !queue_ids.contains(&landing_id.as_str()),
+        "… while the record whose DELETE LANDED was cleared — the ack set is the \
+         acted-upon set, not the whole page. Queue: {queue_ids:?}"
+    );
+}
+
+/// ⚠ AN UNKNOWN `envelope.v` IS **REFUSED** AND THE PULL **CONTINUES**: one bad
+/// record costs one record, not the page and not the cycle.
+#[tokio::test]
+async fn an_unknown_envelope_version_is_refused_and_the_pull_continues() {
+    let server = MockServer::start().await;
+    let dir = tempfile::TempDir::new().expect("a temp dir");
+    let db = Db::open(&dir.path().join("t.db")).expect("a fresh db opens");
+    let key = test_key();
+    const SPACE: &str = "/home/tester/Coding/unknown-version-fixture";
+
+    // TWO records on ONE page: one sealed at a schema version this build does not
+    // know, and one sealed at the version it does. The good record is a `stage`.
+    let bad = envelope_record(&key, SPACE, "arch_bad", 99);
+    let good = sealed_stage_record(&key, SPACE, "good");
+    Mock::given(method("GET"))
+        .and(path("/v1/sync/records"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "records": [bad_json(&bad), good_json(&good)], "next_cursor": 7, "truncated": false,
+        })))
+        .mount(&server)
+        .await;
+
+    let lever = client(&server);
+    let engine = SyncEngine::new(&db, &lever, USER, key);
+    let mut refusals = 0usize;
+    let summary = engine
+        .pull_pages(
+            crate::lever::sync::cursor::DEFAULT_PULL_LIMIT_BYTES,
+            |page| {
+                let outcome = apply_pulled(&db, USER, &key, page.records)?;
+                refusals += outcome.refused;
+                Ok(outcome.applied)
+            },
+        )
+        .await
+        .expect("the pull ran to the end");
+    assert_eq!(summary.pages, 1, "the loop did not stop early");
+    assert_eq!(summary.applied, 1, "the good record applied");
+    assert_eq!(refusals, 1, "the unknown version was refused");
+    let stages = db
+        .stages_page_for_sync("", "", 10)
+        .expect("the stage reads");
+    assert!(
+        stages
+            .iter()
+            .any(|((space, slug), _)| space == SPACE && slug == "good"),
+        "the GOOD record reached its corpus table, which is the claim: one unreadable \
+         record costs one record and not the page"
+    );
+    assert!(
+        !stages
+            .iter()
+            .any(|((space, slug), _)| space == SPACE && slug == "arch_bad"),
+        "and the unreadable one wrote nothing"
+    );
+}
+
+/// A [`crate::lever::client::types::PulledRecord`] as the wire's JSON.
+fn bad_json(record: &crate::lever::client::types::PulledRecord) -> serde_json::Value {
+    serde_json::json!({
+        "record_id": record.record_id,
+        "payload": record.payload,
+        "version": record.version,
+        "updated_at": record.updated_at,
+    })
+}
+
+/// [`bad_json`], named for the good record so the two read as a pair at the call site.
+fn good_json(record: &crate::lever::client::types::PulledRecord) -> serde_json::Value {
+    bad_json(record)
+}
+
+/// A record sealed at a schema version this build does not know, so
+/// [`crate::lever::sync::seal::open_payload`] refuses it. The kind is `stage`.
+fn envelope_record(
+    key: &[u8; crypto::VAULT_KEY_SIZE],
+    space_path: &str,
+    slug: &str,
+    version: u8,
+) -> crate::lever::client::types::PulledRecord {
+    let record_id = format!(
+        "stage{d}{d}{space_path}{d}{slug}",
+        d = ids::RECORD_ID_DELIMITER
+    );
+    let envelope = serde_json::json!({
+        "v": version,
+        "kind": "stage",
+        "session_id": "",
+        "row": { "space_path": space_path, "slug": slug, "label": "bad" },
+    });
+    let nonce = crate::lever::sync::fresh_nonce();
+    let aad = crypto::build_record_aad(USER, &record_id);
+    let blob = crypto::seal(key, &nonce, &aad, envelope.to_string().as_bytes())
+        .expect("the fixture seals");
+    crate::lever::client::types::PulledRecord {
+        record_id,
+        payload: base64::engine::general_purpose::STANDARD.encode(blob),
+        version: 1,
+        updated_at: "2026-12-16T00:00:00Z".to_string(),
+    }
+}
+
+/// A REAL stage record: sealed through [`CorpusRow`], the way the walk seals one.
+fn sealed_stage_record(
+    key: &[u8; crypto::VAULT_KEY_SIZE],
+    space_path: &str,
+    slug: &str,
+) -> crate::lever::client::types::PulledRecord {
+    let cells: Vec<(String, serde_json::Value)> = vec![
+        ("space_path".to_string(), serde_json::json!(space_path)),
+        ("slug".to_string(), serde_json::json!(slug)),
+        ("label".to_string(), serde_json::json!("A stage")),
+        ("on_enter".to_string(), serde_json::Value::Null),
+        ("on_enter_skill".to_string(), serde_json::Value::Null),
+        ("next_slugs".to_string(), serde_json::Value::Null),
+        ("next_outcomes".to_string(), serde_json::Value::Null),
+        ("auto".to_string(), serde_json::json!(0)),
+        ("prompt_prefix".to_string(), serde_json::Value::Null),
+        ("position_x".to_string(), serde_json::Value::Null),
+        ("position_y".to_string(), serde_json::Value::Null),
+    ];
+    let row = CorpusRow::of(
+        RecordKind::Stage,
+        vec![space_path.to_string(), slug.to_string()],
+        cells,
+    );
+    let record_id = row.record_id().expect("the fixture row yields an id");
+    let payload = row
+        .seal_under(USER, key, &record_id)
+        .expect("the fixture row seals");
+    crate::lever::client::types::PulledRecord {
+        record_id,
+        payload: base64::engine::general_purpose::STANDARD.encode(payload),
+        version: 1,
+        updated_at: "2026-12-16T00:00:00Z".to_string(),
+    }
+}
+
+/// Is the row `row` still in its OWN TABLE? Read the parts from the row's record id,
+/// but prove the fixture really contains the row before any tombstone arrives. The
+/// corpus-walk membership check alone would hide a wrong per-kind SQL binding: a stage
+/// fixture can be present in the walk while this probe binds `subject` instead of the
+/// two `Stage` components. Keep the direct table probe as the premise for every kind.
 fn row_present(db: &Db, row: &CorpusRow) -> bool {
     let target = row.record_id().expect("the row's own id");
-    if corpus_ids(db).contains(&target) {
-        return true;
-    }
     let parts = crate::lever::ids::split_record_id(&target)
         .unwrap_or_else(|error| panic!("the record id splits: {error}"));
+    assert_eq!(
+        parts.kind,
+        row.kind(),
+        "the record id's kind must agree with the corpus row"
+    );
     let (table, where_sql, values) = match parts.kind {
-        RecordKind::Session => ("sessions", "id = ?1", vec![parts.components[0].clone()]),
-        // ⚠ FOUR PARTS WHEN THE KEY IS NULL, and the tiebreak is the LAST part in that
-        // spelling — `walk.rs` appends the row's own `id` there and nowhere else. The first
-        // spelling of this probe asked for index 3 on BOTH spellings, which bound the row's
-        // own id to the KEY slot and answered "the row is not here" for a row that was.
-        RecordKind::Message => {
-            let keyed = parts.components.len() == 2;
-            (
-                "messages",
-                if keyed {
-                    "session_id = ?1 AND kind = ?2 AND message_key = ?3"
-                } else {
-                    "session_id = ?1 AND kind = ?2 AND message_key IS NULL AND id = ?3"
-                },
-                vec![
-                    parts.subject.clone(),
-                    parts.components[0].clone(),
-                    parts.components[if keyed { 1 } else { 2 }].clone(),
-                ],
-            )
-        }
-        RecordKind::NativeMessage => (
-            "native_messages",
-            "session_id = ?1 AND seq = ?2",
-            vec![parts.subject.clone(), parts.components[0].clone()],
-        ),
         // ⚠ THE SUBJECT IS PART OF A `task`'S KEY, and that is not redundancy: `tasks` is
         // keyed by `id` ALONE, so naming the Space too is what makes the probe and the delete
         // agree about which row either of them is talking about.
@@ -513,8 +731,24 @@ fn row_present(db: &Db, row: &CorpusRow) -> bool {
         RecordKind::Stage => (
             "stages",
             "space_path = ?1 AND slug = ?2",
-            vec![parts.subject.clone(), parts.components[0].clone()],
+            // Stage has an EMPTY subject and TWO components:
+            // `["", space_path, slug]`.
+            vec![parts.components[0].clone(), parts.components[1].clone()],
         ),
+        RecordKind::WorkflowAction => (
+            "workflow_actions",
+            "id = ?1",
+            vec![parts.components[0].clone()],
+        ),
+        RecordKind::WorkflowEdge => (
+            "workflow_edges",
+            "id = ?1",
+            vec![parts.components[0].clone()],
+        ),
+        // LEGACY KINDS ARE UNREACHABLE HERE: the walk never yields a coding-session row.
+        kind @ (RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage) => {
+            panic!("a legacy {kind:?} row reached row_present — the walk excludes it")
+        }
     };
     let sql = format!("SELECT COUNT(*) FROM {table} WHERE {where_sql}");
     let guard = rusqlite::Connection::open(db.path()).expect("an independent connection");
@@ -633,32 +867,22 @@ async fn a_deleted_row_is_not_pushed_back_on_the_next_cycle() {
     };
     let key = test_key();
     const SPACE: &str = "/home/tester/Coding/tombstone-resurrection";
-    // ⚠ A SESSION IS WRITTEN ALONGSIDE THE CARD, and the reason is measured rather than
+    // ⚠ A STAGE IS WRITTEN ALONGSIDE THE CARD, and the reason is measured rather than
     // assumed: `create_task` marks the card dirty and the card is the only row this fixture
     // has, so the cycle below has exactly one candidate to push — and a cycle that pushed
     // NOTHING would satisfy "the wire did not carry the deleted id" while proving nothing.
-    // The session gives the push a row that MUST go out, so the absence of the deleted card
-    // is a fact about the delete and not about an empty queue.
-    db.record_session(&crate::types::SessionInfo {
-        session_id: "arch_resurrection_session".to_string(),
-        cwd: SPACE.into(),
-        capabilities: serde_json::json!({}),
-        config_options: None,
-        archived: false,
-        title: None,
-        context_usage: None,
-        cost_usd: None,
-        is_subagent: false,
-    })
-    .expect("a session writes");
+    // The stage gives the push a row that MUST go out, so the absence of the deleted card
+    // is a fact about the delete and not about an empty queue. (A session would NOT work:
+    // coding sessions never enter the corpus.)
     db.create_stage(SPACE, "todo", "To do", None)
         .expect("a stage writes");
     let card = db
         .create_task(SPACE, "Doomed card", None, Some("todo"))
         .expect("a task writes");
     let deleted_id = crate::storage::task_record_id(SPACE, &card.id).expect("the card's id");
-    let surviving_id =
-        crate::storage::session_record_id("arch_resurrection_session").expect("the session's id");
+    // THE NON-VACUITY WITNESS uses a SURVIVING STAGE, not a session — coding sessions
+    // never enter the corpus, so a session row would not be pushed.
+    let surviving_id = crate::storage::stage_record_id(SPACE, "todo").expect("the stage's id");
     // THE DIRTY QUEUE CARRIES THE CARD, which is the premise: B's next cycle pushes it
     // unless the delete landed first.
     db.mark_dirty(&crate::storage::LeverMarker::of(
@@ -796,7 +1020,7 @@ fn a_message_tombstone_deletes_its_row_under_both_spellings() {
     assert!(
         matches!(
             db.apply_tombstone(&keyed),
-            Ok(ApplyWrite::Deleted { record_id }) if record_id == keyed
+            Ok(ApplyWrite::Deleted { record_id, .. }) if record_id == keyed
         ),
         "the keyed `message` tombstone deletes its row and says which one"
     );
@@ -812,7 +1036,7 @@ fn a_message_tombstone_deletes_its_row_under_both_spellings() {
     assert!(
         matches!(
             db.apply_tombstone(&null_keyed),
-            Ok(ApplyWrite::Deleted { record_id }) if record_id == null_keyed
+            Ok(ApplyWrite::Deleted { record_id, .. }) if record_id == null_keyed
         ),
         "the NULL-keyed `message` tombstone deletes its row too"
     );

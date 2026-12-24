@@ -59,6 +59,6 @@ mod tests;
 
 pub use types::{
     CurrentDevice, LeverError, Manifest, NotificationKind, NotificationOutcome, PullPage,
-    PushRecord, PushResult, SettingsRead, SettingsWrite, VaultPut, VaultRead, PAIRING_CODE_LEN,
-    PAIRING_CODE_PREFIX,
+    PushRecord, PushResult, SettingsRead, SettingsWrite, VaultKeyRead, VaultPut, VaultRead,
+    PAIRING_CODE_LEN, PAIRING_CODE_PREFIX,
 };

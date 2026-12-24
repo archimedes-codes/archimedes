@@ -28,3 +28,4 @@ pub(crate) mod pair;
 /// worst UX shape available, and the plan's `done-when` driven end to end over a
 /// wiremock server.
 mod sync;
+mod unlock;

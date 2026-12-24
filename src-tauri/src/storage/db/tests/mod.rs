@@ -174,3 +174,8 @@ mod workflow_v2_rules;
 // card identity — is the one both siblings above left unexercised, which is how a read
 // that could not execute shipped green. See that file's header.
 mod workflow_v2_loop;
+// The Workflows v2 SYNC subject child of `db/workflow_v2_sync.rs` (ADR 0113's
+// same-named mirror rule): the paged read-alls, the direct point reads, the pull
+// writers with the cross-Space collision guard, the dirty-mark helpers, and the
+// pull-time mirror resync that does NOT re-mark `stages` dirty.
+mod workflow_v2_sync;

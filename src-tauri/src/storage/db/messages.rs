@@ -17,9 +17,7 @@ use rusqlite::params;
 use archimedes_codes_harness::clock::now_ms;
 
 use super::rows::{message_row_from, MESSAGE_COLUMNS};
-use crate::lever::schema::RecordKind;
 
-use super::lever_dirty::{message_record_id, native_message_record_id, LeverMarker};
 use super::{Db, DbError, MessageRow};
 
 impl Db {
@@ -28,6 +26,9 @@ impl Db {
     /// `INSERT ... ON CONFLICT(session_id, kind, message_key) DO UPDATE` —
     /// the same `(session_id, kind, message_key)` triple always collapses to
     /// one row, so re-sent or replayed updates never duplicate.
+    ///
+    /// NOT MARKED DIRTY: coding-session transcripts never enter the Lever
+    /// corpus.
     pub fn record_message(
         &self,
         session_id: &str,
@@ -35,8 +36,7 @@ impl Db {
         message_key: Option<&str>,
         payload_json: &str,
     ) -> Result<(), DbError> {
-        let guard = self.conn.lock().expect("db mutex poisoned");
-        let changed = guard.execute(
+        self.conn.lock().expect("db mutex poisoned").execute(
             "INSERT INTO messages (session_id, kind, message_key, payload_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(session_id, kind, message_key) DO UPDATE SET
@@ -44,47 +44,6 @@ impl Db {
                created_at = excluded.created_at",
             params![session_id, kind, message_key, payload_json, now_ms()],
         )?;
-        // THE SYNC MARKER. `record_message` is the single-message door and it marks
-        // under its own lock, because the batch door below marks under ITS transaction
-        // and a marker that took a second lock here would be a second critical section
-        // around one fact.
-        //
-        // ⚠ A NULL `message_key` IS MARKED WITH THE ROW'S OWN `id`, and the row id is
-        // read back with a `SELECT` and NOT with `last_insert_rowid()`: this is an
-        // UPSERT, so on the `DO UPDATE` branch NOTHING was inserted and
-        // `last_insert_rowid()` still holds whatever a PREVIOUS statement on this
-        // shared connection last inserted — a stale id that would stamp the WRONG
-        // row onto the queue, which is worse than no marker at all. The keyed arm needs
-        // no read-back (the key IS the name) and the replayed-keyless arm re-marks the
-        // one row it updated, whose id the `SELECT` answers either way.
-        //
-        // THE CARRIER, and it is `advise.rs:499`'s precedent: `record_message` answers
-        // with `DbError`, `BoardError` has no variant that holds one, so `ToSqlConversionFailure`
-        // carries it — the one `rusqlite::Error` variant that holds an arbitrary boxed
-        // error. Both `From` impls downstream preserve `Display`, so the sentence a
-        // caller reads is the marker's own.
-        let row_id: Option<i64> = if message_key.is_some() || changed == 0 {
-            None
-        } else {
-            guard
-                .query_row(
-                    "SELECT id FROM messages WHERE session_id = ?1 AND kind = ?2 \
-                     AND message_key IS NULL ORDER BY id DESC LIMIT 1",
-                    params![session_id, kind],
-                    |row| row.get(0),
-                )
-                .ok()
-        };
-        // THE SYNC MARKER. `record_message` is the single-message door and it marks
-        // under its own lock, because the batch door below marks under ITS transaction
-        // and a marker that took a second lock here would be a second critical section
-        // around one fact.
-        let record =
-            message_record_id(session_id, kind, message_key, row_id).map_err(lever_marker_error)?;
-        if let Some(record) = record {
-            Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::Message))
-                .map_err(lever_marker_error)?;
-        }
         Ok(())
     }
 
@@ -115,6 +74,9 @@ impl Db {
     /// `record_message` stays public and unchanged: `SessionStore`
     /// (`agent/harness/store.rs`) is built on it and is not this task's scope.
     ///
+    /// NOT MARKED DIRTY: coding-session transcripts never enter the Lever
+    /// corpus.
+    ///
     /// PANICS ON A POISONED MUTEX, and that is the correct call here rather than
     /// the recover that `batching.rs`'s per-session map does: this lock guards
     /// `Db`'s ONE shared `rusqlite::Connection`, so a panic mid-transaction can
@@ -134,17 +96,6 @@ impl Db {
         let mut guard = self.conn.lock().expect("db mutex poisoned");
         let tx = guard.transaction()?;
         let now = now_ms();
-        // THE SYNC MARKERS, collected under the SAME transaction as the rows and
-        // committed with them: a flush whose rows landed and whose markers did not would
-        // be a transcript the push never hears about, and a marker outside the
-        // transaction would survive a rollback of the rows it names.
-        //
-        // ⚠ A NULL `message_key` IS MARKED WITH THE ROW'S OWN `id`, which is read back
-        // after the insert: `walk.rs` names such a row `<kind> ␁ <key=""> ␁ <id>`, and a
-        // marker that mapped NULL to `""` would build ONE id for every keyless prompt in
-        // the session — one record on lever's primary key, with the second overwriting
-        // the first.
-        let mut records: Vec<String> = Vec::with_capacity(rows.len());
         for (session_id, kind, message_key, payload_json) in rows {
             tx.execute(
                 "INSERT INTO messages (session_id, kind, message_key, payload_json, created_at)
@@ -154,28 +105,7 @@ impl Db {
                    created_at = excluded.created_at",
                 params![session_id, kind, message_key, payload_json, now],
             )?;
-            let row_id: Option<i64> = if message_key.is_some() {
-                None
-            } else {
-                tx.query_row(
-                    "SELECT id FROM messages WHERE session_id = ?1 AND kind = ?2 \
-                     AND message_key IS NULL ORDER BY id DESC LIMIT 1",
-                    params![session_id, kind],
-                    |row| row.get(0),
-                )
-                .ok()
-            };
-            if let Some(record) = message_record_id(session_id, kind, *message_key, row_id)
-                .map_err(lever_marker_error)?
-            {
-                records.push(record);
-            }
         }
-        let markers: Vec<LeverMarker<'_>> = records
-            .iter()
-            .map(|record| LeverMarker::of(record, RecordKind::Message))
-            .collect();
-        Db::mark_dirty_many_on(&tx, &markers).map_err(lever_marker_error)?;
         tx.commit()?;
         Ok(())
     }
@@ -251,6 +181,9 @@ impl Db {
     /// `role` column is a DENORMALIZED index for cheap queries; the
     /// content is the serialized full `ChatMessage` (`content_json` —
     /// role + content + `tool_calls` + `tool_call_id` round-trip).
+    ///
+    /// NOT MARKED DIRTY: coding-session transcripts never enter the Lever
+    /// corpus.
     pub fn insert_native_message(
         &self,
         session_id: &str,
@@ -266,10 +199,6 @@ impl Db {
                created_at = excluded.created_at",
             params![session_id, seq, role, content_json, now_ms()],
         )?;
-        // THE SYNC MARKER, under the same lock as the insert.
-        let record = native_message_record_id(session_id, seq).map_err(lever_marker_error)?;
-        self.mark_dirty(&LeverMarker::of(&record, RecordKind::NativeMessage))
-            .map_err(lever_marker_error)?;
         Ok(())
     }
 
@@ -305,6 +234,9 @@ impl Db {
     /// `run_compaction` rewrite: a crash mid-rewrite must never leave an
     /// empty / partial transcript). The same `(session_id, seq)` upsert
     /// semantics as [`Self::insert_native_message`] apply to each row.
+    ///
+    /// NOT MARKED DIRTY: coding-session transcripts never enter the Lever
+    /// corpus.
     pub fn replace_native_messages(
         &self,
         session_id: &str,
@@ -316,10 +248,6 @@ impl Db {
             "DELETE FROM native_messages WHERE session_id = ?1",
             params![session_id],
         )?;
-        // THE SYNC MARKERS, under the same transaction as the rewrite — the compaction
-        // rewrite is the one place a transcript is REPLACED, so a marker outside it
-        // would name rows a rollback took away.
-        let mut records: Vec<String> = Vec::with_capacity(rows.len());
         for (seq, role, content_json) in rows {
             tx.execute(
                 "INSERT INTO native_messages (session_id, seq, role, content_json, created_at)
@@ -329,13 +257,7 @@ impl Db {
                    created_at = excluded.created_at",
                 params![session_id, *seq, *role, *content_json, now_ms()],
             )?;
-            records.push(native_message_record_id(session_id, *seq).map_err(lever_marker_error)?);
         }
-        let markers: Vec<LeverMarker<'_>> = records
-            .iter()
-            .map(|record| LeverMarker::of(record, RecordKind::NativeMessage))
-            .collect();
-        Db::mark_dirty_many_on(&tx, &markers).map_err(lever_marker_error)?;
         tx.commit()?;
         Ok(())
     }
@@ -566,7 +488,10 @@ pub(super) const MESSAGE_RAW_COLUMNS: [&str; 6] = [
 pub(super) const NATIVE_MESSAGE_RAW_COLUMNS: [&str; 5] =
     ["session_id", "seq", "role", "content_json", "created_at"];
 
-/// A sync marker's failure, carried into the `DbError`-answering transcript verbs.
+/// A sync marker's failure, carried into the `DbError`-answering board verbs.
+///
+/// KEPT FOR THE BOARD WRITERS (`lever_apply.rs`'s conflict markers), which still
+/// mark `task` / `task_artifact` rows dirty; the transcript verbs no longer mark.
 ///
 /// THE CARRIER IS `ToSqlConversionFailure`, and it is `advise.rs:499`'s precedent
 /// verbatim: `BoardError` has no variant that holds a `DbError` and `DbError` has no

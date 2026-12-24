@@ -62,6 +62,7 @@ const TAURI_EVENT_NAMES = [
   // Rust decided the alert survived while the window was unfocused; the app
   // owns the noise (ADR 0133). Kebab-case like its neighbours.
   "attention-alert-sound",
+  "lever-sync-applied",
   "update://progress",
 ] as const;
 
@@ -80,6 +81,7 @@ describe("IPC_EVENTS — the Tauri event names (wire values, exact)", () => {
     ["windowStateChanged", "window-state-changed"],
     ["attentionAlertClicked", "attention-alert-clicked"],
     ["attentionAlertSound", "attention-alert-sound"],
+    ["leverSyncApplied", "lever-sync-applied"],
   ] as const)(
     "%s is the wire string %s",
     (key, wire) => {
@@ -148,7 +150,7 @@ describe("the exported types describe the wire names", () => {
     const interactive: InteractiveEventName[] = Object.values(
       INTERACTIVE_EVENTS,
     );
-    expect(names).toHaveLength(15);
+    expect(names).toHaveLength(16);
     expect(interactive).toHaveLength(5);
   });
 });

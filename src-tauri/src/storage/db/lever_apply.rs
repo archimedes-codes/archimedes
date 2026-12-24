@@ -1,5 +1,5 @@
-//! The APPLY: the six per-kind writers a PULLED record lands in, plus the park the
-//! engine uses for a record whose parent has not arrived yet.
+//! The APPLY: the six per-kind writers a PULLED record lands in, plus the tombstone
+//! that deletes a row through its own table's key.
 //!
 //! WHY THIS IS A `storage/db` SIBLING AND NOT A REGION OF `lever/sync/apply.rs`:
 //! [`Db`]'s `conn` is PRIVATE (`mod.rs:183-184`) and nothing outside `storage/db` can
@@ -29,36 +29,16 @@
 //! visibility `lever_sync.rs`'s `SyncRow` docs describe.
 
 use rusqlite::params;
-
-use archimedes_codes_harness::clock::now_ms;
-use archimedes_codes_harness::debuglog;
+use rusqlite::OptionalExtension;
 
 use crate::lever::schema::RecordKind;
 
 use super::lever_dirty::{artifact_record_id, task_record_id};
 use super::{Db, DbError};
 
-/// How many times ONE parked record is RETRIEVED for a re-open before it stops being
-/// re-opened.
-///
-/// WHY A CAP AT ALL: `lever_sync_state` has no retry column and lever has no GC, so a
-/// parent that never arrives would be a permanent row AND a permanent re-open cost on
-/// every cycle. Five is enough for a parent that lands a page later (the normal case)
-/// and small enough that the cost of a parent that never lands is bounded.
-///
-/// ⚠ THE CAP GATES THE **RE-OPEN COST** AND NEVER THE ROW'S EXISTENCE, and that
-/// distinction is the whole of this change. The row is a local row a human can see and
-/// a later cycle can still apply; deleting it at the threshold would destroy data
-/// because of a fact about the SERVER's corpus. Past the cap the drain logs once with
-/// the reason and leaves the row parked.
-///
-/// AND AN ATTEMPT IS ONE RETRIEVAL, NOT ONE PARK: re-parking a row that is already
-/// parked adds nothing (the parent is still missing and nothing was learned), so the
-/// count moves only where a retrieval actually happened.
-pub const PARK_ATTEMPT_CAP: i64 = 5;
-
-/// One row of the park, as the engine's drain reads it.
-pub type ParkedRow = (String, RecordKind, String);
+// Keep the existing public API path while the park implementation lives beside the
+// dirty queue in `lever_dirty.rs`.
+pub use super::lever_dirty::{ParkedRow, PARK_ATTEMPT_CAP};
 
 /// How one pulled record landed.
 ///
@@ -82,7 +62,14 @@ pub enum ApplyWrite {
     /// the row was already gone, or its key is not one of the six ADR 0147 §2
     /// spellings — is [`Self::Rejected`], never this arm: a delete that landed nowhere
     /// must not clear the dirty row of a record it never touched.
-    Deleted { record_id: String },
+    Deleted {
+        record_id: String,
+        /// The row's `space_path` BEFORE the delete ran — captured because a
+        /// `WorkflowAction`/`WorkflowEdge` record id carries no `space_path`, and the
+        /// caller uses it to re-sync the Space's stage mirrors once the graph changed.
+        /// `Stage` and `Task` populate it from the record id's own parts.
+        space_path: Option<String>,
+    },
     /// The LOCAL row is newer, so it was kept: the record id and the local
     /// `updated_at` that won, in epoch millis. The engine appends this to its
     /// `conflicts` list and marks the local version dirty.
@@ -272,6 +259,13 @@ impl Db {
         let prompt_prefix = optional_text(cells, "prompt_prefix");
         let position_x = optional_f64(cells, "position_x");
         let position_y = optional_f64(cells, "position_y");
+        // `graph_mirrored` defaults to 0 when absent in older payloads — a record
+        // from a device that predates the v2 mirror flag still lands, and the
+        // lazy seed's predicate (`ensure_workflow_edges_seeded_on`) reads this
+        // column to decide whether to re-seed. A pulled v2 stage that carried
+        // `graph_mirrored = 1` but had the flag dropped here would re-seed stale
+        // edges on the receiving PC, so the flag is written whenever present.
+        let graph_mirrored = optional_integer(cells, "graph_mirrored").unwrap_or(0);
         let guard = self.conn.lock().expect("db mutex poisoned");
         // `on_enter` and `auto` carry `NOT NULL DEFAULT` in the DDL, so a record from
         // a device that omitted them still lands: the DEFAULT is this table's own
@@ -279,8 +273,8 @@ impl Db {
         guard.execute(
             "INSERT INTO stages
                (space_path, slug, label, on_enter, on_enter_skill, next_slugs, auto,
-                prompt_prefix, position_x, position_y, next_outcomes)
-             VALUES (?1, ?2, ?3, COALESCE(?4, 'none'), ?5, ?6, COALESCE(?7, 0), ?8, ?9, ?10, ?11)
+                prompt_prefix, position_x, position_y, next_outcomes, graph_mirrored)
+             VALUES (?1, ?2, ?3, COALESCE(?4, 'none'), ?5, ?6, COALESCE(?7, 0), ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(space_path, slug) DO UPDATE SET
                label = excluded.label,
                on_enter = COALESCE(excluded.on_enter, stages.on_enter),
@@ -290,7 +284,8 @@ impl Db {
                prompt_prefix = excluded.prompt_prefix,
                position_x = excluded.position_x,
                position_y = excluded.position_y,
-               next_outcomes = excluded.next_outcomes",
+               next_outcomes = excluded.next_outcomes,
+               graph_mirrored = excluded.graph_mirrored",
             params![
                 space_path,
                 slug,
@@ -303,6 +298,7 @@ impl Db {
                 position_x,
                 position_y,
                 next_outcomes,
+                graph_mirrored,
             ],
         )?;
         Ok(ApplyWrite::Written { updated: false })
@@ -484,253 +480,6 @@ impl Db {
         })
     }
 
-    // ── the park ────────────────────────────────────────────────────────────────
-
-    /// Park `payload` — the SEALED blob, base64, VERBATIM — against `record_id`,
-    /// logging `reason`.
-    ///
-    /// ⚠ THE SEALED BLOB AND NEVER AN OPENED RECORD. Re-sealing would rebuild the AAD
-    /// from a different `record_id` and store a row that authenticates under an id the
-    /// server never saw, so the parked row would be undecryptable by the only reader
-    /// that can read it. The blob is stored as the wire sent it and re-opened on the
-    /// drain, when its parent may have arrived.
-    ///
-    /// ⚠ A RE-PARK OF A ROW THAT IS ALREADY PARKED ADDS **NOTHING** — not an attempt,
-    /// not a new `parked_at`. The parent is still missing and nothing was learned, so
-    /// the only thing a second park could change is the counter that decides when the
-    /// row stops being re-opened, and moving it there would let a record whose parent
-    /// arrives in ten cycles be silently retired at five. The FIRST park counts as its
-    /// first attempt; every later one is a no-op on the count.
-    ///
-    /// `reason` is LOGGED, never stored: it is diagnostic text about a local row, and
-    /// the table's columns are the record, its kind, the blob, when it landed and how
-    /// many times it has been tried.
-    pub fn park(
-        &self,
-        record_id: &str,
-        kind: RecordKind,
-        payload: &str,
-        reason: &str,
-    ) -> Result<(), DbError> {
-        let spelled =
-            serde_json::to_string(&kind).map_err(|_| DbError::Sqlite(unspellable(&kind)))?;
-        debuglog::log(&format!(
-            "lever: a record could not be applied yet and is parked as {} — {reason}",
-            serde_json::to_string(&kind).unwrap_or_else(|_| "?".to_string())
-        ));
-        let guard = self.conn.lock().expect("db mutex poisoned");
-        Self::park_on(&guard, record_id, &spelled, payload)
-    }
-
-    /// [`Self::park`] under a connection the caller holds.
-    pub fn park_on(
-        conn: &rusqlite::Connection,
-        record_id: &str,
-        spelled_kind: &str,
-        payload: &str,
-    ) -> Result<(), DbError> {
-        conn.execute(
-            "INSERT INTO lever_parked (record_id, kind, payload, parked_at, attempts)
-             VALUES (?1, ?2, ?3, ?4, 1)
-             ON CONFLICT(record_id) DO UPDATE SET
-               kind = excluded.kind,
-               payload = excluded.payload,
-               parked_at = excluded.parked_at,
-               -- ⚠ A DIFFERENT PAYLOAD IS SOMETHING LEARNED AND GETS A FRESH BUDGET. A
-               -- same-revision replay writes the IDENTICAL payload back, and that stays
-               -- the no-op the constant's rule names: `attempts` does not move. But a
-               -- pull can also hand over a NEWER revision of the same record id, and
-               -- keeping the stale count then meant a row already at the cap discarded
-               -- its replacement unread on the next re-open. Reset to 1 — a park's own
-               -- first attempt — exactly where the payload differs.
-               attempts = CASE
-                 WHEN lever_parked.payload = excluded.payload THEN lever_parked.attempts
-                 ELSE 1
-               END",
-            params![record_id, spelled_kind, payload, now_ms()],
-        )?;
-        Ok(())
-    }
-
-    /// How many rows the park holds.
-    pub fn parked_count(&self) -> Result<i64, DbError> {
-        let guard = self.conn.lock().expect("db mutex poisoned");
-        let count: i64 =
-            guard.query_row("SELECT COUNT(*) FROM lever_parked", [], |row| row.get(0))?;
-        Ok(count)
-    }
-
-    /// The park's rows, OLDEST PARK FIRST — `(record_id, kind, payload)`.
-    ///
-    /// THE ORDER IS THE DRAIN'S CONTRACT and it is the same reasoning as
-    /// `take_dirty`'s: oldest first, with `record_id` as the tie-break so the order is
-    /// total. The engine re-opens each row and hands the ones that open back through
-    /// the same apply path, in this order, so a parent that landed late unblocks its
-    /// children in the order they were parked.
-    ///
-    /// ⚠ THE ROW IS TAKEN WHETHER OR NOT IT IS AT THE CAP, and that is the second half
-    /// of the no-destroy rule: the drain decides what to do with a row it can see, and a
-    /// reader that filtered the retired ones out here would make "present but no longer
-    /// re-opened" indistinguishable from "gone".
-    pub fn take_parked(&self) -> Result<Vec<ParkedRow>, DbError> {
-        let guard = self.conn.lock().expect("db mutex poisoned");
-        let mut stmt = guard.prepare(
-            "SELECT record_id, kind, payload FROM lever_parked
-             ORDER BY parked_at ASC, record_id ASC",
-        )?;
-        let rows = stmt
-            .query_map([], |row| {
-                let record_id = row.get::<_, String>(0)?;
-                let spelled: String = row.get(1)?;
-                let kind = serde_json::from_str::<RecordKind>(&spelled)
-                    .map_err(|_| unparseable(&spelled))?;
-                let payload = row.get::<_, String>(2)?;
-                Ok((record_id, kind, payload))
-            })?
-            .collect::<Result<Vec<ParkedRow>, _>>()?;
-        Ok(rows)
-    }
-
-    /// The `attempts` count for one parked row, or `None` when it is not parked.
-    pub fn parked_attempts(&self, record_id: &str) -> Result<Option<i64>, DbError> {
-        let guard = self.conn.lock().expect("db mutex poisoned");
-        let found = guard
-            .query_row(
-                "SELECT attempts FROM lever_parked WHERE record_id = ?1",
-                params![record_id],
-                |row| row.get::<_, i64>(0),
-            )
-            .ok();
-        Ok(found)
-    }
-
-    /// Add ONE attempt to a parked row, WITHOUT re-parking its payload.
-    ///
-    /// THE DISTINCTION FROM [`Self::park`] is the whole point of the cap: a retry that
-    /// failed must not reset `parked_at` (that would make the drain order churn) and
-    /// must not rewrite the payload (it is the same blob), but it MUST move `attempts`,
-    /// or a parent that never arrives is a permanent row and a permanent re-open cost
-    /// per cycle.
-    ///
-    /// ⚠ ONE CALL PER RETRIEVAL AND NO MORE. The count is what retires a row from the
-    /// drain's re-open set, so it moves where a re-open actually happened — never on a
-    /// re-park of a row that is already parked, and never for a row a pull simply
-    /// observed. [`Self::retire_parked_row`] is the verb that logs the retirement; this
-    /// one only counts.
-    pub fn bump_parked_attempts(&self, record_id: &str) -> Result<(), DbError> {
-        let guard = self.conn.lock().expect("db mutex poisoned");
-        guard.execute(
-            "UPDATE lever_parked SET attempts = attempts + 1 WHERE record_id = ?1",
-            params![record_id],
-        )?;
-        Ok(())
-    }
-
-    /// Is `record_id` at or past [`PARK_ATTEMPT_CAP`]?
-    ///
-    /// THE DRAIN'S QUESTION, answered by the table rather than by the caller's own
-    /// arithmetic: the cap gates the RE-OPEN cost and never the row's existence, so a
-    /// caller needs to know the threshold has been reached before it spends a re-open.
-    /// A row that is not parked answers `false` — there is nothing to retire.
-    pub fn parked_at_cap(&self, record_id: &str) -> Result<bool, DbError> {
-        let guard = self.conn.lock().expect("db mutex poisoned");
-        let found = guard
-            .query_row(
-                "SELECT attempts FROM lever_parked WHERE record_id = ?1",
-                params![record_id],
-                |row| row.get::<_, i64>(0),
-            )
-            .ok();
-        Ok(found.is_some_and(|attempts| attempts >= PARK_ATTEMPT_CAP))
-    }
-
-    /// LOG that `record_id` has reached [`PARK_ATTEMPT_CAP`] and will no longer be
-    /// re-opened, and LEAVE THE ROW WHERE IT IS.
-    ///
-    /// ⚠ THE ROW IS A LOCAL ROW AND IT IS NOT THIS BUILD'S TO DESTROY. The old shape
-    /// dropped it at the cap, and the drop was data loss on ordinary input: a `task`
-    /// whose `stage_slug` names no row in `stages` is not corruption — `tasks.stage_slug`
-    /// is `NOT NULL` with no foreign key — so a record the server parked once, four
-    /// times, was deleted locally on the fifth, and the record it named was gone from
-    /// this device with nothing on the far side saying so.
-    ///
-    /// THE RETIREMENT IS THEREFORE A COUNTER AND A SENTENCE, and the sentence is the
-    /// only durable trace of it: the id, the count, and the reason a row can sit at the
-    /// cap (its parent never arrived). Never the payload, which is ciphertext.
-    pub fn retire_parked_row(&self, record_id: &str, attempts: i64) -> Result<(), DbError> {
-        debuglog::log(&format!(
-            "lever: parked record `{record_id}` reached {attempts} attempts and is no longer \
-             re-opened each cycle — its parent never arrived; the row STAYS parked and the \
-             record stays on the server, so a later cycle or a re-seed can still apply it"
-        ));
-        let _ = attempts;
-        Ok(())
-    }
-
-    /// Drop `record_ids` from the park.
-    ///
-    /// ⚠ A CLEAR FAILURE KEEPS THE IDS, and it keeps them by being ONE statement: the
-    /// outcomes are "all gone" and "none gone", never a partial clear. The engine
-    /// clears a parked row only after its record has been APPLIED, so an error here
-    /// means the row is applied locally and still parked — and the next drain re-applies
-    /// it, which is idempotent (every writer is an UPSERT on the table's own key).
-    pub fn clear_parked(&self, record_ids: &[&str]) -> Result<(), DbError> {
-        let guard = self.conn.lock().expect("db mutex poisoned");
-        Self::clear_rows_on(&guard, "lever_parked", record_ids)
-    }
-
-    /// Drop rows from a lever queue table by primary key. ONE statement, so a
-    /// failure loses none of the ids it was asked to clear.
-    fn clear_rows_on(
-        conn: &rusqlite::Connection,
-        table: &str,
-        record_ids: &[&str],
-    ) -> Result<(), DbError> {
-        if record_ids.is_empty() {
-            return Ok(());
-        }
-        // `table` is a compile-time literal at every call site in this file; it is a
-        // parameter to the statement text for the same reason `gate`'s table and column
-        // are bound as parameters — a name that cannot be bound cannot be checked.
-        let mut sql = format!("DELETE FROM {table} WHERE record_id IN (");
-        for index in 0..record_ids.len() {
-            if index > 0 {
-                sql.push_str(", ");
-            }
-            sql.push('?');
-        }
-        sql.push(')');
-        let bound: Vec<&dyn rusqlite::ToSql> = record_ids
-            .iter()
-            .map(|record| record as &dyn rusqlite::ToSql)
-            .collect();
-        conn.execute(&sql, bound.as_slice())?;
-        Ok(())
-    }
-
-    /// Drop a row from the park by primary key — for the arms where the PARK ITSELF is
-    /// what cannot stand, and never for a row that merely reached
-    /// [`PARK_ATTEMPT_CAP`].
-    ///
-    /// ⚠ THE CAP IS NOT THIS VERB'S CALLER ANY MORE, and the reason is data loss: a row
-    /// at the cap is a LOCAL row whose parent never arrived, and deleting it destroyed
-    /// the row over a fact about the server's corpus. [`Self::retire_parked_row`] is the
-    /// cap's answer — a logged sentence and a counter that stops the re-open. What this
-    /// verb is still for is the three arms where the parked ROW is the thing that is
-    /// broken rather than the record: a payload that is not base64, a blob that will not
-    /// open, and a row the writer refuses on its own shape. In all three the row can
-    /// never become applicable, so it holds the park's key and nothing else.
-    pub fn drop_parked(&self, record_id: &str, attempts: i64) -> Result<(), DbError> {
-        debuglog::log(&format!(
-            "lever: parked record `{record_id}` was DROPPED after {attempts} attempt(s) because \
-             the parked row itself can never become applicable (an unreadable payload, an \
-             unopenable blob, or a shape its own writer refuses) — the record stays on the \
-             server and a re-seed will bring it"
-        ));
-        let guard = self.conn.lock().expect("db mutex poisoned");
-        Self::clear_rows_on(&guard, "lever_parked", &[record_id])
-    }
-
     // ── the tombstone: a pulled record whose payload says the row is GONE ─────────
 
     /// Delete the local row a TOMBSTONE names, through its own table's own key.
@@ -794,6 +543,31 @@ impl Db {
             Ok(key) => key,
             Err(reason) => return Ok(ApplyWrite::Rejected(reason)),
         };
+        // THE PRIOR `space_path`, captured BEFORE the delete runs: a
+        // `WorkflowAction`/`WorkflowEdge` record id carries no `space_path` (its sole
+        // component is the globally unique id), so the only place the Space survives is
+        // the row itself — and the row is what the DELETE erases. The caller uses the
+        // captured path to re-sync the Space's stage mirrors once the graph changed.
+        // `Stage` and `Task` populate it from the record id's own parts instead.
+        let prior_space: Option<String> = match parts.kind {
+            RecordKind::WorkflowAction => conn
+                .query_row(
+                    "SELECT space_path FROM workflow_actions WHERE id = ?1",
+                    params![parts.components.first().cloned().unwrap_or_default()],
+                    |row| row.get(0),
+                )
+                .optional()?,
+            RecordKind::WorkflowEdge => conn
+                .query_row(
+                    "SELECT space_path FROM workflow_edges WHERE id = ?1",
+                    params![parts.components.first().cloned().unwrap_or_default()],
+                    |row| row.get(0),
+                )
+                .optional()?,
+            RecordKind::Stage => parts.components.first().cloned(),
+            RecordKind::Task => Some(parts.subject.clone()),
+            _ => None,
+        };
         let deleted = delete_one(conn, &key.table, &key.where_sql, &key.values)?;
         match deleted {
             // THE DELETE LANDED, and the id says so: the caller keeps it out of the set
@@ -801,6 +575,7 @@ impl Db {
             // row of a record it never touched.
             1 => Ok(ApplyWrite::Deleted {
                 record_id: record_id.to_string(),
+                space_path: prior_space,
             }),
             0 => Ok(ApplyWrite::Rejected(
                 "the row this tombstone names is already gone, so there was nothing to delete"
@@ -868,6 +643,8 @@ fn tombstone_key(
         RecordKind::Stage => "stages",
         RecordKind::Task => "tasks",
         RecordKind::TaskArtifact => "task_artifacts",
+        RecordKind::WorkflowAction => "workflow_actions",
+        RecordKind::WorkflowEdge => "workflow_edges",
     };
     let named = |index: usize| -> Result<String, String> {
         parts
@@ -953,9 +730,18 @@ fn tombstone_key(
             };
             (where_sql.to_string(), built)
         }
+        // ⚠ THE INDICES ARE `named(0)` AND `named(1)`, NOT `named(1)` AND `named(2)`:
+        // `parts[0]` IS THE SUBJECT and the subject of a `native_message` IS its
+        // session id — so the predicate's two values are the subject (index 0) and the
+        // seq (index 1). The first spelling of this arm bound `named(1)` and `named(2)`,
+        // which put the seq in the `session_id` slot and read past the id's parts for
+        // the second value: a `native_message` id is THREE parts (`[session, seq]`), so
+        // `named(2)` answered a refusal naming a part the id does not carry, and every
+        // `native_message` delete read as "this build cannot key the row" rather than a
+        // delete that landed.
         RecordKind::NativeMessage => (
             "session_id = ?1 AND seq = ?2".to_string(),
-            vec![named(1)?, named(2)?],
+            vec![named(0)?, named(1)?],
         ),
         // ⚠ THE SUBJECT IS PART OF THE KEY FOR A `task`, and that is not redundancy:
         // `tasks` is keyed by `id` ALONE, so naming the Space too is what makes a tombstone
@@ -972,6 +758,9 @@ fn tombstone_key(
             "space_path = ?1 AND slug = ?2".to_string(),
             vec![named(1)?, named(2)?],
         ),
+        RecordKind::WorkflowAction | RecordKind::WorkflowEdge => {
+            ("id = ?1".to_string(), vec![named(1)?])
+        }
     };
     Ok(ParkKey {
         table: table.to_string(),
@@ -1109,18 +898,3 @@ fn missing_cell(name: &str, extra: Option<&'static str>) -> DbError {
 #[derive(Debug, thiserror::Error)]
 #[error("the pulled record carries no usable `{0}` cell")]
 struct MissingCell(String);
-
-/// A `kind` cell that held nothing, as a [`DbError`] — the same carrier and the same
-/// precedent as `lever_dirty.rs`'s two.
-fn unspellable(kind: &RecordKind) -> rusqlite::Error {
-    rusqlite::Error::ToSqlConversionFailure(Box::new(
-        super::lever_dirty::RecordKindError::Unspellable(*kind),
-    ))
-}
-
-/// A `kind` cell whose spelling no reader accepts, as a [`DbError`].
-fn unparseable(spelled: &str) -> rusqlite::Error {
-    rusqlite::Error::ToSqlConversionFailure(Box::new(
-        super::lever_dirty::RecordKindError::Unparseable(spelled.to_string()),
-    ))
-}

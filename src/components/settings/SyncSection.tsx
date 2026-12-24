@@ -1,12 +1,15 @@
-import { useCallback, useRef, useState } from "react";
-import type { ReactElement } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { CloudUpload, KeyRound, Link2, RefreshCw } from "lucide-react";
 import {
   leverEnrol,
   leverPair,
+  leverStatus,
   leverSyncNow,
+  leverUnlock,
   type AppSettings,
   type LeverPairErrorKind,
+  type LeverStatus as LeverStatusState,
   type LeverSyncOutcome,
 } from "@/lib/tauri";
 import { describeIpcError } from "@/lib/ipcError";
@@ -165,13 +168,46 @@ export default function SyncSection({
 
   return (
     <div className="space-y-3">
-      <EnableCard lever={lever} onSave={onSave} />
-      <PairingCard />
-      <EnrolmentCard />
-      <SyncCard />
+      <SyncStatusProvider>
+        <EnableCard lever={lever} onSave={onSave} />
+        <PairingCard />
+        <EnrolmentCard />
+        <UnlockCard />
+        <SyncCard />
+      </SyncStatusProvider>
     </div>
   );
 }
+
+/** Share the latest persisted Lever status between the sync cards. */
+function SyncStatusProvider({ children }: { children: ReactNode }): ReactElement {
+  const [status, setStatus] = useState<LeverStatusState | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      setStatus(await leverStatus());
+    } catch {
+      // Status is best-effort. The existing local pairing/enrolment forms remain
+      // usable when the status command or deployment is unavailable.
+      setStatus(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  return (
+    <SyncStatusContext.Provider value={{ status, refresh }}>
+      {children}
+    </SyncStatusContext.Provider>
+  );
+}
+
+const SyncStatusContext = createContext<{
+  status: LeverStatusState | null;
+  refresh: () => Promise<void>;
+}>({ status: null, refresh: async () => {} });
 
 /** The enable switch — the only write path this section needs. */
 function EnableCard({
@@ -193,9 +229,10 @@ function EnableCard({
                 {!lever.enabled && <SettingsBadge>Off</SettingsBadge>}
               </div>
               <MutedCaption as="p" className="mt-1">
-                Sends this device&apos;s sessions, messages, spaces and tasks to the lever
-                deployment you pair below. Off by default: the integration is opt-in,
-                because it sends your state to a server you configured.
+                Sends this device&apos;s boards, workflows and tasks to the lever
+                deployment you pair below. Coding sessions and messages stay on this
+                device. Off by default: the integration is opt-in, because it sends
+                your state to a server you configured.
               </MutedCaption>
             </div>
             <Switch
@@ -221,6 +258,7 @@ function EnableCard({
  * than offering a Retry that would spend a second code.
  */
 function PairingCard(): ReactElement {
+  const { status, refresh } = useContext(SyncStatusContext);
   const [baseUrl, setBaseUrl] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -236,12 +274,13 @@ function PairingCard(): ReactElement {
       // is leaving a spent credential on screen for anybody who looks over the shoulder.
       setCode("");
       setPaired(outcome.ownerHint);
+      await refresh();
     } catch (error) {
       setRefusal(readRefusal(error));
     } finally {
       setBusy(false);
     }
-  }, [baseUrl, code]);
+  }, [baseUrl, code, refresh]);
 
   return (
     <div data-testid="sync-pairing-card">
@@ -252,6 +291,11 @@ function PairingCard(): ReactElement {
               <Link2 className="size-4 shrink-0 text-foreground-subtle" />
               Pair this device
             </span>
+            {status?.paired && status.baseUrl && (
+              <span data-testid="sync-persisted-pairing">
+                <SettingsBadge>Paired with {status.baseUrl}</SettingsBadge>
+              </span>
+            )}
           </div>
           <MutedCaption as="p" className="mt-1">
             Mint a pairing code on your lever deployment&apos;s <code>/mint</code> page,
@@ -374,7 +418,8 @@ const PAIRING_HEADINGS: Record<LeverPairErrorKind, string> = {
  * call. `defaultValue=""` + a `ref` is the shape that does not: the ref's value is
  * written on mount and nothing re-writes it, so `field.value = ""` is the last word.
  */
-function EnrolmentCard(): ReactElement {
+function EnrolmentCard(): ReactElement | null {
+  const { status, refresh } = useContext(SyncStatusContext);
   const password = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<IpcRefusal | null>(null);
@@ -391,16 +436,20 @@ function EnrolmentCard(): ReactElement {
     setRefusal(null);
     try {
       const outcome = await leverEnrol(typed);
-      // ⚠ THE KEY IS NOT IN THIS OBJECT AND MUST NOT BE ASKED FOR. `new_vault_key()`
+      // The key is not in this object and must not be asked for. `new_vault_key()`
       // runs once per install and Rust holds the fresh key in the process's memory for
-      // the session (ADR 0149); a restart means this form prompts again.
+      // the session (ADR 0149). After a restart, an already-enrolled device uses the
+      // Unlock card below; this form is for first-time enrolment only.
       setEnrolled(outcome.enrolled);
+      await refresh();
     } catch (error) {
       setRefusal(readRefusal(error));
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [refresh]);
+
+  if (status?.paired && status.enrolled === true) return null;
 
   return (
     <div data-testid="sync-enrolment-card">
@@ -553,6 +602,95 @@ const ENROLMENT_HEADINGS: Record<string, string> = {
   lever_unreachable: "The deployment could not be reached.",
 };
 
+function UnlockCard(): ReactElement | null {
+  const { status, refresh } = useContext(SyncStatusContext);
+  const password = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<IpcRefusal | null>(null);
+
+  if (!status?.paired || status.enrolled !== true) return null;
+
+  const unlock = async () => {
+    const typed = password.current?.value ?? "";
+    if (password.current) password.current.value = "";
+    setBusy(true);
+    setRefusal(null);
+    try {
+      await leverUnlock(typed);
+      await refresh();
+    } catch (error) {
+      setRefusal(readRefusal(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div data-testid="sync-unlock-card">
+      <SettingsGroupCard>
+        <SettingsDataRow>
+          <div className="flex items-center gap-2 text-ui-base font-medium text-foreground">
+            <KeyRound className="size-4 shrink-0 text-foreground-subtle" />
+            <span>Vault</span>
+            <SettingsBadge>{status.unlocked ? "Unlocked" : "Locked"}</SettingsBadge>
+          </div>
+          <MutedCaption as="p" className="mt-1">
+            Paired with {status.baseUrl}. {status.unlocked
+              ? "The vault key is held for this session."
+              : "Enter the encryption password to unlock this device."}
+          </MutedCaption>
+          {!status.unlocked && (
+            <div className="mt-3 flex flex-col gap-2">
+              <Input
+                type="password"
+                ref={password}
+                defaultValue=""
+                autoComplete="current-password"
+                spellCheck={false}
+                aria-label="Vault password"
+                data-testid="sync-unlock-password"
+              />
+              <div>
+                <Button type="button" size="sm" disabled={busy} onClick={() => void unlock()}>
+                  {busy ? "Unlocking…" : "Unlock vault"}
+                </Button>
+              </div>
+            </div>
+          )}
+          {refusal !== null && <UnlockRefusal refusal={refusal} />}
+        </SettingsDataRow>
+      </SettingsGroupCard>
+    </div>
+  );
+}
+
+function UnlockRefusal({
+  refusal,
+  locked = false,
+}: {
+  refusal: IpcRefusal;
+  /** Whether the refusal describes an enrolled device whose key is not held. */
+  locked?: boolean;
+}): ReactElement {
+  const headings: Record<string, string> = {
+    lever_wrong_password: "That password does not open this vault.",
+    lever_bad_password: "Enter a password of at least 8 characters.",
+    lever_not_enrolled: locked
+      ? "This device is locked. Unlock the vault above."
+      : "This account has not enrolled an encryption password — enrol one above.",
+    lever_unreachable: "The deployment could not be reached.",
+  };
+  const kind = refusal.kind ?? "";
+  return (
+    <div role="alert" data-testid="sync-unlock-error" data-kind={kind || undefined} className="mt-2">
+      <p className="text-ui-sm font-medium text-destructive">
+        {headings[kind] ?? "The vault could not be unlocked."}
+      </p>
+      <p className="mt-0.5 text-ui-sm text-foreground-subtle">{refusal.message}</p>
+    </div>
+  );
+}
+
 /**
  * The trigger: one button that runs a corpus pass now, and the refusal it renders when the
  * install is not ready.
@@ -565,12 +703,12 @@ const ENROLMENT_HEADINGS: Record<string, string> = {
  * surface that says so the symptom is "sync is on and nothing happens".
  *
  * ⚠ **NO PASSWORD AND NO KEY IS ASKED FOR HERE, and that is the whole point of the card's
- * shape.** The vault key lives in Rust's process memory for the session (ADR 0149), so a
- * device that has not enrolled IN THIS SESSION cannot sync until the enrolment form above
- * runs again — and this card says exactly that rather than offering a field that would
- * write a secret down.
+ * shape.** The vault key lives in Rust's process memory for the session (ADR 0149), so an
+ * already-enrolled device that is locked must use the Unlock card above. First-time
+ * enrolment remains a separate flow; this card does not ask for or persist a secret.
  */
 function SyncCard(): ReactElement {
+  const { status } = useContext(SyncStatusContext);
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<IpcRefusal | null>(null);
   const [ran, setRan] = useState<LeverSyncOutcome | null>(null);
@@ -604,6 +742,7 @@ function SyncCard(): ReactElement {
             brings back what other devices sent.
           </MutedCaption>
           <div className="mt-3 flex flex-wrap gap-2">
+            {status?.unlocked && <SettingsBadge>Unlocked</SettingsBadge>}
             <Button
               type="button"
               variant="default"
@@ -624,7 +763,13 @@ function SyncCard(): ReactElement {
             </Button>
           </div>
           {refusal !== null && (
-            <EnrolmentRefusal refusal={refusal} testId="sync-now-error" />
+            refusal.kind === "lever_not_enrolled" &&
+            status?.enrolled === true &&
+            !status.unlocked ? (
+              <UnlockRefusal refusal={refusal} locked />
+            ) : (
+              <EnrolmentRefusal refusal={refusal} testId="sync-now-error" />
+            )
           )}
           {ran !== null && (
             <p

@@ -285,13 +285,14 @@ fn an_uncleared_row_stays_and_an_empty_clear_is_a_no_op() {
 /// written. Keyless rows are the majority of the corpus on the wire
 /// (`lever/sync/walk.rs`), so every user prompt a second device never hears about was
 /// an edit the push never knew existed, and no rescan path exists to find it.
+/// Coding-session writes enqueue ZERO `lever_dirty` rows — sessions, messages and
+/// native messages never enter the Lever corpus. The record-id helpers remain
+/// available (historical blobs still deserialize), but no producer marks.
 #[test]
-fn a_keyless_single_message_is_marked_under_the_rows_own_id() {
+fn session_and_message_writes_enqueue_zero_dirty_rows() {
     let (_dir, db) = fresh();
-    // `messages.session_id` carries a live FK, so the prompt's session exists first —
-    // the same shape every transcript fixture in this tree records in.
     db.record_session(&crate::types::SessionInfo {
-        session_id: "s_keyless".to_string(),
+        session_id: "s_quiet".to_string(),
         cwd: std::path::PathBuf::from("/tmp/proj"),
         capabilities: serde_json::json!({}),
         config_options: None,
@@ -302,228 +303,96 @@ fn a_keyless_single_message_is_marked_under_the_rows_own_id() {
         is_subagent: false,
     })
     .expect("record_session");
-    db.record_message("s_keyless", "user", None, "first prompt")
+    db.record_message("s_quiet", "user", None, "first prompt")
         .expect("record_message");
-    // The second keyless prompt of the same session: a marker that mapped NULL to `""`
-    // would collide here — one record id, two prompts, the second overwriting the
-    // first on lever's primary key.
-    db.record_message("s_keyless", "user", None, "second prompt")
+    db.record_message("s_quiet", "agent-text", Some("k1"), "a reply")
         .expect("record_message");
-    // THE KEYED CONTROL: a keyed row must still mark under the keyed spelling, or the
-    // fix could be "mark nothing for messages" wearing a green test.
-    db.record_message("s_keyless", "agent-text", Some("k1"), "a reply")
-        .expect("record_message");
+    db.insert_native_message("s_quiet", 7, "assistant", "{}")
+        .expect("insert_native_message");
+    db.update_session_capabilities("s_quiet", "{\"model\":\"x\"}")
+        .expect("update_session_capabilities");
+    db.record_session_context_usage("s_quiet", 10, 100)
+        .expect("context usage");
+    db.record_session_todos("s_quiet", Some("[]"))
+        .expect("record_session_todos");
+    db.record_session_cost("s_quiet", 0.42)
+        .expect("record_session_cost");
+    db.set_session_archived("s_quiet", true)
+        .expect("set_session_archived");
+    db.set_session_ready("s_quiet", Some(true), Some("done"))
+        .expect("set_session_ready");
+    db.set_session_title_stage("s_quiet", "a title", 0, 1)
+        .expect("title stage");
+    db.set_session_harness("s_quiet", Some("acp"), Some("ext-1"))
+        .expect("set_session_harness");
+    db.set_session_parent_if_unset("s_quiet", "parent-row")
+        .expect("set_session_parent_if_unset");
 
-    let taken = db.take_dirty(10).expect("the queue reads");
-    // The two keyless ids, spelled the way `message_record_id`'s `None`-key arm and
-    // `walk.rs` spell them: kind, session, EMPTY key, the row's own id — 1 and 2, the
-    // table's own INTEGER PRIMARY KEY assigned in insert order.
-    let first = crate::storage::db::message_record_id("s_keyless", "user", None, Some(1))
-        .expect("the id builds")
-        .expect("a keyless row with its id HAS an id");
-    let second = crate::storage::db::message_record_id("s_keyless", "user", None, Some(2))
-        .expect("the id builds")
-        .expect("a keyless row with its id HAS an id");
-    let keyed = crate::storage::db::message_record_id("s_keyless", "agent-text", Some("k1"), None)
-        .expect("the id builds")
-        .expect("a keyed row is named by its key");
-    let held = taken.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+    let taken = db.take_dirty(100).expect("the queue reads");
     assert!(
-        held.contains(&first.as_str()),
-        "the first keyless prompt is in the queue under its own row id — queue held: {held:?}"
-    );
-    assert!(
-        held.contains(&second.as_str()),
-        "the second keyless prompt is a SEPARATE queue row — a NULL mapped to `\"\"` \
-         would collide the two onto one record id"
-    );
-    assert!(
-        held.contains(&keyed.as_str()),
-        "the keyed control still marks under the keyed spelling"
+        taken.is_empty(),
+        "coding-session writes enqueue ZERO `lever_dirty` rows — the queue held {taken:?}"
     );
 }
 
-/// THE UPSERT ARM: a keyless row that ALREADY EXISTS is re-stamped under the id of the
-/// row that was actually INSERTED — a re-sent prompt updates in place, and a marker
-/// built from a stale `last_insert_rowid()` would name a DIFFERENT row's id, which is
-/// worse than no marker at all. The fixture proves it by inserting an UNRELATED row
-/// between the prompt and its replay: on the `DO UPDATE` branch nothing was inserted,
-/// so `last_insert_rowid()` would answer with the unrelated row's id and the replay's
-/// marker would stamp the wrong record onto the queue.
+/// The board writers STILL mark dirty: `create_task`, `write_artifact` and
+/// `create_stage` enqueue their rows, so the corpus keeps syncing boards.
 #[test]
-fn a_replayed_keyless_message_keeps_the_inserted_rows_id() {
+fn board_writes_still_enqueue_dirty_rows() {
     let (_dir, db) = fresh();
-    db.record_session(&crate::types::SessionInfo {
-        session_id: "s_replay".to_string(),
-        cwd: std::path::PathBuf::from("/tmp/proj"),
-        capabilities: serde_json::json!({}),
-        config_options: None,
-        archived: false,
-        title: None,
-        context_usage: None,
-        cost_usd: None,
-        is_subagent: false,
-    })
-    .expect("record_session");
-    db.record_session(&crate::types::SessionInfo {
-        session_id: "s_other".to_string(),
-        cwd: std::path::PathBuf::from("/tmp/proj"),
-        capabilities: serde_json::json!({}),
-        config_options: None,
-        archived: false,
-        title: None,
-        context_usage: None,
-        cost_usd: None,
-        is_subagent: false,
-    })
-    .expect("record_session");
-    let inserted = crate::storage::db::message_record_id("s_replay", "user", None, Some(1))
-        .expect("the id builds")
-        .expect("an id");
-    db.record_message("s_replay", "user", None, "the prompt")
-        .expect("record_message");
-    // THE DECOY: a keyed message in ANOTHER session, inserted between the prompt and
-    // its replay. It takes the next rowid (2), so a fix spelled with
-    // `last_insert_rowid()` would answer 2 here and stamp the replay's marker under
-    // `s_other`'s row — the wrong record, which the assertion below reddens on.
-    db.record_message("s_other", "agent-text", Some("decoy"), "an unrelated reply")
-        .expect("record_message");
-    // THE REPLAY: the same `(session, kind, NULL)` triple collapses onto the ONE row
-    // already there — the UPSERT's `DO UPDATE` branch, which inserts nothing.
-    db.record_message("s_replay", "user", None, "the re-sent prompt")
-        .expect("record_message");
+    let space = "/home/tester/Coding/lever-dirty-board-fixture";
+    db.create_stage(space, "todo", "To do", None)
+        .expect("create_stage");
+    let card = db
+        .create_task(space, "A card", None, Some("todo"))
+        .expect("create_task");
+    db.write_artifact(&card.id, "plan", "# Plan")
+        .expect("write_artifact");
 
-    let taken = db.take_dirty(10).expect("the queue reads");
-    let held = taken.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+    let taken = db.take_dirty(100).expect("the queue reads");
     assert!(
-        held.contains(&inserted.as_str()),
-        "the queue names the row that was actually INSERTED — queue held: {held:?}"
+        !taken.is_empty(),
+        "board writes still mark dirty — the queue is empty"
     );
-    let stale = crate::storage::db::message_record_id("s_other", "agent-text", None, Some(2))
-        .expect("the id builds")
-        .expect("an id");
+    let kinds: Vec<RecordKind> = taken.iter().map(|(_, kind)| *kind).collect();
     assert!(
-        !held.contains(&stale.as_str()),
-        "the replay did NOT stamp a stale `last_insert_rowid` — the decoy's id would \
-         be {stale:?}"
+        kinds.contains(&RecordKind::Stage),
+        "a `stage` row is in the queue: {kinds:?}"
     );
-}
-
-/// EVERY writer of a column `apply_session` writes back MARKS the session dirty.
-///
-/// THE DEFECT THIS PINS: only `record_session` marked, so a later edit to any of
-/// these columns left the server's value stale forever — the marker is consumed by
-/// `take_dirty`, and no rescan path exists to find an unmarked edit. The nine verbs
-/// are the set `apply_session`'s UPSERT actually writes back, checked against its own
-/// statement rather than against a list: `title`, `capabilities_json`,
-/// `context_usage_json`, `todos_json`, `cost_usd`, `archived`, `ready` +
-/// `advance_outcome`, `harness_id` + `external_session_id`, `parent_session_id`.
-///
-/// ⚠ `reorder_sessions` is deliberately NOT in this table: `sort_order` is LOCAL
-/// LAYOUT — `apply_session` never writes it — and the negative pin below says so,
-/// so the next reader cannot "fix" it back.
-#[test]
-fn every_session_column_writer_marks_the_session_dirty() {
-    /// One writer, named for the message, behind a `fn` pointer so the table below
-    /// stays a list of names rather than nine inlined closures.
-    type Writer = (&'static str, fn(&Db, &str));
-
-    let writers: [Writer; 9] = [
-        ("capabilities", |db, id| {
-            db.update_session_capabilities(id, "{\"model\":\"x\"}")
-                .expect("update_session_capabilities")
-        }),
-        ("context_usage", |db, id| {
-            db.record_session_context_usage(id, 10, 100)
-                .expect("context usage")
-        }),
-        ("todos", |db, id| {
-            db.record_session_todos(id, Some("[{\"t\":1}]"))
-                .expect("record_session_todos")
-        }),
-        ("cost", |db, id| {
-            db.record_session_cost(id, 0.42)
-                .expect("record_session_cost")
-        }),
-        ("archived", |db, id| {
-            db.set_session_archived(id, true)
-                .expect("set_session_archived");
-        }),
-        ("ready", |db, id| {
-            db.set_session_ready(id, Some(true), Some("done"))
-                .expect("set_session_ready");
-        }),
-        ("title_stage", |db, id| {
-            db.set_session_title_stage(id, "a title", 0, 1)
-                .expect("title stage");
-        }),
-        ("harness", |db, id| {
-            db.set_session_harness(id, Some("acp"), Some("ext-1"))
-                .expect("set_session_harness");
-        }),
-        ("parent_link", |db, id| {
-            db.set_session_parent_if_unset(id, "parent-row")
-                .expect("set_session_parent_if_unset");
-        }),
-    ];
-
-    for (name, write) in writers {
-        let (_dir, db) = fresh();
-        record(&db, "s_marked");
-        // Drain the queue the `record_session` above left behind, so the assertion
-        // below is about THIS writer's mark and not the fixture's.
-        db.clear_dirty(
-            &db.take_dirty(10)
-                .expect("the queue reads")
-                .iter()
-                .map(|(id, _)| id.as_str())
-                .collect::<Vec<_>>(),
-        )
-        .expect("the drain");
-
-        write(&db, "s_marked");
-
-        let taken = db.take_dirty(10).expect("the queue reads");
-        let expected = session_record_id("s_marked").expect("the id builds");
-        assert!(
-            taken.iter().any(|(id, _)| *id == expected),
-            "the `{name}` writer marks the session dirty — the queue held {taken:?}, and \
-             an unmarked edit leaves the server's value stale forever because the marker \
-             is consumed by `take_dirty` and no rescan path exists"
-        );
-    }
+    assert!(
+        kinds.contains(&RecordKind::Task),
+        "a `task` row is in the queue: {kinds:?}"
+    );
+    assert!(
+        kinds.contains(&RecordKind::TaskArtifact),
+        "a `task_artifact` row is in the queue: {kinds:?}"
+    );
+    assert!(
+        !kinds.iter().any(|k| matches!(
+            k,
+            RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage
+        )),
+        "no coding-session kind is in the queue: {kinds:?}"
+    );
 }
 
 /// ⚠ THE NEGATIVE, so the next reader cannot "fix" local layout back: `reorder_sessions`
-/// writes `sort_order`, which `apply_session` NEVER writes back — a drag is this
-/// machine's arrangement (ADR 0075), and syncing it would ship one device's layout
-/// over another's. The write must leave the queue EMPTY.
+/// writes `sort_order`, which is machine-local (ADR 0075). Coding sessions never enter
+/// the Lever corpus at all, so no session write marks the queue — and the drag marks
+/// nothing either. The queue must be EMPTY.
 #[test]
 fn a_session_reorder_is_local_layout_and_marks_nothing() {
     let (_dir, db) = fresh();
     record(&db, "s_a");
     record(&db, "s_b");
-    // Drain the queue the two `record_session` calls left behind, so the assertion
-    // below is about the DRAG's marks and not the fixture's.
-    db.clear_dirty(
-        &db.take_dirty(10)
-            .expect("the queue reads")
-            .iter()
-            .map(|(id, _)| id.as_str())
-            .collect::<Vec<_>>(),
-    )
-    .expect("the drain");
     let ids = vec!["s_b".to_string(), "s_a".to_string()];
     db.reorder_sessions(&ids).expect("reorder_sessions");
 
     let taken = db.take_dirty(10).expect("the queue reads");
-    let held = taken.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
-    let b = session_record_id("s_b").expect("the id builds");
-    let a = session_record_id("s_a").expect("the id builds");
     assert!(
-        !held.contains(&b.as_str()) && !held.contains(&a.as_str()),
-        "`sort_order` is local layout — `apply_session` never writes it, so a drag \
-         marks nothing; the queue held {held:?}"
+        taken.is_empty(),
+        "coding sessions never mark the queue, and `sort_order` is local layout — \
+         the queue held {taken:?}"
     );
 }
 
@@ -607,13 +476,12 @@ fn every_stage_column_writer_marks_the_stage_dirty() {
     }
 }
 
-/// ⚠ THE NEGATIVE, so the next reader cannot "fix" local layout back: `set_stage_position`
-/// writes the canvas coordinates and `reorder_stages` writes `sort_order`, and BOTH are
-/// machine-local — `apply_stage` never writes `sort_order`, and lever's design puts the
-/// canvas coordinates under "client's boundary" (the machine, not the server, owns the
-/// arrangement). Neither write may leave a marker in the queue.
+/// ⚠ THE SPLIT CONTRACT: `set_stage_position` writes canvas coordinates that
+/// `apply_stage` also writes, so a drag must mark the stage dirty for the other
+/// device. `reorder_stages` writes only `sort_order`, which is not in the lever
+/// payload, and therefore remains local and unmarked.
 #[test]
-fn a_stage_layout_write_is_local_and_marks_nothing() {
+fn a_stage_layout_write_marks_only_the_synced_position_column() {
     let (_dir, db) = fresh();
     db.create_stage("/space/one", "todo", "To do", None)
         .expect("create_stage");
@@ -628,6 +496,15 @@ fn a_stage_layout_write_is_local_and_marks_nothing() {
 
     db.set_stage_position("/space/one", "todo", Some((1.5, -2.5)))
         .expect("set_stage_position");
+    let expected = stage_record_id("/space/one", "todo").expect("the id builds");
+    let after_drag = db.take_dirty(10).expect("the queue reads");
+    assert!(
+        after_drag.iter().any(|(id, _)| *id == expected),
+        "the canvas position is part of the pulled stage, so the drag marks it: {after_drag:?}"
+    );
+    db.clear_dirty(&[expected.as_str()])
+        .expect("the drag marker clears");
+
     let slugs = vec!["todo".to_string()];
     db.reorder_stages("/space/one", &slugs)
         .expect("reorder_stages");
@@ -635,8 +512,7 @@ fn a_stage_layout_write_is_local_and_marks_nothing() {
     let taken = db.take_dirty(10).expect("the queue reads");
     assert!(
         taken.is_empty(),
-        "the canvas coordinates and `sort_order` are local layout — `apply_stage` never \
-         writes them back, so neither a drag nor a canvas move marks; the queue held {taken:?}"
+        "`sort_order` is not in the lever payload, so a sort-only reorder marks nothing: {taken:?}"
     );
 }
 
@@ -821,5 +697,291 @@ fn an_over_bound_space_path_saves_locally_and_marks_nothing() {
     assert!(
         queue.is_empty(),
         "and again the unnameable row is not enqueued: {queue:?}"
+    );
+}
+
+// ── the `deleted` column: tombstone queueing ────────────────────────────────
+//
+// THE COLUMN ARRIVES IN TWO PLACES: `SCHEMA`'s `CREATE TABLE IF NOT EXISTS` carries
+// it for a FRESH database, and `lever_dirty::init_schema` adds it to a database that
+// predates the column. Both paths are pinned here — the round-trip tests above exercise
+// the fresh shape, and the migration test below builds a legacy table by hand.
+
+/// A tombstone mark reads back as `deleted = true`, and a live mark as `false`.
+#[test]
+fn a_tombstone_mark_reads_back_as_deleted_and_a_live_mark_as_not() {
+    let (_dir, db) = fresh();
+    let live = crate::storage::db::task_record_id("/space/one", "tsk_live")
+        .expect("a task row has a record id");
+    let dead = crate::storage::db::stage_record_id("/space/one", "old_slug")
+        .expect("a stage row has a record id");
+
+    db.mark_dirty(&LeverMarker::of(&live, RecordKind::Task))
+        .expect("a live mark writes");
+    let conn = rusqlite::Connection::open(db.path()).expect("an independent connection");
+    Db::mark_tombstone_in(&conn, &LeverMarker::of(&dead, RecordKind::Stage))
+        .expect("a tombstone mark writes");
+
+    let entries = db.take_dirty_entries(10).expect("the queue reads");
+    assert_eq!(entries.len(), 2, "both marks came back");
+    let live_entry = entries
+        .iter()
+        .find(|e| e.record_id == live)
+        .expect("the live mark is in the queue");
+    assert!(
+        !live_entry.deleted,
+        "a live mark reads back as deleted = false"
+    );
+    assert_eq!(live_entry.kind, RecordKind::Task);
+    let dead_entry = entries
+        .iter()
+        .find(|e| e.record_id == dead)
+        .expect("the tombstone mark is in the queue");
+    assert!(
+        dead_entry.deleted,
+        "a tombstone mark reads back as deleted = true"
+    );
+    assert_eq!(dead_entry.kind, RecordKind::Stage);
+
+    // `take_dirty` (the legacy shape) projects the same rows without the flag.
+    let rows = db.take_dirty(10).expect("the legacy read");
+    assert_eq!(rows.len(), 2, "the legacy read sees the same two rows");
+}
+
+/// Re-creating a deleted row flips `deleted` back to `0`: the upsert collapses
+/// delete→re-create onto the one `PRIMARY KEY (record_id)` row.
+#[test]
+fn recreating_a_deleted_row_clears_its_tombstone_mark() {
+    let (_dir, db) = fresh();
+    let space = board_space("recreate");
+    let slug = "doing";
+    db.create_stage(&space, slug, "Doing", None)
+        .expect("the stage is created");
+    let record = crate::storage::db::stage_record_id(&space, slug).expect("the id builds");
+
+    // The delete enqueues a tombstone.
+    let mut extra = db
+        .create_stage(&space, "other", "Other", None)
+        .expect("a second stage so the delete is allowed");
+    let _ = &mut extra;
+    db.delete_stage(&space, slug, None)
+        .expect("the stage is deleted");
+    let entries = db.take_dirty_entries(10).expect("the queue reads");
+    let dead = entries
+        .iter()
+        .find(|e| e.record_id == record)
+        .expect("the tombstone mark is in the queue");
+    assert!(dead.deleted, "the delete enqueued deleted = 1");
+
+    // Re-creating the SAME slug flips the mark back to `deleted = 0`.
+    db.create_stage(&space, slug, "Doing again", None)
+        .expect("the stage is re-created");
+    let entries = db.take_dirty_entries(10).expect("the queue reads");
+    let live = entries
+        .iter()
+        .find(|e| e.record_id == record)
+        .expect("the re-created stage's mark is in the queue");
+    assert!(
+        !live.deleted,
+        "re-creating the slug cleared the tombstone mark — the live row goes back out"
+    );
+}
+
+/// A newer local edit or delete survives acknowledgement of an older queue version.
+#[test]
+fn version_checked_clear_preserves_a_newer_delete() {
+    let (_dir, db) = fresh();
+    let record = crate::storage::db::task_record_id("/space/one", "tsk_version")
+        .expect("a task row has a record id");
+    db.mark_dirty(&LeverMarker::of(&record, RecordKind::Task))
+        .expect("the old live mark writes");
+    let pushed = db
+        .take_dirty_entries(10)
+        .expect("the old push snapshot reads");
+    assert_eq!(pushed.len(), 1);
+
+    let conn = rusqlite::Connection::open(db.path()).expect("an independent connection");
+    Db::mark_tombstone_in(&conn, &LeverMarker::of(&record, RecordKind::Task))
+        .expect("the newer delete writes");
+    assert!(
+        pushed[0].revision != db.take_dirty_entries(10).expect("the new queue reads")[0].revision,
+        "the delete has a fresh queue revision token"
+    );
+
+    db.clear_dirty_versions(&pushed)
+        .expect("acknowledging the old push does not fail");
+    let active = db
+        .take_dirty_entries(10)
+        .expect("the queue reads after clear");
+    assert_eq!(active.len(), 1, "the newer tombstone remains active");
+    assert!(active[0].deleted, "the surviving marker is the delete");
+    assert!(active[0].revision != pushed[0].revision);
+
+    // A newer live edit gets the same protection: it must not be cleared by the
+    // acknowledgement for the version that was sent before the edit.
+    let current = db.take_dirty_entries(10).expect("the current queue reads");
+    let newer = current[0].clone();
+    db.mark_dirty(&LeverMarker::of(&record, RecordKind::Task))
+        .expect("a newer live edit writes");
+    db.clear_dirty_versions(std::slice::from_ref(&newer))
+        .expect("acknowledging the prior live version succeeds");
+    let after_edit = db
+        .take_dirty_entries(10)
+        .expect("the queue reads after edit");
+    assert_eq!(after_edit.len(), 1, "the newer live edit remains active");
+    assert!(
+        !after_edit[0].deleted,
+        "the surviving marker is the live edit"
+    );
+    assert!(after_edit[0].revision > newer.revision);
+}
+
+/// A legacy database whose `lever_dirty` table lacks `deleted` upgrades cleanly on
+/// `Db::open`: `lever_dirty::init_schema` adds the column with `DEFAULT 0`, and every
+/// pre-existing row reads back as a live (non-deleted) mark.
+#[test]
+fn a_legacy_lever_dirty_table_without_deleted_upgrades_on_open() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-lever-dirty-legacy-", "scratch");
+    let path = dir.join("t.db");
+    // Build the LEGACY shape by hand: the three-column table, plus one row.
+    {
+        let conn = rusqlite::Connection::open(&path).expect("a raw connection opens");
+        conn.execute_batch(
+            "CREATE TABLE lever_dirty (
+                record_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                marked_at INTEGER NOT NULL
+            );
+            INSERT INTO lever_dirty (record_id, kind, marked_at)
+            VALUES ('task\u{1}/space/one\u{1}tsk_legacy', '\"task\"', 1700000000000);",
+        )
+        .expect("the legacy table and row are written");
+    }
+    let db = Db::open(&path).expect("Db::open upgrades the legacy table");
+    let entries = db.take_dirty_entries(10).expect("the queue reads");
+    assert_eq!(entries.len(), 1, "the legacy row survived the upgrade");
+    assert!(
+        !entries[0].deleted,
+        "the pre-existing row reads back as deleted = false (the column's DEFAULT 0)"
+    );
+    assert_eq!(entries[0].kind, RecordKind::Task);
+    assert_eq!(
+        entries[0].revision, 0,
+        "the upgraded row starts at the first exact acknowledgement version"
+    );
+
+    // The column is really there now — a tombstone mark can be written.
+    let conn = rusqlite::Connection::open(&path).expect("an independent connection");
+    Db::mark_tombstone_in(
+        &conn,
+        &LeverMarker::of(&entries[0].record_id, RecordKind::Task),
+    )
+    .expect("a tombstone mark writes on the upgraded table");
+    let entries = db.take_dirty_entries(10).expect("the queue reads");
+    assert!(
+        entries[0].deleted,
+        "the upgraded table accepts tombstone marks"
+    );
+}
+
+/// `delete_workflow_edge` and `delete_workflow_action` enqueue `deleted = 1` entries,
+/// including every edge the action delete cascades.
+#[test]
+fn workflow_deletes_enqueue_tombstone_entries() {
+    let (_dir, db) = fresh();
+    let space = board_space("wf-del");
+    let action = db
+        .create_workflow_action(&space, "sequence", Some("A"), "{}", None)
+        .expect("an action is created");
+    let edge = db
+        .upsert_workflow_edge(
+            &space, None, "stage", "todo", "out", "action", &action.id, false, None, "new", None,
+        )
+        .expect("an edge is created");
+    let action_record =
+        crate::storage::db::workflow_action_record_id(&action.id).expect("the id builds");
+    let edge_record = crate::storage::db::workflow_edge_record_id(&edge.id).expect("the id builds");
+
+    // Clear the live marks so only the delete's tombstones remain.
+    let live = db.take_dirty(10).expect("the queue reads");
+    db.clear_dirty(&live.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>())
+        .expect("the live marks are cleared");
+
+    db.delete_workflow_action(&space, &action.id)
+        .expect("the action is deleted");
+    let entries = db.take_dirty_entries(10).expect("the queue reads");
+    let action_entry = entries
+        .iter()
+        .find(|e| e.record_id == action_record)
+        .expect("the action's tombstone is in the queue");
+    assert!(
+        action_entry.deleted,
+        "the action delete enqueued deleted = 1"
+    );
+    assert_eq!(action_entry.kind, RecordKind::WorkflowAction);
+    let edge_entry = entries
+        .iter()
+        .find(|e| e.record_id == edge_record)
+        .expect("the cascaded edge's tombstone is in the queue");
+    assert!(
+        edge_entry.deleted,
+        "the cascade-deleted edge enqueued deleted = 1"
+    );
+    assert_eq!(edge_entry.kind, RecordKind::WorkflowEdge);
+}
+
+/// `replace_workflow_graph` enqueues `deleted = 1` for every prior id NOT present in
+/// the replacement set, and `deleted = 0` for every inserted id.
+#[test]
+fn replace_workflow_graph_enqueues_tombstones_for_removed_ids() {
+    let (_dir, db) = fresh();
+    let space = board_space("wf-replace");
+    let first = db
+        .create_workflow_action(&space, "sequence", Some("First"), "{}", None)
+        .expect("a first action is created");
+    let second = db
+        .create_workflow_action(&space, "sequence", Some("Second"), "{}", None)
+        .expect("a second action is created");
+    let first_record =
+        crate::storage::db::workflow_action_record_id(&first.id).expect("the id builds");
+    let second_record =
+        crate::storage::db::workflow_action_record_id(&second.id).expect("the id builds");
+
+    // Clear the live marks so only the replace's marks remain.
+    let live = db.take_dirty(10).expect("the queue reads");
+    db.clear_dirty(&live.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>())
+        .expect("the live marks are cleared");
+
+    // Replace with a graph that KEEPS the second action (same id) and drops the first.
+    db.replace_workflow_graph(
+        &space,
+        &[crate::storage::WorkflowActionInput {
+            id: Some(second.id.clone()),
+            kind: "sequence".to_string(),
+            label: Some("Second kept".to_string()),
+            config_json: "{}".to_string(),
+            position_x: None,
+            position_y: None,
+        }],
+        &[],
+    )
+    .expect("the graph is replaced");
+
+    let entries = db.take_dirty_entries(10).expect("the queue reads");
+    let first_entry = entries
+        .iter()
+        .find(|e| e.record_id == first_record)
+        .expect("the removed action's tombstone is in the queue");
+    assert!(
+        first_entry.deleted,
+        "the removed action enqueued deleted = 1"
+    );
+    let second_entry = entries
+        .iter()
+        .find(|e| e.record_id == second_record)
+        .expect("the retained action's mark is in the queue");
+    assert!(
+        !second_entry.deleted,
+        "the retained action was re-marked live (deleted = 0), clearing any stale tombstone"
     );
 }

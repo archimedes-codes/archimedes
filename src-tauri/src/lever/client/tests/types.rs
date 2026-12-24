@@ -35,7 +35,7 @@ use super::super::http::is_pairing_code_shaped;
 use super::super::http::LeverClient;
 use super::super::http::{
     join, PATH_DEVICES_CURRENT, PATH_NOTIFICATIONS, PATH_PAIRING_CLAIM, PATH_SETTINGS,
-    PATH_SYNC_MANIFEST, PATH_SYNC_RECORDS, PATH_SYNC_VAULT,
+    PATH_SYNC_MANIFEST, PATH_SYNC_RECORDS, PATH_SYNC_VAULT, PATH_SYNC_VAULT_KEY,
 };
 use super::super::types::{LeverError, PAIRING_CODE_LEN};
 use super::support::{error_body, mock, mount, CODE, TOKEN};
@@ -57,12 +57,13 @@ fn every_path_constant_has_no_trailing_slash() {
         PATH_SYNC_RECORDS,
         PATH_SYNC_MANIFEST,
         PATH_SYNC_VAULT,
+        PATH_SYNC_VAULT_KEY,
         PATH_NOTIFICATIONS,
     ];
     assert_eq!(
         paths.len(),
-        7,
-        "seven routes, one per method the card's table names"
+        8,
+        "eight routes, one per method the card's table names"
     );
     for route in paths {
         assert!(
