@@ -22,6 +22,26 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+#[cfg(windows)]
+use std::alloc::{alloc_zeroed, dealloc, Layout};
+#[cfg(windows)]
+use std::mem::{align_of, size_of};
+#[cfg(windows)]
+use std::ptr::NonNull;
+
+#[cfg(windows)]
+use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
+#[cfg(windows)]
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_INFO, GAA_FLAG_SKIP_DNS_SERVER,
+    GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
+    IP_ADAPTER_UNICAST_ADDRESS_LH,
+};
+#[cfg(windows)]
+use windows_sys::Win32::Networking::WinSock::{
+    AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6,
+};
+
 /// Whether an IPv4 address is one the beat may advertise.
 ///
 /// The three RFC1918 ranges plus the link-local range, and nothing else:
@@ -77,10 +97,9 @@ pub fn is_advertisable(addr: IpAddr) -> bool {
 /// Returns every local address that [`is_advertisable`] accepts, deduplicated
 /// and sorted so the beat's `lan_addrs` payload is stable across ticks. The
 /// enumeration reads the OS's interface list through `getifaddrs` on Unix and
-/// through the `local_ip_address` crate's equivalent on Windows — both are
-/// behind the same stdlib-shaped seam below, so the filtering rule
-/// ([`is_advertisable`]) is the only platform-independent half and is tested
-/// directly.
+/// through `GetAdaptersAddresses` on Windows — both are behind the same
+/// stdlib-shaped seam below, so the filtering rule ([`is_advertisable`]) is the
+/// only platform-independent half and is tested directly.
 ///
 /// A host with no advertisable address (a machine on loopback only, or with
 /// no interface up) returns an empty list; the presence loop then beats with
@@ -142,22 +161,304 @@ fn interface_addrs() -> Vec<IpAddr> {
     }
 }
 
-/// The Windows arm: `GetAdaptersAddresses` through the `windows-sys` crate,
-/// which tauri already pulls in. Type-checks on every platform the workspace
-/// builds for; only runs on Windows.
+/// The Windows arm walks the adapter and unicast-address linked lists returned
+/// by `GetAdaptersAddresses`. The API writes the list into a caller-provided
+/// buffer and requires the caller to release that buffer; this function gives
+/// Windows an aligned allocation it owns and keeps that allocation alive until
+/// every address has been copied into an owned `IpAddr`.
 ///
-/// ⚠ **DELIBERATELY RETURNS AN EMPTY LIST.** The Windows arm cannot be
-/// behaviourally verified from a Linux host (see
-/// `docs/features/macos-cfg-known-gaps.md` for the same class of gap), and a
-/// half-tested `GetAdaptersAddresses` walk is worse than an honest empty
-/// list: on Windows the beat would advertise no addresses and the controller
-/// could not discover the device at all. The correct fix is to fill in the
-/// arm and verify it on a Windows leg — not to ship an unverified walk. The
-/// filtering rule ([`is_advertisable`]) is platform-independent and fully
-/// tested; only the OS enumeration is gated.
+/// A sizing call returns `ERROR_BUFFER_OVERFLOW` and the required byte count.
+/// The second call must return `NO_ERROR`; any other result, an allocation
+/// failure, or an invalid list entry simply produces no address for that entry
+/// (or an empty list when the OS call itself failed). No pointer is retained
+/// after the buffer is released.
 #[cfg(windows)]
 fn interface_addrs() -> Vec<IpAddr> {
-    Vec::new()
+    const MAX_ADAPTERS: usize = 4_096;
+    const MAX_UNICAST_ADDRESSES_PER_ADAPTER: usize = 4_096;
+
+    // SAFETY: all pointers passed here refer to live, appropriately aligned
+    // storage. `size` starts at zero and is written by the sizing call.
+    let mut size = 0_u32;
+    let result = unsafe {
+        GetAdaptersAddresses(
+            u32::from(AF_UNSPEC),
+            GAA_FLAG_SKIP_ANYCAST
+                | GAA_FLAG_SKIP_DNS_INFO
+                | GAA_FLAG_SKIP_DNS_SERVER
+                | GAA_FLAG_SKIP_FRIENDLY_NAME
+                | GAA_FLAG_SKIP_MULTICAST,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    if result != ERROR_BUFFER_OVERFLOW || size == 0 {
+        return Vec::new();
+    }
+
+    let alignment = align_of::<IP_ADAPTER_ADDRESSES_LH>();
+    let allocation_size = match (size as usize)
+        .checked_add(alignment - 1)
+        .map(|size| size & !(alignment - 1))
+    {
+        Some(size) => size,
+        None => return Vec::new(),
+    };
+    let layout = match Layout::from_size_align(allocation_size, alignment) {
+        Ok(layout) => layout,
+        Err(_) => return Vec::new(),
+    };
+    // SAFETY: `layout` has non-zero size and the requested alignment. The
+    // zeroed allocation is checked for null and remains owned by this guard
+    // until the adapter walk is complete.
+    let allocation = NonNull::new(unsafe { alloc_zeroed(layout) });
+    let Some(allocation) = allocation else {
+        return Vec::new();
+    };
+    struct AdapterBuffer {
+        pointer: NonNull<u8>,
+        layout: Layout,
+    }
+    impl Drop for AdapterBuffer {
+        fn drop(&mut self) {
+            // SAFETY: this is the exact pointer and layout returned by
+            // `alloc_zeroed`; the guard is dropped only after the walk finishes.
+            unsafe { dealloc(self.pointer.as_ptr(), self.layout) };
+        }
+    }
+    let _buffer = AdapterBuffer {
+        pointer: allocation,
+        layout,
+    };
+
+    // SAFETY: the zeroed buffer is large enough for the size reported by Windows
+    // and is aligned for `IP_ADAPTER_ADDRESSES_LH`. The second call receives the
+    // buffer's base address and its actual capacity.
+    let result = unsafe {
+        GetAdaptersAddresses(
+            u32::from(AF_UNSPEC),
+            GAA_FLAG_SKIP_ANYCAST
+                | GAA_FLAG_SKIP_DNS_INFO
+                | GAA_FLAG_SKIP_DNS_SERVER
+                | GAA_FLAG_SKIP_FRIENDLY_NAME
+                | GAA_FLAG_SKIP_MULTICAST,
+            std::ptr::null(),
+            allocation.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>(),
+            &mut size,
+        )
+    };
+    if result != NO_ERROR {
+        return Vec::new();
+    }
+
+    let buffer_start = allocation.as_ptr() as usize;
+    let Some(buffer_end) = buffer_start.checked_add(layout.size()) else {
+        return Vec::new();
+    };
+    let in_buffer = |pointer: *const u8, required: usize| {
+        let address = pointer as usize;
+        address >= buffer_start
+            && address
+                .checked_add(required)
+                .is_some_and(|end| end <= buffer_end)
+    };
+
+    let mut out = Vec::new();
+    // SAFETY: `GetAdaptersAddresses` returned `NO_ERROR`, so the buffer contains
+    // its adapter list. The complete first node is checked before the first
+    // dereference. Each later node is checked to lie wholly inside that buffer
+    // and to be suitably aligned before it is dereferenced. The explicit hop
+    // bound also makes a corrupt `Next` pointer fail closed rather than loop.
+    if !in_buffer(allocation.as_ptr(), size_of::<IP_ADAPTER_ADDRESSES_LH>()) {
+        return Vec::new();
+    }
+    let mut adapter = unsafe { &*allocation.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>() };
+    for _ in 0..MAX_ADAPTERS {
+        let mut unicast = adapter.FirstUnicastAddress;
+        for _ in 0..MAX_UNICAST_ADDRESSES_PER_ADAPTER {
+            if unicast.is_null() {
+                break;
+            }
+            if !in_buffer(
+                unicast.cast::<u8>(),
+                size_of::<IP_ADAPTER_UNICAST_ADDRESS_LH>(),
+            ) || (unicast as usize) % align_of::<IP_ADAPTER_UNICAST_ADDRESS_LH>() != 0
+            {
+                break;
+            }
+            // SAFETY: the range and alignment checks above establish that this
+            // pointer denotes a live node in the owned adapter buffer.
+            let entry = unsafe { &*unicast };
+            if let Some(addr) = socket_address(
+                entry.Address.lpSockaddr,
+                entry.Address.iSockaddrLength,
+                buffer_start,
+                buffer_end,
+            ) {
+                out.push(addr);
+            }
+            if entry.Next.is_null() {
+                break;
+            }
+            unicast = entry.Next;
+        }
+
+        if adapter.Next.is_null() {
+            break;
+        }
+        let next = adapter.Next;
+        if !in_buffer(next.cast::<u8>(), size_of::<IP_ADAPTER_ADDRESSES_LH>())
+            || (next as usize) % align_of::<IP_ADAPTER_ADDRESSES_LH>() != 0
+        {
+            break;
+        }
+        // SAFETY: the next node passed the same owned-buffer and alignment
+        // checks as the first node.
+        adapter = unsafe { &*next };
+    }
+    out
+}
+
+/// Copy one Windows `SOCKET_ADDRESS` into an owned standard-library address.
+///
+/// `buffer_start`/`buffer_end` delimit the allocation returned to
+/// `GetAdaptersAddresses`; both the socket address and the family-specific
+/// structure must fit inside it. This keeps every dereference inside the same
+/// allocation whose lifetime the caller's buffer guard controls.
+#[cfg(windows)]
+fn socket_address(
+    pointer: *mut SOCKADDR,
+    length: i32,
+    buffer_start: usize,
+    buffer_end: usize,
+) -> Option<IpAddr> {
+    if pointer.is_null() || length <= 0 {
+        return None;
+    }
+    let address = pointer as usize;
+    if address < buffer_start
+        || address % align_of::<SOCKADDR>() != 0
+        || (length as usize) < size_of::<SOCKADDR>()
+        || address.checked_add(size_of::<SOCKADDR>())? > buffer_end
+        || address.checked_add(length as usize)? > buffer_end
+    {
+        return None;
+    }
+    // SAFETY: the caller checked that the complete socket address lies in the
+    // live adapter buffer. Reading only its family tag is valid for every
+    // supported socket-address representation.
+    let family = unsafe { (*pointer).sa_family };
+    match family {
+        AF_INET => {
+            if (address % align_of::<SOCKADDR_IN>() != 0)
+                || address.checked_add(size_of::<SOCKADDR_IN>())? > buffer_end
+                || (length as usize) < size_of::<SOCKADDR_IN>()
+            {
+                return None;
+            }
+            // SAFETY: the family tag and all range/alignment checks establish
+            // that this is a complete, aligned IPv4 socket address.
+            let sin = unsafe { &*(pointer.cast::<SOCKADDR_IN>()) };
+            // SAFETY: `IN_ADDR::S_un` is a union whose first bytes are the
+            // network-order IPv4 octets; reading `S_un_b` selects that view.
+            let bytes = unsafe { sin.sin_addr.S_un.S_un_b };
+            Some(IpAddr::V4(Ipv4Addr::new(
+                bytes.s_b1, bytes.s_b2, bytes.s_b3, bytes.s_b4,
+            )))
+        }
+        AF_INET6 => {
+            if (address % align_of::<SOCKADDR_IN6>() != 0)
+                || address.checked_add(size_of::<SOCKADDR_IN6>())? > buffer_end
+                || (length as usize) < size_of::<SOCKADDR_IN6>()
+            {
+                return None;
+            }
+            // SAFETY: the family tag and all range/alignment checks establish
+            // that this is a complete, aligned IPv6 socket address.
+            let sin6 = unsafe { &*(pointer.cast::<SOCKADDR_IN6>()) };
+            // SAFETY: `IN6_ADDR::u.Byte` is the union's network-order byte view.
+            let bytes = unsafe { sin6.sin6_addr.u.Byte };
+            Some(IpAddr::V6(Ipv6Addr::from(bytes)))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    fn socket_buffer<T>(value: &mut T) -> (usize, usize) {
+        let start = value as *mut T as usize;
+        (start, start + size_of::<T>())
+    }
+
+    #[test]
+    fn socket_address_copies_ipv4_and_ipv6_bytes() {
+        let mut ipv4 = SOCKADDR_IN::default();
+        ipv4.sin_family = AF_INET;
+        // Write the byte view of the IPv4 address union with the network-order
+        // octets that Windows stores in `sin_addr`.
+        ipv4.sin_addr.S_un.S_un_b = windows_sys::Win32::Networking::WinSock::IN_ADDR_0_0 {
+            s_b1: 192,
+            s_b2: 168,
+            s_b3: 1,
+            s_b4: 20,
+        };
+        let (start, end) = socket_buffer(&mut ipv4);
+        assert_eq!(
+            socket_address(
+                &mut ipv4 as *mut SOCKADDR_IN as *mut SOCKADDR,
+                size_of::<SOCKADDR_IN>() as i32,
+                start,
+                end,
+            ),
+            Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)))
+        );
+
+        let mut ipv6 = SOCKADDR_IN6::default();
+        ipv6.sin6_family = AF_INET6;
+        // Write the byte view of the IPv6 address union with the network-order
+        // octets that Windows stores in `sin6_addr`.
+        ipv6.sin6_addr.u.Byte = [0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+        let (start, end) = socket_buffer(&mut ipv6);
+        assert_eq!(
+            socket_address(
+                &mut ipv6 as *mut SOCKADDR_IN6 as *mut SOCKADDR,
+                size_of::<SOCKADDR_IN6>() as i32,
+                start,
+                end,
+            ),
+            Some(IpAddr::V6("fd00::1".parse().expect("IPv6 fixture")))
+        );
+    }
+
+    #[test]
+    fn socket_address_rejects_invalid_lengths_and_pointers() {
+        let mut ipv4 = SOCKADDR_IN::default();
+        ipv4.sin_family = AF_INET;
+        let (start, end) = socket_buffer(&mut ipv4);
+        let pointer = &mut ipv4 as *mut SOCKADDR_IN as *mut SOCKADDR;
+        assert_eq!(
+            socket_address(pointer, (size_of::<SOCKADDR_IN>() - 1) as i32, start, end),
+            None,
+            "a family-specific structure shorter than its Windows length is refused"
+        );
+        assert_eq!(
+            socket_address(pointer, size_of::<SOCKADDR_IN>() as i32, end, end),
+            None,
+            "an address outside the owned buffer is never dereferenced"
+        );
+        assert_eq!(socket_address(pointer, 0, start, end), None);
+        assert_eq!(socket_address(pointer, -1, start, end), None);
+        assert_eq!(
+            socket_address(pointer, (size_of::<SOCKADDR>() - 1) as i32, start, end),
+            None,
+            "a generic socket address shorter than its family tag is refused"
+        );
+        assert_eq!(socket_address(std::ptr::null_mut(), 0, start, end), None);
+    }
 }
 
 /// The bound ephemeral port of the target server, for the beat payload.

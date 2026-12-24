@@ -314,6 +314,20 @@ tokio = { version = "1", features = ["test-util"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+# The Target LAN presence beat enumerates local unicast addresses with
+# `GetAdaptersAddresses` (`lever/remote/lan_addrs.rs`). Keep this on the
+# `windows-sys 0.61.2` already resolved in Cargo.lock; the two network features
+# are required together by that version's `IP_ADAPTER_ADDRESSES_LH` and
+# `GetAdaptersAddresses` declarations, and `Win32_Foundation` supplies the
+# `NO_ERROR`/`ERROR_BUFFER_OVERFLOW` result codes.
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Direct GTK dependency matches tao/wry 0.18 on Linux to access
 # GdkWindowState and gtk_window on the main thread; a Tauri bump must
