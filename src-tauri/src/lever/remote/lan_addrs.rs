@@ -283,7 +283,7 @@ fn interface_addrs() -> Vec<IpAddr> {
             if !in_buffer(
                 unicast.cast::<u8>(),
                 size_of::<IP_ADAPTER_UNICAST_ADDRESS_LH>(),
-            ) || (unicast as usize) % align_of::<IP_ADAPTER_UNICAST_ADDRESS_LH>() != 0
+            ) || !(unicast as usize).is_multiple_of(align_of::<IP_ADAPTER_UNICAST_ADDRESS_LH>())
             {
                 break;
             }
@@ -309,7 +309,7 @@ fn interface_addrs() -> Vec<IpAddr> {
         }
         let next = adapter.Next;
         if !in_buffer(next.cast::<u8>(), size_of::<IP_ADAPTER_ADDRESSES_LH>())
-            || (next as usize) % align_of::<IP_ADAPTER_ADDRESSES_LH>() != 0
+            || !(next as usize).is_multiple_of(align_of::<IP_ADAPTER_ADDRESSES_LH>())
         {
             break;
         }
@@ -338,7 +338,7 @@ fn socket_address(
     }
     let address = pointer as usize;
     if address < buffer_start
-        || address % align_of::<SOCKADDR>() != 0
+        || !(address).is_multiple_of(align_of::<SOCKADDR>())
         || (length as usize) < size_of::<SOCKADDR>()
         || address.checked_add(size_of::<SOCKADDR>())? > buffer_end
         || address.checked_add(length as usize)? > buffer_end
@@ -351,7 +351,7 @@ fn socket_address(
     let family = unsafe { (*pointer).sa_family };
     match family {
         AF_INET => {
-            if (address % align_of::<SOCKADDR_IN>() != 0)
+            if !(address).is_multiple_of(align_of::<SOCKADDR_IN>())
                 || address.checked_add(size_of::<SOCKADDR_IN>())? > buffer_end
                 || (length as usize) < size_of::<SOCKADDR_IN>()
             {
@@ -368,7 +368,7 @@ fn socket_address(
             )))
         }
         AF_INET6 => {
-            if (address % align_of::<SOCKADDR_IN6>() != 0)
+            if !(address).is_multiple_of(align_of::<SOCKADDR_IN6>())
                 || address.checked_add(size_of::<SOCKADDR_IN6>())? > buffer_end
                 || (length as usize) < size_of::<SOCKADDR_IN6>()
             {
@@ -396,8 +396,10 @@ mod windows_tests {
 
     #[test]
     fn socket_address_copies_ipv4_and_ipv6_bytes() {
-        let mut ipv4 = SOCKADDR_IN::default();
-        ipv4.sin_family = AF_INET;
+        let mut ipv4 = SOCKADDR_IN {
+            sin_family: AF_INET,
+            ..Default::default()
+        };
         // Write the byte view of the IPv4 address union with the network-order
         // octets that Windows stores in `sin_addr`.
         ipv4.sin_addr.S_un.S_un_b = windows_sys::Win32::Networking::WinSock::IN_ADDR_0_0 {
@@ -417,8 +419,10 @@ mod windows_tests {
             Some(IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20)))
         );
 
-        let mut ipv6 = SOCKADDR_IN6::default();
-        ipv6.sin6_family = AF_INET6;
+        let mut ipv6 = SOCKADDR_IN6 {
+            sin6_family: AF_INET6,
+            ..Default::default()
+        };
         // Write the byte view of the IPv6 address union with the network-order
         // octets that Windows stores in `sin6_addr`.
         ipv6.sin6_addr.u.Byte = [0xfd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
@@ -436,8 +440,10 @@ mod windows_tests {
 
     #[test]
     fn socket_address_rejects_invalid_lengths_and_pointers() {
-        let mut ipv4 = SOCKADDR_IN::default();
-        ipv4.sin_family = AF_INET;
+        let mut ipv4 = SOCKADDR_IN {
+            sin_family: AF_INET,
+            ..Default::default()
+        };
         let (start, end) = socket_buffer(&mut ipv4);
         let pointer = &mut ipv4 as *mut SOCKADDR_IN as *mut SOCKADDR;
         assert_eq!(
