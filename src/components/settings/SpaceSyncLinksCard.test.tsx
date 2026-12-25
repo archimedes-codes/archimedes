@@ -68,6 +68,14 @@ describe("SpaceSyncLinksCard", () => {
     expect(writeText).toHaveBeenCalledWith("team-shared-key");
   });
 
+  it("shows list errors even when there are no links", async () => {
+    listMock.mockRejectedValue(new Error("sync links unavailable"));
+    render(<SpaceSyncLinksCard />);
+    await flush();
+
+    expect(screen.getByText("sync links unavailable")).toBeTruthy();
+  });
+
   it("shows link errors", async () => {
     setMock.mockRejectedValue(new Error("key already linked"));
     render(<SpaceSyncLinksCard />);

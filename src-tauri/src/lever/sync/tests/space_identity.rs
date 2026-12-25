@@ -530,6 +530,108 @@ async fn missing_parent_parks_the_payload_identity_and_waits_after_relink() {
 }
 
 #[test]
+fn payload_only_artifact_tombstone_deletes_on_a_differently_linked_receiver() {
+    let (dir, sender) = fresh();
+    let local = dir.path().join("sender-artifact");
+    std::fs::create_dir_all(&local).expect("sender checkout");
+    let local = local.to_string_lossy().into_owned();
+    sender.upsert_space(&local, false).expect("sender Space");
+    sender
+        .set_space_sync_key(&local, "team/artifact-shared")
+        .expect("sender link");
+    sender
+        .create_stage(&local, "todo", "To do", None)
+        .expect("stage");
+    let task = sender
+        .create_task(&local, "Card", None, Some("todo"))
+        .expect("task");
+    sender
+        .write_artifact(&task.id, "plan", "# Plan")
+        .expect("artifact");
+
+    let (_other_dir, receiver) = fresh();
+    let remote = dir.path().join("receiver-artifact");
+    std::fs::create_dir_all(&remote).expect("receiver checkout");
+    let remote = remote.to_string_lossy().into_owned();
+    receiver
+        .upsert_space(&remote, false)
+        .expect("receiver Space");
+    receiver
+        .set_space_sync_key(&remote, "team/artifact-shared")
+        .expect("receiver link");
+    receiver
+        .create_stage(&remote, "todo", "To do", None)
+        .expect("stage");
+    let remote_task = receiver
+        .create_task(&remote, "Card", None, Some("todo"))
+        .expect("remote task");
+    {
+        let conn = rusqlite::Connection::open(receiver.path()).expect("receiver connection");
+        conn.execute(
+            "UPDATE tasks SET id = ?1 WHERE id = ?2",
+            rusqlite::params![task.id, remote_task.id],
+        )
+        .expect("give both DBs the same task identity");
+    }
+    receiver
+        .write_artifact(&task.id, "plan", "# Plan")
+        .expect("remote artifact");
+
+    let key = test_key();
+    let record_id = crate::storage::artifact_record_id(&task.id, "plan").expect("artifact id");
+    let envelope = serde_json::json!({
+        "v": 1,
+        "kind": "task_artifact",
+        "session_id": "",
+        "row": { "deleted": true, "space_sync_key": "team/artifact-shared" },
+    });
+    let plaintext = serde_json::to_vec(&envelope).expect("envelope");
+    let nonce = crate::lever::sync::fresh_nonce();
+    let aad = crate::lever::crypto::build_record_aad(USER, &record_id);
+    let blob = crate::lever::crypto::seal(&key, &nonce, &aad, &plaintext).expect("seal");
+    let record = crate::lever::client::types::PulledRecord {
+        record_id,
+        payload: base64::engine::general_purpose::STANDARD.encode(blob),
+        version: 1,
+        updated_at: "2026-12-24T00:00:00Z".to_string(),
+    };
+    let outcome = apply_pulled(&receiver, USER, &key, &[record]).expect("cross-PC delete");
+    assert_eq!(outcome.deleted, 1);
+    assert!(receiver
+        .get_artifact(&task.id, "plan")
+        .expect("artifact lookup")
+        .is_none());
+}
+
+#[tokio::test]
+async fn replacing_a_link_leaves_old_key_parked_rows_waiting_without_retrying() {
+    let (_dir, db) = fresh();
+    let record_id =
+        ids::record_id(RecordKind::Stage, &["", "team/old-key", "todo"]).expect("old portable id");
+    db.park_with_sync_key(
+        &record_id,
+        RecordKind::Stage,
+        "cGF5bG9hZA==",
+        "unlinked",
+        Some("team/old-key"),
+    )
+    .expect("park old key");
+    db.bump_parked_attempts(&record_id).expect("bump");
+    db.set_space_sync_key("/tmp/space-replaced", "team/new-key")
+        .expect("replace link");
+    let server = sync_server(serde_json::json!([])).await;
+    let lever = client(&server);
+    let engine = SyncEngine::new(&db, &lever, USER, test_key());
+    engine.drain_park().await.expect("old key drain");
+    assert_eq!(
+        db.parked_attempts(&record_id).expect("attempts"),
+        Some(2),
+        "an unlinked old key waits without spending another retry"
+    );
+    assert_eq!(db.parked_count().expect("still parked"), 1);
+}
+
+#[test]
 fn payload_only_tombstones_delete_once_and_acknowledge_the_local_marker() {
     let (dir, db) = fresh();
     let local = dir.path().join("payload-tombstone-space");

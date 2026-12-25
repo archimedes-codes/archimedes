@@ -46,8 +46,6 @@ export default function SpaceSyncLinksCard(): ReactElement | null {
     void refresh();
   }, [refresh]);
 
-  if (links.length === 0) return null;
-
   const save = async (link: SpaceSyncLink) => {
     try {
       await leverSetSpaceSyncKey(link.spacePath, draft);
@@ -58,6 +56,8 @@ export default function SpaceSyncLinksCard(): ReactElement | null {
     }
   };
 
+  if (links.length === 0 && !error) return null;
+
   return (
     <SettingsGroupCard>
       <div className="space-y-3 px-5 py-4" data-testid="space-sync-links-card">
@@ -66,6 +66,9 @@ export default function SpaceSyncLinksCard(): ReactElement | null {
           Space sync links
         </div>
         {error ? <div className="text-sm text-destructive">{error}</div> : null}
+        {links.length === 0 && !error ? (
+          <div className="text-sm text-muted-foreground">No synced Spaces yet.</div>
+        ) : null}
         {links.map((link) => (
           <div key={link.spacePath} className="space-y-2 border-t border-border pt-3">
             <div className="min-w-0">
