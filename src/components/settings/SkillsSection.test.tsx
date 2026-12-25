@@ -312,6 +312,44 @@ describe("SkillsSection", () => {
     ).toBeNull();
   });
 
+  it("clears a stale remote list failure after a successful install", async () => {
+    vi.mocked(listSkillRemotes).mockRejectedValueOnce("registry unreadable");
+    vi.mocked(installSkillRemote).mockResolvedValue(customRemote);
+    vi.mocked(listSkills)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([discoveredResearch]);
+
+    render(<SkillsSection />);
+    await waitFor(() =>
+      expect(screen.getByText("Could not load Git remotes.")).toBeTruthy(),
+    );
+    expect(screen.getByText("registry unreadable")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Install starter kit" }),
+    ).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Git remote URL"), {
+      target: { value: "acme/team-skills" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Install" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("skill-remote-acme-team-skills"),
+      ).toBeTruthy();
+      expect(screen.queryByText("Could not load Git remotes.")).toBeNull();
+      expect(screen.queryByText("registry unreadable")).toBeNull();
+    });
+    expect(screen.getByText("1 remote tracked")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain(
+      "Installed 1 skill from acme/team-skills.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Install starter kit" }),
+    ).toBeTruthy();
+    expect(screen.getByText("$research")).toBeTruthy();
+  });
+
   it("includes workflow counts with correct singular/plural in remote summaries", async () => {
     const workflowRemote: SkillRemoteDto = {
       ...starterRemote,

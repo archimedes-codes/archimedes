@@ -174,6 +174,7 @@ export default function GitRemotesCard({
       .then((list) => {
         if (cancelled) return;
         setRemotes(list);
+        setListFailed(false);
         setLoading(false);
       })
       .catch((err) => {
@@ -201,6 +202,7 @@ export default function GitRemotesCard({
         targetBranch?.trim() || null,
       );
       setRemotes((prev) => [...prev, created]);
+      setListFailed(false);
       setUrl("");
       setBranch("");
       setNotice(`Installed ${formatSummary(created)} from ${created.name}.`);
@@ -227,6 +229,7 @@ export default function GitRemotesCard({
       setRemotes((prev) =>
         prev.map((item) => (item.id === updated.id ? updated : item)),
       );
+      setListFailed(false);
       setNotice(
         `Updated ${updated.name} (${formatSummary(updated)}${updated.commit ? ` · ${updated.commit}` : ""}).`,
       );
@@ -252,6 +255,7 @@ export default function GitRemotesCard({
         setRemotes((prev) =>
           prev.map((item) => (item.id === updated.id ? updated : item)),
         );
+        setListFailed(false);
         updatedCount += 1;
       } catch (err) {
         failed.push(`${remote.name}: ${describeIpcError(err)}`);
@@ -278,6 +282,7 @@ export default function GitRemotesCard({
     try {
       await removeSkillRemote(remote.id);
       setRemotes((prev) => prev.filter((item) => item.id !== remote.id));
+      setListFailed(false);
       setNotice(`Removed ${remote.name}.`);
       await onMutated?.();
     } catch (err) {
