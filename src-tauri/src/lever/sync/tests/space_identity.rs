@@ -94,6 +94,12 @@ fn sealed_with_id(
     }
 }
 
+fn canonical_path(path: &std::path::Path) -> String {
+    std::fs::canonicalize(path)
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|_| path.to_string_lossy().into_owned())
+}
+
 fn linked_space(db: &Db, path: &std::path::Path) -> String {
     let path = path.to_string_lossy().into_owned();
     db.upsert_space(&path, false).expect("receiver Space");
@@ -164,7 +170,7 @@ fn custom_keys_remap_without_prefix_guessing() {
     let (dir, db) = fresh();
     let local = dir.path().join("custom-key-remap");
     std::fs::create_dir_all(&local).expect("local checkout");
-    let local = local.to_string_lossy().into_owned();
+    let local = canonical_path(&local);
     db.upsert_space(&local, false).expect("space row");
     db.set_space_sync_key(&local, "team/custom-key")
         .expect("explicit custom link");
@@ -190,7 +196,7 @@ fn record_id_only_portable_rows_remap_when_the_payload_omits_the_key() {
     let (dir, db) = fresh();
     let local = dir.path().join("record-id-only");
     std::fs::create_dir_all(&local).expect("local checkout");
-    let local = local.to_string_lossy().into_owned();
+    let local = canonical_path(&local);
     db.upsert_space(&local, false).expect("space row");
     db.set_space_sync_key(&local, "record-id-only-key")
         .expect("explicit link");
@@ -542,7 +548,7 @@ fn payload_only_artifact_tombstone_deletes_on_a_differently_linked_receiver() {
     let (dir, sender) = fresh();
     let local = dir.path().join("sender-artifact");
     std::fs::create_dir_all(&local).expect("sender checkout");
-    let local = local.to_string_lossy().into_owned();
+    let local = canonical_path(&local);
     sender.upsert_space(&local, false).expect("sender Space");
     sender
         .set_space_sync_key(&local, "team/artifact-shared")
@@ -560,7 +566,7 @@ fn payload_only_artifact_tombstone_deletes_on_a_differently_linked_receiver() {
     let (_other_dir, receiver) = fresh();
     let remote = dir.path().join("receiver-artifact");
     std::fs::create_dir_all(&remote).expect("receiver checkout");
-    let remote = remote.to_string_lossy().into_owned();
+    let remote = canonical_path(&remote);
     receiver
         .upsert_space(&remote, false)
         .expect("receiver Space");
@@ -749,7 +755,7 @@ fn payload_only_tombstones_delete_once_and_acknowledge_the_local_marker() {
     let (dir, db) = fresh();
     let local = dir.path().join("payload-tombstone-space");
     std::fs::create_dir_all(&local).expect("local checkout");
-    let local = local.to_string_lossy().into_owned();
+    let local = canonical_path(&local);
     db.upsert_space(&local, false).expect("space row");
     db.set_space_sync_key(&local, "custom-payload-tombstone")
         .expect("explicit link");

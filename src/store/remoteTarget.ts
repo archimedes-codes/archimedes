@@ -358,11 +358,17 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
     if (active.kind !== "remote" || active.deviceId !== deviceId) {
       let target = state.targets.find((candidate) => candidate.deviceId === deviceId);
       if (!target) {
+        // Discovery before a switch is target-scoped too. Capture the current
+        // generation before the await and do not let a late list install targets
+        // or initiate a switch into a target selected by somebody else.
+        const generation = currentTargetGeneration();
         try {
           const fresh = await remoteListTargets();
+          if (!isCurrentTargetGeneration(generation)) return false;
           target = fresh.targets.find((candidate) => candidate.deviceId === deviceId);
           set({ targets: fresh.targets });
         } catch (error) {
+          if (!isCurrentTargetGeneration(generation)) return false;
           set({ error: describeIpcError(error) });
           return false;
         }

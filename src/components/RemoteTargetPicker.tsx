@@ -2,6 +2,10 @@ import { Monitor } from "lucide-react";
 import { useEffect, useState } from "react";
 import { remoteListTargets, type RemoteTargetSummary } from "../lib/tauri";
 import { useRemoteTarget } from "../store/remoteTarget";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+} from "../store/targetGeneration";
 
 /** The launch destination selector shared by the New Task and Task detail dialogs.
  *
@@ -38,16 +42,27 @@ export function RemoteTargetPicker({
       return;
     }
     let cancelled = false;
+    // Discovery belongs to the target generation that mounted this picker.
+    // Unmount alone cannot protect the shared store: a switch/disconnect may
+    // happen while this promise is still pending, and the late result must not
+    // overwrite the newer target's targets or freshTargets.
+    const generation = currentTargetGeneration();
     void Promise.resolve(remoteListTargets())
       .then((list) => {
-        if (cancelled || !list) return;
+        if (
+          cancelled ||
+          !list ||
+          !isCurrentTargetGeneration(generation)
+        )
+          return;
         setFreshTargets(list.targets);
         setTargets(list.targets);
       })
       .catch(() => {
         // A failed refresh degrades to the cached list — never to an empty
         // picker that reads as "nothing paired".
-        if (!cancelled) setFreshTargets(null);
+        if (!cancelled && isCurrentTargetGeneration(generation))
+          setFreshTargets(null);
       });
     return () => {
       cancelled = true;

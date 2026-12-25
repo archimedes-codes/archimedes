@@ -772,10 +772,10 @@ async fn a_stale_running_row_with_no_live_session_is_reconciled_not_blocking() {
         .expect("close dispatched session");
 }
 
-/// A genuinely LIVE session for the same task and device still excludes a
-/// second dispatch — the reconciliation must not weaken that guard.
+/// A crashed Worker retains its session `live` row and registry entry, but its
+/// saved `running` row must not block a replacement dispatch.
 #[tokio::test]
-async fn a_live_session_still_excludes_a_second_dispatch() {
+async fn a_crashed_worker_with_retained_entries_is_reconciled_and_allows_dispatch() {
     let fixture = dispatch_fixture();
     // Start a real live session for the task and link it as `running`.
     let info = crate::commands::tasks::start_task_session_inner(
@@ -792,8 +792,93 @@ async fn a_live_session_still_excludes_a_second_dispatch() {
     fixture
         .db
         .upsert_remote_task_session(&remote_row(&fixture, &session_id, "running"))
+        .expect("running remote row before the crash");
+    assert!(fixture.wm.test_is_attached(&session_id));
+    assert!(fixture.state.sessions.has_live_session(&session_id).await);
+
+    // Drive the real Worker through its crash scenario. The crash handler
+    // intentionally retains both the session's `live` row and the worker
+    // registry entry; only process liveness can distinguish this from a live
+    // session after the exit has been observed.
+    fixture
+        .state
+        .sessions
+        .send_prompt(&session_id, "__crash__".to_string())
+        .await
+        .expect("the crash prompt reaches the worker");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if fixture.state.sessions.stalled_info(&session_id).is_some()
+                && !fixture.state.sessions.has_live_session(&session_id).await
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the crashed worker exits and its retained entries are reconciled");
+    assert!(
+        fixture.wm.test_is_attached(&session_id),
+        "the crash path retains the worker registry entry"
+    );
+
+    // Model the crash after a renderer restart / missed lifecycle projection:
+    // the durable row is still `running` even though the process is gone.
+    fixture
+        .db
+        .upsert_remote_task_session(&remote_row(&fixture, &session_id, "running"))
+        .expect("restore the stale running row");
+
+    let row = super::task_dispatch::dispatch_for_test(
+        fixture.state.clone(),
+        dispatch_request(&fixture, "Start after the crashed worker."),
+    )
+    .await
+    .expect("a crashed worker with retained entries must not block dispatch");
+
+    assert_ne!(row.session_id, session_id);
+    assert!(fixture.wm.test_is_attached(&row.session_id));
+    let rows = fixture
+        .db
+        .list_remote_task_sessions_for_space(&fixture.space)
+        .expect("remote rows");
+    let stale = rows
+        .iter()
+        .find(|candidate| candidate.session_id == session_id)
+        .expect("the crashed row remains as reconciliation evidence");
+    assert_eq!(stale.status, "stalled");
+
+    fixture
+        .state
+        .sessions
+        .close_session(&row.session_id)
+        .await
+        .expect("close the replacement session");
+}
+
+/// A genuinely LIVE session for the same task and device still excludes a
+/// second dispatch — process liveness must not weaken that guard.
+#[tokio::test]
+async fn a_live_session_still_excludes_a_second_dispatch() {
+    let fixture = dispatch_fixture();
+    let info = crate::commands::tasks::start_task_session_inner(
+        &fixture.state.sessions,
+        fixture.db.clone(),
+        &fixture.state.sink,
+        PathBuf::from(&fixture.space),
+        fixture.task_id.clone(),
+        Some("research".to_string()),
+    )
+    .await
+    .expect("the live session starts");
+    let session_id = info.session_id.clone();
+    fixture
+        .db
+        .upsert_remote_task_session(&remote_row(&fixture, &session_id, "running"))
         .expect("running remote row");
     assert!(fixture.wm.test_is_attached(&session_id));
+    assert!(fixture.state.sessions.has_live_session(&session_id).await);
 
     let error = super::task_dispatch::dispatch_for_test(
         fixture.state.clone(),
@@ -826,6 +911,14 @@ async fn dispatch_matches_the_task_despite_a_non_canonical_stored_space_path() {
     let sub = std::path::Path::new(&fixture.space).join("sub");
     std::fs::create_dir(&sub).expect("sub directory");
     let raw_spelling = format!("{}/sub/..", fixture.space);
+    fixture
+        .db
+        .create_stage(&raw_spelling, "research", "Research", None)
+        .expect("raw research stage");
+    fixture
+        .db
+        .create_stage(&raw_spelling, "doing", "Doing", None)
+        .expect("raw doing stage");
     // The tasks table stores whatever path the caller passed; simulate a legacy
     // or raw-spelled row by inserting directly through a second connection.
     {
@@ -841,18 +934,70 @@ async fn dispatch_matches_the_task_despite_a_non_canonical_stored_space_path() {
     let request = RemoteTaskDispatchRequest {
         task_id: "tsk_raw_spelling".to_string(),
         space_sync_key: "git:example.com/team/shared".to_string(),
-        stage_slug: "research".to_string(),
+        stage_slug: "doing".to_string(),
         prompt: "Work on the raw-spelled card.".to_string(),
     };
     let row = super::task_dispatch::dispatch_for_test(fixture.state.clone(), request)
         .await
         .expect("the raw-spelled task still dispatches into the mapped Space");
     assert_eq!(row.task_id, "tsk_raw_spelling");
+    assert_eq!(row.stage_slug.as_deref(), Some("doing"));
+    assert_eq!(
+        fixture
+            .db
+            .get_task("tsk_raw_spelling")
+            .expect("raw task")
+            .expect("stored raw task")
+            .stage_slug,
+        "doing",
+        "the dispatch moves the task through the stored raw Space key"
+    );
 
     fixture
         .state
         .sessions
         .close_session(&row.session_id)
         .await
-        .expect("close dispatched session");
+        .expect("close the first dispatched session");
+
+    fixture
+        .db
+        .upsert_remote_task_session(&RemoteTaskSessionRow {
+            task_id: "tsk_raw_spelling".to_string(),
+            device_id: "device-b".to_string(),
+            device_name: "PC B".to_string(),
+            session_id: "arch_raw_stale".to_string(),
+            stage_slug: Some("research".to_string()),
+            status: "running".to_string(),
+            updated_at: 1,
+        })
+        .expect("stale raw-path running row");
+    let second = super::task_dispatch::dispatch_for_test(
+        fixture.state.clone(),
+        RemoteTaskDispatchRequest {
+            task_id: "tsk_raw_spelling".to_string(),
+            space_sync_key: "git:example.com/team/shared".to_string(),
+            stage_slug: "research".to_string(),
+            prompt: "Reconcile the stale raw-path row.".to_string(),
+        },
+    )
+    .await
+    .expect("the stale raw-path running row does not block another dispatch");
+    assert_ne!(second.session_id, row.session_id);
+    assert_eq!(
+        fixture
+            .db
+            .list_remote_task_sessions_for_device_session("device-b", "arch_raw_stale")
+            .expect("stale raw row")
+            .first()
+            .map(|candidate| candidate.status.as_str()),
+        Some("stalled")
+    );
+
+    fixture
+        .state
+        .sessions
+        .close_session(&second.session_id)
+        .await
+        .expect("close the second dispatched session");
 }

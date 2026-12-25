@@ -5,6 +5,12 @@ use crate::storage::db::*;
 
 const SYNC_KEY: &str = "git:example.com/team/shared";
 
+fn canonical_path(path: &std::path::Path) -> String {
+    std::fs::canonicalize(path)
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|_| path.to_string_lossy().into_owned())
+}
+
 fn fresh() -> (crate::test_support::ScratchDir, Db) {
     let dir = crate::test_support::ScratchDir::in_env_temp("db-space-sync-", "scratch");
     let db = Db::open(&dir.join("t.db")).expect("db opens");
@@ -46,8 +52,7 @@ fn ensure_persists_one_stable_opaque_key_for_a_plain_folder() {
     let (dir, db) = fresh();
     let space = dir.join("plain-folder");
     std::fs::create_dir_all(&space).expect("space folder");
-    let path = space.to_string_lossy().into_owned();
-
+    let path = canonical_path(&space);
     let first = db.ensure_space_sync_key(&path).expect("ensure");
     assert!(
         first.starts_with("spc_"),
@@ -216,7 +221,7 @@ fn space_config_round_trips_only_portable_board_policy() {
     let (dir, db) = fresh();
     let local = dir.path().join("config-checkout");
     std::fs::create_dir_all(&local).expect("local checkout");
-    let local = local.to_string_lossy().into_owned();
+    let local = canonical_path(&local);
     db.upsert_space(&local, true).expect("trusted local space");
     db.set_space_sync_key(&local, SYNC_KEY).expect("link");
     db.set_board_strict(&local, true).expect("strict on");
@@ -242,7 +247,7 @@ fn space_config_round_trips_only_portable_board_policy() {
 
     let remote = dir.path().join("remote-checkout");
     std::fs::create_dir_all(&remote).expect("remote checkout");
-    let remote = remote.to_string_lossy().into_owned();
+    let remote = canonical_path(&remote);
     db.upsert_space(&remote, true)
         .expect("trusted remote space");
     db.set_space_sync_key(&remote, "git:example.com/team/other")
@@ -302,7 +307,7 @@ fn custom_keys_resolve_only_through_explicit_links() {
 
     let local = dir.path().join("custom-key-space");
     std::fs::create_dir_all(&local).expect("local checkout");
-    let local = local.to_string_lossy().into_owned();
+    let local = canonical_path(&local);
     db.upsert_space(&local, false).expect("space row");
     db.set_space_sync_key(&local, custom)
         .expect("explicit link");
@@ -338,7 +343,7 @@ fn portable_tombstones_use_payload_identity_for_unscoped_rows() {
     let (dir, db) = fresh();
     let local = dir.path().join("payload-delete-space");
     std::fs::create_dir_all(&local).expect("local checkout");
-    let local = local.to_string_lossy().into_owned();
+    let local = canonical_path(&local);
     db.upsert_space(&local, false).expect("space row");
     db.set_space_sync_key(&local, "custom-payload-delete")
         .expect("explicit link");
@@ -373,7 +378,7 @@ fn space_config_tombstone_resets_only_the_linked_local_policy() {
     let (dir, db) = fresh();
     let local = dir.path().join("config-delete-space");
     std::fs::create_dir_all(&local).expect("local checkout");
-    let local = local.to_string_lossy().into_owned();
+    let local = canonical_path(&local);
     db.upsert_space(&local, true).expect("space row");
     db.set_space_sync_key(&local, "custom-config-delete")
         .expect("explicit link");
@@ -448,6 +453,137 @@ fn payload_only_parked_records_reset_by_their_explicit_portable_key() {
 }
 
 #[test]
+fn canonical_stage_marker_reads_a_raw_stored_stage_for_push() {
+    let (dir, db) = fresh();
+    let space = dir.join("raw-marker-stage");
+    std::fs::create_dir_all(&space).expect("space folder");
+    let canonical = canonical_path(&space);
+    let raw = space.join("nested").join("..").display().to_string();
+    std::fs::create_dir_all(&raw).expect("raw parent resolves");
+    db.create_stage(&raw, "todo", "To do", None)
+        .expect("raw stage");
+    let task = db
+        .create_task(&raw, "Raw card", None, Some("todo"))
+        .expect("raw task");
+    db.upsert_space(&canonical, false).expect("space row");
+    let key = db
+        .set_space_sync_key(&canonical, SYNC_KEY)
+        .expect("link")
+        .sync_key;
+
+    // This is the marker shape produced when the canonical Space key writes a
+    // legacy raw-spelled Stage row. The push must read the raw primary key,
+    // then convert the resulting row to the portable identity.
+    let marker = crate::lever::ids::record_id(
+        crate::lever::schema::RecordKind::Stage,
+        &["", &canonical, "todo"],
+    )
+    .expect("canonical marker");
+    let parts = crate::lever::ids::split_record_id(&marker).expect("marker parts");
+    let local = db
+        .local_record_parts_for_push(crate::lever::schema::RecordKind::Stage, &parts, None)
+        .expect("resolve the raw Stage row");
+    assert_eq!(local.components, vec![raw.clone(), "todo".to_string()]);
+    let portable_parts = crate::lever::ids::split_record_id(
+        &crate::lever::ids::record_id(
+            crate::lever::schema::RecordKind::Stage,
+            &["", SYNC_KEY, "todo"],
+        )
+        .expect("portable marker"),
+    )
+    .expect("portable marker parts");
+    let local = db
+        .local_record_parts_for_push(
+            crate::lever::schema::RecordKind::Stage,
+            &portable_parts,
+            None,
+        )
+        .expect("resolve a portable marker to the raw Stage row");
+    assert_eq!(local.components, vec![raw.clone(), "todo".to_string()]);
+
+    for marker in [
+        crate::lever::ids::record_id(
+            crate::lever::schema::RecordKind::Task,
+            &[&canonical, &task.id],
+        )
+        .expect("canonical Task marker"),
+        crate::lever::ids::record_id(
+            crate::lever::schema::RecordKind::Task,
+            &[SYNC_KEY, &task.id],
+        )
+        .expect("portable Task marker"),
+    ] {
+        let parts = crate::lever::ids::split_record_id(&marker).expect("Task marker parts");
+        let local = db
+            .local_record_parts_for_push(crate::lever::schema::RecordKind::Task, &parts, None)
+            .expect("resolve the raw Task row");
+        assert_eq!(local.subject, raw);
+        assert_eq!(local.components, vec![task.id.clone()]);
+    }
+
+    let row = crate::lever::sync::seal::CorpusRow::of(
+        crate::lever::schema::RecordKind::Stage,
+        local.components,
+        db.stages_page_for_sync(&raw, "", 100)
+            .expect("raw Stage corpus read")
+            .into_iter()
+            .find(|((space, slug), _)| space == &raw && slug == "todo")
+            .expect("raw Stage row")
+            .1,
+    );
+    let portable = db.portable_corpus_row(&row).expect("portable row");
+    assert_eq!(portable.components(), &[key, "todo".to_string()]);
+    assert_eq!(
+        portable.cell_text("space_sync_key"),
+        Some(SYNC_KEY),
+        "the raw local path is not leaked into the portable payload"
+    );
+}
+
+#[test]
+fn automatic_linking_remarks_raw_equivalent_board_rows() {
+    let (dir, db) = fresh();
+    let space = dir.join("raw-auto-link-space");
+    std::fs::create_dir_all(&space).expect("space folder");
+    let canonical = canonical_path(&space);
+    let raw = space.join("nested").join("..").display().to_string();
+    std::fs::create_dir_all(&raw).expect("raw parent resolves");
+
+    db.create_stage(&raw, "todo", "To do", None)
+        .expect("raw stage");
+    let task = db
+        .create_task(&raw, "Raw card", None, Some("todo"))
+        .expect("raw task");
+    db.write_artifact(&task.id, "plan", "# Plan")
+        .expect("artifact");
+    db.upsert_space(&canonical, false).expect("space row");
+    {
+        let conn = db.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "DELETE FROM space_sync_links WHERE space_path = ?1",
+            [&canonical],
+        )
+        .expect("drop the automatic link for a fresh ensure");
+    }
+    let before = db.take_dirty_snapshot().expect("dirty snapshot");
+    db.clear_dirty_versions(&before).expect("clear fixtures");
+
+    db.ensure_space_sync_key(&canonical)
+        .expect("automatic link");
+    let dirty = db.take_dirty_snapshot().expect("dirty rows");
+    for kind in [
+        crate::lever::schema::RecordKind::Task,
+        crate::lever::schema::RecordKind::Stage,
+        crate::lever::schema::RecordKind::TaskArtifact,
+    ] {
+        assert!(
+            dirty.iter().any(|entry| entry.kind == kind),
+            "raw equivalent row is re-marked: {kind:?}"
+        );
+    }
+}
+
+#[test]
 fn automatic_linking_remarks_existing_board_rows_and_resets_parked_attempts() {
     let (dir, db) = fresh();
     let space = dir.join("auto-link-space");
@@ -462,7 +598,10 @@ fn automatic_linking_remarks_existing_board_rows_and_resets_parked_attempts() {
             "git@github.com:example-org/auto-link.git",
         ],
     );
-    let path = space.to_string_lossy().into_owned();
+    let path = std::fs::canonicalize(&space)
+        .expect("canonical space")
+        .display()
+        .to_string();
 
     // Pre-existing board rows exist BEFORE the automatic link is established.
     db.upsert_space(&path, false).expect("space row");

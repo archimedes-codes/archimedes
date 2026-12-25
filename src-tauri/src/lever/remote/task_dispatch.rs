@@ -265,10 +265,11 @@ async fn reconcile_stale_running_rows(
         if row.task_id != task || row.device_id != device || row.status != "running" {
             continue;
         }
-        // A live session (in the manager) or an attached worker means the row
-        // is genuine — preserve the exclusion.
-        let live = state.sessions.has_live_session(&row.session_id).await
-            || state.workers.handle_for(&row.session_id).is_some();
+        // Process liveness, not registry presence: crash paths deliberately
+        // retain both the session's `live` row and its worker entry. A live
+        // session still excludes a second dispatch; an exited/reaping worker
+        // does not.
+        let live = state.sessions.has_live_session(&row.session_id).await;
         if live {
             continue;
         }

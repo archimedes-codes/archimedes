@@ -492,18 +492,23 @@ impl Db {
         space_path: &str,
     ) -> Result<(), DbError> {
         let tx = conn.unchecked_transaction()?;
-        let mut stage = tx.prepare("SELECT slug FROM stages WHERE space_path = ?1")?;
+        let mut stage = tx.prepare("SELECT slug, space_path FROM stages")?;
         let slugs = stage
-            .query_map([space_path], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|(_, stored)| super::seams::space_paths_match(stored, space_path))
+            .collect::<Vec<_>>();
         drop(stage);
-        for slug in slugs {
-            let raw = crate::storage::stage_record_id(space_path, &slug).map_err(|error| {
+        for (slug, stored_space) in slugs {
+            let raw = crate::storage::stage_record_id(&stored_space, &slug).map_err(|error| {
                 DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
             })?;
             Self::mark_dirty_in(
                 &tx,
-                &LeverMarker::in_space(&raw, RecordKind::Stage, space_path),
+                &LeverMarker::in_space(&raw, RecordKind::Stage, &stored_space),
             )
             .map_err(|error| match error {
                 BoardError::Sqlite(error) => DbError::Sqlite(error),
@@ -511,18 +516,23 @@ impl Db {
             })?;
         }
 
-        let mut task = tx.prepare("SELECT id FROM tasks WHERE space_path = ?1")?;
-        let task_ids = task
-            .query_map([space_path], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut task = tx.prepare("SELECT id, space_path FROM tasks")?;
+        let task_rows = task
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|(_, stored)| super::seams::space_paths_match(stored, space_path))
+            .collect::<Vec<_>>();
         drop(task);
-        for id in task_ids {
-            let raw = crate::storage::task_record_id(space_path, &id).map_err(|error| {
+        for (id, stored_space) in task_rows {
+            let raw = crate::storage::task_record_id(&stored_space, &id).map_err(|error| {
                 DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
             })?;
             Self::mark_dirty_in(
                 &tx,
-                &LeverMarker::in_space(&raw, RecordKind::Task, space_path),
+                &LeverMarker::in_space(&raw, RecordKind::Task, &stored_space),
             )
             .map_err(|error| match error {
                 BoardError::Sqlite(error) => DbError::Sqlite(error),
@@ -539,7 +549,7 @@ impl Db {
                 })?;
                 Self::mark_dirty_in(
                     &tx,
-                    &LeverMarker::in_space(&raw, RecordKind::TaskArtifact, space_path),
+                    &LeverMarker::in_space(&raw, RecordKind::TaskArtifact, &stored_space),
                 )
                 .map_err(|error| match error {
                     BoardError::Sqlite(error) => DbError::Sqlite(error),
@@ -552,11 +562,10 @@ impl Db {
             let mut remote = tx.prepare(
                 "SELECT r.task_id, r.device_id, r.session_id
                  FROM remote_task_sessions AS r
-                 JOIN tasks AS t ON t.id = r.task_id
-                 WHERE t.space_path = ?1 AND r.task_id = ?2",
+                 WHERE r.task_id = ?1",
             )?;
             let remote_sessions = remote
-                .query_map(params![space_path, &id], |row| {
+                .query_map([&id], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
@@ -575,7 +584,7 @@ impl Db {
                 })?;
                 Self::mark_dirty_in(
                     &tx,
-                    &LeverMarker::in_space(&raw, RecordKind::RemoteTaskSession, space_path),
+                    &LeverMarker::in_space(&raw, RecordKind::RemoteTaskSession, &stored_space),
                 )
                 .map_err(|error| match error {
                     BoardError::Sqlite(error) => DbError::Sqlite(error),
@@ -586,36 +595,46 @@ impl Db {
             }
         }
 
-        let mut action = tx.prepare("SELECT id FROM workflow_actions WHERE space_path = ?1")?;
-        let action_ids = action
-            .query_map([space_path], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut action = tx.prepare("SELECT id, space_path FROM workflow_actions")?;
+        let action_rows = action
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|(_, stored)| super::seams::space_paths_match(stored, space_path))
+            .collect::<Vec<_>>();
         drop(action);
-        for id in action_ids {
+        for (id, stored_space) in action_rows {
             let raw = crate::storage::workflow_action_record_id(&id).map_err(|error| {
                 DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
             })?;
             Self::mark_dirty_in(
                 &tx,
-                &LeverMarker::in_space(&raw, RecordKind::WorkflowAction, space_path),
+                &LeverMarker::in_space(&raw, RecordKind::WorkflowAction, &stored_space),
             )
             .map_err(|error| match error {
                 BoardError::Sqlite(error) => DbError::Sqlite(error),
                 other => DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(other))),
             })?;
         }
-        let mut edge = tx.prepare("SELECT id FROM workflow_edges WHERE space_path = ?1")?;
-        let edge_ids = edge
-            .query_map([space_path], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut edge = tx.prepare("SELECT id, space_path FROM workflow_edges")?;
+        let edge_rows = edge
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|(_, stored)| super::seams::space_paths_match(stored, space_path))
+            .collect::<Vec<_>>();
         drop(edge);
-        for id in edge_ids {
+        for (id, stored_space) in edge_rows {
             let raw = crate::storage::workflow_edge_record_id(&id).map_err(|error| {
                 DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
             })?;
             Self::mark_dirty_in(
                 &tx,
-                &LeverMarker::in_space(&raw, RecordKind::WorkflowEdge, space_path),
+                &LeverMarker::in_space(&raw, RecordKind::WorkflowEdge, &stored_space),
             )
             .map_err(|error| match error {
                 BoardError::Sqlite(error) => DbError::Sqlite(error),
@@ -623,13 +642,21 @@ impl Db {
             })?;
         }
 
-        let raw = crate::lever::ids::record_id(RecordKind::SpaceConfig, &["", space_path])
+        let stored_space = tx
+            .query_row(
+                "SELECT path FROM spaces WHERE path = ?1",
+                [space_path],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| space_path.to_string());
+        let raw = crate::lever::ids::record_id(RecordKind::SpaceConfig, &["", &stored_space])
             .map_err(|error| {
                 DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
             })?;
         Self::mark_dirty_in(
             &tx,
-            &LeverMarker::in_space(&raw, RecordKind::SpaceConfig, space_path),
+            &LeverMarker::in_space(&raw, RecordKind::SpaceConfig, &stored_space),
         )
         .map_err(|error| match error {
             BoardError::Sqlite(error) => DbError::Sqlite(error),

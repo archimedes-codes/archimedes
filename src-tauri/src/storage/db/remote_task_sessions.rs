@@ -106,6 +106,12 @@ impl Db {
     }
 
     /// Every remote link whose parent Task belongs to `space_path`.
+    ///
+    /// The parent Task is the link table's only Space identity. Board rows may
+    /// legitimately retain a raw spelling (a `..` component or symlink) while the
+    /// caller supplies the canonical Space key, so filter in Rust through the
+    /// same canonical-aware comparison used by dispatch rather than relying on
+    /// one exact SQL string. A genuinely different Space never matches.
     pub fn list_remote_task_sessions_for_space(
         &self,
         space_path: &str,
@@ -113,15 +119,20 @@ impl Db {
         let guard = self.conn.lock().expect("db mutex poisoned");
         let mut stmt = guard.prepare(
             "SELECT r.task_id, r.device_id, r.device_name, r.session_id,
-                    r.stage_slug, r.status, r.updated_at
+                    r.stage_slug, r.status, r.updated_at, t.space_path
              FROM remote_task_sessions AS r
              JOIN tasks AS t ON t.id = r.task_id
-             WHERE t.space_path = ?1
              ORDER BY r.updated_at DESC, r.task_id, r.device_id, r.session_id",
         )?;
         let rows = stmt
-            .query_map(params![space_path], remote_task_session_from_row)?
-            .collect::<Result<Vec<_>, _>>()?;
+            .query_map([], |row| {
+                Ok((remote_task_session_from_row(row)?, row.get::<_, String>(7)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|(_, stored_space)| super::seams::space_paths_match(stored_space, space_path))
+            .map(|(row, _)| row)
+            .collect();
         Ok(rows)
     }
 

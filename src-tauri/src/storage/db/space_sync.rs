@@ -268,13 +268,36 @@ impl Db {
         {
             return Ok(local);
         }
+        // A live Task or Stage row is the authority for its stored key when the
+        // marker has no explicit Space metadata. A canonical marker (or a
+        // portable key) may name a legacy raw-spelled row; read that row before
+        // the portable conversion instead of rewriting its primary key.
+        let linked_scope = if space_path.is_none() {
+            self.local_space_path_for_sync_key(scope)?
+        } else {
+            None
+        };
+        let stored_scope = if space_path.is_none() {
+            match kind {
+                RecordKind::Task => self.stored_task_space(&local)?,
+                RecordKind::Stage => {
+                    self.stored_stage_space(&local, linked_scope.as_deref().unwrap_or(scope))?
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         let local_path = if let Some(path) = space_path {
             path.to_string()
-        } else if let Some(path) = self.local_space_path_for_sync_key(scope)? {
+        } else if let Some(path) = stored_scope {
+            path
+        } else if let Some(path) = linked_scope {
             path
         } else if self.space_sync_key_for(scope)?.is_some() {
-            // A local Space may have a link without a bookkeeping row. Its rows
-            // still use the exact stored path as their local identity.
+            // The row is gone (a tombstone) or is a legacy detached fixture.
+            // Preserve the exact scope rather than inventing a new local key;
+            // an unlinked custom key still cannot become a path.
             scope.to_string()
         } else if self.local_space_exists(scope)? {
             scope.to_string()
@@ -296,6 +319,57 @@ impl Db {
             _ => {}
         }
         Ok(local)
+    }
+
+    /// The stored Space key for a Task named by a dirty marker. Task ids are
+    /// global, so the row—not the marker's path spelling—is authoritative.
+    fn stored_task_space(&self, parts: &RecordIdParts) -> Result<Option<String>, DbError> {
+        let Some(id) = parts.components.first() else {
+            return Ok(None);
+        };
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        guard
+            .query_row("SELECT space_path FROM tasks WHERE id = ?1", [id], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// The stored Space key for a Stage named by a dirty marker. A canonical
+    /// marker can name a legacy raw-spelled Stage row, so resolve the row before
+    /// the portable conversion. Exact rows win; an equivalent canonical/raw
+    /// spelling is the fallback, never a different Space.
+    fn stored_stage_space(
+        &self,
+        parts: &RecordIdParts,
+        fallback: &str,
+    ) -> Result<Option<String>, DbError> {
+        let (Some(space), Some(slug)) = (parts.components.first(), parts.components.get(1)) else {
+            return Ok(None);
+        };
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        if let Some(stored) = guard
+            .query_row(
+                "SELECT space_path FROM stages WHERE space_path = ?1 AND slug = ?2",
+                params![space, slug],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Ok(Some(stored));
+        }
+        let mut stmt = guard.prepare("SELECT space_path FROM stages WHERE slug = ?1")?;
+        let mut stored = stmt
+            .query_map([slug], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        stored.sort();
+        if let Some(exact) = stored.iter().find(|stored| *stored == fallback) {
+            return Ok(Some(exact.clone()));
+        }
+        Ok(stored
+            .into_iter()
+            .find(|stored| super::seams::space_paths_match(stored, fallback)))
     }
 
     fn local_space_exists(&self, space_path: &str) -> Result<bool, DbError> {

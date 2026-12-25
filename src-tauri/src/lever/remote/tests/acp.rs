@@ -13,6 +13,18 @@ use super::{
 use crate::lever::remote::events::RemoteEventBus;
 
 #[tokio::test]
+async fn a_live_acp_session_is_not_stale_without_a_native_worker_entry() {
+    let directory = tempfile::tempdir().expect("ACP temp dir");
+    let bus = RemoteEventBus::new();
+    let (sessions, session_id, _db, _sink, _bus, _workers, _batched) =
+        start_acp_session(directory.path(), bus).await;
+
+    assert!(sessions.has_live_session(&session_id).await);
+    let _ = sessions.close_session(&session_id).await;
+    assert!(!sessions.has_live_session(&session_id).await);
+}
+
+#[tokio::test]
 async fn disconnect_cancels_the_real_acp_permission_through_session_manager() {
     let lever = wiremock::MockServer::start().await;
     allow_router_requests(&lever).await;

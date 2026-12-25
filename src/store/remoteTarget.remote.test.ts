@@ -32,6 +32,7 @@ import {
 import { useRemoteTarget } from "./remoteTarget";
 import { useSessions } from "./sessions";
 import { resetStores } from "../test/resetStores";
+import { resetTargetGenerationForTests } from "./targetGeneration";
 
 const target: RemoteTargetSummary = {
   deviceId: "device-b",
@@ -45,6 +46,7 @@ const target: RemoteTargetSummary = {
 describe("switchToRemoteAndSelectSession", () => {
   beforeEach(() => {
     resetStores();
+    resetTargetGenerationForTests();
     useRemoteTarget.setState(useRemoteTarget.getInitialState(), true);
     vi.clearAllMocks();
     vi.mocked(remoteListTargets).mockResolvedValue({ targets: [target] });
@@ -129,6 +131,42 @@ describe("switchToRemoteAndSelectSession", () => {
 
     expect(useRemoteTarget.getState().error).toContain("device-b");
     expect(useSessions.getState().activeSessionId).toBeNull();
+  });
+
+  it("guards discovery that resolves after a disconnect or replacement target", async () => {
+    const otherTarget: RemoteTargetSummary = {
+      ...target,
+      deviceId: "device-c",
+      name: "PC C",
+    };
+    let resolveDiscovery!: (value: { targets: RemoteTargetSummary[] }) => void;
+    vi.mocked(remoteListTargets).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDiscovery = resolve;
+        }),
+    );
+
+    const pending = useRemoteTarget
+      .getState()
+      .switchToRemoteAndSelectSession("device-b", "arch_remote");
+
+    const { nextTargetGeneration } = await import("./targetGeneration");
+    nextTargetGeneration();
+    useRemoteTarget.setState({
+      activeTarget: { kind: "remote", deviceId: "device-c", name: "PC C" },
+      targets: [otherTarget],
+    });
+    resolveDiscovery({ targets: [target] });
+
+    await expect(pending).resolves.toBe(false);
+    expect(useRemoteTarget.getState().targets).toEqual([otherTarget]);
+    expect(useRemoteTarget.getState().activeTarget).toEqual({
+      kind: "remote",
+      deviceId: "device-c",
+      name: "PC C",
+    });
+    expect(remoteConnect).not.toHaveBeenCalled();
   });
 
   it("reads the target session list when the session is not cached", async () => {

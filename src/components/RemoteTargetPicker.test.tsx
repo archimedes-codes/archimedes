@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, act } from "@testing-library/react";
 
 import type { RemoteTargetSummary } from "../lib/tauri";
 
@@ -25,6 +25,7 @@ vi.mock("../lib/tauri", async () => {
 import { remoteListTargets } from "../lib/tauri";
 import { useRemoteTarget } from "../store/remoteTarget";
 import { resetStores } from "../test/resetStores";
+import { resetTargetGenerationForTests } from "../store/targetGeneration";
 import { RemoteTargetPicker } from "./RemoteTargetPicker";
 
 const mockedRemoteListTargets = vi.mocked(remoteListTargets);
@@ -56,6 +57,7 @@ const expiredTarget = (
 describe("RemoteTargetPicker", () => {
   beforeEach(() => {
     resetStores();
+    resetTargetGenerationForTests();
     useRemoteTarget.setState(useRemoteTarget.getInitialState(), true);
     vi.clearAllMocks();
   });
@@ -96,6 +98,37 @@ describe("RemoteTargetPicker", () => {
     const select = screen.getByLabelText("Run on target") as HTMLSelectElement;
     const optionValues = Array.from(select.options).map((o) => o.value);
     expect(optionValues).toContain("dev-cached");
+  });
+
+  it("ignores a discovery result that arrives after a target switch", async () => {
+    const cached = freshTarget({ deviceId: "dev-cached", name: "Cached PC" });
+    const replacement = freshTarget({ deviceId: "dev-replacement", name: "Replacement PC" });
+    useRemoteTarget.setState({ targets: [cached] });
+
+    let resolveDiscovery!: (value: { targets: RemoteTargetSummary[] }) => void;
+    mockedRemoteListTargets.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveDiscovery = resolve;
+        }),
+    );
+
+    const { rerender } = render(<RemoteTargetPicker value={null} onChange={() => {}} />);
+
+    // Simulate the same generation change performed by a real switch: the new
+    // target owns `targets`, and the old picker's promise resolves afterwards.
+    const { nextTargetGeneration } = await import("../store/targetGeneration");
+    await act(async () => {
+      nextTargetGeneration();
+      useRemoteTarget.setState({ targets: [replacement] });
+      rerender(<RemoteTargetPicker value={null} onChange={() => {}} />);
+    });
+    await act(async () => {
+      resolveDiscovery({ targets: [cached] });
+      await Promise.resolve();
+    });
+
+    expect(useRemoteTarget.getState().targets).toEqual([replacement]);
   });
 
   it("renders nothing when no online target exists", () => {

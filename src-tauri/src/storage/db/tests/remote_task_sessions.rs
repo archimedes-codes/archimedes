@@ -59,6 +59,64 @@ fn remote_links_have_no_session_or_space_foreign_keys() {
 }
 
 #[test]
+fn remote_links_match_a_canonical_space_for_a_raw_parent_task_path() {
+    let (dir, db) = fresh();
+    let space = dir.path().join("canonical-space");
+    let raw_parent = space.join("nested").join("..");
+    std::fs::create_dir_all(&raw_parent).expect("raw parent resolves");
+    let raw = raw_parent.display().to_string();
+    let canonical = std::fs::canonicalize(&space)
+        .expect("canonical space")
+        .display()
+        .to_string();
+    db.upsert_space(&canonical, true).expect("space row");
+    db.create_stage(&raw, "research", "Research", None)
+        .expect("raw stage");
+    let task = db
+        .create_task(&raw, "Raw parent", None, Some("research"))
+        .expect("raw task");
+    db.upsert_remote_task_session(&row(&task.id, 10, "running"))
+        .expect("remote link");
+
+    let rows = db
+        .list_remote_task_sessions_for_space(&canonical)
+        .expect("canonical-aware list");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].task_id, task.id);
+
+    let other = dir.path().join("other-space");
+    std::fs::create_dir(&other).expect("other space");
+    assert!(
+        db.list_remote_task_sessions_for_space(&other.display().to_string())
+            .expect("other list")
+            .is_empty(),
+        "a different Space never inherits the raw parent's links"
+    );
+}
+
+#[test]
+fn remote_links_still_list_for_the_raw_spelling_used_by_legacy_rows() {
+    let (dir, db) = fresh();
+    let space = dir.path().join("raw-space");
+    let raw = space.join("child").join("..").display().to_string();
+    std::fs::create_dir_all(&raw).expect("raw parent resolves");
+    db.create_stage(&raw, "research", "Research", None)
+        .expect("raw stage");
+    let task = db
+        .create_task(&raw, "Raw parent", None, Some("research"))
+        .expect("raw task");
+    db.upsert_remote_task_session(&row(&task.id, 10, "running"))
+        .expect("remote link");
+
+    assert_eq!(
+        db.list_remote_task_sessions_for_space(&raw)
+            .expect("raw list")
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn upsert_lists_for_a_space_and_marks_the_portable_record_dirty() {
     let (_dir, db) = fresh();
     let space = "/home/tester/Coding/remote-links";
