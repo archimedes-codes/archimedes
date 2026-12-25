@@ -385,28 +385,134 @@ fn preflight_workflow_destinations(
     Ok(())
 }
 
+/// A snapshot of one workflow destination before this operation changes it.
+struct WorkflowSnapshot {
+    dir_existed: bool,
+    file: Option<Vec<u8>>,
+}
+
+impl WorkflowSnapshot {
+    fn read(dir: &Path) -> Result<Self, String> {
+        refuse_symlinked_dir(dir, "snapshot")?;
+        let dir_existed = match dir.symlink_metadata() {
+            Ok(metadata) if !metadata.file_type().is_dir() => {
+                // A non-directory at the slug path is a pre-existing user
+                // object. Leave it for the guarded save to reject without
+                // reading through it or changing it during rollback.
+                return Ok(Self {
+                    dir_existed: true,
+                    file: None,
+                });
+            }
+            Ok(_) => true,
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
+            Err(error) => {
+                return Err(format!("Failed to inspect {}: {error}", dir.display()));
+            }
+        };
+        let file_path = dir.join(WORKFLOW_FILENAME);
+        refuse_symlinked_file(&file_path, "snapshot")?;
+        let file = match file_path.symlink_metadata() {
+            Ok(metadata) if metadata.file_type().is_file() => Some(
+                fs::read(&file_path)
+                    .map_err(|e| format!("Failed to snapshot {}: {e}", file_path.display()))?,
+            ),
+            // A directory or other non-regular destination is left untouched;
+            // the guarded save will report the write failure instead.
+            Ok(_) => None,
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(format!(
+                    "Failed to inspect {}: {error}",
+                    file_path.display()
+                ));
+            }
+        };
+        Ok(Self { dir_existed, file })
+    }
+
+    fn restore(&self, dir: &Path) {
+        if dir.symlink_metadata().is_ok_and(|metadata| {
+            metadata.file_type().is_symlink() || !metadata.file_type().is_dir()
+        }) {
+            return;
+        }
+        if self.dir_existed && dir.symlink_metadata().is_err() {
+            let _ = fs::create_dir(dir);
+        }
+        let file_path = dir.join(WORKFLOW_FILENAME);
+        if let Some(content) = &self.file {
+            let metadata = file_path.symlink_metadata();
+            if metadata
+                .as_ref()
+                .is_ok_and(|metadata| metadata.file_type().is_file())
+                || metadata
+                    .as_ref()
+                    .is_err_and(|error| error.kind() == ErrorKind::NotFound)
+            {
+                let _ = fs::write(&file_path, content);
+            }
+        } else if file_path
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.file_type().is_file())
+        {
+            let _ = fs::remove_file(&file_path);
+        }
+        if !self.dir_existed
+            && dir
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.file_type().is_dir())
+        {
+            let _ = fs::remove_dir(dir);
+        }
+    }
+}
+
+/// An uncommitted workflow sync rolls back on drop. Commands must call
+/// `commit` only after the registry save succeeds.
+pub(super) struct WorkflowSyncTransaction {
+    snapshots: Vec<(PathBuf, WorkflowSnapshot)>,
+    installed: Vec<String>,
+    committed: bool,
+}
+
+impl WorkflowSyncTransaction {
+    pub(super) fn installed(&self) -> &[String] {
+        &self.installed
+    }
+
+    pub(super) fn commit(mut self) -> Vec<String> {
+        self.committed = true;
+        std::mem::take(&mut self.installed)
+    }
+
+    fn rollback(&mut self) {
+        for (dir, snapshot) in self.snapshots.iter().rev() {
+            snapshot.restore(dir);
+        }
+    }
+}
+
+impl Drop for WorkflowSyncTransaction {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.rollback();
+        }
+    }
+}
+
 /// Sync workflow documents into `<agents_root>/workflows/<slug>/workflow.json`.
 ///
-/// Failure order (deliberate):
-/// 1. sources were already discovered/read/validated by `discover_repo_assets`;
-/// 2. every destination collision and guard is preflighted here, before any
-///    write — a refusal leaves every pre-existing destination unchanged;
-/// 3. workflows are written through the shared guarded save helper;
-/// 4. on any write error, only files/directories created by THIS operation
-///    are removed (never pre-existing or other-owned files), and the error is
-///    returned so the caller does not save a new registry row;
-/// 5. stale slugs are removed only when they were previously owned by this
-///    remote, are absent from the current assets, and are not owned by any
-///    other remote — using guarded delete-file then remove-dir-only-if-empty
-///    so extra user files in a slug directory are preserved.
-///
-/// Returns the list of currently installed workflow slugs.
+/// The returned transaction is uncommitted until the caller saves the new
+/// registry. Dropping it rolls back writes and stale cleanup, restoring prior
+/// regular files and removing only paths created by this operation. Symlinks
+/// and extra user files are never recursively removed.
 pub(super) fn sync_workflows_to_agents_dir(
     agents_root: &Path,
     workflows: &[(String, PathBuf)],
     prev_workflows: &[String],
     other_owned_workflows: &HashSet<String>,
-) -> Result<Vec<String>, String> {
+) -> Result<WorkflowSyncTransaction, String> {
     sync_workflows_to_agents_dir_impl(
         agents_root,
         workflows,
@@ -425,7 +531,7 @@ pub(super) fn sync_workflows_to_agents_dir_with_save<F>(
     prev_workflows: &[String],
     other_owned_workflows: &HashSet<String>,
     save: F,
-) -> Result<Vec<String>, String>
+) -> Result<WorkflowSyncTransaction, String>
 where
     F: FnMut(&Path, &str) -> Result<PathBuf, String>,
 {
@@ -444,7 +550,7 @@ fn sync_workflows_to_agents_dir_impl<F>(
     prev_workflows: &[String],
     other_owned_workflows: &HashSet<String>,
     mut save: F,
-) -> Result<Vec<String>, String>
+) -> Result<WorkflowSyncTransaction, String>
 where
     F: FnMut(&Path, &str) -> Result<PathBuf, String>,
 {
@@ -457,92 +563,49 @@ where
         other_owned_workflows,
     )?;
 
-    let mut installed: Vec<String> = Vec::with_capacity(workflows.len());
-    // Decide ownership BEFORE each save, not by inspecting the path after a
-    // failed write. A directory created by this save may contain a planted
-    // symlink that appeared after the preflight; removing that path with
-    // remove_dir_all would delete the link, and remove_file would follow it
-    // only on platforms where it is a file link. Record only paths that were
-    // absent before the operation and verify their type again at rollback.
-    let mut created_dirs: Vec<PathBuf> = Vec::new();
-    let mut created_files: Vec<PathBuf> = Vec::new();
+    let mut transaction = WorkflowSyncTransaction {
+        snapshots: Vec::new(),
+        installed: Vec::with_capacity(workflows.len()),
+        committed: false,
+    };
+    let operation_result: Result<(), String> = (|| {
+        for (slug, _) in workflows {
+            let dir = workflows_root.join(slug);
+            let snapshot = WorkflowSnapshot::read(&dir)?;
+            transaction.snapshots.push((dir, snapshot));
+        }
+        for old in prev_workflows {
+            if !workflows.iter().any(|(slug, _)| slug == old)
+                && !other_owned_workflows.contains(old)
+                && is_valid_workflow_slug(old)
+            {
+                let dir = workflows_root.join(old);
+                let snapshot = WorkflowSnapshot::read(&dir)?;
+                transaction.snapshots.push((dir, snapshot));
+            }
+        }
 
-    let write_result: Result<(), String> = (|| {
         for (slug, src_dir) in workflows {
             let dir = workflows_root.join(slug);
-            let file_path = dir.join(WORKFLOW_FILENAME);
-            let dir_was_absent = matches!(
-                dir.symlink_metadata(),
-                Err(error) if error.kind() == ErrorKind::NotFound
-            );
-            let file_was_absent = matches!(
-                file_path.symlink_metadata(),
-                Err(error) if error.kind() == ErrorKind::NotFound
-            );
             let content = read_scanned_workflow_file(&src_dir.join(WORKFLOW_FILENAME))
                 .ok_or_else(|| format!("Failed to read workflow source for '{slug}'"))?;
-            let save_result = save(&dir, &content);
-            // Record only paths that were absent before this save AND are
-            // still the expected non-symlink type afterward. In particular,
-            // a planted workflow.json symlink must never be recorded as a
-            // file created by this operation.
-            if dir_was_absent
-                && dir
-                    .symlink_metadata()
-                    .is_ok_and(|metadata| metadata.file_type().is_dir())
+            save(&dir, &content)?;
+            transaction.installed.push(slug.clone());
+        }
+
+        // Stale cleanup: only slugs previously owned by this remote, absent
+        // from the current assets, and not claimed by another remote.
+        let current_set: HashSet<&str> = transaction.installed.iter().map(String::as_str).collect();
+        for old in prev_workflows {
+            if !current_set.contains(old.as_str())
+                && !other_owned_workflows.contains(old)
+                && is_valid_workflow_slug(old)
             {
-                created_dirs.push(dir.clone());
+                delete_workflow_file_guarded(&workflows_root.join(old))?;
             }
-            if file_was_absent
-                && file_path
-                    .symlink_metadata()
-                    .is_ok_and(|metadata| metadata.file_type().is_file())
-            {
-                created_files.push(file_path.clone());
-            }
-            save_result?;
-            installed.push(slug.clone());
         }
         Ok(())
     })();
-
-    if let Err(err) = write_result {
-        // Roll back only paths absent before this operation. Files are
-        // removed only if they are still regular files; directories only if
-        // they are still real, non-symlink directories. remove_dir (not
-        // remove_dir_all) preserves any unexpected user file or planted link
-        // and leaves the newly created directory in place rather than
-        // deleting something this operation did not create.
-        for file in created_files.iter().rev() {
-            if file
-                .symlink_metadata()
-                .is_ok_and(|metadata| metadata.file_type().is_file())
-            {
-                let _ = fs::remove_file(file);
-            }
-        }
-        for dir in created_dirs.iter().rev() {
-            if dir
-                .symlink_metadata()
-                .is_ok_and(|metadata| metadata.file_type().is_dir())
-            {
-                let _ = fs::remove_dir(dir);
-            }
-        }
-        return Err(err);
-    }
-
-    // Stale cleanup: only slugs previously owned by this remote, absent from
-    // the current assets, and not claimed by another remote.
-    let current_set: HashSet<&str> = installed.iter().map(String::as_str).collect();
-    for old in prev_workflows {
-        if !current_set.contains(old.as_str())
-            && !other_owned_workflows.contains(old)
-            && is_valid_workflow_slug(old)
-        {
-            delete_workflow_file_guarded(&workflows_root.join(old))?;
-        }
-    }
-
-    Ok(installed)
+    operation_result?;
+    Ok(transaction)
 }

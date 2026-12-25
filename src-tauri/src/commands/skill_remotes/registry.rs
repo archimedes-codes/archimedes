@@ -252,6 +252,17 @@ pub fn canonical_official_kit_url() -> &'static str {
     CANONICAL_OFFICIAL_KIT_URL
 }
 
+/// Canonicalize an exact official-kit URL before duplicate detection or a
+/// registry mutation. Other URLs are returned unchanged after validation.
+pub fn canonical_official_url(url: &str) -> String {
+    match official_kit_identity(url) {
+        Some(OfficialKitIdentity::Legacy | OfficialKitIdentity::Canonical) => {
+            CANONICAL_OFFICIAL_KIT_URL.to_string()
+        }
+        None => url.to_string(),
+    }
+}
+
 pub(super) fn slugify_id(name: &str, taken: &HashSet<String>) -> String {
     let mut base: String = name
         .to_lowercase()

@@ -518,6 +518,24 @@ fn migrates_sole_legacy_official_row_on_install_preserving_id_and_ownership() {
     assert_eq!(listed[0].url, legacy_url);
     assert_eq!(listed[0].name, "archimedes-codes/skills");
 
+    // Entering the legacy spelling must canonicalize the requested URL before
+    // duplicate detection. Migration alone is not enough: without this, the
+    // requested legacy identity no longer matches the migrated row and a
+    // second official row can be installed.
+    let err = install_skill_remote_in(&remotes_root, &agents_root, legacy_url, None)
+        .expect_err("the legacy spelling must be canonicalized before duplicate detection");
+    assert!(
+        err.contains("already installed"),
+        "duplicate refusal expected — got: {err}"
+    );
+    let entries = list_skill_remotes_in(&remotes_root).unwrap();
+    assert_eq!(
+        entries.len(),
+        1,
+        "legacy input must not create a second row"
+    );
+    assert_eq!(entries[0].url, canonical_official_kit_url());
+
     // Installing the canonical kit triggers lazy migration, then refuses the
     // canonical URL as a duplicate of the just-migrated row — before any
     // network access.
@@ -645,9 +663,112 @@ fn migrates_legacy_row_on_update_before_fetch_and_persists_migration() {
 }
 
 /// When BOTH an exact legacy and an exact canonical official row already
-/// exist, install/update returns a conflict naming both ids and leaves both
-/// rows, both mirrors, and all assets completely untouched — no automatic
-/// merge or deletion. The read-only list simply returns both rows.
+/// exist, install/update of the official kit returns a conflict naming both
+/// ids and leaves both rows, both mirrors, and all assets completely untouched —
+/// no automatic merge or deletion. Unrelated repositories remain usable, and
+/// the read-only list simply returns both rows.
+#[test]
+fn dual_official_rows_do_not_block_unrelated_repository_install_and_update() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remotes_root = tmp.path().join("skill-remotes");
+    let agents_root = tmp.path().join(".agents");
+    let official = |id: &str, url: &str| SkillRemoteDto {
+        id: id.to_string(),
+        name: url.to_string(),
+        url: url.to_string(),
+        branch: None,
+        commit: None,
+        installed_skills: vec![],
+        installed_agents: vec![],
+        installed_workflows: vec![],
+        installed_at: 1,
+        updated_at: 1,
+    };
+    save_registry(
+        &remotes_root,
+        &[
+            official(
+                "archimedes-codes-skills",
+                "https://github.com/archimedes-codes/skills.git",
+            ),
+            official("archimedes-codes-workflows", canonical_official_kit_url()),
+        ],
+    )
+    .unwrap();
+
+    let upstream = tmp.path().join("custom-kit");
+    init_skill_repo(&upstream);
+    let custom_url = format!("file://{}", upstream.display());
+    let custom = install_skill_remote_in(&remotes_root, &agents_root, &custom_url, None)
+        .expect("a dual official pair must not block an unrelated install");
+    assert_eq!(list_skill_remotes_in(&remotes_root).unwrap().len(), 3);
+
+    fs::create_dir_all(upstream.join("skills/beta")).unwrap();
+    fs::write(
+        upstream.join("skills/beta/SKILL.md"),
+        "---\nname: beta\ndescription: Beta\n---\nBeta\n",
+    )
+    .unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "add beta"]);
+    update_skill_remote_in(&remotes_root, &agents_root, &custom.id)
+        .expect("a dual official pair must not block an unrelated update");
+    assert_eq!(list_skill_remotes_in(&remotes_root).unwrap().len(), 3);
+}
+
+#[test]
+fn registry_save_failure_rolls_back_new_workflows_and_allows_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let upstream = tmp.path().join("upstream-kit");
+    let remotes_root = tmp.path().join("skill-remotes");
+    let agents_root = tmp.path().join(".agents");
+    init_skill_repo(&upstream);
+    let remote_url = format!("file://{}", upstream.display());
+    let installed =
+        install_skill_remote_in(&remotes_root, &agents_root, &remote_url, None).unwrap();
+
+    // Add a new workflow and remove an existing one upstream, so the failed
+    // update exercises both new-path rollback and stale-file restoration.
+    fs::create_dir_all(upstream.join("workflows/new-flow")).unwrap();
+    fs::write(
+        upstream.join("workflows/new-flow/workflow.json"),
+        "{\"name\":\"New Flow\"}",
+    )
+    .unwrap();
+    fs::remove_file(upstream.join("workflows/ralph-full/workflow.json")).unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "add new workflow"]);
+    let registry = remotes_root.join("registry.json");
+    let saved = fs::read_to_string(&registry).unwrap();
+    fs::remove_file(&registry).unwrap();
+    fs::create_dir(&registry).unwrap();
+
+    let err = update_skill_remote_in(&remotes_root, &agents_root, &installed.id)
+        .expect_err("the registry save must fail after workflow mutation");
+    assert!(!err.is_empty());
+    assert!(
+        !agents_root.join("workflows/new-flow").exists(),
+        "a failed registry save must roll back the newly written workflow"
+    );
+    assert!(
+        agents_root
+            .join("workflows/ralph-full/workflow.json")
+            .is_file(),
+        "a failed registry save must restore a workflow deleted by stale cleanup"
+    );
+    fs::remove_dir(&registry).unwrap();
+    fs::write(&registry, saved).unwrap();
+
+    let retried = update_skill_remote_in(&remotes_root, &agents_root, &installed.id)
+        .expect("the retry must succeed after the registry save failure is fixed");
+    assert!(retried
+        .installed_workflows
+        .contains(&"new-flow".to_string()));
+    assert!(agents_root
+        .join("workflows/new-flow/workflow.json")
+        .is_file());
+}
+
 #[test]
 fn dual_legacy_and_canonical_official_rows_conflict_without_any_mutation() {
     let tmp = tempfile::tempdir().unwrap();

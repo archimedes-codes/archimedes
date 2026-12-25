@@ -15,10 +15,10 @@ use super::assets::{
     discover_repo_assets, sync_assets_to_agents_dir, sync_workflows_to_agents_dir, RepoAssets,
 };
 use super::registry::{
-    canonicalize_legacy_official_row, derive_remote_name, github_repo_identity, head_short_sha,
-    load_registry, normalize_remote_url, now_millis, owned_by_others, repos_dir, run_git,
-    save_registry, scan_official_kit, slugify_id, validate_branch, OfficialKitIdentity,
-    OfficialKitScan, SkillRemoteDto,
+    canonical_official_url, canonicalize_legacy_official_row, derive_remote_name,
+    github_repo_identity, head_short_sha, load_registry, normalize_remote_url, now_millis,
+    owned_by_others, repos_dir, run_git, save_registry, scan_official_kit, slugify_id,
+    validate_branch, OfficialKitIdentity, OfficialKitScan, SkillRemoteDto,
 };
 use super::SkillRemotesState;
 
@@ -42,19 +42,27 @@ fn remote_identity(url: &str) -> String {
     }
 }
 
-/// Locked install/update preamble: scan the registry for exact official-kit
-/// rows and, when a sole exact LEGACY row exists, canonicalize it in place
-/// (preserving id/branch/commit/timestamps/ownership and re-pointing the
-/// mirror's origin). Returns the (possibly mutated) entries.
-///
-/// When BOTH an exact legacy and an exact canonical official row exist, this
-/// returns a conflict naming both ids and leaves everything untouched — no
-/// automatic merge or deletion. `load_registry`/list never call this; it runs
-/// only on the locked install/update paths before duplicate detection/fetch.
+/// Locked official-kit preamble for an operation on the official kit. A sole
+/// exact legacy row is canonicalized in place; an existing dual pair is
+/// reported only when the requested operation actually targets that kit.
+/// Unrelated repositories must remain installable and updatable.
 fn canonicalize_official_kit_if_needed(
     remotes_root: &Path,
     entries: &mut [SkillRemoteDto],
+    requested_url: Option<&str>,
+    requested_id: Option<&str>,
 ) -> Result<(), String> {
+    let targets_official_kit = requested_url
+        .is_some_and(|url| super::registry::official_kit_identity(url).is_some())
+        || requested_id.is_some_and(|id| {
+            entries.iter().any(|entry| {
+                entry.id == id && super::registry::official_kit_identity(&entry.url).is_some()
+            })
+        });
+    if !targets_official_kit {
+        return Ok(());
+    }
+
     match scan_official_kit(entries) {
         OfficialKitScan::None => Ok(()),
         OfficialKitScan::Sole {
@@ -81,13 +89,13 @@ pub fn install_skill_remote_in(
     raw_url: &str,
     raw_branch: Option<String>,
 ) -> Result<SkillRemoteDto, String> {
-    let url = normalize_remote_url(raw_url)?;
+    let url = canonical_official_url(&normalize_remote_url(raw_url)?);
     let branch = validate_branch(raw_branch)?;
     let mut entries = load_registry(remotes_root)?;
 
-    // Lazy official-kit canonicalization runs BEFORE duplicate detection or
-    // any fetch/clone, on this locked path only.
-    canonicalize_official_kit_if_needed(remotes_root, &mut entries)?;
+    // Canonicalize the requested official URL before duplicate detection, so
+    // entering the legacy spelling cannot create a second official row.
+    canonicalize_official_kit_if_needed(remotes_root, &mut entries, Some(&url), None)?;
 
     let wanted = remote_identity(&url);
     if entries
@@ -153,7 +161,7 @@ pub fn install_skill_remote_in(
     // any workflow write; on a collision the error propagates and no registry
     // row is saved. Skills/agents may already have been synced above (their
     // behavior is unchanged), but the registry stays untouched on failure.
-    let installed_workflows =
+    let workflow_transaction =
         sync_workflows_to_agents_dir(agents_root, &workflows, &[], &other_workflows)?;
 
     let now = now_millis();
@@ -165,12 +173,13 @@ pub fn install_skill_remote_in(
         commit: head_short_sha(&target_dir),
         installed_skills,
         installed_agents,
-        installed_workflows,
+        installed_workflows: workflow_transaction.installed().to_vec(),
         installed_at: now,
         updated_at: now,
     };
     entries.push(entry.clone());
     save_registry(remotes_root, &entries)?;
+    workflow_transaction.commit();
     Ok(entry)
 }
 
@@ -181,10 +190,9 @@ pub fn update_skill_remote_in(
 ) -> Result<SkillRemoteDto, String> {
     let mut entries = load_registry(remotes_root)?;
 
-    // Lazy official-kit canonicalization runs BEFORE the fetch, on this
-    // locked path only. A dual legacy+canonical pair conflicts here and leaves
-    // both rows/mirrors/assets untouched.
-    canonicalize_official_kit_if_needed(remotes_root, &mut entries)?;
+    // Restrict the official-kit conflict/migration to an update of an official
+    // row. A dual pair must not block unrelated custom repositories.
+    canonicalize_official_kit_if_needed(remotes_root, &mut entries, None, Some(id))?;
 
     let idx = entries
         .iter()
@@ -240,7 +248,7 @@ pub fn update_skill_remote_in(
     // On a workflow write/collision error this returns Err BEFORE the registry
     // row is replaced: `entries[idx]` and the on-disk registry keep `prev`,
     // and the mirror clone is left as-is for retry/re-clone.
-    let installed_workflows = sync_workflows_to_agents_dir(
+    let workflow_transaction = sync_workflows_to_agents_dir(
         agents_root,
         &workflows,
         &prev.installed_workflows,
@@ -251,12 +259,13 @@ pub fn update_skill_remote_in(
         commit: head_short_sha(&repo_dir),
         installed_skills,
         installed_agents,
-        installed_workflows,
+        installed_workflows: workflow_transaction.installed().to_vec(),
         updated_at: now_millis(),
         ..prev
     };
     entries[idx] = updated.clone();
     save_registry(remotes_root, &entries)?;
+    workflow_transaction.commit();
     Ok(updated)
 }
 
@@ -285,7 +294,7 @@ pub fn remove_skill_remote_in(
     // Removal uses the same ownership rule as stale cleanup: only slugs this
     // remote previously owned and no other remote owns are deleted, with
     // extra user files in a slug directory preserved.
-    let _ = sync_workflows_to_agents_dir(
+    let workflow_transaction = sync_workflows_to_agents_dir(
         agents_root,
         &[],
         &removed.installed_workflows,
@@ -297,6 +306,7 @@ pub fn remove_skill_remote_in(
         let _ = fs::remove_dir_all(&repo_dir);
     }
     save_registry(remotes_root, &entries)?;
+    workflow_transaction.commit();
     Ok(())
 }
 
