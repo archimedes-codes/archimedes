@@ -511,8 +511,55 @@ impl Db {
     /// `foreign_keys` pragma live, so deleting a session takes its transcript with it —
     /// which is the same thing `delete_session` does explicitly, minus the belt.
     pub fn apply_tombstone(&self, record_id: &str) -> Result<ApplyWrite, DbError> {
+        self.apply_tombstone_with_cells(record_id, None)
+    }
+
+    /// Apply a tombstone with its opened payload cells available for unscoped
+    /// workflow/artifact records whose ids carry no Space component.
+    pub fn apply_tombstone_with_cells(
+        &self,
+        record_id: &str,
+        cells: Option<&[(String, serde_json::Value)]>,
+    ) -> Result<ApplyWrite, DbError> {
+        let kind = match crate::lever::ids::split_record_id(record_id) {
+            Ok(parts) => parts.kind,
+            Err(_) => {
+                let guard = self.conn.lock().expect("db mutex poisoned");
+                return Self::delete_tombstoned_on(&guard, record_id);
+            }
+        };
+        let local_id = match self.local_tombstone_id_with_cells(kind, record_id, cells)? {
+            Some(local_id) => local_id,
+            None => return Ok(ApplyWrite::Parked),
+        };
+        if kind == RecordKind::SpaceConfig {
+            let local_path = crate::lever::ids::split_record_id(&local_id)
+                .ok()
+                .and_then(|parts| parts.components.first().cloned())
+                .unwrap_or(local_id.clone());
+            let guard = self.conn.lock().expect("db mutex poisoned");
+            let changed = guard.execute(
+                "UPDATE spaces SET board_strict = 0, auto_max_steps = NULL, auto_ceiling_usd = NULL WHERE path = ?1",
+                [local_path.clone()],
+            )?;
+            if changed == 0 {
+                return Ok(ApplyWrite::Rejected(
+                    "the Space config tombstone named no local Space".to_string(),
+                ));
+            }
+            return Ok(ApplyWrite::Deleted {
+                record_id: local_id,
+                space_path: Some(local_path),
+            });
+        }
         let guard = self.conn.lock().expect("db mutex poisoned");
-        Self::delete_tombstoned_on(&guard, record_id)
+        Self::delete_tombstoned_on(&guard, &local_id).map(|write| match write {
+            ApplyWrite::Deleted { space_path, .. } => ApplyWrite::Deleted {
+                record_id: local_id,
+                space_path,
+            },
+            other => other,
+        })
     }
 
     /// [`Self::apply_tombstone`] under a connection the caller ALREADY holds.
@@ -645,6 +692,12 @@ fn tombstone_key(
         RecordKind::TaskArtifact => "task_artifacts",
         RecordKind::WorkflowAction => "workflow_actions",
         RecordKind::WorkflowEdge => "workflow_edges",
+        RecordKind::SpaceConfig => {
+            return Err(
+                "SpaceConfig tombstones reset policy fields and are handled by apply_tombstone"
+                    .to_string(),
+            )
+        }
     };
     let named = |index: usize| -> Result<String, String> {
         parts
@@ -760,6 +813,12 @@ fn tombstone_key(
         ),
         RecordKind::WorkflowAction | RecordKind::WorkflowEdge => {
             ("id = ?1".to_string(), vec![named(1)?])
+        }
+        RecordKind::SpaceConfig => {
+            return Err(
+                "SpaceConfig tombstones reset policy fields and are handled by apply_tombstone"
+                    .to_string(),
+            )
         }
     };
     Ok(ParkKey {

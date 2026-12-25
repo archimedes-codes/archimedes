@@ -90,6 +90,7 @@ pub mod enrol;
 // `PUT /v1/sync/vault` + the vault key's one journey, and the TRIGGER is "run a pass now"
 // — and the re-export below keeps `commands::lever::lever_sync_now` the path `lib.rs`'s
 // `generate_handler!` names, which is what `scripts/check-commands.sh` extracts on.
+pub mod space_links;
 pub mod sync;
 
 // THE TRANSPORT BOUNDARY, as its own file: "may this deployment be handed a one-use

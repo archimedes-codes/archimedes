@@ -30,8 +30,8 @@ use crate::storage::{ApplyWrite, Db, LeverDirtyEntry};
 use super::apply::{apply_pulled_version_checked, is_synced_kind};
 use super::batch::{PushBatch, SealedRecord, DEFAULT_PUSH_BUDGET};
 use super::cursor::{Page, PullSummary, DEFAULT_PULL_LIMIT_BYTES};
-use super::dirty_cells::validated_tombstone_parts;
 use super::events::{merge_cycle_event, DrainParkOutcome, LeverSyncApplied};
+use super::push::{seal_row_for_push, seal_tombstone_for_push, SealOutcome};
 use super::seal::{fresh_nonce, open_payload, CorpusRow, SealError};
 use super::walk;
 use super::{into_push_records, now_millis, SyncError, CORPUS_PAGE_ROWS};
@@ -101,29 +101,6 @@ impl SyncCycle {
     pub fn merge_applied_event(&mut self, event: LeverSyncApplied) {
         merge_cycle_event(self, event);
     }
-}
-
-/// What sealing ONE dirty row for the push answered — and THE REASON IS THE POINT, because
-/// the two failures are different facts and a caller that cannot tell them apart destroys a
-/// local edit.
-///
-/// ⚠ **THE OLD SHAPE WAS A BARE `Option<SealedRecord>`, and its `None` meant two things at
-/// once**: "the local row is gone" and "this build could not read or seal the row". The
-/// caller cleared the marker on BOTH, so a row the corpus read failed to reach left the
-/// durable queue with no record ever sent — and `lever_dirty` has no re-entry path, lever
-/// has no delete verb and no GC, so the edit was gone with no server-side repair either.
-#[derive(Debug)]
-pub(super) enum SealOutcome {
-    /// The row was read and sealed; the record is ready to push.
-    Sealed(SealedRecord),
-    /// ⚠ **THE LOCAL ROW DOES NOT EXIST**, so the marker names a row nothing can push and
-    /// its edit is spent. The ONLY answer a cycle may acknowledge, counted as
-    /// [`SyncCycle::gone`] rather than as a push so the loss is visible.
-    RowGone(String),
-    /// ⚠ **THE ROW COULD NOT BE SEALED OR COULD NOT BE REACHED, and the marker STAYS.**
-    /// Carries its reason, because "could not be sealed" with no reason is the sentence this
-    /// defect hid behind.
-    SealFailed(String),
 }
 
 /// THE REFUSAL FOR "THE ROW MAY SIT PAST THIS PAGE", spelled once so all arms say it
@@ -210,14 +187,7 @@ impl<'a> SyncEngine<'a> {
 
     /// Seal ONE corpus row into a wire record.
     pub fn seal_row(&self, row: &CorpusRow) -> Result<SealedRecord, SyncError> {
-        // ONE id, built once, used as both the wire key and the AAD's second half.
-        // Building it twice would be two chances to disagree, and the disagreement is
-        // a record that stores under one id and authenticates under another.
-        let record_id = row.record_id()?;
-        Ok(SealedRecord {
-            record_id: record_id.clone(),
-            payload: row.seal_under(self.user_id, &self.vault_key, &record_id)?,
-        })
+        super::push::seal_row(self.db, self.user_id, &self.vault_key, row)
     }
 
     /// The session-shaped tombstone door, kept because a session delete has one id
@@ -341,6 +311,7 @@ impl<'a> SyncEngine<'a> {
         let mut cycle = SyncCycle::default();
         let drained = self.drain_park_tracked().await?;
         cycle.parked_drained += drained.applied;
+        cycle.deleted += drained.deleted;
         if let Some(event) = drained.applied_event {
             cycle.merge_applied_event(event);
         }
@@ -380,69 +351,37 @@ impl<'a> SyncEngine<'a> {
                     continue;
                 }
                 if entry.deleted {
-                    // A dirty tombstone must name the same row it seals. Validate the
-                    // queue row before constructing the envelope: a malformed id, a
-                    // kind disagreement, a wrong key shape, or an over-bound id is a
-                    // local queue failure. Retain it and count it as failed, matching
-                    // the other unsealable dirty rows; the one-page loop still lets
-                    // valid rows behind it proceed and reach the pull.
-                    let parts = match validated_tombstone_parts(record_id, kind) {
-                        Ok(parts) => parts,
+                    let sealed = match seal_tombstone_for_push(
+                        self.db,
+                        self.user_id,
+                        &self.vault_key,
+                        entry,
+                    ) {
+                        Ok(sealed) => sealed,
                         Err(error) => {
                             crate::agent::debuglog::log(&format!(
-                                "lever: tombstone `{record_id}` has an invalid record id \
-                                 ({error}) — it stays dirty and is retried on the next cycle"
+                                "lever: tombstone `{record_id}` could not be sealed ({error}) — \
+                                 it stays dirty and is retried on the next cycle"
                             ));
                             failed += 1;
                             continue;
                         }
                     };
-                    let borrowed: Vec<&str> = std::iter::once(parts.subject.as_str())
-                        .chain(parts.components.iter().map(String::as_str))
-                        .collect();
-                    let plaintext = serde_json::to_vec(&schema::tombstone(kind, &borrowed))
-                        .map_err(SealError::Json);
-                    match plaintext {
-                        Ok(plaintext) => {
-                            let nonce = fresh_nonce();
-                            let aad = crypto::build_record_aad(self.user_id, record_id);
-                            let payload = crypto::seal(&self.vault_key, &nonce, &aad, &plaintext)
-                                .map_err(SealError::Crypto);
-                            match payload {
-                                Ok(payload) => {
-                                    let sealed = SealedRecord {
-                                        record_id: record_id.clone(),
-                                        payload,
-                                    };
-                                    if let Some((flushed, _kept)) = batch.push(sealed) {
-                                        self.client
-                                            .push_records(&into_push_records(flushed))
-                                            .await?;
-                                    }
-                                    landed.push(entry.clone());
-                                }
-                                Err(error) => {
-                                    crate::agent::debuglog::log(&format!(
-                                        "lever: tombstone `{record_id}` could not be \
-                                         sealed ({error}) — it stays dirty and is retried \
-                                         on the next cycle"
-                                    ));
-                                    failed += 1;
-                                }
-                            }
-                        }
-                        Err(error) => {
-                            crate::agent::debuglog::log(&format!(
-                                "lever: tombstone `{record_id}` could not be sealed \
-                                 ({error}) — it stays dirty and is retried on the next \
-                                 cycle"
-                            ));
-                            failed += 1;
-                        }
+                    if let Some((flushed, _kept)) = batch.push(sealed) {
+                        self.client
+                            .push_records(&into_push_records(flushed))
+                            .await?;
                     }
+                    landed.push(entry.clone());
                     continue;
                 }
-                match self.seal_row_for_push(record_id, kind) {
+                match seal_row_for_push(
+                    self.db,
+                    self.page_rows,
+                    self.user_id,
+                    &self.vault_key,
+                    entry,
+                ) {
                     SealOutcome::Sealed(sealed) => {
                         if let Some((flushed, _kept)) = batch.push(sealed) {
                             self.client
@@ -527,67 +466,6 @@ impl<'a> SyncEngine<'a> {
         cycle.cursor = summary.cursor;
         cycle.pages = summary.pages;
         Ok(cycle)
-    }
-
-    /// Seal ONE dirty row for the push, or say WHY it could not be.
-    ///
-    /// THE ROW IS READ THROUGH THE SAME SIX READ-ALLS THE WALK PAGES ON, so a dirty row
-    /// and a seeded row seal IDENTICALLY — and that identity is the whole claim, because
-    /// a second spelling of the row→record conversion here would be a record id that
-    /// disagrees with the one the walk pushes, which on lever's `(user_id, record_id)`
-    /// primary key is two records for one row.
-    ///
-    /// ⚠ **AND THE FAILURE CARRIES ITS REASON, because the two failures are not the same
-    /// fact and the caller treats them differently.** [`SealOutcome::RowGone`] is a row that
-    /// no longer exists locally, whose edit is therefore spent and whose marker may be
-    /// cleared; [`SealOutcome::SealFailed`] is a row that exists — or whose existence this
-    /// build could not establish — and whose marker MUST NOT be cleared, because
-    /// `lever_dirty` has no re-entry path and lever has no delete verb and no GC. A bare
-    /// `Option` could not say which of the two it was answering, and the caller cleared
-    /// both.
-    fn seal_row_for_push(&self, record_id: &str, kind: RecordKind) -> SealOutcome {
-        let parts = match ids::split_record_id(record_id) {
-            Ok(parts) => parts,
-            Err(error) => {
-                return SealOutcome::SealFailed(format!("the record id is malformed ({error})"));
-            }
-        };
-        let cells = match self.cells_for(kind, &parts) {
-            Ok(cells) => cells,
-            // ⚠ THE READ FAILED, AND THAT IS NOT THE ROW BEING GONE: a read that could not
-            // run leaves the marker alone, because "the read failed" and "the row was
-            // deleted" are the two facts this distinction exists to keep apart.
-            Err(error) => {
-                return SealOutcome::SealFailed(format!("the corpus read failed ({error})"));
-            }
-        };
-        let Some(cells) = cells else {
-            return SealOutcome::RowGone(
-                "the corpus read answered no row for the record id's key".to_string(),
-            );
-        };
-        let row = super::seal::CorpusRow::of(kind, parts.components.clone(), cells);
-        match self.seal_row(&row) {
-            Ok(sealed) => SealOutcome::Sealed(sealed),
-            Err(error) => SealOutcome::SealFailed(format!("the row would not seal ({error})")),
-        }
-    }
-
-    /// One dirty row's cells, read by its primary key through the reader for its kind.
-    ///
-    /// THE LOOKUP LIVES IN [`super::dirty_cells`], the sibling that owns the
-    /// per-kind read shapes — this method is the engine's thin delegation, and the
-    /// Workflows v2 kinds' direct primary-key reads live there rather than here so
-    /// this file stays under its 764-code-line baseline.
-    ///
-    /// Only the synced kinds reach here — `sync_once` filters legacy coding-session
-    /// rows through `is_synced_kind` before calling `seal_row_for_push`.
-    fn cells_for(
-        &self,
-        kind: RecordKind,
-        parts: &ids::RecordIdParts,
-    ) -> Result<Option<Vec<(String, serde_json::Value)>>, SyncError> {
-        super::dirty_cells::cells_for(self.db, self.page_rows, kind, parts)
     }
 
     /// One sync cycle: push what the caller names as dirty, then pull every page.
@@ -754,6 +632,7 @@ impl<'a> SyncEngine<'a> {
         // fresh page takes — so a drained record lands with the same kind order, the same
         // never-write columns and the same conflict rule as one that arrived today.
         let mut applied = 0usize;
+        let mut deleted = 0usize;
         let mut event = super::events::LeverSyncApplied::default();
         for (record_id, kind, payload) in parked {
             if !super::apply::is_synced_kind(kind) {
@@ -764,6 +643,14 @@ impl<'a> SyncEngine<'a> {
                 continue;
             }
             let attempts = self.db.parked_attempts(&record_id)?.unwrap_or(0);
+            // A record explicitly parked for an unlinked portable Space is waiting
+            // for a user action, not spending transient retry attempts. Its only
+            // re-entry path is this drain because the pull cursor is forward-only.
+            if let Some(key) = self.db.parked_sync_key(&record_id)? {
+                if self.db.local_space_path_for_sync_key(&key)?.is_none() {
+                    continue;
+                }
+            }
             // THE CAP ARM RETIRES AND DOES NOT DELETE: `retire_parked_row` LOGS the
             // record's cap and leaves the row where it is, so the row a parent may still
             // arrive for is the row a later cycle or a re-seed can apply. No bump here —
@@ -795,15 +682,48 @@ impl<'a> SyncEngine<'a> {
                     continue;
                 }
             };
-            let deleted = opened
+            let stored = serde_json::to_string(&kind).unwrap_or_else(|_| "?".to_string());
+            let opened_kind =
+                serde_json::to_string(&opened.kind).unwrap_or_else(|_| "?".to_string());
+            if stored != opened_kind {
+                crate::agent::debuglog::log(&format!(
+                    "lever: parked record `{record_id}` was REFUSED — its `kind` column says \
+                     `{stored}` and the payload it opens says `{opened_kind}`; dropped rather \
+                     than applied under the other kind"
+                ));
+                self.db.drop_parked(&record_id, attempts)?;
+                continue;
+            }
+            let is_tombstone = opened
                 .row
                 .get("deleted")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
-            if deleted {
-                // A tombstone that was parked has nothing to wait for: it is skipped and
-                // cleared, and it never comes back.
-                self.db.clear_parked(&[record_id.as_str()])?;
+            if is_tombstone {
+                let record = crate::lever::client::types::PulledRecord {
+                    record_id: record_id.clone(),
+                    payload: payload.clone(),
+                    version: 1,
+                    updated_at: String::new(),
+                };
+                let applied_record = super::apply::apply_pulled_version_checked(
+                    self.db,
+                    self.user_id,
+                    &self.vault_key,
+                    std::slice::from_ref(&record),
+                    &[],
+                )?;
+                event.space_paths.extend(applied_record.affected_spaces);
+                event.tasks |= applied_record.tasks_changed;
+                event.workflows |= applied_record.workflows_changed;
+                deleted += applied_record.deleted;
+                if applied_record.deleted > 0 {
+                    self.db.clear_parked(&[record_id.as_str()])?;
+                } else if applied_record.skipped > 0 {
+                    self.db.bump_parked_attempts(&record_id)?;
+                } else if applied_record.refused > 0 {
+                    self.db.drop_parked(&record_id, attempts)?;
+                }
                 continue;
             }
             let cells: Vec<(String, serde_json::Value)> = match opened.row.as_object() {
@@ -816,35 +736,27 @@ impl<'a> SyncEngine<'a> {
                     continue;
                 }
             };
-            // ⚠ THE STORED `kind` IS **LOAD-BEARING** AND NOT DECORATION, and this is the
-            // line that makes that a fact rather than a comment. `take_parked` reads the
-            // column and `storage/db/tests/lever_dirty.rs` pins its round-trip, so it was
-            // never write-only at the table — but this drain used to compute `let _ = kind;`
-            // and dispatch on `opened.kind`, which is the trap the finding was about: a
-            // future reader would conclude the column is decoration and stop maintaining it.
-            //
-            // THE TWO KINDS ARE THE SAME VALUE ON EVERY ROW THIS TREE WRITES — `park` takes
-            // the kind and spells it into the column, and `CorpusRow`'s kind is the one the
-            // envelope carries — so the check costs nothing today. What it buys is the row a
-            // FUTURE writer produces by misspelling one of the two: a `task` payload parked
-            // under `session`'s kind would otherwise be applied as a `task` because the
-            // payload said so, writing a card into `tasks` from a row whose own table said
-            // `sessions`.
-            //
-            // THE REFUSAL IS A `drop_parked`, and the reason is bounded rather than
-            // permanent: the disagreement is IN the row, so no parent can ever arrive to fix
-            // it and retrying every cycle is a permanent cost with no path to success. That
-            // is the arm `drop_parked`'s doc already names — "a shape its own writer
-            // refuses" — and the log carries the id and both spellings, never the blob.
+            let cells = match super::apply::remap_cells_for_local_space(
+                self.db,
+                opened.kind,
+                &record_id,
+                &cells,
+            ) {
+                Ok(Some(cells)) => cells,
+                Ok(None) => {
+                    self.db.bump_parked_attempts(&record_id)?;
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
             let stored = serde_json::to_string(&kind).unwrap_or_else(|_| "?".to_string());
             let opened_kind =
                 serde_json::to_string(&opened.kind).unwrap_or_else(|_| "?".to_string());
             if stored != opened_kind {
                 crate::agent::debuglog::log(&format!(
                     "lever: parked record `{record_id}` was REFUSED — its `kind` column says \
-                     `{stored}` and the payload it opens says `{opened_kind}`, so this build \
-                     cannot say which table the row belongs to; dropped rather than applied \
-                     under the other kind"
+                     `{stored}` and the payload it opens says `{opened_kind}`; dropped rather \
+                     than applied under the other kind"
                 ));
                 self.db.drop_parked(&record_id, attempts)?;
                 continue;
@@ -854,25 +766,6 @@ impl<'a> SyncEngine<'a> {
                 RecordKind::WorkflowAction => self.db.apply_workflow_action(&cells),
                 RecordKind::WorkflowEdge => self.db.apply_workflow_edge(&cells),
                 RecordKind::Task | RecordKind::TaskArtifact => {
-                    // THE PARK CARRIES NO WIRE `updated_at`, so the conflict comparison has no
-                    // clock to compare against and the sentinel is the arm
-                    // [`crate::lever::sync::apply::rfc3339_to_epoch_millis`]'s OWN failure arm
-                    // reaches: **`i64::MAX`, "newer than anything", which APPLIES.**
-                    //
-                    // ⚠ AND THE SYMMETRY A COMMENT HERE USED TO CLAIM **DOES NOT EXIST**. It
-                    // read "`i64::MIN` … reached by not having a stamp at all", which is the
-                    // opposite of what `i64::MIN` means to the comparison every writer in this
-                    // file makes — `pulled < local` (`storage/db/lever_apply.rs`, both the
-                    // `task` and the `task_artifact` arm). `i64::MIN` reads as INFINITELY OLD,
-                    // so it loses to EVERY local stamp ever written: the record is reported as
-                    // a CONFLICT, the local row is marked dirty and pushed back out, and the
-                    // queue never drains. A reader following that sentence would reintroduce
-                    // exactly the stuck-queue outcome this repo's plan forbids, which is why
-                    // the sentinel is named here and the reason is spelled at both ends.
-                    //
-                    // `i64::MAX` is bounded in a way `i64::MIN` is not: it applies the record,
-                    // which is one wrong write the next pull can repair, rather than a record
-                    // that conflicts forever.
                     let conflict_clock = i64::MAX;
                     if opened.kind == RecordKind::Task {
                         self.db.apply_task(&cells, conflict_clock)
@@ -880,8 +773,7 @@ impl<'a> SyncEngine<'a> {
                         self.db.apply_task_artifact(&cells, conflict_clock)
                     }
                 }
-                // LEGACY KINDS ARE UNREACHABLE HERE: the loop's head filters them through
-                // `is_synced_kind` before the blob is re-opened.
+                RecordKind::SpaceConfig => self.db.apply_space_config(&cells),
                 kind @ (RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage) => {
                     Err(crate::storage::DbError::Sqlite(
                         rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(
@@ -901,25 +793,11 @@ impl<'a> SyncEngine<'a> {
                     // The local row won; the parked copy is spent.
                     self.db.clear_parked(&[record_id.as_str()])?;
                 }
-                // ⚠ THE ROW THE PARKED RECORD NAMED IS GONE LOCALLY, so the parked copy is
-                // SPENT rather than parked: there is no row to write into and waiting for a
-                // parent again can never succeed. Cleared, which is what a `RowGone` answer
-                // means everywhere else in this file.
-                // A delete can change the UI even though the drain's public count tracks only
-                // written rows. Record it for the event without changing `applied`.
                 Ok(ApplyWrite::Deleted { .. }) => {
                     event.note_change(self.db, opened.kind, Some(&cells), None, Some(&record_id));
                     self.db.clear_parked(&[record_id.as_str()])?;
                 }
                 Ok(ApplyWrite::Parked) => {
-                    // STILL no parent. One more attempt, and the row stays.
-                    //
-                    // ⚠ THE ID IS NO LONGER COLLECTED, and the reason is that the count below
-                    // is "how many rows APPLIED" rather than "how many are still waiting", so a
-                    // vector of the waiting ones had no reader. `bump_parked_attempts` is the
-                    // whole of this arm: the row stays parked, its attempt count moves, and the
-                    // cap retires it from the re-open set once it reaches
-                    // [`crate::storage::PARK_ATTEMPT_CAP`].
                     self.db.bump_parked_attempts(&record_id)?;
                 }
                 Ok(ApplyWrite::Rejected(reason)) => {
@@ -928,18 +806,12 @@ impl<'a> SyncEngine<'a> {
                     ));
                     self.db.drop_parked(&record_id, attempts)?;
                 }
-                // ⚠ A TRANSIENT WRITE FAILURE RETAINS THE ROW AND BUOYS ITS COUNT — and
-                // the old shape's `drop_parked` here was permanent loss on a transient
-                // fault: disk full and SQLITE_BUSY are not facts about the record, the
-                // write can succeed next cycle, and the pull cursor has already passed
-                // it, so this row was the ONLY local copy. The bump is what makes the
-                // cap reachable, so a row whose write fails EVERY cycle still retires
-                // at the cap instead of re-opening forever — the pairing retention owes.
                 Err(error) => {
-                    crate::agent::debuglog::log(&format!("lever: parked record `{record_id}` could not be written ({error}) — RETAINED and re-tried next cycle: a write failure is not a fact about the record, and the pull cursor has passed it, so this row is the only local copy"));
+                    crate::agent::debuglog::log(&format!("lever: parked record `{record_id}` could not be written ({error}) — RETAINED and re-tried next cycle"));
                     self.db.bump_parked_attempts(&record_id)?;
                 }
             }
+            continue;
         }
         // ⚠ **THE COUNT IS THE ROWS THAT APPLIED, AND NOT THE ROWS STILL WAITING FOR A
         // PARENT** — and the difference is a finding of its own, because the old shape
@@ -957,7 +829,9 @@ impl<'a> SyncEngine<'a> {
         // cleared because its local row is gone is not an application either, and it is not
         // counted here: the count is the `Written` arm and nothing else.
         outcome.applied = applied;
-        outcome.applied_event = (outcome.applied > 0 || event.has_changes()).then_some(event);
+        outcome.deleted = deleted;
+        outcome.applied_event =
+            (outcome.applied > 0 || outcome.deleted > 0 || event.has_changes()).then_some(event);
         Ok(outcome)
     }
 

@@ -15,6 +15,8 @@
 
 use rusqlite::params;
 
+use crate::lever::schema::RecordKind;
+
 use super::rows::{
     stage_row_from, task_number_row_from, task_row_from, task_session_row_from, StageWithTasks,
     TaskCardView, STAGE_COLUMNS, TASK_COLUMNS, TASK_SESSION_COLUMNS,
@@ -515,10 +517,14 @@ impl Db {
     /// `set_space_trusted` draws).
     pub fn set_board_strict(&self, space_path: &str, strict: bool) -> Result<bool, DbError> {
         let key = space_key(space_path).unwrap_or_else(|| space_path.to_string());
-        let n = self.conn.lock().expect("db mutex poisoned").execute(
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let n = guard.execute(
             "UPDATE spaces SET board_strict = ?2 WHERE path = ?1",
             params![key, strict],
         )?;
+        if n > 0 {
+            self.mark_space_config_dirty_in(&guard, &key)?;
+        }
         Ok(n > 0)
     }
 
@@ -537,6 +543,24 @@ impl Db {
     ///
     /// A `bool`, not a row type, and `DbError` rather than `BoardError`: the flag is
     /// per-Space data on `spaces`, and the row may legitimately be absent.
+    /// Mark the portable Space policy after one of its three fields changes.
+    pub(crate) fn mark_space_config_dirty_in(
+        &self,
+        conn: &rusqlite::Connection,
+        space_path: &str,
+    ) -> Result<(), DbError> {
+        let record = crate::lever::ids::record_id(RecordKind::SpaceConfig, &["", space_path])
+            .map_err(|error| {
+                DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+            })?;
+        let marker =
+            super::lever_dirty::LeverMarker::in_space(&record, RecordKind::SpaceConfig, space_path);
+        Self::mark_dirty_in(conn, &marker).map_err(|error| match error {
+            BoardError::Sqlite(error) => DbError::Sqlite(error),
+            other => DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(other))),
+        })
+    }
+
     pub fn board_strict(&self, space_path: &str) -> Result<bool, DbError> {
         let key = space_key(space_path).unwrap_or_else(|| space_path.to_string());
         let guard = self.conn.lock().expect("db mutex poisoned");

@@ -576,6 +576,9 @@ const TAURI_PUBLIC_API = [
   // `invoke("lever_sync_now")` inside it is what `scripts/check-commands.sh` counts as that
   // command's consumer.
   "leverSyncNow",
+  "leverListSpaceLinks",
+  "leverSetSpaceSyncKey",
+  "SpaceSyncLink",
   "listKnownProviders",
   "listModels",
   "listSessions",
@@ -936,6 +939,8 @@ const TAURI_RUNTIME_API = [
   // list AND `TAURI_PUBLIC_API`. No type name enters this list with it: `LeverSyncOutcome`
   // and `LeverSyncErrorKind` are TYPE-ONLY and live in `TAURI_PUBLIC_API` alone.
   "leverSyncNow",
+  "leverListSpaceLinks",
+  "leverSetSpaceSyncKey",
   "linkSession",
   "listAgentDefinitionReports",
   "listAgentDefinitionsForSpace",
@@ -1829,7 +1834,11 @@ describe("the scanner actually reads the tree", () => {
     // rebase onto the total-sync commit and 98/96 is what it reported.
     // And 98 -> 99 for `src/store/transcriptPins.test.ts` (mocking the barrel with
     // `vi.importActual` to verify live tenant sessions survive `releaseUnseenTranscripts`).
-    expect(mockers).toHaveLength(99);
+    // And 99 -> 100 for `src/components/settings/SpaceSyncLinksCard.test.tsx`, which
+    // mocks the two space-link wrappers by path but deliberately uses a wholesale
+    // replacement rather than spreading `vi.importActual`; the total therefore rises
+    // while the spreading count stays at 97.
+    expect(mockers).toHaveLength(100);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),

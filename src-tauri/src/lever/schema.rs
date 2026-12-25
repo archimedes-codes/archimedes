@@ -26,11 +26,11 @@ pub const PAYLOAD_SCHEMA_VERSION: u8 = 1;
 
 /// The one discriminator the envelope carries, and the kinds ADR 0147 §2's
 /// table tabulates (plus the §2 addendum's `workflow_action` / `workflow_edge`
-/// rows).
+/// rows and Task 121's portable `space_config` row).
 ///
 /// `rename_all = "snake_case"` is the wire form: `"session"`, `"message"`,
 /// `"native_message"`, `"task"`, `"task_artifact"`, `"stage"`,
-/// `"workflow_action"`, `"workflow_edge"`. It is the same strings the record-id
+/// `"workflow_action"`, `"workflow_edge"`, `"space_config"`. It is the same strings the record-id
 /// convention leads with, which is why the two conventions cannot drift into
 /// disagreeing about what a kind IS — one enum, two uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +44,7 @@ pub enum RecordKind {
     Stage,
     WorkflowAction,
     WorkflowEdge,
+    SpaceConfig,
 }
 
 /// The envelope every sealed payload carries. `v` is FIRST in the serialised
@@ -150,7 +151,8 @@ fn tombstone_session_id<'a>(kind: RecordKind, parts: &'a [&'a str]) -> &'a str {
         | RecordKind::TaskArtifact
         | RecordKind::Stage
         | RecordKind::WorkflowAction
-        | RecordKind::WorkflowEdge => "",
+        | RecordKind::WorkflowEdge
+        | RecordKind::SpaceConfig => "",
     }
 }
 
@@ -217,6 +219,7 @@ mod tests {
             (RecordKind::Stage, "\"stage\""),
             (RecordKind::WorkflowAction, "\"workflow_action\""),
             (RecordKind::WorkflowEdge, "\"workflow_edge\""),
+            (RecordKind::SpaceConfig, "\"space_config\""),
         ];
         for (kind, spelling) in expected {
             let raw = serde_json::to_string(&kind).expect("a kind serialises");
@@ -349,6 +352,11 @@ mod tests {
             (
                 RecordKind::WorkflowEdge,
                 &["", "edg_11111111-2222-4333-8444-555555555555"],
+                "",
+            ),
+            (
+                RecordKind::SpaceConfig,
+                &["", "git:example.com/team/shared"],
                 "",
             ),
         ];

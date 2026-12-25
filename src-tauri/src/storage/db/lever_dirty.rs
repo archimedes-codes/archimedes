@@ -24,7 +24,7 @@
 //! shared resource; the in-repo worked example is `messages.rs`'s
 //! `record_messages_batch`).
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use archimedes_codes_harness::clock::now_ms;
 use archimedes_codes_harness::debuglog;
@@ -49,25 +49,23 @@ use super::{BoardError, Db, DbError};
 /// old live-marker meaning, and the latter is the exact version those rows can be
 /// acknowledged with. Every later local write or delete increments the revision.
 pub(super) fn init_schema(conn: &rusqlite::Connection) -> Result<(), DbError> {
-    let has_deleted: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('lever_dirty') WHERE name = 'deleted'",
-        [],
-        |row| row.get(0),
-    )?;
-    if has_deleted == 0 {
-        conn.execute_batch(
-            "ALTER TABLE lever_dirty ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0",
+    super::space_sync::init_schema(conn)?;
+    for (table, column, declaration) in [
+        ("lever_dirty", "deleted", "INTEGER NOT NULL DEFAULT 0"),
+        ("lever_dirty", "revision", "INTEGER NOT NULL DEFAULT 0"),
+        ("lever_dirty", "space_path", "TEXT"),
+        ("lever_parked", "space_sync_key", "TEXT"),
+    ] {
+        let present: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+            params![table, column],
+            |row| row.get(0),
         )?;
-    }
-    let has_revision: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('lever_dirty') WHERE name = 'revision'",
-        [],
-        |row| row.get(0),
-    )?;
-    if has_revision == 0 {
-        conn.execute_batch(
-            "ALTER TABLE lever_dirty ADD COLUMN revision INTEGER NOT NULL DEFAULT 0",
-        )?;
+        if present == 0 {
+            conn.execute_batch(&format!(
+                "ALTER TABLE {table} ADD COLUMN {column} {declaration}"
+            ))?;
+        }
     }
     // Existing rows keep revision 0, which is a valid exact version. Every local
     // write or delete below increments it, so an acknowledgement captured before
@@ -101,6 +99,10 @@ pub struct LeverDirtyEntry {
     /// delete increments it; acknowledging an older version cannot clear a newer
     /// marker. Rows from before this column existed start at revision 0.
     pub revision: i64,
+    /// The local parent Space path, when the writer knew it. Workflow rows and
+    /// artifacts do not carry that path in their record id, so deletes need this
+    /// metadata to produce a portable tombstone after the row is gone.
+    pub space_path: Option<String>,
 }
 
 /// What went wrong reading a [`RecordKind`] back off a row this unit wrote.
@@ -138,6 +140,7 @@ pub enum RecordKindError {
 /// and cannot be marked either (the marker would name a record nothing can build),
 /// so the writer parks the SEALED blob and logs, and the row is a row a human can
 /// see instead of an edit that vanished.
+#[derive(Debug, Clone)]
 pub struct LeverMarker<'a> {
     /// The record id, as ADR 0147 §2 spells it.
     pub record: &'a str,
@@ -147,6 +150,8 @@ pub struct LeverMarker<'a> {
     pub sealed: &'a str,
     /// Why the blob is parked, for the log line.
     pub reason: &'a str,
+    /// The local parent Space path, when the writer knew it.
+    pub space_path: Option<&'a str>,
 }
 
 impl<'a> LeverMarker<'a> {
@@ -158,6 +163,7 @@ impl<'a> LeverMarker<'a> {
             kind,
             sealed: "",
             reason: "",
+            space_path: None,
         }
     }
 
@@ -170,6 +176,17 @@ impl<'a> LeverMarker<'a> {
             kind,
             sealed,
             reason,
+            space_path: None,
+        }
+    }
+
+    /// A marker with the local parent Space path. This is needed for rows whose
+    /// record id does not itself contain a Space scope, notably workflow rows and
+    /// task artifacts.
+    pub fn in_space(record: &'a str, kind: RecordKind, space_path: &'a str) -> Self {
+        Self {
+            space_path: Some(space_path),
+            ..Self::of(record, kind)
         }
     }
 }
@@ -410,14 +427,15 @@ impl Db {
             .map_err(|_| BoardError::Sqlite(kind_error(marker.kind)))?;
         conn.execute(
             "INSERT INTO lever_dirty \
-             (record_id, kind, marked_at, deleted, revision) \
-             VALUES (?1, ?2, ?3, 0, 1) \
+             (record_id, kind, marked_at, deleted, revision, space_path) \
+             VALUES (?1, ?2, ?3, 0, 1, ?4) \
              ON CONFLICT(record_id) DO UPDATE SET \
                kind = excluded.kind, \
                marked_at = excluded.marked_at, \
                deleted = 0, \
+               space_path = excluded.space_path, \
                revision = lever_dirty.revision + 1",
-            params![marker.record, spelled, now_ms()],
+            params![marker.record, spelled, now_ms(), marker.space_path],
         )?;
         Ok(())
     }
@@ -439,14 +457,15 @@ impl Db {
             .map_err(|_| BoardError::Sqlite(kind_error(marker.kind)))?;
         conn.execute(
             "INSERT INTO lever_dirty \
-             (record_id, kind, marked_at, deleted, revision) \
-             VALUES (?1, ?2, ?3, 1, 1) \
+             (record_id, kind, marked_at, deleted, revision, space_path) \
+             VALUES (?1, ?2, ?3, 1, 1, ?4) \
              ON CONFLICT(record_id) DO UPDATE SET \
                kind = excluded.kind, \
                marked_at = excluded.marked_at, \
                deleted = 1, \
+               space_path = excluded.space_path, \
                revision = lever_dirty.revision + 1",
-            params![marker.record, spelled, now_ms()],
+            params![marker.record, spelled, now_ms(), marker.space_path],
         )?;
         Ok(())
     }
@@ -464,13 +483,127 @@ impl Db {
     }
 }
 
-/// A `kind` cell this unit cannot read back, as a [`DbError`].
-///
-/// THE CARRIER IS `ToSqlConversionFailure`, which is this unit's own precedent for a
-/// boxed error (`advise.rs:499`) and the one `rusqlite::Error` variant that holds one:
-/// `DbError` stays three-variant and no `From` impl is added for it here. The boxed
-/// error is [`RecordKindError`], so the sentence a caller reads names the spelling
-/// that failed — which is the whole diagnosis.
+impl Db {
+    /// Re-mark every live corpus row belonging to one Space after its portable
+    /// link is established or changed. The markers retain raw local ids; the
+    /// push module performs the wire conversion.
+    pub(super) fn remark_space_rows_on(
+        conn: &rusqlite::Connection,
+        space_path: &str,
+    ) -> Result<(), DbError> {
+        let tx = conn.unchecked_transaction()?;
+        let mut stage = tx.prepare("SELECT slug FROM stages WHERE space_path = ?1")?;
+        let slugs = stage
+            .query_map([space_path], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stage);
+        for slug in slugs {
+            let raw = crate::storage::stage_record_id(space_path, &slug).map_err(|error| {
+                DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+            })?;
+            Self::mark_dirty_in(
+                &tx,
+                &LeverMarker::in_space(&raw, RecordKind::Stage, space_path),
+            )
+            .map_err(|error| match error {
+                BoardError::Sqlite(error) => DbError::Sqlite(error),
+                other => DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(other))),
+            })?;
+        }
+
+        let mut task = tx.prepare("SELECT id FROM tasks WHERE space_path = ?1")?;
+        let task_ids = task
+            .query_map([space_path], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(task);
+        for id in task_ids {
+            let raw = crate::storage::task_record_id(space_path, &id).map_err(|error| {
+                DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+            })?;
+            Self::mark_dirty_in(
+                &tx,
+                &LeverMarker::in_space(&raw, RecordKind::Task, space_path),
+            )
+            .map_err(|error| match error {
+                BoardError::Sqlite(error) => DbError::Sqlite(error),
+                other => DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(other))),
+            })?;
+            let mut artifact = tx.prepare("SELECT key FROM task_artifacts WHERE task_id = ?1")?;
+            let keys = artifact
+                .query_map([&id], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(artifact);
+            for key in keys {
+                let raw = crate::storage::artifact_record_id(&id, &key).map_err(|error| {
+                    DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+                })?;
+                Self::mark_dirty_in(
+                    &tx,
+                    &LeverMarker::in_space(&raw, RecordKind::TaskArtifact, space_path),
+                )
+                .map_err(|error| match error {
+                    BoardError::Sqlite(error) => DbError::Sqlite(error),
+                    other => {
+                        DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(other)))
+                    }
+                })?;
+            }
+        }
+
+        let mut action = tx.prepare("SELECT id FROM workflow_actions WHERE space_path = ?1")?;
+        let action_ids = action
+            .query_map([space_path], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(action);
+        for id in action_ids {
+            let raw = crate::storage::workflow_action_record_id(&id).map_err(|error| {
+                DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+            })?;
+            Self::mark_dirty_in(
+                &tx,
+                &LeverMarker::in_space(&raw, RecordKind::WorkflowAction, space_path),
+            )
+            .map_err(|error| match error {
+                BoardError::Sqlite(error) => DbError::Sqlite(error),
+                other => DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(other))),
+            })?;
+        }
+        let mut edge = tx.prepare("SELECT id FROM workflow_edges WHERE space_path = ?1")?;
+        let edge_ids = edge
+            .query_map([space_path], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(edge);
+        for id in edge_ids {
+            let raw = crate::storage::workflow_edge_record_id(&id).map_err(|error| {
+                DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+            })?;
+            Self::mark_dirty_in(
+                &tx,
+                &LeverMarker::in_space(&raw, RecordKind::WorkflowEdge, space_path),
+            )
+            .map_err(|error| match error {
+                BoardError::Sqlite(error) => DbError::Sqlite(error),
+                other => DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(other))),
+            })?;
+        }
+
+        let raw = crate::lever::ids::record_id(RecordKind::SpaceConfig, &["", space_path])
+            .map_err(|error| {
+                DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+            })?;
+        Self::mark_dirty_in(
+            &tx,
+            &LeverMarker::in_space(&raw, RecordKind::SpaceConfig, space_path),
+        )
+        .map_err(|error| match error {
+            BoardError::Sqlite(error) => DbError::Sqlite(error),
+            other => DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(other))),
+        })?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
 fn unparseable(spelled: &str) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(RecordKindError::Unparseable(
         spelled.to_string(),
@@ -493,7 +626,7 @@ fn read_dirty_entries_page(
     page: i64,
 ) -> Result<Vec<LeverDirtyEntry>, DbError> {
     let mut stmt = conn.prepare(
-        "SELECT record_id, kind, deleted, revision FROM lever_dirty
+        "SELECT record_id, kind, deleted, revision, space_path FROM lever_dirty
          ORDER BY marked_at ASC, record_id ASC LIMIT ?1",
     )?;
     let rows = stmt
@@ -507,11 +640,13 @@ fn read_dirty_entries_page(
             };
             let deleted: i64 = row.get(2)?;
             let revision: i64 = row.get(3)?;
+            let space_path: Option<String> = row.get(4)?;
             Ok(LeverDirtyEntry {
                 record_id,
                 kind,
                 deleted: deleted != 0,
                 revision,
+                space_path,
             })
         })?
         .collect::<Result<Vec<LeverDirtyEntry>, _>>()?;
@@ -569,6 +704,20 @@ impl Db {
         payload: &str,
         reason: &str,
     ) -> Result<(), DbError> {
+        self.park_with_sync_key(record_id, kind, payload, reason, None)
+    }
+
+    /// Park with the portable Space identity already known by the caller. The key
+    /// is metadata, not payload: it lets a later link reset retries for this exact
+    /// record without decrypting the sealed blob or guessing from its record id.
+    pub fn park_with_sync_key(
+        &self,
+        record_id: &str,
+        kind: RecordKind,
+        payload: &str,
+        reason: &str,
+        sync_key: Option<&str>,
+    ) -> Result<(), DbError> {
         let spelled =
             serde_json::to_string(&kind).map_err(|_| DbError::Sqlite(unspellable(&kind)))?;
         debuglog::log(&format!(
@@ -576,7 +725,7 @@ impl Db {
             serde_json::to_string(&kind).unwrap_or_else(|_| "?".to_string())
         ));
         let guard = self.conn.lock().expect("db mutex poisoned");
-        Self::park_on(&guard, record_id, &spelled, payload)
+        Self::park_on_with_sync_key(&guard, record_id, &spelled, payload, sync_key)
     }
 
     /// [`Self::park`] under a connection the caller holds.
@@ -586,25 +735,31 @@ impl Db {
         spelled_kind: &str,
         payload: &str,
     ) -> Result<(), DbError> {
+        Self::park_on_with_sync_key(conn, record_id, spelled_kind, payload, None)
+    }
+
+    /// The connection-held form with optional portable Space metadata.
+    pub fn park_on_with_sync_key(
+        conn: &rusqlite::Connection,
+        record_id: &str,
+        spelled_kind: &str,
+        payload: &str,
+        sync_key: Option<&str>,
+    ) -> Result<(), DbError> {
         conn.execute(
-            "INSERT INTO lever_parked (record_id, kind, payload, parked_at, attempts)
-             VALUES (?1, ?2, ?3, ?4, 1)
+            "INSERT INTO lever_parked
+               (record_id, kind, payload, parked_at, attempts, space_sync_key)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5)
              ON CONFLICT(record_id) DO UPDATE SET
                kind = excluded.kind,
                payload = excluded.payload,
                parked_at = excluded.parked_at,
-               -- ⚠ A DIFFERENT PAYLOAD IS SOMETHING LEARNED AND GETS A FRESH BUDGET. A
-               -- same-revision replay writes the IDENTICAL payload back, and that stays
-               -- the no-op the constant's rule names: `attempts` does not move. But a
-               -- pull can also hand over a NEWER revision of the same record id, and
-               -- keeping the stale count then meant a row already at the cap discarded
-               -- its replacement unread on the next re-open. Reset to 1 — a park's own
-               -- first attempt — exactly where the payload differs.
+               space_sync_key = COALESCE(excluded.space_sync_key, lever_parked.space_sync_key),
                attempts = CASE
                  WHEN lever_parked.payload = excluded.payload THEN lever_parked.attempts
                  ELSE 1
                END",
-            params![record_id, spelled_kind, payload, now_ms()],
+            params![record_id, spelled_kind, payload, now_ms(), sync_key],
         )?;
         Ok(())
     }
@@ -646,6 +801,20 @@ impl Db {
             })?
             .collect::<Result<Vec<ParkedRow>, _>>()?;
         Ok(rows)
+    }
+
+    /// The portable Space key stored for one parked record, if it was known when
+    /// the record was parked. The key is metadata and never needs payload decryption.
+    pub fn parked_sync_key(&self, record_id: &str) -> Result<Option<String>, DbError> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let found = guard
+            .query_row(
+                "SELECT space_sync_key FROM lever_parked WHERE record_id = ?1",
+                [record_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?;
+        Ok(found.flatten())
     }
 
     /// The `attempts` count for one parked row, or `None` when it is not parked.

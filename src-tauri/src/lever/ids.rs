@@ -223,6 +223,7 @@ fn kind_as_str(kind: RecordKind) -> &'static str {
         RecordKind::Stage => "stage",
         RecordKind::WorkflowAction => "workflow_action",
         RecordKind::WorkflowEdge => "workflow_edge",
+        RecordKind::SpaceConfig => "space_config",
     }
 }
 
@@ -238,6 +239,7 @@ fn kind_from_str(s: &str) -> Option<RecordKind> {
         "stage" => Some(RecordKind::Stage),
         "workflow_action" => Some(RecordKind::WorkflowAction),
         "workflow_edge" => Some(RecordKind::WorkflowEdge),
+        "space_config" => Some(RecordKind::SpaceConfig),
         _ => None,
     }
 }
@@ -332,6 +334,12 @@ mod tests {
             &["", "edg_11111111-2222-4333-8444-555555555555"],
             "",
             &["edg_11111111-2222-4333-8444-555555555555"],
+        ),
+        (
+            RecordKind::SpaceConfig,
+            &["", "git:example.com/team/shared"],
+            "",
+            &["git:example.com/team/shared"],
         ),
     ];
 
@@ -735,6 +743,7 @@ mod tests {
             RecordKind::Stage,
             RecordKind::WorkflowAction,
             RecordKind::WorkflowEdge,
+            RecordKind::SpaceConfig,
         ] {
             let via_serde = serde_json::to_string(&kind).expect("a kind serialises");
             assert_eq!(

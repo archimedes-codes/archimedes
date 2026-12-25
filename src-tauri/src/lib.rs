@@ -8,7 +8,7 @@ pub mod agent;
 // with ZERO edits — the same Step A.2 mechanism `agent/mod.rs` uses. `roots`
 // stays crate-internal on BOTH sides (its only two callers moved with it), so it
 // is absent here exactly as it was `pub(crate)` before.
-pub use agent::agents;
+pub use agent::{agents, skills};
 pub mod attention;
 pub mod commands;
 // Task 4 (godfile decomposition): `ProductionWorkerFactory` moved to
@@ -27,7 +27,6 @@ pub mod linux_env;
 pub mod lever;
 pub mod navigation_guard;
 pub mod open;
-pub use agent::skills;
 pub mod storage;
 #[doc(hidden)]
 pub mod test_support;
@@ -891,6 +890,8 @@ pub fn run() {
             // and a `pub use` does not carry either. `commands/lever.rs` re-exports the
             // command for CALLERS; this line has to name the declaring module.
             commands::lever::sync::lever_sync_now,
+            commands::lever::space_links::lever_list_space_links,
+            commands::lever::space_links::lever_set_space_sync_key,
             commands::open::external_open,
             commands::window_state::get_window_state,
             commands::window_state::raise_attention_window,

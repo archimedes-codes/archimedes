@@ -512,7 +512,7 @@ impl Db {
         // THE SYNC MARKER, under the same guard as the write: a local edge write has
         // to reach the dirty queue so a second device receives it. An over-bound id
         // is not a local failure — the row SAVED.
-        mark_workflow_edge_dirty_in(&guard, &edge_id)?;
+        mark_workflow_edge_dirty_in(&guard, &edge_id, space_path)?;
 
         let row = guard.query_row(
             &format!("SELECT {EDGE_SELECT} FROM workflow_edges WHERE id = ?1"),
@@ -594,7 +594,7 @@ impl Db {
         }
 
         // THE SYNC MARKER, under the same guard as the write.
-        mark_workflow_edge_dirty_in(&guard, edge_id)?;
+        mark_workflow_edge_dirty_in(&guard, edge_id, space_path)?;
 
         let row = guard.query_row(
             &format!("SELECT {EDGE_SELECT} FROM workflow_edges WHERE id = ?1"),
@@ -631,7 +631,7 @@ impl Db {
         )?;
         // A no-op delete must not publish a global tombstone for another Space's row.
         if deleted_edges > 0 {
-            mark_workflow_edge_tombstone_in(&guard, edge_id)?;
+            mark_workflow_edge_tombstone_in(&guard, edge_id, space_path)?;
         }
         if let Some((kind, src_id)) = source {
             if kind == "stage" {
@@ -671,7 +671,7 @@ impl Db {
             action_row_from,
         )?;
         // THE SYNC MARKER, under the same guard as the write.
-        mark_workflow_action_dirty_in(&guard, &id)?;
+        mark_workflow_action_dirty_in(&guard, &id, space_path)?;
         Ok(row)
     }
 
@@ -712,7 +712,7 @@ impl Db {
             params![new_label, new_config, space_path, action_id],
         )?;
         // THE SYNC MARKER, under the same guard as the write.
-        mark_workflow_action_dirty_in(&guard, action_id)?;
+        mark_workflow_action_dirty_in(&guard, action_id, space_path)?;
         let row = guard.query_row(
             &format!("SELECT {ACTION_SELECT} FROM workflow_actions WHERE id = ?1"),
             params![action_id],
@@ -769,9 +769,9 @@ impl Db {
         // THE TOMBSTONE MARKERS, under the same transaction: the action AND every edge
         // the cascade removed are deleted records, and each needs its own ADR 0150
         // tombstone on the next cycle. A no-op delete returned above publishes nothing.
-        mark_workflow_action_tombstone_in(&tx, action_id)?;
+        mark_workflow_action_tombstone_in(&tx, action_id, space_path)?;
         for edge_id in &cascade_edges {
-            mark_workflow_edge_tombstone_in(&tx, edge_id)?;
+            mark_workflow_edge_tombstone_in(&tx, edge_id, space_path)?;
         }
         for slug in affected_stages {
             sync_stage_mirror_on(&tx, space_path, &slug, true)?;
@@ -798,7 +798,7 @@ impl Db {
         )?;
         // THE SYNC MARKER, under the same guard as the write: a canvas drag of an
         // action node syncs alongside a stage drag (`set_stage_position`).
-        mark_workflow_action_dirty_in(&guard, action_id)?;
+        mark_workflow_action_dirty_in(&guard, action_id, space_path)?;
         Ok(())
     }
 
@@ -911,12 +911,12 @@ impl Db {
         // a stale tombstone mark.
         for id in &prior_action_ids {
             if !replacement_action_ids.contains(id) {
-                mark_workflow_action_tombstone_in(&tx, id)?;
+                mark_workflow_action_tombstone_in(&tx, id, space_path)?;
             }
         }
         for id in &prior_edge_ids {
             if !replacement_edge_ids.contains(id) {
-                mark_workflow_edge_tombstone_in(&tx, id)?;
+                mark_workflow_edge_tombstone_in(&tx, id, space_path)?;
             }
         }
         // THE STOP IS CLEARED HERE AND ONLY HERE. A user who rewires the Space's graph is
@@ -951,7 +951,7 @@ impl Db {
             // EVERY INSERTED ACTION IS A LOCAL WRITE AND GOES ON THE DIRTY QUEUE,
             // inside the same transaction — a half-marked replacement would leave a
             // second device with a graph it never saw whole.
-            mark_workflow_action_dirty_in(&tx, &id)?;
+            mark_workflow_action_dirty_in(&tx, &id, space_path)?;
         }
 
         for e in edges {
@@ -979,7 +979,7 @@ impl Db {
             )?;
             // EVERY INSERTED EDGE IS A LOCAL WRITE AND GOES ON THE DIRTY QUEUE, in
             // the same transaction as the inserts it belongs to.
-            mark_workflow_edge_dirty_in(&tx, &id)?;
+            mark_workflow_edge_dirty_in(&tx, &id, space_path)?;
         }
 
         sync_stage_mirrors_for_replacement_on(&tx, space_path, true)?;
