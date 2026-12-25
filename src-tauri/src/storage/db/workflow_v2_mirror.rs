@@ -197,7 +197,7 @@ pub(super) fn seed_edges_from_stages_on(
             )?;
             // The lazy migration is a local graph write too: every materialized edge
             // must reach the dirty queue, not only the edge that triggered the migration.
-            mark_workflow_edge_dirty_in(conn, &id)?;
+            mark_workflow_edge_dirty_in(conn, &id, space_path)?;
         }
     }
     Ok(())
@@ -526,7 +526,7 @@ pub(super) fn set_stage_auto_mirrored_on(
     // Every edge whose `auto` column was just rewritten is a LOCAL write and goes on
     // the dirty queue, so a second device receives the flag change.
     for edge_id in &edge_ids {
-        mark_workflow_edge_dirty_in(conn, edge_id)?;
+        mark_workflow_edge_dirty_in(conn, edge_id, space_path)?;
     }
     // The mirror is recomputed from the edges that were just written, so the two halves
     // agree by construction rather than by convention — and `graph_mirrored` is stamped

@@ -130,6 +130,7 @@ mod parent_link;
 mod retention;
 mod rows;
 mod seams;
+mod space_sync;
 // The desktop-owned Search-provider key store is its own production sibling
 // (`db/search_providers.rs`), so it gets its own same-named child (ADR 0113's
 // mirror rule names the file, not the verb).

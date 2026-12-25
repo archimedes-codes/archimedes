@@ -596,6 +596,9 @@ const TAURI_PUBLIC_API = [
   // `invoke("lever_sync_now")` inside it is what `scripts/check-commands.sh` counts as that
   // command's consumer.
   "leverSyncNow",
+  "leverListSpaceLinks",
+  "leverSetSpaceSyncKey",
+  "SpaceSyncLink",
   "listKnownProviders",
   "listModels",
   "listSessions",
@@ -969,6 +972,8 @@ const TAURI_RUNTIME_API = [
   // list AND `TAURI_PUBLIC_API`. No type name enters this list with it: `LeverSyncOutcome`
   // and `LeverSyncErrorKind` are TYPE-ONLY and live in `TAURI_PUBLIC_API` alone.
   "leverSyncNow",
+  "leverListSpaceLinks",
+  "leverSetSpaceSyncKey",
   "linkSession",
   "listAgentDefinitionReports",
   "listAgentDefinitionsForSpace",
@@ -1878,23 +1883,9 @@ describe("the scanner actually reads the tree", () => {
     // rebase onto the total-sync commit and 98/96 is what it reported.
     // And 98 -> 99 for `src/store/transcriptPins.test.ts` (mocking the barrel with
     // `vi.importActual` to verify live tenant sessions survive `releaseUnseenTranscripts`).
-    // And 99 -> 100 (spread 97 -> 98) for Task 5's remote switcher:
-    // `src/components/TargetSwitcher.test.tsx` mocks the barrel the documented way
-    // and SPREADS `vi.importActual` — its subject is the dropdown over the real
-    // `useRemoteTarget` store, and the `remoteListTargets`/`remoteConnect`/
-    // `remoteDisconnect` wrappers it drives are exactly the calls a real
-    // `invoke` would reject in jsdom. NO mocker is REMOVED. ⚠ THE CENSUS IS THE
-    // MEASUREMENT, not the arithmetic: the walk was run with the file in place
-    // And 100 -> 101 (spread 98 -> 99) for the final target-state review:
-    // `src/App.remoteTarget.test.tsx` mocks the barrel the documented way and
-    // SPREADS `vi.importActual` to pin hydration and boot/banner races. NO mocker
-    // is REMOVED. ⚠ THE CENSUS IS THE MEASUREMENT, not the arithmetic: the walk
-    // was run with the file in place and 101/99 is what it reported.
-    // And 101 -> 102 (spread 99 -> 100) for the target-scoped resume race:
-    // `src/store/resumeIpc.test.ts` mocks the barrel the documented way and
-    // SPREADS `vi.importActual`. NO mocker is REMOVED. The walk was run with
-    // the file in place and 102/100 is what it reported.
-    expect(mockers).toHaveLength(102);
+    // The remote-switcher tests add three barrel mockers; SpaceSyncLinksCard
+    // adds one wholesale-replacement mock without spreading importActual.
+    expect(mockers).toHaveLength(103);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),

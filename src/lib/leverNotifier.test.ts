@@ -464,8 +464,10 @@ describe("the command is reached only through the barrel", () => {
     // and the sync-applied event listener, and nothing beyond them.
     expect(Object.keys(barrel).filter((k) => /lever/i.test(k)).sort()).toEqual([
       "leverEnrol",
+      "leverListSpaceLinks",
       "leverNotify",
       "leverPair",
+      "leverSetSpaceSyncKey",
       "leverStatus",
       "leverSyncNow",
       "leverUnlock",

@@ -149,6 +149,10 @@ impl CorpusRow {
             .and_then(|(_, value)| value.as_str())
     }
 
+    pub fn cells(&self) -> &[(String, serde_json::Value)] {
+        &self.cells
+    }
+
     /// The row's subject, per ADR 0147 §2's table — a property OF THE KIND rather
     /// than a value a caller supplies.
     ///
@@ -194,11 +198,13 @@ impl CorpusRow {
             | RecordKind::TaskArtifact
             | RecordKind::Stage
             | RecordKind::WorkflowAction
-            | RecordKind::WorkflowEdge => Ok(""),
+            | RecordKind::WorkflowEdge
+            | RecordKind::SpaceConfig => Ok(""),
             RecordKind::Message | RecordKind::NativeMessage => {
                 text_cell(&self.cells, "session_id", self.kind)
             }
-            RecordKind::Task => text_cell(&self.cells, "space_path", self.kind),
+            RecordKind::Task => text_cell(&self.cells, "space_sync_key", self.kind)
+                .or_else(|_| text_cell(&self.cells, "space_path", self.kind)),
         }
     }
 
@@ -251,7 +257,8 @@ impl CorpusRow {
             | RecordKind::TaskArtifact
             | RecordKind::Stage
             | RecordKind::WorkflowAction
-            | RecordKind::WorkflowEdge => Ok(String::new()),
+            | RecordKind::WorkflowEdge
+            | RecordKind::SpaceConfig => Ok(String::new()),
         }
     }
 

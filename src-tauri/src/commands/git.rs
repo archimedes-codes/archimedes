@@ -1,4 +1,5 @@
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -32,6 +33,75 @@ fn run_git(dir: &Path, args: &[&str]) -> Option<String> {
         return None;
     }
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Convert the common Git remote spellings into one stable, credential-free
+/// identity. The path is case-preserved except for the host comparison used by
+/// Git hosts; the caller lowercases the complete key so differently-cased clone
+/// URLs still meet on another PC.
+pub fn normalize_git_remote(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let (host, path) = if let Some(rest) = raw.strip_prefix("git@") {
+        let (host, path) = rest.split_once(':')?;
+        (host, path)
+    } else if let Some(rest) = raw
+        .strip_prefix("ssh://")
+        .or_else(|| raw.strip_prefix("git+ssh://"))
+    {
+        let authority_end = rest.find('/')?;
+        let authority = &rest[..authority_end];
+        let host = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host)| host)
+            .split(':')
+            .next()?;
+        (host, &rest[authority_end + 1..])
+    } else {
+        let rest = raw
+            .strip_prefix("https://")
+            .or_else(|| raw.strip_prefix("http://"))?;
+        let authority_end = rest.find('/')?;
+        let authority = &rest[..authority_end];
+        let host = authority
+            .rsplit_once('@')
+            .map_or(authority, |(_, host)| host)
+            .split(':')
+            .next()?;
+        (host, &rest[authority_end + 1..])
+    };
+    if host.is_empty() || path.is_empty() {
+        return None;
+    }
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let key = format!(
+        "git:{}/{}",
+        host.to_ascii_lowercase(),
+        path.to_ascii_lowercase()
+    );
+    if key.len() <= 120 {
+        Some(key)
+    } else {
+        let digest = Sha256::digest(key.as_bytes());
+        Some(format!("git:sha256:{}", &format!("{digest:x}")[..32]))
+    }
+}
+
+/// Derive a portable key for a checkout. Primary clones share a normalized
+/// origin; worktrees and local clone collisions receive an opaque key instead
+/// of being silently merged into the primary checkout's records.
+pub fn derive_space_sync_key_in(dir: &Path) -> (String, Option<String>, bool) {
+    let summary = git_summary_in(dir);
+    let remote = run_git(dir, &["remote", "get-url", "origin"])
+        .as_deref()
+        .and_then(normalize_git_remote);
+    let is_worktree = summary.as_ref().is_some_and(|summary| summary.is_worktree);
+    if !is_worktree {
+        if let Some(remote) = &remote {
+            return (remote.clone(), Some(remote.clone()), false);
+        }
+    }
+    (format!("spc_{}", uuid::Uuid::new_v4()), remote, is_worktree)
 }
 
 fn resolve_git_path(base: &Path, raw: &str) -> PathBuf {
@@ -225,6 +295,23 @@ mod tests {
             }
         );
         assert_eq!(dirty.untracked, 1);
+    }
+
+    #[test]
+    fn remote_urls_normalize_to_one_portable_space_key() {
+        let expected = "git:github.com/archimedes-codes/archimedes";
+        for raw in [
+            "git@github.com:archimedes-codes/archimedes.git",
+            "https://user:secret@github.com/archimedes-codes/archimedes.git/",
+            "ssh://git@github.com:22/archimedes-codes/archimedes.git",
+            "https://github.com/Archimedes-Codes/Archimedes",
+        ] {
+            assert_eq!(
+                normalize_git_remote(raw).as_deref(),
+                Some(expected),
+                "{raw}"
+            );
+        }
     }
 
     #[test]

@@ -525,18 +525,32 @@ impl Db {
 ///
 /// An over-bound id is NOT a local failure: the row SAVED and the queue gets no
 /// marker for it (see [`syncable_workflow_action_record_id`]'s doc).
-pub(super) fn mark_workflow_action_dirty_in(conn: &Connection, id: &str) -> Result<(), BoardError> {
+pub(super) fn mark_workflow_action_dirty_in(
+    conn: &Connection,
+    id: &str,
+    space_path: &str,
+) -> Result<(), BoardError> {
     if let Some(record) = syncable_workflow_action_record_id(id) {
-        Db::mark_dirty_in(conn, &LeverMarker::of(&record, RecordKind::WorkflowAction))?;
+        Db::mark_dirty_in(
+            conn,
+            &LeverMarker::in_space(&record, RecordKind::WorkflowAction, space_path),
+        )?;
     }
     Ok(())
 }
 
 /// Mark one locally-written `workflow_edges` row dirty, under the caller's
 /// connection.
-pub(super) fn mark_workflow_edge_dirty_in(conn: &Connection, id: &str) -> Result<(), BoardError> {
+pub(super) fn mark_workflow_edge_dirty_in(
+    conn: &Connection,
+    id: &str,
+    space_path: &str,
+) -> Result<(), BoardError> {
     if let Some(record) = syncable_workflow_edge_record_id(id) {
-        Db::mark_dirty_in(conn, &LeverMarker::of(&record, RecordKind::WorkflowEdge))?;
+        Db::mark_dirty_in(
+            conn,
+            &LeverMarker::in_space(&record, RecordKind::WorkflowEdge, space_path),
+        )?;
     }
     Ok(())
 }
@@ -547,9 +561,13 @@ pub(super) fn mark_workflow_edge_dirty_in(conn: &Connection, id: &str) -> Result
 pub(super) fn mark_workflow_action_tombstone_in(
     conn: &Connection,
     id: &str,
+    space_path: &str,
 ) -> Result<(), BoardError> {
     if let Some(record) = syncable_workflow_action_record_id(id) {
-        Db::mark_tombstone_in(conn, &LeverMarker::of(&record, RecordKind::WorkflowAction))?;
+        Db::mark_tombstone_in(
+            conn,
+            &LeverMarker::in_space(&record, RecordKind::WorkflowAction, space_path),
+        )?;
     }
     Ok(())
 }
@@ -559,9 +577,13 @@ pub(super) fn mark_workflow_action_tombstone_in(
 pub(super) fn mark_workflow_edge_tombstone_in(
     conn: &Connection,
     id: &str,
+    space_path: &str,
 ) -> Result<(), BoardError> {
     if let Some(record) = syncable_workflow_edge_record_id(id) {
-        Db::mark_tombstone_in(conn, &LeverMarker::of(&record, RecordKind::WorkflowEdge))?;
+        Db::mark_tombstone_in(
+            conn,
+            &LeverMarker::in_space(&record, RecordKind::WorkflowEdge, space_path),
+        )?;
     }
     Ok(())
 }

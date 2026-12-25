@@ -60,7 +60,10 @@ impl LeverSyncApplied {
             _ => {}
         }
         match kind {
-            RecordKind::Stage | RecordKind::WorkflowAction | RecordKind::WorkflowEdge => {
+            RecordKind::Stage
+            | RecordKind::WorkflowAction
+            | RecordKind::WorkflowEdge
+            | RecordKind::SpaceConfig => {
                 self.workflows = true;
             }
             _ => {}
@@ -160,6 +163,7 @@ pub fn tauri_sink<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> Arc<dyn SyncE
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DrainParkOutcome {
     pub applied: usize,
+    pub deleted: usize,
     pub applied_event: Option<LeverSyncApplied>,
 }
 

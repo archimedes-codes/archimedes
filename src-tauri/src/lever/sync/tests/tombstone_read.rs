@@ -745,6 +745,7 @@ fn row_present(db: &Db, row: &CorpusRow) -> bool {
             "id = ?1",
             vec![parts.components[0].clone()],
         ),
+        RecordKind::SpaceConfig => ("spaces", "path = ?1", vec![parts.components[0].clone()]),
         // LEGACY KINDS ARE UNREACHABLE HERE: the walk never yields a coding-session row.
         kind @ (RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage) => {
             panic!("a legacy {kind:?} row reached row_present — the walk excludes it")

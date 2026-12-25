@@ -503,6 +503,9 @@ export {
 // inside this wrapper is what `scripts/check-commands.sh` counts as that command's
 // consumer — a registration with no consumer, or a consumer with no registration,
 // reddens that gate.
+export { leverListSpaceLinks, leverSetSpaceSyncKey } from "./tauri/commands/spaceSync";
+export type { SpaceSyncLink } from "./tauri/commands/spaceSync";
+
 export { leverNotify } from "./tauri/commands/lever";
 export type { LeverNotifyKind } from "./tauri/commands/lever";
 // (total sync — the pairing entry point) `leverPair` enters `TAURI_RUNTIME_API`

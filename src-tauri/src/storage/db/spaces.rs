@@ -47,6 +47,11 @@ impl Db {
                  ON CONFLICT(path) DO UPDATE SET last_opened_at = excluded.last_opened_at",
             params![key, now_ms(), default_trusted],
         )?;
+        // Derivation is only meaningful for a real checkout. Synthetic legacy
+        // fixture paths must keep their historical raw-path sync identity.
+        if std::path::Path::new(&key).is_dir() {
+            let _ = self.ensure_space_sync_key(&key);
+        }
         Ok(())
     }
 

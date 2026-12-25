@@ -40,8 +40,9 @@ use super::SyncError;
 pub(super) struct CorpusWalk<'a> {
     db: &'a Db,
     page_rows: i64,
-    /// Which of the five tables is open. Five, and the order is the dependency order:
-    /// `stages`, `workflow_actions`, `workflow_edges`, `tasks`, `task_artifacts`.
+    /// Which of the six tables is open. Six, and the order is the dependency order:
+    /// `spaces` config, `stages`, `workflow_actions`, `workflow_edges`, `tasks`,
+    /// `task_artifacts`.
     table: usize,
     /// The open table's last page, drained by [`Self::next`] — `6a`'s `SyncRow` shape
     /// spelled out, because the alias is not nameable outside `storage::db`.
@@ -55,6 +56,7 @@ pub(super) struct CorpusWalk<'a> {
     after_stage: (String, String),
     after_action: Option<String>,
     after_edge: Option<String>,
+    after_config: Option<String>,
 }
 
 impl<'a> CorpusWalk<'a> {
@@ -72,10 +74,11 @@ impl<'a> CorpusWalk<'a> {
             after_stage: (String::new(), String::new()),
             after_action: None,
             after_edge: None,
+            after_config: None,
         }
     }
 
-    /// The next page of corpus rows, or `None` when all five tables are exhausted.
+    /// The next page of corpus rows, or `None` when all six tables are exhausted.
     pub(super) fn next(&mut self) -> Result<Option<Vec<CorpusRow>>, SyncError> {
         // The open table's page first, then the next table's first page, and so on.
         loop {
@@ -108,6 +111,26 @@ impl<'a> CorpusWalk<'a> {
         let full = usize::try_from(self.page_rows).unwrap_or(usize::MAX);
         match self.table {
             0 => {
+                let rows = self
+                    .db
+                    .space_configs_page_for_sync(self.after_config.as_deref(), self.page_rows)?;
+                let short = rows.len() < full;
+                self.kind = RecordKind::SpaceConfig;
+                self.keys = Vec::with_capacity(rows.len());
+                for (path, cells) in &rows {
+                    let key = cells
+                        .iter()
+                        .find(|(name, _)| name == "space_sync_key" || name == "space_path")
+                        .and_then(|(_, value)| value.as_str())
+                        .unwrap_or(path)
+                        .to_string();
+                    self.after_config = Some(path.clone());
+                    self.keys.push(vec![key]);
+                }
+                self.pending = PendingPage::Simple(rows);
+                self.table += usize::from(short);
+            }
+            1 => {
                 let rows = self.db.stages_page_for_sync(
                     &self.after_stage.0,
                     &self.after_stage.1,
@@ -130,7 +153,7 @@ impl<'a> CorpusWalk<'a> {
                 self.pending = PendingPage::Stage(rows);
                 self.table += usize::from(short);
             }
-            1 => {
+            2 => {
                 // THE WORKFLOWS v2 ACTION TABLE: keyset on the globally unique
                 // `act_<uuid>` id, EMPTY subject (ADR 0147 §2's addendum).
                 let rows = self
@@ -146,7 +169,7 @@ impl<'a> CorpusWalk<'a> {
                 self.pending = PendingPage::Simple(rows);
                 self.table += usize::from(short);
             }
-            2 => {
+            3 => {
                 // THE WORKFLOWS v2 EDGE TABLE: keyset on the globally unique
                 // `edg_<uuid>` id, EMPTY subject.
                 let rows = self
@@ -162,7 +185,7 @@ impl<'a> CorpusWalk<'a> {
                 self.pending = PendingPage::Simple(rows);
                 self.table += usize::from(short);
             }
-            3 => {
+            4 => {
                 let rows = self.db.tasks_page_for_sync(
                     self.after_task.as_deref().unwrap_or(""),
                     self.page_rows,
@@ -201,7 +224,7 @@ impl<'a> CorpusWalk<'a> {
 }
 
 /// How many tables the corpus walk opens, in order.
-const TABLE_COUNT: usize = 5;
+const TABLE_COUNT: usize = 6;
 
 /// The key types the corpus read-alls answer with, boxed into ONE type so the
 /// walk can hold "the open table's page" without naming each of them.
