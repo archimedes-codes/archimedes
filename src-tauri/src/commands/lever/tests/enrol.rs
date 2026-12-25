@@ -79,9 +79,20 @@ fn kdf_params() -> String {
 }
 
 /// The row a first enrolment reads: a vault miss is a **200 with `has_vault_key:
-/// false`**, never a 404 (`handlers_sync_vault.go`'s absence contract), so the salt
-/// and the count exist before any wrap does.
+/// false`** and the server's all-zero empty response. There is no existing row, salt,
+/// or iteration count to recover yet.
 fn vault_miss() -> VaultRead {
+    VaultRead {
+        kdf_params: String::new(),
+        kdf_version: 0,
+        kdf_salt: String::new(),
+        has_vault_key: false,
+    }
+}
+
+/// A populated miss with derivation inputs already present. Strict parsing tests use
+/// this shape; it is not Lever's empty first-run response.
+fn populated_vault_miss() -> VaultRead {
     VaultRead {
         kdf_params: kdf_params(),
         kdf_version: SUPPORTED_KDF_VERSION,
@@ -90,13 +101,12 @@ fn vault_miss() -> VaultRead {
     }
 }
 
-/// The same row AFTER a wrap was stored — the one difference is the flag, which is
-/// what the enrolment REFUSAL reads (`AlreadyEnrolled`), so this is the row a second
-/// enrolment meets.
+/// The same populated row AFTER a wrap was stored — the one difference is the flag,
+/// which is what the enrolment REFUSAL reads (`AlreadyEnrolled`).
 fn vault_hit() -> VaultRead {
     VaultRead {
         has_vault_key: true,
-        ..vault_miss()
+        ..populated_vault_miss()
     }
 }
 
@@ -474,7 +484,7 @@ fn installed_from_slot() -> Option<Arc<dyn Vaulter>> {
 fn the_key_the_command_seals_is_the_key_the_session_store_holds() {
     let fixture = Fixture::new();
     fixture.pair(OWNER);
-    let vaulter = RecordingVaulter::new(vault_miss());
+    let vaulter = RecordingVaulter::new(populated_vault_miss());
 
     // The key is read through the PARENT's re-export as well as the declaring module's,
     // because `lib.rs` and Task 5 both name the re-exported path. ⚠ **BOTH READS COME
@@ -530,6 +540,72 @@ fn the_key_the_command_seals_is_the_key_the_session_store_holds() {
         seal::vault_unwrap(OWNER, SALT, ITERATIONS, &wrong, &written.wrapped_key).is_err(),
         "a one-character change does not open the wrap"
     );
+}
+
+/// A first enrolment must accept Lever's empty vault-miss response. The server has
+/// no row to read yet, so there is no salt or iteration count to recover; the client
+/// initializes those inputs instead of treating the zero-valued response as an
+/// unsupported existing vault.
+#[test]
+fn first_enrolment_accepts_the_empty_vault_miss_response() {
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    let vaulter = RecordingVaulter::new(VaultRead {
+        kdf_params: String::new(),
+        kdf_version: 0,
+        kdf_salt: String::new(),
+        has_vault_key: false,
+    });
+
+    let (outcome, held_in_window, _) = enrol_key_slot!(&fixture, PASSWORD, vaulter.clone());
+    let outcome = outcome.expect("a first enrolment initializes the empty vault row");
+    assert!(outcome.enrolled);
+    assert!(held_in_window.is_some());
+
+    let written = vaulter.written().expect("the first wrap was written");
+    assert_eq!(written.kdf_version, None, "the server defaults this to v1");
+    let salt = base64::engine::general_purpose::STANDARD
+        .decode(&written.kdf_salt)
+        .expect("the new salt is standard base64");
+    assert_eq!(salt.len(), crypto::SALT_SIZE);
+    let iterations =
+        seal::iterations_of(&written.kdf_params).expect("the new row records its PBKDF2 count");
+    assert_eq!(iterations, crypto::DEFAULT_ITERATIONS);
+    let opened = seal::vault_unwrap(OWNER, &salt, iterations, PASSWORD, &written.wrapped_key)
+        .expect("the newly initialized wrap opens with the same password");
+    assert_eq!(
+        opened,
+        held_in_window.expect("the key is held in the session")
+    );
+}
+
+/// A false row that merely resembles a miss is not the empty response. With a populated
+/// salt or parameter row, strict parsing still applies and enrolment refuses instead of
+/// silently replacing derivation inputs.
+#[test]
+fn a_partially_populated_false_row_is_not_treated_as_an_empty_miss() {
+    const MALFORMED_OWNER: &str = "usr_malformed_false_vault_row";
+    let fixture = Fixture::new();
+    fixture.pair(MALFORMED_OWNER);
+    let vaulter = RecordingVaulter::new(VaultRead {
+        kdf_params: kdf_params(),
+        kdf_version: SUPPORTED_KDF_VERSION,
+        kdf_salt: String::new(),
+        has_vault_key: false,
+    });
+
+    let _key_guard = key_slot_guard();
+    let _vaulter_guard = slot_guard();
+    set_vault_key(Arc::new(VaultKeyStore::new()));
+    let outcome = enrol_through(&fixture.credential_dir, PASSWORD, vaulter.clone());
+    let error = outcome.expect_err("a malformed false row is refused");
+
+    assert!(
+        matches!(&error, LeverEnrolError::Seal(_)),
+        "the strict row parser reports the malformed derivation inputs: {error:?}"
+    );
+    assert!(vaulter.written().is_none());
+    assert!(take_vault_key(MALFORMED_OWNER).is_none());
 }
 
 /// THE PASSWORD NEVER PERSISTS. Three claims, in one test, because they are one
@@ -605,7 +681,7 @@ fn no_password_key_or_blob_is_written_to_disk() {
 fn the_wrap_seals_the_random_key_at_the_rows_own_salt_and_count() {
     let fixture = Fixture::new();
     fixture.pair(OWNER);
-    let vaulter = RecordingVaulter::new(vault_miss());
+    let vaulter = RecordingVaulter::new(populated_vault_miss());
 
     let (outcome, held_in_window, _held_in_parent) =
         enrol_key_slot!(&fixture, PASSWORD, vaulter.clone());
@@ -824,7 +900,7 @@ fn a_credential_swapped_mid_enrolment_is_refused_and_the_write_never_runs() {
 fn a_first_enrolment_against_a_miss_still_seals_and_stores() {
     let fixture = Fixture::new();
     fixture.pair(OWNER);
-    let vaulter = RecordingVaulter::new(vault_miss());
+    let vaulter = RecordingVaulter::new(populated_vault_miss());
 
     let (outcome, held, _held_in_parent) = enrol_key_slot!(&fixture, PASSWORD, vaulter.clone());
     let outcome = outcome.expect("a first enrolment works");
@@ -875,7 +951,7 @@ fn a_write_with_an_unknown_outcome_retains_the_pending_key() {
     // THE TRANSPORT ERROR: the request left and no answer came back, which is exactly
     // the state in which the server may have COMMITTED the wrap.
     let vaulter = RecordingVaulter::failing_write(
-        vault_miss(),
+        populated_vault_miss(),
         LeverEnrolError::Unreachable("lever could not be reached".into()),
     );
 
@@ -1210,7 +1286,7 @@ fn the_production_installer_fills_the_slot_and_a_second_install_does_not_panic()
 /// `seal::vault_inputs` rather than calling it.
 #[test]
 fn the_row_s_own_salt_and_count_are_read_and_an_unknown_kdf_version_is_refused() {
-    let inputs = vault_inputs_from(&vault_miss()).expect("a v1 row reads");
+    let inputs = vault_inputs_from(&populated_vault_miss()).expect("a v1 row reads");
     assert_eq!(inputs.iterations, ITERATIONS, "the row's OWN count");
     assert_eq!(inputs.salt, SALT, "and the row's OWN salt");
     assert_eq!(inputs.kdf_version, SUPPORTED_KDF_VERSION);
@@ -1229,7 +1305,7 @@ fn the_row_s_own_salt_and_count_are_read_and_an_unknown_kdf_version_is_refused()
     for version in [0i16, 2, i16::MAX] {
         let row = VaultRead {
             kdf_version: version,
-            ..vault_miss()
+            ..populated_vault_miss()
         };
         let error = vault_inputs_from(&row).expect_err("an unknown version is refused");
         assert!(
@@ -1243,7 +1319,7 @@ fn the_row_s_own_salt_and_count_are_read_and_an_unknown_kdf_version_is_refused()
     for params in ["{}", r#"{"iterations":0}"#, "not json"] {
         let row = VaultRead {
             kdf_params: params.to_string(),
-            ..vault_miss()
+            ..populated_vault_miss()
         };
         assert!(
             vault_inputs_from(&row).is_err(),
