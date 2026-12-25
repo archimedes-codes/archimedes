@@ -34,7 +34,7 @@ const starterRemote: SkillRemoteDto = {
   commit: "abc1234",
   installedSkills: ["research", "specify", "implement"],
   installedAgents: ["researcher.md"],
-  installedWorkflows: [],
+  installedWorkflows: ["default", "research-deep-dive"],
   installedAt: 1733180000000,
   updatedAt: 1733180000000,
 };
@@ -310,5 +310,62 @@ describe("SkillsSection", () => {
     expect(
       screen.queryByRole("button", { name: "Install starter kit" }),
     ).toBeNull();
+  });
+
+  it("includes workflow counts with correct singular/plural in remote summaries", async () => {
+    const workflowRemote: SkillRemoteDto = {
+      ...starterRemote,
+      id: "acme-workflows",
+      name: "acme/workflows",
+      url: "https://github.com/acme/workflows.git",
+      installedSkills: [],
+      installedAgents: [],
+      installedWorkflows: ["default"],
+    };
+    const mixedRemote: SkillRemoteDto = {
+      ...starterRemote,
+      id: "acme-mixed",
+      name: "acme/mixed",
+      url: "https://github.com/acme/mixed.git",
+      installedSkills: ["deploy"],
+      installedAgents: [],
+      installedWorkflows: ["default", "research-deep-dive"],
+    };
+    const emptyRemote: SkillRemoteDto = {
+      ...starterRemote,
+      id: "acme-empty",
+      name: "acme/empty",
+      url: "https://github.com/acme/empty.git",
+      installedSkills: [],
+      installedAgents: [],
+      installedWorkflows: [],
+    };
+    vi.mocked(listSkillRemotes).mockResolvedValue([
+      workflowRemote,
+      mixedRemote,
+      emptyRemote,
+    ]);
+
+    render(<SkillsSection />);
+    await waitFor(() =>
+      expect(screen.getByTestId("skill-remote-acme-workflows")).toBeTruthy(),
+    );
+
+    const workflowsRow = screen
+      .getByTestId("skill-remote-acme-workflows")
+      .textContent;
+    expect(workflowsRow).toContain("1 workflow");
+    expect(workflowsRow).not.toContain("1 workflows");
+
+    const mixedRow = screen
+      .getByTestId("skill-remote-acme-mixed")
+      .textContent;
+    expect(mixedRow).toContain("1 skill");
+    expect(mixedRow).toContain("2 workflows");
+
+    const emptyRow = screen
+      .getByTestId("skill-remote-acme-empty")
+      .textContent;
+    expect(emptyRow).toContain("0 items");
   });
 });

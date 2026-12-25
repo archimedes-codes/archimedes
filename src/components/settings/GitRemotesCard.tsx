@@ -107,6 +107,11 @@ function formatSummary(remote: SkillRemoteDto): string {
       `${remote.installedAgents.length} ${remote.installedAgents.length === 1 ? "agent" : "agents"}`,
     );
   }
+  if (remote.installedWorkflows.length > 0) {
+    parts.push(
+      `${remote.installedWorkflows.length} ${remote.installedWorkflows.length === 1 ? "workflow" : "workflows"}`,
+    );
+  }
   return parts.length > 0 ? parts.join(" · ") : "0 items";
 }
 
@@ -470,9 +475,13 @@ export default function GitRemotesCard({
               key: `skill:${skill}`,
               label: `$${skill}`,
             }));
+            const workflowPills = remote.installedWorkflows.map((slug) => ({
+              key: `workflow:${slug}`,
+              label: slug,
+            }));
             const pills = isAgents
-              ? [...agentPills, ...skillPills]
-              : [...skillPills, ...agentPills];
+              ? [...agentPills, ...skillPills, ...workflowPills]
+              : [...skillPills, ...agentPills, ...workflowPills];
 
             return (
               <SettingsDataRow key={remote.id}>

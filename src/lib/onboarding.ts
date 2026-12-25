@@ -5,7 +5,7 @@ import {
 } from "./workflowFile";
 
 export const DEFAULT_SKILLS_REPO_URL =
-  "https://github.com/archimedes-codes/skills";
+  "https://github.com/archimedes-codes/workflows.git";
 
 export type OnboardingStepId =
   | "providers"
@@ -30,8 +30,8 @@ export const ONBOARDING_STEPS: readonly OnboardingStepMeta[] = [
   },
   {
     id: "skills",
-    shortLabel: "Skills & Agents",
-    title: "Install default skills & agents",
+    shortLabel: "Skills, Agents & Workflows",
+    title: "Install default skills, agents & workflows",
   },
   { id: "space", shortLabel: "First Space", title: "Open your first Space" },
 ] as const;
@@ -137,23 +137,23 @@ function formatBuiltinSkillMessage(
   );
 }
 
-const SKILLS_WALKTHROUGH_SKILL_BODY = `# Archimedes Starter Skills & Agents Setup
+const SKILLS_WALKTHROUGH_SKILL_BODY = `# Archimedes Starter Skills, Agents & Workflows Setup
 
 You are guiding a user through onboarding into **Archimedes Desktop**.
 
 ## Goal
-Fetch the official default kit of skills and subagents from **${DEFAULT_SKILLS_REPO_URL}**, install them into the user's \`~/.agents\` directory (where Archimedes discovers user-level \`skills/\` and \`agents/\`), and walk the user through what each one does.
+Fetch the official default kit of skills, subagents, and workflow documents from **${DEFAULT_SKILLS_REPO_URL}**, install them into the user's \`~/.agents\` directory (where Archimedes discovers user-level \`skills/\`, \`agents/\`, and \`workflows/\`), and walk the user through what each one does.
 
 ## Steps
-1. **Check what is already installed** in the current directory (\`~/.agents\`, specifically \`~/.agents/skills/\` and \`~/.agents/agents/\`) so you know whether this is a fresh install or an update.
+1. **Check what is already installed** in the current directory (\`~/.agents\`, specifically \`~/.agents/skills/\`, \`~/.agents/agents/\`, and \`~/.agents/workflows/\`) so you know whether this is a fresh install or an update.
 2. **Fetch \`${DEFAULT_SKILLS_REPO_URL}\`**:
-   - Clone or download the repository into a temporary directory (for example \`git clone --depth 1 ${DEFAULT_SKILLS_REPO_URL} /tmp/archimedes-skills-kit\`, or fetch via GitHub if \`git\` is unavailable), inspect its README and directory layout (\`skills/\` and \`agents/\`), and see the exact install layout it prescribes.
+   - Clone or download the repository into a temporary directory (for example \`git clone --depth 1 ${DEFAULT_SKILLS_REPO_URL} /tmp/archimedes-skills-kit\`, or fetch via GitHub if \`git\` is unavailable), inspect its README and directory layout (\`skills/\`, \`agents/\`, and \`workflows/\`), and see the exact install layout it prescribes.
    - If files with the same names already exist in \`~/.agents/\`, briefly tell the user what exists and ask (using \`ask\`) whether to overwrite/update them, keep existing ones, or install only missing ones.
-   - If \`~/.agents/skills/\` and \`~/.agents/agents/\` are empty, install the kit cleanly (following the repo's own install script or copying its \`skills/\` and \`agents/\` folders into \`~/.agents/\`), then clean up any temporary clone directory.
+   - Install the kit cleanly by **copying regular files only**: copy the kit's \`skills/\` and \`agents/\` folders into \`~/.agents/\`, and for each workflow copy its \`workflows/<slug>/workflow.json\` into \`~/.agents/workflows/<slug>/workflow.json\` (creating the \`~/.agents/workflows/<slug>/\` directory as needed). **Never create symlinks** and **never execute the upstream \`scripts/install.sh\`** or any other upstream script. If a same-named user file or directory already exists (including a workflow \`<slug>\` directory), ask the user before overwriting it. Then clean up any temporary clone directory.
 3. **Walk the user through the kit**:
-   - Present a crisp, scannable overview of the **Skills** (invoked with \`$skill-name\`) and **Agents** (invoked with \`@agent-name\` or dispatched as subagents).
+   - Present a crisp, scannable overview of the **Skills** (invoked with \`$skill-name\`), **Agents** (invoked with \`@agent-name\` or dispatched as subagents), and **Workflows** (documents stored under \`~/.agents/workflows/\`).
    - Highlight how the core workflow skills (\`$research\`, \`$specify\`, \`$implement\`, \`$trees-and-branches\`, \`$review\`, \`$finish\`, etc.) connect to Archimedes' **Default workflow** (\`Backlog → Research → Specify → Implement → Done → Archive\`).
-   - Mention that they can inspect or tweak agent models anytime in **Settings → Agents** and browse skills via the \`$\` picker in any chat.
+   - Mention that they can inspect or tweak agent models anytime in **Settings → Agents**, browse skills via the \`$\` picker in any chat, and manage installed workflows in **Settings → Workflows**.
 4. Keep your tone welcoming, concise, and practical. Let the user know they can ask follow-up questions here or click **Continue** below to open their first Space.`;
 
 /**
@@ -161,7 +161,7 @@ Fetch the official default kit of skills and subagents from **${DEFAULT_SKILLS_R
  */
 export function buildSkillsWalkthroughPrompt(): string {
   return formatBuiltinSkillMessage(
-    "Let's fetch the default skills and agents from github.com/archimedes-codes/skills and walk through what they do. $archimedes-skills-setup",
+    "Let's fetch the default skills, agents, and workflows from github.com/archimedes-codes/workflows and walk through what they do. $archimedes-skills-setup",
     "archimedes-skills-setup",
     SKILLS_WALKTHROUGH_SKILL_BODY,
   );

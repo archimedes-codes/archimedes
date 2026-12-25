@@ -47,17 +47,46 @@ describe("onboarding data & built-in skills", () => {
     ]);
   });
 
+  it("points the canonical starter-kit constant at the workflows repository", () => {
+    expect(DEFAULT_SKILLS_REPO_URL).toBe(
+      "https://github.com/archimedes-codes/workflows.git",
+    );
+  });
+
   it("formats the Step 4 skills walkthrough prompt so MessageBubble parses it as a Skill block", () => {
     const prompt = buildSkillsWalkthroughPrompt();
     const { text, blocks } = splitMentionBlocks(prompt);
 
     expect(text).toContain("$archimedes-skills-setup");
-    expect(text).toContain("github.com/archimedes-codes/skills");
+    expect(text).toContain("github.com/archimedes-codes/workflows");
+    expect(text).not.toContain("archimedes-codes/skills");
     expect(blocks).toHaveLength(1);
     expect(blocks[0]!.kind).toBe("skill");
     expect(blocks[0]!.name).toBe("archimedes-skills-setup");
     expect(blocks[0]!.body).toContain(DEFAULT_SKILLS_REPO_URL);
     expect(blocks[0]!.body).toContain("~/.agents");
+  });
+
+  it("instructs regular-file copying of workflows into ~/.agents/workflows with user consent", () => {
+    const { blocks } = splitMentionBlocks(buildSkillsWalkthroughPrompt());
+    const body = blocks[0]!.body;
+
+    // Workflow documents are part of the kit and are copied as regular files.
+    expect(body).toContain("workflows/");
+    expect(body).toContain("workflow.json");
+    expect(body).toContain("~/.agents/workflows/");
+    // Regular-file copying is explicitly instructed (not symlinks).
+    expect(body).toMatch(/copying regular files only/i);
+    // The user is asked before overwriting same-named files.
+    expect(body).toMatch(/ask/i);
+    expect(body).toMatch(/overwrite/i);
+    // The old "following the repo's own install script" clause is removed.
+    expect(body).not.toContain("install script");
+    expect(body).not.toContain("following the repo");
+    // The upstream installer is explicitly prohibited, not instructed.
+    expect(body).toMatch(/never execute.*install\.sh/i);
+    // Symlink creation is explicitly prohibited, not instructed.
+    expect(body).toMatch(/never create symlinks/i);
   });
 
   it("formats the Step 5 space intro prompt so MessageBubble parses it as a Skill block", () => {

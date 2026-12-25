@@ -84,12 +84,12 @@ export default function OnboardingSkillsStep({
         <div className="flex items-center gap-2 text-primary">
           <WandSparklesIcon className="size-4" aria-hidden="true" />
           <span className="text-ui-sm font-medium">
-            Step 4 · Skills & Agents
+            Step 4 · Skills, Agents & Workflows
           </span>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-xl font-semibold tracking-tight text-foreground">
-            Get the default skills & agents
+            Get the default skills, agents & workflows
           </h2>
           <a
             href={DEFAULT_SKILLS_REPO_URL}
@@ -99,15 +99,16 @@ export default function OnboardingSkillsStep({
             }}
             className="inline-flex items-center gap-1.5 text-ui-sm text-foreground-subtle hover:text-foreground hover:underline"
           >
-            github.com/archimedes-codes/skills
+            github.com/archimedes-codes/workflows
             <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
           </a>
         </div>
         <p className="text-ui-base leading-6 text-foreground-subtle">
           Start a guided chat with the built-in setup skill. The agent will
           fetch the starter kit of{" "}
-          <span className="font-mono text-foreground">$skills</span> and{" "}
-          <span className="font-mono text-foreground">@agents</span> into{" "}
+          <span className="font-mono text-foreground">$skills</span>,{" "}
+          <span className="font-mono text-foreground">@agents</span>, and{" "}
+          <span className="font-mono text-foreground">workflows</span> into{" "}
           <span className="font-mono text-foreground">~/.agents</span> and walk
           you through what each one does.
         </p>
@@ -139,8 +140,9 @@ export default function OnboardingSkillsStep({
                   $trees-and-branches
                 </span>
                 , <span className="font-mono text-foreground">$review</span>,{" "}
-                <span className="font-mono text-foreground">$finish</span>) and
-                specialized subagents that power the Default workflow.
+                <span className="font-mono text-foreground">$finish</span>),{" "}
+                specialized subagents, and workflow documents that power the
+                Default workflow.
               </p>
             </div>
           </div>
@@ -173,7 +175,7 @@ export default function OnboardingSkillsStep({
               <MessageSquarePlusIcon className="size-4" aria-hidden="true" />
               {starting
                 ? "Starting walkthrough…"
-                : "Start skills & agents walkthrough"}
+                : "Start skills, agents & workflows walkthrough"}
             </Button>
             <span className="text-ui-sm text-foreground-subtle">
               Or continue to Step 5 and install them anytime later.
