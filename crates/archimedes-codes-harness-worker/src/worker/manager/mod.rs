@@ -374,6 +374,13 @@ impl WorkerManager {
         self.state.drive_count()
     }
 
+    /// Parent session IDs that currently have at least one in-flight subagent
+    /// drive. Used by idle-worker reaping so a parent waiting on a child
+    /// subagent is never considered idle.
+    pub fn active_drive_parent_ids(&self) -> std::collections::HashSet<String> {
+        self.state.active_drive_parent_ids()
+    }
+
     /// The registry view (is the session attached?). NOT `#[cfg(test)]`-gated
     /// (the headless IPC test asserts through it — see `test_session_count`).
     pub fn test_is_attached(&self, session_id: &str) -> bool {

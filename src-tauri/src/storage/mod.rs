@@ -7,6 +7,7 @@ mod db;
 pub use batching::{BatchingPersistence, DEFAULT_FLUSH_INTERVAL};
 
 pub use db::remote_task_sessions::RemoteTaskSessionRow;
+pub use db::retention::WAL_TRUNCATE_THRESHOLD_BYTES;
 
 pub use db::workflow_v2::{
     LoopStepVerdict, PullNextConfig, WorkflowActionInput, WorkflowActionRow, WorkflowEdgeInput,

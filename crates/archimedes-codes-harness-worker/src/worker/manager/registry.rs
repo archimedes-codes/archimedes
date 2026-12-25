@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -61,6 +61,15 @@ impl ManagerState {
 
     pub(crate) fn drive_count(&self) -> usize {
         self.drives.lock().unwrap_or_else(|p| p.into_inner()).len()
+    }
+
+    pub(crate) fn active_drive_parent_ids(&self) -> HashSet<String> {
+        self.drives
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .map(|d| d.parent_session_id.clone())
+            .collect()
     }
 
     pub(crate) fn is_worker_attached(&self, session_id: &str) -> bool {

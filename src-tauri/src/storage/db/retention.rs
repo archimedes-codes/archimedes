@@ -46,6 +46,8 @@
 // in-repo worked example of a lock that opens a transaction and therefore must
 // not be recovered (`record_messages_batch`), are documented on that method.
 
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use archimedes_codes_harness::clock::now_ms;
@@ -97,6 +99,22 @@ pub struct PrunedCounts {
 /// was already dangling before this edit.**) Converting the `const` into a key is out
 /// of scope; this task changes no code in this file.
 pub const MAX_CLOSED_SUBAGENT_TRANSCRIPT_AGE: Duration = Duration::from_secs(24 * 3600);
+
+/// How large the SQLite `-wal` file must grow before [`Db::checkpoint_wal_if_over`]
+/// runs `PRAGMA wal_checkpoint(TRUNCATE)` while idle: **32 MiB**.
+///
+/// SQLite's default passive autocheckpoint resets the WAL write cursor without
+/// shrinking the `-wal` file on disk, so a large write burst or a `VACUUM` can
+/// leave a ~1 GiB `-wal` file pinned on disk and in the app cgroup's page cache
+/// until restart.
+pub const WAL_TRUNCATE_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Build SQLite's `-wal` sibling path by appending `"-wal"` to the raw OS path.
+pub(crate) fn wal_path_for(db_path: &Path) -> PathBuf {
+    let mut os = OsString::from(db_path.as_os_str());
+    os.push("-wal");
+    PathBuf::from(os)
+}
 
 /// How much free space a database must be sitting on before
 /// [`Db::vacuum_if_freelist_over`] will rewrite it: **256 MiB** of free pages
@@ -233,6 +251,28 @@ impl Db {
         }
         guard.execute_batch("VACUUM")?;
         Ok(true)
+    }
+
+    /// Run `PRAGMA wal_checkpoint(TRUNCATE)` if the `-wal` file on disk exceeds
+    /// `threshold_bytes`, returning `true` when the checkpoint completed without
+    /// busy readers blocking truncation.
+    ///
+    /// Checks the `-wal` file metadata BEFORE locking `self.conn`, so the common
+    /// case (small or absent `-wal`) never touches SQLite. Never called from
+    /// `Db::open` — only from the idle-gated retention loop.
+    pub fn checkpoint_wal_if_over(&self, threshold_bytes: u64) -> Result<bool, DbError> {
+        let wal_len = match std::fs::metadata(wal_path_for(&self.path)) {
+            Ok(meta) => meta.len(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(_) => return Ok(false),
+        };
+        if wal_len <= threshold_bytes {
+            return Ok(false);
+        }
+        // Single shared rusqlite::Connection: panic on poison per AGENTS.md.
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let busy: i64 = guard.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        Ok(busy == 0)
     }
 
     /// Read the retention schema version — the one-time-upgrade marker.

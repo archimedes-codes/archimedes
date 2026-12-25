@@ -1541,7 +1541,7 @@ mod messages;
 mod migrations;
 mod parent_link;
 pub(crate) mod remote_task_sessions;
-mod retention;
+pub(super) mod retention;
 mod rows;
 mod seams;
 // The API key of a desktop-owned Search provider (ADR 0121) is its own subject: it

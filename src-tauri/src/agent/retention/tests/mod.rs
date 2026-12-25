@@ -697,3 +697,75 @@ fn no_retention_loop_starts_from_a_test_facing_entry_point() {
         "the production entry must actually start the retention loop, or the backlog is never reclaimed"
     );
 }
+
+#[tokio::test]
+async fn retention_tick_truncates_oversized_wal_even_without_vacuum() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut deps = deps_for(dir.path());
+    // Stamp the upgrade marker so the sweep is not owed, and set a huge freelist
+    // threshold so VACUUM does NOT run — reproducing the live state where
+    // freelist_count == 0 while archimedes.db-wal sits at ~1 GiB.
+    deps.db
+        .set_retention_schema_version(RETENTION_SCHEMA_MARKER)
+        .expect("stamp marker");
+    deps.freelist_threshold_bytes = u64::MAX;
+    deps.wal_truncate_threshold_bytes = 0;
+
+    deps.db
+        .record_session(&SessionInfo {
+            session_id: "s-wal".to_string(),
+            cwd: dir.path().to_path_buf(),
+            capabilities: serde_json::json!({}),
+            config_options: None,
+            title: None,
+            context_usage: None,
+            cost_usd: None,
+            archived: false,
+            is_subagent: false,
+        })
+        .expect("record session");
+
+    let wal_path = dir.path().join("archimedes.db-wal");
+    assert!(
+        std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0) > 0,
+        "premise: writing a session populates the -wal file"
+    );
+
+    let outcome = retention_tick(&deps, &Liveness::default()).await;
+    assert!(!outcome.vacuumed, "freelist threshold was u64::MAX");
+    assert!(
+        outcome.wal_checkpointed,
+        "idle tick must truncate the -wal when over threshold"
+    );
+    assert_eq!(
+        std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0),
+        0,
+        "-wal file must be truncated to 0 bytes"
+    );
+}
+
+#[tokio::test]
+async fn retention_tick_skips_wal_checkpoint_when_not_idle() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut deps = deps_for(dir.path());
+    deps.db
+        .set_retention_schema_version(RETENTION_SCHEMA_MARKER)
+        .expect("stamp marker");
+    deps.wal_truncate_threshold_bytes = 0;
+    let busy = Liveness {
+        main_sessions: 1,
+        attached_workers: 1,
+        in_flight_drives: 0,
+    };
+    let outcome = retention_tick(&deps, &busy).await;
+    assert!(outcome.declined_busy);
+    assert!(!outcome.wal_checkpointed);
+}
+
+#[test]
+fn retention_deps_defaults_idle_worker_ttl_to_30_minutes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let deps = deps_for(dir.path());
+    assert_eq!(deps.idle_worker_ttl, DEFAULT_IDLE_WORKER_TTL);
+    assert_eq!(deps.idle_worker_ttl, Duration::from_secs(30 * 60));
+}
