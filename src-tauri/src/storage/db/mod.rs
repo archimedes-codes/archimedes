@@ -279,8 +279,7 @@ impl Db {
             |row| row.get(0),
         )?;
         conn.execute_batch(SCHEMA)?;
-        workflow_v2::init_schema(&conn)?;
-        lever_dirty::init_schema(&conn)?;
+        migrations::init_standalone_schemas(&conn)?;
         // A chain interrupted by a process restart: close every run still open.
         //
         // WHY THIS EXISTS. A `workflow_runs` row is OPENED by `Db::workflow_run_step`
@@ -1541,6 +1540,7 @@ mod lever_sync;
 mod messages;
 mod migrations;
 mod parent_link;
+pub(crate) mod remote_task_sessions;
 mod retention;
 mod rows;
 mod seams;
@@ -1549,6 +1549,7 @@ mod seams;
 // blind to the environment the eventual consumer resolves first, and its projection
 // cannot carry the secret it backs.
 mod search_providers;
+mod space_sync;
 // The session→card read (D16) is its own subject: it answers a question no other
 // sibling asks (which card does THIS Session own, and what does that card sit on),
 // and its only caller is the decider above — which is why its read lives on
@@ -1610,7 +1611,7 @@ pub use chat_sessions::ChatSessionRecord;
 // The same two-hop widening as the record above (`mod db;` is PRIVATE in
 // `storage/mod.rs`); a reachable `pub` item is lib API, so no `allow(dead_code)`
 // belongs here, and the caps stay un-re-exported.
-pub use chat_memories::ChatMemoryRow;
+pub use {chat_memories::ChatMemoryRow, space_sync::SpaceSyncLink};
 
 // The narrowed-tenant exclusion mechanism's three verbs, widened for the same
 // mechanical reason as the record above. `Db::chat_session_ids` and

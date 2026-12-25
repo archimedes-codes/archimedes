@@ -798,6 +798,27 @@ const DEFAULT_STAGES: [(&str, &str, Option<&str>); 5] = [
     ("done", "Done", None),
 ];
 
+/// Resolve the stored Space key for a stage whose slug exists in this Space.
+/// A Task may retain a raw path while its stage was created through the
+/// canonical key, so move validation must not require one SQL spelling.
+pub(super) fn stage_space_key(
+    conn: &Connection,
+    space_path: &str,
+    slug: &str,
+) -> Result<Option<String>, BoardError> {
+    let mut stmt = conn.prepare("SELECT space_path FROM stages WHERE slug = ?1")?;
+    let mut stored = stmt
+        .query_map([slug], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    stored.sort();
+    if let Some(exact) = stored.iter().find(|stored| *stored == space_path) {
+        return Ok(Some(exact.clone()));
+    }
+    Ok(stored
+        .into_iter()
+        .find(|stored| super::seams::space_paths_match(stored, space_path)))
+}
+
 /// Does this Space have a stage with this slug?
 pub(super) fn stage_slug_exists(
     conn: &Connection,

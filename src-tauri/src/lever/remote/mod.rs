@@ -64,6 +64,8 @@ pub mod pinned_client;
 pub mod presence_loop;
 pub mod server;
 pub mod server_events;
+pub mod task_dispatch;
+pub mod task_lifecycle;
 pub mod tls_identity;
 pub mod tls_listener;
 
@@ -89,6 +91,14 @@ pub fn install_presence<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<(), St
 
     let sessions = app
         .state::<Arc<crate::agent::SessionManager>>()
+        .inner()
+        .clone();
+    let workers = app
+        .state::<Arc<crate::agent::worker::manager::WorkerManager>>()
+        .inner()
+        .clone();
+    let batched = app
+        .state::<Arc<crate::storage::BatchingPersistence>>()
         .inner()
         .clone();
     // The session manager owns the settings document's config directory. Taking
@@ -122,7 +132,11 @@ pub fn install_presence<R: tauri::Runtime>(app: &tauri::App<R>) -> Result<(), St
     let gate_verifier = verifier.clone();
     let state = server::ServerState {
         sessions,
+        workers,
+        batched,
+        task_dispatch: Arc::new(tokio::sync::Mutex::new(())),
         db,
+        device: server::RemoteDeviceIdentity::default(),
         sink,
         bus: (*bus).clone(),
         tracker: DisconnectTracker::new(),
@@ -186,6 +200,10 @@ pub fn manage_controller_state<R: tauri::Runtime>(
 // declare a sibling's module, and `tests.rs` is the mirror of this whole
 // `remote/` unit rather than of any one production sibling. `#[cfg(test)]`
 // keeps it out of every non-test build.
+#[cfg(test)]
+#[path = "task_dispatch_tests.rs"]
+mod task_dispatch_tests;
+
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;

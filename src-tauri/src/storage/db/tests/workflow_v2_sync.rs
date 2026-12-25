@@ -345,8 +345,8 @@ fn the_dirty_mark_helpers_enqueue_action_and_edge_markers() {
     // The `*_in` helpers are callable under a raw connection (the mirror and the
     // replacement paths use them inside transactions).
     let probe = rusqlite::Connection::open(db.path()).expect("a probe");
-    mark_workflow_action_dirty_in(&probe, &action.id).expect("the helper runs");
-    mark_workflow_edge_dirty_in(&probe, &edge.id).expect("the helper runs");
+    mark_workflow_action_dirty_in(&probe, &action.id, space).expect("the helper runs");
+    mark_workflow_edge_dirty_in(&probe, &edge.id, space).expect("the helper runs");
 }
 
 /// `set_stage_position` marks the stage dirty, so a canvas drag syncs.

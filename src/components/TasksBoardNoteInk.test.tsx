@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import TasksBoard from "./TasksBoard";
 import { useTasks } from "../store/tasks";
 import { useSessions } from "../store/sessions";
+import { useRemoteTasks } from "../store/remoteTasks";
 import { resetStores } from "../test/resetStores";
 import { clearSkillCatalogCache } from "../hooks/useSkillCatalog";
 import {
@@ -206,6 +207,25 @@ describe("the board renders its two note bands in the ink each one means", () =>
 
     expect(band.getAttribute("role")).toBe("status");
     expect(within(band).getByText(BENIGN_NOTE)).toBeTruthy();
+  });
+
+  it("keeps a single alert when boost and remote dispatch failures coexist", async () => {
+    seedBoard(card("t1", 1, "doing"));
+    useTasks.setState({ boostErrors: { [SPACE]: RUST_FAILURE } });
+    useRemoteTasks.setState({
+      error: Object.assign(new Error("remote failed"), {
+        kind: "remote_dispatch_error",
+        deviceId: "device-b",
+        deviceName: "PC B",
+        taskId: "t1",
+        spacePath: SPACE,
+      }),
+    });
+    render(<TasksBoard />);
+
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]!.textContent).toBe(RUST_FAILURE);
   });
 
   it("a boostError renders as role=alert in text-destructive with the raw Rust sentence", async () => {

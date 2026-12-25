@@ -33,6 +33,8 @@ import {
   leverPair,
   leverStatus,
   leverSyncNow,
+  leverListSpaceLinks,
+  leverSetSpaceSyncKey,
   leverUnlock,
   listenAttentionAlertClicked,
   listenWindowState,
@@ -1395,6 +1397,27 @@ describe("leverSyncNow (the total-sync trigger)", () => {
     const keys = Object.keys(outcome).sort();
     expect(keys).toEqual(["applied", "cursor", "mode", "pages", "pushed"]);
     expect(keys).not.toContain("keyRecovered");
+  });
+});
+
+describe("Space sync-link IPC wrappers", () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset();
+  });
+
+  it("invokes lever_list_space_links with no payload", async () => {
+    mockedInvoke.mockResolvedValue([]);
+    await expect(leverListSpaceLinks()).resolves.toEqual([]);
+    expect(mockedInvoke).toHaveBeenCalledWith("lever_list_space_links");
+  });
+
+  it("invokes lever_set_space_sync_key with spacePath and syncKey", async () => {
+    mockedInvoke.mockResolvedValue({});
+    await leverSetSpaceSyncKey("/tmp/space", "git:example.com/team/repo");
+    expect(mockedInvoke).toHaveBeenCalledWith("lever_set_space_sync_key", {
+      spacePath: "/tmp/space",
+      syncKey: "git:example.com/team/repo",
+    });
   });
 });
 

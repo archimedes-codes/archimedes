@@ -22,6 +22,8 @@ import type {
   StopReason,
   TaskRow,
   WorkflowGraphDto,
+  RemoteTaskSession,
+  RemoteTargetSummary,
 } from "../lib/tauri";
 import {
   beginDeferredSettle,
@@ -30,6 +32,7 @@ import {
 } from "../lib/deferredSettleState";
 import { useSessions } from "./sessions";
 import { useTasks } from "./tasks";
+import { useRemoteTasks } from "./remoteTasks";
 // The move arm a launch with no board slice needs (D19). The MODE is passed to the
 // store action, which forwards it to `taskMove.moveTaskVerb` — the one owner of the verb.
 import { BOARD_REQUIRED, NO_BOARD } from "./taskMove";
@@ -142,6 +145,30 @@ export interface TaskLaunchCatalogs {
   agents: AgentDefinitionDto[];
 }
 
+/** Compose the exact local launch prompt and send it to the selected Target. */
+async function dispatchRemoteLaunch(
+  spacePath: string,
+  task: TaskRow,
+  destination: TaskLaunchDestination,
+  catalogs: TaskLaunchCatalogs,
+  target: RemoteTargetSummary,
+): Promise<TaskLaunchOutcome> {
+  const inline = shouldInlineSkill(destination, catalogs);
+  const prompt = buildLaunchMessage(
+    task,
+    destination,
+    (head) =>
+      inline
+        ? expandMentions(head, { ...catalogs, tasks: [] })
+        : head,
+    artifactKeysFor(spacePath, task.id),
+  );
+  const remoteSession = await useRemoteTasks
+    .getState()
+    .dispatch(spacePath, task.id, target, destination.slug, prompt);
+  return { sessionId: null, note: null, remoteSession };
+}
+
 /** What a launch did.
  *
  *  `sessionId` is the Session that was started, or `null` when nothing was started
@@ -176,6 +203,8 @@ export interface TaskLaunchOutcome {
   note: string | null;
   /** The destination declared `launches: false`, so the move ran and no Session did. */
   startedNothing?: boolean;
+  /** The link returned by a remote dispatch. It is not a local Session row. */
+  remoteSession?: RemoteTaskSession;
 }
 
 /** A create's outcome: the card the server wrote, plus what the launch did. */
@@ -616,6 +645,7 @@ export async function launchTaskSession(
     followUpActionId?: string | null;
     originSessionId?: string | null;
     costDeltaUsd?: number | null;
+    target?: RemoteTargetSummary | null;
   },
 ): Promise<TaskLaunchOutcome> {
   // The parameter IS the trust claim (see the header): holding the row is the whole
@@ -812,6 +842,16 @@ export async function launchTaskSession(
       return { sessionId: null, note, startedNothing: true };
     }
     const movedTask = slug !== null ? { ...task, stageSlug: slug } : task;
+    if (options?.target) {
+      const launched = await dispatchRemoteLaunch(
+        spacePath,
+        movedTask,
+        destination,
+        catalogs,
+        options.target,
+      );
+      return launched;
+    }
     let effectiveMode: SessionHandoffMode = options?.sessionMode ?? "new";
     if (options?.sessionMode === undefined) {
       // THE GRAPH IS READ, NOT MERELY PEEKED AT. `graphBySpace` is populated by
@@ -1659,6 +1699,10 @@ export async function createTaskFromDraft(
   bodyField: string | null,
   destination: TaskLaunchDestination,
   catalogs: TaskLaunchCatalogs,
+  options?: {
+    target?: RemoteTargetSummary | null;
+    onCreated?: (task: TaskRow) => void;
+  },
 ): Promise<TaskCreateOutcome> {
   const { title, body } = fieldsToColumns(titleField, bodyField);
   if (title === "") {
@@ -1688,6 +1732,17 @@ export async function createTaskFromDraft(
 
     const task = await useTasks.getState().createTask(spacePath, title, body, stageSlug);
     if (destination.launches === false) return { task, ...NOTHING };
+    options?.onCreated?.(task);
+    if (options?.target) {
+      const launched = await dispatchRemoteLaunch(
+        spacePath,
+        task,
+        destination,
+        catalogs,
+        options.target,
+      );
+      return { task, ...launched };
+    }
     // The note is computed from the row the SERVER returned (its `number` and stored
     // stage are what the sentence names), and the launch skips the move — the create
     // already filed the card in its destination column.
@@ -1732,6 +1787,7 @@ export async function launchExistingTask(
   taskId: string,
   destination: TaskLaunchDestination,
   catalogs: TaskLaunchCatalogs,
+  options?: { target?: RemoteTargetSummary | null },
 ): Promise<TaskCreateOutcome> {
   const columns = useTasks.getState().boardsBySpace[spacePath];
   const task =
@@ -1743,6 +1799,16 @@ export async function launchExistingTask(
   }
   const refusal = missingSkill(destination, catalogs);
   if (refusal !== null) throw refusal;
+  if (options?.target) {
+    const launched = await dispatchRemoteLaunch(
+      spacePath,
+      task,
+      destination,
+      catalogs,
+      options.target,
+    );
+    return { task, ...launched };
+  }
   const launched = await startAndSendLinked(
     spacePath,
     task,

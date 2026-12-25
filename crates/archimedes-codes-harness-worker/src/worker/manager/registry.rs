@@ -89,6 +89,21 @@ impl ManagerState {
             .and_then(|d| d.handle.clone())
     }
 
+    /// Whether a registered main-session Worker is genuinely running. Crash and
+    /// expected-exit paths deliberately retain registry entries, so presence in
+    /// the map is not liveness. Reaping is not live either: its process is being
+    /// torn down and a new dispatch must not be blocked by that entry.
+    pub(crate) async fn is_worker_running(&self, session_id: &str) -> bool {
+        let handle = {
+            let map = self.workers.lock().unwrap_or_else(|p| p.into_inner());
+            match map.get(session_id) {
+                Some(entry) if !entry.reaping => entry.handle.clone(),
+                _ => return false,
+            }
+        };
+        handle.is_running().await
+    }
+
     pub(crate) fn detach_worker(&self, session_id: &str) -> Option<WorkerHandle> {
         let mut map = self.workers.lock().unwrap_or_else(|p| p.into_inner());
         let entry = map.remove(session_id)?;

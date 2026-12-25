@@ -1194,6 +1194,12 @@ fn every_column_the_adrs_table_names_is_a_real_column() {
         (RecordKind::Stage, "stages", &[], &["space_path", "slug"]),
         (RecordKind::WorkflowAction, "workflow_actions", &[], &["id"]),
         (RecordKind::WorkflowEdge, "workflow_edges", &[], &["id"]),
+        (
+            RecordKind::RemoteTaskSession,
+            "remote_task_sessions",
+            &[],
+            &["task_id", "device_id", "session_id"],
+        ),
     ];
 
     let dir = tempfile::TempDir::new().expect("a temp dir");

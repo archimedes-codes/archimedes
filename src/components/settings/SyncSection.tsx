@@ -13,6 +13,7 @@ import {
   type LeverSyncOutcome,
 } from "@/lib/tauri";
 import { describeIpcError } from "@/lib/ipcError";
+import SpaceSyncLinksCard from "./SpaceSyncLinksCard";
 import { MutedCaption } from "@/components/MutedCaption";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -175,6 +176,7 @@ export default function SyncSection({
         <PairingCard />
         <EnrolmentCard />
         <UnlockCard />
+        <PairedSpaceLinksCard />
         <SyncCard />
       </SyncStatusProvider>
     </div>
@@ -656,6 +658,11 @@ const ENROLMENT_HEADINGS: Record<string, string> = {
     "The upload's outcome is unknown — the server may have stored your encryption password. Retrying finishes the enrolment.",
   lever_unreachable: "The deployment could not be reached.",
 };
+
+function PairedSpaceLinksCard(): ReactElement | null {
+  const { status } = useContext(SyncStatusContext);
+  return status?.paired ? <SpaceSyncLinksCard /> : null;
+}
 
 function UnlockCard(): ReactElement | null {
   const { status, refresh } = useContext(SyncStatusContext);

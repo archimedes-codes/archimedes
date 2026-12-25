@@ -165,6 +165,101 @@ fn move_task_updates_stage_slug_and_reports_the_destination_on_enter() {
     );
 }
 
+#[test]
+fn move_task_uses_the_canonical_stage_rows_for_a_raw_stored_task() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-task-move-mixed-path-", "scratch");
+    let db = Db::open(&dir.join("t.db")).expect("db should open");
+    let space = dir.path().join("space");
+    let raw = space.join("nested").join("..").display().to_string();
+    std::fs::create_dir_all(&raw).expect("raw parent resolves");
+    let canonical = std::fs::canonicalize(&space)
+        .expect("canonical space")
+        .display()
+        .to_string();
+    db.create_stage(&raw, "research", "Research", None)
+        .expect("raw research stage");
+    db.create_stage(&canonical, "doing", "Doing", None)
+        .expect("canonical doing stage");
+    let task = db
+        .create_task(&raw, "raw task", None, Some("research"))
+        .expect("raw task");
+
+    db.move_task(&canonical, &task.id, "doing", MoveAuthor::Person)
+        .expect("the destination stage resolves through its canonical Space key");
+    assert_eq!(
+        db.get_task(&task.id)
+            .expect("task")
+            .expect("stored task")
+            .stage_slug,
+        "doing"
+    );
+}
+
+#[test]
+fn move_task_accepts_a_canonical_space_for_a_raw_stored_parent() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-task-move-path-", "scratch");
+    let db = Db::open(&dir.join("t.db")).expect("db should open");
+    let space = dir.path().join("space");
+    let raw = space.join("nested").join("..").display().to_string();
+    std::fs::create_dir_all(&raw).expect("raw parent resolves");
+    let canonical = std::fs::canonicalize(&space)
+        .expect("canonical space")
+        .display()
+        .to_string();
+    db.create_stage(&raw, "research", "Research", None)
+        .expect("raw research stage");
+    db.create_stage(&raw, "doing", "Doing", None)
+        .expect("raw doing stage");
+    let task = db
+        .create_task(&raw, "raw parent", None, Some("research"))
+        .expect("raw task");
+
+    let outcome = db
+        .move_task(&canonical, &task.id, "doing", MoveAuthor::Person)
+        .expect("canonical caller moves the raw-spelled task");
+    assert_eq!(outcome.on_enter, "none");
+    assert_eq!(
+        db.get_task(&task.id)
+            .expect("task")
+            .expect("stored task")
+            .stage_slug,
+        "doing"
+    );
+}
+
+#[test]
+fn move_task_refuses_a_different_space_even_when_the_destination_exists() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-task-move-namespace-", "scratch");
+    let db = Db::open(&dir.join("t.db")).expect("db should open");
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    std::fs::create_dir_all(&first).expect("first space");
+    std::fs::create_dir_all(&second).expect("second space");
+    let first = first.display().to_string();
+    let second = second.display().to_string();
+    for space in [&first, &second] {
+        db.create_stage(space, "research", "Research", None)
+            .expect("research stage");
+        db.create_stage(space, "doing", "Doing", None)
+            .expect("doing stage");
+    }
+    let task = db
+        .create_task(&first, "first card", None, Some("research"))
+        .expect("first task");
+
+    let error = db
+        .move_task(&second, &task.id, "doing", MoveAuthor::Person)
+        .expect_err("a global task id cannot be moved through another Space");
+    assert!(matches!(error, BoardError::MissingStage { .. }));
+    assert_eq!(
+        db.get_task(&task.id)
+            .expect("task")
+            .expect("stored task")
+            .stage_slug,
+        "research"
+    );
+}
+
 /// (`on_enter` is data, read AFTER the write) a stage row carrying
 /// `on_enter = 'compact'` reports it, so the command layer can run the boost.
 #[test]

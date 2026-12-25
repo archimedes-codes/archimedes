@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import {
+  listSessions as listSessionsCommand,
   remoteConnect,
   remoteDisconnect,
   remoteGetActiveTarget,
@@ -24,6 +25,7 @@ import { useChatMemories } from "./chatMemories";
 import { useScratchpad } from "./scratchpad";
 import { useModelCatalog } from "./modelCatalog";
 import { useAppBoot, invalidateAppBoot } from "./appBoot";
+import { resetRemoteTasks, useRemoteTasks } from "./remoteTasks";
 import { resetTaskLaunchInFlight } from "./taskLaunch";
 import type { StoreApi } from "zustand";
 import {
@@ -96,6 +98,9 @@ export interface RemoteTargetState {
   /** `describeIpcError(err)` for the last failed switch or fetch, or `null`. */
   error: string | null;
 
+  /** Replace the discoverable target list (used by the picker's fresh fetch). */
+  setTargets: (targets: RemoteTargetSummary[]) => void;
+
   /** Re-read the active target and the discoverable list from Rust.
    *  Resolves to the target generation that completed hydration, or `null`
    *  when hydration failed or was superseded. App uses the generation to
@@ -103,6 +108,12 @@ export interface RemoteTargetState {
   hydrate: () => Promise<number | null>;
   /** Connect to a paired target, then reset every target-scoped store. */
   switchToRemote: (target: RemoteTargetSummary) => Promise<void>;
+  /** Connect to the link's device and select its live Session. Returns false when
+   *  the target could not be connected; the store's error explains why. */
+  switchToRemoteAndSelectSession: (
+    deviceId: string,
+    sessionId: string,
+  ) => Promise<boolean>;
   /** Disconnect back to Local, then reset every target-scoped store.
    *  `force` is used by a disconnect event: Rust has already left the remote,
    *  so the renderer must reset even if a replacement connect is in flight. */
@@ -139,6 +150,7 @@ const TARGET_SCOPED_STORES: readonly StoreApi<unknown>[] = [
   useScratchpad,
   useModelCatalog,
   useAppBoot,
+  useRemoteTasks,
 ];
 
 /**
@@ -169,6 +181,7 @@ const TARGET_SCOPED_STORES: readonly StoreApi<unknown>[] = [
 async function resetTargetScopedStores(): Promise<boolean | null> {
   invalidateAppBoot();
   resetTaskLaunchInFlight();
+  resetRemoteTasks();
   raiseReadyFence();
   for (const store of TARGET_SCOPED_STORES) {
     store.setState(store.getInitialState(), true);
@@ -213,6 +226,8 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
   connectingDeviceId: null,
   switchNonce: 0,
   error: null,
+
+  setTargets: (targets) => set({ targets }),
 
   hydrate: async () => {
     // A switch owns the target and its boot re-seed. Starting hydration during
@@ -266,6 +281,7 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
     if (activeTarget.kind === "remote" || changed) {
       invalidateAppBoot();
       resetTaskLaunchInFlight();
+      resetRemoteTasks();
       raiseReadyFence();
       for (const store of TARGET_SCOPED_STORES) {
         store.setState(store.getInitialState(), true);
@@ -333,6 +349,90 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
         });
       }
     }
+  },
+
+  switchToRemoteAndSelectSession: async (deviceId, sessionId) => {
+    const state = get();
+    if (state.switching) return false;
+    const active = state.activeTarget;
+    if (active.kind !== "remote" || active.deviceId !== deviceId) {
+      let target = state.targets.find((candidate) => candidate.deviceId === deviceId);
+      if (!target) {
+        // Discovery before a switch is target-scoped too. Capture the current
+        // generation before the await and do not let a late list install targets
+        // or initiate a switch into a target selected by somebody else.
+        const generation = currentTargetGeneration();
+        try {
+          const fresh = await remoteListTargets();
+          if (!isCurrentTargetGeneration(generation)) return false;
+          target = fresh.targets.find((candidate) => candidate.deviceId === deviceId);
+          set({ targets: fresh.targets });
+        } catch (error) {
+          if (!isCurrentTargetGeneration(generation)) return false;
+          set({ error: describeIpcError(error) });
+          return false;
+        }
+      }
+      if (!target) {
+        set({ error: `Remote target ${deviceId} is not online.` });
+        return false;
+      }
+      try {
+        await get().switchToRemote(target);
+      } catch (error) {
+        set({ error: describeIpcError(error) });
+        return false;
+      }
+      const afterSwitch = get().activeTarget;
+      if (
+        afterSwitch.kind !== "remote" ||
+        afterSwitch.deviceId !== deviceId
+      ) {
+        if (get().error === null) {
+          set({ error: `Could not switch to remote target ${deviceId}.` });
+        }
+        return false;
+      }
+    }
+    const sessions = useSessions.getState();
+    const known = [
+      ...sessions.sessions,
+      ...sessions.historySessions,
+      ...sessions.archivedSessions,
+    ];
+    if (!known.some((session) => session.sessionId === sessionId)) {
+      // Capture the target generation and active device BEFORE the async
+      // read. A disconnect or a replacement target selection during the
+      // fetch must NOT let the late result write into the new target's
+      // session store or open a session in the wrong target.
+      const generation = currentTargetGeneration();
+      try {
+        const rows = await listSessionsCommand(true);
+        if (
+          !isCurrentTargetGeneration(generation) ||
+          targetDeviceId(get().activeTarget) !== deviceId
+        ) {
+          return false;
+        }
+        useSessions.getState().setHistorySessions(rows);
+      } catch (error) {
+        if (
+          !isCurrentTargetGeneration(generation) ||
+          targetDeviceId(get().activeTarget) !== deviceId
+        ) {
+          return false;
+        }
+        set({ error: describeIpcError(error) });
+        return false;
+      }
+    }
+    // Guard the openSession too: a switch between the fetch and this call
+    // must not open a session in the wrong target.
+    if (targetDeviceId(get().activeTarget) !== deviceId) {
+      return false;
+    }
+    useSessions.getState().openSession(sessionId);
+    return true;
   },
 
   switchToLocal: async (force = false) => {

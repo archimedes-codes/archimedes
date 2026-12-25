@@ -227,12 +227,15 @@ impl Db {
         let key = space_key(space_path).unwrap_or_else(|| space_path.to_string());
         // One statement, one lock. Both columns move together so a caller that
         // clears one cannot lose the other by omission of a statement.
-        self.conn.lock().expect("db mutex poisoned").execute(
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        guard.execute(
             "UPDATE spaces SET auto_max_steps = ?2, auto_ceiling_usd = ?3 WHERE path = ?1",
             params![key, max_steps, ceiling_usd],
         )?;
-        // A missing row matches zero rows and `execute` reports `Ok(0)`, which this
-        // discards — the silent no-op the doc above argues for.
+        let updated = guard.changes();
+        if updated > 0 {
+            self.mark_space_config_dirty_in(&guard, &key)?;
+        }
         Ok(())
     }
 }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "./ui/button";
 import { IpcErrorLine } from "./IpcErrorLine";
 import {
@@ -13,6 +13,13 @@ import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
 import { describeIpcError } from "../lib/ipcError";
 import { useMentionCatalogs } from "../hooks/useMentionCatalogs";
+import { RemoteTargetPicker } from "./RemoteTargetPicker";
+import { useRemoteTarget } from "../store/remoteTarget";
+import type { RemoteDispatchFailure } from "../lib/remoteTaskSessions";
+import {
+  isRemoteDispatchFailure,
+  remoteDispatchFailureMessage,
+} from "../lib/remoteTaskSessions";
 import {
   createTaskFromDraft,
   launchExistingTask,
@@ -177,7 +184,16 @@ export default function NewTaskDialog({
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
+  const [targetDeviceId, setTargetDeviceId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [dispatchFailure, setDispatchFailure] =
+    useState<RemoteDispatchFailure | null>(null);
+  const attemptRef = useRef(0);
+  const targetRevisionRef = useRef(0);
+  const targets = useRemoteTarget((state) => state.targets);
+  const selectedTarget = targets.find(
+    (target) => target.deviceId === targetDeviceId,
+  ) ?? null;
 
   // Skills only. `useMentionCatalogs` is module-cached per Space and the board surface
   // already mounted it, so this shares that fetch rather than issuing a second one.
@@ -190,44 +206,86 @@ export default function NewTaskDialog({
   // open with both fields intact — and the next click re-ran the CREATE, producing a
   // second card for one submit. Holding the outcome turns the retry into a retry of the
   // LAUNCH, which is what the user clicked again for.
-  const [created, setCreated] = useState<TaskCreateOutcome | null>(null);
+  const createdRef = useRef<TaskCreateOutcome | null>(null);
 
   const submit = async (destination: TaskLaunchDestination): Promise<void> => {
-    if (spacePath === null) return;
-    if (busy) return;
+    if (spacePath === null || busy) return;
+    const attempt = ++attemptRef.current;
+    const targetRevision = targetRevisionRef.current;
+    const attemptTarget = selectedTarget;
+    const existing =
+      createdRef.current?.task.spacePath === spacePath
+        ? createdRef.current
+        : null;
+    let attemptTaskId = existing?.task.id ?? null;
     setBusy(true);
     setError(null);
-    // A previous attempt that got as far as creating the card does not create another.
-    const existing = created;
+    setDispatchFailure(null);
     try {
       const outcome =
         existing !== null
-          ? await launchExistingTask(spacePath, existing.task.id, destination, {
-              skills,
-              agents: [],
-            })
-          : await createTaskFromDraft(spacePath, title, body, destination, {
-              skills,
-              agents: [],
-            });
-      setCreated(outcome);
+          ? await launchExistingTask(
+              spacePath,
+              existing.task.id,
+              destination,
+              { skills, agents: [] },
+              { target: attemptTarget },
+            )
+          : await createTaskFromDraft(
+              spacePath,
+              title,
+              body,
+              destination,
+              { skills, agents: [] },
+              {
+                target: attemptTarget,
+                onCreated: (task) => {
+                  attemptTaskId = task.id;
+                  createdRef.current = { task, sessionId: null, note: null };
+                },
+              },
+            );
+      if (
+        attempt !== attemptRef.current ||
+        targetRevision !== targetRevisionRef.current
+      ) {
+        return;
+      }
+      createdRef.current = null;
       // Report FIRST, then close: the board's `onCreated` may switch the view, and a
       // dialog that closed before the switch would leave one frame of board between the
       // click and the transcript.
-      setCreated(null);
-      onCreated(outcome.task, outcome.sessionId);
+      onCreated(outcome.task, outcome.remoteSession ? null : outcome.sessionId);
       onClose();
     } catch (err) {
-      // Stay open, keep both fields. `empty_title` gets a lead-in because the server's
-      // sentence alone does not say what to type.
-      const kindOfError = (err as { kind?: unknown } | null)?.kind;
-      setError(
-        kindOfError === "empty_title"
-          ? `Give the Task a title first — ${describeIpcError(err)}.`
-          : describeIpcError(err),
-      );
+      if (
+        attempt !== attemptRef.current ||
+        targetRevision !== targetRevisionRef.current
+      ) {
+        return;
+      }
+      if (!isRemoteDispatchFailure(err)) {
+        // Local validation and ordinary launch failures stay on the dialog's error line.
+        const kindOfError = (err as { kind?: unknown } | null)?.kind;
+        setError(
+          kindOfError === "empty_title"
+            ? `Give the Task a title first — ${describeIpcError(err)}.`
+            : describeIpcError(err),
+        );
+        return;
+      }
+      // The banner belongs to this exact card and selected device, not to any older
+      // dispatch that happens to remain in the shared store.
+      if (
+        err.spacePath === spacePath &&
+        attemptTaskId === err.taskId &&
+        attemptTarget !== null &&
+        attemptTarget.deviceId === err.deviceId
+      ) {
+        setDispatchFailure(err);
+      }
     } finally {
-      setBusy(false);
+      if (attempt === attemptRef.current) setBusy(false);
     }
   };
 
@@ -343,8 +401,29 @@ export default function NewTaskDialog({
         </div>
 
         <IpcErrorLine error={error} className="shrink-0" />
+        {dispatchFailure !== null && (
+          <div
+            className="shrink-0 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-ui-sm text-destructive"
+            data-testid="remote-dispatch-error"
+            role="alert"
+          >
+            {remoteDispatchFailureMessage(dispatchFailure)}
+          </div>
+        )}
 
         <DialogFooter className="gap-2">
+          <div className="mr-auto">
+            <RemoteTargetPicker
+              value={targetDeviceId}
+              onChange={(deviceId) => {
+                targetRevisionRef.current += 1;
+                setDispatchFailure(null);
+                setError(null);
+                setTargetDeviceId(deviceId);
+              }}
+              disabled={busy}
+            />
+          </div>
           {buttons.map(({ destination, label, hint }) => (
             <Button
               key={`${destination.slug}-${destination.launches === false ? "save" : "launch"}`}

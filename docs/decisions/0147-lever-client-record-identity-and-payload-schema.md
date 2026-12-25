@@ -11,9 +11,10 @@ superseded-by:
 The authority table below historically described six `RecordKind` variants. The current sync
 corpus and deletion rollout are:
 
-- **Five kinds are synced:** `stage`, `task`, `task_artifact`, `workflow_action`, and
-  `workflow_edge`. The other three variants (`session`, `message`, `native_message`) are legacy
-  spellings retained for historical blob compatibility and are skipped by the sync apply path.
+- **Seven kinds are synced:** `stage`, `task`, `task_artifact`, `workflow_action`,
+  `workflow_edge`, `space_config`, and `remote_task_session`. The other three variants
+  (`session`, `message`, `native_message`) are legacy spellings retained for historical blob
+  compatibility and are skipped by the sync apply path.
 - **`lever_dirty.deleted` is a real migrated column.** `storage/db/lever_dirty.rs::init_schema`
   adds `deleted INTEGER NOT NULL DEFAULT 0` to existing databases when absent; fresh databases
   create it in `SCHEMA`.
@@ -184,6 +185,7 @@ than left to be inferred from a caller:
 | `task` | `tasks` | `space_path` | `id` (`tsk_<uuid>`) | the table has **no** `session_id`; `space_path` is what scopes a card, and `id` alone is not reconstructible by a second device without it |
 | `task_artifact` | `task_artifacts` | *(empty)* | `task_id`, `key` | **composite PK `(task_id, key)`**, and the table has **no separate scoping column** — `task_artifacts` is `(task_id, key, markdown, created_at, updated_at)`, so there is NO `space_path` for a subject to carry. Both key columns go in `component` and the `subject` is empty, which is the SAME reading `stage`'s row already takes |
 | `stage` | `stages` | *(empty)* | `space_path`, `slug` | **composite PK `(space_path, slug)`** — put both in `component` and leave `subject` empty |
+| `remote_task_session` | `remote_task_sessions` | *(empty)* | `task_id`, `device_id`, `session_id` | **composite PK `(task_id, device_id, session_id)`**. The link has no local `sessions` or `spaces` FK; its parent Task supplies the portable Space identity through `space_sync_key` in the payload. |
 
 The tables are read from `src-tauri/src/storage/db/mod.rs`'s `SCHEMA` batch (`sessions` :933,
 `messages` :976, `native_messages` :986, `stages` :1010, `tasks` :1032, `task_artifacts` :1080),
@@ -568,6 +570,58 @@ change while `v` still discriminates. What is NOT ours to change is the requirem
 travels as a record at all: the server never learns a row is gone except by receiving a record that
 says so.
 
+## Portable cross-PC Space identity — Task 121 addendum
+
+Task 121 adds `space_config` to the synced corpus (six synced kinds; the enum also retains
+legacy coding-session variants) and a portable Space identity layer without changing the
+local board schema's canonical paths. The existing authority
+table above remains the rule for legacy raw-path records; this addendum records the new
+wire shape and its migration/parking behavior.
+
+- `space_sync_links` stores `(space_path, sync_key, git_remote, is_worktree, updated_at)`.
+  It deliberately has no foreign key to `spaces`: a link can be created or inspected
+  independently of a local board row, and opening an old database does not introduce a
+  board-table relationship. `spaces.path` remains the canonical local path.
+- A linked Space's wire records use `space_sync_key` in the payload and the portable key
+  in the record-id scope. Seed and dirty-push sealing share `Db::portable_corpus_row`, so
+  they cannot disagree about the id or payload. Legacy unlinked raw paths retain their
+  previous raw-path behavior.
+- On pull, an explicit payload `space_sync_key` is authoritative. If it resolves to a local
+  link, the cells are remapped to that local path and `space_sync_key` is removed before the
+  local write. A custom key with no link parks the record rather than guessing a path. A
+  legacy absolute-path scope remains usable without a link. Record-id-only portable rows
+  also remap when their scope resolves; payload-only workflow/artifact records are handled
+  through the same path without decrypting or re-sealing them during a link reset.
+- `space_config` uses an empty subject and one component containing the Space identity,
+  matching the stage/config scope shape. Its payload carries `space_sync_key` when linked
+  and `space_path` for legacy unlinked Spaces. It participates in pull, park, and tombstone
+  handling like the other synced kinds.
+- Dirty tombstones use the same portable conversion as live rows. The local parent path is
+  retained as queue metadata because workflow and artifact record ids do not carry it;
+  the tombstone's payload receives the portable key without needing the deleted local row.
+- `lever_parked.space_sync_key` is nullable metadata added by the existing lazy migration
+  path. An explicitly parked portable-Space record with no current local link waits before
+  the retry cap and does not consume attempts. Missing-parent and transient-write retries
+  retain the existing cap of five and retire rather than delete the row. Establishing or
+  changing a link resets attempts only for exact matching records, including payload-only
+  records; it does not decrypt blobs or reset unrelated records.
+- A parked tombstone now goes through the normal checked apply path rather than being
+  discarded. A successful delete is counted in `SyncCycle.deleted` (not `applied` or
+  `parked_drained`) and contributes to the UI refresh event. The public sync IPC outcome
+  remains unchanged.
+
+## Task 121 consequences
+
+- Canonical local paths and portable wire identities are intentionally separate. Moving or
+  recreating a checkout requires updating its explicit link; a custom key is never treated
+  as a filesystem path by inference.
+- Existing raw-path records remain readable, but linked records and legacy records can
+  coexist in the same corpus. The conversion is at the sync boundary, not a migration of
+  local board rows.
+- Portable tombstones preserve the same authenticated `record_id` convention as live rows:
+  the id and payload are built from the same portable parts. A link change does not rewrite
+  an already sealed parked blob.
+
 ## Consequences
 
 - **The `record_id` never travels in the payload envelope.** `PayloadEnvelope` carries `kind`,
@@ -579,8 +633,8 @@ says so.
   what happened when it did, in a field named `session_id`. One value, one place, one name — the
   payload's `session_id` is the ROW's session id or `""`, and nothing else is allowed in it.
 - **The kind strings are spelled twice, deliberately, and a test pins the two together.**
-  `schema::RecordKind`'s serde form and `ids::kind_as_str`'s match are the same six strings, and
-  `the_kind_spellings_cannot_drift_from_serdes` asserts they agree for all six. The duplication buys
+  `schema::RecordKind`'s serde form and `ids::kind_as_str`'s match are the same strings, and
+  `the_kind_spellings_cannot_drift_from_serdes` asserts they agree for every variant. The duplication buys
   keeping the record id out of the JSON layer — no serializer, no allocation and no `Result` on the
   one function every record pays for — and the test is what makes it safe. The drift it would catch
   is AAD-bound.

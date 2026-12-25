@@ -1393,6 +1393,24 @@ impl SessionManager {
             .count()
     }
 
+    /// Whether one session has a live session owned by either harness manager.
+    /// A crashed native Worker deliberately retains its `live` row and registry
+    /// entry, so registry presence alone is not liveness. External ACP sessions
+    /// have no native Worker entry and are checked through the ACP manager.
+    pub async fn has_live_session(&self, session_id: &str) -> bool {
+        if self.acp_manager.is_live(session_id) {
+            return true;
+        }
+        if let Some(workers) = self.worker_manager.get() {
+            return workers.is_worker_running(session_id).await;
+        }
+        self.sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(session_id)
+            .is_some_and(|s| s.live.is_some())
+    }
+
     /// Record a session in the persistence layer (no-op without a database).
     fn record_session(&self, info: &SessionInfo, skip_upsert_space: bool) {
         if let Some(db) = &self.driver.db {

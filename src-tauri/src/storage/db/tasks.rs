@@ -14,7 +14,7 @@
 // They moved here with the methods that hold them; the rule and the in-repo
 // worked example (`record_messages_batch`) are documented on that method.
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use crate::lever::schema::RecordKind;
 use archimedes_codes_harness::clock::now_ms;
@@ -397,17 +397,41 @@ impl Db {
         author: MoveAuthor,
     ) -> Result<MoveOutcome, BoardError> {
         let guard = self.conn.lock().expect("db mutex poisoned");
-        let exists: i64 = guard.query_row(
-            "SELECT COUNT(*) FROM tasks WHERE id = ?1",
-            params![task_id],
-            |row| row.get(0),
-        )?;
-        if exists == 0 {
+        let exists: Option<String> = guard
+            .query_row(
+                "SELECT space_path FROM tasks WHERE id = ?1",
+                params![task_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(stored_space) = exists else {
             return Err(BoardError::MissingTask(task_id.to_string()));
-        }
-        if !stage_slug_exists(&guard, space_path, to_stage)? {
+        };
+        if !super::seams::space_paths_match(&stored_space, space_path) {
+            // Task ids are global, but a move is Space-scoped. Do not let a
+            // canonical-aware caller address a card in another Space; preserve
+            // the existing wrong-namespace refusal before any stage write.
             return Err(missing_stage(&guard, space_path, to_stage));
         }
+        // All board reads and writes for this move use the Task's stored key.
+        // The requested path was already proven to name the same folder, so a
+        // canonical linked path can move a legacy raw-spelled Task without
+        // silently updating zero rows or changing namespaces.
+        // The destination stage may have been created through the canonical
+        // Space key while this Task retained a legacy raw path. Validate against
+        // the equivalent stored stage key instead of requiring one SQL spelling.
+        let stage_space = super::stages::stage_space_key(&guard, &stored_space, to_stage)?;
+        let Some(stage_space) = stage_space else {
+            return Err(missing_stage(&guard, &stored_space, to_stage));
+        };
+        let from_stage = guard.query_row(
+            "SELECT stage_slug FROM tasks WHERE id = ?1",
+            params![task_id],
+            |row| row.get::<_, String>(0),
+        )?;
+        let from_stage_space = super::stages::stage_space_key(&guard, &stored_space, &from_stage)?
+            .unwrap_or_else(|| stored_space.clone());
+        let space_path = stored_space.as_str();
         // ADR 0099: the Strict-workflow gate, checked BEFORE the write so a
         // refused move writes nothing (the same refuse-before-write rule the
         // `stage_slug_exists` check above follows, under the same lock).
@@ -446,7 +470,7 @@ impl Db {
             )?;
             let allowed: Option<String> = guard.query_row(
                 "SELECT next_slugs FROM stages WHERE space_path = ?1 AND slug = ?2",
-                params![space_path, from_stage],
+                params![from_stage_space, from_stage],
                 |row| row.get(0),
             )?;
             // NULL passes unconditionally: unconfigured is NOT forbidden
@@ -548,7 +572,12 @@ impl Db {
                 // Borrows the guard it is handed — the connection mutex is NOT
                 // reentrant (ADR 0119 §2), so a `Db::list_stages` call from in here
                 // would hang rather than answer. See `db/edges.rs`.
-                if super::edges::forward_reachable(&guard, space_path, &from_stage, to_stage)? {
+                if super::edges::forward_reachable(
+                    &guard,
+                    &from_stage_space,
+                    &from_stage,
+                    to_stage,
+                )? {
                     return Err(BoardError::ForwardMoveRefused {
                         task_id: task_id.to_string(),
                         from: from_stage,
@@ -579,7 +608,7 @@ impl Db {
         }
         let on_enter: String = guard.query_row(
             "SELECT on_enter FROM stages WHERE space_path = ?1 AND slug = ?2",
-            params![space_path, to_stage],
+            params![stage_space, to_stage],
             |row| row.get(0),
         )?;
         // `archives` is the SECOND fact and it is a READ of the slug the write just

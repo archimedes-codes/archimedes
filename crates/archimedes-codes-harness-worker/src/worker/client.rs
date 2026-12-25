@@ -976,6 +976,18 @@ impl WorkerHandle {
         self.events_tx.subscribe()
     }
 
+    /// Whether the child process is running, using a nonblocking process-state
+    /// check. This covers numeric exits and signal deaths even when the read
+    /// task has not published an exit code yet. The read task may hold the child
+    /// lock while `wait()` is awaiting exit; in that case, do not block the
+    /// dispatch guard behind it—the exit watch is the fallback once published.
+    pub async fn is_running(&self) -> bool {
+        if let Ok(mut child) = self.child.try_lock() {
+            return matches!(child.try_wait(), Ok(None));
+        }
+        !self.exited.borrow().is_some()
+    }
+
     /// Block until the process exits (crash detection — the exit code;
     /// `None` when the exit status carried no code — a signal).
     /// The process exit (crash detection — the read task set it on

@@ -115,8 +115,7 @@ fn the_lever_queue_tables_ride_the_schema_batch_once_and_name_no_gate() {
 }
 
 /// `mark` → `take` → `clear` round-trips, and the `kind` comes back as the kind that
-/// went in — for ALL SIX spellings, because the six are the six a hand-written matcher
-/// gets wrong.
+/// went in — for ALL spellings, because the hand-written matcher gets them wrong.
 #[test]
 fn mark_take_clear_round_trips_every_kind() {
     let (_dir, db) = fresh();
@@ -127,6 +126,7 @@ fn mark_take_clear_round_trips_every_kind() {
         RecordKind::Task,
         RecordKind::TaskArtifact,
         RecordKind::Stage,
+        RecordKind::RemoteTaskSession,
     ];
     let marked: Vec<(String, RecordKind)> = kinds
         .iter()

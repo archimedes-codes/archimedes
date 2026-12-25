@@ -461,6 +461,13 @@ impl WorkerManager {
         map.get(session_id).map(|e| e.env.clone())
     }
 
+    /// Whether the session has a Worker whose process is still running.
+    /// Registry presence alone is insufficient: crash paths retain both the
+    /// session's `live` row and this entry after the process has exited.
+    pub async fn is_worker_running(&self, session_id: &str) -> bool {
+        self.state.is_worker_running(session_id).await
+    }
+
     /// The session's `WorkerHandle` (a clone) — `None` when the session is not
     /// attached (or was already reaped). The `SessionManager` uses this to relay
     /// frames (prompt / config / abort / responses) to the session's Worker.

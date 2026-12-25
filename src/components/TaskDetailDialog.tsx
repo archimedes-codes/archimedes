@@ -17,6 +17,16 @@ import { useMentionCatalogs } from "../hooks/useMentionCatalogs";
 import { useSessionStatuses } from "../hooks/useSessionStatus";
 import { useArtifactReader } from "../hooks/useArtifactReader";
 import { launchTaskSession } from "../store/taskLaunch";
+import { useRemoteTarget } from "../store/remoteTarget";
+import { useRemoteTasks } from "../store/remoteTasks";
+import {
+  isRemoteDispatchFailure,
+  isRemoteSessionOpenable,
+  remoteDispatchFailureMessage,
+  type RemoteDispatchFailure,
+} from "../lib/remoteTaskSessions";
+import { RemoteTargetPicker } from "./RemoteTargetPicker";
+import { RemoteSessionBadge } from "./RemoteSessionBadge";
 import { useSessions } from "../store/sessions";
 import { useTasks } from "../store/tasks";
 import { describeIpcError } from "../lib/ipcError";
@@ -27,7 +37,7 @@ import {
   DialogContent,
   DialogFooter,
 } from "./ui/dialog";
-import type { TaskRow, TaskSessionRow } from "../lib/tauri";
+import type { TaskRow, TaskSessionRow, RemoteTaskSession } from "../lib/tauri";
 
 /**
  * The **Task detail** modal: what a card opens when it is clicked.
@@ -91,6 +101,8 @@ export interface TaskDetailDialogProps {
   onLaunched: () => void;
 }
 
+const EMPTY_REMOTE_SESSIONS: RemoteTaskSession[] = [];
+
 export default function TaskDetailDialog({
   task,
   sessions,
@@ -103,6 +115,10 @@ export default function TaskDetailDialog({
   onLaunched,
 }: TaskDetailDialogProps) {
   const [busy, setBusy] = useState(false);
+  const [targetDeviceId, setTargetDeviceId] = useState<string | null>(null);
+  const selectedTarget = useRemoteTarget((state) =>
+    state.targets.find((target) => target.deviceId === targetDeviceId),
+  ) ?? null;
   const [error, setError] = useState<string | null>(null);
   // The launch's WARNING (the skipped-column case). Kept apart from `error` because the
   // Session did start; a successful action is never announced as a failure.
@@ -201,6 +217,32 @@ export default function TaskDetailDialog({
   const historySessions = useSessions((s) => s.historySessions);
   const archivedSessions = useSessions((s) => s.archivedSessions);
   const sessionMessages = useSessions((s) => s.messages);
+  const remoteRows = useTasks((s) =>
+    spacePath ? (s.remoteSessionsBySpace[spacePath] ?? EMPTY_REMOTE_SESSIONS) : EMPTY_REMOTE_SESSIONS,
+  );
+  const remoteSessions = remoteRows.filter((row) => row.taskId === task.id);
+  const activeRemoteDeviceId = useRemoteTarget((s) =>
+    s.activeTarget.kind === "remote" ? s.activeTarget.deviceId : null,
+  );
+  const openRemoteSession = useRemoteTarget(
+    (s) => s.switchToRemoteAndSelectSession,
+  );
+  const remoteDispatchError = useRemoteTasks((s) => s.error);
+  const [dismissedDispatchError, setDismissedDispatchError] =
+    useState<RemoteDispatchFailure | null>(null);
+  const dispatchFailure =
+    remoteDispatchError !== null &&
+    dismissedDispatchError !== remoteDispatchError &&
+    isRemoteDispatchFailure(remoteDispatchError) &&
+    remoteDispatchError.taskId === task.id &&
+    remoteDispatchError.spacePath === editSpace &&
+    remoteDispatchError.deviceId === selectedTarget?.deviceId
+      ? remoteDispatchError
+      : null;
+  const runningRemoteSessions = remoteSessions.filter(
+    (session) => session.status === "running",
+  );
+  const openableRemoteSessions = remoteSessions.filter(isRemoteSessionOpenable);
 
   // ONE batch call for the whole list. A hook cannot be called inside the `map` below.
   const statusById = useSessionStatuses(sessions.map((row) => row.sessionId));
@@ -254,7 +296,17 @@ export default function TaskDetailDialog({
       // bare slug here would drop the flag and start a Session inside the Archive. The
       // trust claim that shape carries is true at this call site — the button was painted
       // from this board's own slice — and the STALE case is still refused and still noted.
-      const outcome = await launchTaskSession(spacePath, task, destination, catalogs);
+      const outcome = await launchTaskSession(
+        spacePath,
+        task,
+        destination,
+        catalogs,
+        { target: selectedTarget },
+      );
+      if (outcome.remoteSession) {
+        onClose();
+        return;
+      }
       if (outcome.note !== null) {
         // THE NOTE WINS OVER THE NAVIGATION: the Session started, but the card did not move,
         // and a note about a card belongs on the surface showing the card.
@@ -283,8 +335,11 @@ export default function TaskDetailDialog({
       onLaunched();
       onClose();
     } catch (err) {
-      // Stay open and say why.
-      setError(describeIpcError(err));
+      // A remote dispatch failure already has a device-aware banner. Keep ordinary
+      // local launch failures on the dialog's existing error line.
+      if (!isRemoteDispatchFailure(err)) {
+        setError(describeIpcError(err));
+      }
     } finally {
       setBusy(false);
     }
@@ -528,9 +583,26 @@ export default function TaskDetailDialog({
                     onSave={saveBody}
                     error={bodyError}
                   />
-                  {sessions.length > 0 && (
+                  {sessions.length > 0 || openableRemoteSessions.length > 0 ? (
                     <div className="flex shrink-0 flex-col gap-1">
                       <MutedCaption className="shrink-0">Sessions on this task</MutedCaption>
+                      {openableRemoteSessions.map((session) => (
+                        <RemoteSessionBadge
+                          key={`${session.deviceId}-${session.sessionId}`}
+                          session={session}
+                          active={activeRemoteDeviceId === session.deviceId}
+                          onOpen={(row) =>
+                            void openRemoteSession(row.deviceId, row.sessionId).then(
+                              (opened) => {
+                                if (opened) {
+                                  onLaunched();
+                                  onClose();
+                                }
+                              },
+                            )
+                          }
+                        />
+                      ))}
                       {sessions.map((row) => {
                         // THE ONE LABEL RULE, walked: live → history → archived, then
                         // title → first user message → Space folder, the same rule the
@@ -576,7 +648,7 @@ export default function TaskDetailDialog({
                         );
                       })}
                     </div>
-                  )}
+                  ) : null}
                 </>
               ) : (
                 <TaskArtifactTabPane
@@ -621,8 +693,24 @@ export default function TaskDetailDialog({
             The INK is neutral (`text-foreground`) for the same reason the role is not `alert`:
             the note is not an attention state — the Session started, only the card's move was
             skipped — so it must not wear the amber the app reserves for "a person is needed". */}
-        {(note !== null || error !== null) && (
+        {(note !== null || error !== null || dispatchFailure !== null || runningRemoteSessions.length > 0) && (
           <div className="flex shrink-0 flex-col gap-1">
+            {runningRemoteSessions.length > 0 && (
+              <div
+                className="shrink-0 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-ui-sm text-foreground"
+                data-testid="remote-double-start-warning"
+                role="status"
+              >
+                {runningRemoteSessions
+                  .map((session) => session.deviceName)
+                  .filter(
+                    (name, index, names) => names.indexOf(name) === index,
+                  )
+                  .join(", ")}{" "}
+                already has a running session for this task. Starting again may
+                create a duplicate.
+              </div>
+            )}
             {note !== null && (
               <div
                 className="shrink-0 text-ui-sm text-foreground"
@@ -632,11 +720,33 @@ export default function TaskDetailDialog({
                 {note}
               </div>
             )}
+            {dispatchFailure !== null && (
+              <div
+                className="shrink-0 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-ui-sm text-destructive"
+                data-testid="remote-dispatch-error"
+                role="alert"
+              >
+                {remoteDispatchFailureMessage(dispatchFailure)}
+              </div>
+            )}
             <IpcErrorLine error={error} className="shrink-0" />
           </div>
         )}
 
         <DialogFooter className="shrink-0 gap-2 border-t border-m3-outline-variant/60 pt-3.5">
+          <div className="mr-auto">
+            <RemoteTargetPicker
+              value={targetDeviceId}
+              onChange={(deviceId) => {
+                if (remoteDispatchError !== null) {
+                  setDismissedDispatchError(remoteDispatchError);
+                }
+                setError(null);
+                setTargetDeviceId(deviceId);
+              }}
+              disabled={busy}
+            />
+          </div>
           {/* ONE BUTTON PER OUTGOING EDGE. The first is the Primary next step; the rest are
               outline. Each is disabled while busy, when the Space is absent, or when its own
               destination's skill is not in the catalog. */}

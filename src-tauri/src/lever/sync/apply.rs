@@ -51,8 +51,8 @@ use super::events::LeverSyncApplied;
 use super::seal::{open_payload, SealError};
 use super::SyncError;
 
-/// Whether `kind` belongs to the synced corpus — `Stage`, `WorkflowAction`,
-/// `WorkflowEdge`, `Task`, `TaskArtifact`.
+/// Whether `kind` belongs to the synced corpus — `SpaceConfig`, `Stage`,
+/// `WorkflowAction`, `WorkflowEdge`, `Task`, `TaskArtifact`.
 ///
 /// Coding sessions (`Session`, `Message`, `NativeMessage`) are machine-local and are
 /// never synced. The variants remain in `RecordKind` so historical Lever blobs stay
@@ -65,6 +65,8 @@ pub(super) const fn is_synced_kind(kind: RecordKind) -> bool {
             | RecordKind::WorkflowEdge
             | RecordKind::Task
             | RecordKind::TaskArtifact
+            | RecordKind::SpaceConfig
+            | RecordKind::RemoteTaskSession
     )
 }
 
@@ -196,6 +198,7 @@ pub fn apply_pulled_version_checked(
     // unknown envelope version — leaves the id OUT, so its dirty row (if it has
     // one) survives to a later cycle.
     let mut acknowledged: Vec<String> = Vec::new();
+    let mut acknowledged_local: Vec<String> = Vec::new();
     let mut outcome = ApplyOutcome::default();
     // THE SPACES WHOSE WORKFLOWS v2 ROWS LANDED OR WERE DELETED, collected so the
     // stage mirrors can be re-synced ONCE PER SPACE after the kind loop — not per
@@ -218,7 +221,7 @@ pub fn apply_pulled_version_checked(
                 }
                 opened.push(*row);
             }
-            Ok(Opened::Tombstone(kind)) => {
+            Ok(Opened::Tombstone(kind, cells)) => {
                 if !is_synced_kind(kind) {
                     // A legacy coding-session tombstone: counted as SKIPPED and its id
                     // ACKNOWLEDGED, and `db.apply_tombstone` is NOT called — protecting
@@ -227,24 +230,15 @@ pub fn apply_pulled_version_checked(
                     acknowledged.push(record.record_id.clone());
                     continue;
                 }
-                // ⚠ THE DELETE HAPPENS HERE AND NOT IN A LATER PASS, and the reason is
-                // the one this whole function exists for: the row this tombstone names is
-                // a LIVE LOCAL ROW on this device, it is in the dirty queue, and a pull
-                // that only observed the delete left it there to be pushed back under its
-                // original `record_id` — resurrecting the record for every device.
-                //
-                // THE RESIDUE IS `refused` AND NOT `skipped`, because a tombstone whose
-                // row was already gone, or whose id names no row this build can key, has
-                // done nothing: counting it as a landed delete would clear a dirty row
-                // for a record the pull merely watched.
-                match db.apply_tombstone(&record.record_id) {
+                match db.apply_tombstone_with_cells(&record.record_id, cells.as_deref()) {
                     Ok(ApplyWrite::Deleted {
-                        record_id,
+                        record_id: local_id,
                         space_path,
                     }) => {
                         outcome.deleted += 1;
-                        outcome.deleted_records.push(record_id.clone());
-                        acknowledged.push(record_id);
+                        outcome.deleted_records.push(local_id.clone());
+                        acknowledged.push(record.record_id.clone());
+                        acknowledged_local.push(local_id);
                         outcome.note_change(
                             db,
                             kind,
@@ -263,6 +257,23 @@ pub fn apply_pulled_version_checked(
                                 workflow_spaces.push(space);
                             }
                         }
+                    }
+                    Ok(ApplyWrite::Parked) => {
+                        let sync_key = cells.as_deref().and_then(|cells| {
+                            cells.iter().find_map(|(name, value)| {
+                                (name == "space_sync_key")
+                                    .then(|| value.as_str().map(str::to_string))
+                                    .flatten()
+                            })
+                        });
+                        db.park_with_sync_key(
+                            &record.record_id,
+                            kind,
+                            &record.payload,
+                            "the Space sync key is not linked on this machine",
+                            sync_key.as_deref(),
+                        )?;
+                        outcome.skipped += 1;
                     }
                     Ok(other) => {
                         crate::agent::debuglog::log(&format!(
@@ -317,10 +328,45 @@ pub fn apply_pulled_version_checked(
             continue;
         }
         for row in batch {
-            match land(db, row) {
+            let portable_sync_key = row
+                .cells
+                .iter()
+                .find(|(name, _)| name == "space_sync_key")
+                .and_then(|(_, value)| value.as_str())
+                .map(str::to_string);
+            let remapped = match resolve_local_space(db, row.kind, &row.record_id, &row.cells) {
+                Ok(Some(cells)) => cells,
+                Ok(None) => {
+                    let payload = row.payload.clone();
+                    let sync_key = row
+                        .cells
+                        .iter()
+                        .find(|(name, _)| name == "space_sync_key")
+                        .and_then(|(_, value)| value.as_str().map(str::to_string))
+                        .or_else(|| portable_scope_from_record_id(row.kind, &row.record_id));
+                    db.park_with_sync_key(
+                        &row.record_id,
+                        row.kind,
+                        &payload,
+                        "the Space sync key is not linked on this machine",
+                        sync_key.as_deref(),
+                    )?;
+                    outcome.skipped += 1;
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let row = OpenedRecord {
+                cells: remapped,
+                ..row.clone()
+            };
+            match land(db, &row) {
                 Ok(ApplyWrite::Written { .. }) => {
                     outcome.applied += 1;
                     acknowledged.push(row.record_id.clone());
+                    if let Some(local_id) = db.local_record_id_for_cells(row.kind, &row.cells)? {
+                        acknowledged_local.push(local_id);
+                    }
                     outcome.note_change(db, row.kind, Some(&row.cells), None, Some(&row.record_id));
                     // A Workflows v2 row that landed carries its `space_path` in the
                     // row cells — collect it for the mirror resync below.
@@ -372,7 +418,7 @@ pub fn apply_pulled_version_checked(
                     // THE LOCAL ROW WON, and the recovery is a MARK: the local version
                     // goes back out on the next push, so the conflict resolves by
                     // round trip rather than by an edit nobody made.
-                    mark_local_dirty(db, row, &record_id);
+                    mark_local_dirty(db, &row);
                     // ⚠ THE ID IS **NOT** ACKNOWLEDGED, and the reason is an ordering
                     // fact about this function's own shape: the mark above is written
                     // NOW, and the clear is the call's LAST statement — so an id
@@ -401,11 +447,15 @@ pub fn apply_pulled_version_checked(
                     // NOT a refusal: the parent is not here YET. The SEALED blob is
                     // parked verbatim and the drain re-opens it when the parent lands.
                     let payload = row.payload.clone();
-                    let parked = db.park(
+                    let parked = db.park_with_sync_key(
                         &row.record_id,
                         row.kind,
                         &payload,
                         "the parent row had not arrived when this record did",
+                        portable_sync_key
+                            .clone()
+                            .or_else(|| portable_scope_from_record_id(row.kind, &row.record_id))
+                            .as_deref(),
                     );
                     if let Err(parked) = parked {
                         // ⚠ A PARK THAT FAILS IS A STORAGE FAILURE AND PROPAGATES. The
@@ -477,26 +527,30 @@ pub fn apply_pulled_version_checked(
     // residue visible; only a delete that actually landed enters `acknowledged`.
     let landed: Vec<LeverDirtyEntry> = queue_snapshot
         .iter()
-        .filter(|entry| acknowledged.contains(&entry.record_id))
+        .filter(|entry| {
+            acknowledged.contains(&entry.record_id) || acknowledged_local.contains(&entry.record_id)
+        })
         .cloned()
         .collect();
     db.clear_dirty_versions(&landed)?;
     Ok(outcome)
 }
 
-/// The apply order: parents before children, and the five synced kinds in
+/// The apply order: parents before children, and the six synced kinds in
 /// dependency order. Coding sessions are excluded — see [`is_synced_kind`].
 ///
-/// ⚠ THE WORKFLOWS KINDS SIT BETWEEN `Stage` AND `Task`: a stage's mirror derivation
+/// ⚠ THE WORKFLOWS KINDS SIT BETWEEN `SpaceConfig`/`Stage` AND `Task`: a stage's mirror derivation
 /// reads `workflow_edges`, so the edges must land before any later read of the
 /// mirrored `stages` columns; and a `task_artifact` keys on a `task_id` that must
 /// exist, so `Task` precedes `TaskArtifact`.
-const KIND_ORDER: [RecordKind; 5] = [
+const KIND_ORDER: [RecordKind; 7] = [
+    RecordKind::SpaceConfig,
     RecordKind::Stage,
     RecordKind::WorkflowAction,
     RecordKind::WorkflowEdge,
     RecordKind::Task,
     RecordKind::TaskArtifact,
+    RecordKind::RemoteTaskSession,
 ];
 
 /// One record that came off the wire and opened.
@@ -518,12 +572,98 @@ struct OpenedRecord {
     payload: String,
 }
 
+impl Clone for OpenedRecord {
+    fn clone(&self) -> Self {
+        Self {
+            record_id: self.record_id.clone(),
+            kind: self.kind,
+            cells: self.cells.clone(),
+            updated_at: self.updated_at,
+            payload: self.payload.clone(),
+        }
+    }
+}
+
+pub(super) fn remap_cells_for_local_space(
+    db: &Db,
+    kind: RecordKind,
+    record_id: &str,
+    cells: &[(String, serde_json::Value)],
+) -> Result<Option<Vec<(String, serde_json::Value)>>, crate::storage::DbError> {
+    resolve_local_space(db, kind, record_id, cells)
+}
+
+/// Resolve a pulled row's portable Space identity to this machine's canonical
+/// local path. Legacy rows without `space_sync_key` keep their old raw-path
+/// behavior; portable rows park when no local link exists.
+fn resolve_local_space(
+    db: &Db,
+    kind: RecordKind,
+    record_id: &str,
+    cells: &[(String, serde_json::Value)],
+) -> Result<Option<Vec<(String, serde_json::Value)>>, crate::storage::DbError> {
+    if kind == RecordKind::RemoteTaskSession {
+        return db.local_remote_task_session_cells(cells);
+    }
+    let payload_key = cells
+        .iter()
+        .find(|(name, _)| name == "space_sync_key")
+        .and_then(|(_, value)| value.as_str());
+    let id_scope =
+        crate::lever::ids::split_record_id(record_id)
+            .ok()
+            .and_then(|parts| match kind {
+                RecordKind::Task => Some(parts.subject),
+                RecordKind::Stage | RecordKind::SpaceConfig => parts.components.first().cloned(),
+                _ => None,
+            });
+    let sync_key = payload_key.map(str::to_string).or(id_scope);
+    let Some(sync_key) = sync_key else {
+        return Ok(Some(cells.to_vec()));
+    };
+    let Some(local_path) = db.local_space_path_for_sync_key(&sync_key)? else {
+        // A legacy absolute-path scope is a local path even when no link exists.
+        // An unlinked custom key is not a path and must park rather than be guessed.
+        if payload_key.is_none() && looks_like_local_path(&sync_key) {
+            return Ok(Some(cells.to_vec()));
+        }
+        return Ok(None);
+    };
+    let mut remapped = cells.to_vec();
+    for (name, value) in &mut remapped {
+        if name == "space_path" {
+            *value = serde_json::Value::String(local_path.clone());
+        }
+    }
+    if !remapped.iter().any(|(name, _)| name == "space_path") {
+        remapped.push((
+            "space_path".to_string(),
+            serde_json::Value::String(local_path),
+        ));
+    }
+    remapped.retain(|(name, _)| name != "space_sync_key");
+    Ok(Some(remapped))
+}
+
+fn portable_scope_from_record_id(kind: RecordKind, record_id: &str) -> Option<String> {
+    let parts = crate::lever::ids::split_record_id(record_id).ok()?;
+    match kind {
+        RecordKind::Task => Some(parts.subject),
+        RecordKind::Stage | RecordKind::SpaceConfig => parts.components.first().cloned(),
+        _ => None,
+    }
+}
+
+fn looks_like_local_path(scope: &str) -> bool {
+    scope.starts_with('/') || scope.starts_with("\\\\") || scope.contains(":\\") || scope == "C:"
+}
+
 /// What [`open_sealed`] answered with: a row, or a tombstone that has no row.
 /// `Tombstone` carries the kind the envelope named, so the caller can skip legacy
 /// coding-session tombstones without calling `db.apply_tombstone`.
 enum Opened {
     Record(Box<OpenedRecord>),
-    Tombstone(RecordKind),
+    Tombstone(RecordKind, Option<Vec<(String, serde_json::Value)>>),
 }
 
 /// Open one sealed blob, or say why it could not be opened.
@@ -549,7 +689,12 @@ fn open_sealed(
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if deleted {
-        return Ok(Opened::Tombstone(opened.kind));
+        let cells = opened.row.as_object().map(|map| {
+            map.iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect()
+        });
+        return Ok(Opened::Tombstone(opened.kind, cells));
     }
     let cells = match opened.row.as_object() {
         Some(map) => map
@@ -569,7 +714,7 @@ fn open_sealed(
 
 /// Land one opened record through the writer for its kind.
 ///
-/// Only the five synced kinds reach here — `apply_pulled` filters legacy
+/// Only the six synced kinds reach here — `apply_pulled` filters legacy
 /// coding-session records through [`is_synced_kind`] before they are pushed into
 /// `opened`. The session/message arms of the writers remain for historical calls.
 fn land(db: &Db, row: &OpenedRecord) -> Result<ApplyWrite, SyncError> {
@@ -584,6 +729,10 @@ fn land(db: &Db, row: &OpenedRecord) -> Result<ApplyWrite, SyncError> {
             .map_err(SyncError::from),
         RecordKind::TaskArtifact => db
             .apply_task_artifact(&row.cells, row.updated_at)
+            .map_err(SyncError::from),
+        RecordKind::SpaceConfig => db.apply_space_config(&row.cells).map_err(SyncError::from),
+        RecordKind::RemoteTaskSession => db
+            .apply_remote_task_session(&row.cells, row.updated_at)
             .map_err(SyncError::from),
         // LEGACY KINDS ARE UNREACHABLE HERE: `apply_pulled` skips them through
         // `is_synced_kind` before they enter `opened`. Answered rather than
@@ -608,7 +757,7 @@ fn land(db: &Db, row: &OpenedRecord) -> Result<ApplyWrite, SyncError> {
 /// `artifact_record_id`: a marker under an id `split_record_id` reads as an unknown
 /// kind is refused, and the local version never goes back out — the opposite of what
 /// this function's name promises.
-fn mark_local_dirty(db: &Db, row: &OpenedRecord, record_id: &str) {
+fn mark_local_dirty(db: &Db, row: &OpenedRecord) {
     // ⚠ THE MARK IS THE CALLER'S, and the reason is ordering: `apply_pulled`'s last
     // statement clears the acknowledged set, and a conflict's id IS in that set (the
     // pulled copy is spent). A clear that ran AFTER this mark would delete the very
@@ -617,7 +766,7 @@ fn mark_local_dirty(db: &Db, row: &OpenedRecord, record_id: &str) {
     // (before the clear) and then acknowledging the id is therefore not redundant:
     // the UPSERT re-presents the row after the clear removes it, and what survives
     // is the conflict arm's own mark. See the acknowledged set's declaration.
-    let _ = db.mark_dirty(&crate::storage::LeverMarker::of(record_id, row.kind));
+    let _ = db.mark_local_row_dirty(row.kind, &row.cells);
 }
 
 /// Parse lever's RFC 3339 `updated_at` into EPOCH MILLIS, the unit every `*_at`
@@ -883,6 +1032,10 @@ mod apply_event_tests;
 // is a fixture and not an assertion beside the write-back's. `tests/tombstone.rs` (attached
 // by `engine.rs`) pins the WRITE side's grammar; this one pins what the read side DOES with
 // the id it receives.
+#[cfg(test)]
+#[path = "tests/space_identity.rs"]
+mod space_identity_tests;
+
 #[cfg(test)]
 #[path = "tests/tombstone_read.rs"]
 mod tombstone_read_tests;

@@ -200,7 +200,15 @@ impl Db {
         // device and never pushed is the loss a user notices first. Under the same
         // guard as the UPSERT, for the reason `create_task`'s marker states.
         let record = artifact_record_id(task_id, key)?;
-        Db::mark_dirty_in(&guard, &LeverMarker::of(&record, RecordKind::TaskArtifact))?;
+        let parent_space: String = guard.query_row(
+            "SELECT space_path FROM tasks WHERE id = ?1",
+            [task_id],
+            |row| row.get(0),
+        )?;
+        Db::mark_dirty_in(
+            &guard,
+            &LeverMarker::in_space(&record, RecordKind::TaskArtifact, &parent_space),
+        )?;
         Ok(ArtifactMeta {
             key: key.to_string(),
             updated_at: now,

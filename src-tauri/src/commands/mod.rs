@@ -37,6 +37,8 @@ pub mod remote;
 /// The Remote local-data command boundary, separate from the controller
 /// commands so its policy can be tested without Tauri `State` values.
 pub mod remote_policy;
+/// The remote Task-session commands, separate from controller lifecycle commands.
+pub mod remote_tasks;
 pub mod scratchpad;
 // The desktop-owned Search-provider key (ADR 0121): the read/write pair the Settings
 // row uses. Alphabetical, between `open` and `sessions`.

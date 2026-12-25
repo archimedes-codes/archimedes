@@ -55,6 +55,16 @@ pub(super) fn remote_route_cases() -> Vec<(reqwest::Method, &'static str, Option
         ),
         (
             reqwest::Method::POST,
+            "/remote/v1/tasks/dispatch",
+            Some(json!({
+                "taskId": "tsk_1",
+                "spaceSyncKey": "git:example.com/team/shared",
+                "stageSlug": "research",
+                "prompt": "hello"
+            })),
+        ),
+        (
+            reqwest::Method::POST,
             "/remote/v1/permissions/request-1",
             Some(json!({ "sessionId": "session-1", "decision": "allow" })),
         ),
