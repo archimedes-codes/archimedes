@@ -5,29 +5,79 @@
 //! tests in `commands.rs`; this child exists so the test tree mirrors the
 //! production tree child-for-child.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use crate::commands::skill_remotes::assets::{discover_repo_assets, RepoAssets};
-use crate::commands::workflow_file_store::WORKFLOW_SCAN_READ_LIMIT;
-
-/// Plant a symlink at `link` pointing at `target`, spelled for all three legs.
-#[allow(dead_code)]
-fn symlink_to(target: &Path, link: &Path) {
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, link).expect("a symlink can be made");
-    #[cfg(windows)]
-    if target.is_dir() {
-        std::os::windows::fs::symlink_dir(target, link).expect("a directory symlink");
-    } else {
-        std::os::windows::fs::symlink_file(target, link).expect("a file symlink");
-    }
-}
-
+use super::support::symlink_to;
+use crate::commands::skill_remotes::assets::{
+    discover_repo_assets, sync_workflows_to_agents_dir_with_save, RepoAssets,
+};
+use crate::commands::workflow_file_store::{save_workflow_file_guarded, WORKFLOW_SCAN_READ_LIMIT};
 fn write_workflow(repo: &Path, slug: &str, content: &str) {
     let dir = repo.join("workflows").join(slug);
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("workflow.json"), content).unwrap();
+}
+
+/// A planted symlink appearing after preflight must survive rollback. The
+/// first workflow saves successfully; immediately before the second save the
+/// test plants `workflow.json`, and the real guarded save refuses it. The old
+/// post-save `symlink_metadata` tracking would classify that link as a file
+/// created by this operation and delete it during rollback.
+#[test]
+fn planted_symlink_after_preflight_survives_partial_write_rollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    write_workflow(&repo, "first-flow", "{\"name\":\"First\"}");
+    write_workflow(&repo, "second-flow", "{\"name\":\"Second\"}");
+    let workflows = vec![
+        ("first-flow".to_string(), repo.join("workflows/first-flow")),
+        (
+            "second-flow".to_string(),
+            repo.join("workflows/second-flow"),
+        ),
+    ];
+    let agents_root = tmp.path().join(".agents");
+    let target = tmp.path().join("planted-target.json");
+    fs::write(&target, "ORIGINAL").unwrap();
+    let planted_link = agents_root.join("workflows/second-flow/workflow.json");
+    let mut saves = 0;
+
+    let result = sync_workflows_to_agents_dir_with_save(
+        &agents_root,
+        &workflows,
+        &[],
+        &HashSet::new(),
+        |dir, content| {
+            saves += 1;
+            if saves == 2 {
+                fs::create_dir_all(dir).unwrap();
+                symlink_to(&target, &dir.join("workflow.json"));
+            }
+            save_workflow_file_guarded(dir, content)
+        },
+    );
+
+    assert!(result.is_err(), "the planted link must be refused");
+    assert_eq!(saves, 2, "the second save must actually be attempted");
+    assert!(
+        !agents_root.join("workflows/first-flow").exists(),
+        "the first newly created workflow must be rolled back"
+    );
+    assert!(
+        fs::symlink_metadata(&planted_link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "rollback must never remove a pre-existing planted symlink"
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "ORIGINAL");
+    assert!(
+        planted_link.parent().unwrap().is_dir(),
+        "the directory containing the planted link must be preserved"
+    );
 }
 
 /// A repository holding ONLY workflows is a valid asset source: discovery must

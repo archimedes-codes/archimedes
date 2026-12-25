@@ -414,28 +414,68 @@ fn write_failure_rolls_back_created_workflows_and_keeps_registry_unchanged() {
     git(&upstream, &["add", "."]);
     git(&upstream, &["commit", "-m", "add team-flow"]);
 
-    // Plant an UNWRITABLE destination: a regular FILE where the workflows
-    // root directory should be. `create_dir_all` fails on it, which is the
-    // write error under test. Pre-existing content must be untouched.
-    fs::create_dir_all(&agents_root).unwrap();
-    let blocker = agents_root.join("workflows");
-    fs::write(&blocker, "user file, do not delete").unwrap();
-
     let remote_url = format!("file://{}", upstream.display());
-    let err = install_skill_remote_in(&remotes_root, &agents_root, &remote_url, None)
-        .expect_err("the blocked workflows root must fail the write");
-    assert!(!err.is_empty());
-
-    // The blocker file is untouched (never removed by rollback).
+    let installed =
+        install_skill_remote_in(&remotes_root, &agents_root, &remote_url, None).unwrap();
     assert_eq!(
-        fs::read_to_string(&blocker).unwrap(),
-        "user file, do not delete"
+        installed.installed_workflows,
+        vec!["ralph-full", "team-flow"]
     );
-    // No workflow directory or file was created.
-    assert!(!agents_root.join("workflows/ralph-full").exists());
-    assert!(!agents_root.join("workflows/team-flow").exists());
-    // The registry is unchanged: no row was saved.
-    assert!(list_skill_remotes_in(&remotes_root).unwrap().is_empty());
+    let registry_before = fs::read_to_string(remotes_root.join("registry.json")).unwrap();
+
+    // Start with both owned destinations absent so this update creates both
+    // directories. The first write succeeds; the second destination's
+    // workflow.json is a directory, so fs::write fails after create_dir_all.
+    // This is a real I/O failure, not a permissions assumption.
+    for slug in ["ralph-full", "team-flow"] {
+        let dir = agents_root.join("workflows").join(slug);
+        fs::remove_file(dir.join("workflow.json")).unwrap();
+        fs::remove_dir(&dir).unwrap();
+    }
+    let failing_file = agents_root.join("workflows/team-flow/workflow.json");
+    fs::create_dir_all(&failing_file).unwrap();
+    fs::write(failing_file.join("keep.txt"), "pre-existing user content").unwrap();
+
+    // Make the upstream content different so a successful update would be
+    // observable; the failed update must leave the registry byte-identical.
+    fs::write(
+        upstream.join("workflows/ralph-full/workflow.json"),
+        "{\"name\":\"Ralph Full v2\"}",
+    )
+    .unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "change ralph-full"]);
+
+    let err = update_skill_remote_in(&remotes_root, &agents_root, &installed.id)
+        .expect_err("a directory at workflow.json must fail the final write");
+    assert!(
+        err.contains("Failed to write"),
+        "the failure must come from the write, not preflight: {err}"
+    );
+
+    // The first workflow was created by this operation and is rolled back.
+    assert!(
+        !agents_root.join("workflows/ralph-full").exists(),
+        "the successfully written first workflow must be removed"
+    );
+    // The second directory was pre-existing and contains user content; it
+    // must not be recursively removed, and its planted content is preserved.
+    assert!(failing_file.is_dir());
+    assert_eq!(
+        fs::read_to_string(failing_file.join("keep.txt")).unwrap(),
+        "pre-existing user content"
+    );
+    assert_eq!(
+        fs::read_to_string(remotes_root.join("registry.json")).unwrap(),
+        registry_before,
+        "the failed update must not change the registry"
+    );
+    let entries = list_skill_remotes_in(&remotes_root).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].installed_workflows,
+        vec!["ralph-full", "team-flow"]
+    );
 }
 
 /// A sole exact legacy official-kit row (any accepted GitHub URL spelling) is

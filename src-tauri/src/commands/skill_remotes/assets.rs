@@ -11,6 +11,7 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::registry::is_safe_entry_name;
@@ -336,7 +337,14 @@ pub(super) fn sync_assets_to_agents_dir(
 /// - refuse if another remote owns the slug, even if it also appears stale
 ///   in this remote's list — another remote's ownership never authorizes
 ///   overwrite;
-/// - for an owned update, refuse symlinked destination directory/file.
+/// - refuse symlinked destination directories/files for every write, not
+///   only owned updates. A planted link inside a destination directory that
+///   does not exist yet is otherwise invisible to the collision check and
+///   fails only after earlier workflows have already been written.
+///
+/// Source reads are preflighted here too: discovery normally validates them,
+/// but sync is a separate seam and must not leave earlier writes behind when
+/// a later source can no longer be read.
 ///
 /// The error names the slug; every pre-existing destination is left
 /// untouched because nothing has been written yet.
@@ -347,7 +355,7 @@ fn preflight_workflow_destinations(
     other_owned_workflows: &HashSet<String>,
 ) -> Result<(), String> {
     let prev_set: HashSet<&str> = prev_workflows.iter().map(String::as_str).collect();
-    for (slug, _src_dir) in workflows {
+    for (slug, src_dir) in workflows {
         let dir = workflows_root.join(slug);
         let file_path = dir.join(WORKFLOW_FILENAME);
         let dir_exists = dir.symlink_metadata().is_ok();
@@ -364,11 +372,14 @@ fn preflight_workflow_destinations(
                 if file_exists { &file_path } else { &dir }.display()
             ));
         }
-        if prev_set.contains(slug.as_str()) {
-            // Owned update: the shared symlink/regular-file guards must pass
-            // before any write.
-            refuse_symlinked_dir(&dir, "save")?;
-            refuse_symlinked_file(&file_path, "save")?;
+        // Apply the same save guards to every destination. The collision
+        // check above deliberately treats a newly created slug directory as
+        // fresh, so a pre-existing symlink planted inside it must still be
+        // refused before any earlier workflow is written.
+        refuse_symlinked_dir(&dir, "save")?;
+        refuse_symlinked_file(&file_path, "save")?;
+        if read_scanned_workflow_file(&src_dir.join(WORKFLOW_FILENAME)).is_none() {
+            return Err(format!("Failed to read workflow source for '{slug}'"));
         }
     }
     Ok(())
@@ -396,6 +407,47 @@ pub(super) fn sync_workflows_to_agents_dir(
     prev_workflows: &[String],
     other_owned_workflows: &HashSet<String>,
 ) -> Result<Vec<String>, String> {
+    sync_workflows_to_agents_dir_impl(
+        agents_root,
+        workflows,
+        prev_workflows,
+        other_owned_workflows,
+        save_workflow_file_guarded,
+    )
+}
+
+/// Test-only seam for injecting a filesystem race between preflight and an
+/// individual save. It is absent from production builds.
+#[cfg(test)]
+pub(super) fn sync_workflows_to_agents_dir_with_save<F>(
+    agents_root: &Path,
+    workflows: &[(String, PathBuf)],
+    prev_workflows: &[String],
+    other_owned_workflows: &HashSet<String>,
+    save: F,
+) -> Result<Vec<String>, String>
+where
+    F: FnMut(&Path, &str) -> Result<PathBuf, String>,
+{
+    sync_workflows_to_agents_dir_impl(
+        agents_root,
+        workflows,
+        prev_workflows,
+        other_owned_workflows,
+        save,
+    )
+}
+
+fn sync_workflows_to_agents_dir_impl<F>(
+    agents_root: &Path,
+    workflows: &[(String, PathBuf)],
+    prev_workflows: &[String],
+    other_owned_workflows: &HashSet<String>,
+    mut save: F,
+) -> Result<Vec<String>, String>
+where
+    F: FnMut(&Path, &str) -> Result<PathBuf, String>,
+{
     let workflows_root = agents_root.join("workflows");
 
     preflight_workflow_destinations(
@@ -406,8 +458,12 @@ pub(super) fn sync_workflows_to_agents_dir(
     )?;
 
     let mut installed: Vec<String> = Vec::with_capacity(workflows.len());
-    // Track what THIS operation created so a mid-write failure can roll back
-    // exactly those paths and nothing else.
+    // Decide ownership BEFORE each save, not by inspecting the path after a
+    // failed write. A directory created by this save may contain a planted
+    // symlink that appeared after the preflight; removing that path with
+    // remove_dir_all would delete the link, and remove_file would follow it
+    // only on platforms where it is a file link. Record only paths that were
+    // absent before the operation and verify their type again at rollback.
     let mut created_dirs: Vec<PathBuf> = Vec::new();
     let mut created_files: Vec<PathBuf> = Vec::new();
 
@@ -415,18 +471,33 @@ pub(super) fn sync_workflows_to_agents_dir(
         for (slug, src_dir) in workflows {
             let dir = workflows_root.join(slug);
             let file_path = dir.join(WORKFLOW_FILENAME);
-            let dir_preexisting = dir.symlink_metadata().is_ok();
-            let file_preexisting = file_path.symlink_metadata().is_ok();
+            let dir_was_absent = matches!(
+                dir.symlink_metadata(),
+                Err(error) if error.kind() == ErrorKind::NotFound
+            );
+            let file_was_absent = matches!(
+                file_path.symlink_metadata(),
+                Err(error) if error.kind() == ErrorKind::NotFound
+            );
             let content = read_scanned_workflow_file(&src_dir.join(WORKFLOW_FILENAME))
                 .ok_or_else(|| format!("Failed to read workflow source for '{slug}'"))?;
-            let save_result = save_workflow_file_guarded(&dir, &content);
-            // Record what this operation created even when the write failed
-            // partway (e.g. the directory was created but the file write
-            // failed), so rollback removes exactly those paths.
-            if !dir_preexisting && dir.symlink_metadata().is_ok() {
+            let save_result = save(&dir, &content);
+            // Record only paths that were absent before this save AND are
+            // still the expected non-symlink type afterward. In particular,
+            // a planted workflow.json symlink must never be recorded as a
+            // file created by this operation.
+            if dir_was_absent
+                && dir
+                    .symlink_metadata()
+                    .is_ok_and(|metadata| metadata.file_type().is_dir())
+            {
                 created_dirs.push(dir.clone());
             }
-            if !file_preexisting && file_path.symlink_metadata().is_ok() {
+            if file_was_absent
+                && file_path
+                    .symlink_metadata()
+                    .is_ok_and(|metadata| metadata.file_type().is_file())
+            {
                 created_files.push(file_path.clone());
             }
             save_result?;
@@ -436,13 +507,27 @@ pub(super) fn sync_workflows_to_agents_dir(
     })();
 
     if let Err(err) = write_result {
-        // Roll back only what this operation created, newest first. Never
-        // touch pre-existing or other-owned files.
+        // Roll back only paths absent before this operation. Files are
+        // removed only if they are still regular files; directories only if
+        // they are still real, non-symlink directories. remove_dir (not
+        // remove_dir_all) preserves any unexpected user file or planted link
+        // and leaves the newly created directory in place rather than
+        // deleting something this operation did not create.
         for file in created_files.iter().rev() {
-            let _ = fs::remove_file(file);
+            if file
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.file_type().is_file())
+            {
+                let _ = fs::remove_file(file);
+            }
         }
         for dir in created_dirs.iter().rev() {
-            let _ = fs::remove_dir(dir);
+            if dir
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.file_type().is_dir())
+            {
+                let _ = fs::remove_dir(dir);
+            }
         }
         return Err(err);
     }

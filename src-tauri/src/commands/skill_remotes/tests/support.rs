@@ -6,6 +6,18 @@
 use std::fs;
 use std::path::Path;
 
+/// Plant a symlink at `link` pointing at `target`, spelled for all three legs.
+pub(super) fn symlink_to(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("a symlink can be made");
+    #[cfg(windows)]
+    if target.is_dir() {
+        std::os::windows::fs::symlink_dir(target, link).expect("a directory symlink");
+    } else {
+        std::os::windows::fs::symlink_file(target, link).expect("a file symlink");
+    }
+}
+
 /// Run `git` in `dir` with a fixed author/committer identity, asserting success.
 pub(super) fn git(dir: &Path, args: &[&str]) {
     let out = crate::agent::childproc::command_std("git")
