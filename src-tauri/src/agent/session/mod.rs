@@ -2107,13 +2107,14 @@ impl SessionManager {
         let wm = self.worker_manager.get().cloned().ok_or_else(|| {
             SessionError::Io("the session's WorkerManager is not attached".to_string())
         })?;
-        let (pending_turn, cancel_requested, disposition) = self
+        let (pending_turn, cancel_requested, disposition, close_kind) = self
             .with_session(session_id, |s| {
                 s.live.as_ref().map(|live| {
                     (
                         live.pending_turn.clone(),
                         live.cancel_requested.clone(),
                         live.disposition.clone(),
+                        live.close_kind.clone(),
                     )
                 })
             })
@@ -2135,9 +2136,21 @@ impl SessionManager {
         // is ATOMIC under ONE `pending_turn` lock acquisition (finding 2 — the
         // resolver is claimed BEFORE the user-row write / dispatch, so a settle
         // arriving while the prompt is in flight is never lost on an empty slot).
+        // Checking `close_kind` under the same `pending_turn` lock coordinates
+        // atomically with `idle_reaper::try_claim_idle_close`, so a session
+        // already claimed for close never starts a new turn that gets cancelled.
         let (tx, rx) = oneshot::channel::<StopReason>();
         {
             let mut slot = pending_turn.lock().unwrap_or_else(|p| p.into_inner());
+            if close_kind
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_some()
+            {
+                return Err(SessionError::UnknownSession {
+                    id: session_id.to_string(),
+                });
+            }
             if slot.is_some() {
                 return Err(SessionError::Command {
                     error: "a turn is already in flight".to_string(),

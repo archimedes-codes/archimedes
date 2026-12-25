@@ -1,21 +1,31 @@
 //! Idle main-session Worker reaping.
 //!
-//! Main sessions run in dedicated `archimedes --worker` child processes
-//! (ADR 0025). Without an idle TTL, every session opened during a workday keeps
-//! its Worker OS process alive indefinitely (~30–50 MiB PSS each), pins its
+//! Main coding sessions run in dedicated `archimedes --worker` child processes
+//! (ADR 0025). Without an idle TTL, every coding session opened during a workday
+//! keeps its Worker OS process alive indefinitely (~30–50 MiB PSS each), pins its
 //! frontend transcript in `useSessions` (`state.sessions`), and keeps
 //! `Liveness::is_idle()` permanently `false` so background DB retention
 //! (`VACUUM` + WAL truncation) never runs.
+//!
+//! Narrowed isolated tenants (Chat, Task Assistant, Scratchpad — identified by
+//! `SessionStartOverrides::skip_upsert_space == true`) are excluded until their
+//! frontend stores transparently resume after `session-closed`.
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use super::{SessionManager, SessionState};
+use super::{CloseKind, SessionManager, SessionState};
 
 /// How long a live main-session Worker may sit idle (no turn in flight, no
 /// open permission/interactive modal, no active subagent drive) before the
 /// retention loop gracefully closes it: **30 minutes**.
 pub const DEFAULT_IDLE_WORKER_TTL: Duration = Duration::from_secs(30 * 60);
+
+fn is_narrowed_tenant(row: &SessionState) -> bool {
+    row.start_overrides
+        .as_ref()
+        .is_some_and(|o| o.skip_upsert_space)
+}
 
 fn is_row_reapably_idle(
     session_id: &str,
@@ -27,6 +37,9 @@ fn is_row_reapably_idle(
     let Some(live) = row.live.as_ref() else {
         return false;
     };
+    if is_narrowed_tenant(row) {
+        return false;
+    }
     if active_drive_parents.contains(session_id) {
         return false;
     }
@@ -46,6 +59,14 @@ fn is_row_reapably_idle(
     if has_modal {
         return false;
     }
+    let already_closing = live
+        .close_kind
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .is_some();
+    if already_closing {
+        return false;
+    }
     row.last_activity
         .is_some_and(|at| now.saturating_duration_since(at) >= idle_ttl)
 }
@@ -58,7 +79,7 @@ impl SessionManager {
         });
     }
 
-    /// Return the IDs of live Worker-backed main sessions eligible for idle
+    /// Return the IDs of live Worker-backed coding sessions eligible for idle
     /// reaping at `now` under `idle_ttl`.
     pub fn idle_worker_ids(&self, idle_ttl: Duration, now: Instant) -> Vec<String> {
         let active_drive_parents = self
@@ -76,32 +97,76 @@ impl SessionManager {
         ids
     }
 
-    /// Gracefully close every live main-session Worker that has been idle for
+    /// Atomically verify that `session_id` is still reapably idle and claim
+    /// `close_kind = Some(CloseKind::User)` under the `pending_turn` lock.
+    ///
+    /// Lock order: `self.sessions` → `pending_turn` → `pending_modal_ids` →
+    /// `close_kind` (`send_prompt_with_images` acquires `pending_turn` →
+    /// `close_kind` without holding `self.sessions`, so there is no cycle).
+    /// Once claimed, `send_prompt_with_images` refuses new prompts with
+    /// `UnknownSession`, preventing an idle reap from cancelling a racing turn.
+    pub(super) fn try_claim_idle_close(
+        &self,
+        session_id: &str,
+        active_drive_parents: &HashSet<String>,
+        idle_ttl: Duration,
+        now: Instant,
+    ) -> bool {
+        if active_drive_parents.contains(session_id) {
+            return false;
+        }
+        let map = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(row) = map.get(session_id) else {
+            return false;
+        };
+        let Some(live) = row.live.as_ref() else {
+            return false;
+        };
+        if is_narrowed_tenant(row) {
+            return false;
+        }
+        if !row
+            .last_activity
+            .is_some_and(|at| now.saturating_duration_since(at) >= idle_ttl)
+        {
+            return false;
+        }
+        let turn_guard = live.pending_turn.lock().unwrap_or_else(|p| p.into_inner());
+        if turn_guard.is_some() {
+            return false;
+        }
+        let modals_guard = live
+            .pending_modal_ids
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !modals_guard.is_empty() {
+            return false;
+        }
+        let mut kind_guard = live.close_kind.lock().unwrap_or_else(|p| p.into_inner());
+        if kind_guard.is_some() {
+            return false;
+        }
+        *kind_guard = Some(CloseKind::User);
+        true
+    }
+
+    /// Gracefully close every live main coding Worker that has been idle for
     /// at least `idle_ttl`, returning the IDs that were closed.
     pub async fn reap_idle_workers(&self, idle_ttl: Duration) -> Vec<String> {
+        let Some(wm) = self.worker_manager.get().cloned() else {
+            return Vec::new();
+        };
         let candidates = self.idle_worker_ids(idle_ttl, Instant::now());
         let mut reaped = Vec::new();
         for id in candidates {
-            // Re-check immediately before closing so a prompt, modal, or
-            // subagent arriving after the initial scan is never disrupted.
-            let still_idle = {
-                let active_drive_parents = self
-                    .worker_manager
-                    .get()
-                    .map(|wm| wm.active_drive_parent_ids())
-                    .unwrap_or_default();
-                let now = Instant::now();
-                self.with_session(&id, |row| {
-                    is_row_reapably_idle(&id, row, &active_drive_parents, idle_ttl, now)
-                })
-                .unwrap_or(false)
-            };
-            if !still_idle {
+            let active_drive_parents = wm.active_drive_parent_ids();
+            if !self.try_claim_idle_close(&id, &active_drive_parents, idle_ttl, Instant::now()) {
                 continue;
             }
-            if self.close_session(&id).await.is_ok() {
-                reaped.push(id);
-            }
+            // Last-chance titling before detach (same ordering as `close_session`).
+            self.maybe_name_session(&id);
+            let _ = wm.detach(&id);
+            reaped.push(id);
         }
         reaped
     }
@@ -117,6 +182,8 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
+    use crate::agent::errors::SessionError;
+    use crate::agent::session::overrides::SessionStartOverrides;
     use crate::agent::session::{CloseKind, LiveWorkerSession};
     use crate::agent::worker::client::{WorkerError, WorkerErrorKind, WorkerHandle};
     use crate::agent::worker::manager::WorkerFactory;
@@ -156,6 +223,7 @@ mod tests {
             Arc::new(StdMutex::new(None))
         };
         mgr.with_session_entry(id, |row| {
+            row.start_overrides = Some(SessionStartOverrides::default_main());
             row.last_activity = Some(last_activity);
             row.live = Some(LiveWorkerSession {
                 cwd: PathBuf::from("/tmp"),
@@ -190,6 +258,33 @@ mod tests {
     }
 
     #[test]
+    fn idle_worker_ids_excludes_narrowed_tenant_sessions() {
+        let mgr = SessionManager::new(PathBuf::from("/tmp"));
+        let ttl = Duration::from_secs(30 * 60);
+        let now = Instant::now();
+        let old = now - Duration::from_secs(45 * 60);
+
+        seed_live_session(&mgr, "s-coding", old, false, None);
+        seed_live_session(&mgr, "s-chat-or-ta", old, false, None);
+        mgr.with_session_mut("s-chat-or-ta", |row| {
+            row.start_overrides = Some(SessionStartOverrides {
+                skip_upsert_space: true,
+                ..SessionStartOverrides::default_main()
+            });
+        });
+
+        assert_eq!(
+            mgr.idle_worker_ids(ttl, now),
+            vec!["s-coding".to_string()],
+            "narrowed tenants (Chat, Task Assistant, Scratchpad) must be excluded from idle reaping"
+        );
+        assert!(
+            !mgr.try_claim_idle_close("s-chat-or-ta", &HashSet::new(), ttl, now),
+            "atomic claim must also refuse narrowed tenant sessions"
+        );
+    }
+
+    #[test]
     fn touch_activity_resets_idle_clock() {
         let mgr = SessionManager::new(PathBuf::from("/tmp"));
         let ttl = Duration::from_secs(30 * 60);
@@ -214,7 +309,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reap_idle_workers_closes_only_idle_sessions() {
+    async fn reap_idle_workers_closes_only_idle_coding_sessions() {
         let dir = tempfile::tempdir().expect("temp dir");
         let db = Arc::new(Db::open(&dir.path().join("t.db")).expect("db opens"));
         let persister = Arc::new(TranscriptPersister::new(
@@ -232,6 +327,13 @@ mod tests {
         seed_live_session(&mgr, "s-idle", old, false, None);
         seed_live_session(&mgr, "s-fresh", fresh, false, None);
         seed_live_session(&mgr, "s-busy", old, true, None);
+        seed_live_session(&mgr, "s-tenant", old, false, None);
+        mgr.with_session_mut("s-tenant", |row| {
+            row.start_overrides = Some(SessionStartOverrides {
+                skip_upsert_space: true,
+                ..SessionStartOverrides::default_main()
+            });
+        });
 
         let reaped = mgr.reap_idle_workers(ttl).await;
         assert_eq!(reaped, vec!["s-idle".to_string()]);
@@ -247,5 +349,53 @@ mod tests {
         assert_eq!(close_kind_of("s-idle"), Some(CloseKind::User));
         assert_eq!(close_kind_of("s-fresh"), None);
         assert_eq!(close_kind_of("s-busy"), None);
+        assert_eq!(close_kind_of("s-tenant"), None);
+    }
+
+    #[tokio::test]
+    async fn send_prompt_rejects_session_already_claimed_for_idle_close() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Arc::new(Db::open(&dir.path().join("t.db")).expect("db opens"));
+        let persister = Arc::new(TranscriptPersister::new(
+            db.clone() as Arc<dyn FulcrumPersistence>
+        ));
+        let sink: Arc<dyn EventSink> = Arc::new(DiscardingSink);
+        let (mgr, _wm) = SessionManagerBuilder::new(dir.path().to_path_buf(), db, sink, persister)
+            .with_worker_factory(Arc::new(NeverFactory))
+            .build();
+
+        let ttl = Duration::from_secs(30 * 60);
+        let now = Instant::now();
+        let old = now - Duration::from_secs(40 * 60);
+        seed_live_session(&mgr, "s-race", old, false, None);
+
+        assert!(
+            mgr.try_claim_idle_close("s-race", &HashSet::new(), ttl, now),
+            "first idle claim succeeds"
+        );
+        assert!(
+            !mgr.try_claim_idle_close("s-race", &HashSet::new(), ttl, now),
+            "second idle claim is rejected"
+        );
+
+        let err = mgr
+            .send_prompt_with_images("s-race", "hello".to_string(), vec![])
+            .await
+            .expect_err("prompt must be rejected once idle close is claimed");
+        assert!(
+            matches!(err, SessionError::UnknownSession { ref id } if id == "s-race"),
+            "expected UnknownSession for claimed-closing session, got {err:?}"
+        );
+        let turn_claimed = mgr
+            .with_session("s-race", |row| {
+                row.live
+                    .as_ref()
+                    .is_some_and(|l| l.pending_turn.lock().unwrap().is_some())
+            })
+            .unwrap_or(false);
+        assert!(
+            !turn_claimed,
+            "rejected prompt must not leave pending_turn occupied"
+        );
     }
 }
