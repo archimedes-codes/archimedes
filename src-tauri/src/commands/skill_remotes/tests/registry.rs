@@ -5,9 +5,11 @@
 
 use std::fs;
 
+use super::support::git;
 use crate::commands::skill_remotes::registry::{
-    canonical_official_kit_url, derive_remote_name, github_repo_identity, load_registry,
-    normalize_remote_url, official_kit_identity,
+    canonical_official_kit_url, canonicalize_legacy_official_row, derive_remote_name,
+    github_repo_identity, load_registry, normalize_remote_url, official_kit_identity,
+    save_registry, SkillRemoteDto,
 };
 
 #[test]
@@ -171,5 +173,93 @@ fn canonical_official_kit_url_is_the_workflows_repository() {
     assert_eq!(
         official_kit_identity(canonical_official_kit_url()),
         official_kit_identity("git@github.com:archimedes-codes/workflows")
+    );
+}
+
+fn legacy_official_entry() -> SkillRemoteDto {
+    SkillRemoteDto {
+        id: "archimedes-codes-skills".to_string(),
+        name: "archimedes-codes/skills".to_string(),
+        url: "https://github.com/archimedes-codes/skills.git".to_string(),
+        branch: None,
+        commit: Some("abc1234".to_string()),
+        installed_skills: vec!["alpha".to_string()],
+        installed_agents: vec!["scout.md".to_string()],
+        installed_workflows: vec!["ralph-full".to_string()],
+        installed_at: 1733180000000,
+        updated_at: 1733180000000,
+    }
+}
+
+#[test]
+fn legacy_migration_origin_failure_leaves_caller_entries_and_registry_unchanged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remotes_root = tmp.path().join("skill-remotes");
+    let legacy = legacy_official_entry();
+    save_registry(&remotes_root, std::slice::from_ref(&legacy)).unwrap();
+
+    // A real mirror with a directory at Git's config lock path lets the prior
+    // origin be read, while `git remote set-url` fails deterministically.
+    let mirror = remotes_root.join("repos").join(&legacy.id);
+    fs::create_dir_all(&mirror).unwrap();
+    git(&mirror, &["init", "-b", "main"]);
+    git(&mirror, &["remote", "add", "origin", &legacy.url]);
+    fs::create_dir(mirror.join(".git/config.lock")).unwrap();
+    let mut entries = vec![legacy.clone()];
+
+    canonicalize_legacy_official_row(&remotes_root, &mut entries, 0)
+        .expect_err("the origin update must fail");
+
+    assert_eq!(entries, vec![legacy.clone()]);
+    assert_eq!(load_registry(&remotes_root).unwrap(), vec![legacy.clone()]);
+    let config = fs::read_to_string(mirror.join(".git/config")).unwrap();
+    assert!(
+        config.contains(&format!("url = {}", legacy.url)),
+        "the previous origin must remain unchanged — config: {config}"
+    );
+    assert!(
+        !config.contains(&format!("url = {}", canonical_official_kit_url())),
+        "the canonical origin must not survive a failed origin update — config: {config}"
+    );
+    assert!(
+        !remotes_root.join("registry.json.tmp").exists(),
+        "a failed origin update must not attempt a registry save"
+    );
+}
+
+#[test]
+fn legacy_migration_save_failure_restores_origin_and_leaves_state_unchanged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remotes_root = tmp.path().join("skill-remotes");
+    let legacy = legacy_official_entry();
+    save_registry(&remotes_root, std::slice::from_ref(&legacy)).unwrap();
+
+    let mirror = remotes_root.join("repos").join(&legacy.id);
+    fs::create_dir_all(&mirror).unwrap();
+    git(&mirror, &["init", "-b", "main"]);
+    git(&mirror, &["remote", "add", "origin", &legacy.url]);
+
+    // `save_registry` writes this temporary path before renaming it. A
+    // directory at that path makes the save fail after the origin update.
+    fs::create_dir(remotes_root.join("registry.json.tmp")).unwrap();
+    let mut entries = vec![legacy.clone()];
+
+    let err = canonicalize_legacy_official_row(&remotes_root, &mut entries, 0)
+        .expect_err("the blocked registry temporary path must fail the save");
+    assert!(
+        err.contains("registry"),
+        "the error must identify the registry save failure — got: {err}"
+    );
+    assert_eq!(entries, vec![legacy.clone()]);
+    assert_eq!(load_registry(&remotes_root).unwrap(), vec![legacy.clone()]);
+
+    let config = fs::read_to_string(mirror.join(".git/config")).unwrap();
+    assert!(
+        config.contains(&format!("url = {}", legacy.url)),
+        "the previous origin must be restored — config: {config}"
+    );
+    assert!(
+        !config.contains(&format!("url = {}", canonical_official_kit_url())),
+        "the canonical origin must not survive a failed migration — config: {config}"
     );
 }

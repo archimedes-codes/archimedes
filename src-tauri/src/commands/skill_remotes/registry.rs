@@ -325,14 +325,17 @@ pub(super) fn scan_official_kit(entries: &[SkillRemoteDto]) -> OfficialKitScan {
     }
 }
 
-/// Lazily canonicalize a sole exact legacy official-kit row IN PLACE: rename to
-/// `archimedes-codes/workflows` and set the canonical URL, preserving id,
-/// branch, commit, timestamps, and all installed skills/agents/workflows.
+/// Lazily canonicalize a sole exact legacy official-kit row without exposing
+/// partial migration state: rename to `archimedes-codes/workflows` and set the
+/// canonical URL, preserving id, branch, commit, timestamps, and all installed
+/// skills/agents/workflows.
 ///
-/// If the mirror `<remotes_root>/repos/<preserved-id>/.git` exists, its
-/// `origin` is re-pointed at the canonical URL via `git remote set-url`; if the
-/// mirror is absent, the next update re-clones from the canonical registry URL.
-/// The registry is saved atomically. Returns the migrated row's id.
+/// The caller's entries are changed only after the mirror's `origin` update
+/// (when a mirror exists) and the atomic registry save both succeed. The
+/// previous origin is read before either side effect so a failed registry save
+/// can restore it. If the origin update fails, a best-effort restore is also
+/// attempted in case Git partially applied the update. If the mirror is absent,
+/// the next update re-clones from the canonical registry URL.
 ///
 /// Caller must hold the registry lock and invoke this only on the locked
 /// install/update paths — `load_registry`/list stay read-only.
@@ -341,23 +344,68 @@ pub(super) fn canonicalize_legacy_official_row(
     entries: &mut [SkillRemoteDto],
     index: usize,
 ) -> Result<String, String> {
-    let entry = &mut entries[index];
     debug_assert_eq!(
-        official_kit_identity(&entry.url),
+        official_kit_identity(&entries[index].url),
         Some(OfficialKitIdentity::Legacy)
     );
-    let preserved_id = entry.id.clone();
-    entry.name = "archimedes-codes/workflows".to_string();
-    entry.url = CANONICAL_OFFICIAL_KIT_URL.to_string();
-
+    let preserved_id = entries[index].id.clone();
     let mirror = repos_dir(remotes_root).join(&preserved_id);
-    if mirror.join(".git").exists() {
-        run_git(
+    let previous_origin = if mirror.join(".git").exists() {
+        Some(
+            run_git(&["config", "--get", "remote.origin.url"], Some(&mirror)).map_err(|e| {
+                format!("Could not read the mirror origin before legacy kit migration: {e}")
+            })?,
+        )
+    } else {
+        None
+    };
+
+    // Prepare the complete post-migration registry on a clone. In particular,
+    // do not mutate `entries[index]` before either fallible side effect.
+    let mut migrated = entries.to_vec();
+    migrated[index].name = "archimedes-codes/workflows".to_string();
+    migrated[index].url = CANONICAL_OFFICIAL_KIT_URL.to_string();
+
+    if let Some(previous_url) = previous_origin.as_deref() {
+        if let Err(err) = run_git(
             &["remote", "set-url", "origin", CANONICAL_OFFICIAL_KIT_URL],
             Some(&mirror),
-        )?;
+        ) {
+            // `git remote set-url` can fail after changing the config. Try to
+            // put the exact previous value back before reporting the failure.
+            let rollback = run_git(
+                &["remote", "set-url", "origin", previous_url],
+                Some(&mirror),
+            );
+            return Err(match rollback {
+                Ok(_) => {
+                    format!("Failed to update mirror origin for legacy kit migration: {err}")
+                }
+                Err(rollback_err) => format!(
+                    "Failed to update mirror origin for legacy kit migration: {err}; failed to restore previous origin '{previous_url}': {rollback_err}"
+                ),
+            });
+        }
     }
-    save_registry(remotes_root, entries)?;
+
+    if let Err(err) = save_registry(remotes_root, &migrated) {
+        if let Some(previous_url) = previous_origin.as_deref() {
+            if let Err(rollback_err) = run_git(
+                &["remote", "set-url", "origin", previous_url],
+                Some(&mirror),
+            ) {
+                return Err(format!(
+                    "Failed to save migrated skill remotes registry: {err}; failed to restore previous mirror origin '{previous_url}': {rollback_err}"
+                ));
+            }
+        }
+        return Err(format!(
+            "Failed to save migrated skill remotes registry: {err}"
+        ));
+    }
+
+    // Commit the in-memory change only after disk and mirror agree.
+    entries[index].clone_from(&migrated[index]);
     Ok(preserved_id)
 }
 
