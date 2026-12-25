@@ -1,0 +1,274 @@
+//! Repository asset discovery and sync for the skill-remotes pipeline.
+//!
+//! Discovers skills (`SKILL.md` / `skills/*/SKILL.md`) and agent definitions
+//! (`agents/*.md` or root-level frontmatter `*.md`) inside a cloned repository,
+//! and copies them into `~/.agents/skills/<name>/` and `~/.agents/agents/<file>`
+//! using regular file copies (never symlinks).
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::registry::is_safe_entry_name;
+
+pub(super) struct RepoAssets {
+    pub skills: Vec<(String, PathBuf)>,
+    pub agents: Vec<(String, PathBuf)>,
+}
+
+fn frontmatter_name(skill_md: &Path) -> Option<String> {
+    let raw = fs::read_to_string(skill_md).ok()?;
+    let rest = raw
+        .strip_prefix("---\n")
+        .or_else(|| raw.strip_prefix("---\r\n"))?;
+    for line in rest.lines() {
+        let trimmed = line.trim();
+        if trimmed == "---" {
+            break;
+        }
+        if let Some(val) = trimmed.strip_prefix("name:") {
+            let unquoted = val.trim().trim_matches('"').trim_matches('\'').trim();
+            if is_safe_entry_name(unquoted) {
+                return Some(unquoted.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn collect_skill_dirs(parent: &Path, out: &mut Vec<(String, PathBuf)>) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+
+    for dir in dirs {
+        let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let skill_md = dir.join("SKILL.md");
+        if skill_md.is_file() {
+            if is_safe_entry_name(name) {
+                out.push((name.to_string(), dir));
+            }
+        } else {
+            // One extra level (e.g. `skills/<category>/<skill>/SKILL.md`)
+            let Ok(sub_entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut sub_dirs: Vec<PathBuf> = sub_entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            sub_dirs.sort();
+            for sub in sub_dirs {
+                let Some(sub_name) = sub.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if is_safe_entry_name(sub_name) && sub.join("SKILL.md").is_file() {
+                    out.push((sub_name.to_string(), sub));
+                }
+            }
+        }
+    }
+}
+
+fn is_doc_markdown_name(file_name: &str) -> bool {
+    matches!(
+        file_name.to_ascii_lowercase().as_str(),
+        "readme.md"
+            | "agents.md"
+            | "claude.md"
+            | "changelog.md"
+            | "license.md"
+            | "contributing.md"
+            | "skill.md"
+    )
+}
+
+fn has_agent_frontmatter(path: &Path) -> bool {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Some(rest) = raw
+        .strip_prefix("---\n")
+        .or_else(|| raw.strip_prefix("---\r\n"))
+    else {
+        return false;
+    };
+    for line in rest.lines() {
+        let trimmed = line.trim();
+        if trimmed == "---" {
+            return false;
+        }
+        if trimmed.starts_with("name:")
+            || trimmed.starts_with("description:")
+            || trimmed.starts_with("tools:")
+            || trimmed.starts_with("model:")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_agent_files(dir: &Path, require_frontmatter: bool, out: &mut Vec<(String, PathBuf)>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    files.sort();
+    for file in files {
+        let Some(file_name) = file.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !file_name.ends_with(".md")
+            || is_doc_markdown_name(file_name)
+            || !is_safe_entry_name(file_name)
+        {
+            continue;
+        }
+        if require_frontmatter && !has_agent_frontmatter(&file) {
+            continue;
+        }
+        out.push((file_name.to_string(), file));
+    }
+}
+
+/// Discover skills and optional agents inside a cloned repository.
+pub(super) fn discover_repo_assets(repo_dir: &Path, fallback_name: &str) -> RepoAssets {
+    let mut skills: Vec<(String, PathBuf)> = Vec::new();
+    let root_skill = repo_dir.join("SKILL.md");
+    if root_skill.is_file() {
+        let fallback_slug = fallback_name.rsplit('/').next().unwrap_or(fallback_name);
+        let name = frontmatter_name(&root_skill)
+            .or_else(|| is_safe_entry_name(fallback_slug).then(|| fallback_slug.to_string()))
+            .unwrap_or_else(|| "skill".to_string());
+        skills.push((name, repo_dir.to_path_buf()));
+    } else if repo_dir.join("skills").is_dir() {
+        collect_skill_dirs(&repo_dir.join("skills"), &mut skills);
+    } else {
+        collect_skill_dirs(repo_dir, &mut skills);
+    }
+
+    // Deduplicate skill names keeping first seen.
+    let mut seen_skills = HashSet::new();
+    skills.retain(|(name, _)| seen_skills.insert(name.clone()));
+
+    let mut agents: Vec<(String, PathBuf)> = Vec::new();
+    let agents_dir = repo_dir.join("agents");
+    if agents_dir.is_dir() {
+        collect_agent_files(&agents_dir, false, &mut agents);
+    } else if !root_skill.is_file() {
+        // Agent-only repos often place frontmatter-bearing `*.md` definitions
+        // right at the repository root.
+        collect_agent_files(repo_dir, true, &mut agents);
+    }
+
+    RepoAssets { skills, agents }
+}
+
+fn copy_dir_filtered(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("Failed to create {}: {e}", dst.display()))?;
+    let entries =
+        fs::read_dir(src).map_err(|e| format!("Failed to read {}: {e}", src.display()))?;
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        if file_name == ".git" {
+            continue;
+        }
+        let from = entry.path();
+        let to = dst.join(&file_name);
+        let meta = entry
+            .metadata()
+            .map_err(|e| format!("Failed to inspect {}: {e}", from.display()))?;
+        if meta.is_dir() {
+            copy_dir_filtered(&from, &to)?;
+        } else if meta.is_file() {
+            fs::copy(&from, &to).map_err(|e| {
+                format!("Failed to copy {} to {}: {e}", from.display(), to.display())
+            })?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn sync_assets_to_agents_dir(
+    agents_root: &Path,
+    skills: &[(String, PathBuf)],
+    agents: &[(String, PathBuf)],
+    prev_skills: &[String],
+    prev_agents: &[String],
+    other_owned_skills: &HashSet<String>,
+    other_owned_agents: &HashSet<String>,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let skills_root = agents_root.join("skills");
+    let agents_defs_root = agents_root.join("agents");
+
+    if !skills.is_empty() {
+        fs::create_dir_all(&skills_root)
+            .map_err(|e| format!("Failed to create {}: {e}", skills_root.display()))?;
+    }
+    if !agents.is_empty() {
+        fs::create_dir_all(&agents_defs_root)
+            .map_err(|e| format!("Failed to create {}: {e}", agents_defs_root.display()))?;
+    }
+
+    let mut installed_skills = Vec::with_capacity(skills.len());
+    for (name, src_dir) in skills {
+        let dst = skills_root.join(name);
+        if dst.exists() {
+            fs::remove_dir_all(&dst).map_err(|e| format!("Failed to replace skill {name}: {e}"))?;
+        }
+        copy_dir_filtered(src_dir, &dst)?;
+        installed_skills.push(name.clone());
+    }
+
+    let current_skill_set: HashSet<&str> = installed_skills.iter().map(String::as_str).collect();
+    for old in prev_skills {
+        if !current_skill_set.contains(old.as_str())
+            && !other_owned_skills.contains(old)
+            && is_safe_entry_name(old)
+        {
+            let stale = skills_root.join(old);
+            if stale.exists() {
+                let _ = fs::remove_dir_all(&stale);
+            }
+        }
+    }
+
+    let mut installed_agents = Vec::with_capacity(agents.len());
+    for (file_name, src_file) in agents {
+        let dst = agents_defs_root.join(file_name);
+        fs::copy(src_file, &dst).map_err(|e| format!("Failed to copy agent {file_name}: {e}"))?;
+        installed_agents.push(file_name.clone());
+    }
+
+    let current_agent_set: HashSet<&str> = installed_agents.iter().map(String::as_str).collect();
+    for old in prev_agents {
+        if !current_agent_set.contains(old.as_str())
+            && !other_owned_agents.contains(old)
+            && is_safe_entry_name(old)
+        {
+            let stale = agents_defs_root.join(old);
+            if stale.exists() {
+                let _ = fs::remove_file(&stale);
+            }
+        }
+    }
+
+    Ok((installed_skills, installed_agents))
+}

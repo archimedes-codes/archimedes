@@ -1,14 +1,20 @@
 //! Filesystem-backed workflows under `.agents/workflows/<slug>/workflow.json`
 //! at both user scope (`~/.agents/workflows/`) and project scope
 //! (`<space>/.agents/workflows/`).
+//!
+//! The shared slug rules, root resolution, and guarded regular-file helpers
+//! live in `workflow_file_store.rs` so the remote-sync pipeline can reuse them.
 
 use std::fs;
-use std::io::Read as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Serialize;
 
-const WORKFLOW_FILENAME: &str = "workflow.json";
+use super::workflow_file_store::{
+    is_valid_workflow_slug, read_scanned_workflow_file, refuse_symlinked_dir,
+    refuse_symlinked_file, resolve_scope_base, workflows_root, WORKFLOW_FILENAME,
+    WORKFLOW_SCAN_READ_LIMIT,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,79 +24,6 @@ pub struct WorkflowFileEntryDto {
     pub scope: String,
     pub path: String,
     pub content: String,
-}
-
-fn is_valid_workflow_slug(slug: &str) -> bool {
-    if slug.is_empty() || slug.len() > 80 {
-        return false;
-    }
-    let bytes = slug.as_bytes();
-    if bytes[0] == b'-' || bytes[bytes.len() - 1] == b'-' {
-        return false;
-    }
-    let mut prev_hyphen = false;
-    for &b in bytes {
-        let ok = b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
-        if !ok || (b == b'-' && prev_hyphen) {
-            return false;
-        }
-        prev_hyphen = b == b'-';
-    }
-    true
-}
-
-fn workflows_root(base: &Path) -> PathBuf {
-    base.join(".agents").join("workflows")
-}
-
-/// The largest `workflow.json` the library scan will read into memory.
-///
-/// A workflow document is a JSON graph of a handful of Stages and Actions; the biggest
-/// one this repo ships is a few kilobytes. A MiB is 100× that and still not a document,
-/// so anything past it is not a workflow file and is skipped rather than read.
-const WORKFLOW_SCAN_READ_LIMIT: u64 = 1024 * 1024;
-
-/// Read one candidate `workflow.json`, bounded and type-checked, or `None`.
-///
-/// THE SCAN IS THE ONE PATH IN THIS FILE THAT FOLLOWED A LINK WITHOUT CHECKING IT, and
-/// the write path has refused one since `c9dea6bd` for a reason that applies here too —
-/// only with the opposite consequence. Save and Delete could be REDIRECTED by a planted
-/// `.agents/workflows/<slug>` link; `list_workflow_files` could be EXHAUSTED by one,
-/// because `fs::read_to_string` on a symlinked `workflow.json` reads whatever the link
-/// points at, with no size bound at all. A link to `/dev/zero`, to a FIFO, or to a
-/// multi-gigabyte file is therefore a memory-exhaustion (or hang) vector reachable from
-/// a repository the app merely opens.
-///
-/// Three checks, in order, and each one is load-bearing:
-///
-///  1. `metadata` (which FOLLOWS the link) must report a regular file. That refuses a
-///     directory, a device and a FIFO — the non-terminating sources — before a single
-///     byte is read;
-///  2. the read goes through `File::take(LIMIT)`, so a regular file that is simply huge
-///     stops at the limit instead of filling memory;
-///  3. a link is SKIPPED rather than refused. This is a LIST, not a write: there is no
-///     target to protect and no caller to error at, and a repository that ships a linked
-///     `workflow.json` should still list its other workflows. `symlink_metadata` is the
-///     lstat half that sees the link itself rather than its target.
-fn read_scanned_workflow_file(file_path: &Path) -> Option<String> {
-    if file_path
-        .symlink_metadata()
-        .is_ok_and(|m| m.file_type().is_symlink())
-    {
-        return None;
-    }
-    let meta = fs::metadata(file_path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    let mut file = fs::File::open(file_path).ok()?;
-    let mut bounded = (&mut file).take(WORKFLOW_SCAN_READ_LIMIT + 1);
-    let mut buf = Vec::new();
-    std::io::Read::read_to_end(&mut bounded, &mut buf).ok()?;
-    if buf.len() as u64 > WORKFLOW_SCAN_READ_LIMIT {
-        return None;
-    }
-    String::from_utf8(buf).ok()
 }
 
 fn scan_workflows_root(root: &Path, scope: &str, out: &mut Vec<WorkflowFileEntryDto>) {
@@ -126,20 +59,6 @@ fn scan_workflows_root(root: &Path, scope: &str, out: &mut Vec<WorkflowFileEntry
     }
     found.sort_by(|a, b| a.slug.cmp(&b.slug));
     out.extend(found);
-}
-
-fn resolve_scope_base<'a>(
-    home_dir: Option<&'a Path>,
-    space_path: Option<&'a Path>,
-    scope: &str,
-) -> Result<&'a Path, String> {
-    match scope {
-        "user" => home_dir.ok_or_else(|| "Could not resolve home directory".to_string()),
-        "project" => space_path.ok_or_else(|| "No active project space path provided".to_string()),
-        other => Err(format!(
-            "Invalid workflow scope \"{other}\" (expected \"user\" or \"project\")"
-        )),
-    }
 }
 
 pub(crate) fn list_workflow_files_in(
@@ -178,29 +97,13 @@ pub(crate) fn save_workflow_file_in(
     // Save into a truncation of that target. `symlink_metadata` is the lstat half: it
     // reports the link itself instead of what it resolves to, which is the only way to
     // see the thing being refused.
-    if dir
-        .symlink_metadata()
-        .is_ok_and(|m| m.file_type().is_symlink())
-    {
-        return Err(format!(
-            "Refusing to save into {}: its workflow directory is a symlink",
-            dir.display()
-        ));
-    }
+    refuse_symlinked_dir(&dir, "save")?;
     fs::create_dir_all(&dir)
         .map_err(|e| format!("Failed to create workflow directory {}: {e}", dir.display()))?;
     let file_path = dir.join(WORKFLOW_FILENAME);
     // THE FILE ITSELF, for the same reason one level down: a `workflow.json` that is a
     // link to another file is truncated in place by `fs::write`.
-    if file_path
-        .symlink_metadata()
-        .is_ok_and(|m| m.file_type().is_symlink())
-    {
-        return Err(format!(
-            "Refusing to save {}: it is a symlink",
-            file_path.display()
-        ));
-    }
+    refuse_symlinked_file(&file_path, "save")?;
     fs::write(&file_path, content)
         .map_err(|e| format!("Failed to write {}: {e}", file_path.display()))?;
     Ok(WorkflowFileEntryDto {
@@ -228,29 +131,13 @@ pub(crate) fn delete_workflow_file_in(
     // the same escape the save path refuses, reached from the other verb. Checking the
     // link before the delete is the whole guard: after it there is nothing left to
     // redirect.
-    if dir
-        .symlink_metadata()
-        .is_ok_and(|m| m.file_type().is_symlink())
-    {
-        return Err(format!(
-            "Refusing to delete {}: its workflow directory is a symlink",
-            dir.display()
-        ));
-    }
+    refuse_symlinked_dir(&dir, "delete")?;
     let file_path = dir.join(WORKFLOW_FILENAME);
     // THE FILE MUST NOT BE A LINK EITHER. `remove_file` unlinks the LINK itself rather
     // than the target, so this is not the truncation the save path had to refuse — but
     // an entry that is a link is not this app's file, and leaving it behind silently is
     // worse than naming it.
-    if file_path
-        .symlink_metadata()
-        .is_ok_and(|m| m.file_type().is_symlink())
-    {
-        return Err(format!(
-            "Refusing to delete {}: it is a symlink",
-            file_path.display()
-        ));
-    }
+    refuse_symlinked_file(&file_path, "delete")?;
     if file_path.exists() {
         fs::remove_file(&file_path)
             .map_err(|e| format!("Failed to delete {}: {e}", file_path.display()))?;
