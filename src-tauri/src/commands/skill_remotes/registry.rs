@@ -149,6 +149,109 @@ pub fn derive_remote_name(url: &str) -> String {
         .to_string()
 }
 
+/// The canonical official starter-kit repository URL — the single source of
+/// truth for backend migration and frontend offers.
+pub const CANONICAL_OFFICIAL_KIT_URL: &str = "https://github.com/archimedes-codes/workflows.git";
+
+/// The exact official-kit identities: canonical `archimedes-codes/workflows`
+/// and legacy `archimedes-codes/skills`. Only these two exact GitHub
+/// owner/repository pairs classify as the official kit — never a display
+/// name, a substring, or a fork.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfficialKitIdentity {
+    Canonical,
+    Legacy,
+}
+
+/// Parse a URL into its normalized GitHub identity: `(host, owner, repo)` with
+/// host/owner/repo lowercased, an optional `.git` suffix and trailing slash
+/// removed, and SCP-style `git@github.com:owner/repo` forms accepted.
+///
+/// Only GitHub HTTPS URLs (optional `.git`/trailing slash) and SCP-style
+/// `[user@]github.com:owner/repo` forms are accepted, case-insensitively —
+/// exactly the spellings the official-kit identities and duplicate detection
+/// rely on. Returns `None` for anything else (other hosts, other schemes,
+/// malformed URLs). This is the ONE helper used both for legacy/canonical
+/// official matching and for duplicate URL+branch detection.
+pub fn github_repo_identity(url: &str) -> Option<(String, String, String)> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return None;
+    }
+
+    let (host, path) = if trimmed.to_ascii_lowercase().starts_with("https://") {
+        // `to_ascii_lowercase` preserves byte length, so index 8 is a char
+        // boundary whenever the prefix matched.
+        let rest = &trimmed["https://".len()..];
+        let (host, path) = rest.split_once('/')?;
+        (host, path)
+    } else if let Some((user_host, path)) = trimmed.split_once(':') {
+        // SCP-style `[user@]host:owner/repo`; reject anything with a scheme.
+        if user_host.contains("://") || path.contains("://") || user_host.contains('/') {
+            return None;
+        }
+        let host = user_host.rsplit('@').next().unwrap_or(user_host);
+        if host.is_empty() {
+            return None;
+        }
+        (host, path)
+    } else {
+        return None;
+    };
+
+    if !host.eq_ignore_ascii_case("github.com") {
+        return None;
+    }
+
+    let path = path.trim_end_matches('/');
+    let path = match path.get(path.len().saturating_sub(4)..) {
+        Some(tail) if tail.eq_ignore_ascii_case(".git") => &path[..path.len() - 4],
+        _ => path,
+    };
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.len() != 2 {
+        return None;
+    }
+    let owner = segments[0];
+    let repo = segments[1];
+    let valid = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    };
+    if !valid(owner) || !valid(repo) {
+        return None;
+    }
+    Some((
+        "github.com".to_string(),
+        owner.to_lowercase(),
+        repo.to_lowercase(),
+    ))
+}
+
+/// Classify a URL as an exact official-kit identity, if it is one. Accepts
+/// only the canonical `archimedes-codes/workflows` and legacy
+/// `archimedes-codes/skills` GitHub repositories, across every supported
+/// GitHub URL spelling (HTTPS with optional `.git`/trailing slash, SCP form,
+/// case-insensitive). Forks, other owners, and substring matches never
+/// classify.
+pub fn official_kit_identity(url: &str) -> Option<OfficialKitIdentity> {
+    let (host, owner, repo) = github_repo_identity(url)?;
+    debug_assert_eq!(host, "github.com");
+    if owner == "archimedes-codes" && repo == "workflows" {
+        Some(OfficialKitIdentity::Canonical)
+    } else if owner == "archimedes-codes" && repo == "skills" {
+        Some(OfficialKitIdentity::Legacy)
+    } else {
+        None
+    }
+}
+
+/// The canonical official-kit URL as a `&str` (convenience wrapper).
+pub fn canonical_official_kit_url() -> &'static str {
+    CANONICAL_OFFICIAL_KIT_URL
+}
+
 pub(super) fn slugify_id(name: &str, taken: &HashSet<String>) -> String {
     let mut base: String = name
         .to_lowercase()
@@ -175,6 +278,87 @@ pub(super) fn slugify_id(name: &str, taken: &HashSet<String>) -> String {
         }
         n += 1;
     }
+}
+
+/// Result of scanning the registry for exact official-kit rows.
+pub(super) enum OfficialKitScan {
+    /// No official-kit row at all.
+    None,
+    /// Exactly one official row — canonical, or a legacy row awaiting
+    /// canonicalization.
+    Sole {
+        index: usize,
+        identity: OfficialKitIdentity,
+    },
+    /// Both an exact legacy and an exact canonical official row exist. The
+    /// rows must NOT be merged or deleted; install/update must conflict.
+    Dual { legacy: usize, canonical: usize },
+}
+
+/// Scan the registry for exact official-kit identities. Matching uses ONLY the
+/// normalized GitHub URL identity — never the display `name` alone and never
+/// arbitrary substrings or forks.
+pub(super) fn scan_official_kit(entries: &[SkillRemoteDto]) -> OfficialKitScan {
+    let mut legacy: Option<usize> = None;
+    let mut canonical: Option<usize> = None;
+    for (i, entry) in entries.iter().enumerate() {
+        match official_kit_identity(&entry.url) {
+            Some(OfficialKitIdentity::Legacy) => legacy = Some(i),
+            Some(OfficialKitIdentity::Canonical) => canonical = Some(i),
+            None => {}
+        }
+    }
+    match (legacy, canonical) {
+        (None, None) => OfficialKitScan::None,
+        (Some(i), None) => OfficialKitScan::Sole {
+            index: i,
+            identity: OfficialKitIdentity::Legacy,
+        },
+        (None, Some(i)) => OfficialKitScan::Sole {
+            index: i,
+            identity: OfficialKitIdentity::Canonical,
+        },
+        (Some(l), Some(c)) => OfficialKitScan::Dual {
+            legacy: l,
+            canonical: c,
+        },
+    }
+}
+
+/// Lazily canonicalize a sole exact legacy official-kit row IN PLACE: rename to
+/// `archimedes-codes/workflows` and set the canonical URL, preserving id,
+/// branch, commit, timestamps, and all installed skills/agents/workflows.
+///
+/// If the mirror `<remotes_root>/repos/<preserved-id>/.git` exists, its
+/// `origin` is re-pointed at the canonical URL via `git remote set-url`; if the
+/// mirror is absent, the next update re-clones from the canonical registry URL.
+/// The registry is saved atomically. Returns the migrated row's id.
+///
+/// Caller must hold the registry lock and invoke this only on the locked
+/// install/update paths — `load_registry`/list stay read-only.
+pub(super) fn canonicalize_legacy_official_row(
+    remotes_root: &Path,
+    entries: &mut [SkillRemoteDto],
+    index: usize,
+) -> Result<String, String> {
+    let entry = &mut entries[index];
+    debug_assert_eq!(
+        official_kit_identity(&entry.url),
+        Some(OfficialKitIdentity::Legacy)
+    );
+    let preserved_id = entry.id.clone();
+    entry.name = "archimedes-codes/workflows".to_string();
+    entry.url = CANONICAL_OFFICIAL_KIT_URL.to_string();
+
+    let mirror = repos_dir(remotes_root).join(&preserved_id);
+    if mirror.join(".git").exists() {
+        run_git(
+            &["remote", "set-url", "origin", CANONICAL_OFFICIAL_KIT_URL],
+            Some(&mirror),
+        )?;
+    }
+    save_registry(remotes_root, entries)?;
+    Ok(preserved_id)
 }
 
 pub(super) fn is_safe_entry_name(name: &str) -> bool {

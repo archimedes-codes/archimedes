@@ -15,9 +15,10 @@ use super::assets::{
     discover_repo_assets, sync_assets_to_agents_dir, sync_workflows_to_agents_dir, RepoAssets,
 };
 use super::registry::{
-    derive_remote_name, head_short_sha, load_registry, normalize_remote_url, now_millis,
-    owned_by_others, repos_dir, run_git, save_registry, slugify_id, validate_branch,
-    SkillRemoteDto,
+    canonicalize_legacy_official_row, derive_remote_name, github_repo_identity, head_short_sha,
+    load_registry, normalize_remote_url, now_millis, owned_by_others, repos_dir, run_git,
+    save_registry, scan_official_kit, slugify_id, validate_branch, OfficialKitIdentity,
+    OfficialKitScan, SkillRemoteDto,
 };
 use super::SkillRemotesState;
 
@@ -31,6 +32,49 @@ pub fn list_skill_remotes_in(remotes_root: &Path) -> Result<Vec<SkillRemoteDto>,
     load_registry(remotes_root)
 }
 
+/// Normalized GitHub URL identity of a URL, for duplicate detection. Falls
+/// back to a case-insensitive raw comparison for non-GitHub URLs so existing
+/// duplicate behavior is preserved for `file://` and other remotes.
+fn remote_identity(url: &str) -> String {
+    match github_repo_identity(url) {
+        Some((host, owner, repo)) => format!("{host}/{owner}/{repo}"),
+        None => url.trim().trim_end_matches('/').to_lowercase(),
+    }
+}
+
+/// Locked install/update preamble: scan the registry for exact official-kit
+/// rows and, when a sole exact LEGACY row exists, canonicalize it in place
+/// (preserving id/branch/commit/timestamps/ownership and re-pointing the
+/// mirror's origin). Returns the (possibly mutated) entries.
+///
+/// When BOTH an exact legacy and an exact canonical official row exist, this
+/// returns a conflict naming both ids and leaves everything untouched — no
+/// automatic merge or deletion. `load_registry`/list never call this; it runs
+/// only on the locked install/update paths before duplicate detection/fetch.
+fn canonicalize_official_kit_if_needed(
+    remotes_root: &Path,
+    entries: &mut [SkillRemoteDto],
+) -> Result<(), String> {
+    match scan_official_kit(entries) {
+        OfficialKitScan::None => Ok(()),
+        OfficialKitScan::Sole {
+            identity: OfficialKitIdentity::Legacy,
+            index,
+        } => {
+            canonicalize_legacy_official_row(remotes_root, entries, index)?;
+            Ok(())
+        }
+        OfficialKitScan::Sole {
+            identity: OfficialKitIdentity::Canonical,
+            ..
+        } => Ok(()),
+        OfficialKitScan::Dual { legacy, canonical } => Err(format!(
+            "Both the legacy official kit ('{}') and the canonical official kit ('{}') are installed as separate remotes. Remove one of them before installing or updating the official kit; no automatic merge is performed.",
+            entries[legacy].id, entries[canonical].id
+        )),
+    }
+}
+
 pub fn install_skill_remote_in(
     remotes_root: &Path,
     agents_root: &Path,
@@ -41,9 +85,14 @@ pub fn install_skill_remote_in(
     let branch = validate_branch(raw_branch)?;
     let mut entries = load_registry(remotes_root)?;
 
+    // Lazy official-kit canonicalization runs BEFORE duplicate detection or
+    // any fetch/clone, on this locked path only.
+    canonicalize_official_kit_if_needed(remotes_root, &mut entries)?;
+
+    let wanted = remote_identity(&url);
     if entries
         .iter()
-        .any(|e| e.url.eq_ignore_ascii_case(&url) && e.branch == branch)
+        .any(|e| remote_identity(&e.url) == wanted && e.branch == branch)
     {
         return Err(
             "This Git remote is already installed. Use Update to pull the latest changes."
@@ -131,6 +180,12 @@ pub fn update_skill_remote_in(
     id: &str,
 ) -> Result<SkillRemoteDto, String> {
     let mut entries = load_registry(remotes_root)?;
+
+    // Lazy official-kit canonicalization runs BEFORE the fetch, on this
+    // locked path only. A dual legacy+canonical pair conflicts here and leaves
+    // both rows/mirrors/assets untouched.
+    canonicalize_official_kit_if_needed(remotes_root, &mut entries)?;
+
     let idx = entries
         .iter()
         .position(|e| e.id == id)

@@ -9,6 +9,9 @@ use super::support::{git, init_skill_repo};
 use crate::commands::skill_remotes::commands::{
     install_skill_remote_in, list_skill_remotes_in, remove_skill_remote_in, update_skill_remote_in,
 };
+use crate::commands::skill_remotes::registry::{
+    canonical_official_kit_url, save_registry, SkillRemoteDto,
+};
 
 #[test]
 fn install_update_and_remove_syncs_skills_and_agents_from_git_remote() {
@@ -433,4 +436,271 @@ fn write_failure_rolls_back_created_workflows_and_keeps_registry_unchanged() {
     assert!(!agents_root.join("workflows/team-flow").exists());
     // The registry is unchanged: no row was saved.
     assert!(list_skill_remotes_in(&remotes_root).unwrap().is_empty());
+}
+
+/// A sole exact legacy official-kit row (any accepted GitHub URL spelling) is
+/// migrated IN PLACE on the next install: same id, same branch/commit/
+/// timestamps, same owned skills/agents/workflows — only `name` and `url`
+/// become the canonical `archimedes-codes/workflows` identity. The existing
+/// mirror's `origin` is re-pointed at the canonical URL, and re-installing the
+/// canonical kit (in any URL spelling) is refused as a duplicate rather than
+/// creating a second row. The duplicate refusal happens BEFORE any network
+/// fetch/clone, so no network is needed.
+#[test]
+fn migrates_sole_legacy_official_row_on_install_preserving_id_and_ownership() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remotes_root = tmp.path().join("skill-remotes");
+    let agents_root = tmp.path().join(".agents");
+
+    // Seed a legacy row exactly as an old install would have written it,
+    // with a real local mirror whose origin points at the legacy GitHub URL.
+    let legacy_url = "https://github.com/archimedes-codes/skills.git";
+    let legacy = SkillRemoteDto {
+        id: "archimedes-codes-skills".to_string(),
+        name: "archimedes-codes/skills".to_string(),
+        url: legacy_url.to_string(),
+        branch: None,
+        commit: Some("abc1234".to_string()),
+        installed_skills: vec!["alpha".to_string()],
+        installed_agents: vec!["scout.md".to_string()],
+        installed_workflows: vec!["ralph-full".to_string()],
+        installed_at: 1733180000000,
+        updated_at: 1733180000000,
+    };
+    save_registry(&remotes_root, std::slice::from_ref(&legacy)).unwrap();
+    let mirror = remotes_root.join("repos").join(&legacy.id);
+    fs::create_dir_all(&mirror).unwrap();
+    git(&mirror, &["init", "-b", "main"]);
+    git(&mirror, &["remote", "add", "origin", legacy_url]);
+
+    // list remains read-only: the legacy row is untouched by listing.
+    let listed = list_skill_remotes_in(&remotes_root).unwrap();
+    assert_eq!(listed[0].url, legacy_url);
+    assert_eq!(listed[0].name, "archimedes-codes/skills");
+
+    // Installing the canonical kit triggers lazy migration, then refuses the
+    // canonical URL as a duplicate of the just-migrated row — before any
+    // network access.
+    let err = install_skill_remote_in(
+        &remotes_root,
+        &agents_root,
+        canonical_official_kit_url(),
+        None,
+    )
+    .expect_err("the migrated legacy row makes the canonical kit a duplicate");
+    assert!(
+        err.contains("already installed"),
+        "duplicate refusal expected — got: {err}"
+    );
+
+    // The registry row was migrated in place: id/branch/timestamps/ownership
+    // preserved, only name+url canonicalized. No second row was created.
+    let entries = list_skill_remotes_in(&remotes_root).unwrap();
+    assert_eq!(entries.len(), 1, "migration must not create a second row");
+    let row = &entries[0];
+    assert_eq!(row.id, legacy.id);
+    assert_eq!(row.branch, legacy.branch);
+    assert_eq!(row.commit, legacy.commit);
+    assert_eq!(row.installed_at, legacy.installed_at);
+    assert_eq!(row.updated_at, legacy.updated_at);
+    assert_eq!(row.installed_skills, legacy.installed_skills);
+    assert_eq!(row.installed_agents, legacy.installed_agents);
+    assert_eq!(row.installed_workflows, legacy.installed_workflows);
+    assert_eq!(row.name, "archimedes-codes/workflows");
+    assert_eq!(row.url, canonical_official_kit_url());
+
+    // The existing mirror's origin was re-pointed at the canonical URL.
+    // Read the raw config value: the environment's git `insteadOf` rule
+    // rewrites `https://github.com/` on `remote get-url` output.
+    let config = fs::read_to_string(mirror.join(".git/config")).unwrap();
+    assert!(
+        config.contains(&format!("url = {}", canonical_official_kit_url())),
+        "origin must be re-pointed at the canonical URL — config: {config}"
+    );
+
+    // Installing the canonical kit in ANY other spelling is also refused as
+    // a duplicate — the normalized identity helper catches all spellings.
+    for spelling in [
+        "https://github.com/archimedes-codes/workflows",
+        "git@github.com:archimedes-codes/workflows.git",
+        "https://GitHub.com/Archimedes-Codes/Workflows.git",
+    ] {
+        let err = install_skill_remote_in(&remotes_root, &agents_root, spelling, None)
+            .expect_err("canonical duplicate must be refused before any fetch");
+        assert!(
+            err.contains("already installed"),
+            "duplicate refusal must be the normalized-URL one — got: {err}"
+        );
+    }
+    assert_eq!(
+        list_skill_remotes_in(&remotes_root).unwrap().len(),
+        1,
+        "no additional row may be created for any canonical URL spelling"
+    );
+}
+
+/// The same in-place migration happens on UPDATE when the only official row
+/// is the legacy one: the row is canonicalized and the mirror origin
+/// re-pointed BEFORE the fetch. The update uses a branch that does not exist
+/// on the canonical repo so the fetch fails deterministically (no network
+/// dependency) — but the migration is already persisted by then, with id,
+/// branch, timestamps, and ownership all preserved.
+#[test]
+fn migrates_legacy_row_on_update_before_fetch_and_persists_migration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remotes_root = tmp.path().join("skill-remotes");
+    let agents_root = tmp.path().join(".agents");
+
+    let legacy_url = "git@github.com:archimedes-codes/skills.git";
+    let missing_branch = "nonexistent-branch-for-migration-test";
+    let legacy = SkillRemoteDto {
+        id: "archimedes-codes-skills".to_string(),
+        name: "archimedes-codes/skills".to_string(),
+        url: legacy_url.to_string(),
+        branch: Some(missing_branch.to_string()),
+        commit: Some("abc1234".to_string()),
+        installed_skills: vec!["alpha".to_string()],
+        installed_agents: vec!["scout.md".to_string()],
+        installed_workflows: vec!["ralph-full".to_string()],
+        installed_at: 1733180000000,
+        updated_at: 1733180000000,
+    };
+    save_registry(&remotes_root, std::slice::from_ref(&legacy)).unwrap();
+    let mirror = remotes_root.join("repos").join(&legacy.id);
+    fs::create_dir_all(&mirror).unwrap();
+    git(&mirror, &["init", "-b", "main"]);
+    git(&mirror, &["remote", "add", "origin", legacy_url]);
+
+    // The update migrates first, then the fetch of the nonexistent branch
+    // fails — the migration is already persisted by then.
+    let err = update_skill_remote_in(&remotes_root, &agents_root, &legacy.id)
+        .expect_err("fetching a nonexistent branch must fail after migration");
+    assert!(!err.is_empty());
+
+    let entries = list_skill_remotes_in(&remotes_root).unwrap();
+    assert_eq!(entries.len(), 1);
+    let row = &entries[0];
+    assert_eq!(row.id, legacy.id, "id must be preserved");
+    assert_eq!(row.branch, legacy.branch, "branch must be preserved");
+    assert_eq!(row.commit, legacy.commit, "commit must be preserved");
+    assert_eq!(row.installed_at, legacy.installed_at);
+    assert_eq!(row.updated_at, legacy.updated_at);
+    assert_eq!(
+        row.installed_skills, legacy.installed_skills,
+        "ownership preserved by migration (fetch failed before any sync)"
+    );
+    assert_eq!(row.installed_agents, legacy.installed_agents);
+    assert_eq!(row.installed_workflows, legacy.installed_workflows);
+    assert_eq!(row.name, "archimedes-codes/workflows");
+    assert_eq!(row.url, canonical_official_kit_url());
+
+    // The mirror origin was re-pointed at the canonical URL before the fetch.
+    // Read the raw config value: the environment's git `insteadOf` rule
+    // rewrites `https://github.com/` on `remote get-url` output.
+    let config = fs::read_to_string(mirror.join(".git/config")).unwrap();
+    assert!(
+        config.contains(&format!("url = {}", canonical_official_kit_url())),
+        "origin must be re-pointed at the canonical URL — config: {config}"
+    );
+}
+
+/// When BOTH an exact legacy and an exact canonical official row already
+/// exist, install/update returns a conflict naming both ids and leaves both
+/// rows, both mirrors, and all assets completely untouched — no automatic
+/// merge or deletion. The read-only list simply returns both rows.
+#[test]
+fn dual_legacy_and_canonical_official_rows_conflict_without_any_mutation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let remotes_root = tmp.path().join("skill-remotes");
+    let agents_root = tmp.path().join(".agents");
+
+    let legacy_url = "https://github.com/archimedes-codes/skills.git";
+
+    let legacy = SkillRemoteDto {
+        id: "archimedes-codes-skills".to_string(),
+        name: "archimedes-codes/skills".to_string(),
+        url: legacy_url.to_string(),
+        branch: None,
+        commit: Some("abc1234".to_string()),
+        installed_skills: vec!["alpha".to_string()],
+        installed_agents: vec!["scout.md".to_string()],
+        installed_workflows: vec!["ralph-full".to_string()],
+        installed_at: 1733180000000,
+        updated_at: 1733180000000,
+    };
+    let canonical = SkillRemoteDto {
+        id: "archimedes-codes-workflows".to_string(),
+        name: "archimedes-codes/workflows".to_string(),
+        url: canonical_official_kit_url().to_string(),
+        branch: None,
+        commit: Some("def5678".to_string()),
+        installed_skills: vec!["beta".to_string()],
+        installed_agents: vec![],
+        installed_workflows: vec![],
+        installed_at: 1733180001000,
+        updated_at: 1733180001000,
+    };
+    save_registry(&remotes_root, &[legacy.clone(), canonical.clone()]).unwrap();
+
+    // Both mirrors exist with origins that must remain untouched.
+    let legacy_mirror = remotes_root.join("repos").join(&legacy.id);
+    fs::create_dir_all(&legacy_mirror).unwrap();
+    git(&legacy_mirror, &["init", "-b", "main"]);
+    git(&legacy_mirror, &["remote", "add", "origin", legacy_url]);
+    let canonical_mirror = remotes_root.join("repos").join(&canonical.id);
+    fs::create_dir_all(&canonical_mirror).unwrap();
+    git(&canonical_mirror, &["init", "-b", "main"]);
+    git(
+        &canonical_mirror,
+        &["remote", "add", "origin", canonical_official_kit_url()],
+    );
+
+    let get_origin = |mirror: &std::path::Path| -> String {
+        // Read the raw config value: the environment's git `insteadOf` rule
+        // rewrites `https://github.com/` on `remote get-url` output.
+        let config = fs::read_to_string(mirror.join(".git/config")).unwrap();
+        for line in config.lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("url = ") {
+                return rest.to_string();
+            }
+        }
+        panic!("no origin url found in {}", mirror.display());
+    };
+
+    // The read-only list returns both rows as-is.
+    let listed = list_skill_remotes_in(&remotes_root).unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].url, legacy_url);
+    assert_eq!(listed[1].url, canonical_official_kit_url());
+
+    // UPDATE on either row conflicts, naming both ids, with zero mutation.
+    for id in [&legacy.id, &canonical.id] {
+        let err = update_skill_remote_in(&remotes_root, &agents_root, id)
+            .expect_err("dual official rows must conflict on update");
+        assert!(
+            err.contains(&legacy.id) && err.contains(&canonical.id),
+            "conflict must name both ids — got: {err}"
+        );
+    }
+    // INSTALL of the canonical kit also conflicts rather than duplicating.
+    let err = install_skill_remote_in(
+        &remotes_root,
+        &agents_root,
+        canonical_official_kit_url(),
+        None,
+    )
+    .expect_err("dual official rows must conflict on install");
+    assert!(
+        err.contains(&legacy.id) && err.contains(&canonical.id),
+        "conflict must name both ids — got: {err}"
+    );
+
+    // No mutation of any kind: rows, mirrors, origins all unchanged.
+    let entries = list_skill_remotes_in(&remotes_root).unwrap();
+    assert_eq!(entries, vec![legacy.clone(), canonical.clone()]);
+    assert_eq!(get_origin(&legacy_mirror), legacy_url);
+    assert_eq!(get_origin(&canonical_mirror), canonical_official_kit_url());
+    assert!(legacy_mirror.join(".git").exists());
+    assert!(canonical_mirror.join(".git").exists());
 }

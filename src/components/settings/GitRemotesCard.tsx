@@ -39,8 +39,61 @@ import {
   SettingsGroupCard,
 } from "./primitives";
 
-const OFFICIAL_KIT_URL = "https://github.com/archimedes-codes/skills.git";
-const OFFICIAL_KIT_NAME = "archimedes-codes/skills";
+const OFFICIAL_KIT_URL = "https://github.com/archimedes-codes/workflows.git";
+const OFFICIAL_KIT_NAME = "archimedes-codes/workflows";
+
+/**
+ * Normalized GitHub repository identity: `host/owner/repo`, lowercased, with
+ * optional `.git` suffix and trailing slash removed. Accepts HTTPS URLs and
+ * SCP-style `git@github.com:owner/repo` forms, case-insensitively. Returns
+ * `null` for anything that is not a GitHub URL with an exact owner/repo —
+ * this mirrors the backend's `github_repo_identity` helper so the Settings
+ * card classifies official remotes by the same exact rules (never by display
+ * name alone or arbitrary substrings/forks).
+ */
+function githubRepoIdentity(url: string): string | null {
+  const trimmed = url.trim();
+  if (trimmed === "" || /\s/.test(trimmed)) return null;
+  let host: string;
+  let path: string;
+  if (/^https:\/\//i.test(trimmed)) {
+    const rest = trimmed.replace(/^https:\/\//i, "");
+    const slash = rest.indexOf("/");
+    if (slash < 0) return null;
+    host = rest.slice(0, slash);
+    path = rest.slice(slash + 1);
+  } else {
+    const colon = trimmed.indexOf(":");
+    if (colon < 0) return null;
+    const userHost = trimmed.slice(0, colon);
+    path = trimmed.slice(colon + 1);
+    if (userHost.includes("://") || path.includes("://") || userHost.includes("/")) {
+      return null;
+    }
+    host = userHost.split("@").pop() ?? "";
+    if (host === "") return null;
+  }
+  if (host.toLowerCase() !== "github.com") return null;
+  path = path.replace(/\/+$/, "").replace(/\.git$/i, "");
+  const segments = path.split("/").filter((s) => s !== "");
+  if (segments.length !== 2) return null;
+  const [owner, repo] = segments;
+  const valid = (s: string) =>
+    s !== "" && /^[A-Za-z0-9._-]+$/.test(s);
+  if (!valid(owner) || !valid(repo)) return null;
+  return `github.com/${owner.toLowerCase()}/${repo.toLowerCase()}`;
+}
+
+const OFFICIAL_CANONICAL_IDENTITY = githubRepoIdentity(OFFICIAL_KIT_URL)!;
+const OFFICIAL_LEGACY_IDENTITY = "github.com/archimedes-codes/skills";
+
+/** Exact official-kit identity: canonical `workflows` or legacy `skills`. */
+function officialKitIdentity(url: string): "canonical" | "legacy" | null {
+  const identity = githubRepoIdentity(url);
+  if (identity === OFFICIAL_CANONICAL_IDENTITY) return "canonical";
+  if (identity === OFFICIAL_LEGACY_IDENTITY) return "legacy";
+  return null;
+}
 
 function formatSummary(remote: SkillRemoteDto): string {
   const parts: string[] = [];
@@ -97,6 +150,7 @@ export default function GitRemotesCard({
 }: GitRemotesCardProps): ReactElement {
   const [remotes, setRemotes] = useState<SkillRemoteDto[]>([]);
   const [loading, setLoading] = useState(true);
+  const [listFailed, setListFailed] = useState(false);
 
   const [url, setUrl] = useState("");
   const [branch, setBranch] = useState("");
@@ -112,10 +166,18 @@ export default function GitRemotesCard({
     let cancelled = false;
     setLoading(true);
     listSkillRemotes()
-      .catch(() => [] as SkillRemoteDto[])
       .then((list) => {
         if (cancelled) return;
         setRemotes(list);
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        // A genuine list failure must surface — never silently convert it to
+        // an empty remote list (which would also wrongly show the
+        // quick-install banner as though no remotes exist).
+        setListFailed(true);
+        setError(describeIpcError(err));
         setLoading(false);
       });
     return () => {
@@ -220,11 +282,23 @@ export default function GitRemotesCard({
     }
   };
 
+  // Exact official-kit detection by normalized GitHub URL identity — never by
+  // display name alone or arbitrary substrings/forks. Both the canonical
+  // `workflows` and legacy `skills` identities count as "the official kit is
+  // installed" for the quick-install banner.
   const hasOfficialKit = remotes.some(
-    (r) =>
-      r.name.toLowerCase() === OFFICIAL_KIT_NAME ||
-      r.url.toLowerCase().includes("archimedes-codes/skills"),
+    (r) => officialKitIdentity(r.url) !== null,
   );
+
+  // Dual legacy+canonical official rows: the backend refuses to merge these
+  // and install/update returns a conflict. Since list is read-only, detect
+  // the same state from the returned DTOs and show a visible conflict.
+  const officialIdentities = remotes
+    .map((r) => officialKitIdentity(r.url))
+    .filter((i): i is "canonical" | "legacy" => i !== null);
+  const dualOfficialConflict =
+    officialIdentities.includes("canonical") &&
+    officialIdentities.includes("legacy");
 
   const isAgents = mode === "agents";
 
@@ -293,7 +367,21 @@ export default function GitRemotesCard({
               </Button>
             </form>
 
-            {!hasOfficialKit && (
+            {dualOfficialConflict && (
+              <div
+                role="alert"
+                data-testid="dual-official-kit-conflict"
+                className="rounded-lg border border-destructive bg-panel px-3 py-2 text-ui-sm text-destructive"
+              >
+                Both the legacy official kit (archimedes-codes/skills) and the
+                canonical official kit (archimedes-codes/workflows) are
+                installed as separate remotes. Remove one of them before
+                installing or updating the official kit — Archimedes does not
+                merge them automatically.
+              </div>
+            )}
+
+            {!hasOfficialKit && !listFailed && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-card-border bg-panel px-3 py-2">
                 <div className="flex items-center gap-2 text-ui-sm text-foreground-subtle">
                   <SparklesIcon
@@ -339,9 +427,11 @@ export default function GitRemotesCard({
                 Installed remotes
               </div>
               <MutedCaption as="p" className="mt-0.5">
-                {remotes.length === 0
-                  ? "No Git remotes installed yet."
-                  : `${remotes.length} ${remotes.length === 1 ? "remote" : "remotes"} tracked`}
+                {listFailed
+                  ? "Could not load Git remotes."
+                  : remotes.length === 0
+                    ? "No Git remotes installed yet."
+                    : `${remotes.length} ${remotes.length === 1 ? "remote" : "remotes"} tracked`}
               </MutedCaption>
             </div>
             {remotes.length > 1 && (
