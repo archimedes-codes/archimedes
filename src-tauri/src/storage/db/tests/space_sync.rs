@@ -446,3 +446,90 @@ fn payload_only_parked_records_reset_by_their_explicit_portable_key() {
         .expect("link");
     assert_eq!(db.parked_attempts(record_id).expect("attempts"), Some(0));
 }
+
+#[test]
+fn automatic_linking_remarks_existing_board_rows_and_resets_parked_attempts() {
+    let (dir, db) = fresh();
+    let space = dir.join("auto-link-space");
+    std::fs::create_dir_all(&space).expect("space folder");
+    git(&space, &["init", "-b", "main"]);
+    git(
+        &space,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:example-org/auto-link.git",
+        ],
+    );
+    let path = space.to_string_lossy().into_owned();
+
+    // Pre-existing board rows exist BEFORE the automatic link is established.
+    db.upsert_space(&path, false).expect("space row");
+    let stage = db
+        .create_stage(&path, "todo", "To do", None)
+        .expect("stage");
+    let task = db
+        .create_task(&path, "Card", None, Some("todo"))
+        .expect("task");
+    db.write_artifact(&task.id, "plan", "# Plan")
+        .expect("artifact");
+    let _ = stage;
+
+    // Clear the dirty queue so only the link operation's own marks are visible.
+    let before = db.take_dirty_snapshot().expect("dirty snapshot");
+    db.clear_dirty_versions(&before).expect("clear fixtures");
+
+    // The derived key for this git remote is deterministic.
+    let derived = "git:github.com/example-org/auto-link";
+    // A parked record scoped to the key this Space will automatically derive.
+    let record_id = format!("task\u{1}{derived}\u{1}tsk_parked");
+    db.park(
+        &record_id,
+        crate::lever::schema::RecordKind::Task,
+        "cGF5bG9hZA==",
+        "unlinked",
+    )
+    .expect("park");
+    db.bump_parked_attempts(&record_id).expect("bump");
+    assert_eq!(db.parked_attempts(&record_id).expect("attempts"), Some(2));
+
+    // Drop any link row the upsert may have created so the NEXT ensure
+    // re-derives and re-links from scratch (the automatic-linking path).
+    {
+        let conn = db.conn.lock().expect("db mutex poisoned");
+        conn.execute(
+            "DELETE FROM space_sync_links WHERE space_path = ?1",
+            [&path],
+        )
+        .expect("drop the link row");
+    }
+    let before = db.take_dirty_snapshot().expect("dirty snapshot");
+    db.clear_dirty_versions(&before)
+        .expect("clear fixtures again");
+
+    let key = db.ensure_space_sync_key(&path).expect("re-ensure");
+    assert_eq!(key, derived, "the re-link derives the same key");
+
+    // The automatic link must remark every pre-existing board row...
+    let dirty = db.take_dirty_snapshot().expect("dirty rows");
+    let kinds: Vec<_> = dirty.iter().map(|entry| entry.kind).collect();
+    assert!(
+        kinds.contains(&crate::lever::schema::RecordKind::Task),
+        "the Task row is re-marked dirty: {kinds:?}"
+    );
+    assert!(
+        kinds.contains(&crate::lever::schema::RecordKind::Stage),
+        "the Stage row is re-marked dirty: {kinds:?}"
+    );
+    assert!(
+        kinds.contains(&crate::lever::schema::RecordKind::TaskArtifact),
+        "the artifact row is re-marked dirty: {kinds:?}"
+    );
+    // ...and reset the parked attempts scoped to the derived key.
+    assert_eq!(
+        db.parked_attempts(&record_id).expect("attempts"),
+        Some(0),
+        "parked attempts reset by the automatic link"
+    );
+}

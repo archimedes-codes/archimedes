@@ -68,6 +68,8 @@ const LOCAL_DATA_COMMANDS: &[&str] = &[
     "set_task_tags",
     "list_remote_task_sessions",
     "dispatch_task_to_remote",
+    "lever_list_space_links",
+    "lever_set_space_sync_key",
     // Workflows v2 graph, actions, loop runs, and workflow files.
     "get_workflow_graph",
     "upsert_workflow_edge",
@@ -243,6 +245,8 @@ mod tests {
             "set_task_tags",
             "list_remote_task_sessions",
             "dispatch_task_to_remote",
+            "lever_list_space_links",
+            "lever_set_space_sync_key",
             "get_workflow_graph",
             "upsert_workflow_edge",
             "update_workflow_edge",

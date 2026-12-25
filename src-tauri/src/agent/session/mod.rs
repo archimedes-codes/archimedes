@@ -1393,6 +1393,17 @@ impl SessionManager {
             .count()
     }
 
+    /// Whether one session has a live Worker-backed session (`live` slice set).
+    /// Used by the remote dispatch guard to distinguish a genuinely running
+    /// session from a stale saved `running` row.
+    pub async fn has_live_session(&self, session_id: &str) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(session_id)
+            .is_some_and(|s| s.live.is_some())
+    }
+
     /// Record a session in the persistence layer (no-op without a database).
     fn record_session(&self, info: &SessionInfo, skip_upsert_space: bool) {
         if let Some(db) = &self.driver.db {

@@ -98,6 +98,9 @@ export interface RemoteTargetState {
   /** `describeIpcError(err)` for the last failed switch or fetch, or `null`. */
   error: string | null;
 
+  /** Replace the discoverable target list (used by the picker's fresh fetch). */
+  setTargets: (targets: RemoteTargetSummary[]) => void;
+
   /** Re-read the active target and the discoverable list from Rust.
    *  Resolves to the target generation that completed hydration, or `null`
    *  when hydration failed or was superseded. App uses the generation to
@@ -223,6 +226,8 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
   connectingDeviceId: null,
   switchNonce: 0,
   error: null,
+
+  setTargets: (targets) => set({ targets }),
 
   hydrate: async () => {
     // A switch owns the target and its boot re-seed. Starting hydration during
@@ -390,13 +395,35 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
       ...sessions.archivedSessions,
     ];
     if (!known.some((session) => session.sessionId === sessionId)) {
+      // Capture the target generation and active device BEFORE the async
+      // read. A disconnect or a replacement target selection during the
+      // fetch must NOT let the late result write into the new target's
+      // session store or open a session in the wrong target.
+      const generation = currentTargetGeneration();
       try {
         const rows = await listSessionsCommand(true);
+        if (
+          !isCurrentTargetGeneration(generation) ||
+          targetDeviceId(get().activeTarget) !== deviceId
+        ) {
+          return false;
+        }
         useSessions.getState().setHistorySessions(rows);
       } catch (error) {
+        if (
+          !isCurrentTargetGeneration(generation) ||
+          targetDeviceId(get().activeTarget) !== deviceId
+        ) {
+          return false;
+        }
         set({ error: describeIpcError(error) });
         return false;
       }
+    }
+    // Guard the openSession too: a switch between the fetch and this call
+    // must not open a session in the wrong target.
+    if (targetDeviceId(get().activeTarget) !== deviceId) {
+      return false;
     }
     useSessions.getState().openSession(sessionId);
     return true;

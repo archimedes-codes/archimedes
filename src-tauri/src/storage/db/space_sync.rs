@@ -657,6 +657,13 @@ impl Db {
     /// Git inspection happens before taking the connection lock. The derived
     /// deterministic key is claimed only if no other local Space already holds
     /// it; a second local clone receives a unique opaque key instead.
+    ///
+    /// A FRESH link (one that was just derived and persisted, not an existing
+    /// link returned early) re-marks every pre-existing board row of the Space
+    /// and resets retry counters for records parked under the new key — the
+    /// same reconciliation [`Self::set_space_sync_key`] performs. Without it,
+    /// rows written before the automatic link existed would never reach the
+    /// wire, and parked records scoped to the derived key would stay exhausted.
     pub fn ensure_space_sync_key(&self, space_path: &str) -> Result<String, DbError> {
         let space_path =
             super::seams::space_key(space_path).unwrap_or_else(|| space_path.to_string());
@@ -675,6 +682,8 @@ impl Db {
             derived
         };
         self.upsert_link(&space_path, &key, remote.as_deref(), is_worktree)?;
+        self.reset_parked_attempts(&key)?;
+        self.remark_space_rows(&space_path)?;
         Ok(key)
     }
 

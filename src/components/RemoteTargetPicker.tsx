@@ -1,11 +1,20 @@
 import { Monitor } from "lucide-react";
+import { useEffect, useState } from "react";
+import { remoteListTargets, type RemoteTargetSummary } from "../lib/tauri";
 import { useRemoteTarget } from "../store/remoteTarget";
 
 /** The launch destination selector shared by the New Task and Task detail dialogs.
  *
  * A native select keeps the footer's existing button census intact: the picker is a
  * combobox, not another aria-labelled button. It is rendered only when the target
- * store already knows about an online paired remote. */
+ * store already knows about an online paired remote.
+ *
+ * ON MOUNT it fetches a FRESH `remoteListTargets` and writes the result into the
+ * store's `targets` so an expired cached target (its presence lease lapsed while
+ * the dialog was closed) is replaced by the live list. The fetch failure degrades
+ * to the cached list, never to an empty picker that looks like "nothing paired".
+ * The effect is cancellation-guarded so a late response from an unmounted picker
+ * (or one superseded by a target switch) cannot overwrite newer store state. */
 export function RemoteTargetPicker({
   value,
   onChange,
@@ -17,7 +26,36 @@ export function RemoteTargetPicker({
 }) {
   const targets = useRemoteTarget((state) => state.targets);
   const switching = useRemoteTarget((state) => state.switching);
-  const online = targets.filter(
+  const setTargets = useRemoteTarget((state) => state.setTargets);
+  const [freshTargets, setFreshTargets] = useState<RemoteTargetSummary[] | null>(null);
+
+  // On mount, fetch a FRESH target list and publish it into the store so the
+  // cached (possibly expired) list is replaced. Cancellation-guarded: a late
+  // response after unmount or a target switch must not paint stale targets.
+  useEffect(() => {
+    if (switching) {
+      setFreshTargets(null);
+      return;
+    }
+    let cancelled = false;
+    void Promise.resolve(remoteListTargets())
+      .then((list) => {
+        if (cancelled || !list) return;
+        setFreshTargets(list.targets);
+        setTargets(list.targets);
+      })
+      .catch(() => {
+        // A failed refresh degrades to the cached list — never to an empty
+        // picker that reads as "nothing paired".
+        if (!cancelled) setFreshTargets(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [switching, setTargets]);
+
+  const shown = freshTargets ?? targets;
+  const online = shown.filter(
     (target) => !target.isSelf && Date.parse(target.expiresAt) > Date.now(),
   );
   if (online.length === 0) return null;

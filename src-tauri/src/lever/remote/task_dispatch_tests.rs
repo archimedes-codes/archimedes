@@ -99,6 +99,17 @@ fn invalid_moves_and_storage_failures_have_distinct_statuses() {
     assert_eq!(already_running.status, axum::http::StatusCode::CONFLICT);
     let body: Value = serde_json::from_slice(&already_running.body).expect("JSON error body");
     assert_eq!(body["kind"], "remote_task_already_running");
+    // The sync-pending error is a distinct 503, not a generic 400.
+    let sync_pending = dispatch_error_response(
+        super::task_dispatch::SYNC_PENDING_ERROR_KIND,
+        "The Task is not yet visible on the target machine; the board may still be syncing.",
+    );
+    assert_eq!(
+        sync_pending.status,
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
+    let body: Value = serde_json::from_slice(&sync_pending.body).expect("JSON error body");
+    assert_eq!(body["kind"], "remote_sync_pending");
 }
 
 #[test]
@@ -203,7 +214,12 @@ fn dispatch_fixture() -> DispatchFixture {
     let db = Arc::new(Db::open(&dir.join("archimedes.db")).expect("test db"));
     let space_path = dir.join("space");
     std::fs::create_dir(&space_path).expect("space directory");
-    let space = space_path.to_string_lossy().to_string();
+    // Use the CANONICAL path — `upsert_space`/`set_space_sync_key` store the
+    // canonical key, and dispatch compares against it.
+    let space = std::fs::canonicalize(&space_path)
+        .expect("canonicalize space")
+        .display()
+        .to_string();
     db.upsert_space(&space, true).expect("space row");
     db.set_space_sync_key(&space, "git:example.com/team/shared")
         .expect("space sync key");
@@ -467,10 +483,23 @@ async fn dispatch_starts_links_and_sends_a_real_fake_worker_prompt() {
 #[tokio::test]
 async fn dispatch_rejects_a_second_live_session_for_the_same_task_and_device() {
     let fixture = dispatch_fixture();
+    // Start a REAL live session for the task so the `running` row is genuine.
+    let info = crate::commands::tasks::start_task_session_inner(
+        &fixture.state.sessions,
+        fixture.db.clone(),
+        &fixture.state.sink,
+        PathBuf::from(&fixture.space),
+        fixture.task_id.clone(),
+        Some("research".to_string()),
+    )
+    .await
+    .expect("the live session starts");
+    let session_id = info.session_id.clone();
     fixture
         .db
-        .upsert_remote_task_session(&remote_row(&fixture, "arch_running", "running"))
+        .upsert_remote_task_session(&remote_row(&fixture, &session_id, "running"))
         .expect("running remote row");
+    assert!(fixture.wm.test_is_attached(&session_id));
 
     let error = super::task_dispatch::dispatch_for_test(
         fixture.state.clone(),
@@ -482,7 +511,6 @@ async fn dispatch_rejects_a_second_live_session_for_the_same_task_and_device() {
     assert_eq!(error.status, axum::http::StatusCode::CONFLICT);
     let body: Value = serde_json::from_slice(&error.body).expect("JSON error body");
     assert_eq!(body["kind"], "remote_task_already_running");
-    assert_eq!(fixture.state.sessions.session_count().await, 0);
     assert_eq!(
         fixture
             .db
@@ -492,6 +520,13 @@ async fn dispatch_rejects_a_second_live_session_for_the_same_task_and_device() {
         1,
         "the rejected dispatch writes no second link"
     );
+
+    fixture
+        .state
+        .sessions
+        .close_session(&session_id)
+        .await
+        .expect("close the live session");
 }
 
 #[tokio::test]
@@ -676,4 +711,148 @@ async fn a_failed_dispatched_prompt_closes_the_new_session_before_stalling_its_r
     })
     .await
     .expect("the failed prompt projects the row as stalled");
+}
+
+/// A stale saved `running` row whose session is NOT live must not block a new
+/// dispatch: the guard reconciles against live session/worker state and marks
+/// the stale row `stalled` (through the existing dirty status writer) instead
+/// of refusing forever. A genuinely live session still excludes a second one.
+#[tokio::test]
+async fn a_stale_running_row_with_no_live_session_is_reconciled_not_blocking() {
+    let fixture = dispatch_fixture();
+    // A saved `running` row whose session id has NO live session and NO live
+    // worker — the app crashed or the worker died without a lifecycle event.
+    fixture
+        .db
+        .upsert_remote_task_session(&remote_row(&fixture, "arch_stale", "running"))
+        .expect("stale running row");
+    assert_eq!(fixture.state.sessions.session_count().await, 0);
+    assert!(!fixture.wm.test_is_attached("arch_stale"));
+
+    // Clear the dirty queue so the reconciliation's own mark is observable.
+    let before = fixture.db.take_dirty_snapshot().expect("dirty snapshot");
+    fixture
+        .db
+        .clear_dirty_versions(&before)
+        .expect("clear fixtures");
+
+    let row = super::task_dispatch::dispatch_for_test(
+        fixture.state.clone(),
+        dispatch_request(&fixture, "Start after the stale row."),
+    )
+    .await
+    .expect("a stale running row must not block a new dispatch");
+
+    assert_eq!(row.status, "running");
+    assert!(fixture.wm.test_is_attached(&row.session_id));
+
+    // The stale row was reconciled to `stalled` through the dirty status writer.
+    let rows = fixture
+        .db
+        .list_remote_task_sessions_for_space(&fixture.space)
+        .expect("remote rows");
+    let stale = rows
+        .iter()
+        .find(|r| r.session_id == "arch_stale")
+        .expect("the stale row still exists");
+    assert_eq!(stale.status, "stalled", "the stale row is reconciled");
+    let dirty = fixture.db.take_dirty_snapshot().expect("dirty rows");
+    assert!(
+        dirty
+            .iter()
+            .any(|entry| entry.kind == crate::lever::schema::RecordKind::RemoteTaskSession),
+        "the reconciliation is marked dirty for sync"
+    );
+
+    fixture
+        .state
+        .sessions
+        .close_session(&row.session_id)
+        .await
+        .expect("close dispatched session");
+}
+
+/// A genuinely LIVE session for the same task and device still excludes a
+/// second dispatch — the reconciliation must not weaken that guard.
+#[tokio::test]
+async fn a_live_session_still_excludes_a_second_dispatch() {
+    let fixture = dispatch_fixture();
+    // Start a real live session for the task and link it as `running`.
+    let info = crate::commands::tasks::start_task_session_inner(
+        &fixture.state.sessions,
+        fixture.db.clone(),
+        &fixture.state.sink,
+        PathBuf::from(&fixture.space),
+        fixture.task_id.clone(),
+        Some("research".to_string()),
+    )
+    .await
+    .expect("the live session starts");
+    let session_id = info.session_id.clone();
+    fixture
+        .db
+        .upsert_remote_task_session(&remote_row(&fixture, &session_id, "running"))
+        .expect("running remote row");
+    assert!(fixture.wm.test_is_attached(&session_id));
+
+    let error = super::task_dispatch::dispatch_for_test(
+        fixture.state.clone(),
+        dispatch_request(&fixture, "Start another session."),
+    )
+    .await
+    .expect_err("a live session must still block a second dispatch");
+
+    assert_eq!(error.status, axum::http::StatusCode::CONFLICT);
+    let body: Value = serde_json::from_slice(&error.body).expect("JSON error body");
+    assert_eq!(body["kind"], "remote_task_already_running");
+
+    fixture
+        .state
+        .sessions
+        .close_session(&session_id)
+        .await
+        .expect("close the live session");
+}
+
+/// The dispatch's Space-path comparison is canonical-safe: a task stored under
+/// a NON-canonical spelling of the linked Space (e.g. a path with `..` or a
+/// symlink) still resolves to the mapped Space instead of returning
+/// `remote_task_not_found`.
+#[tokio::test]
+async fn dispatch_matches_the_task_despite_a_non_canonical_stored_space_path() {
+    let fixture = dispatch_fixture();
+    // Build a task whose stored space_path is a NON-canonical spelling of the
+    // same directory: `<space>/sub/../` resolves to the space but is stored raw.
+    let sub = std::path::Path::new(&fixture.space).join("sub");
+    std::fs::create_dir(&sub).expect("sub directory");
+    let raw_spelling = format!("{}/sub/..", fixture.space);
+    // The tasks table stores whatever path the caller passed; simulate a legacy
+    // or raw-spelled row by inserting directly through a second connection.
+    {
+        let conn = rusqlite::Connection::open(fixture.db.path()).expect("fixture connection");
+        conn.execute(
+            "INSERT INTO tasks (id, space_path, number, title, body, spec_path, stage_slug, sort_order, created_at, updated_at)
+             VALUES ('tsk_raw_spelling', ?1, 99, 'Raw spelling card', NULL, NULL, 'research', 99, 1, 1)",
+            [&raw_spelling],
+        )
+        .expect("raw-spelled task row");
+    }
+
+    let request = RemoteTaskDispatchRequest {
+        task_id: "tsk_raw_spelling".to_string(),
+        space_sync_key: "git:example.com/team/shared".to_string(),
+        stage_slug: "research".to_string(),
+        prompt: "Work on the raw-spelled card.".to_string(),
+    };
+    let row = super::task_dispatch::dispatch_for_test(fixture.state.clone(), request)
+        .await
+        .expect("the raw-spelled task still dispatches into the mapped Space");
+    assert_eq!(row.task_id, "tsk_raw_spelling");
+
+    fixture
+        .state
+        .sessions
+        .close_session(&row.session_id)
+        .await
+        .expect("close dispatched session");
 }

@@ -154,4 +154,95 @@ describe("switchToRemoteAndSelectSession", () => {
     expect(listSessions).toHaveBeenCalledWith(true);
     expect(useSessions.getState().activeSessionId).toBe("arch_remote");
   });
+
+  it("guards a late listSessions result against a disconnect during the fetch", async () => {
+    useRemoteTarget.setState({
+      activeTarget: { kind: "remote", deviceId: target.deviceId, name: target.name },
+      targets: [target],
+    });
+
+    // A deferred promise: the fetch resolves only when WE release it.
+    let resolveFetch: (rows: Awaited<ReturnType<typeof listSessions>>) => void =
+      () => {};
+    vi.mocked(listSessions).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+
+    const pending = useRemoteTarget
+      .getState()
+      .switchToRemoteAndSelectSession("device-b", "arch_remote");
+
+    // While the fetch is in flight, simulate a disconnect: bump the target
+    // generation and flip the active target to Local. This is what
+    // `switchToLocal` does at its start; we do it directly to avoid the
+    // reset/boot orchestration in the test.
+    const { nextTargetGeneration } = await import("./targetGeneration");
+    nextTargetGeneration();
+    useRemoteTarget.setState({ activeTarget: { kind: "local" } });
+
+    // Now release the late fetch result.
+    resolveFetch([
+      {
+        sessionId: "arch_remote",
+        cwd: "/w/alpha",
+        capabilities: {},
+        archived: false,
+      },
+    ]);
+
+    await expect(pending).resolves.toBe(false);
+    // The late result must NOT have opened a session or written history.
+    expect(useSessions.getState().activeSessionId).toBeNull();
+  });
+
+  it("guards a late listSessions result against a replacement target selection", async () => {
+    const otherTarget: RemoteTargetSummary = {
+      ...target,
+      deviceId: "device-c",
+      name: "PC C",
+    };
+    useRemoteTarget.setState({
+      activeTarget: { kind: "remote", deviceId: target.deviceId, name: target.name },
+      targets: [target, otherTarget],
+    });
+
+    // A deferred promise for the FIRST target's session list.
+    let resolveFetch: (rows: Awaited<ReturnType<typeof listSessions>>) => void =
+      () => {};
+    vi.mocked(listSessions).mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = resolve;
+        }),
+    );
+
+    const pending = useRemoteTarget
+      .getState()
+      .switchToRemoteAndSelectSession("device-b", "arch_remote");
+
+    // While the fetch is in flight, switch to a DIFFERENT target: bump the
+    // generation and change the active target device.
+    const { nextTargetGeneration } = await import("./targetGeneration");
+    nextTargetGeneration();
+    useRemoteTarget.setState({
+      activeTarget: { kind: "remote", deviceId: "device-c", name: "PC C" },
+    });
+
+    // Release the late fetch result from the OLD target.
+    resolveFetch([
+      {
+        sessionId: "arch_remote",
+        cwd: "/w/alpha",
+        capabilities: {},
+        archived: false,
+      },
+    ]);
+
+    await expect(pending).resolves.toBe(false);
+    // The late result must NOT have opened a session in the new target.
+    expect(useSessions.getState().activeSessionId).toBeNull();
+  });
 });

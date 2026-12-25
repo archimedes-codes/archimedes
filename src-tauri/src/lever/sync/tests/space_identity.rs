@@ -99,7 +99,13 @@ fn linked_space(db: &Db, path: &std::path::Path) -> String {
     db.upsert_space(&path, false).expect("receiver Space");
     db.set_space_sync_key(&path, SYNC_KEY)
         .expect("link receiver");
-    path
+    // Return the STORED canonical key (what `spaces.path` holds after
+    // `upsert_space`'s `space_key` canonicalization), not the raw input.
+    // Callers that feed this to APIs keyed by the stored path (stages, tasks,
+    // remote links, reorder) must use the canonical form on every platform.
+    std::fs::canonicalize(&path)
+        .map(|c| c.display().to_string())
+        .unwrap_or(path)
 }
 
 fn portable_cells(space_path: &str) -> Vec<(String, serde_json::Value)> {

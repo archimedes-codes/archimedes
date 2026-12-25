@@ -1893,12 +1893,15 @@ describe("the scanner actually reads the tree", () => {
     // The remote-switcher tests add three barrel mockers; SpaceSyncLinksCard
     // adds one wholesale-replacement mock without spreading importActual.
     // The two remote dialog suites add two barrel mockers, both spreading importActual.
-    expect(mockers).toHaveLength(107);
+    // And 107 -> 108 for `src/components/RemoteTargetPicker.test.tsx`, which
+    // mounts the picker and mocks the barrel with `vi.importActual` to verify
+    // the mount-time discovery refresh replaces an expired cached target.
+    expect(mockers).toHaveLength(108);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(103);
+    ).toBe(104);
   });
 });
 

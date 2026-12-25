@@ -262,7 +262,12 @@ mod tests {
         let db = Db::open(&dir.join("test.db")).expect("test database opens");
         let space = dir.join("space");
         std::fs::create_dir(&space).expect("Space directory exists");
-        let space = space.to_string_lossy().to_string();
+        // Use the CANONICAL path — the stored key APIs (stages, tasks, remote
+        // links) key by the canonical `spaces.path`.
+        let space = std::fs::canonicalize(&space)
+            .expect("canonicalize space")
+            .display()
+            .to_string();
         db.upsert_space(&space, true).expect("Space row exists");
         let task = db
             .create_task(&space, "Remote card", None, Some("research"))

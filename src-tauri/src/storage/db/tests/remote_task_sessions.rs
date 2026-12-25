@@ -92,7 +92,10 @@ fn delete_remote_task_session_marks_a_tombstone_with_the_portable_space() {
     let (dir, db) = fresh();
     let space = dir.path().join("remote-delete");
     std::fs::create_dir_all(&space).expect("checkout");
-    let space = space.to_string_lossy().to_string();
+    let space = std::fs::canonicalize(&space)
+        .expect("canonicalize")
+        .display()
+        .to_string();
     db.upsert_space(&space, true).expect("upsert_space");
     db.set_space_sync_key(&space, "git:example.com/team/delete")
         .expect("space sync key");
@@ -127,7 +130,10 @@ fn changing_a_space_link_remarks_remote_links_through_their_parent_task() {
     let (dir, db) = fresh();
     let space = dir.path().join("remote-link-remark");
     std::fs::create_dir_all(&space).expect("checkout");
-    let space = space.to_string_lossy().to_string();
+    let space = std::fs::canonicalize(&space)
+        .expect("canonicalize")
+        .display()
+        .to_string();
     db.upsert_space(&space, true).expect("upsert_space");
     db.set_space_sync_key(&space, "git:example.com/team/before")
         .expect("initial link");

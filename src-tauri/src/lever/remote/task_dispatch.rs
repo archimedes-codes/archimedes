@@ -61,6 +61,7 @@ pub fn dispatch_error_response(kind: &str, message: &str) -> DispatchErrorRespon
     let status = match kind {
         "remote_space_unmapped" | "remote_task_already_running" => StatusCode::CONFLICT,
         "remote_task_not_found" => StatusCode::NOT_FOUND,
+        "remote_sync_pending" => StatusCode::SERVICE_UNAVAILABLE,
         "remote_storage_error" | "remote_start_error" => StatusCode::INTERNAL_SERVER_ERROR,
         _ => StatusCode::BAD_REQUEST,
     };
@@ -212,6 +213,79 @@ pub(crate) async fn dispatch_task(
     }
 }
 
+/// How long dispatch waits for a bounded synchronization before declaring the
+/// target's board "sync-pending". The Target may have just pulled the Space
+/// link or the Task row; a short bounded wait covers that without relying on
+/// a lucky background sync cycle.
+pub const DISPATCH_SYNC_WAIT: Duration = Duration::from_millis(500);
+
+/// The distinct error kind returned when the Task is not yet visible on the
+/// Target after a bounded wait — the board is sync-pending, not missing.
+pub const SYNC_PENDING_ERROR_KIND: &str = "remote_sync_pending";
+
+/// Compare two Space path spellings for equality after canonicalization.
+///
+/// The tasks/stages tables store whatever path spelling the caller passed
+/// (raw), while `space_sync_links` stores the canonical key. A raw spelling
+/// with `..`, a symlink, or different case on a case-insensitive FS must still
+/// match the mapped Space. When either path cannot be canonicalized (missing
+/// folder), fall back to the exact string comparison.
+fn space_paths_match(stored: &str, linked: &str) -> bool {
+    if stored == linked {
+        return true;
+    }
+    match (std::fs::canonicalize(stored), std::fs::canonicalize(linked)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// Reconcile saved `running` remote-link rows against live session/worker
+/// state before the dispatch guard reads them.
+///
+/// A row saved as `running` whose session is NOT live (no live session in the
+/// manager and no attached worker) is STALE: the app crashed or the worker
+/// died without a lifecycle event. Mark it `stalled` through the existing
+/// dirty status writer so the board and sync converge. A genuinely live
+/// session is left untouched and still excludes a second dispatch.
+async fn reconcile_stale_running_rows(
+    state: &ServerState,
+    space_path: &str,
+    task_id: &str,
+    device_id: &str,
+) -> Result<(), DispatchErrorResponse> {
+    let db = state.db.clone();
+    let space = space_path.to_string();
+    let task = task_id.to_string();
+    let device = device_id.to_string();
+    let rows = blocking(move || db.list_remote_task_sessions_for_space(&space))
+        .await?
+        .map_err(storage_error)?;
+    for row in rows {
+        if row.task_id != task || row.device_id != device || row.status != "running" {
+            continue;
+        }
+        // A live session (in the manager) or an attached worker means the row
+        // is genuine — preserve the exclusion.
+        let live = state.sessions.has_live_session(&row.session_id).await
+            || state.workers.handle_for(&row.session_id).is_some();
+        if live {
+            continue;
+        }
+        // Stale: mark it `stalled` through the existing dirty status writer.
+        let db = state.db.clone();
+        let task_id = row.task_id.clone();
+        let device_id = row.device_id.clone();
+        let session_id = row.session_id.clone();
+        blocking(move || {
+            db.update_remote_task_session_status(&task_id, &device_id, &session_id, "stalled")
+        })
+        .await?
+        .map_err(storage_error)?;
+    }
+    Ok(())
+}
+
 /// Testable dispatch core, shared by the HTTP route and the loopback integration test.
 pub async fn dispatch_for_test(
     state: ServerState,
@@ -230,18 +304,54 @@ pub async fn dispatch_for_test(
             )
         })?;
 
+    // The Task lookup and its Space comparison are canonical-safe: the stored
+    // `space_path` may be a raw spelling of the linked Space. A bounded wait
+    // covers the case where a pull just landed the Task row; on timeout the
+    // board is sync-pending, not missing.
     let db = state.db.clone();
     let task_id = request.task_id.clone();
+    let linked = local_space.clone();
     let task = blocking(move || db.get_task(&task_id))
         .await?
         .map_err(storage_error)?
-        .filter(|task| task.space_path == local_space)
-        .ok_or_else(|| {
-            error_response(
-                "remote_task_not_found",
-                "The Task is not available in the mapped Space on the target machine.",
-            )
-        })?;
+        .filter(|task| space_paths_match(&task.space_path, &linked));
+    let task = match task {
+        Some(task) => task,
+        None => {
+            // Bounded wait: the Target may have just pulled the Task. Poll
+            // briefly, then return a distinct sync-pending error on timeout.
+            let deadline = tokio::time::Instant::now() + DISPATCH_SYNC_WAIT;
+            loop {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let db = state.db.clone();
+                let task_id = request.task_id.clone();
+                let linked = local_space.clone();
+                let found = blocking(move || db.get_task(&task_id))
+                    .await?
+                    .map_err(storage_error)?
+                    .filter(|task| space_paths_match(&task.space_path, &linked));
+                if let Some(task) = found {
+                    break task;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(error_response(
+                        SYNC_PENDING_ERROR_KIND,
+                        "The Task is not yet visible on the target machine; the board may still be syncing. Please retry.",
+                    ));
+                }
+            }
+        }
+    };
+
+    // Reconcile stale `running` rows against live state BEFORE the guard, so a
+    // crashed session's saved row does not block a restart forever.
+    reconcile_stale_running_rows(
+        &state,
+        &local_space,
+        &request.task_id,
+        &state.device.device_id,
+    )
+    .await?;
 
     let db = state.db.clone();
     let task_id = request.task_id.clone();
