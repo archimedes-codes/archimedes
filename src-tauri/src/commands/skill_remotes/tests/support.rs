@@ -25,8 +25,9 @@ pub(super) fn git(dir: &Path, args: &[&str]) {
     );
 }
 
-/// Build a minimal upstream kit repo: one skill (`skills/alpha/SKILL.md`) and
-/// one agent definition (`agents/scout.md`), committed on `main`.
+/// Build a minimal upstream kit repo: one skill (`skills/alpha/SKILL.md`), one
+/// agent definition (`agents/scout.md`), and one workflow
+/// (`workflows/ralph-full/workflow.json`), committed on `main`.
 pub(super) fn init_skill_repo(dir: &Path) {
     fs::create_dir_all(dir.join("skills/alpha")).unwrap();
     let alpha = "---\nname: alpha\ndescription: Alpha v1\n---\nAlpha body v1\n";
@@ -35,6 +36,12 @@ pub(super) fn init_skill_repo(dir: &Path) {
     fs::write(
         dir.join("agents/scout.md"),
         "---\nname: scout\n---\nScout\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.join("workflows/ralph-full")).unwrap();
+    fs::write(
+        dir.join("workflows/ralph-full/workflow.json"),
+        "{\"name\":\"Ralph Full v1\"}",
     )
     .unwrap();
     git(dir, &["init", "-b", "main"]);

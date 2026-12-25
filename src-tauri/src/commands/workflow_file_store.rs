@@ -126,3 +126,35 @@ pub(crate) fn refuse_symlinked_file(file_path: &Path, verb: &str) -> Result<(), 
     }
     Ok(())
 }
+
+/// Guarded equivalent of the workflow library's Save, for the remote-sync
+/// pipeline: refuse a symlinked slug directory or `workflow.json`, create the
+/// directory, then write the content as a regular file. Never a raw copy —
+/// the guards are what make a planted link harmless here.
+pub(crate) fn save_workflow_file_guarded(dir: &Path, content: &str) -> Result<PathBuf, String> {
+    refuse_symlinked_dir(dir, "save")?;
+    fs::create_dir_all(dir)
+        .map_err(|e| format!("Failed to create workflow directory {}: {e}", dir.display()))?;
+    let file_path = dir.join(WORKFLOW_FILENAME);
+    refuse_symlinked_file(&file_path, "save")?;
+    fs::write(&file_path, content)
+        .map_err(|e| format!("Failed to write {}: {e}", file_path.display()))?;
+    Ok(file_path)
+}
+
+/// Guarded equivalent of the workflow library's Delete: refuse symlinked
+/// directory/file, delete the `workflow.json` regular file, then remove the
+/// slug directory only if it is now empty (extra user files are preserved).
+/// Never a bare recursive deletion.
+pub(crate) fn delete_workflow_file_guarded(dir: &Path) -> Result<(), String> {
+    refuse_symlinked_dir(dir, "delete")?;
+    let file_path = dir.join(WORKFLOW_FILENAME);
+    refuse_symlinked_file(&file_path, "delete")?;
+    if file_path.exists() {
+        fs::remove_file(&file_path)
+            .map_err(|e| format!("Failed to delete {}: {e}", file_path.display()))?;
+    }
+    // Remove the slug directory only if it is now empty (preserve extra files).
+    let _ = fs::remove_dir(dir);
+    Ok(())
+}

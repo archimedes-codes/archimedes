@@ -34,6 +34,7 @@ const starterRemote: SkillRemoteDto = {
   commit: "abc1234",
   installedSkills: ["research", "specify", "implement"],
   installedAgents: ["researcher.md"],
+  installedWorkflows: [],
   installedAt: 1733180000000,
   updatedAt: 1733180000000,
 };
@@ -46,6 +47,7 @@ const customRemote: SkillRemoteDto = {
   commit: "def5678",
   installedSkills: ["deploy"],
   installedAgents: [],
+  installedWorkflows: [],
   installedAt: 1733180000000,
   updatedAt: 1733180000000,
 };

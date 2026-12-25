@@ -22,6 +22,11 @@ pub struct SkillRemoteDto {
     pub commit: Option<String>,
     pub installed_skills: Vec<String>,
     pub installed_agents: Vec<String>,
+    /// Workflow slugs this remote owns under `~/.agents/workflows/<slug>/`.
+    /// `#[serde(default)]` keeps registry JSON written before workflows were
+    /// synced loadable with an empty list.
+    #[serde(default)]
+    pub installed_workflows: Vec<String>,
     pub installed_at: u64,
     pub updated_at: u64,
 }
@@ -217,15 +222,17 @@ pub(super) fn head_short_sha(repo_dir: &Path) -> Option<String> {
 pub(super) fn owned_by_others(
     entries: &[SkillRemoteDto],
     exclude_id: &str,
-) -> (HashSet<String>, HashSet<String>) {
+) -> (HashSet<String>, HashSet<String>, HashSet<String>) {
     let mut skills = HashSet::new();
     let mut agents = HashSet::new();
+    let mut workflows = HashSet::new();
     for entry in entries {
         if entry.id == exclude_id {
             continue;
         }
         skills.extend(entry.installed_skills.iter().cloned());
         agents.extend(entry.installed_agents.iter().cloned());
+        workflows.extend(entry.installed_workflows.iter().cloned());
     }
-    (skills, agents)
+    (skills, agents, workflows)
 }

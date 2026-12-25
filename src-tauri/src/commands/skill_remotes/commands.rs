@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 
 use tauri::State;
 
-use super::assets::{discover_repo_assets, sync_assets_to_agents_dir, RepoAssets};
+use super::assets::{
+    discover_repo_assets, sync_assets_to_agents_dir, sync_workflows_to_agents_dir, RepoAssets,
+};
 use super::registry::{
     derive_remote_name, head_short_sha, load_registry, normalize_remote_url, now_millis,
     owned_by_others, repos_dir, run_git, save_registry, slugify_id, validate_branch,
@@ -75,16 +77,20 @@ pub fn install_skill_remote_in(
         return Err(err);
     }
 
-    let RepoAssets { skills, agents } = discover_repo_assets(&target_dir, &name);
-    if skills.is_empty() && agents.is_empty() {
+    let RepoAssets {
+        skills,
+        agents,
+        workflows,
+    } = discover_repo_assets(&target_dir, &name);
+    if skills.is_empty() && agents.is_empty() && workflows.is_empty() {
         let _ = fs::remove_dir_all(&target_dir);
         return Err(
-            "No skills (SKILL.md) or agents (agents/*.md) were found in this repository."
+            "No skills (SKILL.md), agents (agents/*.md), or workflows (workflows/*/workflow.json) were found in this repository."
                 .to_string(),
         );
     }
 
-    let (other_skills, other_agents) = owned_by_others(&entries, &id);
+    let (other_skills, other_agents, other_workflows) = owned_by_others(&entries, &id);
     let (installed_skills, installed_agents) = sync_assets_to_agents_dir(
         agents_root,
         &skills,
@@ -94,6 +100,12 @@ pub fn install_skill_remote_in(
         &other_skills,
         &other_agents,
     )?;
+    // Workflow preflight happens inside sync_workflows_to_agents_dir BEFORE
+    // any workflow write; on a collision the error propagates and no registry
+    // row is saved. Skills/agents may already have been synced above (their
+    // behavior is unchanged), but the registry stays untouched on failure.
+    let installed_workflows =
+        sync_workflows_to_agents_dir(agents_root, &workflows, &[], &other_workflows)?;
 
     let now = now_millis();
     let entry = SkillRemoteDto {
@@ -104,6 +116,7 @@ pub fn install_skill_remote_in(
         commit: head_short_sha(&target_dir),
         installed_skills,
         installed_agents,
+        installed_workflows,
         installed_at: now,
         updated_at: now,
     };
@@ -154,8 +167,12 @@ pub fn update_skill_remote_in(
         run_git(&["reset", "--hard", "FETCH_HEAD"], Some(&repo_dir))?;
     }
 
-    let RepoAssets { skills, agents } = discover_repo_assets(&repo_dir, &prev.name);
-    let (other_skills, other_agents) = owned_by_others(&entries, &prev.id);
+    let RepoAssets {
+        skills,
+        agents,
+        workflows,
+    } = discover_repo_assets(&repo_dir, &prev.name);
+    let (other_skills, other_agents, other_workflows) = owned_by_others(&entries, &prev.id);
     let (installed_skills, installed_agents) = sync_assets_to_agents_dir(
         agents_root,
         &skills,
@@ -165,11 +182,21 @@ pub fn update_skill_remote_in(
         &other_skills,
         &other_agents,
     )?;
+    // On a workflow write/collision error this returns Err BEFORE the registry
+    // row is replaced: `entries[idx]` and the on-disk registry keep `prev`,
+    // and the mirror clone is left as-is for retry/re-clone.
+    let installed_workflows = sync_workflows_to_agents_dir(
+        agents_root,
+        &workflows,
+        &prev.installed_workflows,
+        &other_workflows,
+    )?;
 
     let updated = SkillRemoteDto {
         commit: head_short_sha(&repo_dir),
         installed_skills,
         installed_agents,
+        installed_workflows,
         updated_at: now_millis(),
         ..prev
     };
@@ -190,7 +217,7 @@ pub fn remove_skill_remote_in(
         .ok_or_else(|| format!("Skill remote '{id}' not found."))?;
     let removed = entries.remove(idx);
 
-    let (other_skills, other_agents) = owned_by_others(&entries, &removed.id);
+    let (other_skills, other_agents, other_workflows) = owned_by_others(&entries, &removed.id);
     let _ = sync_assets_to_agents_dir(
         agents_root,
         &[],
@@ -199,6 +226,15 @@ pub fn remove_skill_remote_in(
         &removed.installed_agents,
         &other_skills,
         &other_agents,
+    )?;
+    // Removal uses the same ownership rule as stale cleanup: only slugs this
+    // remote previously owned and no other remote owns are deleted, with
+    // extra user files in a slug directory preserved.
+    let _ = sync_workflows_to_agents_dir(
+        agents_root,
+        &[],
+        &removed.installed_workflows,
+        &other_workflows,
     )?;
 
     let repo_dir = repos_dir(remotes_root).join(&removed.id);

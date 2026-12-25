@@ -1,19 +1,29 @@
 //! Repository asset discovery and sync for the skill-remotes pipeline.
 //!
-//! Discovers skills (`SKILL.md` / `skills/*/SKILL.md`) and agent definitions
-//! (`agents/*.md` or root-level frontmatter `*.md`) inside a cloned repository,
-//! and copies them into `~/.agents/skills/<name>/` and `~/.agents/agents/<file>`
-//! using regular file copies (never symlinks).
+//! Discovers skills (`SKILL.md` / `skills/*/SKILL.md`), agent definitions
+//! (`agents/*.md` or root-level frontmatter `*.md`), and workflow documents
+//! (`workflows/<slug>/workflow.json`) inside a cloned repository, and copies
+//! them into `~/.agents/skills/<name>/`, `~/.agents/agents/<file>`, and
+//! `~/.agents/workflows/<slug>/workflow.json` using regular file copies
+//! (never symlinks). Workflows are synced through the shared guarded
+//! save/delete helpers and a stricter collision policy than skills/agents:
+//! an unowned or other-remote-owned destination is refused before any write.
 
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::registry::is_safe_entry_name;
+use crate::commands::workflow_file_store::{
+    delete_workflow_file_guarded, is_valid_workflow_slug, read_scanned_workflow_file,
+    refuse_symlinked_dir, refuse_symlinked_file, save_workflow_file_guarded, WORKFLOW_FILENAME,
+};
 
 pub(super) struct RepoAssets {
     pub skills: Vec<(String, PathBuf)>,
     pub agents: Vec<(String, PathBuf)>,
+    /// `(slug, slug_dir)` for each valid direct child of `<clone>/workflows/`.
+    pub workflows: Vec<(String, PathBuf)>,
 }
 
 fn frontmatter_name(skill_md: &Path) -> Option<String> {
@@ -148,7 +158,46 @@ fn collect_agent_files(dir: &Path, require_frontmatter: bool, out: &mut Vec<(Str
     }
 }
 
-/// Discover skills and optional agents inside a cloned repository.
+/// Discover workflow documents inside `<clone>/workflows/`.
+///
+/// Only DIRECT children count: a real directory (not a symlink) whose name
+/// passes the shared workflow slug validation and whose `workflow.json`
+/// passes the shared bounded, regular-file, non-symlink, UTF-8 read helper.
+/// Symlinked slug directories/files, files over the 1 MiB limit, nested
+/// directories, and extra files are all ignored.
+fn collect_workflow_dirs(repo_dir: &Path, out: &mut Vec<(String, PathBuf)>) {
+    let workflows_dir = repo_dir.join("workflows");
+    let Ok(entries) = fs::read_dir(&workflows_dir) else {
+        return;
+    };
+    let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    dirs.sort();
+
+    for dir in dirs {
+        // entry.file_type() does NOT follow links, so a symlinked slug
+        // directory is refused here rather than discovered through it.
+        let Ok(file_type) = fs::symlink_metadata(&dir).map(|m| m.file_type()) else {
+            continue;
+        };
+        if !file_type.is_dir() || file_type.is_symlink() {
+            continue;
+        }
+        let Some(slug) = dir.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !is_valid_workflow_slug(slug) {
+            continue;
+        }
+        // The shared scan helper refuses symlinked files, non-regular files,
+        // and reads at most WORKFLOW_SCAN_READ_LIMIT bytes as UTF-8.
+        if read_scanned_workflow_file(&dir.join(WORKFLOW_FILENAME)).is_none() {
+            continue;
+        }
+        out.push((slug.to_string(), dir));
+    }
+}
+
+/// Discover skills, agents, and workflows inside a cloned repository.
 pub(super) fn discover_repo_assets(repo_dir: &Path, fallback_name: &str) -> RepoAssets {
     let mut skills: Vec<(String, PathBuf)> = Vec::new();
     let root_skill = repo_dir.join("SKILL.md");
@@ -178,7 +227,14 @@ pub(super) fn discover_repo_assets(repo_dir: &Path, fallback_name: &str) -> Repo
         collect_agent_files(repo_dir, true, &mut agents);
     }
 
-    RepoAssets { skills, agents }
+    let mut workflows: Vec<(String, PathBuf)> = Vec::new();
+    collect_workflow_dirs(repo_dir, &mut workflows);
+
+    RepoAssets {
+        skills,
+        agents,
+        workflows,
+    }
 }
 
 fn copy_dir_filtered(src: &Path, dst: &Path) -> Result<(), String> {
@@ -271,4 +327,137 @@ pub(super) fn sync_assets_to_agents_dir(
     }
 
     Ok((installed_skills, installed_agents))
+}
+
+/// Preflight every workflow source and destination BEFORE writing any
+/// workflow. For each slug:
+/// - refuse if the destination directory or `workflow.json` exists and the
+///   slug is not in this remote's previous `installed_workflows`;
+/// - refuse if another remote owns the slug, even if it also appears stale
+///   in this remote's list — another remote's ownership never authorizes
+///   overwrite;
+/// - for an owned update, refuse symlinked destination directory/file.
+///
+/// The error names the slug; every pre-existing destination is left
+/// untouched because nothing has been written yet.
+fn preflight_workflow_destinations(
+    workflows_root: &Path,
+    workflows: &[(String, PathBuf)],
+    prev_workflows: &[String],
+    other_owned_workflows: &HashSet<String>,
+) -> Result<(), String> {
+    let prev_set: HashSet<&str> = prev_workflows.iter().map(String::as_str).collect();
+    for (slug, _src_dir) in workflows {
+        let dir = workflows_root.join(slug);
+        let file_path = dir.join(WORKFLOW_FILENAME);
+        let dir_exists = dir.symlink_metadata().is_ok();
+        let file_exists = file_path.symlink_metadata().is_ok();
+
+        if other_owned_workflows.contains(slug) {
+            return Err(format!(
+                "Workflow '{slug}' is owned by another installed remote; refusing to overwrite it"
+            ));
+        }
+        if (dir_exists || file_exists) && !prev_set.contains(slug.as_str()) {
+            return Err(format!(
+                "Refusing to install workflow '{slug}': destination {} already exists and is not owned by this remote",
+                if file_exists { &file_path } else { &dir }.display()
+            ));
+        }
+        if prev_set.contains(slug.as_str()) {
+            // Owned update: the shared symlink/regular-file guards must pass
+            // before any write.
+            refuse_symlinked_dir(&dir, "save")?;
+            refuse_symlinked_file(&file_path, "save")?;
+        }
+    }
+    Ok(())
+}
+
+/// Sync workflow documents into `<agents_root>/workflows/<slug>/workflow.json`.
+///
+/// Failure order (deliberate):
+/// 1. sources were already discovered/read/validated by `discover_repo_assets`;
+/// 2. every destination collision and guard is preflighted here, before any
+///    write — a refusal leaves every pre-existing destination unchanged;
+/// 3. workflows are written through the shared guarded save helper;
+/// 4. on any write error, only files/directories created by THIS operation
+///    are removed (never pre-existing or other-owned files), and the error is
+///    returned so the caller does not save a new registry row;
+/// 5. stale slugs are removed only when they were previously owned by this
+///    remote, are absent from the current assets, and are not owned by any
+///    other remote — using guarded delete-file then remove-dir-only-if-empty
+///    so extra user files in a slug directory are preserved.
+///
+/// Returns the list of currently installed workflow slugs.
+pub(super) fn sync_workflows_to_agents_dir(
+    agents_root: &Path,
+    workflows: &[(String, PathBuf)],
+    prev_workflows: &[String],
+    other_owned_workflows: &HashSet<String>,
+) -> Result<Vec<String>, String> {
+    let workflows_root = agents_root.join("workflows");
+
+    preflight_workflow_destinations(
+        &workflows_root,
+        workflows,
+        prev_workflows,
+        other_owned_workflows,
+    )?;
+
+    let mut installed: Vec<String> = Vec::with_capacity(workflows.len());
+    // Track what THIS operation created so a mid-write failure can roll back
+    // exactly those paths and nothing else.
+    let mut created_dirs: Vec<PathBuf> = Vec::new();
+    let mut created_files: Vec<PathBuf> = Vec::new();
+
+    let write_result: Result<(), String> = (|| {
+        for (slug, src_dir) in workflows {
+            let dir = workflows_root.join(slug);
+            let file_path = dir.join(WORKFLOW_FILENAME);
+            let dir_preexisting = dir.symlink_metadata().is_ok();
+            let file_preexisting = file_path.symlink_metadata().is_ok();
+            let content = read_scanned_workflow_file(&src_dir.join(WORKFLOW_FILENAME))
+                .ok_or_else(|| format!("Failed to read workflow source for '{slug}'"))?;
+            let save_result = save_workflow_file_guarded(&dir, &content);
+            // Record what this operation created even when the write failed
+            // partway (e.g. the directory was created but the file write
+            // failed), so rollback removes exactly those paths.
+            if !dir_preexisting && dir.symlink_metadata().is_ok() {
+                created_dirs.push(dir.clone());
+            }
+            if !file_preexisting && file_path.symlink_metadata().is_ok() {
+                created_files.push(file_path.clone());
+            }
+            save_result?;
+            installed.push(slug.clone());
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = write_result {
+        // Roll back only what this operation created, newest first. Never
+        // touch pre-existing or other-owned files.
+        for file in created_files.iter().rev() {
+            let _ = fs::remove_file(file);
+        }
+        for dir in created_dirs.iter().rev() {
+            let _ = fs::remove_dir(dir);
+        }
+        return Err(err);
+    }
+
+    // Stale cleanup: only slugs previously owned by this remote, absent from
+    // the current assets, and not claimed by another remote.
+    let current_set: HashSet<&str> = installed.iter().map(String::as_str).collect();
+    for old in prev_workflows {
+        if !current_set.contains(old.as_str())
+            && !other_owned_workflows.contains(old)
+            && is_valid_workflow_slug(old)
+        {
+            delete_workflow_file_guarded(&workflows_root.join(old))?;
+        }
+    }
+
+    Ok(installed)
 }

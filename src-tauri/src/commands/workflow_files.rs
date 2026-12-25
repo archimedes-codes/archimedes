@@ -13,7 +13,6 @@ use serde::Serialize;
 use super::workflow_file_store::{
     is_valid_workflow_slug, read_scanned_workflow_file, refuse_symlinked_dir,
     refuse_symlinked_file, resolve_scope_base, workflows_root, WORKFLOW_FILENAME,
-    WORKFLOW_SCAN_READ_LIMIT,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -194,6 +193,7 @@ pub async fn delete_workflow_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::workflow_file_store::WORKFLOW_SCAN_READ_LIMIT;
 
     #[test]
     fn saves_lists_and_deletes_user_and_project_workflows() {
