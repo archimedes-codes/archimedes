@@ -908,9 +908,22 @@ async fn dispatch_matches_the_task_despite_a_non_canonical_stored_space_path() {
     let fixture = dispatch_fixture();
     // Build a task whose stored space_path is a NON-canonical spelling of the
     // same directory: `<space>/sub/../` resolves to the space but is stored raw.
-    let sub = std::path::Path::new(&fixture.space).join("sub");
-    std::fs::create_dir(&sub).expect("sub directory");
-    let raw_spelling = format!("{}/sub/..", fixture.space);
+    // Start from the original temp-directory spelling, not `fixture.space`:
+    // on Windows canonicalization produces a `\\?\\` verbatim path, where a
+    // trailing `..` is not resolved like a normal path component.
+    let sub = fixture._dir.path().join("space").join("sub");
+    std::fs::create_dir_all(&sub).expect("sub directory");
+    let raw_path = sub.join("..");
+    let raw_spelling = raw_path.display().to_string();
+    assert_ne!(
+        raw_spelling, fixture.space,
+        "the stored spelling must be genuinely non-canonical"
+    );
+    assert_eq!(
+        std::fs::canonicalize(&raw_spelling).expect("canonicalize raw spelling"),
+        std::fs::canonicalize(&fixture.space).expect("canonicalize linked space"),
+        "the raw spelling and linked Space must resolve to the same directory"
+    );
     fixture
         .db
         .create_stage(&raw_spelling, "research", "Research", None)
