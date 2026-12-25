@@ -944,12 +944,9 @@ async fn dispatch_matches_the_task_despite_a_non_canonical_stored_space_path() {
         .expect("raw-spelled task row");
     }
 
-    let request = RemoteTaskDispatchRequest {
-        task_id: "tsk_raw_spelling".to_string(),
-        space_sync_key: "git:example.com/team/shared".to_string(),
-        stage_slug: "doing".to_string(),
-        prompt: "Work on the raw-spelled card.".to_string(),
-    };
+    let mut request = dispatch_request(&fixture, "Work on the raw-spelled card.");
+    request.task_id = "tsk_raw_spelling".to_string();
+    request.stage_slug = "doing".to_string();
     let row = super::task_dispatch::dispatch_for_test(fixture.state.clone(), request)
         .await
         .expect("the raw-spelled task still dispatches into the mapped Space");
@@ -973,29 +970,17 @@ async fn dispatch_matches_the_task_despite_a_non_canonical_stored_space_path() {
         .await
         .expect("close the first dispatched session");
 
+    let mut stale_row = remote_row(&fixture, "arch_raw_stale", "running");
+    stale_row.task_id = "tsk_raw_spelling".to_string();
     fixture
         .db
-        .upsert_remote_task_session(&RemoteTaskSessionRow {
-            task_id: "tsk_raw_spelling".to_string(),
-            device_id: "device-b".to_string(),
-            device_name: "PC B".to_string(),
-            session_id: "arch_raw_stale".to_string(),
-            stage_slug: Some("research".to_string()),
-            status: "running".to_string(),
-            updated_at: 1,
-        })
+        .upsert_remote_task_session(&stale_row)
         .expect("stale raw-path running row");
-    let second = super::task_dispatch::dispatch_for_test(
-        fixture.state.clone(),
-        RemoteTaskDispatchRequest {
-            task_id: "tsk_raw_spelling".to_string(),
-            space_sync_key: "git:example.com/team/shared".to_string(),
-            stage_slug: "research".to_string(),
-            prompt: "Reconcile the stale raw-path row.".to_string(),
-        },
-    )
-    .await
-    .expect("the stale raw-path running row does not block another dispatch");
+    let mut request = dispatch_request(&fixture, "Reconcile the stale raw-path row.");
+    request.task_id = "tsk_raw_spelling".to_string();
+    let second = super::task_dispatch::dispatch_for_test(fixture.state.clone(), request)
+        .await
+        .expect("the stale raw-path running row does not block another dispatch");
     assert_ne!(second.session_id, row.session_id);
     assert_eq!(
         fixture
