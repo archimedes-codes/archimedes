@@ -301,3 +301,10 @@ pub(super) fn backfill_spaces_from_sessions(conn: &Connection) -> Result<(), DbE
     }
     Ok(())
 }
+
+/// Initialize the standalone schema subjects that are not in the main `SCHEMA` batch.
+pub(super) fn init_standalone_schemas(conn: &Connection) -> Result<(), DbError> {
+    super::remote_task_sessions::init_schema(conn)?;
+    super::workflow_v2::init_schema(conn)?;
+    super::lever_dirty::init_schema(conn)
+}

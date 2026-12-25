@@ -774,6 +774,9 @@ impl<'a> SyncEngine<'a> {
                     }
                 }
                 RecordKind::SpaceConfig => self.db.apply_space_config(&cells),
+                RecordKind::RemoteTaskSession => {
+                    self.db.apply_remote_task_session(&cells, i64::MAX)
+                }
                 kind @ (RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage) => {
                     Err(crate::storage::DbError::Sqlite(
                         rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::new(

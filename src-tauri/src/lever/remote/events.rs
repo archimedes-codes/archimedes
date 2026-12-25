@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 
 use crate::agent::EventSink;
 use crate::lever::remote::controller::ActiveTargetState;
@@ -77,6 +77,26 @@ pub(crate) fn emit_local_attention<R: tauri::Runtime>(
 /// the interesting part. Lagging is reported, never blocking.
 pub const BUS_CAPACITY: usize = 256;
 
+/// Whether a frame belongs on the dedicated task-lifecycle queue.
+fn is_lifecycle_frame(frame: &RemoteEventFrame) -> bool {
+    match frame.kind.as_str() {
+        "session-closed" | "session-stalled" | "agent_settled" => frame
+            .payload
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .is_some(),
+        "interactive-event" => {
+            frame
+                .payload
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .is_some()
+                && frame.payload.get("event").and_then(Value::as_str) == Some("idle")
+        }
+        _ => false,
+    }
+}
+
 /// One frame of lever's control event stream.
 ///
 /// The `kind` is the frame's type discriminator (snake_case on the wire, matching
@@ -118,6 +138,7 @@ impl RemoteEventFrame {
 #[derive(Clone)]
 pub struct RemoteEventBus {
     sender: broadcast::Sender<RemoteEventFrame>,
+    lifecycle_subscribers: Arc<std::sync::Mutex<Vec<mpsc::UnboundedSender<RemoteEventFrame>>>>,
     pending_requests: crate::lever::remote::pending_requests::PendingRequestLog,
     handoff: Arc<Mutex<()>>,
 }
@@ -128,6 +149,7 @@ impl RemoteEventBus {
         let (sender, _) = broadcast::channel(BUS_CAPACITY);
         Self {
             sender,
+            lifecycle_subscribers: Arc::new(std::sync::Mutex::new(Vec::new())),
             pending_requests: crate::lever::remote::pending_requests::PendingRequestLog::new(),
             handoff: Arc::new(Mutex::new(())),
         }
@@ -162,6 +184,50 @@ impl RemoteEventBus {
         // do not silently recover and continue with a partial handoff.
         let _handoff = self.handoff();
         self.publish_locked(frame)
+    }
+
+    /// Publish a frame to the general bus and, when it is a lifecycle status,
+    /// the dedicated lossless queue as one ordered handoff.
+    pub fn publish_with_lifecycle(&self, frame: RemoteEventFrame) -> usize {
+        let _handoff = self.handoff();
+        self.publish_lifecycle(&frame);
+        self.publish_locked(frame)
+    }
+
+    /// Publish only the local task-lifecycle projection.
+    ///
+    /// This path deliberately does not call [`Self::publish`]: direct prompt
+    /// projections must not become new controller SSE frames. Frames emitted by
+    /// `TeeEventSink` go through both paths, preserving the existing SSE stream.
+    pub fn publish_lifecycle_only(&self, frame: RemoteEventFrame) {
+        let _handoff = self.handoff();
+        self.publish_lifecycle(&frame);
+    }
+
+    /// Subscribe to the dedicated, ordered task-lifecycle stream.
+    ///
+    /// Unlike the general broadcast bus, this receiver never skips frames. Only
+    /// lifecycle statuses are published here; high-frequency session updates
+    /// remain exclusively on the general observability bus.
+    pub fn subscribe_lifecycle(&self) -> mpsc::UnboundedReceiver<RemoteEventFrame> {
+        let _handoff = self.handoff();
+        let (sender, receiver) = mpsc::unbounded_channel();
+        self.lifecycle_subscribers
+            .lock()
+            .expect("lifecycle subscribers mutex poisoned")
+            .push(sender);
+        receiver
+    }
+
+    fn publish_lifecycle(&self, frame: &RemoteEventFrame) {
+        if !is_lifecycle_frame(frame) {
+            return;
+        }
+        let mut subscribers = self
+            .lifecycle_subscribers
+            .lock()
+            .expect("lifecycle subscribers mutex poisoned");
+        subscribers.retain(|subscriber| subscriber.send(frame.clone()).is_ok());
     }
 
     /// Subscribe to new frames. The receiver lags (misses frames) rather than
@@ -288,7 +354,7 @@ impl EventSink for TeeEventSink {
         // a view of the Target, not permission to stop observing this device's
         // own sessions.
         self.bus
-            .publish(RemoteEventFrame::new(event.to_string(), payload.clone()));
+            .publish_with_lifecycle(RemoteEventFrame::new(event.to_string(), payload.clone()));
 
         // The inner sink is the local webview bus. While Remote, local agent
         // events must not enter the target-scoped renderer stores; the selected
@@ -432,6 +498,47 @@ mod tests {
         assert_eq!(a.try_recv().expect("subscriber A got it").kind, "ping");
         assert_eq!(b.try_recv().expect("subscriber B got it").kind, "ping");
         assert_eq!(bus.receiver_count(), 2);
+    }
+
+    #[test]
+    fn the_dedicated_channel_ignores_non_lifecycle_frames() {
+        let recorder = Arc::new(Recorder::default());
+        let bus = RemoteEventBus::new();
+        let mut lifecycle = bus.subscribe_lifecycle();
+        let mut general = bus.subscribe();
+        let tee = TeeEventSink::new(recorder, bus);
+
+        tee.emit(
+            "session-update",
+            serde_json::json!({ "sessionId": "s1", "update": "chunk" }),
+        );
+        tee.emit(
+            "interactive-event",
+            serde_json::json!({ "sessionId": "s1", "event": "permission-request" }),
+        );
+        tee.emit("session-stalled", serde_json::json!({ "sessionId": "s1" }));
+        tee.emit(
+            "interactive-event",
+            serde_json::json!({ "sessionId": "s1", "event": "idle" }),
+        );
+
+        assert_eq!(
+            lifecycle.try_recv().expect("stalled").kind,
+            "session-stalled"
+        );
+        assert_eq!(
+            lifecycle.try_recv().expect("idle settle").kind,
+            "interactive-event"
+        );
+        assert!(lifecycle.try_recv().is_err());
+        assert_eq!(
+            general.try_recv().expect("session update").kind,
+            "session-update"
+        );
+        assert_eq!(
+            general.try_recv().expect("interactive event").kind,
+            "interactive-event"
+        );
     }
 
     #[test]

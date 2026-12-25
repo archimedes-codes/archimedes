@@ -6,7 +6,9 @@ import { SessionStatusMark } from "./SessionStatusMark";
 import type { DragCardHandlers } from "../hooks/useDragCard";
 import type { SessionStatus } from "../hooks/useSessionStatus";
 import type { TaskLaunchDestination } from "../lib/taskPrompt";
-import type { TaskRow, TaskSessionRow } from "../lib/tauri";
+import type { TaskRow, TaskSessionRow, RemoteTaskSession } from "../lib/tauri";
+import { RemoteSessionBadge } from "./RemoteSessionBadge";
+import { isRemoteSessionOpenable } from "../lib/remoteTaskSessions";
 import { absoluteTimeFromInstant, relativeTimeFromInstant } from "../lib/sessionTime";
 import { cardMarkOf } from "../lib/sessionStatusRollup";
 import { cn } from "./lib/utils";
@@ -256,6 +258,12 @@ export interface TaskCardProps {
      *  is read off that object and a bare slug would let the Archive start one. */
     onLaunch: (destination: TaskLaunchDestination) => void;
   };
+  /** Synced remote Session links, kept outside the local `TaskCardView.sessions` contract. */
+  remoteSessions?: RemoteTaskSession[];
+  /** Whether the active target owns one of these remote links. */
+  activeRemoteDeviceId?: string | null;
+  /** Switch to the link's owning target and select its live Session. */
+  onOpenRemoteSession?: (session: RemoteTaskSession) => void;
 }
 
 export default function TaskCard({
@@ -270,6 +278,9 @@ export default function TaskCard({
   drag,
   active,
   launchStep,
+  remoteSessions = [],
+  activeRemoteDeviceId = null,
+  onOpenRemoteSession,
 }: TaskCardProps) {
   // The chip's money, resolved through the ONE rule (ADR 0082). `null` is
   // "never reported" and prints NOTHING; `0` is "a real zero" and prints
@@ -318,6 +329,7 @@ export default function TaskCard({
   // dependency to buy nothing.
   const newest =
     sessions.length > 0 ? sessions[sessions.length - 1] : undefined;
+  const openableRemoteSessions = remoteSessions.filter(isRemoteSessionOpenable);
   // One combined, ordered label list for the chip row: the artifact KEYS first, then
   // `spec` appended only when the card has a real spec pointer (non-null AND
   // non-empty — `""` is a cleared field, not a pointer) and a real artifact named
@@ -528,8 +540,9 @@ export default function TaskCard({
           (guard-then-index above), so "is there a link" and "what does the click open"
           read ONE value. */}
       {(newest !== undefined ||
+        openableRemoteSessions.length > 0 ||
         (launchStep !== undefined && launchStep.launchReady)) && (
-        <div className="flex items-center justify-between gap-2 border-t border-card-border pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-card-border pt-2">
           {newest !== undefined && (
             <button
               type="button"
@@ -553,6 +566,16 @@ export default function TaskCard({
               {sessions.length} {sessions.length === 1 ? "session" : "sessions"}
               {money !== null && ` · ${money}`}
             </button>
+          )}
+          {openableRemoteSessions.map((session) =>
+            onOpenRemoteSession ? (
+              <RemoteSessionBadge
+                key={`${session.deviceId}-${session.sessionId}`}
+                session={session}
+                active={activeRemoteDeviceId === session.deviceId}
+                onOpen={onOpenRemoteSession}
+              />
+            ) : null,
           )}
           {launchStep !== undefined && launchStep.launchReady && (
             <button

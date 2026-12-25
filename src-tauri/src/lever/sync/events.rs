@@ -57,6 +57,14 @@ impl LeverSyncApplied {
             RecordKind::Task | RecordKind::TaskArtifact | RecordKind::Stage => {
                 self.tasks = true;
             }
+            RecordKind::RemoteTaskSession => {
+                self.tasks = true;
+                if let Some(task_id) = cells.and_then(|cells| cell_text(cells, "task_id")) {
+                    if let Ok(Some(task)) = db.get_task(&task_id) {
+                        self.add_space(&task.space_path);
+                    }
+                }
+            }
             _ => {}
         }
         match kind {

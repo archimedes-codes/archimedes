@@ -82,12 +82,18 @@ async fn router_state(
     let directory = tempfile::tempdir().expect("router temp dir");
     let db = Arc::new(Db::open(&directory.path().join("archimedes.db")).expect("router db"));
     let sink = Arc::new(RouterSink::default());
-    let mut manager = SessionManager::new(directory.path().to_path_buf());
-    manager.attach_db(db.clone());
-    manager.set_sink(sink.clone());
-    let sessions = Arc::new(manager);
     let bus = RemoteEventBus::new();
     let tee: Arc<dyn EventSink> = Arc::new(TeeEventSink::new(sink.clone(), bus.clone()));
+    let batched = Arc::new(crate::storage::BatchingPersistence::new(db.clone()));
+    let persister = Arc::new(crate::agent::TranscriptPersister::new(batched.clone()));
+    let (sessions, workers) = crate::agent::SessionManagerBuilder::new(
+        directory.path().to_path_buf(),
+        db.clone(),
+        tee.clone(),
+        persister,
+    )
+    .with_batched(batched.clone())
+    .build();
     let credential = verifier_credential(lever, "owner-1");
     crate::lever::store::save(
         &crate::lever::store::credential_path_in(directory.path()),
@@ -97,7 +103,11 @@ async fn router_state(
     let verifier = BearerVerifier::from_managed(&credential, directory.path());
     let state = ServerState {
         sessions,
+        workers,
+        batched,
+        task_dispatch: Arc::new(tokio::sync::Mutex::new(())),
         db,
+        device: super::server::RemoteDeviceIdentity::default(),
         sink: tee,
         bus,
         tracker: DisconnectTracker::new(),
@@ -185,6 +195,34 @@ async fn the_control_gate_refuses_even_a_verified_bearer_on_every_route() {
         0,
         "the gate runs before bearer verification on every route"
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn dispatch_route_reports_an_unmapped_space_without_starting_a_session() {
+    let lever = wiremock::MockServer::start().await;
+    allow_router_requests(&lever).await;
+    let (state, _sink, _directory) = router_state(&lever, true).await;
+    let (base, client, server) = spawn_router(state).await;
+
+    let response = client
+        .post(format!("{base}/remote/v1/tasks/dispatch"))
+        .header("Authorization", "Bearer caller-token")
+        .json(&json!({
+            "taskId": "tsk_missing",
+            "spaceSyncKey": "git:example.com/team/missing",
+            "stageSlug": "research",
+            "prompt": "work"
+        }))
+        .send()
+        .await
+        .expect("dispatch request sent");
+    assert_eq!(response.status(), reqwest::StatusCode::CONFLICT);
+    let body: serde_json::Value = response.json().await.expect("error JSON");
+    assert_eq!(body["kind"], "remote_space_unmapped");
+    assert!(body["message"]
+        .as_str()
+        .is_some_and(|m| m.contains("not linked")));
     server.abort();
 }
 
@@ -471,6 +509,8 @@ async fn start_acp_session(
     Arc<Db>,
     Arc<dyn EventSink>,
     RemoteEventBus,
+    Arc<crate::agent::worker::manager::WorkerManager>,
+    Arc<crate::storage::BatchingPersistence>,
 ) {
     let log = directory.join("permission-responses.jsonl");
     let mut settings = crate::config::load_settings(directory);
@@ -500,18 +540,27 @@ async fn start_acp_session(
     let db = Arc::new(Db::open(&directory.join("archimedes.db")).expect("ACP db"));
     let recorder = Arc::new(RouterSink::default());
     let tee: Arc<dyn EventSink> = Arc::new(TeeEventSink::new(recorder, bus.clone()));
-    let mut manager = SessionManager::new(directory.to_path_buf());
-    manager.attach_db(db.clone());
-    manager.set_sink(tee.clone());
-    let sessions = Arc::new(manager);
+    let batched = Arc::new(crate::storage::BatchingPersistence::new(db.clone()));
+    let persister = Arc::new(crate::agent::TranscriptPersister::new(batched.clone()));
+    let (sessions, workers) = crate::agent::SessionManagerBuilder::new(
+        directory.to_path_buf(),
+        db.clone(),
+        tee.clone(),
+        persister,
+    )
+    .with_batched(batched.clone())
+    .build();
     let info = sessions
         .start_session(directory.to_path_buf(), &tee)
         .await
         .expect("the ACP session starts through the production path");
-    (sessions, info.session_id, db, tee, bus)
+    (sessions, info.session_id, db, tee, bus, workers, batched)
 }
 
 /// Build router state around an existing ACP session and its event tee.
+#[allow(clippy::too_many_arguments)]
+// The fixture carries the complete SessionManager/WorkerManager/Db/sink bundle;
+// grouping it would hide which production handles the router test is exercising.
 fn acp_router_state(
     lever: &wiremock::MockServer,
     directory: &std::path::Path,
@@ -519,6 +568,8 @@ fn acp_router_state(
     db: Arc<Db>,
     sink: Arc<dyn EventSink>,
     bus: RemoteEventBus,
+    workers: Arc<crate::agent::worker::manager::WorkerManager>,
+    batched: Arc<crate::storage::BatchingPersistence>,
 ) -> ServerState {
     let credential = verifier_credential(lever, "owner-1");
     crate::lever::store::save(
@@ -529,7 +580,11 @@ fn acp_router_state(
     let verifier = BearerVerifier::from_managed(&credential, directory);
     ServerState {
         sessions,
+        workers,
+        batched,
+        task_dispatch: Arc::new(tokio::sync::Mutex::new(())),
         db,
+        device: super::server::RemoteDeviceIdentity::default(),
         sink,
         bus,
         tracker: DisconnectTracker::new(),

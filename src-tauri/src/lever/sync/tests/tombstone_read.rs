@@ -746,6 +746,15 @@ fn row_present(db: &Db, row: &CorpusRow) -> bool {
             vec![parts.components[0].clone()],
         ),
         RecordKind::SpaceConfig => ("spaces", "path = ?1", vec![parts.components[0].clone()]),
+        RecordKind::RemoteTaskSession => (
+            "remote_task_sessions",
+            "task_id = ?1 AND device_id = ?2 AND session_id = ?3",
+            vec![
+                parts.components[0].clone(),
+                parts.components[1].clone(),
+                parts.components[2].clone(),
+            ],
+        ),
         // LEGACY KINDS ARE UNREACHABLE HERE: the walk never yields a coding-session row.
         kind @ (RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage) => {
             panic!("a legacy {kind:?} row reached row_present — the walk excludes it")

@@ -34,8 +34,7 @@ pub mod text;
 pub mod types;
 mod window_title;
 
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use tauri::Manager;
 
@@ -901,6 +900,8 @@ pub fn run() {
             commands::remote::remote_get_active_target,
             commands::remote::remote_connect,
             commands::remote::remote_disconnect,
+            commands::remote_tasks::dispatch_task_to_remote,
+            commands::remote_tasks::list_remote_task_sessions,
             // Portable Space identity commands.
             commands::lever::space_links::lever_list_space_links,
             commands::lever::space_links::lever_set_space_sync_key,

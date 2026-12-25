@@ -290,6 +290,9 @@ const TAURI_PUBLIC_API = [
   // Declared in `tauri/commands/remote.ts`, NOT in `types.ts` (at its ledger
   // row with zero headroom — the `leverPair` deviation).
   "RemoteTargetDisconnectedPayload",
+  "RemoteTaskSession",
+  "RemoteTaskDispatchErrorKind",
+  "RemoteTaskDispatchError",
   // (Task 5, remote switcher) The three DTO types the four remote controller
   // commands traffics in — `RemoteTargetSummary` (one discoverable target),
   // `RemoteTargetList` (the `remote_list_targets` answer) and `ActiveTargetInfo`
@@ -846,6 +849,8 @@ const TAURI_PUBLIC_API = [
   "remoteGetActiveTarget",
   "remoteConnect",
   "remoteDisconnect",
+  "listRemoteTaskSessions",
+  "dispatchTaskToRemote",
 ];
 
 /** The RUNTIME values of the surface above (the rest are type-only and vanish
@@ -1177,6 +1182,8 @@ const TAURI_RUNTIME_API = [
   "remoteGetActiveTarget",
   "remoteConnect",
   "remoteDisconnect",
+  "listRemoteTaskSessions",
+  "dispatchTaskToRemote",
 ];
 
 describe("the scanner actually reads the tree", () => {
@@ -1885,12 +1892,13 @@ describe("the scanner actually reads the tree", () => {
     // `vi.importActual` to verify live tenant sessions survive `releaseUnseenTranscripts`).
     // The remote-switcher tests add three barrel mockers; SpaceSyncLinksCard
     // adds one wholesale-replacement mock without spreading importActual.
-    expect(mockers).toHaveLength(103);
+    // The two remote dialog suites add two barrel mockers, both spreading importActual.
+    expect(mockers).toHaveLength(107);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(100);
+    ).toBe(103);
   });
 });
 

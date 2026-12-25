@@ -133,7 +133,8 @@ fn a_pulled_sync_key_remaps_the_space_and_parks_until_linked() {
         portable_cells(&sender_path),
     );
 
-    let outcome = apply_pulled(&receiver, USER, &key, &[record.clone()]).expect("apply");
+    let outcome =
+        apply_pulled(&receiver, USER, &key, std::slice::from_ref(&record)).expect("apply");
     assert_eq!(outcome.applied, 1);
     assert!(receiver
         .list_stages(&receiver_path)
@@ -455,7 +456,8 @@ async fn parked_rows_remap_and_drain_after_linking() {
         vec![SYNC_KEY.to_string(), "todo".to_string()],
         portable_cells("C:\\Users\\alice\\lever"),
     );
-    let outcome = apply_pulled(&db, USER, &key, &[record.clone()]).expect("unlinked pull");
+    let outcome =
+        apply_pulled(&db, USER, &key, std::slice::from_ref(&record)).expect("unlinked pull");
     assert_eq!(outcome.skipped, 1);
     assert_eq!(db.parked_count().expect("park count"), 1);
 
@@ -632,6 +634,111 @@ async fn replacing_a_link_leaves_old_key_parked_rows_waiting_without_retrying() 
 }
 
 #[test]
+fn a_pulled_remote_task_link_remaps_through_its_parent_task() {
+    let (dir, db) = fresh();
+    let local = dir.path().join("remote-link-checkout");
+    std::fs::create_dir_all(&local).expect("checkout");
+    let local = linked_space(&db, &local);
+    db.create_stage(&local, "todo", "To do", None)
+        .expect("stage");
+    let task = db
+        .create_task(&local, "Remote card", None, Some("todo"))
+        .expect("task");
+    let key = test_key();
+    let record_id = ids::record_id(
+        RecordKind::RemoteTaskSession,
+        &["", &task.id, "device-b", "arch_remote"],
+    )
+    .expect("remote link id");
+    let envelope = serde_json::json!({
+        "v": 1,
+        "kind": "remote_task_session",
+        "session_id": "",
+        "row": {
+            "task_id": task.id,
+            "device_id": "device-b",
+            "device_name": "PC B",
+            "session_id": "arch_remote",
+            "stage_slug": "todo",
+            "status": "running",
+            "updated_at": 1_700_000_000_000i64
+        }
+    });
+    let plaintext = serde_json::to_vec(&envelope).expect("envelope");
+    let nonce = crate::lever::sync::fresh_nonce();
+    let aad = crate::lever::crypto::build_record_aad(USER, &record_id);
+    let blob = crate::lever::crypto::seal(&key, &nonce, &aad, &plaintext).expect("seal");
+    let record = crate::lever::client::types::PulledRecord {
+        record_id,
+        payload: base64::engine::general_purpose::STANDARD.encode(blob),
+        version: 1,
+        updated_at: "2026-12-24T00:00:00Z".to_string(),
+    };
+
+    let outcome = apply_pulled(&db, USER, &key, &[record]).expect("remote link apply");
+    assert_eq!(outcome.applied, 1);
+    let rows = db
+        .list_remote_task_sessions_for_space(&local)
+        .expect("remote links");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].task_id, task.id);
+    assert_eq!(rows[0].device_id, "device-b");
+    assert_eq!(rows[0].session_id, "arch_remote");
+}
+
+#[test]
+fn a_pulled_remote_task_tombstone_deletes_the_local_link() {
+    let (dir, db) = fresh();
+    let local = dir.path().join("remote-tombstone-checkout");
+    std::fs::create_dir_all(&local).expect("checkout");
+    let local = linked_space(&db, &local);
+    db.create_stage(&local, "todo", "To do", None)
+        .expect("stage");
+    let task = db
+        .create_task(&local, "Remote card", None, Some("todo"))
+        .expect("task");
+    db.upsert_remote_task_session(&crate::storage::RemoteTaskSessionRow {
+        task_id: task.id.clone(),
+        device_id: "device-b".to_string(),
+        device_name: "PC B".to_string(),
+        session_id: "arch_remote".to_string(),
+        stage_slug: Some("todo".to_string()),
+        status: "running".to_string(),
+        updated_at: 10,
+    })
+    .expect("remote link");
+    let key = test_key();
+    let record_id = ids::record_id(
+        RecordKind::RemoteTaskSession,
+        &["", &task.id, "device-b", "arch_remote"],
+    )
+    .expect("remote link id");
+    let envelope = crate::lever::schema::tombstone(
+        RecordKind::RemoteTaskSession,
+        &["", &task.id, "device-b", "arch_remote"],
+    );
+    let plaintext = serde_json::to_vec(&envelope).expect("envelope");
+    let nonce = crate::lever::sync::fresh_nonce();
+    let aad = crate::lever::crypto::build_record_aad(USER, &record_id);
+    let blob = crate::lever::crypto::seal(&key, &nonce, &aad, &plaintext).expect("seal");
+    let record = crate::lever::client::types::PulledRecord {
+        record_id,
+        payload: base64::engine::general_purpose::STANDARD.encode(blob),
+        version: 1,
+        updated_at: "2026-12-24T00:00:00Z".to_string(),
+    };
+
+    let outcome = apply_pulled(&db, USER, &key, &[record]).expect("remote tombstone apply");
+    assert_eq!(outcome.deleted, 1);
+    assert_eq!(outcome.applied, 0);
+    assert_eq!(outcome.affected_spaces, vec![local.clone()]);
+    assert!(db
+        .list_remote_task_sessions_for_space(&local)
+        .expect("remote links")
+        .is_empty());
+}
+
+#[test]
 fn payload_only_tombstones_delete_once_and_acknowledge_the_local_marker() {
     let (dir, db) = fresh();
     let local = dir.path().join("payload-tombstone-space");
@@ -673,7 +780,8 @@ fn payload_only_tombstones_delete_once_and_acknowledge_the_local_marker() {
         version: 1,
         updated_at: "2026-12-24T00:00:00Z".to_string(),
     };
-    let outcome = apply_pulled(&db, USER, &key, &[record.clone()]).expect("payload tombstone");
+    let outcome =
+        apply_pulled(&db, USER, &key, std::slice::from_ref(&record)).expect("payload tombstone");
     assert_eq!(outcome.deleted, 1);
     assert_eq!(outcome.deleted_records, vec![artifact_id.clone()]);
     let remaining = db.take_dirty_entries(100).expect("queue");

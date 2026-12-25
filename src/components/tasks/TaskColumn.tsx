@@ -11,7 +11,7 @@ import {
   type DropTargetHandlers,
 } from "../../hooks/useDragCard";
 import { ARCHIVE_STAGE_SLUG } from "../../lib/archiveStage";
-import type { StageDto, StageWithTasks, TaskCardView, TaskRow } from "../../lib/tauri";
+import type { StageDto, StageWithTasks, TaskCardView, TaskRow, RemoteTaskSession } from "../../lib/tauri";
 
 /**
  * One column: its header, and the card strip that carries the within-column surface.
@@ -91,6 +91,9 @@ export function TaskColumn({
   sessionStatusFor,
   readyFor,
   launchStepFor,
+  remoteFor,
+  activeRemoteDeviceId,
+  onOpenRemoteSession,
   onReorder,
   onAddTask,
 }: {
@@ -150,6 +153,10 @@ export function TaskColumn({
     column: StageWithTasks,
     task: TaskRow,
   ) => TaskCardProps["launchStep"];
+  /** Synced remote links for one card, kept outside `TaskCardView.sessions`. */
+  remoteFor?: (taskId: string) => RemoteTaskSession[];
+  activeRemoteDeviceId?: string | null;
+  onOpenRemoteSession?: (session: RemoteTaskSession) => void;
   onReorder: (ids: string[]) => void;
   /** Opens the New Task dialog targeting this stage. */
   onAddTask?: (stage: StageDto) => void;
@@ -380,6 +387,9 @@ export function TaskColumn({
                   // never share a slot.
                   ready={readyFor(card)}
                   launchStep={launchStepFor(column, card.task)}
+                  remoteSessions={remoteFor?.(card.task.id) ?? []}
+                  activeRemoteDeviceId={activeRemoteDeviceId}
+                  onOpenRemoteSession={onOpenRemoteSession}
                   drag={cardDrag(card.task.id)}
                   active={draggingTaskId === card.task.id}
                 />

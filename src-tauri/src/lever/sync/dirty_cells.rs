@@ -53,6 +53,7 @@ pub(super) fn validated_tombstone_parts(
         RecordKind::Stage | RecordKind::TaskArtifact => 2,
         RecordKind::Task | RecordKind::WorkflowAction | RecordKind::WorkflowEdge => 1,
         RecordKind::SpaceConfig => 1,
+        RecordKind::RemoteTaskSession => 3,
         RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage => return Ok(parts),
     };
     if parts.components.len() != expected_components {
@@ -65,6 +66,7 @@ pub(super) fn validated_tombstone_parts(
             | RecordKind::WorkflowAction
             | RecordKind::WorkflowEdge
             | RecordKind::SpaceConfig
+            | RecordKind::RemoteTaskSession
     );
     if empty_subject != parts.subject.is_empty() {
         return Err(RecordIdError::Malformed(record_id.len()));
@@ -156,6 +158,10 @@ pub(super) fn cells_for(
         RecordKind::SpaceConfig => {
             let cells = db.space_config_cells_for_sync(first)?;
             Ok((!cells.is_empty()).then_some(cells))
+        }
+        RecordKind::RemoteTaskSession => {
+            let third = parts.components.get(2).map(String::as_str).unwrap_or("");
+            Ok(db.remote_task_session_cells_for_sync(first, second, third)?)
         }
         // LEGACY KINDS ARE UNREACHABLE HERE: `sync_once` clears them through
         // `is_synced_kind` before the push path calls this.

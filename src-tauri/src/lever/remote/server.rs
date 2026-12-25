@@ -52,20 +52,47 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::agent::worker::manager::WorkerManager;
 use crate::agent::{EventSink, SessionManager};
 use crate::lever::remote::auth::{BearerVerifier, Verification};
 use crate::lever::remote::events::RemoteEventBus;
 use crate::lever::remote::permission::{DisconnectTracker, RemoteDecision};
 use crate::lever::remote::server_events;
-use crate::storage::Db;
+use crate::storage::{BatchingPersistence, Db};
+
+/// The local device identity used in remote Task links.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteDeviceIdentity {
+    pub device_id: String,
+    pub device_name: String,
+}
+
+impl Default for RemoteDeviceIdentity {
+    fn default() -> Self {
+        Self {
+            device_id: "local-device".to_string(),
+            device_name: "This PC".to_string(),
+        }
+    }
+}
 
 /// The server's shared state, carried through axum's `State` extractor.
 #[derive(Clone)]
 pub struct ServerState {
     /// The session manager every session route delegates to.
     pub sessions: Arc<SessionManager>,
+    /// The app-managed worker registry, shared with `SessionManager`.
+    pub workers: Arc<WorkerManager>,
+    /// The app-managed batching decorator, shared with `SessionManager`.
+    pub batched: Arc<BatchingPersistence>,
+    /// Serializes task dispatch for this server state. Clones share the lock, so the
+    /// running check, session start, and remote-link write cannot interleave with a
+    /// second dispatch on the same Target.
+    pub task_dispatch: Arc<tokio::sync::Mutex<()>>,
     /// The database the read routes (spaces, history, recency) query.
     pub db: Arc<Db>,
+    /// The local device identity used in remote Task links.
+    pub device: RemoteDeviceIdentity,
     /// The event sink the write routes need to hand to the manager (start,
     /// resume, config). The managed `Arc<dyn EventSink>` — the tee — so a
     /// remote action reaches the webview exactly like a local one.
@@ -117,6 +144,10 @@ pub fn router(state: ServerState) -> Router {
         .route("/remote/v1/sessions/close", post(close))
         .route("/remote/v1/sessions/compact", post(compact))
         .route("/remote/v1/sessions/config", post(config))
+        .route(
+            "/remote/v1/tasks/dispatch",
+            post(crate::lever::remote::task_dispatch::dispatch_task),
+        )
         .route("/remote/v1/permissions/{request_id}", post(permission))
         .route("/remote/v1/interactive/{request_id}", post(interactive))
         .route("/remote/v1/events", get(events))
@@ -572,7 +603,7 @@ async fn events(
 }
 
 /// The `controlEnabled` gate, polled by every handler.
-fn gate(state: &ServerState) -> bool {
+pub(crate) fn gate(state: &ServerState) -> bool {
     (state.control_enabled)()
 }
 
@@ -589,7 +620,7 @@ fn unauthorized(message: &str) -> axum::response::Response {
         .into_response()
 }
 
-fn forbidden() -> axum::response::Response {
+pub(crate) fn forbidden() -> axum::response::Response {
     (
         axum::http::StatusCode::FORBIDDEN,
         Json(json_error("control disabled")),
@@ -597,7 +628,7 @@ fn forbidden() -> axum::response::Response {
         .into_response()
 }
 
-fn bad_request(message: &str) -> axum::response::Response {
+pub(crate) fn bad_request(message: &str) -> axum::response::Response {
     (
         axum::http::StatusCode::BAD_REQUEST,
         Json(json_error(message)),
@@ -605,7 +636,7 @@ fn bad_request(message: &str) -> axum::response::Response {
         .into_response()
 }
 
-fn internal(message: &str) -> axum::response::Response {
+pub(crate) fn internal(message: &str) -> axum::response::Response {
     (
         axum::http::StatusCode::INTERNAL_SERVER_ERROR,
         Json(json_error(message)),
@@ -620,7 +651,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
-    use crate::lever::remote::events::RemoteEventFrame;
+    use crate::lever::remote::events::{RemoteEventBus, RemoteEventFrame, TeeEventSink};
     use crate::lever::remote::server_events;
     use crate::lever::store::LeverCredential;
 
@@ -637,14 +668,27 @@ mod tests {
     ) -> ServerState {
         let db = Arc::new(Db::open(&directory.join("archimedes.db")).expect("test db"));
         let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
-        let mut sessions = SessionManager::new(directory.to_path_buf());
-        sessions.attach_db(db.clone());
-        sessions.set_sink(sink.clone());
+        let bus = RemoteEventBus::new();
+        let tee: Arc<dyn EventSink> = Arc::new(TeeEventSink::new(sink, bus.clone()));
+        let batched = Arc::new(BatchingPersistence::new(db.clone()));
+        let persister = Arc::new(crate::agent::TranscriptPersister::new(batched.clone()));
+        let (sessions, workers) = crate::agent::SessionManagerBuilder::new(
+            directory.to_path_buf(),
+            db.clone(),
+            tee.clone(),
+            persister,
+        )
+        .with_batched(batched.clone())
+        .build();
         ServerState {
-            sessions: Arc::new(sessions),
+            sessions,
+            workers,
+            batched,
+            task_dispatch: Arc::new(tokio::sync::Mutex::new(())),
             db,
-            sink,
-            bus: RemoteEventBus::new(),
+            device: RemoteDeviceIdentity::default(),
+            sink: tee,
+            bus,
             tracker: DisconnectTracker::new(),
             verifier,
             tls_identity: None,

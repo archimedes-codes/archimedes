@@ -11,9 +11,10 @@ superseded-by:
 The authority table below historically described six `RecordKind` variants. The current sync
 corpus and deletion rollout are:
 
-- **Five kinds are synced:** `stage`, `task`, `task_artifact`, `workflow_action`, and
-  `workflow_edge`. The other three variants (`session`, `message`, `native_message`) are legacy
-  spellings retained for historical blob compatibility and are skipped by the sync apply path.
+- **Seven kinds are synced:** `stage`, `task`, `task_artifact`, `workflow_action`,
+  `workflow_edge`, `space_config`, and `remote_task_session`. The other three variants
+  (`session`, `message`, `native_message`) are legacy spellings retained for historical blob
+  compatibility and are skipped by the sync apply path.
 - **`lever_dirty.deleted` is a real migrated column.** `storage/db/lever_dirty.rs::init_schema`
   adds `deleted INTEGER NOT NULL DEFAULT 0` to existing databases when absent; fresh databases
   create it in `SCHEMA`.
@@ -184,6 +185,7 @@ than left to be inferred from a caller:
 | `task` | `tasks` | `space_path` | `id` (`tsk_<uuid>`) | the table has **no** `session_id`; `space_path` is what scopes a card, and `id` alone is not reconstructible by a second device without it |
 | `task_artifact` | `task_artifacts` | *(empty)* | `task_id`, `key` | **composite PK `(task_id, key)`**, and the table has **no separate scoping column** — `task_artifacts` is `(task_id, key, markdown, created_at, updated_at)`, so there is NO `space_path` for a subject to carry. Both key columns go in `component` and the `subject` is empty, which is the SAME reading `stage`'s row already takes |
 | `stage` | `stages` | *(empty)* | `space_path`, `slug` | **composite PK `(space_path, slug)`** — put both in `component` and leave `subject` empty |
+| `remote_task_session` | `remote_task_sessions` | *(empty)* | `task_id`, `device_id`, `session_id` | **composite PK `(task_id, device_id, session_id)`**. The link has no local `sessions` or `spaces` FK; its parent Task supplies the portable Space identity through `space_sync_key` in the payload. |
 
 The tables are read from `src-tauri/src/storage/db/mod.rs`'s `SCHEMA` batch (`sessions` :933,
 `messages` :976, `native_messages` :986, `stages` :1010, `tasks` :1032, `task_artifacts` :1080),

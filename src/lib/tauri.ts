@@ -647,11 +647,16 @@ export {
   remoteGetActiveTarget,
   remoteConnect,
   remoteDisconnect,
+  listRemoteTaskSessions,
+  dispatchTaskToRemote,
 } from "./tauri/commands/remote";
 export type {
   RemoteTargetSummary,
   RemoteTargetList,
   ActiveTargetInfo,
   RemoteTargetDisconnectedPayload,
+  RemoteTaskSession,
+  RemoteTaskDispatchErrorKind,
+  RemoteTaskDispatchError,
 } from "./tauri/commands/remote";
 export type { LeverSyncAppliedPayload } from "./tauri/events";

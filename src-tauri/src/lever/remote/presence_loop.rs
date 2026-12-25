@@ -26,6 +26,7 @@ use crate::lever::remote::auth::BearerVerifier;
 use crate::lever::remote::lan_addrs::LanEndpoint;
 use crate::lever::remote::permission::DisconnectTracker;
 use crate::lever::remote::server::{serve, ServerState};
+use crate::lever::remote::task_lifecycle;
 use crate::lever::store::{self, LeverCredential};
 
 /// How often the loop beats: 30 s.
@@ -102,6 +103,7 @@ struct RunningServer {
     tracker: DisconnectTracker,
     credential: LeverCredential,
     tls_pin: super::tls_identity::TlsPin,
+    lifecycle: tokio::task::JoinHandle<()>,
 }
 
 /// The loop body: poll configuration, start/stop the listener, and beat.
@@ -163,6 +165,15 @@ async fn run(
 
             if running.is_none() && tokio::time::Instant::now() >= next_start {
                 let mut next_state = state.clone();
+                let device = match current_device_identity(&credential).await {
+                    Ok(device) => device,
+                    Err(error) => {
+                        debuglog::log(&format!("lever remote: {error}"));
+                        next_start = tokio::time::Instant::now() + BEAT_INTERVAL;
+                        continue;
+                    }
+                };
+                next_state.device = device;
                 next_state.verifier = verifier.clone();
                 let gate_config_dir = config_dir.clone();
                 let gate_credential_dir = credential_dir.clone();
@@ -190,8 +201,14 @@ async fn run(
                         continue;
                     }
                 };
-                match serve(next_state, server_shutdown.clone()).await {
+                match serve(next_state.clone(), server_shutdown.clone()).await {
                     Ok((ep, handle)) => {
+                        let lifecycle = task_lifecycle::install(
+                            &next_state.bus,
+                            next_state.db.clone(),
+                            next_state.device.device_id.clone(),
+                            server_shutdown.clone(),
+                        );
                         *endpoint.lock().unwrap_or_else(|p| p.into_inner()) = Some(ep);
                         running = Some(RunningServer {
                             handle,
@@ -199,6 +216,7 @@ async fn run(
                             tracker,
                             credential: credential.clone(),
                             tls_pin,
+                            lifecycle,
                         });
                         debuglog::log("lever remote: presence beat started");
                     }
@@ -239,6 +257,27 @@ async fn run(
     debuglog::log("lever remote: presence loop shut down");
 }
 
+/// Read the Target's Lever device identity. `owner_hint` is the user id used for
+/// sync sealing, not the device id used by discovery and remote Task links.
+async fn current_device_identity(
+    credential: &LeverCredential,
+) -> Result<super::server::RemoteDeviceIdentity, String> {
+    let url = Url::parse(&credential.base_url)
+        .map_err(|error| format!("lever: bad base URL: {error}"))?;
+    let client = LeverClient::new(url, credential.token.clone());
+    let device = client
+        .current_device()
+        .await
+        .map_err(|error| format!("lever: could not read current device: {error}"))?;
+    let device_id = device
+        .id
+        .ok_or_else(|| "lever: current device answered without an id".to_string())?;
+    Ok(super::server::RemoteDeviceIdentity {
+        device_id,
+        device_name: device.name,
+    })
+}
+
 /// Whether a stored credential is usable to open the Target LAN surface.
 ///
 /// The pure `BearerVerifier::new` constructor remains available for tests that
@@ -258,6 +297,7 @@ async fn stop_server(
 ) {
     if let Some(current) = running.take() {
         current.shutdown.cancel();
+        current.lifecycle.abort();
         current.handle.abort();
         current.tracker.cancel_streams();
         *endpoint.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -366,7 +406,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::agent::{EventSink, SessionManager};
+    use crate::agent::EventSink;
     use crate::lever::remote::events::{RemoteEventBus, TeeEventSink};
     use crate::storage::Db;
 
@@ -467,12 +507,23 @@ mod tests {
         let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
         let bus = RemoteEventBus::new();
         let tee: Arc<dyn EventSink> = Arc::new(TeeEventSink::new(sink.clone(), bus.clone()));
-        let mut sessions = SessionManager::new(directory.to_path_buf());
-        sessions.attach_db(db.clone());
-        sessions.set_sink(tee.clone());
+        let batched = Arc::new(crate::storage::BatchingPersistence::new(db.clone()));
+        let persister = Arc::new(crate::agent::TranscriptPersister::new(batched.clone()));
+        let (sessions, workers) = crate::agent::SessionManagerBuilder::new(
+            directory.to_path_buf(),
+            db.clone(),
+            tee.clone(),
+            persister,
+        )
+        .with_batched(batched.clone())
+        .build();
         ServerState {
-            sessions: Arc::new(sessions),
+            sessions,
+            workers,
+            batched,
+            task_dispatch: Arc::new(tokio::sync::Mutex::new(())),
             db,
+            device: crate::lever::remote::server::RemoteDeviceIdentity::default(),
             sink: tee,
             bus,
             tracker: DisconnectTracker::new(),
@@ -524,6 +575,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn current_device_identity_uses_the_lever_device_not_the_owner() {
+        let lever = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/v1/devices/current"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "name": "Workstation B",
+                "created_at": "2026-12-01T00:00:00Z",
+                "last_used_at": null,
+                "owner_id": "owner-1",
+                "id": "device-b"
+            })))
+            .mount(&lever)
+            .await;
+        let identity = current_device_identity(&credential(&lever, "token"))
+            .await
+            .expect("device identity resolves");
+        assert_eq!(identity.device_id, "device-b");
+        assert_eq!(identity.device_name, "Workstation B");
+        lever.verify().await;
+    }
+
+    #[tokio::test]
     async fn credential_change_after_failed_beat_restarts_and_releases_cleanly() {
         let lever = wiremock::MockServer::start().await;
         let old = credential(&lever, "old-token");
@@ -535,6 +608,18 @@ mod tests {
         crate::config::write_settings(config.path(), &settings).expect("settings written");
         let path = store::credential_path_in(credentials.path());
         store::save(&path, &old).expect("old credential saved");
+
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/v1/devices/current"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                "name": "Test Workstation",
+                "created_at": "2026-12-01T00:00:00Z",
+                "last_used_at": null,
+                "owner_id": "owner-1",
+                "id": "device-test"
+            })))
+            .mount(&lever)
+            .await;
 
         wiremock::Mock::given(wiremock::matchers::method("POST"))
             .and(wiremock::matchers::path("/v1/control/beat"))

@@ -279,8 +279,7 @@ impl Db {
             |row| row.get(0),
         )?;
         conn.execute_batch(SCHEMA)?;
-        workflow_v2::init_schema(&conn)?;
-        lever_dirty::init_schema(&conn)?;
+        migrations::init_standalone_schemas(&conn)?;
         // A chain interrupted by a process restart: close every run still open.
         //
         // WHY THIS EXISTS. A `workflow_runs` row is OPENED by `Db::workflow_run_step`
@@ -1541,6 +1540,7 @@ mod lever_sync;
 mod messages;
 mod migrations;
 mod parent_link;
+pub(crate) mod remote_task_sessions;
 mod retention;
 mod rows;
 mod seams;

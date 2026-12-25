@@ -28,6 +28,7 @@ import {
   setStagePromptPrefix as setStagePromptPrefixCommand,
   setStageSkill as setStageSkillCommand,
   writeArtifact as writeArtifactCommand,
+  listRemoteTaskSessions as listRemoteTaskSessionsCommand,
   type Artifact,
   type ArtifactMeta,
   type AutoGuards,
@@ -35,8 +36,10 @@ import {
   type StageWithTasks,
   type TaskCardView,
   type TaskRow,
+  type RemoteTaskSession,
 } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
+import { mergeRemoteSessionRows } from "../lib/remoteTaskSessions";
 // THE READY FEED. A store→store edge, and the direction this repo already walks:
 // `sessions.ts` has called into `useInteractive`'s actions (`applyTodoUpdate`,
 // `applyTodoClear`, `seedCostFromRow`, `clearReady`) for the whole life of the ready
@@ -132,6 +135,10 @@ import { moveTaskVerb, type BoardSlice, type MoveTaskMode } from "./taskMove";
  *  interface. */
 interface BoardState extends BoardSlice {
   loading: boolean;
+  /** Remote task-session links, kept out of the frozen `TaskCardView` payload. */
+  remoteSessionsBySpace: Record<string, RemoteTaskSession[]>;
+  /** Rows returned by dispatch but not yet present in the local database. */
+  remoteSessionOverridesBySpace: Record<string, RemoteTaskSession[]>;
 
   /** Read one Space's board. Resolves either way — a rejection lands in `error`. */
   load: (spacePath: string) => Promise<void>;
@@ -769,7 +776,12 @@ const readBoard = async (
   const ticket = readyTicket();
   if (volume === "load") set({ loading: true, error: null });
   try {
-    const columns = await getBoardCommand(spacePath);
+    const [columns, remoteSessions] = await Promise.all([
+      getBoardCommand(spacePath),
+      listRemoteTaskSessionsCommand(spacePath).catch(
+        () => null as RemoteTaskSession[] | null,
+      ),
+    ]);
     if (epoch !== loadEpoch) return; // a newer read owns the store
     // The columns this read PUBLISHES, captured out of the `set` below so the ready
     // feed can read the same value the board painted. A `let` and not a re-derivation
@@ -792,8 +804,38 @@ const readBoard = async (
           ? columns
           : keepInFlightPositions(held, columns, inFlight);
       published = next;
+      const currentRemoteSessions = state.remoteSessionsBySpace[spacePath] ?? [];
+      const currentOverrides = state.remoteSessionOverridesBySpace[spacePath] ?? [];
+      const remainingOverrides =
+        remoteSessions === null
+          ? currentOverrides
+          : currentOverrides.filter((override) => {
+              const fetched = remoteSessions.find(
+                (row) =>
+                  row.taskId === override.taskId &&
+                  row.deviceId === override.deviceId &&
+                  row.sessionId === override.sessionId,
+              );
+              // The database wins at the same timestamp and whenever it is newer.
+              // Absence is not a tombstone signal from this list API: a dispatch row
+              // may simply not have reached the database yet. A failed read takes the
+              // null arm above and preserves the same overrides.
+              return fetched === undefined || fetched.updatedAt < override.updatedAt;
+            });
+      const merged = mergeRemoteSessionRows(
+        remoteSessions ?? currentRemoteSessions,
+        remainingOverrides,
+      );
       return {
         boardsBySpace: { ...state.boardsBySpace, [spacePath]: next },
+        remoteSessionsBySpace: {
+          ...state.remoteSessionsBySpace,
+          [spacePath]: merged,
+        },
+        remoteSessionOverridesBySpace: {
+          ...state.remoteSessionOverridesBySpace,
+          [spacePath]: remainingOverrides,
+        },
         // The quiet volume writes NOTHING else, so `loading` is absent from the
         // patch — zustand shallow-merges, and an absent key keeps its current value
         // AND its identity.
@@ -826,6 +868,8 @@ const readBoard = async (
 
 export const useTasks = create<BoardState>((set, get) => ({
   boardsBySpace: {},
+  remoteSessionsBySpace: {},
+  remoteSessionOverridesBySpace: {},
   boostNotes: {},
   boostErrors: {},
   loading: false,

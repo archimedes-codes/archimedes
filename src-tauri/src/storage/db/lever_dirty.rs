@@ -548,6 +548,42 @@ impl Db {
                     }
                 })?;
             }
+
+            let mut remote = tx.prepare(
+                "SELECT r.task_id, r.device_id, r.session_id
+                 FROM remote_task_sessions AS r
+                 JOIN tasks AS t ON t.id = r.task_id
+                 WHERE t.space_path = ?1 AND r.task_id = ?2",
+            )?;
+            let remote_sessions = remote
+                .query_map(params![space_path, &id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(remote);
+            for (task_id, device_id, session_id) in remote_sessions {
+                let raw = crate::lever::ids::record_id(
+                    RecordKind::RemoteTaskSession,
+                    &["", &task_id, &device_id, &session_id],
+                )
+                .map_err(|error| {
+                    DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+                })?;
+                Self::mark_dirty_in(
+                    &tx,
+                    &LeverMarker::in_space(&raw, RecordKind::RemoteTaskSession, space_path),
+                )
+                .map_err(|error| match error {
+                    BoardError::Sqlite(error) => DbError::Sqlite(error),
+                    other => {
+                        DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(other)))
+                    }
+                })?;
+            }
         }
 
         let mut action = tx.prepare("SELECT id FROM workflow_actions WHERE space_path = ?1")?;

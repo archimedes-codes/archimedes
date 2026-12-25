@@ -20,6 +20,8 @@ use crate::lever::ids::RecordIdParts;
 use crate::lever::schema::RecordKind;
 use crate::lever::sync::seal::CorpusRow;
 
+type SpaceConfigSyncRow = (String, Vec<(String, serde_json::Value)>);
+
 impl Db {
     /// Convert one local corpus row to its portable wire form. Explicit links are
     /// authoritative; real directories may have been linked automatically when the
@@ -43,15 +45,17 @@ impl Db {
             RecordKind::WorkflowAction | RecordKind::WorkflowEdge => {
                 row.cell_text("space_path").map(str::to_string)
             }
-            RecordKind::TaskArtifact => row.cell_text("task_id").and_then(|id| {
-                self.conn
-                    .lock()
-                    .expect("db mutex poisoned")
-                    .query_row("SELECT space_path FROM tasks WHERE id = ?1", [id], |r| {
-                        r.get::<_, String>(0)
-                    })
-                    .ok()
-            }),
+            RecordKind::TaskArtifact | RecordKind::RemoteTaskSession => {
+                row.cell_text("task_id").and_then(|id| {
+                    self.conn
+                        .lock()
+                        .expect("db mutex poisoned")
+                        .query_row("SELECT space_path FROM tasks WHERE id = ?1", [id], |r| {
+                            r.get::<_, String>(0)
+                        })
+                        .ok()
+                })
+            }
             RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage => None,
         };
         let sync_key = match explicit_key {
@@ -100,7 +104,7 @@ impl Db {
                 remove_cell(&mut cells, "space_path");
                 set_cell(&mut cells, "space_sync_key", sync_key.clone());
             }
-            RecordKind::TaskArtifact => {
+            RecordKind::TaskArtifact | RecordKind::RemoteTaskSession => {
                 set_cell(&mut cells, "space_sync_key", sync_key.clone());
             }
             RecordKind::SpaceConfig => {
@@ -160,7 +164,7 @@ impl Db {
         &self,
         after_path: Option<&str>,
         limit: i64,
-    ) -> Result<Vec<(String, Vec<(String, serde_json::Value)>)>, DbError> {
+    ) -> Result<Vec<SpaceConfigSyncRow>, DbError> {
         let page = super::lever_sync::clamp_page_rows(limit);
         let guard = self.conn.lock().expect("db mutex poisoned");
         let mut stmt = guard.prepare(
@@ -391,6 +395,15 @@ impl Db {
                 }
                 _ => return Ok(None),
             },
+            RecordKind::RemoteTaskSession => {
+                match (text("task_id"), text("device_id"), text("session_id")) {
+                    (Some(task), Some(device), Some(session)) => crate::lever::ids::record_id(
+                        kind,
+                        &["", task.as_str(), device.as_str(), session.as_str()],
+                    ),
+                    _ => return Ok(None),
+                }
+            }
             _ => return Ok(None),
         };
         built.map(Some).map_err(|error| {
@@ -407,17 +420,19 @@ impl Db {
         let record = self.local_record_id_for_cells(kind, cells)?;
         if let Some(record) = record {
             let space_path = match kind {
-                RecordKind::TaskArtifact => cell_text(cells, "task_id").and_then(|task| {
-                    self.conn
-                        .lock()
-                        .expect("db mutex poisoned")
-                        .query_row(
-                            "SELECT space_path FROM tasks WHERE id = ?1",
-                            [task],
-                            |row| row.get::<_, String>(0),
-                        )
-                        .ok()
-                }),
+                RecordKind::TaskArtifact | RecordKind::RemoteTaskSession => {
+                    cell_text(cells, "task_id").and_then(|task| {
+                        self.conn
+                            .lock()
+                            .expect("db mutex poisoned")
+                            .query_row(
+                                "SELECT space_path FROM tasks WHERE id = ?1",
+                                [task],
+                                |row| row.get::<_, String>(0),
+                            )
+                            .ok()
+                    })
+                }
                 RecordKind::WorkflowAction | RecordKind::WorkflowEdge => {
                     cell_text(cells, "space_path")
                 }

@@ -18,8 +18,18 @@ async fn disconnect_cancels_the_real_acp_permission_through_session_manager() {
     allow_router_requests(&lever).await;
     let directory = tempfile::tempdir().expect("ACP temp dir");
     let bus = RemoteEventBus::new();
-    let (sessions, session_id, db, sink, bus) = start_acp_session(directory.path(), bus).await;
-    let state = acp_router_state(&lever, directory.path(), sessions.clone(), db, sink, bus);
+    let (sessions, session_id, db, sink, bus, workers, batched) =
+        start_acp_session(directory.path(), bus).await;
+    let state = acp_router_state(
+        &lever,
+        directory.path(),
+        sessions.clone(),
+        db,
+        sink,
+        bus,
+        workers,
+        batched,
+    );
     let tracker = state.tracker.clone();
     let (base, client, server) = spawn_router(state).await;
 

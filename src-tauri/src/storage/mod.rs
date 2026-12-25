@@ -6,6 +6,8 @@ mod db;
 
 pub use batching::{BatchingPersistence, DEFAULT_FLUSH_INTERVAL};
 
+pub use db::remote_task_sessions::RemoteTaskSessionRow;
+
 pub use db::workflow_v2::{
     LoopStepVerdict, PullNextConfig, WorkflowActionInput, WorkflowActionRow, WorkflowEdgeInput,
     WorkflowEdgeRow, WorkflowGraphRow, WorkflowLoopRunRow, STOP_REASON_STOPPED,

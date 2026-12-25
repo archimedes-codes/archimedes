@@ -4,6 +4,8 @@ import { useTasks } from "./tasks";
 import {
   getBoard,
   setStagePosition,
+  listRemoteTaskSessions,
+  type RemoteTaskSession,
   type StageDto,
   type StageWithTasks,
   type TaskCardView,
@@ -65,6 +67,7 @@ vi.mock("../lib/tauri", async () => {
     // The WRAPPER names, not the snake_case commands — the store imports the
     // wrappers, and the real ones call `invoke`, which rejects in jsdom.
     getBoard: vi.fn(),
+    listRemoteTaskSessions: vi.fn(),
     setStagePosition: vi.fn(),
   };
 });
@@ -144,6 +147,8 @@ beforeEach(() => {
   resetStores();
   useTasks.getState().reset();
   vi.mocked(getBoard).mockReset();
+  vi.mocked(listRemoteTaskSessions).mockReset();
+  vi.mocked(listRemoteTaskSessions).mockResolvedValue([]);
   vi.mocked(setStagePosition).mockReset();
 });
 
@@ -319,6 +324,150 @@ describe("useTasks.refresh", () => {
 
     expect(cardCount()).toBe(2);
     expect(useTasks.getState().loading).toBe(false);
+  });
+
+  it("retires a dispatch override when the database catches up", async () => {
+    const returned: RemoteTaskSession = {
+      taskId: "t1",
+      deviceId: "device-b",
+      deviceName: "PC B",
+      sessionId: "arch_remote",
+      stageSlug: "backlog",
+      status: "running",
+      updatedAt: 1,
+    };
+    useTasks.setState({
+      remoteSessionsBySpace: { [SPACE]: [returned] },
+      remoteSessionOverridesBySpace: { [SPACE]: [returned] },
+    });
+    vi.mocked(getBoard).mockResolvedValue(BEFORE);
+    vi.mocked(listRemoteTaskSessions).mockResolvedValue([returned]);
+
+    await useTasks.getState().refresh(SPACE);
+
+    expect(useTasks.getState().remoteSessionOverridesBySpace[SPACE]).toEqual([]);
+    expect(useTasks.getState().remoteSessionsBySpace[SPACE]).toEqual([returned]);
+  });
+
+  it("keeps an override newer than the fetched database row", async () => {
+    const override: RemoteTaskSession = {
+      taskId: "t1",
+      deviceId: "device-b",
+      deviceName: "PC B",
+      sessionId: "arch_remote",
+      stageSlug: "backlog",
+      status: "running",
+      updatedAt: 2,
+    };
+    const fetched: RemoteTaskSession = { ...override, updatedAt: 1, status: "settled" };
+    useTasks.setState({
+      remoteSessionsBySpace: { [SPACE]: [override] },
+      remoteSessionOverridesBySpace: { [SPACE]: [override] },
+    });
+    vi.mocked(getBoard).mockResolvedValue(BEFORE);
+    vi.mocked(listRemoteTaskSessions).mockResolvedValue([fetched]);
+
+    await useTasks.getState().refresh(SPACE);
+
+    expect(useTasks.getState().remoteSessionOverridesBySpace[SPACE]).toEqual([override]);
+    expect(useTasks.getState().remoteSessionsBySpace[SPACE]).toEqual([override]);
+  });
+
+  it("drops an override when the fetched database row is newer", async () => {
+    const override: RemoteTaskSession = {
+      taskId: "t1",
+      deviceId: "device-b",
+      deviceName: "PC B",
+      sessionId: "arch_remote",
+      stageSlug: "backlog",
+      status: "running",
+      updatedAt: 1,
+    };
+    const fetched: RemoteTaskSession = {
+      ...override,
+      status: "settled",
+      updatedAt: 2,
+    };
+    useTasks.setState({
+      remoteSessionsBySpace: { [SPACE]: [override] },
+      remoteSessionOverridesBySpace: { [SPACE]: [override] },
+    });
+    vi.mocked(getBoard).mockResolvedValue(BEFORE);
+    vi.mocked(listRemoteTaskSessions).mockResolvedValue([fetched]);
+
+    await useTasks.getState().refresh(SPACE);
+
+    expect(useTasks.getState().remoteSessionOverridesBySpace[SPACE]).toEqual([]);
+    expect(useTasks.getState().remoteSessionsBySpace[SPACE]).toEqual([fetched]);
+  });
+
+  it("drops an override when the fetched row has the same timestamp", async () => {
+    const row: RemoteTaskSession = {
+      taskId: "t1",
+      deviceId: "device-b",
+      deviceName: "PC B",
+      sessionId: "arch_remote",
+      stageSlug: "backlog",
+      status: "running",
+      updatedAt: 1,
+    };
+    useTasks.setState({
+      remoteSessionsBySpace: { [SPACE]: [row] },
+      remoteSessionOverridesBySpace: { [SPACE]: [row] },
+    });
+    vi.mocked(getBoard).mockResolvedValue(BEFORE);
+    vi.mocked(listRemoteTaskSessions).mockResolvedValue([row]);
+
+    await useTasks.getState().refresh(SPACE);
+
+    expect(useTasks.getState().remoteSessionOverridesBySpace[SPACE]).toEqual([]);
+    expect(useTasks.getState().remoteSessionsBySpace[SPACE]).toEqual([row]);
+  });
+
+  it("keeps an override absent from a successful database read", async () => {
+    const existing: RemoteTaskSession = {
+      taskId: "t1",
+      deviceId: "device-b",
+      deviceName: "PC B",
+      sessionId: "arch_remote",
+      stageSlug: "backlog",
+      status: "running",
+      updatedAt: 1,
+    };
+    useTasks.setState({
+      remoteSessionsBySpace: { [SPACE]: [existing] },
+      remoteSessionOverridesBySpace: { [SPACE]: [existing] },
+    });
+    vi.mocked(getBoard).mockResolvedValue(BEFORE);
+    vi.mocked(listRemoteTaskSessions).mockResolvedValue([]);
+
+    await useTasks.getState().refresh(SPACE);
+
+    expect(useTasks.getState().remoteSessionOverridesBySpace[SPACE]).toEqual([existing]);
+    expect(useTasks.getState().remoteSessionsBySpace[SPACE]).toEqual([existing]);
+  });
+
+  it("preserves current remote rows when the remote-session read fails", async () => {
+    const existing: RemoteTaskSession = {
+      taskId: "t1",
+      deviceId: "device-b",
+      deviceName: "PC B",
+      sessionId: "arch_remote",
+      stageSlug: "backlog",
+      status: "running",
+      updatedAt: 1,
+    };
+    useTasks.setState({
+      remoteSessionsBySpace: { [SPACE]: [existing] },
+      remoteSessionOverridesBySpace: { [SPACE]: [existing] },
+    });
+    vi.mocked(getBoard).mockResolvedValue(BEFORE);
+    vi.mocked(listRemoteTaskSessions).mockRejectedValue(new Error("offline"));
+
+    await useTasks.getState().refresh(SPACE);
+
+    expect(useTasks.getState().remoteSessionsBySpace[SPACE]).toEqual([existing]);
+    expect(useTasks.getState().remoteSessionOverridesBySpace[SPACE]).toEqual([existing]);
   });
 
   it("calls the SAME command `load` calls, with the Space verbatim", async () => {

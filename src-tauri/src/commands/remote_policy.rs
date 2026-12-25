@@ -66,6 +66,8 @@ const LOCAL_DATA_COMMANDS: &[&str] = &[
     "get_artifact",
     "start_task_session",
     "set_task_tags",
+    "list_remote_task_sessions",
+    "dispatch_task_to_remote",
     // Workflows v2 graph, actions, loop runs, and workflow files.
     "get_workflow_graph",
     "upsert_workflow_edge",
@@ -239,6 +241,8 @@ mod tests {
             "get_artifact",
             "start_task_session",
             "set_task_tags",
+            "list_remote_task_sessions",
+            "dispatch_task_to_remote",
             "get_workflow_graph",
             "upsert_workflow_edge",
             "update_workflow_edge",

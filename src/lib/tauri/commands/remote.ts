@@ -27,7 +27,7 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
-
+import { describeIpcError } from "../../ipcError";
 
 // ---------------------------------------------------------------------------
 // DTO types (declared here — see the module header for why not `types.ts`)
@@ -116,6 +116,96 @@ export async function remoteConnect(
   return invoke("remote_connect", { deviceId, lanAddr });
 }
 
+
+export interface RemoteTaskSession {
+  taskId: string;
+  deviceId: string;
+  deviceName: string;
+  sessionId: string;
+  stageSlug: string | null;
+  status: "running" | "settled" | "closed" | "stalled" | string;
+  updatedAt: number;
+}
+
+/** Structured dispatch failures cross the controller as the target's error kind. */
+export type RemoteTaskDispatchErrorKind =
+  | "remote_space_unmapped"
+  | "remote_task_not_found"
+  | "remote_dispatch_error"
+  | string;
+
+export interface RemoteTaskDispatchError {
+  kind: RemoteTaskDispatchErrorKind;
+  message: string;
+}
+
+/** The controller may put the target's JSON envelope inside an Error message. */
+function parseDispatchError(error: unknown): RemoteTaskDispatchError | null {
+  if (typeof error === "string") {
+    const start = error.indexOf("{");
+    const end = error.lastIndexOf("}");
+    if (start < 0 || end <= start) return null;
+    try {
+      return parseDispatchError(JSON.parse(error.slice(start, end + 1)));
+    } catch {
+      return null;
+    }
+  }
+  if (error instanceof Error) {
+    const kind = (error as Error & { kind?: unknown }).kind;
+    const nested = parseDispatchError(error.message);
+    if (nested !== null) return nested;
+    return {
+      kind: typeof kind === "string" ? kind : "remote_dispatch_error",
+      message: error.message,
+    };
+  }
+  if (error === null || typeof error !== "object") return null;
+  const envelope = error as {
+    kind?: unknown;
+    message?: unknown;
+    error?: unknown;
+  };
+  if (typeof envelope.kind === "string" && typeof envelope.message === "string") {
+    return { kind: envelope.kind, message: envelope.message };
+  }
+  return envelope.error === undefined
+    ? null
+    : parseDispatchError(envelope.error);
+}
+
+/** List remote Task-session links for one Space. */
+export async function listRemoteTaskSessions(
+  spacePath: string,
+): Promise<RemoteTaskSession[]> {
+  return invoke<RemoteTaskSession[]>("list_remote_task_sessions", { spacePath });
+}
+
+/** Dispatch one Task to a selected remote Target using the existing pinned controller. */
+export async function dispatchTaskToRemote(
+  taskId: string,
+  deviceId: string,
+  stageSlug: string,
+  prompt: string,
+): Promise<RemoteTaskSession> {
+  try {
+    return await invoke<RemoteTaskSession>("dispatch_task_to_remote", {
+      taskId,
+      deviceId,
+      stageSlug,
+      prompt,
+    });
+  } catch (error) {
+    const parsed = parseDispatchError(error);
+    if (parsed !== null) {
+      const structured = new Error(parsed.message) as Error &
+        RemoteTaskDispatchError;
+      structured.kind = parsed.kind;
+      throw structured;
+    }
+    throw new Error(describeIpcError(error));
+  }
+}
 
 /** Disconnect from the remote target and reset to Local. */
 export async function remoteDisconnect(): Promise<void> {
