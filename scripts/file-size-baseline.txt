@@ -45,7 +45,6 @@
 835	src-tauri/src/storage/db/mod.rs
 812	crates/archimedes-codes-harness-worker/src/fixtures/worker.rs
 810	crates/archimedes-codes-harness-core/src/provider_auth/gcloud.rs
-797	src-tauri/src/commands/skill_remotes.rs
 792	src-tauri/src/storage/db/space_sync.rs
 789	crates/archimedes-codes-harness-core/src/provider_auth/budget.rs
 769	src-tauri/src/config/settings_types.rs
