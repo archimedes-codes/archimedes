@@ -2318,6 +2318,7 @@ export interface SkillRemoteDto {
   commit: string | null;
   installedSkills: string[];
   installedAgents: string[];
+  installedWorkflows: string[];
   installedAt: number;
   updatedAt: number;
 }

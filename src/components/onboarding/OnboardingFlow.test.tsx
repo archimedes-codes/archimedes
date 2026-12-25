@@ -214,7 +214,7 @@ describe("OnboardingFlow", () => {
     ).toBe(true);
   });
 
-  it("Step 4 starts a skills walkthrough chat in ~/.agents with $archimedes-skills-setup", async () => {
+  it("Step 4 offers the canonical workflows starter kit and starts a walkthrough chat in ~/.agents with $archimedes-skills-setup", async () => {
     const withProvider: AppSettings = {
       ...baseSettings,
       providers: [
@@ -234,8 +234,24 @@ describe("OnboardingFlow", () => {
 
     render(<OnboardingFlow onFinish={vi.fn()} />);
 
+    // Visible copy explicitly includes workflows and links the canonical repo.
+    expect(
+      screen.getByRole("heading", {
+        name: /skills, agents & workflows/i,
+      }),
+    ).toBeTruthy();
+    const kitLink = screen.getByRole("link", {
+      name: /github\.com\/archimedes-codes\/workflows/i,
+    });
+    expect(kitLink.getAttribute("href")).toBe(
+      "https://github.com/archimedes-codes/workflows.git",
+    );
+    expect(screen.queryByText(/archimedes-codes\/skills/)).toBeNull();
+
     fireEvent.click(
-      screen.getByRole("button", { name: /Start skills & agents walkthrough/i }),
+      screen.getByRole("button", {
+        name: /Start skills, agents & workflows walkthrough/i,
+      }),
     );
 
     await waitFor(() => {
