@@ -350,6 +350,52 @@ describe("SkillsSection", () => {
     expect(screen.getByText("$research")).toBeTruthy();
   });
 
+  it("keeps a late list failure visible after installs and a failed update-all", async () => {
+    let rejectInitialList: (reason: string) => void = () => {};
+    vi.mocked(listSkillRemotes).mockReturnValue(
+      new Promise((_, reject) => {
+        rejectInitialList = reject;
+      }),
+    );
+    vi.mocked(installSkillRemote)
+      .mockResolvedValueOnce(starterRemote)
+      .mockResolvedValueOnce(customRemote);
+
+    render(<GitRemotesCard mode="skills" />);
+
+    for (const url of [
+      "https://github.com/archimedes-codes/workflows.git",
+      "https://github.com/acme/team-skills.git",
+    ] as const) {
+      fireEvent.change(screen.getByLabelText("Git remote URL"), {
+        target: { value: url },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Install" }));
+      await waitFor(() =>
+        expect(installSkillRemote).toHaveBeenCalledWith(url, null),
+      );
+    }
+
+    rejectInitialList("registry unreadable");
+    await waitFor(() =>
+      expect(screen.getByText("Could not load Git remotes.")).toBeTruthy(),
+    );
+    expect(screen.getByTestId(`skill-remote-${starterRemote.id}`)).toBeTruthy();
+    expect(screen.getByTestId(`skill-remote-${customRemote.id}`)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Update all" })).toBeTruthy();
+
+    vi.mocked(updateSkillRemote)
+      .mockRejectedValueOnce("update failed")
+      .mockResolvedValueOnce({ ...customRemote, commit: "888bbbb" });
+    fireEvent.click(screen.getByRole("button", { name: "Update all" }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/update failed/)).toBeTruthy(),
+    );
+    expect(screen.getByText("Could not load Git remotes.")).toBeTruthy();
+    expect(screen.getByText("888bbbb")).toBeTruthy();
+  });
+
   it("includes workflow counts with correct singular/plural in remote summaries", async () => {
     const workflowRemote: SkillRemoteDto = {
       ...starterRemote,

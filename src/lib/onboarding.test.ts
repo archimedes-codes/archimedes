@@ -89,6 +89,16 @@ describe("onboarding data & built-in skills", () => {
     expect(body).toMatch(/never create symlinks/i);
   });
 
+  it("points workflow management to the Git remotes in Settings Skills or Agents", () => {
+    const { blocks } = splitMentionBlocks(buildSkillsWalkthroughPrompt());
+    const body = blocks[0]!.body;
+
+    expect(body).toContain("Settings → Skills");
+    expect(body).toContain("Settings → Agents");
+    expect(body).toContain("Git remotes");
+    expect(body).not.toContain("Settings → Workflows");
+  });
+
   it("formats the Step 5 space intro prompt so MessageBubble parses it as a Skill block", () => {
     const prompt = buildSpaceIntroPrompt("my-repo");
     const { text, blocks } = splitMentionBlocks(prompt);

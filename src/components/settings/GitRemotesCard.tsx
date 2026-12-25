@@ -255,7 +255,6 @@ export default function GitRemotesCard({
         setRemotes((prev) =>
           prev.map((item) => (item.id === updated.id ? updated : item)),
         );
-        setListFailed(false);
         updatedCount += 1;
       } catch (err) {
         failed.push(`${remote.name}: ${describeIpcError(err)}`);

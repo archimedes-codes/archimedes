@@ -153,7 +153,7 @@ Fetch the official default kit of skills, subagents, and workflow documents from
 3. **Walk the user through the kit**:
    - Present a crisp, scannable overview of the **Skills** (invoked with \`$skill-name\`), **Agents** (invoked with \`@agent-name\` or dispatched as subagents), and **Workflows** (documents stored under \`~/.agents/workflows/\`).
    - Highlight how the core workflow skills (\`$research\`, \`$specify\`, \`$implement\`, \`$trees-and-branches\`, \`$review\`, \`$finish\`, etc.) connect to Archimedes' **Default workflow** (\`Backlog → Research → Specify → Implement → Done → Archive\`).
-   - Mention that they can inspect or tweak agent models anytime in **Settings → Agents**, browse skills via the \`$\` picker in any chat, and manage installed workflows in **Settings → Workflows**.
+   - Mention that they can inspect or tweak agent models anytime in **Settings → Agents**, browse skills via the \`$\` picker in any chat, and manage installed skills, agents, and workflows through the **Git remotes** in **Settings → Skills** or **Settings → Agents**.
 4. Keep your tone welcoming, concise, and practical. Let the user know they can ask follow-up questions here or click **Continue** below to open their first Space.`;
 
 /**
