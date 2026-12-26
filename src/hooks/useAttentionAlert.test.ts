@@ -6,9 +6,11 @@ import { usePermissions } from "../store/permissions";
 import { useSessions } from "../store/sessions";
 import { useSettings } from "../store/settings";
 import { useSubagents } from "../store/subagents";
+import { useRemoteTarget } from "../store/remoteTarget";
 import {
   attentionArm,
   attentionDisarm,
+  leverNotify,
   type AppSettings,
   type SessionInfo,
 } from "../lib/tauri";
@@ -155,6 +157,11 @@ const addGate = (sessionId: string, requestId: string, source = "main") =>
     source,
   });
 
+const gateOpenAtMount = () => {
+  useSessions.setState({ sessions: [row("s1")], activeSessionId: "s1" });
+  addGate("s1", "g1");
+};
+
 /** The user answering an open gate (the store removes it; nothing re-delivers). */
 const answer = (sessionId: string, requestId: string) =>
   useInteractive.getState().removeRequest(sessionId, requestId);
@@ -214,6 +221,7 @@ beforeEach(() => {
     useSubagents.getState().dismiss(id);
   }
   useSettings.setState({ settings: settingsFixture(), loaded: true });
+  useRemoteTarget.setState(useRemoteTarget.getInitialState(), true);
   vi.clearAllMocks();
   ipc.length = 0;
 });
@@ -226,6 +234,43 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+describe("useAttentionAlert — Remote target isolation", () => {
+  it("resets target-local alert and notifier memory when entering Remote", async () => {
+    gateOpenAtMount();
+    const { rerender } = renderHook(() => useAttentionAlert());
+    await waitFor(() => expect(arm).toHaveBeenCalledTimes(1));
+
+    useRemoteTarget.setState({
+      activeTarget: { kind: "remote", deviceId: "dev-1", name: "Workstation" },
+    });
+    rerender({});
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(arm).toHaveBeenCalledTimes(1);
+    expect(disarm).toHaveBeenCalledTimes(2);
+
+    useRemoteTarget.setState(useRemoteTarget.getInitialState(), true);
+    rerender({});
+    await waitFor(() => expect(arm).toHaveBeenCalledTimes(2));
+  });
+
+  it("disarms without arming or sending lever notifications while Remote", async () => {
+    gateOpenAtMount();
+    useRemoteTarget.setState({
+      activeTarget: { kind: "remote", deviceId: "dev-1", name: "Workstation" },
+    });
+    renderHook(() => useAttentionAlert());
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(arm).not.toHaveBeenCalled();
+    expect(disarm).toHaveBeenCalled();
+    expect(vi.mocked(leverNotify)).not.toHaveBeenCalled();
+  });
+});
+
 describe("useAttentionAlert — the mount disarms the Supervisor", () => {
   /**
    * A page reload runs NO React cleanup (ADR 0039 states this outright), so the
@@ -236,11 +281,6 @@ describe("useAttentionAlert — the mount disarms the Supervisor", () => {
    * `attentionActivityStep` yields `none` and the user's own typing sends
    * nothing. Only a mount-time disarm can reach that orphan.
    */
-  const gateOpenAtMount = () => {
-    useSessions.setState({ sessions: [row("s1")], activeSessionId: "s1" });
-    addGate("s1", "g1");
-  };
-
   it("disarms at mount, and does it BEFORE the first arm", async () => {
     // The gate is ALREADY open at mount, so the first pass arms immediately —
     // which is what makes the ORDER the whole fix: a disarm that ran after that

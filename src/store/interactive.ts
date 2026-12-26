@@ -594,10 +594,18 @@ export const readyTicket = (): number => readyFence;
 
 /** Raise the fence: an optimistic withdrawal just happened, so no read that started
  *  before it may paint a bell. Called by BOTH optimistic writers, unconditionally —
- *  see [`readyFence`] for why even a withdrawal that deletes nothing raises it. */
-const raiseReadyFence = (): void => {
+ *  see [`readyFence`] for why even a withdrawal that deletes nothing raises it.
+ *
+ *  EXPORTED (not private) so the target-switch orchestration
+ *  (`store/remoteTarget.ts`) can raise the SAME fence from outside this module
+ *  without requiring a `sessionId`: every read that started before the switch
+ *  may not paint into the freshly reset stores. Exporting the raiser — not a
+ *  wrapper that re-derives the increment — keeps the fence's ONE spelling; a
+ *  second protocol here would let a reader sample a ticket the writer never
+ *  raised, which is exactly the bell-that-lies [`readyFence`] warns about. */
+export function raiseReadyFence(): void {
   readyFence += 1;
-};
+}
 
 export const useInteractive = create<InteractiveState>((set) => ({
   requests: {},

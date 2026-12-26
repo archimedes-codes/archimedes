@@ -27,6 +27,20 @@ import {
 } from "@/lib/tauri";
 
 const starterRemote: SkillRemoteDto = {
+  id: "archimedes-codes-workflows",
+  name: "archimedes-codes/workflows",
+  url: "https://github.com/archimedes-codes/workflows.git",
+  branch: null,
+  commit: "abc1234",
+  installedSkills: ["research", "specify", "implement"],
+  installedAgents: ["researcher.md"],
+  installedWorkflows: ["default", "research-deep-dive"],
+  installedAt: 1733180000000,
+  updatedAt: 1733180000000,
+};
+
+/** A legacy official-kit row (pre-migration) still pointing at `skills`. */
+const legacyStarterRemote: SkillRemoteDto = {
   id: "archimedes-codes-skills",
   name: "archimedes-codes/skills",
   url: "https://github.com/archimedes-codes/skills.git",
@@ -34,6 +48,7 @@ const starterRemote: SkillRemoteDto = {
   commit: "abc1234",
   installedSkills: ["research", "specify", "implement"],
   installedAgents: ["researcher.md"],
+  installedWorkflows: [],
   installedAt: 1733180000000,
   updatedAt: 1733180000000,
 };
@@ -46,6 +61,7 @@ const customRemote: SkillRemoteDto = {
   commit: "def5678",
   installedSkills: ["deploy"],
   installedAgents: [],
+  installedWorkflows: [],
   installedAt: 1733180000000,
   updatedAt: 1733180000000,
 };
@@ -98,7 +114,7 @@ describe("SkillsSection", () => {
     expect(screen.getByText("Deploy app")).toBeTruthy();
   });
 
-  it("offers one-click install for the official archimedes-codes/skills starter kit", async () => {
+  it("offers one-click install for the official archimedes-codes/workflows starter kit", async () => {
     vi.mocked(installSkillRemote).mockResolvedValue(starterRemote);
     vi.mocked(listSkills)
       .mockResolvedValueOnce([])
@@ -113,11 +129,11 @@ describe("SkillsSection", () => {
 
     await waitFor(() => {
       expect(installSkillRemote).toHaveBeenCalledWith(
-        "https://github.com/archimedes-codes/skills.git",
+        "https://github.com/archimedes-codes/workflows.git",
         null,
       );
       expect(
-        screen.getByTestId("skill-remote-archimedes-codes-skills"),
+        screen.getByTestId("skill-remote-archimedes-codes-workflows"),
       ).toBeTruthy();
     });
     // Quick-install banner hides once installed.
@@ -137,15 +153,15 @@ describe("SkillsSection", () => {
     render(<SkillsSection />);
     await waitFor(() =>
       expect(
-        screen.getByTestId("skill-remote-archimedes-codes-skills"),
+        screen.getByTestId("skill-remote-archimedes-codes-workflows"),
       ).toBeTruthy(),
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Update archimedes-codes/skills" }),
+      screen.getByRole("button", { name: "Update archimedes-codes/workflows" }),
     );
     await waitFor(() => {
-      expect(updateSkillRemote).toHaveBeenCalledWith("archimedes-codes-skills");
+      expect(updateSkillRemote).toHaveBeenCalledWith("archimedes-codes-workflows");
       expect(screen.getByText("999aaaa")).toBeTruthy();
     });
 
@@ -166,19 +182,19 @@ describe("SkillsSection", () => {
     render(<SkillsSection />);
     await waitFor(() =>
       expect(
-        screen.getByTestId("skill-remote-archimedes-codes-skills"),
+        screen.getByTestId("skill-remote-archimedes-codes-workflows"),
       ).toBeTruthy(),
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Remove archimedes-codes/skills" }),
+      screen.getByRole("button", { name: "Remove archimedes-codes/workflows" }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
 
     await waitFor(() => {
-      expect(removeSkillRemote).toHaveBeenCalledWith("archimedes-codes-skills");
+      expect(removeSkillRemote).toHaveBeenCalledWith("archimedes-codes-workflows");
       expect(
-        screen.queryByTestId("skill-remote-archimedes-codes-skills"),
+        screen.queryByTestId("skill-remote-archimedes-codes-workflows"),
       ).toBeNull();
     });
   });
@@ -215,5 +231,225 @@ describe("SkillsSection", () => {
       expect(screen.getByText("@researcher")).toBeTruthy();
       expect(onMutated).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("hides the quick-install banner when a legacy official kit row exists (URL identity, not display name)", async () => {
+    // The legacy row points at archimedes-codes/skills — an exact official
+    // identity — so the quick-install banner must NOT show even though the
+    // display name differs from the canonical one.
+    vi.mocked(listSkillRemotes).mockResolvedValue([legacyStarterRemote]);
+
+    render(<SkillsSection />);
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("skill-remote-archimedes-codes-skills"),
+      ).toBeTruthy(),
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Install starter kit" }),
+    ).toBeNull();
+  });
+
+  it("shows a visible conflict when both legacy and canonical official rows exist", async () => {
+    vi.mocked(listSkillRemotes).mockResolvedValue([
+      legacyStarterRemote,
+      starterRemote,
+    ]);
+
+    render(<SkillsSection />);
+    await waitFor(() =>
+      expect(screen.getByTestId("dual-official-kit-conflict")).toBeTruthy(),
+    );
+
+    // Both rows are still listed — no automatic merge/deletion in the UI.
+    expect(
+      screen.getByTestId("skill-remote-archimedes-codes-skills"),
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId("skill-remote-archimedes-codes-workflows"),
+    ).toBeTruthy();
+    // The quick-install banner stays hidden (the official kit is installed).
+    expect(
+      screen.queryByRole("button", { name: "Install starter kit" }),
+    ).toBeNull();
+  });
+
+  it("does not treat a fork or substring URL as the official kit", async () => {
+    const forkRemote: SkillRemoteDto = {
+      ...customRemote,
+      id: "my-fork-workflows",
+      name: "archimedes-codes/workflows",
+      url: "https://github.com/my-user/workflows-fork.git",
+    };
+    vi.mocked(listSkillRemotes).mockResolvedValue([forkRemote]);
+
+    render(<SkillsSection />);
+    await waitFor(() =>
+      expect(screen.getByTestId("skill-remote-my-fork-workflows")).toBeTruthy(),
+    );
+
+    // The fork is NOT the official kit — the quick-install banner shows.
+    expect(
+      screen.getByRole("button", { name: "Install starter kit" }),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("dual-official-kit-conflict")).toBeNull();
+  });
+
+  it("surfaces a genuine list error instead of showing an empty remote list", async () => {
+    vi.mocked(listSkillRemotes).mockRejectedValue("registry unreadable");
+
+    render(<SkillsSection />);
+    await waitFor(() =>
+      expect(screen.getByText("registry unreadable")).toBeTruthy(),
+    );
+
+    // No fake empty list, and the quick-install banner must NOT appear as
+    // though no remotes exist.
+    expect(screen.queryByTestId("skill-remote-archimedes-codes-workflows")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Install starter kit" }),
+    ).toBeNull();
+  });
+
+  it("clears a stale remote list failure after a successful install", async () => {
+    vi.mocked(listSkillRemotes).mockRejectedValueOnce("registry unreadable");
+    vi.mocked(installSkillRemote).mockResolvedValue(customRemote);
+    vi.mocked(listSkills)
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([discoveredResearch]);
+
+    render(<SkillsSection />);
+    await waitFor(() =>
+      expect(screen.getByText("Could not load Git remotes.")).toBeTruthy(),
+    );
+    expect(screen.getByText("registry unreadable")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Install starter kit" }),
+    ).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("Git remote URL"), {
+      target: { value: "acme/team-skills" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Install" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("skill-remote-acme-team-skills"),
+      ).toBeTruthy();
+      expect(screen.queryByText("Could not load Git remotes.")).toBeNull();
+      expect(screen.queryByText("registry unreadable")).toBeNull();
+    });
+    expect(screen.getByText("1 remote tracked")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain(
+      "Installed 1 skill from acme/team-skills.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Install starter kit" }),
+    ).toBeTruthy();
+    expect(screen.getByText("$research")).toBeTruthy();
+  });
+
+  it("keeps a late list failure visible after installs and a failed update-all", async () => {
+    let rejectInitialList: (reason: string) => void = () => {};
+    vi.mocked(listSkillRemotes).mockReturnValue(
+      new Promise((_, reject) => {
+        rejectInitialList = reject;
+      }),
+    );
+    vi.mocked(installSkillRemote)
+      .mockResolvedValueOnce(starterRemote)
+      .mockResolvedValueOnce(customRemote);
+
+    render(<GitRemotesCard mode="skills" />);
+
+    for (const url of [
+      "https://github.com/archimedes-codes/workflows.git",
+      "https://github.com/acme/team-skills.git",
+    ] as const) {
+      fireEvent.change(screen.getByLabelText("Git remote URL"), {
+        target: { value: url },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Install" }));
+      await waitFor(() =>
+        expect(installSkillRemote).toHaveBeenCalledWith(url, null),
+      );
+    }
+
+    rejectInitialList("registry unreadable");
+    await waitFor(() =>
+      expect(screen.getByText("Could not load Git remotes.")).toBeTruthy(),
+    );
+    expect(screen.getByTestId(`skill-remote-${starterRemote.id}`)).toBeTruthy();
+    expect(screen.getByTestId(`skill-remote-${customRemote.id}`)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Update all" })).toBeTruthy();
+
+    vi.mocked(updateSkillRemote)
+      .mockRejectedValueOnce("update failed")
+      .mockResolvedValueOnce({ ...customRemote, commit: "888bbbb" });
+    fireEvent.click(screen.getByRole("button", { name: "Update all" }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/update failed/)).toBeTruthy(),
+    );
+    expect(screen.getByText("Could not load Git remotes.")).toBeTruthy();
+    expect(screen.getByText("888bbbb")).toBeTruthy();
+  });
+
+  it("includes workflow counts with correct singular/plural in remote summaries", async () => {
+    const workflowRemote: SkillRemoteDto = {
+      ...starterRemote,
+      id: "acme-workflows",
+      name: "acme/workflows",
+      url: "https://github.com/acme/workflows.git",
+      installedSkills: [],
+      installedAgents: [],
+      installedWorkflows: ["default"],
+    };
+    const mixedRemote: SkillRemoteDto = {
+      ...starterRemote,
+      id: "acme-mixed",
+      name: "acme/mixed",
+      url: "https://github.com/acme/mixed.git",
+      installedSkills: ["deploy"],
+      installedAgents: [],
+      installedWorkflows: ["default", "research-deep-dive"],
+    };
+    const emptyRemote: SkillRemoteDto = {
+      ...starterRemote,
+      id: "acme-empty",
+      name: "acme/empty",
+      url: "https://github.com/acme/empty.git",
+      installedSkills: [],
+      installedAgents: [],
+      installedWorkflows: [],
+    };
+    vi.mocked(listSkillRemotes).mockResolvedValue([
+      workflowRemote,
+      mixedRemote,
+      emptyRemote,
+    ]);
+
+    render(<SkillsSection />);
+    await waitFor(() =>
+      expect(screen.getByTestId("skill-remote-acme-workflows")).toBeTruthy(),
+    );
+
+    const workflowsRow = screen
+      .getByTestId("skill-remote-acme-workflows")
+      .textContent;
+    expect(workflowsRow).toContain("1 workflow");
+    expect(workflowsRow).not.toContain("1 workflows");
+
+    const mixedRow = screen
+      .getByTestId("skill-remote-acme-mixed")
+      .textContent;
+    expect(mixedRow).toContain("1 skill");
+    expect(mixedRow).toContain("2 workflows");
+
+    const emptyRow = screen
+      .getByTestId("skill-remote-acme-empty")
+      .textContent;
+    expect(emptyRow).toContain("0 items");
   });
 });

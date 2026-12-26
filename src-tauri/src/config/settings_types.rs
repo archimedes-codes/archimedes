@@ -61,7 +61,7 @@ use archimedes_codes_harness::policy::{AccessPolicy, FilePolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{AgentOverrideFields, ProviderConfig, WebSettings};
+use super::{AgentOverrideFields, LeverSettings, ProviderConfig, WebSettings};
 
 /// Configuration for an external Agent Client Protocol (ACP) harness
 /// (e.g. Antigravity via `agy acp`, Claude Code, Codex, Pi).
@@ -117,12 +117,7 @@ pub struct FontSettings {
 fn default_font_size() -> u32 {
     14
 }
-
-fn default_chat_reads_policy() -> AccessPolicy {
-    AccessPolicy::Sandboxed
-}
-
-fn default_chat_writes_policy() -> AccessPolicy {
+fn default_sandboxed_policy() -> AccessPolicy {
     AccessPolicy::Sandboxed
 }
 
@@ -139,9 +134,9 @@ fn default_chat_shell_policy() -> AccessPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatFilePolicy {
-    #[serde(default = "default_chat_reads_policy")]
+    #[serde(default = "default_sandboxed_policy")]
     pub reads: AccessPolicy,
-    #[serde(default = "default_chat_writes_policy")]
+    #[serde(default = "default_sandboxed_policy")]
     pub writes: AccessPolicy,
     #[serde(default = "default_chat_shell_policy")]
     pub shell: AccessPolicy,
@@ -150,8 +145,8 @@ pub struct ChatFilePolicy {
 impl Default for ChatFilePolicy {
     fn default() -> Self {
         Self {
-            reads: default_chat_reads_policy(),
-            writes: default_chat_writes_policy(),
+            reads: default_sandboxed_policy(),
+            writes: default_sandboxed_policy(),
             shell: default_chat_shell_policy(),
         }
     }
@@ -796,55 +791,6 @@ pub struct Settings {
     /// count mismatch.
     #[serde(default)]
     pub lever: LeverSettings,
-}
-
-/// The lever client's sync preferences — the sub-document that travels.
-///
-/// THREE FLAGS AND NOTHING ELSE, on purpose: the payload a second device receives
-/// is decided here, and "which model did I pick" is not part of syncing a client.
-/// See [`Settings::lever`] for why the whole `Settings` struct is not the payload.
-///
-/// ⚠ **`enabled: false` IS THE SHIPPING DEFAULT AND IT IS THE PROPERTY THIS WHOLE
-/// FEATURE RESTS ON.** The integration sends the user's state to a server THEY
-/// configured, so it is opt-in: a fresh install has never heard of lever, holds no
-/// device credential, and must send NOTHING until a person pairs and then turns it
-/// on. `lever::sync_loop`'s first act on every tick is to read this flag, so `false`
-/// means no request leaves the process at all — not "a request that does nothing".
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LeverSettings {
-    /// Whether the client syncs at all. **`false` on a fresh install** — see the
-    /// struct's doc.
-    #[serde(default)]
-    pub enabled: bool,
-    /// Notify on this device when another device asks a question (lever's
-    /// notification route). Opt-in per flag, so a person who wants the corpus but
-    /// not the pings can say so.
-    #[serde(default)]
-    pub notify_questions: bool,
-    /// Notify on this device when another device finishes a session. Same argument.
-    #[serde(default)]
-    pub notify_finished: bool,
-}
-
-/// HAND-WRITTEN (do NOT `#[derive(Default)]`).
-///
-/// A derived `Default` on this struct would happen to give `enabled: false` today,
-/// because `bool`'s own default is `false` — and that is EXACTLY why it must not be
-/// used: the value would be an artefact of field order rather than a decision, it
-/// would look correct, and reordering the three fields (or inserting a non-`bool`
-/// first) would change what a fresh install ships with NO compile error and NO
-/// reddened test. `enabled: false` is the property that keeps the whole integration
-/// opt-in on a fresh install, so it is stated as a literal here where it can be
-/// read and changed by someone who means to.
-impl Default for LeverSettings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            notify_questions: false,
-            notify_finished: false,
-        }
-    }
 }
 
 impl Settings {
@@ -1527,10 +1473,15 @@ mod tests {
         assert!(!lever.enabled, "the lever integration is opt-in");
         assert!(!lever.notify_questions);
         assert!(!lever.notify_finished);
+        assert!(
+            !lever.control_enabled,
+            "the control plane is a second opt-in"
+        );
         // The field on the document reads the same `false`: the hand-written
         // `impl Default for Settings` must reach `LeverSettings::default()` and not
         // a hand-rolled `LeverSettings { enabled: true, … }`.
         assert!(!Settings::default().lever.enabled);
+        assert!(!Settings::default().lever.control_enabled);
     }
 
     /// A pre-feature file — no `lever` key at all — parses to OFF, and the key is
@@ -1546,18 +1497,24 @@ mod tests {
                 enabled: true,
                 notify_questions: false,
                 notify_finished: true,
+                control_enabled: true,
             },
             ..Settings::default()
         };
         let json = serde_json::to_string(&on).unwrap();
         assert!(json.contains("\"lever\""), "missing key in {json}");
         assert!(
-            json.contains("\"enabled\":true") && json.contains("\"notifyFinished\":true"),
+            json.contains("\"enabled\":true")
+                && json.contains("\"notifyFinished\":true")
+                && json.contains("\"controlEnabled\":true"),
             "the sub-document must serialize camelCase: {json}"
         );
         // ⚠ Only the sub-document is here — this is the "only the `lever` sub-document
         // syncs" claim read from the SERIALIZED shape, and it is what makes the
         // projection in `lever/settings.rs` a projection rather than a passthrough.
+        // `controlEnabled` is part of the LOCAL document (it round-trips through
+        // `settings.json`) but is NOT part of the synced projection — the projection
+        // pin lives in `lever/settings.rs`'s own tests.
         let document: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(
             document["lever"],
@@ -1565,10 +1522,28 @@ mod tests {
                 "enabled": true,
                 "notifyQuestions": false,
                 "notifyFinished": true,
+                "controlEnabled": true,
             }),
-            "the synced sub-document is exactly these three keys"
+            "the local sub-document is exactly these four keys"
         );
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, on);
+    }
+
+    /// A pre-`controlEnabled` file — a `lever` sub-document carrying only the three
+    /// synced flags — parses with the control plane OFF. The field is
+    /// `#[serde(default)]`, so an older `settings.json` never turns the control
+    /// plane on under an upgrade.
+    #[test]
+    fn a_lever_document_without_control_enabled_parses_to_control_off() {
+        let legacy: Settings = serde_json::from_str(
+            r#"{ "lever": { "enabled": true, "notifyQuestions": false, "notifyFinished": true } }"#,
+        )
+        .unwrap();
+        assert!(legacy.lever.enabled);
+        assert!(
+            !legacy.lever.control_enabled,
+            "a pre-field document keeps the control plane off"
+        );
     }
 }

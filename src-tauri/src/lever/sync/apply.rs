@@ -66,6 +66,7 @@ pub(super) const fn is_synced_kind(kind: RecordKind) -> bool {
             | RecordKind::Task
             | RecordKind::TaskArtifact
             | RecordKind::SpaceConfig
+            | RecordKind::RemoteTaskSession
     )
 }
 
@@ -542,13 +543,14 @@ pub fn apply_pulled_version_checked(
 /// reads `workflow_edges`, so the edges must land before any later read of the
 /// mirrored `stages` columns; and a `task_artifact` keys on a `task_id` that must
 /// exist, so `Task` precedes `TaskArtifact`.
-const KIND_ORDER: [RecordKind; 6] = [
+const KIND_ORDER: [RecordKind; 7] = [
     RecordKind::SpaceConfig,
     RecordKind::Stage,
     RecordKind::WorkflowAction,
     RecordKind::WorkflowEdge,
     RecordKind::Task,
     RecordKind::TaskArtifact,
+    RecordKind::RemoteTaskSession,
 ];
 
 /// One record that came off the wire and opened.
@@ -600,6 +602,9 @@ fn resolve_local_space(
     record_id: &str,
     cells: &[(String, serde_json::Value)],
 ) -> Result<Option<Vec<(String, serde_json::Value)>>, crate::storage::DbError> {
+    if kind == RecordKind::RemoteTaskSession {
+        return db.local_remote_task_session_cells(cells);
+    }
     let payload_key = cells
         .iter()
         .find(|(name, _)| name == "space_sync_key")
@@ -684,14 +689,11 @@ fn open_sealed(
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     if deleted {
-        let cells = match opened.row.as_object() {
-            Some(map) => Some(
-                map.iter()
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect(),
-            ),
-            None => None,
-        };
+        let cells = opened.row.as_object().map(|map| {
+            map.iter()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect()
+        });
         return Ok(Opened::Tombstone(opened.kind, cells));
     }
     let cells = match opened.row.as_object() {
@@ -729,6 +731,9 @@ fn land(db: &Db, row: &OpenedRecord) -> Result<ApplyWrite, SyncError> {
             .apply_task_artifact(&row.cells, row.updated_at)
             .map_err(SyncError::from),
         RecordKind::SpaceConfig => db.apply_space_config(&row.cells).map_err(SyncError::from),
+        RecordKind::RemoteTaskSession => db
+            .apply_remote_task_session(&row.cells, row.updated_at)
+            .map_err(SyncError::from),
         // LEGACY KINDS ARE UNREACHABLE HERE: `apply_pulled` skips them through
         // `is_synced_kind` before they enter `opened`. Answered rather than
         // ignored, because a new arm that silently counted as "written" would be

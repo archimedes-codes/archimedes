@@ -17,6 +17,7 @@ import { useScratchpad } from "../store/scratchpad";
 import { useDrafts } from "../store/drafts";
 import { useSidePane } from "../store/sidePane";
 import { useUnseenFinished } from "../store/unseenFinished";
+import { resetRemoteTasks, useRemoteTasks } from "../store/remoteTasks";
 import { setNewSpaceDialogOpen } from "../lib/newSpaceDialogState";
 import type { StoreApi } from "zustand";
 
@@ -108,6 +109,7 @@ const ALL_STORES: readonly StoreApi<unknown>[] = [
   useDrafts,
   useSidePane,
   useUnseenFinished,
+  useRemoteTasks,
 ];
 
 /**
@@ -120,6 +122,7 @@ const ALL_STORES: readonly StoreApi<unknown>[] = [
  * actions ride along in that same object, so they stay callable afterwards.
  */
 export function resetStores(): void {
+  resetRemoteTasks();
   for (const store of ALL_STORES) {
     store.setState(store.getInitialState(), true);
   }

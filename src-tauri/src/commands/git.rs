@@ -38,53 +38,85 @@ fn run_git(dir: &Path, args: &[&str]) -> Option<String> {
 /// Convert the common Git remote spellings into one stable, credential-free
 /// identity. The path is case-preserved except for the host comparison used by
 /// Git hosts; the caller lowercases the complete key so differently-cased clone
-/// URLs still meet on another PC.
+/// URLs still meet on another PC. The scheme determines the default port: SSH
+/// (`git@`, `ssh://`, `git+ssh://`) defaults to 22, HTTP to 80, HTTPS to 443.
+/// An explicitly spelled DEFAULT port is equivalent to an omitted one, but a
+/// NON-DEFAULT port is part of the identity and is preserved so distinct
+/// endpoints never collide.
 pub fn normalize_git_remote(raw: &str) -> Option<String> {
     let raw = raw.trim();
-    let (host, path) = if let Some(rest) = raw.strip_prefix("git@") {
+    let (host, port, path, default_port) = if let Some(rest) = raw.strip_prefix("git@") {
+        // scp-like spelling: `git@host:path` — a colon here is the path
+        // separator, never a port. An IPv6 host is not supported here (the
+        // scp grammar cannot spell one unambiguously).
         let (host, path) = rest.split_once(':')?;
-        (host, path)
+        (host, None, path, 22)
     } else if let Some(rest) = raw
         .strip_prefix("ssh://")
         .or_else(|| raw.strip_prefix("git+ssh://"))
     {
-        let authority_end = rest.find('/')?;
-        let authority = &rest[..authority_end];
-        let host = authority
-            .rsplit_once('@')
-            .map_or(authority, |(_, host)| host)
-            .split(':')
-            .next()?;
-        (host, &rest[authority_end + 1..])
+        let (authority, path) = split_authority(rest)?;
+        let (host, port) = split_host_port(authority)?;
+        (host, port, path, 22)
     } else {
-        let rest = raw
-            .strip_prefix("https://")
-            .or_else(|| raw.strip_prefix("http://"))?;
-        let authority_end = rest.find('/')?;
-        let authority = &rest[..authority_end];
-        let host = authority
-            .rsplit_once('@')
-            .map_or(authority, |(_, host)| host)
-            .split(':')
-            .next()?;
-        (host, &rest[authority_end + 1..])
+        let (scheme, rest) = if let Some(rest) = raw.strip_prefix("https://") {
+            ("https", rest)
+        } else {
+            let rest = raw.strip_prefix("http://")?;
+            ("http", rest)
+        };
+        let (authority, path) = split_authority(rest)?;
+        let (host, port) = split_host_port(authority)?;
+        let default_port = if scheme == "https" { 443 } else { 80 };
+        (host, port, path, default_port)
     };
     if host.is_empty() || path.is_empty() {
         return None;
     }
+    // An omitted port and the scheme's default port are the same endpoint;
+    // anything else stays in the key so distinct non-default ports never merge.
+    let port = match port {
+        Some(port) if port != default_port => Some(port),
+        _ => None,
+    };
     let path = path.trim_end_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
-    let key = format!(
-        "git:{}/{}",
-        host.to_ascii_lowercase(),
-        path.to_ascii_lowercase()
-    );
+    let authority = match port {
+        Some(port) => format!("{}:{port}", host.to_ascii_lowercase()),
+        None => host.to_ascii_lowercase(),
+    };
+    let key = format!("git:{}/{}", authority, path.to_ascii_lowercase());
     if key.len() <= 120 {
         Some(key)
     } else {
         let digest = Sha256::digest(key.as_bytes());
         Some(format!("git:sha256:{}", &format!("{digest:x}")[..32]))
     }
+}
+
+/// Split `scheme://authority/path` into the authority and the path. The path
+/// starts at the first `/` after the authority; a URL with no path is invalid.
+fn split_authority(rest: &str) -> Option<(&str, &str)> {
+    let authority_end = rest.find('/')?;
+    Some((&rest[..authority_end], &rest[authority_end + 1..]))
+}
+
+/// Split an authority into `host` and an optional numeric port, dropping any
+/// `user@` credential prefix. A trailing colon with no digits is not a port.
+fn split_host_port(authority: &str) -> Option<(&str, Option<u16>)> {
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let (host, port) = match host.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+            (host, port.parse::<u16>().ok())
+        }
+        _ => (host, None),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, port))
 }
 
 /// Derive a portable key for a checkout. Primary clones share a normalized
@@ -312,6 +344,57 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn default_ports_are_equivalent_to_omitted_ports() {
+        // SSH default 22, HTTP default 80, HTTPS default 443: an explicitly
+        // spelled default port normalizes to the same key as no port at all.
+        let expected = "git:github.com/archimedes-codes/archimedes";
+        for raw in [
+            "ssh://git@github.com:22/archimedes-codes/archimedes.git",
+            "git+ssh://git@github.com:22/archimedes-codes/archimedes.git",
+            "http://github.com:80/archimedes-codes/archimedes.git",
+            "https://github.com:443/archimedes-codes/archimedes.git",
+            "https://user@github.com:443/archimedes-codes/archimedes.git",
+        ] {
+            assert_eq!(
+                normalize_git_remote(raw).as_deref(),
+                Some(expected),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_default_ports_are_preserved_and_never_collide() {
+        // A non-default port is part of the identity: two clones reached through
+        // different non-default ports must NOT share a portable Space key.
+        assert_eq!(
+            normalize_git_remote("ssh://git@github.com:2222/archimedes-codes/archimedes.git")
+                .as_deref(),
+            Some("git:github.com:2222/archimedes-codes/archimedes")
+        );
+        assert_eq!(
+            normalize_git_remote("https://github.com:8443/archimedes-codes/archimedes.git")
+                .as_deref(),
+            Some("git:github.com:8443/archimedes-codes/archimedes")
+        );
+        assert_eq!(
+            normalize_git_remote("http://github.com:8080/archimedes-codes/archimedes.git")
+                .as_deref(),
+            Some("git:github.com:8080/archimedes-codes/archimedes")
+        );
+        let default = normalize_git_remote("ssh://git@github.com/archimedes-codes/archimedes.git");
+        let other =
+            normalize_git_remote("ssh://git@github.com:2222/archimedes-codes/archimedes.git");
+        assert_ne!(default, other, "distinct ports must not normalize together");
+        // The scp-like spelling has no port grammar: `git@host:2222/x` names a
+        // PATH beginning with `2222/`, not a port.
+        assert_eq!(
+            normalize_git_remote("git@github.com:2222/archimedes.git").as_deref(),
+            Some("git:github.com/2222/archimedes")
+        );
     }
 
     #[test]

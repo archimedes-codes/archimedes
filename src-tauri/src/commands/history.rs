@@ -25,12 +25,13 @@ use tauri::State;
 use crate::agent::errors::HistoryError;
 use crate::agent::worker::manager::WorkerManager;
 use crate::agent::{SessionError, SessionInfo, SessionManager};
+use crate::lever::remote::controller::ActiveTargetState;
 use crate::storage::{
     apply_tenant_exclusions, fold_cwd_exclusions, BatchingPersistence, Db, DbError, MessageRow,
     SessionRecency, TenantFilter,
 };
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryPage {
     pub rows: Vec<MessageRow>,
@@ -60,8 +61,19 @@ pub struct HistoryPage {
 #[tauri::command]
 pub async fn list_sessions(
     state: State<'_, Arc<SessionManager>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     include_archived: Option<bool>,
 ) -> Result<Vec<SessionInfo>, SessionError> {
+    if let Some(controller) = active.controller() {
+        let include = include_archived.unwrap_or(false);
+        let path = if include {
+            "/remote/v1/sessions?includeArchived=true"
+        } else {
+            "/remote/v1/sessions"
+        };
+        let value = controller.get_json(path).await.map_err(SessionError::Io)?;
+        return serde_json::from_value(value).map_err(|e| SessionError::Io(e.to_string()));
+    }
     // Zero-cost direct return: the manager already answers with `SessionError`,
     // so this command carries its own family's wire error and needs no mapping
     // and no wrapper type. The error type is chosen by the WIRE, not by the
@@ -163,10 +175,27 @@ pub(crate) async fn load_history_core(
 #[tauri::command]
 pub async fn load_history(
     state: State<'_, Arc<Db>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     session_id: String,
     limit: Option<u32>,
     before_id: Option<i64>,
 ) -> Result<HistoryPage, HistoryError> {
+    if let Some(controller) = active.controller() {
+        let mut path = format!("/remote/v1/sessions/{session_id}/history");
+        let mut query = Vec::new();
+        if let Some(l) = limit {
+            query.push(format!("limit={l}"));
+        }
+        if let Some(b) = before_id {
+            query.push(format!("before_id={b}"));
+        }
+        if !query.is_empty() {
+            path.push('?');
+            path.push_str(&query.join("&"));
+        }
+        let value = controller.get_json(&path).await.map_err(HistoryError::Io)?;
+        return serde_json::from_value(value).map_err(|e| HistoryError::Json(e.to_string()));
+    }
     // A thin unwrap + delegate: everything the wire answers is decided by
     // `load_history_core`, which the in-file tests call directly.
     load_history_core(state.inner().clone(), session_id, limit, before_id).await
@@ -181,6 +210,7 @@ pub async fn load_history(
 pub async fn set_session_archived(
     state: State<'_, Arc<Db>>,
     batched: State<'_, Arc<BatchingPersistence>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     // The crate's `test_*`-named accessor, deliberately NOT `#[cfg(test)]`-gated
     // for exactly this kind of consumer. It is the only public per-session
     // liveness predicate that needs no edit inside `agent/session/`: `SessionState`'s
@@ -192,6 +222,9 @@ pub async fn set_session_archived(
     session_id: String,
     archived: bool,
 ) -> Result<bool, HistoryError> {
+    active
+        .ensure_local("set_session_archived")
+        .map_err(HistoryError::Io)?;
     set_session_archived_core(
         state.inner().as_ref(),
         batched.inner().as_ref(),
@@ -277,8 +310,12 @@ pub(crate) fn set_session_archived_core(
 pub async fn delete_session(
     state: State<'_, Arc<Db>>,
     batched: State<'_, Arc<BatchingPersistence>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     session_id: String,
 ) -> Result<(), HistoryError> {
+    active
+        .ensure_local("delete_session")
+        .map_err(HistoryError::Io)?;
     delete_session_core(
         state.inner().as_ref(),
         batched.inner().as_ref(),
@@ -333,7 +370,15 @@ pub(crate) fn delete_session_core(
 pub async fn session_recency(
     state: State<'_, Arc<Db>>,
     sessions: State<'_, Arc<SessionManager>>,
+    active: State<'_, Arc<ActiveTargetState>>,
 ) -> Result<Vec<SessionRecency>, HistoryError> {
+    if let Some(controller) = active.controller() {
+        let value = controller
+            .get_json("/remote/v1/sessions/recency")
+            .await
+            .map_err(HistoryError::Io)?;
+        return serde_json::from_value(value).map_err(|e| HistoryError::Json(e.to_string()));
+    }
     // The two private workspaces' locations live on the `SessionManager`, which is
     // the one object the app hands the data directory to (`lib.rs` passes the SAME
     // `app_data_dir` to `with_chat_workspace` it passes to `Db::open`'s parent, and
@@ -491,8 +536,12 @@ pub(crate) fn session_recency_rows_filtered(
 #[tauri::command]
 pub async fn reorder_sessions(
     state: State<'_, Arc<Db>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     ids: Vec<String>,
 ) -> Result<(), HistoryError> {
+    active
+        .ensure_local("reorder_sessions")
+        .map_err(HistoryError::Io)?;
     reorder_session_rows(&state, &ids).map_err(HistoryError::from)
 }
 

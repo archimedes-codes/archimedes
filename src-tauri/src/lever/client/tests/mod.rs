@@ -25,6 +25,7 @@
 //! `the_task_card_view_wire_keys_are_frozen` in `storage/db/tests/rows.rs` rather
 //! than in its former `board.rs` home.
 
+mod control;
 mod http;
 mod support;
 mod types;

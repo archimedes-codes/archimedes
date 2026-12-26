@@ -907,6 +907,7 @@ fn nothing_in_db_open_prunes_vacuums_or_touches_the_marker_and_no_constant_lives
     for forbidden in [
         "prune_closed_subagent_transcripts",
         "vacuum_if_freelist_over",
+        "checkpoint_wal_if_over",
         "retention_schema_version",
         "set_retention_schema_version",
     ] {
@@ -972,5 +973,47 @@ fn nothing_in_db_open_prunes_vacuums_or_touches_the_marker_and_no_constant_lives
         "the walk read {walked} files under {} — it must cover the whole \
          `storage/` tree for the two asserts above to mean anything",
         storage.display()
+    );
+}
+
+#[test]
+fn checkpoint_wal_if_over_declines_below_threshold_and_truncates_when_over() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("t.db");
+    let db = Db::open(&path).expect("db opens");
+    db.record_session(&subagent_on("c1")).expect("record c1");
+    seed_rows(&db, "c1", 20);
+
+    let wal = crate::storage::db::retention::wal_path_for(&path);
+    let before = std::fs::metadata(&wal)
+        .expect("wal exists after writes")
+        .len();
+    assert!(before > 0, "premise: writes populate the -wal file");
+
+    assert!(
+        !db.checkpoint_wal_if_over(1 << 40)
+            .expect("declined, not errored"),
+        "a 1 TiB threshold must decline without checkpointing"
+    );
+    assert_eq!(
+        std::fs::metadata(&wal).expect("wal still exists").len(),
+        before,
+        "a declined checkpoint must leave the -wal file untouched"
+    );
+
+    assert!(
+        db.checkpoint_wal_if_over(0)
+            .expect("checkpoint should succeed"),
+        "threshold 0 on a non-empty -wal must run wal_checkpoint(TRUNCATE)"
+    );
+    assert_eq!(
+        std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0),
+        0,
+        "TRUNCATE checkpoint must shrink the -wal file back to 0 bytes"
+    );
+    // Data remains readable after truncation.
+    assert!(
+        !db.messages_for("c1").expect("messages readable").is_empty(),
+        "rows must remain readable after WAL truncation"
     );
 }

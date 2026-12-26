@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -63,6 +63,15 @@ impl ManagerState {
         self.drives.lock().unwrap_or_else(|p| p.into_inner()).len()
     }
 
+    pub(crate) fn active_drive_parent_ids(&self) -> HashSet<String> {
+        self.drives
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .map(|d| d.parent_session_id.clone())
+            .collect()
+    }
+
     pub(crate) fn is_worker_attached(&self, session_id: &str) -> bool {
         self.workers
             .lock()
@@ -87,6 +96,21 @@ impl ManagerState {
             .unwrap_or_else(|p| p.into_inner())
             .get(session_id)
             .and_then(|d| d.handle.clone())
+    }
+
+    /// Whether a registered main-session Worker is genuinely running. Crash and
+    /// expected-exit paths deliberately retain registry entries, so presence in
+    /// the map is not liveness. Reaping is not live either: its process is being
+    /// torn down and a new dispatch must not be blocked by that entry.
+    pub(crate) async fn is_worker_running(&self, session_id: &str) -> bool {
+        let handle = {
+            let map = self.workers.lock().unwrap_or_else(|p| p.into_inner());
+            match map.get(session_id) {
+                Some(entry) if !entry.reaping => entry.handle.clone(),
+                _ => return false,
+            }
+        };
+        handle.is_running().await
     }
 
     pub(crate) fn detach_worker(&self, session_id: &str) -> Option<WorkerHandle> {

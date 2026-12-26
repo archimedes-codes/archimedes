@@ -127,6 +127,7 @@ mod messages;
 mod migrations;
 mod open;
 mod parent_link;
+mod remote_task_sessions;
 mod retention;
 mod rows;
 mod seams;

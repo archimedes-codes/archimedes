@@ -10,6 +10,7 @@ use tauri::State;
 
 use crate::agent::worker::manager::WorkerManager;
 use crate::agent::SpacesError;
+use crate::lever::remote::controller::ActiveTargetState;
 use crate::storage::{Db, DbError};
 
 /// The folder check + canonicalizer for the new-space dialog.
@@ -66,7 +67,15 @@ pub async fn space_for_path(
 #[tauri::command]
 pub async fn list_spaces(
     state: State<'_, Arc<Db>>,
+    active: State<'_, Arc<ActiveTargetState>>,
 ) -> Result<Vec<crate::storage::SpaceRow>, SpacesError> {
+    if let Some(controller) = active.controller() {
+        let value = controller
+            .get_json("/remote/v1/spaces")
+            .await
+            .map_err(SpacesError::Other)?;
+        return serde_json::from_value(value).map_err(|e| SpacesError::Other(e.to_string()));
+    }
     state
         .list_spaces()
         .map_err(|e| SpacesError::Database(e.to_string()))
@@ -74,8 +83,19 @@ pub async fn list_spaces(
 
 /// "Forget this space" — deletes the bookkeeping row only (conversations
 /// stay stored; design decision). No-op if the row is already gone.
+///
+/// REFUSED on Remote: the target's route table does not mount a delete route
+/// (R1/read-only), so the command refuses locally with a clear error rather
+/// than silently doing nothing.
 #[tauri::command]
-pub async fn delete_space(state: State<'_, Arc<Db>>, path: String) -> Result<(), SpacesError> {
+pub async fn delete_space(
+    state: State<'_, Arc<Db>>,
+    active: State<'_, Arc<ActiveTargetState>>,
+    path: String,
+) -> Result<(), SpacesError> {
+    active
+        .ensure_local("delete_space")
+        .map_err(SpacesError::Other)?;
     state
         .delete_space(&path)
         .map_err(|e| SpacesError::Database(e.to_string()))
@@ -92,8 +112,12 @@ pub async fn delete_space(state: State<'_, Arc<Db>>, path: String) -> Result<(),
 #[tauri::command]
 pub async fn reorder_spaces(
     state: State<'_, Arc<Db>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     paths: Vec<String>,
 ) -> Result<(), SpacesError> {
+    active
+        .ensure_local("reorder_spaces")
+        .map_err(SpacesError::Other)?;
     reorder_space_rows(&state, &paths).map_err(|e| SpacesError::Database(e.to_string()))
 }
 
@@ -115,9 +139,13 @@ pub(crate) fn reorder_space_rows(db: &Db, paths: &[String]) -> Result<(), DbErro
 pub async fn set_space_trusted(
     state: State<'_, Arc<Db>>,
     wm: State<'_, Arc<WorkerManager>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     path: String,
     trusted: bool,
 ) -> Result<(), SpacesError> {
+    active
+        .ensure_local("set_space_trusted")
+        .map_err(SpacesError::Other)?;
     // `Db::set_space_trusted` canonicalizes the path (blocking disk I/O) via
     // `space_key` in `storage/db/seams.rs`, so the whole `Db` call runs on a worker
     // thread — the SAME `tauri::async_runtime::spawn_blocking` the file rule in

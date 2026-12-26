@@ -31,6 +31,14 @@ pub mod key_focus;
 // wiring).
 pub mod lever;
 pub mod open;
+// The remote-switcher controller commands (Task 4): list targets, get active
+// target, connect, disconnect. Alphabetical: `open` < `remote` < `scratchpad`.
+pub mod remote;
+/// The Remote local-data command boundary, separate from the controller
+/// commands so its policy can be tested without Tauri `State` values.
+pub mod remote_policy;
+/// The remote Task-session commands, separate from controller lifecycle commands.
+pub mod remote_tasks;
 pub mod scratchpad;
 // The desktop-owned Search-provider key (ADR 0121): the read/write pair the Settings
 // row uses. Alphabetical, between `open` and `sessions`.
@@ -62,6 +70,7 @@ pub mod update_install;
 pub mod update_progress;
 pub mod update_release_notes;
 pub mod window_state;
+pub mod workflow_file_store;
 pub mod workflow_files;
 pub mod workflow_v2;
 

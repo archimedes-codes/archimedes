@@ -57,6 +57,7 @@ pub(super) struct CorpusWalk<'a> {
     after_action: Option<String>,
     after_edge: Option<String>,
     after_config: Option<String>,
+    after_remote: (String, String, String),
 }
 
 impl<'a> CorpusWalk<'a> {
@@ -75,10 +76,11 @@ impl<'a> CorpusWalk<'a> {
             after_action: None,
             after_edge: None,
             after_config: None,
+            after_remote: (String::new(), String::new(), String::new()),
         }
     }
 
-    /// The next page of corpus rows, or `None` when all six tables are exhausted.
+    /// The next page of corpus rows, or `None` when all seven tables are exhausted.
     pub(super) fn next(&mut self) -> Result<Option<Vec<CorpusRow>>, SyncError> {
         // The open table's page first, then the next table's first page, and so on.
         loop {
@@ -200,7 +202,7 @@ impl<'a> CorpusWalk<'a> {
                 self.pending = PendingPage::Simple(rows);
                 self.table += usize::from(short);
             }
-            _ => {
+            5 => {
                 let rows = self.db.task_artifacts_page_for_sync(
                     &self.after_artifact.0,
                     &self.after_artifact.1,
@@ -218,13 +220,31 @@ impl<'a> CorpusWalk<'a> {
                 self.pending = PendingPage::Artifact(rows);
                 self.table += usize::from(short);
             }
+            _ => {
+                let rows = self.db.remote_task_sessions_page_for_sync(
+                    &self.after_remote.0,
+                    &self.after_remote.1,
+                    &self.after_remote.2,
+                    self.page_rows,
+                )?;
+                let short = rows.len() < full;
+                self.kind = RecordKind::RemoteTaskSession;
+                self.keys = Vec::with_capacity(rows.len());
+                for ((task_id, device_id, session_id), _) in &rows {
+                    self.after_remote = (task_id.clone(), device_id.clone(), session_id.clone());
+                    self.keys
+                        .push(vec![task_id.clone(), device_id.clone(), session_id.clone()]);
+                }
+                self.pending = PendingPage::Remote(rows);
+                self.table += usize::from(short);
+            }
         }
         Ok(())
     }
 }
 
 /// How many tables the corpus walk opens, in order.
-const TABLE_COUNT: usize = 6;
+const TABLE_COUNT: usize = 7;
 
 /// The key types the corpus read-alls answer with, boxed into ONE type so the
 /// walk can hold "the open table's page" without naming each of them.
@@ -244,6 +264,7 @@ enum PendingPage {
     Simple(SimplePage<String>),
     Artifact(PairedPage<String, String>),
     Stage(PairedPage<String, String>),
+    Remote(Vec<((String, String, String), Cells)>),
 }
 
 impl PendingPage {
@@ -254,6 +275,7 @@ impl PendingPage {
             Self::Simple(rows) => rows.is_empty(),
             Self::Artifact(rows) => rows.is_empty(),
             Self::Stage(rows) => rows.is_empty(),
+            Self::Remote(rows) => rows.is_empty(),
         }
     }
 
@@ -268,6 +290,7 @@ impl PendingPage {
             Self::Simple(rows) => erase(rows),
             Self::Artifact(rows) => erase(rows),
             Self::Stage(rows) => erase(rows),
+            Self::Remote(rows) => erase(rows),
         }
     }
 }

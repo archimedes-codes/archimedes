@@ -19,6 +19,13 @@ import { launchTaskSession } from "../store/taskLaunch";
 import { useMentionCatalogs } from "../hooks/useMentionCatalogs";
 import { describeIpcError } from "../lib/ipcError";
 import type { TaskLaunchDestination } from "../lib/taskPrompt";
+import { useRemoteTarget } from "../store/remoteTarget";
+import { useRemoteTasks } from "../store/remoteTasks";
+import {
+  isRemoteDispatchFailure,
+  remoteDispatchFailureMessage,
+} from "../lib/remoteTaskSessions";
+import type { RemoteTaskSession } from "../lib/tauri";
 import { nextStepOf } from "../lib/workflowGraph";
 import { sessionStatusRollupOf } from "../lib/sessionStatusRollup";
 import { useSessionStatuses } from "../hooks/useSessionStatus";
@@ -142,6 +149,20 @@ export default function TasksBoard({
   // zustand re-render forever (the rule at `useActiveSpaceCwd.ts`'s header and
   // `lib/sessionLookup.ts`'s), which hangs the suite rather than failing it.
   const activeSpacePath = useSessions((s) => s.activeSpacePath);
+  const remoteRows = useTasks((s) =>
+    activeSpacePath ? s.remoteSessionsBySpace[activeSpacePath] : undefined,
+  );
+  const remoteError = useRemoteTasks((s) => s.error);
+  const remoteDispatchFailure =
+    remoteError !== null &&
+    isRemoteDispatchFailure(remoteError) &&
+    remoteError.spacePath === activeSpacePath
+      ? remoteError
+      : null;
+  const activeTarget = useRemoteTarget((s) => s.activeTarget);
+  const openRemoteSessionAndSelect = useRemoteTarget(
+    (s) => s.switchToRemoteAndSelectSession,
+  );
   const columns = useTasks((s) =>
     activeSpacePath ? s.boardsBySpace[activeSpacePath] : undefined,
   );
@@ -385,6 +406,17 @@ export default function TasksBoard({
   // already holds rather than a new store.
   useTaskBoardAutoRefresh(activeSpacePath);
 
+  const remoteFor = (taskId: string): RemoteTaskSession[] =>
+    (remoteRows ?? []).filter((row) => row.taskId === taskId);
+
+  const openRemoteSession = (session: RemoteTaskSession): void => {
+    void openRemoteSessionAndSelect(session.deviceId, session.sessionId).then(
+      (opened) => {
+        if (opened) onReturnToWorkspace?.();
+      },
+    );
+  };
+
   // A STABLE array identity across renders that did not change the board. Both drag
   // hooks take the board as an argument and their handlers close over it, so a fresh
   // `?? []` every render would rebuild every handler every render — the same reason
@@ -600,6 +632,12 @@ export default function TasksBoard({
         </div>
       )}
       <IpcErrorLine error={error} className="shrink-0 px-3 pb-2" />
+      {!error && !boostError && remoteDispatchFailure !== null && (
+        <IpcErrorLine
+          error={remoteDispatchFailureMessage(remoteDispatchFailure)}
+          className="shrink-0 px-3 pb-2"
+        />
+      )}
       {/* THE BOOST'S FAILURE, and the gate is the point. `boostError` is a failure and
           needs `role="alert"`, but it cannot simply be added beside `error`'s line:
           `IpcErrorLine.tsx`'s header warns that a second `IpcErrorLine` in one tree makes
@@ -712,6 +750,11 @@ export default function TasksBoard({
                 sessionStatusFor={sessionStatusFor}
                 readyFor={readyFor}
                 launchStepFor={launchStepFor}
+                remoteFor={remoteFor}
+                activeRemoteDeviceId={
+                  activeTarget.kind === "remote" ? activeTarget.deviceId : null
+                }
+                onOpenRemoteSession={openRemoteSession}
                 onReorder={(ids) =>
                   reorderInStage(activeSpacePath, column.stage.slug, ids)
                 }

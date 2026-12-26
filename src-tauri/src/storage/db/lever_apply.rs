@@ -613,6 +613,20 @@ impl Db {
                 .optional()?,
             RecordKind::Stage => parts.components.first().cloned(),
             RecordKind::Task => Some(parts.subject.clone()),
+            RecordKind::RemoteTaskSession => conn
+                .query_row(
+                    "SELECT t.space_path
+                     FROM remote_task_sessions AS r
+                     JOIN tasks AS t ON t.id = r.task_id
+                     WHERE r.task_id = ?1 AND r.device_id = ?2 AND r.session_id = ?3",
+                    params![
+                        parts.components.first(),
+                        parts.components.get(1),
+                        parts.components.get(2)
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?,
             _ => None,
         };
         let deleted = delete_one(conn, &key.table, &key.where_sql, &key.values)?;
@@ -692,6 +706,7 @@ fn tombstone_key(
         RecordKind::TaskArtifact => "task_artifacts",
         RecordKind::WorkflowAction => "workflow_actions",
         RecordKind::WorkflowEdge => "workflow_edges",
+        RecordKind::RemoteTaskSession => "remote_task_sessions",
         RecordKind::SpaceConfig => {
             return Err(
                 "SpaceConfig tombstones reset policy fields and are handled by apply_tombstone"
@@ -814,6 +829,10 @@ fn tombstone_key(
         RecordKind::WorkflowAction | RecordKind::WorkflowEdge => {
             ("id = ?1".to_string(), vec![named(1)?])
         }
+        RecordKind::RemoteTaskSession => (
+            "task_id = ?1 AND device_id = ?2 AND session_id = ?3".to_string(),
+            vec![named(1)?, named(2)?, named(3)?],
+        ),
         RecordKind::SpaceConfig => {
             return Err(
                 "SpaceConfig tombstones reset policy fields and are handled by apply_tombstone"

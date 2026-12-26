@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { listenAttentionAlertSound } from "../lib/tauri";
 import { playAlertCue } from "../lib/alertSound";
+import { useRemoteTarget } from "../store/remoteTarget";
 
 /**
  * The APP-SCOPED Attention-alert cue listener (ADR 0133) — mounted with `App`
@@ -31,7 +32,9 @@ import { playAlertCue } from "../lib/alertSound";
  * never gets unregistered plays every cue twice.
  */
 export function useAttentionAlertSound(): void {
+  const isRemoteTarget = useRemoteTarget((s) => s.activeTarget.kind === "remote");
   useEffect(() => {
+    if (isRemoteTarget) return;
     const unlistenPromise = listenAttentionAlertSound((payload) => {
       // Fire-and-forget: never `await` a cue here. A decoder that stalls must
       // not hold up the event callback, and `playAlertCue` returns `void` so
@@ -41,5 +44,5 @@ export function useAttentionAlertSound(): void {
     return () => {
       unlistenPromise.then((unlisten) => unlisten()).catch(() => {});
     };
-  }, []);
+  }, [isRemoteTarget]);
 }

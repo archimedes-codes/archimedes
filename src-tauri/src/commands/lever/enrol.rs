@@ -926,12 +926,28 @@ fn seal_and_store_wrap(
     ),
     LeverEnrolError,
 > {
-    // (3) THE ROW'S OWN DERIVATION INPUTS. A vault miss is a 200 with
-    // `has_vault_key: false`, and no salt is ever generated here — `kdf_salt` is NOT
-    // NULL from the row's creation and is never rotated (lever ADR 0007 §11), and
-    // regenerating it would orphan every derivation keyed on the old one.
+    // (3) READ THE ROW BEFORE CHOOSING DERIVATION INPUTS. Lever answers a first-run
+    // miss with `has_vault_key: false` and ZEROED fields: there is no row, salt, or
+    // iteration count to read yet. Only that exact empty response gets fresh inputs;
+    // an existing or malformed row is still parsed strictly, and an existing wrap is
+    // never replaced.
     let read = vaulter.read_vault(credential_dir, credential)?;
-    let inputs = vault_inputs_from(&read).map_err(LeverEnrolError::Seal)?;
+    let inputs = if !read.has_vault_key
+        && read.kdf_version == 0
+        && read.kdf_params.is_empty()
+        && read.kdf_salt.is_empty()
+    {
+        VaultInputs {
+            iterations: crypto::DEFAULT_ITERATIONS,
+            kdf_version: SUPPORTED_KDF_VERSION,
+            salt: crypto::new_salt()
+                .map_err(LeverEnrolError::Crypto)?
+                .to_vec(),
+            has_wrapped_key: false,
+        }
+    } else {
+        vault_inputs_from(&read).map_err(LeverEnrolError::Seal)?
+    };
 
     // (3b) ⚠ AN ENROLMENT AGAINST AN EXISTING WRAP IS REFUSED, and this is the
     // line that stops a silent, permanent loss of the corpus. Sealing is one-way

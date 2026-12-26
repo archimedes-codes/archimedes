@@ -22,6 +22,7 @@ import { usePermissions } from "../store/permissions";
 import { useSessions } from "../store/sessions";
 import { useSettings } from "../store/settings";
 import { useSubagents } from "../store/subagents";
+import { useRemoteTarget } from "../store/remoteTarget";
 
 /**
  * The attention-alert shell (ADR 0038/0039) — the ONLY impure half of the
@@ -138,6 +139,7 @@ function transcriptEvidenceFor(
  * the UI renders, only the ref the countdown's memory lives in.
  */
 export function useAttentionAlert(): void {
+  const isRemoteTarget = useRemoteTarget((s) => s.activeTarget.kind === "remote");
   // Selectors return the STORE's own values — never a `?? {}` fallback inside a
   // selector, which would mint a fresh object per call and re-render forever
   // (the standing hazard `useSessionStatus.ts` documents). Defaults, where
@@ -375,7 +377,7 @@ export function useAttentionAlert(): void {
   // buffering: live Sessions do not survive a restart, so a settled pulse can
   // only follow a user send — far later than boot — hence no reachable pulse is
   // lost while the document is in flight.
-  const enabled = settings?.attentionAlertsEnabled === true;
+  const enabled = !isRemoteTarget && settings?.attentionAlertsEnabled === true;
   const delaySecs = settings?.attentionAlertDelaySecs ?? DEFAULT_DELAY_SECS;
   const sound = settings?.attentionAlertSound ?? DEFAULT_ALERT_SOUND;
 
@@ -427,10 +429,18 @@ export function useAttentionAlert(): void {
   // `null` here by construction (a fresh ref), so this can never cancel this
   // renderer's own countdown — the only thing it can hit is an orphan's.
   useEffect(() => {
+    if (isRemoteTarget) {
+      memoryRef.current = { armed: null, armedExpiresAt: null, spent: [] };
+      prevRef.current = null;
+      prevEvidenceRef.current = undefined;
+      leverSpentRef.current = [];
+      leverSettledTurnsRef.current = [];
+    }
     void attentionDisarm().catch(logFailure);
-  }, []);
+  }, [isRemoteTarget]);
 
   useEffect(() => {
+    if (isRemoteTarget) return;
     const { effect, memory } = attentionStep(
       memoryRef.current,
       prevRef.current,
@@ -541,7 +551,7 @@ export function useAttentionAlert(): void {
     // so the closure the effect runs with is never stale, and adding it would run
     // an extra pass for a value the LADDER's rule does not read. The guard reads it
     // only on a pass the ladder already owed.
-  }, [snapshot, enabled, delaySecs, sound]);
+  }, [snapshot, enabled, delaySecs, sound, isRemoteTarget]);
 
   useEffect(() => {
     const onActivity = (event: Event) => {

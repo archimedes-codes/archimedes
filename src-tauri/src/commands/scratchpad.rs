@@ -25,6 +25,7 @@ use std::sync::Arc;
 use tauri::State;
 
 use crate::agent::{EventSink, SessionError, SessionInfo, SessionManager};
+use crate::lever::remote::controller::ActiveTargetState;
 
 pub(crate) async fn scratchpad_ensure_session_inner(
     sessions: &SessionManager,
@@ -54,8 +55,12 @@ pub(crate) async fn scratchpad_promote_session_inner(
 pub async fn scratchpad_ensure_session(
     sink: State<'_, Arc<dyn EventSink>>,
     sessions: State<'_, Arc<SessionManager>>,
+    active: State<'_, Arc<ActiveTargetState>>,
     space_path: String,
 ) -> Result<SessionInfo, SessionError> {
+    active
+        .ensure_local("scratchpad_ensure_session")
+        .map_err(SessionError::Io)?;
     scratchpad_ensure_session_inner(sessions.inner(), sink.inner(), &space_path).await
 }
 

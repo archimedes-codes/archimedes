@@ -170,3 +170,17 @@ pub(super) fn space_key(path: impl AsRef<std::path::Path>) -> Option<String> {
         .ok()
         .map(|c| c.display().to_string())
 }
+
+/// Compare two path spellings for the same local folder. Stored board rows can
+/// retain a raw caller path while `spaces` and sync links use the canonical key.
+/// Missing folders fall back to exact string equality, preserving legacy raw
+/// paths that cannot be canonicalized.
+pub(super) fn space_paths_match(left: &str, right: &str) -> bool {
+    if left == right {
+        return true;
+    }
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}

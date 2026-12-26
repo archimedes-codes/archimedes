@@ -19,7 +19,7 @@
 // them does. An unused import is a `cargo clippy --all-targets` warning, and that is the CI gate.
 use std::time::Duration;
 
-use crate::agent::session::SessionManager;
+use crate::agent::session::{SessionManager, DEFAULT_IDLE_WORKER_TTL};
 use crate::agent::worker::manager::WorkerManager;
 
 /// The three views of "is anything running", read once per tick.
@@ -121,6 +121,7 @@ use std::sync::Arc;
 use crate::agent::debuglog;
 use crate::storage::{
     BatchingPersistence, Db, MAX_CLOSED_SUBAGENT_TRANSCRIPT_AGE, VACUUM_FREELIST_THRESHOLD_BYTES,
+    WAL_TRUNCATE_THRESHOLD_BYTES,
 };
 
 /// Everything the loop needs, cloned at the boot seam.
@@ -141,6 +142,8 @@ pub struct RetentionDeps {
     pub batched: Arc<BatchingPersistence>,
     pub max_age: Duration,
     pub freelist_threshold_bytes: u64,
+    pub wal_truncate_threshold_bytes: u64,
+    pub idle_worker_ttl: Duration,
     pub tick_interval: Duration,
     /// T3's OWN observability seam, chosen by T3 so that ONE test can see the loop wake: the tick
     /// increments this before it does anything else, and Step 8's cadence test reads it.
@@ -174,6 +177,8 @@ impl RetentionDeps {
             batched,
             max_age: MAX_CLOSED_SUBAGENT_TRANSCRIPT_AGE,
             freelist_threshold_bytes: VACUUM_FREELIST_THRESHOLD_BYTES,
+            wal_truncate_threshold_bytes: WAL_TRUNCATE_THRESHOLD_BYTES,
+            idle_worker_ttl: DEFAULT_IDLE_WORKER_TTL,
             tick_interval: RETENTION_TICK_INTERVAL,
             tick_count: Arc::new(AtomicUsize::new(0)),
         }
@@ -271,6 +276,8 @@ fn clone_deps(deps: &RetentionDeps) -> RetentionDeps {
         batched: deps.batched.clone(),
         max_age: deps.max_age,
         freelist_threshold_bytes: deps.freelist_threshold_bytes,
+        wal_truncate_threshold_bytes: deps.wal_truncate_threshold_bytes,
+        idle_worker_ttl: deps.idle_worker_ttl,
         tick_interval: deps.tick_interval,
         // CLONE THE Arc, not the counter: every holder must observe the same ticks, or the cadence
         // test counts its own private zero forever.
@@ -309,6 +316,16 @@ async fn run_loop(deps: RetentionDeps, cancel: CancellationToken) {
         if cancel.is_cancelled() {
             break;
         }
+        let reaped = deps
+            .session_manager
+            .reap_idle_workers(deps.idle_worker_ttl)
+            .await;
+        if !reaped.is_empty() {
+            debuglog::log(&format!(
+                "retention: reaped {} idle main-session worker(s)",
+                reaped.len()
+            ));
+        }
         let liveness = Liveness::probe(&deps.session_manager, &deps.worker_manager).await;
         retention_tick(&deps, &liveness).await;
     }
@@ -322,6 +339,7 @@ pub struct TickOutcome {
     pub display_rows_deleted: u64,
     pub native_rows_deleted: u64,
     pub vacuumed: bool,
+    pub wal_checkpointed: bool,
     pub declined_busy: bool,
 }
 
@@ -404,20 +422,41 @@ pub async fn retention_tick(deps: &RetentionDeps, liveness: &Liveness) -> TickOu
     }
     let db = deps.db.clone();
     let threshold = deps.freelist_threshold_bytes;
+    let wal_threshold = deps.wal_truncate_threshold_bytes;
     match tauri::async_runtime::spawn_blocking(move || {
         // Autocommit, ALWAYS. Measured: `cannot VACUUM from within a transaction`. The verb owns the
         // statement; nothing here may open a transaction around it.
-        db.vacuum_if_freelist_over(threshold)
+        let vacuum = db.vacuum_if_freelist_over(threshold);
+        // Truncate an oversized `-wal` even when no VACUUM ran (e.g. freelist == 0),
+        // AND immediately reclaim the WAL frames a VACUUM itself just wrote.
+        let wal = db.checkpoint_wal_if_over(wal_threshold);
+        (vacuum, wal)
     })
     .await
     {
-        Ok(Ok(true)) => {
-            outcome.vacuumed = true;
-            debuglog::log("retention: VACUUM completed (the Db mutex was held for its duration)");
+        Ok((vacuum, wal)) => {
+            match vacuum {
+                Ok(true) => {
+                    outcome.vacuumed = true;
+                    debuglog::log(
+                        "retention: VACUUM completed (the Db mutex was held for its duration)",
+                    );
+                }
+                Ok(false) => {} // below threshold — the common tick, and it says nothing
+                Err(e) => debuglog::log(&format!("retention: VACUUM check failed: {e}")),
+            }
+            match wal {
+                Ok(true) => {
+                    outcome.wal_checkpointed = true;
+                    debuglog::log("retention: WAL truncated via wal_checkpoint(TRUNCATE)");
+                }
+                Ok(false) => {}
+                Err(e) => debuglog::log(&format!("retention: WAL checkpoint failed: {e}")),
+            }
         }
-        Ok(Ok(false)) => {} // below threshold — the common tick, and it says nothing
-        Ok(Err(e)) => debuglog::log(&format!("retention: VACUUM check failed: {e}")),
-        Err(join) => debuglog::log(&format!("retention: VACUUM task did not finish: {join}")),
+        Err(join) => debuglog::log(&format!(
+            "retention: VACUUM/WAL task did not finish: {join}"
+        )),
     }
     outcome
 }

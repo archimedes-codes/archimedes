@@ -625,5 +625,38 @@ export {
   // clip. A RUNTIME value, so it enters both pinned API lists in
   // `tauriBarrel.test.ts`, as the wrapper above does.
   listenAttentionAlertSound,
+  // (Task 5, remote switcher) The SSE-drop notice: Rust emits
+  // `remote-target-disconnected` when the stream to the connected target
+  // closes, and the renderer returns cleanly to Local. A RUNTIME value, so it
+  // enters both pinned API lists in `tauriBarrel.test.ts`.
+  listenRemoteTargetDisconnected,
 } from "./tauri/events";
+
+export {
+  // (Task 5, remote switcher) The four controller commands. Every one is a
+  // RUNTIME value, so every one enters BOTH pinned API lists in
+  // `tauriBarrel.test.ts` in the same commit as this re-export and the
+  // `generate_handler!` registrations in `src-tauri/src/lib.rs`. The THREE
+  // TYPE names they traffics in (`RemoteTargetSummary`, `RemoteTargetList`,
+  // `ActiveTargetInfo`) are TYPE-ONLY and enter `TAURI_PUBLIC_API` alone above
+  // (the `AccessRule`/`AccessDirection` precedent); `RemoteTargetDisconnectedPayload`
+  // rides the listener block above. The literal `invoke("…")` calls inside
+  // `./tauri/commands/remote.ts` are what `scripts/check-commands.sh` counts
+  // as each command's consumer.
+  remoteListTargets,
+  remoteGetActiveTarget,
+  remoteConnect,
+  remoteDisconnect,
+  listRemoteTaskSessions,
+  dispatchTaskToRemote,
+} from "./tauri/commands/remote";
+export type {
+  RemoteTargetSummary,
+  RemoteTargetList,
+  ActiveTargetInfo,
+  RemoteTargetDisconnectedPayload,
+  RemoteTaskSession,
+  RemoteTaskDispatchErrorKind,
+  RemoteTaskDispatchError,
+} from "./tauri/commands/remote";
 export type { LeverSyncAppliedPayload } from "./tauri/events";

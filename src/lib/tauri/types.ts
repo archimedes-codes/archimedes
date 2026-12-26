@@ -1012,13 +1012,7 @@ export type CompactionReason = "manual" | "threshold" | "overflow";
 
 
 /** Why the agent stopped a prompt turn (snake_case strings). */
-export type StopReason =
-  | "end_turn"
-  | "max_tokens"
-  | "refusal"
-  | "max_turn_requests"
-  | "cancelled"
-  | "error";
+export type StopReason = "end_turn" | "max_tokens" | "refusal" | "max_turn_requests" | "cancelled" | "error";
 
 
 /**
@@ -1905,8 +1899,12 @@ export interface AppSettings {
  * The lever client's sync preferences (`AppSettings.lever`) — the sub-document that
  * travels to `PUT /v1/settings`.
  *
- * Three flags and nothing else: the payload a second device receives is decided
- * here, and "which model did I pick" is not part of syncing a client.
+ * Three SYNCED flags and nothing else on the wire: the payload a second device
+ * receives is decided here, and "which model did I pick" is not part of syncing a
+ * client. `controlEnabled` is a FOURTH field of the interface but is LOCAL-ONLY —
+ * it configures this device's control plane (the remote event stream and the
+ * control routes) and is deliberately NOT part of the synced projection, so
+ * toggling it never pushes a document.
  *
  * The Rust mirror's every field is `#[serde(default)]` and its `impl Default` is
  * HAND-WRITTEN rather than derived, so `enabled: false` survives a field reorder;
@@ -1923,6 +1921,16 @@ export interface LeverSettings {
   notifyQuestions: boolean;
   /** Notify this device when another device finishes a session. */
   notifyFinished: boolean;
+  /**
+   * LOCAL-ONLY opt-in for the lever control plane: the remote event stream and the
+   * control routes (beat, release, targets, stream, commands, recent commands).
+   * `false` by default, like `enabled` — opening a control stream is a second
+   * channel to the same server and must be a separate, explicit choice.
+   *
+   * NOT SYNCED: this field is excluded from the wire projection on purpose. It
+   * still round-trips through `settings.json` like every other local preference.
+   */
+  controlEnabled: boolean;
 }
 
 /** Configuration for an external Agent Client Protocol (ACP) harness. */
@@ -2310,6 +2318,7 @@ export interface SkillRemoteDto {
   commit: string | null;
   installedSkills: string[];
   installedAgents: string[];
+  installedWorkflows: string[];
   installedAt: number;
   updatedAt: number;
 }

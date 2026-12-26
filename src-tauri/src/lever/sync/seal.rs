@@ -199,7 +199,8 @@ impl CorpusRow {
             | RecordKind::Stage
             | RecordKind::WorkflowAction
             | RecordKind::WorkflowEdge
-            | RecordKind::SpaceConfig => Ok(""),
+            | RecordKind::SpaceConfig
+            | RecordKind::RemoteTaskSession => Ok(""),
             RecordKind::Message | RecordKind::NativeMessage => {
                 text_cell(&self.cells, "session_id", self.kind)
             }
@@ -258,7 +259,8 @@ impl CorpusRow {
             | RecordKind::Stage
             | RecordKind::WorkflowAction
             | RecordKind::WorkflowEdge
-            | RecordKind::SpaceConfig => Ok(String::new()),
+            | RecordKind::SpaceConfig
+            | RecordKind::RemoteTaskSession => Ok(String::new()),
         }
     }
 

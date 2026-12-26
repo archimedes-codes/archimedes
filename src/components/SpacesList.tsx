@@ -12,6 +12,7 @@ import { titleFor } from "../lib/sessionTitle";
 import type { AppView } from "../lib/appView";
 import { useSessions, spaceViewFor } from "../store/sessions";
 import { useAppBoot } from "../store/appBoot";
+import { useRemoteTarget } from "../store/remoteTarget";
 import { useSubagents, type SubagentEntry } from "../store/subagents";
 import { useSubagentSelection } from "../store/subagentSelection";
 import { useTasks } from "../store/tasks";
@@ -206,6 +207,7 @@ export default function SpacesList({
   // `useSessions((s) => s.taskNumbers[sessionId])` would be a SECOND way to reach a
   // pane-level map from a row, and the row's existing shape says which one stays.
   const taskNumbers = useSessions((s) => s.taskNumbers);
+  const isRemoteTarget = useRemoteTarget((s) => s.activeTarget.kind === "remote");
   // The boot order map (ADR 0075): the ONLY thing that lets a LIVE row keep its
   // slot. Read here because `spaceViewFor` needs it as an argument — the pane
   // does not otherwise care about position, and T04 renders `sessionIds`
@@ -317,10 +319,15 @@ export default function SpacesList({
   // has staged sessions (proving its board already exists, so `get_board` never
   // seeds stages for a Space that does not use the Task board — ADR 0090).
   useEffect(() => {
-    if (activeSpacePath && boardColumns === undefined && hasStagedSessions) {
+    if (
+      !isRemoteTarget &&
+      activeSpacePath &&
+      boardColumns === undefined &&
+      hasStagedSessions
+    ) {
       void useTasks.getState().refresh(activeSpacePath);
     }
-  }, [activeSpacePath, boardColumns, hasStagedSessions]);
+  }, [isRemoteTarget, activeSpacePath, boardColumns, hasStagedSessions]);
   // Visual row order for drag-reorder: identical to `rowIds` when ungrouped, or
   // flattened stage-group order when stage dividers are visible so the Nth
   // draggable always matches the Nth rendered row.
@@ -473,6 +480,8 @@ export default function SpacesList({
           variant="ghost"
           size="default"
           aria-pressed={currentView === "workflows"}
+          disabled={isRemoteTarget}
+          title={isRemoteTarget ? "Workflows are unavailable on a remote target" : undefined}
           onClick={() =>
             currentView === "workflows"
               ? onReturnToWorkspace?.()
@@ -514,6 +523,8 @@ export default function SpacesList({
           variant="ghost"
           size="default"
           aria-pressed={currentView === "board"}
+          disabled={isRemoteTarget}
+          title={isRemoteTarget ? "Tasks are unavailable on a remote target" : undefined}
           onClick={() =>
             currentView === "board" ? onReturnToWorkspace?.() : onOpenBoard?.()
           }

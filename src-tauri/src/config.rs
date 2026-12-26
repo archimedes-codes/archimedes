@@ -78,9 +78,9 @@ pub use archimedes_codes_harness::web::config::WebSettings;
 /// construction, so those fns no longer name it — see that test's docblock for why.
 pub use archimedes_codes_harness::config_types::{AgentOverrideFields, OidcConfig, ProviderConfig};
 mod settings_types;
+pub use crate::lever::settings::LeverSettings;
 pub use settings_types::{
-    ChatFilePolicy, ChatSettings, ExternalHarnessConfig, FontSettings, LeverSettings,
-    LinuxSettings, Settings,
+    ChatFilePolicy, ChatSettings, ExternalHarnessConfig, FontSettings, LinuxSettings, Settings,
 };
 
 fn settings_path(config_dir: &Path) -> PathBuf {
@@ -1467,8 +1467,8 @@ mod tests {
             // in `config/settings_types.rs` is the defaulting pin.
             lever: LeverSettings {
                 enabled: true,
-                notify_questions: false,
                 notify_finished: true,
+                ..Default::default()
             },
         };
         let json = serde_json::to_string(&settings).unwrap();

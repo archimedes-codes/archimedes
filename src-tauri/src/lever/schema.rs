@@ -45,6 +45,7 @@ pub enum RecordKind {
     WorkflowAction,
     WorkflowEdge,
     SpaceConfig,
+    RemoteTaskSession,
 }
 
 /// The envelope every sealed payload carries. `v` is FIRST in the serialised
@@ -152,7 +153,8 @@ fn tombstone_session_id<'a>(kind: RecordKind, parts: &'a [&'a str]) -> &'a str {
         | RecordKind::Stage
         | RecordKind::WorkflowAction
         | RecordKind::WorkflowEdge
-        | RecordKind::SpaceConfig => "",
+        | RecordKind::SpaceConfig
+        | RecordKind::RemoteTaskSession => "",
     }
 }
 
@@ -220,6 +222,7 @@ mod tests {
             (RecordKind::WorkflowAction, "\"workflow_action\""),
             (RecordKind::WorkflowEdge, "\"workflow_edge\""),
             (RecordKind::SpaceConfig, "\"space_config\""),
+            (RecordKind::RemoteTaskSession, "\"remote_task_session\""),
         ];
         for (kind, spelling) in expected {
             let raw = serde_json::to_string(&kind).expect("a kind serialises");
@@ -357,6 +360,11 @@ mod tests {
             (
                 RecordKind::SpaceConfig,
                 &["", "git:example.com/team/shared"],
+                "",
+            ),
+            (
+                RecordKind::RemoteTaskSession,
+                &["", "tsk_1111", "device-b", "arch_remote"],
                 "",
             ),
         ];

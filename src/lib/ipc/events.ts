@@ -56,6 +56,10 @@ export const IPC_EVENTS = {
   /** Rust delivered an Attention alert and the app owns the noise (ADR 0133): the cue is played
    *  here because the focus drop happens in Rust, so only Rust knows the alert survived. */
   attentionAlertSound: "attention-alert-sound",
+  /** The SSE stream to the connected remote target dropped or errored: Rust emits this from
+   *  `read_sse_stream` (`lever/remote/controller.rs`) with `deviceId`/`reason`, and the renderer
+   *  falls back to Local. Kebab-case like the channel names above it. */
+  remoteTargetDisconnected: "remote-target-disconnected",
   /** A pulled corpus change landed; board and workflow surfaces refresh their active Space. */
   leverSyncApplied: "lever-sync-applied",
   /**

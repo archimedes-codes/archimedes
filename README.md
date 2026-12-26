@@ -95,7 +95,7 @@ Archimedes is model- and gateway-agnostic. Bring your own API keys, corporate ga
 | **Model Providers** | OpenAI, Anthropic, xAI, OpenRouter, DeepSeek, Kimi, MiniMax, Z.ai, BigModel, Alibaba Cloud, Xiaomi MiMo, OpenCode Go/Zen, plus **any LiteLLM or custom OpenAI-/Anthropic-compatible endpoint** |
 | **Authentication** | API keys, OAuth / OIDC login, Google Cloud ADC, and custom shell credential helpers |
 | **Inline Mentions** | Type `$` for reusable skills, `@` for specialist agents, `#` for MCP servers, and `?` for Space files & directories |
-| **Skills & Agent Packs** | Install, update, and remove skill/agent repositories straight from Git URLs in **Settings → Skills** and **Settings → Agents** — onboarding offers the [Archimedes starter kit](https://github.com/archimedes-codes/skills) |
+| **Skills, Agents & Workflow Packs** | Install, update, and remove skill/agent/workflow repositories straight from Git URLs in **Settings → Skills** and **Settings → Agents** — onboarding offers the [Archimedes starter kit](https://github.com/archimedes-codes/workflows), whose managed kit can include skills, agents, and workflow documents |
 | **MCP Servers** | Connect local stdio or remote HTTP Model Context Protocol servers in **Settings → MCP** — config is also read from `~/.pi/agent/mcp.json` and `<project>/.pi/mcp.json`, project winning |
 | **Web Search & Fetch** | Built-in keyless web search (DuckDuckGo) plus Brave, Tavily, Perplexity, SearXNG and Keenable in **Settings → Web search** |
 | **External Harnesses** | Prefer an outside agent? Add any ACP-speaking CLI (an `agy acp` preset ships ready) in **Settings → Models** — its models join the same picker and its permission requests land in the same UI |

@@ -20,6 +20,8 @@ use crate::lever::ids::RecordIdParts;
 use crate::lever::schema::RecordKind;
 use crate::lever::sync::seal::CorpusRow;
 
+type SpaceConfigSyncRow = (String, Vec<(String, serde_json::Value)>);
+
 impl Db {
     /// Convert one local corpus row to its portable wire form. Explicit links are
     /// authoritative; real directories may have been linked automatically when the
@@ -43,15 +45,17 @@ impl Db {
             RecordKind::WorkflowAction | RecordKind::WorkflowEdge => {
                 row.cell_text("space_path").map(str::to_string)
             }
-            RecordKind::TaskArtifact => row.cell_text("task_id").and_then(|id| {
-                self.conn
-                    .lock()
-                    .expect("db mutex poisoned")
-                    .query_row("SELECT space_path FROM tasks WHERE id = ?1", [id], |r| {
-                        r.get::<_, String>(0)
-                    })
-                    .ok()
-            }),
+            RecordKind::TaskArtifact | RecordKind::RemoteTaskSession => {
+                row.cell_text("task_id").and_then(|id| {
+                    self.conn
+                        .lock()
+                        .expect("db mutex poisoned")
+                        .query_row("SELECT space_path FROM tasks WHERE id = ?1", [id], |r| {
+                            r.get::<_, String>(0)
+                        })
+                        .ok()
+                })
+            }
             RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage => None,
         };
         let sync_key = match explicit_key {
@@ -100,7 +104,7 @@ impl Db {
                 remove_cell(&mut cells, "space_path");
                 set_cell(&mut cells, "space_sync_key", sync_key.clone());
             }
-            RecordKind::TaskArtifact => {
+            RecordKind::TaskArtifact | RecordKind::RemoteTaskSession => {
                 set_cell(&mut cells, "space_sync_key", sync_key.clone());
             }
             RecordKind::SpaceConfig => {
@@ -160,7 +164,7 @@ impl Db {
         &self,
         after_path: Option<&str>,
         limit: i64,
-    ) -> Result<Vec<(String, Vec<(String, serde_json::Value)>)>, DbError> {
+    ) -> Result<Vec<SpaceConfigSyncRow>, DbError> {
         let page = super::lever_sync::clamp_page_rows(limit);
         let guard = self.conn.lock().expect("db mutex poisoned");
         let mut stmt = guard.prepare(
@@ -264,13 +268,36 @@ impl Db {
         {
             return Ok(local);
         }
+        // A live Task or Stage row is the authority for its stored key when the
+        // marker has no explicit Space metadata. A canonical marker (or a
+        // portable key) may name a legacy raw-spelled row; read that row before
+        // the portable conversion instead of rewriting its primary key.
+        let linked_scope = if space_path.is_none() {
+            self.local_space_path_for_sync_key(scope)?
+        } else {
+            None
+        };
+        let stored_scope = if space_path.is_none() {
+            match kind {
+                RecordKind::Task => self.stored_task_space(&local)?,
+                RecordKind::Stage => {
+                    self.stored_stage_space(&local, linked_scope.as_deref().unwrap_or(scope))?
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         let local_path = if let Some(path) = space_path {
             path.to_string()
-        } else if let Some(path) = self.local_space_path_for_sync_key(scope)? {
+        } else if let Some(path) = stored_scope {
+            path
+        } else if let Some(path) = linked_scope {
             path
         } else if self.space_sync_key_for(scope)?.is_some() {
-            // A local Space may have a link without a bookkeeping row. Its rows
-            // still use the exact stored path as their local identity.
+            // The row is gone (a tombstone) or is a legacy detached fixture.
+            // Preserve the exact scope rather than inventing a new local key;
+            // an unlinked custom key still cannot become a path.
             scope.to_string()
         } else if self.local_space_exists(scope)? {
             scope.to_string()
@@ -292,6 +319,57 @@ impl Db {
             _ => {}
         }
         Ok(local)
+    }
+
+    /// The stored Space key for a Task named by a dirty marker. Task ids are
+    /// global, so the row—not the marker's path spelling—is authoritative.
+    fn stored_task_space(&self, parts: &RecordIdParts) -> Result<Option<String>, DbError> {
+        let Some(id) = parts.components.first() else {
+            return Ok(None);
+        };
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        guard
+            .query_row("SELECT space_path FROM tasks WHERE id = ?1", [id], |row| {
+                row.get::<_, String>(0)
+            })
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// The stored Space key for a Stage named by a dirty marker. A canonical
+    /// marker can name a legacy raw-spelled Stage row, so resolve the row before
+    /// the portable conversion. Exact rows win; an equivalent canonical/raw
+    /// spelling is the fallback, never a different Space.
+    fn stored_stage_space(
+        &self,
+        parts: &RecordIdParts,
+        fallback: &str,
+    ) -> Result<Option<String>, DbError> {
+        let (Some(space), Some(slug)) = (parts.components.first(), parts.components.get(1)) else {
+            return Ok(None);
+        };
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        if let Some(stored) = guard
+            .query_row(
+                "SELECT space_path FROM stages WHERE space_path = ?1 AND slug = ?2",
+                params![space, slug],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Ok(Some(stored));
+        }
+        let mut stmt = guard.prepare("SELECT space_path FROM stages WHERE slug = ?1")?;
+        let mut stored = stmt
+            .query_map([slug], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        stored.sort();
+        if let Some(exact) = stored.iter().find(|stored| *stored == fallback) {
+            return Ok(Some(exact.clone()));
+        }
+        Ok(stored
+            .into_iter()
+            .find(|stored| super::seams::space_paths_match(stored, fallback)))
     }
 
     fn local_space_exists(&self, space_path: &str) -> Result<bool, DbError> {
@@ -391,6 +469,15 @@ impl Db {
                 }
                 _ => return Ok(None),
             },
+            RecordKind::RemoteTaskSession => {
+                match (text("task_id"), text("device_id"), text("session_id")) {
+                    (Some(task), Some(device), Some(session)) => crate::lever::ids::record_id(
+                        kind,
+                        &["", task.as_str(), device.as_str(), session.as_str()],
+                    ),
+                    _ => return Ok(None),
+                }
+            }
             _ => return Ok(None),
         };
         built.map(Some).map_err(|error| {
@@ -407,17 +494,19 @@ impl Db {
         let record = self.local_record_id_for_cells(kind, cells)?;
         if let Some(record) = record {
             let space_path = match kind {
-                RecordKind::TaskArtifact => cell_text(cells, "task_id").and_then(|task| {
-                    self.conn
-                        .lock()
-                        .expect("db mutex poisoned")
-                        .query_row(
-                            "SELECT space_path FROM tasks WHERE id = ?1",
-                            [task],
-                            |row| row.get::<_, String>(0),
-                        )
-                        .ok()
-                }),
+                RecordKind::TaskArtifact | RecordKind::RemoteTaskSession => {
+                    cell_text(cells, "task_id").and_then(|task| {
+                        self.conn
+                            .lock()
+                            .expect("db mutex poisoned")
+                            .query_row(
+                                "SELECT space_path FROM tasks WHERE id = ?1",
+                                [task],
+                                |row| row.get::<_, String>(0),
+                            )
+                            .ok()
+                    })
+                }
                 RecordKind::WorkflowAction | RecordKind::WorkflowEdge => {
                     cell_text(cells, "space_path")
                 }
@@ -642,6 +731,13 @@ impl Db {
     /// Git inspection happens before taking the connection lock. The derived
     /// deterministic key is claimed only if no other local Space already holds
     /// it; a second local clone receives a unique opaque key instead.
+    ///
+    /// A FRESH link (one that was just derived and persisted, not an existing
+    /// link returned early) re-marks every pre-existing board row of the Space
+    /// and resets retry counters for records parked under the new key — the
+    /// same reconciliation [`Self::set_space_sync_key`] performs. Without it,
+    /// rows written before the automatic link existed would never reach the
+    /// wire, and parked records scoped to the derived key would stay exhausted.
     pub fn ensure_space_sync_key(&self, space_path: &str) -> Result<String, DbError> {
         let space_path =
             super::seams::space_key(space_path).unwrap_or_else(|| space_path.to_string());
@@ -660,6 +756,8 @@ impl Db {
             derived
         };
         self.upsert_link(&space_path, &key, remote.as_deref(), is_worktree)?;
+        self.reset_parked_attempts(&key)?;
+        self.remark_space_rows(&space_path)?;
         Ok(key)
     }
 

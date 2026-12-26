@@ -10,6 +10,7 @@ import {
   listenSessionUpdate,
   listenSubagentClosed,
   listenSubagentSessionStarted,
+  listenRemoteTargetDisconnected,
 } from "./lib/tauri";
 import { createBatchedSessionUpdate } from "./lib/batchSessionUpdates";
 import { INTERACTIVE_EVENTS } from "./lib/ipc/events";
@@ -27,6 +28,7 @@ import {
   useAppMode,
 } from "./store/appMode";
 import { useAppBoot } from "./store/appBoot";
+import { currentTargetGeneration, useRemoteTarget } from "./store/remoteTarget";
 import { useModelCatalog } from "./store/modelCatalog";
 import { usePermissions } from "./store/permissions";
 import { useInteractive } from "./store/interactive";
@@ -60,6 +62,8 @@ import { useModeIndicators } from "./hooks/useModeIndicators";
 import { useAttentionAlertClick } from "./hooks/useAttentionAlertClick";
 import { useAttentionAlertSound } from "./hooks/useAttentionAlertSound";
 import { useAppShortcuts } from "./hooks/useAppShortcuts";
+import { Button } from "./components/ui/button";
+import { X } from "lucide-react";
 import {
   getAutoCheck,
   startAutoUpdateCheck,
@@ -79,6 +83,16 @@ import { useWindowMaximized } from "./hooks/useWindowMaximized";
 import type { AppView } from "./lib/appView";
 
 function App() {
+  // The remote target's SSE stream dropped (`remote-target-disconnected`, Task
+  // 5): the notice the listener effect above records, rendered as a banner at
+  // this root so it survives every view. `null` while no drop has been
+  // reported this run.
+  const [remoteDropNotice, setRemoteDropNotice] = useState<{
+    deviceId: string;
+    reason: string;
+    switchNonce: number;
+  } | null>(null);
+
   // Attention alerts (ADR 0038/0039): arm the OS notification when a Session
   // has been paused on the user, disarm on the evidence or on their input.
   // VIEW-INDEPENDENT like the listeners below — mounted with the app, not with
@@ -165,6 +179,36 @@ function App() {
           update: payload.update,
         }),
       ),
+    );
+    // The remote target's SSE stream dropped (Task 5, remote switcher): Rust
+    // emits `remote-target-disconnected` with `deviceId`/`reason` and has
+    // ALREADY flipped the ActiveTarget state back to Local, so the command
+    // proxy serves this install's own database again. The renderer's half is
+    // to say so out loud (the banner below) and to return cleanly to Local —
+    // reset every target-scoped store and re-run the boot trio, exactly the
+    // orchestration `switchToLocal` performs after a deliberate disconnect.
+    // A remote with zero spaces must never auto-open the first-run onboarding
+    // wizard; the guard above reads `isRemoteTarget`, and this reset flips it
+    // back to Local so the ordinary fresh-install rule applies again.
+    unlistenPromises.push(
+      listenRemoteTargetDisconnected((payload) => {
+        const switchNonce = useRemoteTarget.getState().switchNonce;
+        void useRemoteTarget
+          .getState()
+          .handleDisconnected(payload.deviceId)
+          .then((handled) => {
+            if (
+              handled &&
+              switchNonce === useRemoteTarget.getState().switchNonce
+            ) {
+              setRemoteDropNotice({
+                deviceId: payload.deviceId,
+                reason: payload.reason,
+                switchNonce,
+              });
+            }
+          });
+      }),
     );
     unlistenPromises.push(
       listenSessionClosed((payload) => {
@@ -523,9 +567,31 @@ function App() {
    *  drives the fetch directly) while the retry the PERSON presses stays one
    *  gesture that does both halves. */
   const requestBootRetry = () => {
+    setRemoteDropNotice(null);
     setBootRunNonce((n) => n + 1);
   };
   const onboardingOpen = useOnboarding((s) => s.open);
+  // The ACTIVE TARGET (Task 5, remote switcher): Local, or one paired remote.
+  // Read at the App root so the onboarding guard, the disconnect notice and
+  // the fallback-to-Local all see the same value.
+  const activeTarget = useRemoteTarget((s) => s.activeTarget);
+  const isRemoteTarget = activeTarget.kind === "remote";
+  const switchNonce = useRemoteTarget((s) => s.switchNonce);
+  const previousSwitchNonce = useRef(switchNonce);
+  useEffect(() => {
+    if (switchNonce !== previousSwitchNonce.current) {
+      previousSwitchNonce.current = switchNonce;
+      setRemoteDropNotice((notice) =>
+        notice !== null && notice.switchNonce < switchNonce ? null : notice,
+      );
+      // Tasks and Workflows read this installation's local database. They are
+      // disabled on Remote, and an already-open local view must not survive a
+      // target switch and paint the previous target's state.
+      setView((current) =>
+        current === "board" || current === "workflows" ? "workspace" : current,
+      );
+    }
+  }, [switchNonce]);
   const mode = useAppMode((s) => s.mode);
   const setMode = useAppMode((s) => s.setMode);
   const applyLaunchMode = useAppMode((s) => s.applyLaunchMode);
@@ -563,6 +629,7 @@ function App() {
   // `expect(taskNumbers).toHaveBeenCalledTimes(1)`.
   const bootAttempted = useRef(false);
   useEffect(() => {
+    let cancelled = false;
     // THE TRIO MOVED INTO THE STORE (`store/appBoot.retryBoot`), and the reason is
     // the retry: an error line whose way out lives inside a component can only be
     // driven by mounting that component, and `App` mounts the whole window. The
@@ -608,37 +675,36 @@ function App() {
     // There is deliberately no `.catch` any more: with a resolved boolean there is
     // no rejection to catch, and a store that ever DID rethrow would surface as a
     // failed mount effect rather than being silently read as a success.
-    void useAppBoot
-      .getState()
-      .retryBoot()
-      .then(setBootSpacesLoaded);
-    //
-    // (#85) The model catalog, for the surfaces that read model METADATA (the
-    // subagent card's context %). Boot loads it once, through the store so the
-    // sidebar and the settings page share one fetch rather than one each — and
-    // so a provider refresh has a single place to replace it. ONLY on the first
-    // run, for the same reason the retry must not re-arm it: the catalog's own
-    // `loadModels()` early-returns once `loadedOk` is set, so this is belt-and-
-    // braces rather than the mechanism, and a catalog re-read is not what a
-    // person pressing Retry asked for.
-    if (bootAttempted.current === false) {
-      bootAttempted.current = true;
-      void useModelCatalog.getState().loadModels();
-    }
-    // The Task badge map (spec D9): deliberately NOT a fourth `Promise.all` arm. A
-    // rejection there would take `setHistorySessions` / `setSessionRecency` /
-    // `setSpaces` down with it and land the sidebar empty, so this reads like the
-    // model catalog below it — its own fetch, its own `.catch`, no shared fate.
-    // No ordering constraint either: a late arrival paints a badge a tick later and
-    // the Landing Session decision never reads it.
-    //
-    // The fetch lives in the store now (`refreshTaskNumbers`), because the launch
-    // path reads the SAME map and the two must not each carry their own staleness
-    // rule: a whole-map replace whose replies can land in either order needs one
-    // owner for "which reply is still current". `refreshTaskNumbers` never rejects,
-    // so the no-shared-fate property holds by construction, not by this call site
-    // remembering to attach a `.catch`.
-    void useSessions.getState().refreshTaskNumbers();
+    void (async () => {
+      let generation = currentTargetGeneration();
+      // Rust is authoritative for ActiveTarget. Hydrate before the boot trio so
+      // a Remote launch resets target-scoped stores before their reads are
+      // re-seeded. The Tauri internals object is present in the real webview and
+      // absent in jsdom; guarding it keeps DOM-only renders from issuing IPC.
+      if ("__TAURI_INTERNALS__" in window) {
+        const hydratedGeneration = await useRemoteTarget.getState().hydrate();
+        if (cancelled || hydratedGeneration === null) return;
+        generation = hydratedGeneration;
+      }
+      if (generation !== currentTargetGeneration()) return;
+      const booted = await useAppBoot.getState().retryBoot();
+      if (cancelled || generation !== currentTargetGeneration()) return;
+      if (booted !== null) setBootSpacesLoaded(booted);
+      if (booted === null) return;
+
+      // The model catalog and Task badge map are Local-only auxiliary reads.
+      // Remote startup must not issue them after the backend has refused them.
+      if (useRemoteTarget.getState().activeTarget.kind === "local") {
+        if (bootAttempted.current === false) {
+          bootAttempted.current = true;
+          void useModelCatalog.getState().loadModels();
+        }
+        void useSessions.getState().refreshTaskNumbers();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [bootRunNonce]);
 
   // First-run onboarding trigger: once boot spaces AND settings have loaded
@@ -651,10 +717,23 @@ function App() {
   // as "no spaces yet, so this is a fresh install". The failure is announced by
   // `BootErrorBanner` at this root instead of being converted into a wizard the
   // person did not ask for.
+  //
+  // `!isRemoteTarget` is the TARGET-SWITCH half of the same guard. A remote
+  // with zero spaces is NOT a fresh install: its Space list is empty because
+  // the TARGET has no Spaces yet, not because this install does. Auto-opening
+  // the first-run wizard over an empty remote would decide "fresh install"
+  // from an answer that describes the wrong machine — so a remote target never
+  // auto-opens onboarding, and the guard falls through to `markCompleted()`
+  // rather than `start(0)`.
   useEffect(() => {
     if (bootSpacesLoaded !== true || !settingsLoaded || settings === null) return;
     const onboarding = useOnboarding.getState();
     if (!onboarding.autoOpenArmed || onboarding.completed || onboarding.open) {
+      return;
+    }
+    if (isRemoteTarget) {
+      // A remote with zero spaces is not a fresh install — never auto-open.
+      onboarding.markCompleted();
       return;
     }
     if (spacesCount === 0 && settings.providers.length === 0) {
@@ -662,7 +741,7 @@ function App() {
     } else {
       onboarding.markCompleted();
     }
-  }, [bootSpacesLoaded, settingsLoaded, settings, spacesCount]);
+  }, [bootSpacesLoaded, settingsLoaded, settings, spacesCount, isRemoteTarget]);
 
   // THE PRIMARY MODE APPLIES ONCE, at launch — not on every settings save.
   //
@@ -858,6 +937,33 @@ function App() {
           explanation cannot live in the thing it explains. It renders `null` while
           boot is healthy, so a launch that resolves gains no permanent element. */}
       <BootErrorBanner onRetry={requestBootRetry} />
+      {/* The remote target dropped (Task 5, remote switcher). MOUNTED AT THIS
+          ROOT, beside the boot banner, for the same reason that one does: the
+          surface that explains a target failure is present in EVERY view, and
+          a banner inside the sidebar would be the one surface that can be
+          swapped out from under it. The listener effect above records the
+          drop and returns the app cleanly to Local; this strip says so out
+          loud, names the device that dropped, and dismisses locally. */}
+      {remoteDropNotice !== null && (
+        <div
+          role="alert"
+          data-testid="remote-target-disconnected"
+          className="mx-2 my-1 flex shrink-0 items-start gap-3 rounded-lg border border-warning bg-warning/10 px-3 py-2"
+        >
+          <p className="min-w-0 flex-1 text-ui-base text-warning">
+            Disconnected from remote target {remoteDropNotice.deviceId} (
+            {remoteDropNotice.reason}). Returned to This PC.
+          </p>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Dismiss remote disconnect notice"
+            onClick={() => setRemoteDropNotice(null)}
+          >
+            <X className="size-3.5" />
+          </Button>
+        </div>
+      )}
       <div className="flex min-h-0 flex-1" data-testid="content-row">
         {/* The active **Space**'s folder for every **External open** of a
             relative path (ADR 0051), provided HERE rather than inside
