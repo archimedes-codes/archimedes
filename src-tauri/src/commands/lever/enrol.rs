@@ -130,6 +130,14 @@ impl VaultKeyStore {
         self.keys_locked().insert(user_id.to_string(), key);
     }
 
+    /// Insert `key` only when this process does not already hold one for `user_id`.
+    ///
+    /// The check and insert share one lock so a delayed keyring restore cannot replace
+    /// a key recovered by password unlock while the restore was in flight.
+    pub fn put_if_missing(&self, user_id: &str, key: [u8; VAULT_KEY_SIZE]) {
+        self.keys_locked().entry(user_id.to_string()).or_insert(key);
+    }
+
     /// The key held for `user_id`, if this process still has one.
     ///
     /// THE CLONE IS THE POINT: a caller that sealed a corpus under the returned
@@ -285,6 +293,72 @@ pub fn take_vault_key(user_id: &str) -> Option<[u8; VAULT_KEY_SIZE]> {
 /// persisting it to disk.
 pub fn put_vault_key(user_id: &str, key: [u8; VAULT_KEY_SIZE]) {
     vault_keys().put(user_id, key);
+}
+
+/// Insert a key only if no key is held for this owner yet.
+fn put_vault_key_if_missing(user_id: &str, key: [u8; VAULT_KEY_SIZE]) {
+    vault_keys().put_if_missing(user_id, key);
+}
+
+static VAULT_KEYRING: std::sync::Mutex<Option<Arc<dyn crate::lever::vault_keyring::VaultKeyring>>> =
+    std::sync::Mutex::new(None);
+
+pub fn vault_keyring() -> Arc<dyn crate::lever::vault_keyring::VaultKeyring> {
+    VAULT_KEYRING
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get_or_insert_with(|| {
+            #[cfg(test)]
+            {
+                Arc::new(crate::lever::vault_keyring::NoopVaultKeyring)
+            }
+            #[cfg(not(test))]
+            {
+                Arc::new(crate::lever::vault_keyring::OsVaultKeyring)
+            }
+        })
+        .clone()
+}
+
+/// Save the exact key and credential used by enrolment or password unlock. A keyring
+/// failure is non-fatal: the valid in-memory key and password fallback remain usable.
+pub fn persist_vault_key(
+    keyring: &dyn crate::lever::vault_keyring::VaultKeyring,
+    credential: &store::LeverCredential,
+    key: &[u8; VAULT_KEY_SIZE],
+) {
+    if let Err(error) = crate::lever::vault_keyring::save_vault_key(keyring, credential, key) {
+        debuglog::log(&format!("lever vault: keyring save unavailable: {error}"));
+    }
+}
+
+/// Restore a missing key for the stored credential. Existing in-memory keys are never
+/// overwritten; an unavailable keyring leaves the password unlock fallback intact.
+pub fn ensure_vault_key_for_dir(credential_dir: &std::path::Path) {
+    let Some(credential) = store::load(&store::credential_path_in(credential_dir)) else {
+        return;
+    };
+    if take_vault_key(&credential.owner_hint).is_some() {
+        return;
+    }
+    match crate::lever::vault_keyring::restore_vault_key(vault_keyring().as_ref(), &credential) {
+        Ok(Some(key)) => put_vault_key_if_missing(&credential.owner_hint, key),
+        Ok(None) => {}
+        Err(error) => debuglog::log(&format!(
+            "lever vault: keyring restore unavailable: {error}"
+        )),
+    }
+}
+
+#[cfg(test)]
+pub fn set_test_vault_keyring(
+    keyring: Arc<dyn crate::lever::vault_keyring::VaultKeyring>,
+) -> Arc<dyn crate::lever::vault_keyring::VaultKeyring> {
+    let mut slot = VAULT_KEYRING
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    slot.replace(keyring)
+        .unwrap_or_else(|| Arc::new(crate::lever::vault_keyring::NoopVaultKeyring))
 }
 
 /// Install a store as THE session store, and hand back the one that WON.
@@ -791,12 +865,16 @@ pub async fn lever_enrol(
     // truth for where the credential lives, which is the disagreement that made a
     // doubled `archimedes/` component ship once.
     let credential_dir = state.0.clone();
-    // ⚠ THE CLONE IS FOR `Send`, NOT FOR CARELESSNESS. `tauri::State` is not `Send`
-    // across an `await` point and the call below is one, so the `PathBuf` — a few bytes
-    // of directory name, no secret — is what crosses it. The PASSWORD is only ever
-    // BORROWED from here down: it reaches the KDF and nothing else, and no log line, no
-    // error variant and no field of the outcome can hold it.
-    enrol_with_vaulter(&credential_dir, &password, vaulter())
+    // The whole synchronous body includes the OS keyring save, so it must not occupy
+    // an async worker while the keyring responds. The password moves into the blocking
+    // closure and remains confined to the derivation; no log or error carries it.
+    tauri::async_runtime::spawn_blocking(move || {
+        enrol_with_vaulter(&credential_dir, &password, vaulter())
+    })
+    .await
+    .map_err(|error| {
+        LeverEnrolError::Unreachable(format!("the enrolment thread failed: {error:?}"))
+    })?
 }
 
 /// THE BODY, with the credential dir, the password and the seam taken directly.
@@ -856,6 +934,7 @@ pub fn enrol_with_vaulter(
     // done here; the retain + distinct kind IS the client half.
     match seal_and_store_wrap(vaulter.as_ref(), credential_dir, &credential, password) {
         Ok((mut outcome, vault_key, _key_retained)) => {
+            persist_vault_key(vault_keyring().as_ref(), &credential, &vault_key);
             // (7) Under the user id the wrap was sealed under, so Task 5's reader
             // finds it by the same key `lever_sync_now` is keyed on.
             vault_keys().put(&credential.owner_hint, vault_key);

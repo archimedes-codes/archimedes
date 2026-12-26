@@ -520,9 +520,10 @@ function EnrolmentCard(): ReactElement | null {
           </div>
           <MutedCaption as="p" className="mt-1">
             Archimedes generates a random vault key and seals it under a key derived from
-            this password. <strong>The password is never saved</strong> — it is used once,
-            to unwrap the key, and Archimedes keeps the key in memory for this session
-            only. If you forget it, the sealed data cannot be recovered.
+            this password. <strong>The password is never saved</strong>. Archimedes stores the
+            random vault key in the OS keyring when available so sync can resume after restart;
+            password unlock remains the fallback. If you forget it and automatic restore is
+            unavailable, the sealed data cannot be recovered.
           </MutedCaption>
           <div className="mt-3 flex flex-col gap-2">
             <label className="flex flex-col gap-1">
@@ -562,7 +563,7 @@ function EnrolmentCard(): ReactElement | null {
               role="status"
               className="mt-2 text-ui-sm text-foreground-subtle"
             >
-              Enrolled. Your vault key is sealed and held for this session.
+              Enrolled. Your vault key is sealed and saved to the OS keyring when available.
             </p>
           )}
         </SettingsDataRow>
@@ -698,8 +699,8 @@ function UnlockCard(): ReactElement | null {
           </div>
           <MutedCaption as="p" className="mt-1">
             Paired with {status.baseUrl}. {status.unlocked
-              ? "The vault key is held for this session."
-              : "Enter the encryption password to unlock this device."}
+              ? "The vault key is available. Archimedes restores it from the OS keyring when possible."
+              : "Enter the encryption password to unlock this device if automatic restore is unavailable."}
           </MutedCaption>
           {!status.unlocked && (
             <div className="mt-3 flex flex-col gap-2">
@@ -765,9 +766,10 @@ function UnlockRefusal({
  * surface that says so the symptom is "sync is on and nothing happens".
  *
  * ⚠ **NO PASSWORD AND NO KEY IS ASKED FOR HERE, and that is the whole point of the card's
- * shape.** The vault key lives in Rust's process memory for the session (ADR 0149), so an
- * already-enrolled device that is locked must use the Unlock card above. First-time
- * enrolment remains a separate flow; this card does not ask for or persist a secret.
+ * shape.** The vault key is restored from the OS keyring when available, so an
+ * already-enrolled device normally syncs without another password. If automatic restore
+ * is unavailable, the Unlock card above remains the fallback. This card does not ask for
+ * or persist a secret.
  */
 function SyncCard(): ReactElement {
   const { status } = useContext(SyncStatusContext);

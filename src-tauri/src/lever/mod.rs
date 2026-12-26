@@ -42,3 +42,4 @@ pub mod settings;
 pub mod store;
 pub mod sync;
 pub mod sync_loop;
+pub mod vault_keyring;

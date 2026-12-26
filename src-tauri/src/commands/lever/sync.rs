@@ -10,25 +10,12 @@
 //! `commands::lever::lever_sync_now` the path `lib.rs`'s `generate_handler!` names, which
 //! is what `scripts/check-commands.sh` extracts on.
 //!
-//! ⚠ **WHERE THE UNWRAPPED KEY LIVES — DECIDED, AND NEVER ON DISK.** A vault key is
-//! held in THIS PROCESS'S MEMORY for the session, keyed on the lever `users.id`, in
-//! [`VaultKeyStore`] — the store Task 4 landed and [`take_vault_key`] reads.
-//! [`lever_sync_now`] and `sync_loop`'s corpus cycle both read it from there. **It is
-//! never written to disk**: `SyncEngine::new`'s doc states why a key is not a field of
-//! any store — *"a type with a field is a thing a logger can render, and there is no
-//! logger in this tree that may hold a password or a key"* — and ADR 0149 rejects a
-//! clear-text local copy outright. **A PROCESS RESTART LOCKS THE VAULT**: the panel's
-//! Unlock card accepts the password for an already-enrolled account, while a device with
-//! no stored wrap still needs first-time enrolment. Until the key is held, a pass refuses
-//! with `lever_not_enrolled`. That is the honest cost of never writing a key down, and it
-//! is stated in the command's own doc comment because a user meeting it needs to know it
-//! is not a bug.
-//!
-//! ⚠ **AND THE PASSWORD IS NOT A PARAMETER OF ANYTHING HERE.** Unwrapping needs it, and
-//! the current unlock flow reads the wrapped key from `GET /v1/sync/vault/key` (the
-//! enrollment route itself still uses `GET /v1/sync/vault`). A restart cannot recover
-//! silently — the command refuses and the panel offers unlock rather than inventing a key.
-//! That is the difference between a prompt and a silent hang.
+//! ⚠ **WHERE THE UNWRAPPED KEY LIVES.** The process copy is held in [`VaultKeyStore`],
+//! keyed on the lever `users.id`. The durable copy is the random key in the OS keyring
+//! (`lever/vault_keyring.rs`), never a plaintext file; the password remains the
+//! cross-device recovery secret. Status and sync restore a missing key before reading
+//! this store. If no key is available, the pass refuses with `lever_not_enrolled` and the
+//! panel offers password unlock. No key, password, key blob, or encoded key is logged.
 //!
 //! ⚠ **REFUSING TO SEED AN UNENROLLED USER IS THE REASON THIS FILE'S FIRST CHECK IS
 //! THERE AT ALL.** `GET /v1/sync/vault` answers **200** with `has_vault_key: false` for
@@ -477,6 +464,7 @@ pub async fn lever_sync_now(
     // HttpDriver builds and drives its runtime on a dedicated OS thread, so its `block_on`
     // does not panic even though Tokio's blocking-pool context is a runtime context.
     tauri::async_runtime::spawn_blocking(move || {
+        crate::commands::lever::ensure_vault_key_for_dir(&credential_dir);
         sync_now_body(&credential_dir, &db, mode, |mode| {
             HttpDriver::with_sink(crate::lever::sync::events::tauri_sink(&app)).run(
                 mode,

@@ -569,9 +569,9 @@ impl SyncLoop {
     /// ⚠ **THE THREE REFUSALS ARE ALL `None`, and each is a state a person can act on
     /// rather than a failure to count:** an OWNERLESS credential (the AAD's user half
     /// would be empty and `kdf_salt` is never rotated), a process that holds NO vault key
-    /// — which is every restart, because a key lives in memory only (ADR 0149) — and a
-    /// deployment that could not be reached. The first two are answered by the panel's
-    /// enrolment form and the third costs one tick.
+    /// and cannot restore one from the OS keyring, and a deployment that could not be
+    /// reached. The first two are answered by the panel's enrolment form and the third
+    /// costs one tick. Password unlock remains the fallback when automatic restore fails.
     ///
     /// ⚠ **AND THE KEY IS READ HERE AND NOWHERE ELSE IN THIS FILE.** It comes out of
     /// `commands::lever::take_vault_key` — the store `lever_enrol` writes — and it is
@@ -598,6 +598,13 @@ impl SyncLoop {
                  owner, so the AAD's user half would be empty (re-pair it)",
             );
             return None;
+        }
+        if crate::commands::lever::take_vault_key(owner_hint).is_none() {
+            let credential_dir = self.credential_dir.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                crate::commands::lever::ensure_vault_key_for_dir(&credential_dir);
+            })
+            .await;
         }
         let vault_key = crate::commands::lever::take_vault_key(owner_hint)?;
         // ⚠ THE HANDED HANDLE, NOT A SECOND `Db::open`. `Db::open` runs the whole
