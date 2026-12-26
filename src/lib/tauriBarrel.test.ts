@@ -1890,6 +1890,10 @@ describe("the scanner actually reads the tree", () => {
     // rebase onto the total-sync commit and 98/96 is what it reported.
     // And 98 -> 99 for `src/store/transcriptPins.test.ts` (mocking the barrel with
     // `vi.importActual` to verify live tenant sessions survive `releaseUnseenTranscripts`).
+    // And 99 -> 100 for `src/components/settings/SpaceSyncLinksCard.test.tsx`, which
+    // mocks the two space-link wrappers by path but deliberately uses a wholesale
+    // replacement rather than spreading `vi.importActual`; the total therefore rises
+    // while the spreading count stays at 97.
     // The remote-switcher tests add three barrel mockers; SpaceSyncLinksCard
     // adds one wholesale-replacement mock without spreading importActual.
     // The two remote dialog suites add two barrel mockers, both spreading importActual.

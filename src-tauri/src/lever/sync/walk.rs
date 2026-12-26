@@ -80,7 +80,7 @@ impl<'a> CorpusWalk<'a> {
         }
     }
 
-    /// The next page of corpus rows, or `None` when all six tables are exhausted.
+    /// The next page of corpus rows, or `None` when all seven tables are exhausted.
     pub(super) fn next(&mut self) -> Result<Option<Vec<CorpusRow>>, SyncError> {
         // The open table's page first, then the next table's first page, and so on.
         loop {

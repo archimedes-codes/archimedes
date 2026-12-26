@@ -38,13 +38,11 @@ fn run_git(dir: &Path, args: &[&str]) -> Option<String> {
 /// Convert the common Git remote spellings into one stable, credential-free
 /// identity. The path is case-preserved except for the host comparison used by
 /// Git hosts; the caller lowercases the complete key so differently-cased clone
-/// URLs still meet on another PC.
-///
-/// PORTS. The scheme determines the default port: SSH (`git@`, `ssh://`,
-/// `git+ssh://`) defaults to 22, HTTP to 80, HTTPS to 443. An explicitly
-/// spelled DEFAULT port is equivalent to an omitted one (`ssh://…:22/…` meets
-/// `git@host:…`), but a NON-DEFAULT port is part of the identity and is
-/// preserved (`ssh://…:2222/…` never collides with the default-port clone).
+/// URLs still meet on another PC. The scheme determines the default port: SSH
+/// (`git@`, `ssh://`, `git+ssh://`) defaults to 22, HTTP to 80, HTTPS to 443.
+/// An explicitly spelled DEFAULT port is equivalent to an omitted one, but a
+/// NON-DEFAULT port is part of the identity and is preserved so distinct
+/// endpoints never collide.
 pub fn normalize_git_remote(raw: &str) -> Option<String> {
     let raw = raw.trim();
     let (host, port, path, default_port) = if let Some(rest) = raw.strip_prefix("git@") {
