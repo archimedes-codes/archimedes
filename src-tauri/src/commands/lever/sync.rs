@@ -318,15 +318,11 @@ pub trait SyncDriver: Send + Sync + 'static {
 /// THE PRODUCTION DRIVER: read the credential, read the row, take the key out of the
 /// session store, and run ONE pass over a real client and a real engine.
 ///
-/// ⚠ **THE RUNTIME QUESTION IS ANSWERED HERE, AND THE TWO OBVIOUS ANSWERS ARE BOTH
-/// PANICS.** `Handle::block_on` inside a runtime panics ("Cannot start a runtime from
-/// within a runtime", `tokio-1.53.1/src/runtime/handle.rs:373`) and so does building a
-/// current-thread runtime and blocking on the CALLER's thread (`runtime.rs:371`) —
-/// measured twice in this repo and recorded in `lever/notify.rs`'s header, which is how a
-/// notifier shipped refusing every real send. Tauri runs an async command ON ITS OWN
-/// RUNTIME, so a command that drove the engine directly would have hit the second one on
-/// every call, so the driver builds a runtime of its OWN and blocks on that — a fresh
-/// scheduler with no context to refuse — rather than blocking on the ambient one.
+/// ⚠ **THE RUNTIME QUESTION IS ANSWERED HERE.** Tauri runs async commands on its own
+/// Tokio runtime, and Tokio's blocking pool also enters a runtime context. Calling
+/// `block_on` on either caller thread panics, so the driver builds and drives its runtime
+/// on a dedicated, scoped OS thread. A worker panic is returned as `lever_unreachable`
+/// rather than terminating the IPC task without a response.
 pub struct HttpDriver {
     sink: Arc<dyn SyncEventSink>,
 }
@@ -369,21 +365,39 @@ impl SyncDriver for HttpDriver {
             );
             LeverSyncError::NotEnrolled
         })?;
-        // THE RUNTIME, and the two panics it exists to avoid are on [`HttpDriver`]'s doc.
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| {
-                LeverSyncError::Unreachable(format!("no runtime could be built: {error}"))
-            })?;
         // ⚠ THE CLIENT IS BUILT FROM THE CREDENTIAL ALREADY IN HAND — `require_credential`
-        // above read it, so a second `store::load` of the same file was a second read of
-        // a 0600 secret that bought nothing.
+        // above read it, so a second `store::load` of the same file bought nothing
+        // and cost a second read of a 0600 secret on a path a user can hit repeatedly.
         let client = run::client_for(&owner).ok_or(LeverSyncError::NotPaired)?;
-        let outcome = runtime.block_on(async {
-            run_once(db, &client, &owner.owner_hint, vault_key, mode.into())
-                .await
-                .map_err(LeverSyncError::from)
+        // Tauri runs this command on a Tokio worker, and Tokio's blocking pool also
+        // enters a runtime context. Build and drive the runtime on a dedicated OS
+        // thread rather than calling `block_on` on either caller thread.
+        let outcome = std::thread::scope(|scope| {
+            let worker = std::thread::Builder::new()
+                .name("lever-sync".into())
+                .spawn_scoped(scope, || {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|error| {
+                            LeverSyncError::Unreachable(format!(
+                                "no runtime could be built: {error}"
+                            ))
+                        })?;
+                    runtime.block_on(async {
+                        run_once(db, &client, &owner.owner_hint, vault_key, mode.into())
+                            .await
+                            .map_err(LeverSyncError::from)
+                    })
+                })
+                .map_err(|error| {
+                    LeverSyncError::Unreachable(format!(
+                        "no thread could be spawned to run the sync pass: {error}"
+                    ))
+                })?;
+            worker.join().map_err(|error| {
+                LeverSyncError::Unreachable(format!("the sync pass thread failed: {error:?}"))
+            })?
         })?;
         if let Some(event) = outcome.applied_event.clone() {
             self.sink.emit_applied(event);
@@ -459,13 +473,20 @@ pub async fn lever_sync_now(
     // doubled `archimedes/` component ship once.
     let credential_dir = state.0.clone();
     let db = db.inner().clone();
-    sync_now_body(&credential_dir, &db, mode, |mode| {
-        HttpDriver::with_sink(crate::lever::sync::events::tauri_sink(&app)).run(
-            mode,
-            &credential_dir,
-            &db,
-        )
+    // Use the repository's Tauri runtime wrapper rather than `tokio::task::spawn_blocking`.
+    // HttpDriver builds and drives its runtime on a dedicated OS thread, so its `block_on`
+    // does not panic even though Tokio's blocking-pool context is a runtime context.
+    tauri::async_runtime::spawn_blocking(move || {
+        sync_now_body(&credential_dir, &db, mode, |mode| {
+            HttpDriver::with_sink(crate::lever::sync::events::tauri_sink(&app)).run(
+                mode,
+                &credential_dir,
+                &db,
+            )
+        })
     })
+    .await
+    .map_err(|error| LeverSyncError::Unreachable(format!("the sync pass task failed: {error}")))?
 }
 
 /// THE BODY, with the credential dir, the database, the mode and the seam taken

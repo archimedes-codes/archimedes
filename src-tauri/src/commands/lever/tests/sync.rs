@@ -49,7 +49,7 @@ use crate::commands::lever::enrol::{
 };
 use crate::commands::lever::store;
 use crate::commands::lever::sync::{
-    sync_now_body, LeverSyncError, LeverSyncMode, LeverSyncOutcome,
+    sync_now_body, HttpDriver, LeverSyncError, LeverSyncMode, LeverSyncOutcome, SyncDriver,
 };
 use crate::lever::client::types::{VaultPut, VaultRead};
 use crate::lever::crypto::{self, VAULT_KEY_SIZE};
@@ -391,17 +391,17 @@ fn record_outcome(
 
 // ── the end-to-end pass, over a real socket ──────────────────────────────────
 
-/// THE PRODUCTION DRIVER'S SHAPE, spelled where the end-to-end case can see it: read the
-/// credential, build the client, and run ONE pass through
-/// [`crate::lever::sync::run_once`] — the same four lines `HttpDriver::run` runs, with
-/// the key it takes out of the session store.
+/// THE PRODUCTION DRIVER'S SIMPLIFIED TEST COPY, spelled where the end-to-end case can
+/// see it: read the credential, build the client, and run ONE pass through
+/// [`crate::lever::sync::run_once`], with the key it takes out of the session store.
 ///
-/// ⚠ **IT BUILDS ITS OWN RUNTIME, and the case below is therefore NOT a `#[tokio::test]`.**
-/// MEASURED in this file's own development: driving this from inside a `#[tokio::test]`
-/// panics with "Cannot start a runtime from within a runtime", which is the same
-/// measurement `lever/notify.rs`'s header records and the reason the production driver
-/// builds one rather than blocking on an ambient handle. A `#[test]` with no ambient
-/// runtime is the shape that works, and it is the shape the loop's background task is in.
+/// ⚠ **THIS COPY STILL BUILDS AND DRIVES ITS RUNTIME INLINE, so the case below remains a
+/// plain `#[test]`.** Driving that inline `block_on` from inside a `#[tokio::test]` panics
+/// with "Cannot start a runtime from within a runtime". The production `HttpDriver` no
+/// longer has this limitation: it builds and drives its runtime on a dedicated OS thread,
+/// so it tolerates Tokio callers, including Tauri's async command context and Tokio's
+/// blocking-pool context. This test copy deliberately retains the simpler inline shape
+/// rather than changing the end-to-end test's behavior.
 ///
 /// ⚠ **THE KEY IS TAKEN FROM THE SESSION STORE HERE AND NOWHERE ELSE**, which is the
 /// shape the real driver has: a key never crosses the command body's boundary, so a test
@@ -414,8 +414,9 @@ struct ProductionDriver {
 }
 
 impl ProductionDriver {
-    /// One pass, on a runtime of our own — the shape `HttpDriver` uses, for the reason
-    /// its doc gives (both spellings of "block inside a runtime" panic).
+    /// One pass, on a runtime of our own — this simplified test copy builds and drives
+    /// the runtime inline, which is why its caller uses a plain `#[test]`. The production
+    /// `HttpDriver` instead uses a dedicated OS thread and tolerates Tokio callers.
     fn run(&self, mode: LeverSyncMode) -> Result<LeverSyncOutcome, LeverSyncError> {
         let owner = crate::commands::lever::enrol::require_credential(&self.credential_dir)?;
         let stored = store::load(&store::credential_path_in(&self.credential_dir))
@@ -443,6 +444,27 @@ impl ProductionDriver {
             applied: outcome.applied,
         })
     }
+}
+
+/// The production driver must tolerate Tauri's runtime context. Tokio's blocking pool
+/// also enters a runtime context, so this exercises the direct synchronous call rather
+/// than hiding it behind `spawn_blocking`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_http_driver_runs_inside_tauri_like_a_tokio_runtime() {
+    let fixture = Fixture::paired();
+    let driver = HttpDriver::default();
+    let credential_dir = fixture.credential_dir.clone();
+    let db = Arc::clone(&fixture.db);
+    let key = fixture_key();
+
+    let result = with_slots(CannedVaulter(vault_hit()), Some(key), || {
+        driver.run(LeverSyncMode::Seed, &credential_dir, &db)
+    });
+
+    assert!(
+        matches!(result, Ok(LeverSyncOutcome { .. })),
+        "the driver must not panic when called from a Tokio runtime: {result:?}"
+    );
 }
 
 // ── the refusal tests ────────────────────────────────────────────────────────
