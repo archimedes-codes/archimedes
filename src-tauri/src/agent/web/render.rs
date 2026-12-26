@@ -137,6 +137,11 @@ pub async fn render(app: &tauri::AppHandle, req: RenderRequest) -> RenderReply {
             &label_for_create,
             tauri::WebviewUrl::External(initial_url),
         )
+        // Isolated ephemeral WebContext: never shares cookies/storage with the
+        // main window and never attaches to WebKitGTK's process-global default
+        // WebContext (whose WebProcessCache otherwise retains idle external
+        // WebKitWebProcesses after the hidden window is destroyed).
+        .incognito(true)
         .visible(false)
         .decorations(false)
         .inner_size(1280.0, 900.0)
@@ -203,7 +208,31 @@ pub async fn render(app: &tauri::AppHandle, req: RenderRequest) -> RenderReply {
     struct WindowDestroyGuard(tauri::WebviewWindow);
     impl Drop for WindowDestroyGuard {
         fn drop(&mut self) {
-            let _ = self.0.destroy();
+            #[cfg(target_os = "linux")]
+            {
+                // Because the render window is built with `.incognito(true)`,
+                // its WebKitWebProcess is isolated from the main window's
+                // process. Explicitly terminating it on the main thread before
+                // destroying the GTK window prevents WebKitGTK from keeping
+                // idle external web processes alive in RAM.
+                let win = self.0.clone();
+                teardown_render_window(
+                    || {
+                        self.0.with_webview(move |platform_webview| {
+                            use webkit2gtk::WebViewExt;
+                            platform_webview.inner().terminate_web_process();
+                            let _ = win.destroy();
+                        })
+                    },
+                    || {
+                        let _ = self.0.destroy();
+                    },
+                );
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                teardown_render_window(|| self.0.destroy(), || {});
+            }
         }
     }
     let guard = WindowDestroyGuard(window.clone());
@@ -336,6 +365,18 @@ pub async fn render(app: &tauri::AppHandle, req: RenderRequest) -> RenderReply {
     }
 }
 
+/// Run the primary teardown step and fall back to a plain window destroy if
+/// dispatching the platform-specific step fails (e.g., dispatcher closed).
+fn teardown_render_window<T, E, F, G>(primary: F, fallback_destroy: G)
+where
+    F: FnOnce() -> Result<T, E>,
+    G: FnOnce(),
+{
+    if primary().is_err() {
+        fallback_destroy();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,5 +452,58 @@ mod tests {
         let reply_json = serde_json::to_value(&reply).unwrap();
         assert_eq!(reply_json["status"], 200);
         assert_eq!(reply_json["html"], "<html></html>");
+    }
+
+    #[test]
+    fn render_window_uses_ephemeral_context_and_terminates_web_process() {
+        let src = include_str!("render.rs");
+        let prod = src
+            .split("#[cfg(test)]")
+            .next()
+            .expect("render.rs has a test module");
+        assert!(
+            prod.contains(".incognito(true)"),
+            "headless render window must use an ephemeral WebContext (.incognito(true)) so it \
+             never shares the main window's WebKitWebContext or its WebProcessCache"
+        );
+        assert!(
+            prod.contains("terminate_web_process()"),
+            "Linux teardown must terminate the isolated render WebKitWebProcess before destroying \
+             the window so WebKitGTK does not retain idle web processes"
+        );
+    }
+
+    #[test]
+    fn teardown_runs_terminate_before_destroy_and_falls_back_on_error() {
+        let events = std::cell::RefCell::new(Vec::new());
+        teardown_render_window(
+            || {
+                events.borrow_mut().push("terminate");
+                events.borrow_mut().push("destroy_after_terminate");
+                Ok::<(), ()>(())
+            },
+            || {
+                events.borrow_mut().push("fallback_destroy");
+            },
+        );
+        assert_eq!(
+            *events.borrow(),
+            vec!["terminate", "destroy_after_terminate"]
+        );
+
+        let fallback_events = std::cell::RefCell::new(Vec::new());
+        teardown_render_window(
+            || {
+                fallback_events.borrow_mut().push("with_webview_failed");
+                Err::<(), ()>(())
+            },
+            || {
+                fallback_events.borrow_mut().push("fallback_destroy");
+            },
+        );
+        assert_eq!(
+            *fallback_events.borrow(),
+            vec!["with_webview_failed", "fallback_destroy"]
+        );
     }
 }

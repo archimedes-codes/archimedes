@@ -60,6 +60,12 @@ use crate::types::{ContextUsage, SessionInfo};
 // wiring live in the child module, which sees this module's private items
 // (`driver.db`, `sink`, the `sessions` per-session map) with no widening.
 mod builder;
+mod idle_reaper;
+mod images;
+
+pub use idle_reaper::DEFAULT_IDLE_WORKER_TTL;
+use images::validate_images;
+pub use images::{user_message_payload, ImagePayload, MAX_IMAGE_BYTES};
 // The Chat tenant's TOOL ALLOWLIST (`CHAT_SESSION_TOOLS` + the function that
 // widens it from Settings → Chat). Extracted out of `chat_session.rs` because
 // that file sat AT its ledger row with zero slack and AGENTS.md's rule is to
@@ -180,109 +186,6 @@ pub enum StopReason {
     Cancelled,
     /// The turn ended via an engine/provider error rather than a clean finish.
     Error,
-}
-
-/// One image attachment over IPC. The frontend sends CAMEL CASE
-/// (`mimeType`, `sizeBytes`) — Tauri camel-cases only the TOP-LEVEL command
-/// args, so this nested struct renames explicitly.
-///
-/// (Moved from `agent/prompt.rs`, which died with the ACP swap — the
-/// `ImagePayload` / `MAX_IMAGE_BYTES` / validation / `user_message_payload`
-/// helpers all live here now.)
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImagePayload {
-    pub mime_type: String,
-    /// base64, WITHOUT a `data:` prefix.
-    pub data: String,
-    pub name: String,
-    pub size_bytes: u64,
-}
-
-/// 10 MiB — mirrors the frontend cap (ADR 0008).
-pub const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
-
-/// 8 images per message — mirrors the frontend `MAX_CHAT_ATTACHMENTS` (ADR
-/// 0008): re-validated here so hand-rolled IPC cannot bloat the DB
-/// out-of-band (worst case 8 × 10 MiB raw ≈ 108 MB of base64 persisted per
-/// message — base64 expands each image ~4/3×).
-pub const MAX_IMAGE_COUNT: usize = 8;
-
-/// 255 bytes — the OS per-component filename limit: `name` is written verbatim
-/// to SQLite, so re-validated here so hand-rolled IPC cannot bloat a row
-/// out-of-band. (The frontend's `name` comes from a real OS filename and is
-/// already ≤255 bytes on all major OSes.)
-pub const MAX_IMAGE_NAME_LEN: usize = 255;
-
-/// Deliberately NARROWER than `image/*`: the destination is LLM vision APIs
-/// (png/jpeg/gif/webp only — an SVG would fail the whole turn at the
-/// provider). Mirrors the frontend `SUPPORTED_IMAGE_TYPES`.
-const SUPPORTED_IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
-
-/// Validate image attachments (guards against hand-rolled IPC): the count ≤
-/// `MAX_IMAGE_COUNT`; `name` ≤ `MAX_IMAGE_NAME_LEN` bytes; `mime_type` in
-/// `SUPPORTED_IMAGE_TYPES`; `data` with ≤2 trailing `=` padding chars;
-/// decoded size (the padding-stripped `len * 3 / 4` estimate — `size_bytes`
-/// is NOT trusted) ≤ `MAX_IMAGE_BYTES`.
-fn validate_images(images: &[ImagePayload]) -> Result<(), SessionError> {
-    if images.len() > MAX_IMAGE_COUNT {
-        return Err(SessionError::InvalidPrompt {
-            reason: format!("at most {MAX_IMAGE_COUNT} images per message"),
-        });
-    }
-    for img in images {
-        if img.name.len() > MAX_IMAGE_NAME_LEN {
-            return Err(SessionError::InvalidPrompt {
-                reason: "image name exceeds 255 bytes".to_string(),
-            });
-        }
-        if !SUPPORTED_IMAGE_TYPES.contains(&img.mime_type.as_str()) {
-            return Err(SessionError::InvalidPrompt {
-                reason: format!(
-                    "unsupported image type: {} (expected png, jpeg, gif, webp)",
-                    img.mime_type
-                ),
-            });
-        }
-        let trimmed = img.data.trim_end_matches('=');
-        // Legitimate base64 has 0–2 trailing `=` padding. Rejecting >2 keeps
-        // the stripped-size estimate a real bound on the persisted data
-        // (arbitrary `=` padding would otherwise bypass the size cap).
-        let padding = img.data.len() - trimmed.len();
-        if padding > 2 {
-            return Err(SessionError::InvalidPrompt {
-                reason: "malformed base64 image data".to_string(),
-            });
-        }
-        let decoded_bytes = (trimmed.len() as u64) * 3 / 4;
-        if decoded_bytes > MAX_IMAGE_BYTES {
-            return Err(SessionError::InvalidPrompt {
-                reason: "image exceeds the 10 MiB limit".to_string(),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// The user-message payload persisted in `messages.payload_json` (ADR 0008):
-/// `{ "text": ..., "images": [{ name, mimeType, sizeBytes, data }] }` —
-/// the `images` key is OMITTED when empty (pre-feature rows stay `{"text"}`).
-pub fn user_message_payload(text: &str, images: &[ImagePayload]) -> Value {
-    if images.is_empty() {
-        json!({ "text": text })
-    } else {
-        json!({
-            "text": text,
-            "images": images.iter().map(|img| {
-                json!({
-                    "name": img.name,
-                    "mimeType": img.mime_type,
-                    "sizeBytes": img.size_bytes,
-                    "data": img.data,
-                })
-            }).collect::<Vec<_>>(),
-        })
-    }
 }
 
 /// The native session's config state (the `set_config_option` re-synthesizer
@@ -904,6 +807,9 @@ pub(crate) struct SessionState {
     /// Set when a cross-harness switch parks a session for lazy native resume
     /// on the next prompt; cleared once resumed or closed.
     pub(super) parked_native_handoff: bool,
+    /// Monotonic timestamp of the last activity on this session's live Worker,
+    /// used by `idle_reaper` to close Workers that sit unused past the TTL.
+    pub(super) last_activity: Option<std::time::Instant>,
 }
 impl SessionManager {
     /// The configured config directory (useful for tests and diagnostics).
@@ -1873,6 +1779,7 @@ impl SessionManager {
             row.enabled_tools = env.enabled_tools.clone();
             row.parked_native_handoff = false;
             row.start_overrides = Some(live_overrides);
+            row.last_activity = Some(std::time::Instant::now());
             row.live = Some(LiveWorkerSession {
                 cwd: cwd.clone(),
                 close_kind: Arc::new(StdMutex::new(None)),
@@ -2200,13 +2107,14 @@ impl SessionManager {
         let wm = self.worker_manager.get().cloned().ok_or_else(|| {
             SessionError::Io("the session's WorkerManager is not attached".to_string())
         })?;
-        let (pending_turn, cancel_requested, disposition) = self
+        let (pending_turn, cancel_requested, disposition, close_kind) = self
             .with_session(session_id, |s| {
                 s.live.as_ref().map(|live| {
                     (
                         live.pending_turn.clone(),
                         live.cancel_requested.clone(),
                         live.disposition.clone(),
+                        live.close_kind.clone(),
                     )
                 })
             })
@@ -2220,6 +2128,7 @@ impl SessionManager {
         // before persisting is what keeps the "cap bounds DB growth"
         // guarantee real.
         validate_images(&images)?;
+        self.touch_activity(session_id);
 
         // A session is one-turn-at-a-time (the frontend's composer is locked
         // until the turn resolves): a turn ALREADY IN FLIGHT (the `pending_turn`
@@ -2227,9 +2136,21 @@ impl SessionManager {
         // is ATOMIC under ONE `pending_turn` lock acquisition (finding 2 — the
         // resolver is claimed BEFORE the user-row write / dispatch, so a settle
         // arriving while the prompt is in flight is never lost on an empty slot).
+        // Checking `close_kind` under the same `pending_turn` lock coordinates
+        // atomically with `idle_reaper::try_claim_idle_close`, so a session
+        // already claimed for close never starts a new turn that gets cancelled.
         let (tx, rx) = oneshot::channel::<StopReason>();
         {
             let mut slot = pending_turn.lock().unwrap_or_else(|p| p.into_inner());
+            if close_kind
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_some()
+            {
+                return Err(SessionError::UnknownSession {
+                    id: session_id.to_string(),
+                });
+            }
             if slot.is_some() {
                 return Err(SessionError::Command {
                     error: "a turn is already in flight".to_string(),
@@ -2411,10 +2332,12 @@ impl SessionManager {
         // resolves the `pending_turn` (the router); a dropped resolver (replaced by
         // a new prompt, or the session died — the `Exited` / crash path) maps to
         // `Cancelled` (the composer unlocks — it never stays locked forever).
-        match rx.await {
+        let result = match rx.await {
             Ok(reason) => Ok(reason),
             Err(_) => Ok(StopReason::Cancelled),
-        }
+        };
+        self.touch_activity(session_id);
+        result
     }
 
     /// Cancel the session's in-flight prompt turn (the user pressed Esc).
@@ -2449,6 +2372,7 @@ impl SessionManager {
             return Err(SessionError::UnknownSession { id });
         }
         let _ = handle.map(|h| h.send_abort());
+        self.touch_activity(session_id);
         Ok(())
     }
 
@@ -2498,6 +2422,7 @@ impl SessionManager {
             .map_err(|e| SessionError::Command {
                 error: format!("the session's Worker is not running; the compaction could not be requested: {e}"),
             })?;
+        self.touch_activity(session_id);
         Ok(true)
     }
 
@@ -3127,6 +3052,7 @@ impl SessionManager {
                 // Mark the request id as ANSWERED (the pending-modal cleanup — a
                 // session ending with an open prompt must NOT leave a stuck modal).
                 self.with_session_mut(session_id, |row| {
+                    row.last_activity = Some(std::time::Instant::now());
                     if let Some(live) = row.live.as_mut() {
                         live.pending_modal_ids
                             .lock()
@@ -3228,6 +3154,7 @@ impl SessionManager {
             Ok(()) => {
                 // Mark the request id as ANSWERED (the pending-modal cleanup).
                 self.with_session_mut(session_id, |row| {
+                    row.last_activity = Some(std::time::Instant::now());
                     if let Some(live) = row.live.as_mut() {
                         live.pending_modal_ids
                             .lock()
