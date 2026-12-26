@@ -1,10 +1,9 @@
-//! C5 transport contracts for the execution-directory commands.
+//! C5 target-local transport for the execution-directory commands.
 //!
 //! C4 owns the three Tauri commands and their local branches. This module
-//! intentionally contains no `#[tauri::command]` and no target routes: C5
-//! will provide the authenticated proxy implementation and target handlers.
-//! Until then the helper bodies fail explicitly instead of pretending a
-//! controller-side filesystem is target-local.
+//! intentionally contains no Tauri command attributes and no target routes. The
+//! helpers below send only portable Space references; a controller absolute
+//! path is never a target filesystem path.
 
 use serde::{Deserialize, Serialize};
 
@@ -39,37 +38,84 @@ pub struct RemoteSessionGitSummary {
     pub summary: Option<crate::commands::git::GitSummary>,
 }
 
-fn c5_not_implemented<T>() -> Result<T, String> {
-    Err("remote execution-directory transport is not implemented (C5 helpers and target routes are absent)".to_string())
+/// Validate the session-id shape before it can become part of a target URL.
+///
+/// Production ids are `arch_<uuidv4>`; parsing the suffix as a UUID also
+/// rejects path separators, query syntax, and non-v4 lookalikes.
+pub(crate) fn validate_session_id(session_id: &str) -> Result<(), String> {
+    let Some(suffix) = session_id.strip_prefix("arch_") else {
+        return Err(format!("invalid remote session id: {session_id}"));
+    };
+    let uuid = uuid::Uuid::parse_str(suffix)
+        .map_err(|_| format!("invalid remote session id: {session_id}"))?;
+    if uuid.get_version_num() != 4 || uuid.hyphenated().to_string() != suffix {
+        return Err(format!("invalid remote session id: {session_id}"));
+    }
+    Ok(())
 }
 
-/// C5 proxy contract. Implemented by C5, not by this B5/C4 change.
-#[allow(unused_variables)]
+pub(crate) fn execution_directory_path(session_id: &str) -> Result<String, String> {
+    validate_session_id(session_id)?;
+    Ok(format!(
+        "/remote/v1/sessions/{session_id}/execution-directory"
+    ))
+}
+
+pub(crate) fn git_summary_path(session_id: &str) -> Result<String, String> {
+    validate_session_id(session_id)?;
+    Ok(format!("/remote/v1/sessions/{session_id}/git-summary"))
+}
+
+/// Build the change body exclusively from the portable reference.
+pub(crate) fn change_body(
+    reference: &RemoteDirectoryRef,
+    approved_outside_space: bool,
+) -> serde_json::Value {
+    serde_json::json!({
+        "reference": reference,
+        "approvedOutsideSpace": approved_outside_space,
+    })
+}
+
+fn decode<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T, String> {
+    serde_json::from_value(value)
+        .map_err(|error| format!("remote execution response was invalid: {error}"))
+}
+
+/// Get the accepted execution directory from the target's own database and
+/// filesystem. No controller path participates in this request.
 pub(crate) async fn proxy_get_execution_directory(
     controller: &RemoteController,
     session_id: &str,
 ) -> Result<RemoteExecutionDirectory, String> {
-    c5_not_implemented()
+    let path = execution_directory_path(session_id)?;
+    decode(controller.get_json(&path).await?)
 }
 
-/// C5 proxy contract. Implemented by C5, not by this B5/C4 change.
-#[allow(unused_variables)]
+/// Change the target-local directory through a portable Space reference.
 pub(crate) async fn proxy_change_execution_directory(
     controller: &RemoteController,
     session_id: &str,
     reference: &RemoteDirectoryRef,
     approved_outside_space: bool,
 ) -> Result<RemoteExecutionDirectory, String> {
-    c5_not_implemented()
+    let path = execution_directory_path(session_id)?;
+    let body = change_body(reference, approved_outside_space);
+    decode(controller.post_json(&path, &body).await?)
 }
 
-/// C5 proxy contract. Implemented by C5, not by this B5/C4 change.
-#[allow(unused_variables)]
+/// Probe the target's accepted execution directory for Git. This may run Git
+/// commands, so it deliberately uses the controller's no-total-timeout client.
 pub(crate) async fn proxy_get_session_git_summary(
     controller: &RemoteController,
     session_id: &str,
 ) -> Result<RemoteSessionGitSummary, String> {
-    c5_not_implemented()
+    let path = git_summary_path(session_id)?;
+    decode(
+        controller
+            .post_json_long(&path, &serde_json::json!({}))
+            .await?,
+    )
 }
 
 #[cfg(test)]
@@ -95,6 +141,47 @@ mod tests {
         let decoded: SessionExecutionDirectoryResult =
             serde_json::from_value(value).expect("decode unified DTO");
         assert_eq!(decoded.cwd, "/target/work");
+    }
+
+    #[test]
+    fn change_body_contains_only_the_portable_reference() {
+        let reference = RemoteDirectoryRef {
+            space_sync_key: "git:example.test/repo".to_string(),
+            relative_path: "nested/work".to_string(),
+        };
+        let controller_absolute = "/home/controller/private/work";
+        let body = change_body(&reference, true);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "reference": {
+                    "spaceSyncKey": "git:example.test/repo",
+                    "relativePath": "nested/work",
+                },
+                "approvedOutsideSpace": true,
+            })
+        );
+        assert!(!body.to_string().contains(controller_absolute));
+        assert!(!body.to_string().contains("cwd"));
+    }
+
+    #[test]
+    fn session_ids_are_validated_before_url_construction() {
+        let valid = format!("arch_{}", uuid::Uuid::new_v4());
+        assert!(validate_session_id(&valid).is_ok());
+        assert!(execution_directory_path(&valid).is_ok());
+        assert!(git_summary_path(&valid).is_ok());
+        for invalid in [
+            "session-1",
+            "arch_not-a-uuid",
+            "arch_00000000-0000-0000-0000-000000000000",
+            "../arch_00000000-0000-4000-8000-000000000000",
+            "arch_00000000-0000-4000-8000-000000000000/other",
+        ] {
+            assert!(validate_session_id(invalid).is_err(), "{invalid}");
+            assert!(execution_directory_path(invalid).is_err(), "{invalid}");
+            assert!(git_summary_path(invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]

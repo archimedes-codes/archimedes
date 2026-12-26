@@ -61,7 +61,7 @@
 735	src-tauri/src/commands/tasks.rs
 733	src-tauri/src/commands/update.rs
 723	src-tauri/src/lib.rs
-721	src-tauri/src/lever/remote/server.rs
+730	src-tauri/src/lever/remote/server.rs
 720	src-tauri/src/agent/session/chat_session.rs
 719	crates/archimedes-codes-harness-web/src/providers/duckduckgo.rs
 713	src/store/tasks.ts

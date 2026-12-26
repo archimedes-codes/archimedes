@@ -15,6 +15,27 @@ pub(super) fn remote_route_cases() -> Vec<(reqwest::Method, &'static str, Option
         (reqwest::Method::GET, "/remote/v1/sessions/recency", None),
         (
             reqwest::Method::GET,
+            "/remote/v1/sessions/arch_123e4567-e89b-42d3-a456-426614174000/execution-directory",
+            None,
+        ),
+        (
+            reqwest::Method::POST,
+            "/remote/v1/sessions/arch_123e4567-e89b-42d3-a456-426614174000/execution-directory",
+            Some(json!({
+                "reference": {
+                    "spaceSyncKey": "git:example.com/team/shared",
+                    "relativePath": "nested"
+                },
+                "approvedOutsideSpace": false
+            })),
+        ),
+        (
+            reqwest::Method::POST,
+            "/remote/v1/sessions/arch_123e4567-e89b-42d3-a456-426614174001/git-summary",
+            Some(json!({})),
+        ),
+        (
+            reqwest::Method::GET,
             "/remote/v1/sessions/session-1/history",
             None,
         ),

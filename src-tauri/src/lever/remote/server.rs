@@ -15,6 +15,9 @@
 //! | GET | `/remote/v1/sessions?includeArchived=true` | stored + live sessions |
 //! | GET | `/remote/v1/sessions/recency` | recency as a field (ADR 0075) |
 //! | GET | `/remote/v1/sessions/{id}/history` | one session's transcript page |
+//! | GET | `/remote/v1/sessions/{id}/execution-directory` | accepted target-local directory |
+//! | POST | `/remote/v1/sessions/{id}/execution-directory` | portable-reference directory change |
+//! | POST | `/remote/v1/sessions/{id}/git-summary` | Git summary at the accepted directory |
 //! | POST | `/remote/v1/sessions/start` | start a session in a cwd |
 //! | POST | `/remote/v1/sessions/resume` | resume a stored session |
 //! | POST | `/remote/v1/sessions/prompt` | send a prompt to a live session |
@@ -137,6 +140,15 @@ pub fn router(state: ServerState) -> Router {
         .route("/remote/v1/sessions", get(sessions))
         .route("/remote/v1/sessions/recency", get(recency))
         .route("/remote/v1/sessions/{id}/history", get(history))
+        .route(
+            "/remote/v1/sessions/{id}/execution-directory",
+            get(super::execution::get_execution_directory_route)
+                .post(super::execution::change_execution_directory_route),
+        )
+        .route(
+            "/remote/v1/sessions/{id}/git-summary",
+            post(super::execution::get_session_git_summary_route),
+        )
         .route("/remote/v1/sessions/start", post(start))
         .route("/remote/v1/sessions/resume", post(resume))
         .route("/remote/v1/sessions/prompt", post(prompt))

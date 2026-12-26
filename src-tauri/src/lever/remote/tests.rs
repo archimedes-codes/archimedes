@@ -633,3 +633,9 @@ mod router;
 #[cfg(test)]
 #[path = "tests/acp.rs"]
 mod acp_tests;
+#[cfg(test)]
+#[path = "tests/execution_facade.rs"]
+mod execution_facade_tests;
+#[cfg(test)]
+#[path = "tests/execution.rs"]
+mod execution_tests;
