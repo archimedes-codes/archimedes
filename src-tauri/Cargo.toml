@@ -173,6 +173,7 @@ tauri-plugin-notification = "2"
 # the bundle identifier: Tauri's own `config_dir()` / `app_data_dir()`
 # append the identifier, which would give `…/codes.archimedes.desktop`).
 dirs = "6"
+keyring = { version = "=3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust", "apple-native", "windows-native"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["process", "io-util", "io-std", "sync", "macros", "time", "net", "rt"] }

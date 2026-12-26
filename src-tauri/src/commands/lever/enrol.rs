@@ -287,6 +287,67 @@ pub fn put_vault_key(user_id: &str, key: [u8; VAULT_KEY_SIZE]) {
     vault_keys().put(user_id, key);
 }
 
+static VAULT_KEYRING: std::sync::Mutex<Option<Arc<dyn crate::lever::vault_keyring::VaultKeyring>>> =
+    std::sync::Mutex::new(None);
+
+pub fn vault_keyring() -> Arc<dyn crate::lever::vault_keyring::VaultKeyring> {
+    VAULT_KEYRING
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get_or_insert_with(|| {
+            #[cfg(test)]
+            {
+                Arc::new(crate::lever::vault_keyring::NoopVaultKeyring)
+            }
+            #[cfg(not(test))]
+            {
+                Arc::new(crate::lever::vault_keyring::OsVaultKeyring)
+            }
+        })
+        .clone()
+}
+
+/// Save the exact key and credential used by enrolment or password unlock. A keyring
+/// failure is non-fatal: the valid in-memory key and password fallback remain usable.
+pub fn persist_vault_key(
+    keyring: &dyn crate::lever::vault_keyring::VaultKeyring,
+    credential: &store::LeverCredential,
+    key: &[u8; VAULT_KEY_SIZE],
+) {
+    if let Err(error) = crate::lever::vault_keyring::save_vault_key(keyring, credential, key) {
+        debuglog::log(&format!("lever vault: keyring save unavailable: {error}"));
+    }
+}
+
+/// Restore a missing key for the stored credential. Existing in-memory keys are never
+/// overwritten; an unavailable keyring leaves the password unlock fallback intact.
+pub fn ensure_vault_key_for_dir(credential_dir: &std::path::Path) {
+    let Some(credential) = store::load(&store::credential_path_in(credential_dir)) else {
+        return;
+    };
+    if take_vault_key(&credential.owner_hint).is_some() {
+        return;
+    }
+    match crate::lever::vault_keyring::restore_vault_key(vault_keyring().as_ref(), &credential) {
+        Ok(Some(key)) => put_vault_key(&credential.owner_hint, key),
+        Ok(None) => {}
+        Err(error) => debuglog::log(&format!(
+            "lever vault: keyring restore unavailable: {error}"
+        )),
+    }
+}
+
+#[cfg(test)]
+pub fn set_test_vault_keyring(
+    keyring: Arc<dyn crate::lever::vault_keyring::VaultKeyring>,
+) -> Arc<dyn crate::lever::vault_keyring::VaultKeyring> {
+    let mut slot = VAULT_KEYRING
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    slot.replace(keyring)
+        .unwrap_or_else(|| Arc::new(crate::lever::vault_keyring::NoopVaultKeyring))
+}
+
 /// Install a store as THE session store, and hand back the one that WON.
 ///
 /// ⚠ **`OnceLock` REFUSES A SECOND INSTALL, and the refusal is the reason this returns
@@ -856,6 +917,7 @@ pub fn enrol_with_vaulter(
     // done here; the retain + distinct kind IS the client half.
     match seal_and_store_wrap(vaulter.as_ref(), credential_dir, &credential, password) {
         Ok((mut outcome, vault_key, _key_retained)) => {
+            persist_vault_key(vault_keyring().as_ref(), &credential, &vault_key);
             // (7) Under the user id the wrap was sealed under, so Task 5's reader
             // finds it by the same key `lever_sync_now` is keyed on.
             vault_keys().put(&credential.owner_hint, vault_key);

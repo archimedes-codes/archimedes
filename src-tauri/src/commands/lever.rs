@@ -117,8 +117,8 @@ pub mod unlock;
 // are the SEAM TASK 5 reads (the key store type, its installer and its reader) and
 // the outcome type the renderer's wrapper answers.
 pub use enrol::{
-    install_vaulter, put_vault_key, set_vault_key, take_vault_key, LeverEnrolError,
-    LeverEnrolOutcome, VaultKeyStore,
+    ensure_vault_key_for_dir, install_vaulter, persist_vault_key, put_vault_key, set_vault_key,
+    take_vault_key, vault_keyring, LeverEnrolError, LeverEnrolOutcome, VaultKeyStore,
 };
 // THE TRIGGER'S FACE, on the same rule: a caller names `commands::lever::lever_sync_now`
 // and not the path that happens to declare it.

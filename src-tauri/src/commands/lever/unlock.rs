@@ -1,9 +1,9 @@
 //! Vault status and password-based unlock for an already-enrolled Lever account.
 //!
-//! The enrolment command stores the random vault key in the process-local
-//! [`VaultKeyStore`]. A restart or a second device has no key until this module
-//! reads the wrapped key from Lever and unwraps it with the user's password.
-//! Neither the password nor the unwrapped key is logged or returned over IPC.
+//! The process copy lives in [`VaultKeyStore`], restored from the OS keyring when a
+//! restart leaves it empty. A second device can instead unwrap the existing wrapped key
+//! from Lever with the user's password. Neither the password nor the unwrapped key is
+//! logged or returned over IPC.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -12,10 +12,10 @@ use serde::Serialize;
 use url::Url;
 
 use crate::commands::lever::enrol::take_vault_key;
-use crate::commands::lever::{put_vault_key, LeverCredentialDir};
+use crate::commands::lever::{persist_vault_key, put_vault_key, vault_keyring, LeverCredentialDir};
 use crate::lever::client::http::LeverClient;
 use crate::lever::client::types::{LeverError, VaultRead};
-use crate::lever::crypto::{VaultError, MIN_PASSWORD_RUNES};
+use crate::lever::crypto::{VaultError, MIN_PASSWORD_RUNES, VAULT_KEY_SIZE};
 use crate::lever::store::{self, LeverCredential};
 use crate::lever::sync::{seal, SUPPORTED_KDF_VERSION};
 
@@ -100,6 +100,11 @@ impl From<LeverUnlockError> for tauri::ipc::InvokeError {
 pub async fn lever_status(
     dir: tauri::State<'_, Arc<LeverCredentialDir>>,
 ) -> Result<LeverStatus, String> {
+    let credential_dir = dir.0.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        crate::commands::lever::ensure_vault_key_for_dir(&credential_dir);
+    })
+    .await;
     Ok(status_with_dir(&dir.0).await)
 }
 
@@ -109,7 +114,12 @@ pub async fn lever_unlock(
     dir: tauri::State<'_, Arc<LeverCredentialDir>>,
     password: String,
 ) -> Result<LeverUnlockOutcome, LeverUnlockError> {
-    unlock_with_dir(&dir.0, &password).await
+    let (outcome, credential, key) = unlock_with_dir_and_credential(&dir.0, &password).await?;
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        persist_vault_key(vault_keyring().as_ref(), &credential, &key);
+    })
+    .await;
+    Ok(outcome)
 }
 
 /// The testable body of [`lever_status`].
@@ -141,10 +151,20 @@ pub(crate) async fn status_with_dir(credential_dir: &Path) -> LeverStatus {
 }
 
 /// The testable body of [`lever_unlock`].
+#[cfg(test)]
 pub(crate) async fn unlock_with_dir(
     credential_dir: &Path,
     password: &str,
 ) -> Result<LeverUnlockOutcome, LeverUnlockError> {
+    let (outcome, _credential, _key) =
+        unlock_with_dir_and_credential(credential_dir, password).await?;
+    Ok(outcome)
+}
+
+async fn unlock_with_dir_and_credential(
+    credential_dir: &Path,
+    password: &str,
+) -> Result<(LeverUnlockOutcome, LeverCredential, [u8; VAULT_KEY_SIZE]), LeverUnlockError> {
     if password.chars().count() < MIN_PASSWORD_RUNES {
         return Err(LeverUnlockError::BadPassword);
     }
@@ -182,7 +202,7 @@ pub(crate) async fn unlock_with_dir(
     .map_err(map_seal_error)?;
 
     put_vault_key(&credential.owner_hint, key);
-    Ok(LeverUnlockOutcome { unlocked: true })
+    Ok((LeverUnlockOutcome { unlocked: true }, credential, key))
 }
 
 fn client_for(credential: &LeverCredential) -> Result<LeverClient, LeverUnlockError> {

@@ -427,7 +427,7 @@ describe("SyncSection — the enrolment form", () => {
     await waitFor(() => expect(mockedEnrol).toHaveBeenCalledTimes(1));
     expect(mockedEnrol).toHaveBeenCalledWith("correct horse battery staple");
     expect(screen.getByTestId("sync-enrolled").textContent).toContain(
-      "held for this session",
+      "saved to the OS keyring when available",
     );
   });
 
