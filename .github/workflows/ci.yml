@@ -19,6 +19,10 @@ on:
     # of branch filter.
     branches: [main]
   pull_request:
+    # Include `labeled` and `edited` so adding the `release` label or editing
+    # the PR title to a version bump (`chore: bump version ...`) immediately
+    # promotes the run from Linux-only to the full 3-OS suite.
+    types: [opened, synchronize, reopened, labeled, edited]
 
 # WHAT THIS BLOCK WAS BUILT FOR, AND WHAT IT MEASURED — the duplicate it was
 # blamed with is now closed above, by the trigger filter, not by anything in here.
@@ -71,28 +75,37 @@ concurrency:
 jobs:
   lint-test-build:
     name: Lint, test, and build (${{ matrix.os }})
-    # Every supported platform runs the full AGENTS.md bar on every pull request
-    # and push. `matrix.os` retains the existing job/artifact names for required
-    # checks; `matrix.runner` selects the Depot image without renaming them.
-    # Build legs use 8-vCPU Debian/Ubuntu, Windows Server 2025, and macOS 26
-    # images from Depot. See https://depot.dev/docs/github-actions/runner-types.
-    runs-on: ${{ matrix.runner }}
+    # Regular PRs run Linux only (`ubuntu-latest`) for fast, cheap feedback.
+    # Release PRs (branch `release/*` or `release-*`, `release` label, or title
+    # starting with `chore: bump version` / `release:`) and `main` pushes run
+    # the full 3-OS suite on standard GitHub-hosted runners (`ubuntu-latest`,
+    # `windows-latest`, `macos-latest`). `release.yml` independently builds all
+    # shipping platforms on release tags.
+    runs-on: ${{ matrix.os }}
     strategy:
       # One platform's red must not cancel the other two: a Windows-only
       # compile error hiding a macOS-only one costs a second full round-trip
       # to discover, which is the slowest possible way to read the list.
       fail-fast: false
-      # All three supported platforms run on every pull request, not only after
-      # a push to main. `os` keeps the existing job/artifact names stable for
-      # required checks; `runner` selects the Depot image without renaming them.
       matrix:
-        include:
-          - os: ubuntu-latest
-            runner: depot-ubuntu-24.04-8
-          - os: windows-latest
-            runner: depot-windows-2025-8
-          - os: depot-macos-26
-            runner: depot-macos-26
+        os: >-
+          ${{
+            (
+              github.event_name == 'push'
+              || (
+                github.event_name == 'pull_request'
+                && (
+                  startsWith(github.head_ref, 'release/')
+                  || startsWith(github.head_ref, 'release-')
+                  || contains(github.event.pull_request.labels.*.name, 'release')
+                  || startsWith(github.event.pull_request.title, 'chore: bump version')
+                  || startsWith(github.event.pull_request.title, 'release:')
+                )
+              )
+            )
+            && fromJSON('["ubuntu-latest","windows-latest","macos-latest"]')
+            || fromJSON('["ubuntu-latest"]')
+          }}
 
     steps:
       - name: Checkout
@@ -492,7 +505,7 @@ jobs:
   # one answer.
   scripts:
     name: Shell scripts
-    runs-on: depot-ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -615,9 +628,6 @@ jobs:
       # the job testing its own runner image.
       - name: Test the version check
         run: bash scripts/check-versions.test.sh
-
-      - name: Test the Depot runner configuration
-        run: bash scripts/check-depot-runners.test.sh
 
       # The size ratchet's own fixture harness, HERE for the same reason the census
       # and crash-log harnesses are: the guard is a shell script, and the cases that
