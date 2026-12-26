@@ -14,12 +14,25 @@ use super::subagent_flow::{
 /// The read-loop pump (the `events()` consumer — the `on_event` /
 /// `on_crash` routing; the `is_subagent` flag threaded; the
 /// `dead_bound` for the `SubagentDispatch` it runs).
+///
+/// `generation` is the incarnation-qualified retirement token: before
+/// EVERY delivery (the `on_event` call, the subagent capture feed, the
+/// `SubagentDispatch` / `SubagentCancel` handling, and the `Exited`
+/// crash classification) the pump checks that its generation still
+/// matches the session's current entry / drive. A mismatch means the
+/// Worker was replaced (a native execution-directory restart) or the
+/// entry was detached — the pump retires silently and delivers
+/// NOTHING, not even a trailing frame. This is the concrete seam that
+/// guarantees no old pump can deliver `on_event` / `on_crash` after a
+/// replacement attached; clearing the live registry row alone cannot
+/// do that, because a detached Worker's read task can still broadcast.
 pub(crate) fn start_pump(
     state: Arc<ManagerState>,
     dead_bound: Duration,
     session_id: String,
     is_subagent: bool,
     handle: WorkerHandle,
+    generation: u64,
 ) {
     // The pump owns the sole ACTIVE receiver (a clone — the handle's
     // stored receiver is idle, so every frame routes to the polled
@@ -39,6 +52,7 @@ pub(crate) fn start_pump(
         is_subagent,
         rx,
         pid,
+        generation,
     ));
 }
 
@@ -50,6 +64,7 @@ pub(crate) async fn run_pump_loop(
     is_subagent: bool,
     mut rx: tokio::sync::broadcast::Receiver<WorkerInboundEvent>,
     pid: Option<u32>,
+    generation: u64,
 ) {
     loop {
         let result = rx.recv().await;
@@ -82,6 +97,13 @@ pub(crate) async fn run_pump_loop(
                 Ok(_) => unreachable!("the `let-else` excluded `Ok`"),
             }
         };
+        // The incarnation-qualified retirement check: if this pump's
+        // generation no longer matches the session's current entry /
+        // drive, the Worker was replaced or detached — retire NOW,
+        // before delivering anything (not even the `Exited` frame).
+        if !state.pump_is_current(&session_id, is_subagent, generation) {
+            break;
+        }
         // (a) The router sees EVERY variant (including `Exited`).
         // A subagent's frames are delivered under the PARENT
         // session's id (the subagent's UI belongs to the parent's

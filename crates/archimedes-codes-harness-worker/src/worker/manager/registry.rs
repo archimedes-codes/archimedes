@@ -10,10 +10,22 @@ use super::{WorkerFactory, WorkerHooks};
 
 /// One live Worker (the `attach`-time `StartEnv` + the `reaping`
 /// flag — an `Exited` while reaping is EXPECTED: no `on_crash`).
+///
+/// `pump_generation` is the incarnation-qualified pump retirement
+/// token: every pump spawned for this entry carries the SAME value,
+/// and a pump whose generation no longer matches the entry's current
+/// generation is RETIRED — it must not deliver `on_event` / `on_crash`
+/// or any trailing frame after its Worker was replaced. Clearing the
+/// live registry row alone is insufficient: a detached Worker's read
+/// task can still broadcast frames that an old pump would deliver to
+/// the router after a replacement attached. The generation is minted
+/// per [`WorkerManager::attach`] and per subagent drive, so an old
+/// pump can never alias a replacement's entry.
 pub(crate) struct WorkerEntry {
     pub(crate) handle: WorkerHandle,
     pub(crate) env: StartEnv,
     pub(crate) reaping: bool,
+    pub(crate) pump_generation: u64,
 }
 
 /// The `WorkerManager`'s `Arc`-backed state (the pump / drive tasks
@@ -35,6 +47,15 @@ pub(crate) struct ManagerState {
     /// `reaping` flag on `Exited`, and the `cancel_subagent` flips
     /// the cancel watch).
     pub(crate) drives: StdMutex<HashMap<String, SubagentDrive>>,
+    /// Monotonic pump-generation counter. Every pump spawned for a
+    /// session (main Worker or subagent drive) draws the next value;
+    /// the entry (or drive) records it, and a pump whose generation
+    /// no longer matches is retired before it delivers anything.
+    /// This is the concrete retirement seam the native
+    /// execution-directory restart relies on: clearing `live` or
+    /// removing a registry row cannot stop an old pump's trailing
+    /// frames, but a generation mismatch can.
+    pub(crate) next_pump_generation: StdMutex<u64>,
 }
 
 impl ManagerState {
@@ -44,6 +65,60 @@ impl ManagerState {
             factory,
             hooks,
             drives: StdMutex::new(HashMap::new()),
+            next_pump_generation: StdMutex::new(0),
+        }
+    }
+
+    /// Mint the next pump generation. Every pump spawn draws one; the
+    /// caller stores it on the entry / drive it attaches.
+    pub(crate) fn mint_pump_generation(&self) -> u64 {
+        let mut g = self
+            .next_pump_generation
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *g += 1;
+        *g
+    }
+
+    /// Whether a pump carrying `generation` is still current for
+    /// `session_id`. Main-session pumps read the `workers` map; a
+    /// subagent pump (`is_subagent`) reads the `drives` map.
+    ///
+    /// RETIREMENT RULE: a pump retires only when its session has a
+    /// CURRENT entry / drive with a DIFFERENT generation (a replacement
+    /// attached after a restart) or a reaping drive. When the entry is
+    /// simply ABSENT (a normal `detach` / `close_session`), the pump
+    /// keeps delivering — the router's `is_exit_expected` arm needs the
+    /// `Exited` frame to run the expected-exit cleanup (`session-closed`
+    /// etc.). Clearing the live registry row alone cannot distinguish
+    /// "detached, deliver the exit" from "replaced, retire silently";
+    /// the generation token can.
+    pub(crate) fn pump_is_current(
+        &self,
+        session_id: &str,
+        is_subagent: bool,
+        generation: u64,
+    ) -> bool {
+        if is_subagent {
+            let drives = self.drives.lock().unwrap_or_else(|p| p.into_inner());
+            return match drives.get(session_id) {
+                // A replacement drive with a different generation, or a
+                // reaping drive: retire the old pump.
+                Some(d) => d.pump_generation == generation && !d.reaping,
+                // No drive: the dispatch is gone; let the pump deliver
+                // its trailing frames (the drive task's teardown handles
+                // the exit classification through `publish_pump_exit`).
+                None => true,
+            };
+        }
+        let workers = self.workers.lock().unwrap_or_else(|p| p.into_inner());
+        match workers.get(session_id) {
+            // A replacement entry with a different generation, or a
+            // reaping entry: retire the old pump.
+            Some(e) => e.pump_generation == generation && !e.reaping,
+            // No entry (detached): keep delivering — the router's
+            // expected-exit arm needs the `Exited` frame.
+            None => true,
         }
     }
 

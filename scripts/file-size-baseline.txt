@@ -16,11 +16,11 @@
 1555	crates/archimedes-codes-harness-worker/src/worker/core.rs
 1549	crates/archimedes-codes-harness-core/src/harness/compact.rs
 1544	crates/archimedes-codes-harness-core/src/harness/catalog.rs
-1521	src-tauri/src/agent/session/mod.rs
+1538	src-tauri/src/agent/session/mod.rs
 1504	crates/archimedes-codes-harness-mcp/src/oauth.rs
 1447	crates/archimedes-codes-harness-core/src/harness/agent_loop.rs
 1402	crates/archimedes-codes-harness-coding/src/harness/tool_specs.rs
-1377	crates/archimedes-codes-harness-worker/src/worker/manager/subagent_flow.rs
+1381	crates/archimedes-codes-harness-worker/src/worker/manager/subagent_flow.rs
 1359	crates/archimedes-codes-harness-codemode/src/bridge.rs
 1338	crates/archimedes-codes-harness-mcp/src/http.rs
 1329	crates/archimedes-codes-harness-mcp/src/tool.rs

@@ -1288,6 +1288,7 @@ fn seed_drive(manager: &WorkerManager, child_id: &str) {
                 capture: Arc::new(SubagentCapture::new()),
                 handle: None,
                 reaping: false,
+                pump_generation: 1,
             },
         );
 }
@@ -3946,6 +3947,7 @@ async fn lagged_frames_log_continue_and_preserve_partial_salvage() {
         /* is_subagent = */ true,
         rx,
         Some(11),
+        1,
     ));
 
     // (1) The salvage phase — 2 frames under a REAL message id, and the
@@ -4098,6 +4100,7 @@ async fn an_exited_after_detach_is_handled_as_expected_and_a_registered_one_fire
                 handle: handle.clone(),
                 env: test_env("c1", None),
                 reaping: false,
+                pump_generation: 1,
             },
         );
     assert!(
@@ -4127,6 +4130,7 @@ async fn an_exited_after_detach_is_handled_as_expected_and_a_registered_one_fire
         /* is_subagent = */ false,
         rx,
         Some(4242),
+        1,
     ));
     tx.send(WorkerInboundEvent::Exited(Some(0)))
         .expect("the pump receiver is alive");
@@ -4184,6 +4188,7 @@ async fn an_exited_after_detach_is_handled_as_expected_and_a_registered_one_fire
                 handle: handle2,
                 env: test_env("c2", None),
                 reaping: false,
+                pump_generation: 1,
             },
         );
     let (tx2, rx2) = tokio::sync::broadcast::channel::<WorkerInboundEvent>(8);
@@ -4194,6 +4199,7 @@ async fn an_exited_after_detach_is_handled_as_expected_and_a_registered_one_fire
         /* is_subagent = */ false,
         rx2,
         Some(7777),
+        1,
     ));
     tx2.send(WorkerInboundEvent::Exited(Some(137)))
         .expect("the pump receiver is alive");

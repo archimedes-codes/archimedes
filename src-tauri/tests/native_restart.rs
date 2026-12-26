@@ -1,0 +1,331 @@
+//! Focused native execution-directory and restart behavior (B3).
+//!
+//! These are integration tests on purpose: they drive the public
+//! `SessionManager::change_execution_directory` facade with the real
+//! `WorkerManager` and the `fake_worker` protocol fixture.
+//!
+//! Covered:
+//! - validation (unknown session, missing dir, outside-Space approval)
+//!   writes no C1 row and emits no accepted event;
+//! - the accepted change restarts the Worker at the requested execution
+//!   directory with a fresh incarnation while identity cwd is preserved;
+//! - resume and rewind retain the accepted execution directory;
+//! - narrowed tenants are refused before any restart.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use archimedes_lib::agent::harness::{CompactionConfig, Model, ModelCatalog};
+use archimedes_lib::agent::worker::client::{WorkerError, WorkerHandle};
+use archimedes_lib::agent::worker::manager::{WorkerFactory, WorkerManager};
+use archimedes_lib::agent::{EventSink, SessionManager};
+use archimedes_lib::storage::Db;
+use archimedes_lib::test_support::ScratchDir;
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
+
+struct FixtureFactory;
+
+impl WorkerFactory for FixtureFactory {
+    fn spawn(&self) -> Result<WorkerHandle, WorkerError> {
+        WorkerHandle::spawn(Path::new(env!("CARGO_BIN_EXE_fake_worker")))
+    }
+}
+
+struct RecSink {
+    tx: mpsc::UnboundedSender<(String, Value)>,
+}
+
+impl EventSink for RecSink {
+    fn emit(&self, event: &str, payload: Value) {
+        let _ = self.tx.send((event.to_string(), payload));
+    }
+}
+
+fn model(id: &str) -> Model {
+    Model {
+        id: id.to_string(),
+        provider: "fake".to_string(),
+        base_url: String::new(),
+        api_key: "k".to_string(),
+        context_window: 128_000,
+        max_output_tokens: None,
+        cost_per_mtok_in: 0.0,
+        cost_per_mtok_out: 0.0,
+        supports_tools: true,
+        supports_thinking: true,
+        thinking_levels: vec!["high".to_string()],
+        api: Some("openai-completions".to_string()),
+    }
+}
+
+fn catalog() -> ModelCatalog {
+    ModelCatalog {
+        models: vec![model("m1")],
+        default_model: Some("fake/m1".to_string()),
+        compaction: CompactionConfig::default(),
+    }
+}
+
+fn fixture() -> (ScratchDir, PathBuf, PathBuf) {
+    let root = ScratchDir::in_env_temp("native-restart-", "root");
+    let identity = root.join("identity");
+    let execution = root.join("execution");
+    std::fs::create_dir_all(&identity).unwrap();
+    std::fs::create_dir_all(&execution).unwrap();
+    std::fs::write(
+        root.join("settings.json"),
+        json!({"sessionNamingEnabled": false}).to_string(),
+    )
+    .unwrap();
+    let identity = std::fs::canonicalize(identity).unwrap();
+    let execution = std::fs::canonicalize(execution).unwrap();
+    (root, identity, execution)
+}
+
+fn manager(
+    root: &Path,
+    sink: &Arc<dyn EventSink>,
+) -> (Arc<SessionManager>, Arc<WorkerManager>, Arc<Db>) {
+    let db = Arc::new(Db::open(&root.join("archimedes.db")).unwrap());
+    let mut sm = SessionManager::new(root.to_path_buf());
+    sm.attach_db(db.clone());
+    sm.set_catalog(catalog());
+    sm.set_sink(sink.clone());
+    let sm = Arc::new(sm);
+    let wm = {
+        let crash_sm = sm.clone();
+        let event_sm = sm.clone();
+        Arc::new(WorkerManager::new(
+            Arc::new(FixtureFactory),
+            Arc::new(move |id, code, pid| crash_sm.handle_crash(&id, code, pid)),
+            Arc::new(move |id, subagent, event| event_sm.route_event(&id, subagent, event)),
+            Arc::new(|_| None),
+        ))
+    };
+    sm.attach_worker_manager(wm.clone());
+    (sm, wm, db)
+}
+
+/// Wait for a `session_info` `session-update` frame whose `executionCwd`
+/// matches `execution_cwd`. The fake_worker echoes the envelope's `cwd`,
+/// `executionCwd` and `incarnation` on every `Start`.
+async fn wait_for_start(
+    rx: &mut mpsc::UnboundedReceiver<(String, Value)>,
+    execution_cwd: &Path,
+) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for a start frame");
+        let (event, payload) = tokio::time::timeout(remaining, rx.recv())
+            .await
+            .expect("sink channel stayed open")
+            .expect("a frame arrived");
+        if event == "session-update"
+            && payload["update"]["sessionUpdate"] == "session_info"
+            && payload["update"]["executionCwd"]
+                == json!(execution_cwd.to_string_lossy().to_string())
+            || (event == "session-update"
+                && payload["update"]["sessionUpdate"] == "session_info"
+                && payload["update"]["executionCwd"].is_null()
+                && payload["update"]["cwd"] == json!(execution_cwd.to_string_lossy().to_string()))
+        {
+            return payload["update"].clone();
+        }
+    }
+}
+
+/// Drain every pending frame from the sink channel (best-effort).
+fn drain(rx: &mut mpsc::UnboundedReceiver<(String, Value)>) {
+    while rx.try_recv().is_ok() {}
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn facade_validates_session_directory_and_approval_without_writes_or_events() {
+    let (_root, identity, execution) = fixture();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(RecSink { tx });
+    let (sm, _wm, db) = manager(_root.path(), &sink);
+
+    let err = sm
+        .change_execution_directory("missing", &execution, false, &sink)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        archimedes_lib::agent::SessionError::UnknownSession { .. }
+    ));
+
+    let info = sm.start_session(identity.clone(), &sink).await.unwrap();
+    // Drain the start session_info frame (identity cwd) before the
+    // validation assertions, so the channel only carries what the
+    // change_execution_directory call itself emits.
+    wait_for_start(&mut rx, &identity).await;
+    drain(&mut rx);
+    let missing = _root.path().join("missing");
+    let err = sm
+        .change_execution_directory(&info.session_id, &missing, false, &sink)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        archimedes_lib::agent::SessionError::FolderMissing { .. }
+    ));
+
+    let err = sm
+        .change_execution_directory(&info.session_id, &execution, false, &sink)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        archimedes_lib::agent::SessionError::Command { .. }
+    ));
+    assert_eq!(db.session_execution_dir(&info.session_id).unwrap(), None);
+    assert!(
+        rx.try_recv().is_err(),
+        "validation failures emit no accepted event"
+    );
+
+    let accepted = sm
+        .change_execution_directory(&info.session_id, &execution, true, &sink)
+        .await
+        .unwrap();
+    assert_eq!(accepted, execution);
+    assert_eq!(
+        db.session_execution_dir(&info.session_id).unwrap(),
+        Some(execution.to_string_lossy().to_string())
+    );
+    assert_eq!(
+        db.session(&info.session_id).unwrap().unwrap().cwd,
+        identity.to_string_lossy().to_string()
+    );
+
+    // The accepted event is the only frame emitted by the change call
+    // itself (the restart's own session_info frame may race in).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let (event, payload) = loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for accepted event");
+        let (event, payload) = tokio::time::timeout(remaining, rx.recv())
+            .await
+            .expect("sink channel stayed open")
+            .expect("a frame arrived");
+        if event == "session-execution-directory" {
+            break (event, payload);
+        }
+    };
+    assert_eq!(event, "session-execution-directory");
+    assert_eq!(
+        payload,
+        json!({
+            "sessionId": info.session_id,
+            "cwd": execution.to_string_lossy().to_string(),
+            "outsideSpace": true
+        })
+    );
+    drain(&mut rx);
+    assert!(
+        rx.try_recv().is_err(),
+        "exactly one accepted event is emitted"
+    );
+    let _ = sm.close_session(&info.session_id).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_restart_uses_requested_execution_directory_and_preserves_identity() {
+    let (_root, identity, execution) = fixture();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(RecSink { tx });
+    let (sm, wm, db) = manager(_root.path(), &sink);
+
+    let info = sm.start_session(identity.clone(), &sink).await.unwrap();
+    let first = wait_for_start(&mut rx, &identity).await;
+    let first_incarnation = first["incarnation"].as_str().unwrap().to_string();
+
+    let accepted = sm
+        .change_execution_directory(&info.session_id, &execution, true, &sink)
+        .await
+        .unwrap();
+    assert_eq!(accepted, execution);
+    let second = wait_for_start(&mut rx, &execution).await;
+    assert_eq!(second["cwd"], json!(identity.to_string_lossy().to_string()));
+    assert_ne!(
+        second["incarnation"].as_str(),
+        Some(first_incarnation.as_str())
+    );
+    assert!(wm.test_is_attached(&info.session_id));
+
+    let env = wm.test_env_for(&info.session_id).unwrap();
+    assert_eq!(env.cwd, identity.to_string_lossy().to_string());
+    assert_eq!(
+        env.execution_cwd.as_deref(),
+        Some(execution.to_string_lossy().as_ref())
+    );
+    assert_eq!(
+        db.session(&info.session_id).unwrap().unwrap().cwd,
+        identity.to_string_lossy().to_string()
+    );
+    let _ = sm.close_session(&info.session_id).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn resume_and_rewind_retain_the_accepted_execution_directory() {
+    let (_root, identity, execution) = fixture();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(RecSink { tx });
+    let (sm, _wm, db) = manager(_root.path(), &sink);
+
+    let info = sm.start_session(identity.clone(), &sink).await.unwrap();
+    wait_for_start(&mut rx, &identity).await;
+    sm.change_execution_directory(&info.session_id, &execution, true, &sink)
+        .await
+        .unwrap();
+    wait_for_start(&mut rx, &execution).await;
+    drain(&mut rx);
+
+    sm.send_prompt(&info.session_id, "hello".to_string())
+        .await
+        .unwrap();
+    sm.close_session(&info.session_id).await.unwrap();
+    drain(&mut rx);
+
+    let resumed = sm
+        .resume_session(&info.session_id, identity.clone(), &sink)
+        .await
+        .unwrap();
+    assert_eq!(resumed.cwd, identity);
+    wait_for_start(&mut rx, &execution).await;
+    drain(&mut rx);
+
+    sm.rewind_session(&info.session_id, 1, &sink).await.unwrap();
+    wait_for_start(&mut rx, &execution).await;
+    assert_eq!(
+        db.session_execution_dir(&info.session_id).unwrap(),
+        Some(execution.to_string_lossy().to_string())
+    );
+    let _ = sm.close_session(&info.session_id).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn narrowed_tenant_directory_change_is_refused_before_restart() {
+    let (_root, identity, execution) = fixture();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(RecSink { tx });
+    let (sm, _wm, db) = manager(_root.path(), &sink);
+
+    let info = sm.start_session(identity.clone(), &sink).await.unwrap();
+    db.record_scratchpad_session(&info.session_id, identity.to_string_lossy().as_ref())
+        .unwrap();
+    let err = sm
+        .change_execution_directory(&info.session_id, &execution, true, &sink)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        archimedes_lib::agent::SessionError::Command { .. }
+    ));
+    assert_eq!(db.session_execution_dir(&info.session_id).unwrap(), None);
+    let _ = sm.close_session(&info.session_id).await;
+}

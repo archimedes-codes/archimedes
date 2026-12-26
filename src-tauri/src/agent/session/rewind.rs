@@ -33,6 +33,10 @@ impl SessionManager {
         trailing_user_count: usize,
         sink: &Arc<dyn EventSink>,
     ) -> Result<(), SessionError> {
+        // The per-session transition guard, held across the whole
+        // detach → truncate → reattach sequence (plan §0 contract 7).
+        let guard = self.transition_guard(session_id);
+        let _transition = guard.lock().await;
         if trailing_user_count == 0 {
             return Err(SessionError::InvalidPrompt {
                 reason: "trailing_user_count must be at least 1".to_string(),

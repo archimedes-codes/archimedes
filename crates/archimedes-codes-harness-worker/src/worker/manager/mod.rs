@@ -220,12 +220,19 @@ impl WorkerManager {
     /// Spawn a Worker for `session_id` + the `ready` handshake (5 s
     /// bound) + the `start` envelope. The read-loop pump is spawned
     /// (the `on_event` / `on_crash` routing — `is_subagent: false`).
+    ///
+    /// Each attach mints a fresh pump generation: the pump carries it,
+    /// the `WorkerEntry` records it, and an older pump for the same
+    /// session (e.g. from a previous attach after an execution-
+    /// directory restart) retires on its first frame instead of
+    /// delivering to the replacement.
     pub async fn attach(&self, session_id: &str, env: &StartEnv) -> Result<(), WorkerError> {
         let handle = (self.state.factory).spawn()?;
         handle.wait_ready(Duration::from_secs(5)).await?;
         // The lifecycle transition (the `ARCHIMEDES_DEBUG` log — a
         // no-op when the var is unset).
         debuglog::log(&format!("worker ready: {session_id}"));
+        let pump_generation = self.state.mint_pump_generation();
         // The read-loop pump (the `on_event` / `on_crash` routing —
         // `is_subagent: false`; subscribed BEFORE `send_start` so the
         // `Start` frame — the advertised `enabledTools` — is seen).
@@ -235,6 +242,7 @@ impl WorkerManager {
             session_id.to_string(),
             false,
             handle.clone(),
+            pump_generation,
         );
         handle.send_start(env)?;
         self.state
@@ -247,6 +255,7 @@ impl WorkerManager {
                     handle: handle.clone(),
                     env: env.clone(),
                     reaping: false,
+                    pump_generation,
                 },
             );
         Ok(())
@@ -258,6 +267,30 @@ impl WorkerManager {
     /// background). Returns the detached handle.
     pub fn detach(&self, session_id: &str) -> Option<WorkerHandle> {
         self.state.detach_worker(session_id)
+    }
+
+    /// Take a session's Worker entry WITHOUT the background reap — the
+    /// caller owns the teardown (the native execution-directory
+    /// restart needs to retire the old pump FIRST, await/kill the old
+    /// exit with a bounded timeout, and only then attach the
+    /// replacement; the background `detach_worker` reap path would
+    /// race that ordering). Returns `(handle, env, pump_generation)`
+    /// or `None` when the session is not attached. The caller must
+    /// drive the old Worker's exit itself (close + bounded wait +
+    /// kill) and await the old pump's retirement.
+    pub fn take_worker(&self, session_id: &str) -> Option<(WorkerHandle, StartEnv, u64)> {
+        let mut map = self.state.workers.lock().unwrap_or_else(|p| p.into_inner());
+        let entry = map.remove(session_id)?;
+        Some((entry.handle, entry.env, entry.pump_generation))
+    }
+
+    /// The pump generation currently recorded for a session's main
+    /// Worker entry, or `None` when not attached. Used by the restart
+    /// path to confirm the old pump is retired before the replacement
+    /// attaches.
+    pub fn pump_generation_for(&self, session_id: &str) -> Option<u64> {
+        let map = self.state.workers.lock().unwrap_or_else(|p| p.into_inner());
+        map.get(session_id).map(|e| e.pump_generation)
     }
 
     /// Reap ALL attached Workers (a `close` + grace (2 s) + `kill` —

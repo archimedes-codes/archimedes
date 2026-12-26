@@ -634,6 +634,10 @@ pub(crate) struct SubagentDrive {
     pub(crate) capture: Arc<SubagentCapture>,
     pub(crate) handle: Option<WorkerHandle>,
     pub(crate) reaping: bool,
+    /// The pump-generation token this drive's pump carries (see
+    /// [`WorkerEntry::pump_generation`]): a pump whose generation no
+    /// longer matches is retired before it delivers any frame.
+    pub(crate) pump_generation: u64,
 }
 
 /// Feed the subagent's `SubagentCapture` AND its `SubagentLiveness` (the
@@ -1040,6 +1044,7 @@ pub(crate) fn dispatch_subagent(
         open_gates: Default::default(),
     });
     let capture = Arc::new(SubagentCapture::new());
+    let pump_generation = state.mint_pump_generation();
     {
         let mut drives = state.drives.lock().unwrap_or_else(|p| p.into_inner());
         drives.insert(
@@ -1054,6 +1059,7 @@ pub(crate) fn dispatch_subagent(
                 capture: capture.clone(),
                 handle: None,
                 reaping: false,
+                pump_generation,
             },
         );
     }
@@ -1087,6 +1093,7 @@ pub(crate) fn dispatch_subagent(
                     child_id.clone(),
                     true,
                     handle.clone(),
+                    pump_generation,
                 );
                 drive_subagent(
                     &state,

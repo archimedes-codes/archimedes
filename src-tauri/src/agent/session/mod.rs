@@ -60,6 +60,7 @@ use crate::types::{ContextUsage, SessionInfo};
 // wiring live in the child module, which sees this module's private items
 // (`driver.db`, `sink`, the `sessions` per-session map) with no widening.
 mod builder;
+mod directory;
 mod idle_reaper;
 mod images;
 
@@ -198,6 +199,20 @@ pub(crate) struct NativeConfigState {
     pub(crate) thinking_level: Option<String>,
 }
 
+/// The session's identity and execution directories, retained across a
+/// native Worker restart. Space identity (`identity_cwd`) is the canonical
+/// `sessions.cwd` value used for Space membership, tenant isolation and
+/// persistence; the execution directory (`execution_cwd`) is where the
+/// Worker actually runs. They start equal and diverge only through
+/// [`SessionManager::change_execution_directory`]. Retained on
+/// [`SessionState`] next to `start_overrides` so a rewind / resume /
+/// restart rebuilds the envelope with both values.
+#[derive(Clone)]
+pub(crate) struct SessionDirectoryContext {
+    pub(crate) identity_cwd: PathBuf,
+    pub(crate) execution_cwd: PathBuf,
+}
+
 /// The Supervisor-side stalled-session bookkeeping (ADR 0025 Task 4 — a
 /// Worker crash marks the session STALLED; the frontend reads the state
 /// from the `session-stalled` event + the `stalled_info` query). There is
@@ -306,6 +321,23 @@ struct LiveWorkerSession {
     /// `TurnDisposition` for why the enum is the load-bearing half.
     disposition: Arc<StdMutex<Option<TurnDisposition>>>,
     pending_modal_ids: StdMutex<HashSet<String>>,
+}
+
+impl LiveWorkerSession {
+    /// A fresh coordinator state for a (re)started Worker: no close
+    /// kind, no in-flight turn, no cancel, no disposition, no modals.
+    /// Used by the native restart to install a clean live row for the
+    /// replacement incarnation.
+    pub(crate) fn fresh(cwd: PathBuf) -> Self {
+        Self {
+            cwd,
+            close_kind: Arc::new(StdMutex::new(None)),
+            pending_turn: Arc::new(StdMutex::new(None)),
+            cancel_requested: Arc::new(StdMutex::new(false)),
+            disposition: Arc::new(StdMutex::new(None)),
+            pending_modal_ids: StdMutex::new(HashSet::new()),
+        }
+    }
 }
 
 /// The shared session-driver state. `SessionManager` (main sessions)
@@ -621,6 +653,14 @@ pub struct SessionManager {
     /// The `WorkerManager` (the Worker registry) — `attach` / `detach` /
     /// `send_prompt` / `send_config` / `send_abort` go through it.
     worker_manager: Arc<OnceLock<Arc<WorkerManager>>>,
+    /// One deterministic transition mutex PER SESSION, shared by
+    /// `send_prompt` / `close_session` / `rewind_session` /
+    /// `change_execution_directory` / the idle reaper across the WHOLE
+    /// async operation. A directory change holds it for its entire
+    /// detach → retire → attach → persist sequence, so no prompt, close,
+    /// rewind or idle reap can interleave with the restart. The map is
+    /// grow-only, bounded by distinct session ids.
+    transition_guards: Arc<StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     /// The `SubagentSessionManager` (the `dispatch_native` home — the
     /// ADR 0025 Task 5 re-plumb: the native dispatch runs in a WORKER
     /// via the `WorkerManager`'s `dispatch_subagent` flow; `None` until
@@ -788,6 +828,12 @@ pub(crate) struct SessionState {
     /// (retained so `rewind_session` can re-attach a live Worker with the
     /// identical tenant settings).
     start_overrides: Option<SessionStartOverrides>,
+    /// The identity / execution directory pair retained across a native
+    /// Worker restart (see [`SessionDirectoryContext`]). `None` until the
+    /// session is established; the facade and the start / resume / rewind
+    /// paths read and write it. Never stored in `SessionStartOverrides` —
+    /// execution state is not a tenant override.
+    directory: Option<SessionDirectoryContext>,
     /// The session-naming bookkeeping (the naming pass runs on every
     /// `agent_end`, so it needs to know "already running / given up").
     naming: Option<naming::NamingState>,
@@ -839,6 +885,7 @@ impl SessionManager {
             // `SessionManager` ↔ `WorkerManager` cycle); the `StdMutex`
             // maps are fresh.
             worker_manager: Arc::new(OnceLock::new()),
+            transition_guards: Arc::new(StdMutex::new(HashMap::new())),
             subagent_manager: Arc::new(OnceLock::new()),
             sink: Arc::new(OnceLock::new()),
             persister: Arc::new(OnceLock::new()),
@@ -910,6 +957,23 @@ impl SessionManager {
     fn with_session_entry<R>(&self, session_id: &str, f: impl FnOnce(&mut SessionState) -> R) -> R {
         let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
         f(sessions.entry(session_id.to_string()).or_default())
+    }
+
+    /// The per-session transition mutex, shared by `send_prompt` /
+    /// `close_session` / `rewind_session` / `change_execution_directory` /
+    /// the idle reaper across the whole async operation. The map entry is
+    /// created lazily and never removed (grow-only, bounded by distinct
+    /// session ids), so every operation for one session serializes on the
+    /// SAME mutex even across a restart.
+    pub(crate) fn transition_guard(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut guards = self
+            .transition_guards
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guards
+            .entry(session_id.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
     }
 
     /// The ONE wholesale removal (the expected-exit teardown calls it ONLY on a
@@ -1529,6 +1593,29 @@ impl SessionManager {
         // (live `/v1/models` discovery) Best-effort refresh the model's metadata
         // (the same as before; a failure degrades to the static metadata).
         let model = self.refresh_model_metadata(&model).await;
+        // The EXECUTION directory: a RESUME reads the C1 side row
+        // (`session_execution_dir_or_identity`) and canonicalizes / stat-checks
+        // it — a missing saved directory is an explicit `FolderMissing`, never
+        // a silent spawn in identity. A FRESH session has no side row yet, so
+        // execution == identity. The identity `cwd` is unchanged on the
+        // envelope; only `execution_cwd` carries the accepted directory.
+        let execution_cwd = if is_resume {
+            let saved = db
+                .session_execution_dir_or_identity(&session_id)
+                .map_err(|e| SessionError::Io(e.to_string()))?
+                .ok_or_else(|| SessionError::NotResumable {
+                    id: session_id.to_string(),
+                })?;
+            std::fs::canonicalize(&saved).map_err(|_| SessionError::FolderMissing {
+                path: saved.clone(),
+            })?
+        } else {
+            cwd.clone()
+        };
+        let directory_context = SessionDirectoryContext {
+            identity_cwd: cwd.clone(),
+            execution_cwd: execution_cwd.clone(),
+        };
         // (ADR 0015) The effective thinking level (tenant override > remembered
         // > stored > settings > `None`).
         let thinking_level = resolve_override_thinking_level(
@@ -1622,6 +1709,15 @@ impl SessionManager {
         // pre-Task-4 posture: the receipt policy falls back to a bounded
         // inline excerpt with a save-failure note.
         let env = env.with_app_data_dir(self.app_data_dir.get().cloned());
+        // The execution directory rides the envelope separately from the
+        // identity `cwd`: `execution_root` in the Worker resolves
+        // `execution_cwd` when present, falling back to `cwd`. Narrowed
+        // tenants and fresh sessions keep `execution_cwd == None` (== identity).
+        let env = if is_resume && execution_cwd != cwd {
+            env.with_execution_cwd(Some(execution_cwd.to_string_lossy().to_string()))
+        } else {
+            env
+        };
         // (Fulcrum T3) THE packaging hop for the FIVE desktop-config fields.
         // `settings` above is `load_settings(&self.config_dir)`'s output, so
         // this is the Supervisor reading its own config — the ONE reader left,
@@ -1779,6 +1875,7 @@ impl SessionManager {
             row.enabled_tools = env.enabled_tools.clone();
             row.parked_native_handoff = false;
             row.start_overrides = Some(live_overrides);
+            row.directory = Some(directory_context);
             row.last_activity = Some(std::time::Instant::now());
             row.live = Some(LiveWorkerSession {
                 cwd: cwd.clone(),
@@ -2094,6 +2191,11 @@ impl SessionManager {
         text: String,
         images: Vec<ImagePayload>,
     ) -> Result<StopReason, SessionError> {
+        // The per-session transition guard, held for the WHOLE prompt:
+        // a directory change (or close / rewind) cannot interleave with
+        // an in-flight turn.
+        let guard = self.transition_guard(session_id);
+        let _transition = guard.lock().await;
         if let Some(stop) = self
             .try_send_prompt_external(session_id, &text, &images)
             .await?
@@ -3183,6 +3285,11 @@ impl SessionManager {
     /// `Cancelled` resolution + the pending-modal cleanup + the live-bookkeeping
     /// removal). A `detach` miss (the session is already gone) is a no-op.
     pub async fn close_session(&self, session_id: &str) -> Result<(), SessionError> {
+        // The per-session transition guard: close awaits it, so close
+        // happens after a successful restart or after the current
+        // operation (plan §0 contract 7).
+        let guard = self.transition_guard(session_id);
+        let _transition = guard.lock().await;
         if self.try_close_external(session_id).await {
             return Ok(());
         }

@@ -152,6 +152,9 @@ impl SessionManager {
 
     /// Gracefully close every live main coding Worker that has been idle for
     /// at least `idle_ttl`, returning the IDs that were closed.
+    ///
+    /// Each close acquires the per-session transition guard, so an idle
+    /// reap cannot interleave with a directory change / prompt / rewind.
     pub async fn reap_idle_workers(&self, idle_ttl: Duration) -> Vec<String> {
         let Some(wm) = self.worker_manager.get().cloned() else {
             return Vec::new();
@@ -163,6 +166,11 @@ impl SessionManager {
             if !self.try_claim_idle_close(&id, &active_drive_parents, idle_ttl, Instant::now()) {
                 continue;
             }
+            // Serialize the reap against the transition guard: a directory
+            // change holding it will finish (or the reap will wait) before
+            // either detaches the Worker.
+            let guard = self.transition_guard(&id);
+            let _transition = guard.lock().await;
             // Last-chance titling before detach (same ordering as `close_session`).
             self.maybe_name_session(&id);
             let _ = wm.detach(&id);
