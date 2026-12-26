@@ -42,7 +42,7 @@
 875	crates/archimedes-codes-harness-coding/src/harness/prompt.rs
 859	crates/archimedes-codes-harness-worker/src/harness/loop.rs
 835	crates/archimedes-codes-harness-coding/src/skills.rs
-835	src-tauri/src/storage/db/mod.rs
+836	src-tauri/src/storage/db/mod.rs
 812	crates/archimedes-codes-harness-worker/src/fixtures/worker.rs
 810	crates/archimedes-codes-harness-core/src/provider_auth/gcloud.rs
 792	src-tauri/src/storage/db/space_sync.rs
