@@ -106,16 +106,39 @@ impl SessionManager {
                 error: "narrowed tenants keep their identity execution directory".to_string(),
             });
         }
-        // ACP-backed sessions are dispatched to the ACP primitive (C3 §4.4);
-        // the native facade refuses them rather than silently restarting the
-        // wrong harness.
+        // ACP-backed sessions use the same public facade, but their lifecycle
+        // primitive owns process replacement and rollback.
         let binding = db
             .session_harness(session_id)
             .map_err(|e| SessionError::Io(format!("failed to read session harness: {e}")))?;
         if binding.and_then(|b| b.harness_id).is_some() {
-            return Err(SessionError::Command {
-                error: "ACP execution-directory changes require capability delegation".to_string(),
+            self.restart_external_execution_directory(session_id, &requested, &identity, || {
+                let written = db
+                    .set_session_execution_dir(session_id, &requested.to_string_lossy())
+                    .map_err(|e| SessionError::Io(e.to_string()))?;
+                if !written {
+                    return Err(SessionError::UnknownSession {
+                        id: session_id.to_string(),
+                    });
+                }
+                Ok(())
+            })
+            .await?;
+            self.with_session_mut(session_id, |state| {
+                state.directory = Some(SessionDirectoryContext {
+                    identity_cwd: identity.clone(),
+                    execution_cwd: requested.clone(),
+                });
             });
+            sink.emit(
+                "session-execution-directory",
+                json!({
+                    "sessionId": session_id,
+                    "cwd": requested.to_string_lossy().to_string(),
+                    "outsideSpace": outside,
+                }),
+            );
+            return Ok(requested);
         }
 
         // Claim the transition guard for the WHOLE async operation.

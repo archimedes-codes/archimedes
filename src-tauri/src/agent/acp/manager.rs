@@ -1,18 +1,11 @@
 //! Supervisor-side manager for live external ACP sessions.
-//!
-//! Mirrors `WorkerManager`'s lifecycle role for external ACP binaries (e.g.
-//! `agy acp`): spawns the child process, runs `initialize` + `session/new` (or
-//! `session/load`), routes `session/update` notifications to the UI sink and
-//! SQLite display transcript, bridges `session/request_permission` to the
-//! existing permission modal, and cleans up cleanly on close or exit.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::Duration;
 
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
+use tokio::sync::Mutex as AsyncMutex;
 
 use serde_json::json;
 
@@ -23,14 +16,13 @@ use crate::agent::session::StopReason;
 use crate::storage::Db;
 
 use super::client::{AcpClient, AcpClientCallbacks, AcpError, AcpResponder};
-use super::mcp_bridge::{AcpMcpBridge, RegisteredAcpSession};
+use super::mcp_bridge::AcpMcpBridge;
 use super::protocol::{
     permission_cancelled_result, permission_selected_result, AcpConfigOption, AcpContentBlock,
-    AcpMcpServer, AcpPermissionRequest,
+    AcpPermissionRequest,
 };
 use super::translate::{map_stop_reason, translate_permission_request, AcpTurnAccumulator};
 
-/// Specification needed to spawn an external ACP harness process.
 #[derive(Debug, Clone)]
 pub struct AcpSpawnSpec {
     pub harness_id: String,
@@ -40,7 +32,6 @@ pub struct AcpSpawnSpec {
     pub auto_approve: bool,
 }
 
-/// Information returned after an ACP session is live.
 #[derive(Debug, Clone)]
 pub struct AcpStartedSession {
     pub external_session_id: String,
@@ -48,28 +39,60 @@ pub struct AcpStartedSession {
     pub supports_images: bool,
 }
 
-struct LiveAcpSession {
-    instance_id: u64,
-    harness_id: String,
-    external_session_id: String,
-    cwd: PathBuf,
-    supports_images: bool,
-    model_option_id: String,
-    thought_option_id: String,
-    client: Arc<AcpClient>,
-    accumulator: Arc<StdMutex<AcpTurnAccumulator>>,
-    expected_close: Arc<AtomicBool>,
-    mcp_token: Arc<StdMutex<Option<String>>>,
+pub(crate) struct PreparedAcpSession {
+    pub started: AcpStartedSession,
+    pub instance_id: u64,
+    pub harness_id: String,
+    pub identity_cwd: PathBuf,
+    pub execution_cwd: PathBuf,
+    pub model_option_id: String,
+    pub thought_option_id: String,
+    pub client: Arc<AcpClient>,
+    pub accumulator: Arc<StdMutex<AcpTurnAccumulator>>,
+    pub expected_close: Arc<AtomicBool>,
+    pub mcp_token: Arc<StdMutex<Option<String>>>,
+    pub turn_active: Arc<AtomicBool>,
+    pub recreated: bool,
+    pub sink: Arc<dyn EventSink>,
 }
 
-struct PendingAcpPermission {
-    session_id: String,
-    responder: AcpResponder,
+pub(crate) struct LiveAcpSession {
+    pub instance_id: u64,
+    pub harness_id: String,
+    pub external_session_id: String,
+    pub identity_cwd: PathBuf,
+    pub execution_cwd: PathBuf,
+    pub supports_images: bool,
+    pub model_option_id: String,
+    pub thought_option_id: String,
+    pub client: Arc<AcpClient>,
+    pub accumulator: Arc<StdMutex<AcpTurnAccumulator>>,
+    pub expected_close: Arc<AtomicBool>,
+    pub mcp_token: Arc<StdMutex<Option<String>>>,
+    pub turn_active: Arc<AtomicBool>,
+    pub sink: Arc<dyn EventSink>,
 }
 
-struct GatedEventSink {
-    inner: Arc<dyn EventSink>,
-    closed: Arc<AtomicBool>,
+pub(crate) struct AcpSessionSnapshot {
+    pub instance_id: u64,
+    pub external_session_id: String,
+    pub identity_cwd: PathBuf,
+    pub execution_cwd: PathBuf,
+    pub expected_close: bool,
+    pub turn_active: bool,
+    pub sink: Arc<dyn EventSink>,
+}
+
+pub(crate) struct PendingAcpPermission {
+    pub session_id: String,
+    pub instance_id: u64,
+    pub responder: AcpResponder,
+    pub sink: Arc<dyn EventSink>,
+}
+
+pub(crate) struct GatedEventSink {
+    pub inner: Arc<dyn EventSink>,
+    pub closed: Arc<AtomicBool>,
 }
 
 impl EventSink for GatedEventSink {
@@ -80,14 +103,14 @@ impl EventSink for GatedEventSink {
     }
 }
 
-/// Manages all live external ACP sessions owned by the desktop Supervisor.
 #[derive(Default)]
 pub struct AcpSessionManager {
-    sessions: Arc<StdMutex<HashMap<String, LiveAcpSession>>>,
-    pending_permissions: Arc<StdMutex<HashMap<String, PendingAcpPermission>>>,
-    mcp_bridge: Arc<tokio::sync::OnceCell<Arc<AcpMcpBridge>>>,
-    next_perm_id: AtomicU64,
-    next_instance_id: AtomicU64,
+    pub(crate) sessions: Arc<StdMutex<HashMap<String, LiveAcpSession>>>,
+    pub(crate) transition_guards: Arc<StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
+    pub(crate) pending_permissions: Arc<StdMutex<HashMap<String, PendingAcpPermission>>>,
+    pub(crate) mcp_bridge: Arc<tokio::sync::OnceCell<Arc<AcpMcpBridge>>>,
+    pub(crate) next_perm_id: AtomicU64,
+    pub(crate) next_instance_id: AtomicU64,
 }
 
 impl AcpSessionManager {
@@ -95,7 +118,6 @@ impl AcpSessionManager {
         Self::default()
     }
 
-    /// Returns `true` if `session_id` currently has a live ACP process.
     pub fn is_live(&self, session_id: &str) -> bool {
         self.sessions
             .lock()
@@ -103,7 +125,6 @@ impl AcpSessionManager {
             .contains_key(session_id)
     }
 
-    /// Returns the `harness_id` of a live ACP session, if any.
     pub fn harness_id_of(&self, session_id: &str) -> Option<String> {
         self.sessions
             .lock()
@@ -112,17 +133,56 @@ impl AcpSessionManager {
             .map(|s| s.harness_id.clone())
     }
 
-    /// Returns the working directory of a live ACP session, if any.
+    /// Execution consumers always receive the accepted execution directory.
     pub fn cwd_of(&self, session_id: &str) -> Option<PathBuf> {
         self.sessions
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .get(session_id)
-            .map(|s| s.cwd.clone())
+            .map(|s| s.execution_cwd.clone())
     }
 
-    /// Spawn and initialize an ACP session, optionally resuming via
-    /// `session/load` when `resume_external_id` is provided and supported.
+    pub(crate) fn transition_guard(&self, session_id: &str) -> Arc<AsyncMutex<()>> {
+        let mut guards = self
+            .transition_guards
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guards
+            .entry(session_id.to_string())
+            .or_insert_with(|| Arc::new(AsyncMutex::new(())))
+            .clone()
+    }
+
+    pub(crate) fn instance_id(&self, session_id: &str) -> Option<u64> {
+        self.snapshot(session_id).map(|s| s.instance_id)
+    }
+
+    pub(crate) fn snapshot(&self, session_id: &str) -> Option<AcpSessionSnapshot> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(session_id)
+            .map(|live| AcpSessionSnapshot {
+                instance_id: live.instance_id,
+                external_session_id: live.external_session_id.clone(),
+                identity_cwd: live.identity_cwd.clone(),
+                execution_cwd: live.execution_cwd.clone(),
+                expected_close: live.expected_close.load(Ordering::SeqCst),
+                turn_active: live.turn_active.load(Ordering::SeqCst),
+                sink: Arc::clone(&live.sink),
+            })
+    }
+
+    pub(crate) fn has_pending_permission(&self, session_id: &str, instance_id: u64) -> bool {
+        self.pending_permissions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .values()
+            .any(|p| p.session_id == session_id && p.instance_id == instance_id)
+    }
+
+    /// Public startup acquires the transition guard; internal startup assumes
+    /// the caller already holds it.
     #[allow(clippy::too_many_arguments)]
     pub async fn start_session(
         &self,
@@ -136,188 +196,38 @@ impl AcpSessionManager {
         sink: Arc<dyn EventSink>,
         db: Option<Arc<Db>>,
     ) -> Result<AcpStartedSession, SessionError> {
-        let accumulator = Arc::new(StdMutex::new(AcpTurnAccumulator::default()));
-        let expected_close = Arc::new(AtomicBool::new(false));
-        let mcp_token_slot: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));
-        let my_instance_id = self.next_instance_id.fetch_add(1, Ordering::Relaxed) + 1;
-
-        let callbacks = self.build_callbacks(
+        self.start_session_at(
             session_id,
-            my_instance_id,
-            spec.auto_approve,
-            Arc::clone(&accumulator),
-            Arc::clone(&expected_close),
-            Arc::clone(&mcp_token_slot),
-            Arc::clone(&sink),
-            db.clone(),
-        );
-
-        let client = Arc::new(
-            AcpClient::spawn(&spec.command, &spec.args, &spec.env, cwd, callbacks)
-                .map_err(acp_err_to_session)?,
-        );
-
-        let startup = async {
-            let init = client.initialize().await.map_err(acp_err_to_session)?;
-            let supports_images = init.agent_capabilities.prompt_capabilities.image;
-
-            let mut mcp_servers: Vec<AcpMcpServer> = Vec::new();
-            if init.agent_capabilities.mcp_capabilities.http {
-                if let Some(db_ref) = &db {
-                    match self
-                        .mcp_bridge
-                        .get_or_try_init(|| async { AcpMcpBridge::start().await.map(Arc::new) })
-                        .await
-                    {
-                        Ok(bridge) => {
-                            let mcp_sink: Arc<dyn EventSink> = Arc::new(GatedEventSink {
-                                inner: Arc::clone(&sink),
-                                closed: Arc::clone(&expected_close),
-                            });
-                            let (token, server) = bridge.register(RegisteredAcpSession {
-                                session_id: session_id.to_string(),
-                                cwd: cwd.to_path_buf(),
-                                db: Arc::clone(db_ref),
-                                enabled_tools: enabled_tools.to_vec(),
-                                sink: Some(mcp_sink),
-                            });
-                            *mcp_token_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(token);
-                            mcp_servers.push(server);
-                        }
-                        Err(err) => {
-                            crate::agent::debuglog::log(&format!(
-                                "acp-mcp-bridge: failed to start for session '{session_id}': {err}"
-                            ));
-                        }
-                    }
-                }
-            }
-
-            let (external_session_id, mut config_options) = if let (Some(ext_id), true) =
-                (resume_external_id, init.agent_capabilities.load_session)
-            {
-                match client.session_load(ext_id, cwd, mcp_servers.clone()).await {
-                    Ok(loaded) => (ext_id.to_string(), loaded.config_options),
-                    Err(_) => {
-                        let created = client
-                            .session_new(cwd, mcp_servers)
-                            .await
-                            .map_err(acp_err_to_session)?;
-                        (created.session_id, created.config_options)
-                    }
-                }
-            } else {
-                let created = client
-                    .session_new(cwd, mcp_servers)
-                    .await
-                    .map_err(acp_err_to_session)?;
-                (created.session_id, created.config_options)
-            };
-
-            let model_option_id = config_options
-                .iter()
-                .find(|o| o.id == "model" || o.category.as_deref() == Some("model"))
-                .map(|o| o.id.clone())
-                .unwrap_or_else(|| "model".to_string());
-            let thought_option_id = config_options
-                .iter()
-                .find(|o| o.id == "thought_level" || o.category.as_deref() == Some("thought_level"))
-                .map(|o| o.id.clone())
-                .unwrap_or_else(|| "thought_level".to_string());
-
-            if !initial_model_id.is_empty() {
-                let updated = client
-                    .session_set_config_option(
-                        &external_session_id,
-                        &model_option_id,
-                        initial_model_id,
-                    )
-                    .await
-                    .map_err(acp_err_to_session)?;
-                if !updated.config_options.is_empty() {
-                    config_options = updated.config_options;
-                }
-            }
-            if let Some(level) = initial_thought_level {
-                if !level.is_empty() {
-                    let updated = client
-                        .session_set_config_option(&external_session_id, &thought_option_id, level)
-                        .await
-                        .map_err(acp_err_to_session)?;
-                    if !updated.config_options.is_empty() {
-                        config_options = updated.config_options;
-                    }
-                }
-            }
-
-            Ok::<_, SessionError>((
-                external_session_id,
-                config_options,
-                supports_images,
-                model_option_id,
-                thought_option_id,
-            ))
-        };
-
-        let (
-            external_session_id,
-            config_options,
-            supports_images,
-            model_option_id,
-            thought_option_id,
-        ) = match tokio::time::timeout(STARTUP_TIMEOUT, startup).await {
-            Ok(Ok(res)) => res,
-            Ok(Err(err)) => {
-                expected_close.store(true, Ordering::SeqCst);
-                unregister_mcp_token(&self.mcp_bridge, &mcp_token_slot);
-                client.close_and_kill(None).await;
-                return Err(err);
-            }
-            Err(_) => {
-                expected_close.store(true, Ordering::SeqCst);
-                unregister_mcp_token(&self.mcp_bridge, &mcp_token_slot);
-                client.close_and_kill(None).await;
-                return Err(SessionError::Io(format!(
-                    "timed out starting ACP harness '{}'",
-                    spec.harness_id
-                )));
-            }
-        };
-
-        self.sessions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(
-                session_id.to_string(),
-                LiveAcpSession {
-                    instance_id: my_instance_id,
-                    harness_id: spec.harness_id.clone(),
-                    external_session_id: external_session_id.clone(),
-                    cwd: cwd.to_path_buf(),
-                    supports_images,
-                    model_option_id,
-                    thought_option_id,
-                    client,
-                    accumulator,
-                    expected_close,
-                    mcp_token: mcp_token_slot,
-                },
-            );
-
-        Ok(AcpStartedSession {
-            external_session_id,
-            config_options,
-            supports_images,
-        })
+            cwd,
+            cwd,
+            spec,
+            initial_model_id,
+            initial_thought_level,
+            resume_external_id,
+            enabled_tools,
+            sink,
+            db,
+        )
+        .await
     }
 
-    /// Send a prompt turn (text + optional images) to a live ACP session.
     pub async fn send_prompt(
         &self,
         session_id: &str,
         prompt: Vec<AcpContentBlock>,
     ) -> Result<StopReason, SessionError> {
-        let (client, ext_id, accumulator) = {
+        let guard = self.transition_guard(session_id);
+        let _transition = guard.lock().await;
+        self.send_prompt_locked(session_id, prompt).await
+    }
+
+    /// Internal prompt assumes the transition guard is held for the entire await.
+    pub(crate) async fn send_prompt_locked(
+        &self,
+        session_id: &str,
+        prompt: Vec<AcpContentBlock>,
+    ) -> Result<StopReason, SessionError> {
+        let (client, ext_id, accumulator, turn_active) = {
             let guard = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             let live = guard
                 .get(session_id)
@@ -328,22 +238,22 @@ impl AcpSessionManager {
                 Arc::clone(&live.client),
                 live.external_session_id.clone(),
                 Arc::clone(&live.accumulator),
+                Arc::clone(&live.turn_active),
             )
         };
-
+        turn_active.store(true, Ordering::SeqCst);
         accumulator
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .begin_turn();
-
-        let res = client
+        let result = client
             .session_prompt(&ext_id, prompt)
             .await
-            .map_err(acp_err_to_session)?;
-        Ok(map_stop_reason(&res.stop_reason))
+            .map_err(acp_err_to_session);
+        turn_active.store(false, Ordering::SeqCst);
+        Ok(map_stop_reason(&result?.stop_reason))
     }
 
-    /// Returns whether the live ACP session supports image attachments.
     pub fn supports_images(&self, session_id: &str) -> bool {
         self.sessions
             .lock()
@@ -353,7 +263,7 @@ impl AcpSessionManager {
             .unwrap_or(false)
     }
 
-    /// Cancel an in-flight turn on a live ACP session.
+    /// Cancellation deliberately does not await the transition mutex.
     pub fn cancel(&self, session_id: &str) -> Result<(), SessionError> {
         let (client, ext_id) = {
             let guard = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
@@ -367,7 +277,6 @@ impl AcpSessionManager {
         client.session_cancel(&ext_id).map_err(acp_err_to_session)
     }
 
-    /// Forward a `session/set_config_option` call to a live ACP session.
     pub async fn set_config_option(
         &self,
         session_id: &str,
@@ -399,18 +308,71 @@ impl AcpSessionManager {
         Ok(res.config_options)
     }
 
-    /// Answer a pending ACP permission request; returns `true` if the request
-    /// belonged to an ACP session and was resolved.
     pub fn respond_permission(
         &self,
         request_id: &str,
         outcome: &PermissionOutcome,
     ) -> Result<bool, SessionError> {
-        let pending = self
-            .pending_permissions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(request_id);
+        let scoped = {
+            let guard = self
+                .pending_permissions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            guard
+                .get(request_id)
+                .map(|p| (p.session_id.clone(), p.instance_id))
+        };
+        let Some((session_id, instance_id)) = scoped else {
+            return Ok(false);
+        };
+        self.respond_permission_for(&session_id, instance_id, request_id, outcome)
+    }
+
+    pub(crate) fn respond_permission_for_session(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        outcome: &PermissionOutcome,
+    ) -> Result<bool, SessionError> {
+        let scoped = {
+            let guard = self
+                .pending_permissions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            guard
+                .get(request_id)
+                .map(|p| (p.session_id.clone(), p.instance_id))
+        };
+        let Some((pending_session_id, instance_id)) = scoped else {
+            return Ok(false);
+        };
+        if pending_session_id != session_id {
+            return Ok(false);
+        }
+        self.respond_permission_for(session_id, instance_id, request_id, outcome)
+    }
+
+    pub(crate) fn respond_permission_for(
+        &self,
+        session_id: &str,
+        instance_id: u64,
+        request_id: &str,
+        outcome: &PermissionOutcome,
+    ) -> Result<bool, SessionError> {
+        let pending = {
+            let mut guard = self
+                .pending_permissions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            match guard.get(request_id) {
+                Some(pending)
+                    if pending.session_id == session_id && pending.instance_id == instance_id =>
+                {
+                    guard.remove(request_id)
+                }
+                _ => None,
+            }
+        };
         let Some(pending) = pending else {
             return Ok(false);
         };
@@ -418,36 +380,45 @@ impl AcpSessionManager {
             PermissionOutcome::Selected { option_id, .. } => permission_selected_result(option_id),
             PermissionOutcome::Cancelled => permission_cancelled_result(),
         };
-        pending
-            .responder
-            .respond_ok(result)
-            .map_err(acp_err_to_session)?;
+        let response = pending.responder.respond_ok(result);
+        pending.sink.emit(
+            "interactive-request-close",
+            json!({ "sessionId": session_id, "requestId": request_id }),
+        );
+        response.map_err(acp_err_to_session)?;
         Ok(true)
     }
 
-    /// Cleanly close a live ACP session (marking it expected so `on_exit` does
-    /// not emit an unexpected `agent-exited` event).
     pub async fn close(&self, session_id: &str) -> bool {
-        let live = self
-            .sessions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .remove(session_id);
+        let guard = self.transition_guard(session_id);
+        let _transition = guard.lock().await;
+        self.close_locked(session_id, None).await
+    }
+
+    /// Close while the caller already holds the shared transition guard.
+    pub(crate) async fn close_locked(
+        &self,
+        session_id: &str,
+        expected_instance_id: Option<u64>,
+    ) -> bool {
+        let live = {
+            let mut guard = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            match guard.get(session_id) {
+                Some(live)
+                    if expected_instance_id
+                        .is_none_or(|instance_id| live.instance_id == instance_id) =>
+                {
+                    guard.remove(session_id)
+                }
+                _ => None,
+            }
+        };
         let Some(live) = live else {
             return false;
         };
         live.expected_close.store(true, Ordering::SeqCst);
         unregister_mcp_token(&self.mcp_bridge, &live.mcp_token);
-
-        // Clear any pending permissions for this session.
-        {
-            let mut guard = self
-                .pending_permissions
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            guard.retain(|_, p| p.session_id != session_id);
-        }
-
+        drain_permissions(&self.pending_permissions, session_id, live.instance_id);
         live.client
             .close_and_kill(Some(&live.external_session_id))
             .await;
@@ -455,7 +426,7 @@ impl AcpSessionManager {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn build_callbacks(
+    pub(crate) fn build_callbacks(
         &self,
         session_id: &str,
         my_instance_id: u64,
@@ -471,15 +442,15 @@ impl AcpSessionManager {
         let sink_notif = Arc::clone(&sink);
         let db_notif = db;
         let expected_notif = Arc::clone(&expected_close);
-
+        let sessions_notif = Arc::clone(&self.sessions);
         let sid_req = session_id.to_string();
         let sink_req = Arc::clone(&sink);
         let perms_req = Arc::clone(&self.pending_permissions);
         let expected_req = Arc::clone(&expected_close);
+        let sessions_req = Arc::clone(&self.sessions);
         let next_perm = Arc::new(AtomicU64::new(
             self.next_perm_id.fetch_add(1000, Ordering::Relaxed) + 1,
         ));
-
         let sid_exit = session_id.to_string();
         let sessions_exit = Arc::clone(&self.sessions);
         let perms_exit = Arc::clone(&self.pending_permissions);
@@ -490,7 +461,15 @@ impl AcpSessionManager {
 
         AcpClientCallbacks {
             on_notification: Arc::new(move |method, params| {
-                if expected_notif.load(Ordering::SeqCst) || method != "session/update" {
+                let current_instance = sessions_notif
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&sid_notif)
+                    .map(|live| live.instance_id);
+                if current_instance.is_some_and(|instance_id| instance_id != my_instance_id)
+                    || expected_notif.load(Ordering::SeqCst)
+                    || method != "session/update"
+                {
                     return;
                 }
                 let Some(update) = params.get("update") else {
@@ -515,7 +494,15 @@ impl AcpSessionManager {
                 }
             }),
             on_request: Arc::new(move |method, params, responder| {
-                if expected_req.load(Ordering::SeqCst) {
+                let current_instance = sessions_req
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&sid_req)
+                    .map(|live| live.instance_id);
+                if current_instance.is_some_and(|instance_id| instance_id != my_instance_id)
+                    || expected_req.load(Ordering::SeqCst)
+                {
+                    let _ = responder.respond_ok(permission_cancelled_result());
                     return;
                 }
                 if method != "session/request_permission" {
@@ -546,51 +533,70 @@ impl AcpSessionManager {
                     request_id,
                     PendingAcpPermission {
                         session_id: sid_req.clone(),
+                        instance_id: my_instance_id,
                         responder,
+                        sink: Arc::clone(&sink_req),
                     },
                 );
                 sink_req.emit("permission-request", payload);
             }),
             on_exit: Arc::new(move |_reason| {
                 unregister_mcp_token(&mcp_bridge_exit, &mcp_token_exit);
-                {
+                let removed = {
                     let mut guard = sessions_exit.lock().unwrap_or_else(|p| p.into_inner());
-                    if guard.get(&sid_exit).map(|s| s.instance_id) == Some(my_instance_id) {
-                        guard.remove(&sid_exit);
-                    }
-                }
-
-                if !expected_exit.load(Ordering::SeqCst) {
-                    // Cancel any pending permission modals belonging to this session.
-                    let orphan_ids: Vec<String> = {
-                        let mut guard = perms_exit.lock().unwrap_or_else(|p| p.into_inner());
-                        let ids: Vec<String> = guard
-                            .iter()
-                            .filter(|(_, p)| p.session_id == sid_exit)
-                            .map(|(k, _)| k.clone())
-                            .collect();
-                        for id in &ids {
-                            guard.remove(id);
+                    match guard.get(&sid_exit) {
+                        Some(live) if live.instance_id == my_instance_id => {
+                            guard.remove(&sid_exit).is_some()
                         }
-                        ids
-                    };
-                    for id in orphan_ids {
+                        _ => false,
+                    }
+                };
+                if removed {
+                    drain_permissions(&perms_exit, &sid_exit, my_instance_id);
+                    if !expected_exit.load(Ordering::SeqCst) {
                         sink_exit.emit(
-                            "permission-resolved",
-                            json!({ "sessionId": sid_exit, "requestId": id }),
+                            "session-closed",
+                            json!({ "sessionId": sid_exit, "reason": "agent-exited" }),
                         );
                     }
-                    sink_exit.emit(
-                        "session-closed",
-                        json!({ "sessionId": sid_exit, "reason": "agent-exited" }),
-                    );
+                    expected_exit.store(true, Ordering::SeqCst);
                 }
             }),
         }
     }
 }
 
-fn unregister_mcp_token(
+pub(crate) fn drain_permissions(
+    pending_permissions: &Arc<StdMutex<HashMap<String, PendingAcpPermission>>>,
+    session_id: &str,
+    instance_id: u64,
+) -> Vec<String> {
+    let drained: Vec<(String, PendingAcpPermission)> = {
+        let mut guard = pending_permissions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let ids: Vec<String> = guard
+            .iter()
+            .filter(|(_, pending)| {
+                pending.session_id == session_id && pending.instance_id == instance_id
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| guard.remove(&id).map(|pending| (id, pending)))
+            .collect()
+    };
+    for (request_id, pending) in &drained {
+        let _ = pending.responder.respond_ok(permission_cancelled_result());
+        pending.sink.emit(
+            "interactive-request-close",
+            json!({ "sessionId": session_id, "requestId": request_id }),
+        );
+    }
+    drained.into_iter().map(|(id, _)| id).collect()
+}
+
+pub(crate) fn unregister_mcp_token(
     bridge_cell: &tokio::sync::OnceCell<Arc<AcpMcpBridge>>,
     token_slot: &StdMutex<Option<String>>,
 ) {
@@ -600,7 +606,7 @@ fn unregister_mcp_token(
     }
 }
 
-fn acp_err_to_session(err: AcpError) -> SessionError {
+pub(crate) fn acp_err_to_session(err: AcpError) -> SessionError {
     match err {
         AcpError::Spawn(msg) => SessionError::Io(format!("failed to spawn ACP harness: {msg}")),
         AcpError::Rpc(rpc) => SessionError::Command {
@@ -611,129 +617,4 @@ fn acp_err_to_session(err: AcpError) -> SessionError {
 }
 
 #[cfg(test)]
-impl AcpSessionManager {
-    pub(crate) fn insert_test_session(
-        &self,
-        session_id: &str,
-        cwd: PathBuf,
-        supports_images: bool,
-        client: Arc<AcpClient>,
-    ) {
-        let my_instance_id = self.next_instance_id.fetch_add(1, Ordering::Relaxed) + 1;
-        self.sessions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(
-                session_id.to_string(),
-                LiveAcpSession {
-                    instance_id: my_instance_id,
-                    harness_id: "test-acp".to_string(),
-                    external_session_id: format!("ext-{session_id}"),
-                    cwd,
-                    supports_images,
-                    model_option_id: "model".to_string(),
-                    thought_option_id: "thought_level".to_string(),
-                    client,
-                    accumulator: Arc::new(StdMutex::new(AcpTurnAccumulator::default())),
-                    expected_close: Arc::new(AtomicBool::new(false)),
-                    mcp_token: Arc::new(StdMutex::new(None)),
-                },
-            );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::Value;
-
-    #[derive(Default)]
-    struct CaptureSink(StdMutex<Vec<(String, Value)>>);
-
-    impl EventSink for CaptureSink {
-        fn emit(&self, event: &str, payload: Value) {
-            self.0.lock().unwrap().push((event.to_string(), payload));
-        }
-    }
-
-    #[tokio::test]
-    async fn expected_close_suppresses_callbacks_and_scopes_on_exit_by_instance_id() {
-        let mgr = AcpSessionManager::new();
-        let sink = Arc::new(CaptureSink::default());
-        let expected_old = Arc::new(AtomicBool::new(true));
-        let cb_old = mgr.build_callbacks(
-            "sess-1",
-            1,
-            false,
-            Arc::new(StdMutex::new(AcpTurnAccumulator::default())),
-            Arc::clone(&expected_old),
-            Arc::new(StdMutex::new(None)),
-            sink.clone(),
-            None,
-        );
-
-        // Insert a NEWER instance (instance_id = 2) under the same session_id.
-        let (r1, _w1) = tokio::io::duplex(64);
-        let (_r2, w2) = tokio::io::duplex(64);
-        let client_new = Arc::new(AcpClient::from_io(
-            r1,
-            w2,
-            None,
-            AcpClientCallbacks::default(),
-        ));
-        mgr.sessions.lock().unwrap().insert(
-            "sess-1".to_string(),
-            LiveAcpSession {
-                instance_id: 2,
-                harness_id: "h".to_string(),
-                external_session_id: "ext-2".to_string(),
-                cwd: PathBuf::from("/tmp"),
-                supports_images: false,
-                model_option_id: "model".to_string(),
-                thought_option_id: "thought_level".to_string(),
-                client: client_new,
-                accumulator: Arc::new(StdMutex::new(AcpTurnAccumulator::default())),
-                expected_close: Arc::new(AtomicBool::new(false)),
-                mcp_token: Arc::new(StdMutex::new(None)),
-            },
-        );
-
-        // Post-close notification from old instance is ignored, and stale on_exit
-        // from old instance (1) does NOT evict newer instance (2) or emit events.
-        (cb_old.on_notification)(
-            "session/update".to_string(),
-            json!({ "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "stale" } } }),
-        );
-        (cb_old.on_exit)(None);
-
-        assert!(
-            mgr.is_live("sess-1"),
-            "stale on_exit must not evict newer instance_id"
-        );
-        assert!(
-            sink.0.lock().unwrap().is_empty(),
-            "expected close must suppress session-update and session-closed emits"
-        );
-    }
-
-    #[test]
-    fn gated_event_sink_suppresses_emits_after_expected_close() {
-        let inner = Arc::new(CaptureSink::default());
-        let closed = Arc::new(AtomicBool::new(false));
-        let gated = GatedEventSink {
-            inner: inner.clone(),
-            closed: Arc::clone(&closed),
-        };
-
-        gated.emit("session-update", json!({ "n": 1 }));
-        assert_eq!(inner.0.lock().unwrap().len(), 1);
-
-        closed.store(true, Ordering::SeqCst);
-        gated.emit("session-update", json!({ "n": 2 }));
-        assert_eq!(
-            inner.0.lock().unwrap().len(),
-            1,
-            "post-close emit through GatedEventSink must be suppressed"
-        );
-    }
-}
+mod tests;

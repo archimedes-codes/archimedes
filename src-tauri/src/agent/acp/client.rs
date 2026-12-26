@@ -56,6 +56,13 @@ pub struct AcpResponder {
     outbound_tx: mpsc::UnboundedSender<String>,
 }
 
+#[cfg(test)]
+impl AcpResponder {
+    pub(crate) fn new_for_test(id: Value, outbound_tx: mpsc::UnboundedSender<String>) -> Self {
+        Self { id, outbound_tx }
+    }
+}
+
 impl AcpResponder {
     /// Send a JSON-RPC success response (`result`).
     pub fn respond_ok(&self, result: Value) -> Result<(), AcpError> {

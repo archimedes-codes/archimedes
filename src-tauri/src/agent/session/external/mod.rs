@@ -1,10 +1,8 @@
 //! Supervisor-side routing between native Fulcrum workers and external ACP
 //! harnesses (`src-tauri/src/agent/acp/`).
-//!
-//! Kept as a child module of `session` so it can reach `SessionManager`'s
-//! private fields without widening visibility or bloating `session/mod.rs`.
 
 mod config;
+mod restart;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,7 +12,6 @@ use serde_json::{json, Value};
 use crate::agent::acp::discovery::is_acp_model;
 use crate::agent::acp::handoff::{build_handoff_preamble, DEFAULT_HANDOFF_MAX_CHARS};
 use crate::agent::acp::manager::AcpSpawnSpec;
-use crate::agent::acp::protocol::AcpContentBlock;
 use crate::agent::errors::SessionError;
 use crate::agent::events::EventSink;
 use crate::agent::permission::PermissionOutcome;
@@ -23,9 +20,8 @@ use crate::config::{load_settings, ExternalHarnessConfig};
 use crate::types::SessionInfo;
 
 use super::{
-    native_capabilities, remembered_thinking_level, resolve_composed_model, resolve_native_model,
-    synthesize_catalog_config_options, user_message_payload, validate_images, ImagePayload,
-    NativeConfigState, SessionManager, StopReason,
+    native_capabilities, remembered_thinking_level, resolve_native_model,
+    synthesize_catalog_config_options, ImagePayload, NativeConfigState, SessionManager, StopReason,
 };
 
 fn spawn_spec_from(cfg: &ExternalHarnessConfig) -> AcpSpawnSpec {
@@ -77,9 +73,6 @@ impl SessionManager {
             })
     }
 
-    /// Reject external ACP harnesses for restricted session tenants (Chat,
-    /// Task Assistant, Scratchpad) whose tool allowlists / file policies cannot
-    /// be enforced by an external ACP process.
     async fn assert_unrestricted_for_external_harness(
         &self,
         session_id: &str,
@@ -153,8 +146,6 @@ impl SessionManager {
         build_handoff_preamble(&messages, DEFAULT_HANDOFF_MAX_CHARS)
     }
 
-    /// Start a new session on an external ACP harness if the resolved default
-    /// model belongs to one; returns `Ok(None)` when the default model is native.
     pub(super) async fn try_start_external_session(
         &self,
         cwd: &Path,
@@ -168,7 +159,6 @@ impl SessionManager {
         if !is_acp_model(&model) {
             return Ok(None);
         }
-
         let harness = self.require_external_harness(&model.provider)?;
         let thinking_level = remembered_thinking_level(&settings.default_thinking_levels, &model)
             .or_else(|| {
@@ -178,7 +168,6 @@ impl SessionManager {
                     .filter(|l| model.supports_thinking_level(l))
                     .map(str::to_string)
             });
-
         let session_id = mint_session_id();
         let started = self
             .acp_manager
@@ -194,14 +183,12 @@ impl SessionManager {
                 self.driver.db.clone(),
             )
             .await?;
-
         let caps = with_image_capability(
             native_capabilities(&model, thinking_level.as_deref()),
             started.supports_images,
         );
         let config_options =
             synthesize_catalog_config_options(&catalog, &model, thinking_level.as_deref());
-
         let info = SessionInfo {
             session_id: session_id.clone(),
             cwd: cwd.to_path_buf(),
@@ -213,11 +200,7 @@ impl SessionManager {
             cost_usd: None,
             is_subagent: false,
         };
-
-        // Use the shared recording path so the Space row and its trust defaults
-        // are created/touched alongside the session row.
         self.record_session(&info, false);
-
         if let Some(db) = &self.driver.db {
             let _ = db.set_session_harness(
                 &session_id,
@@ -225,224 +208,55 @@ impl SessionManager {
                 Some(&started.external_session_id),
             );
         }
-
         self.with_session_entry(&session_id, |state| {
             state.config_state = Some(NativeConfigState {
                 model: model.clone(),
                 thinking_level: thinking_level.clone(),
             });
         });
-
         Ok(Some(info))
     }
 
-    /// Resume a stored session on an external ACP harness if its `harness_id`
-    /// column is populated; returns `Ok(None)` for native sessions.
+    /// Public resume wrapper: acquires the ACP transition guard, then
+    /// delegates to the internal locked implementation (plan §4.5).
     pub(super) async fn try_resume_external_session(
         &self,
         session_id: &str,
         cwd: &Path,
         sink: &Arc<dyn EventSink>,
     ) -> Result<Option<SessionInfo>, SessionError> {
-        let Some(db) = &self.driver.db else {
-            return Ok(None);
-        };
-        let Some(binding) = db
-            .session_harness(session_id)
-            .map_err(|e| SessionError::Io(format!("failed to read session harness: {e}")))?
-        else {
-            return Ok(None);
-        };
-        let Some(harness_id) = binding.harness_id else {
-            return Ok(None);
-        };
-
-        let harness = self.require_external_harness(&harness_id)?;
-        let row = db
-            .session(session_id)
-            .map_err(|e| SessionError::Io(format!("failed to read session row: {e}")))?
-            .ok_or_else(|| SessionError::NotResumable {
-                id: session_id.to_string(),
-            })?;
-
-        let catalog = self.effective_catalog(None, true).await;
-        let stored_caps: Value =
-            serde_json::from_str(&row.capabilities_json).unwrap_or(Value::Null);
-        let stored_model_key = stored_caps.get("model").and_then(Value::as_str);
-        let thinking_level = stored_caps
-            .get("thinkingLevel")
-            .and_then(Value::as_str)
-            .map(str::to_string);
-
-        let model = stored_model_key
-            .and_then(|k| resolve_composed_model(&catalog, k))
-            .or_else(|| {
-                catalog
-                    .models
-                    .iter()
-                    .find(|m| m.provider == harness_id)
-                    .cloned()
-            })
-            .ok_or_else(|| SessionError::Command {
-                error: format!("no models available for external harness '{harness_id}'"),
-            })?;
-
-        let enabled_tools = load_settings(&self.config_dir).enabled_tools;
-        let started = self
-            .acp_manager
-            .start_session(
-                session_id,
-                cwd,
-                &spawn_spec_from(&harness),
-                &model.id,
-                thinking_level.as_deref(),
-                binding.external_session_id.as_deref(),
-                &enabled_tools,
-                Arc::clone(sink),
-                Some(Arc::clone(db)),
-            )
-            .await?;
-
-        let mut caps = with_image_capability(
-            native_capabilities(&model, thinking_level.as_deref()),
-            started.supports_images,
-        );
-        let reloaded_same =
-            binding.external_session_id.as_deref() == Some(started.external_session_id.as_str());
-        let had_pending = stored_caps
-            .get("pendingHandoff")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if !reloaded_same {
-            let _ = db.set_session_external_id(session_id, Some(&started.external_session_id));
-            if had_pending
-                || db
-                    .messages_for(session_id)
-                    .map(|m| !m.is_empty())
-                    .unwrap_or(false)
-            {
-                set_pending_handoff_flag(&mut caps, true);
-                self.pending_handoffs
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .insert(session_id.to_string());
-            }
-        } else if had_pending {
-            set_pending_handoff_flag(&mut caps, true);
-        }
-
-        let _ = db.update_session_capabilities(session_id, &caps.to_string());
-
-        let config_options =
-            synthesize_catalog_config_options(&catalog, &model, thinking_level.as_deref());
-
-        self.with_session_entry(session_id, |state| {
-            state.config_state = Some(NativeConfigState {
-                model: model.clone(),
-                thinking_level: thinking_level.clone(),
-            });
-        });
-
-        Ok(Some(SessionInfo {
-            session_id: session_id.to_string(),
-            cwd: cwd.to_path_buf(),
-            capabilities: caps,
-            config_options,
-            archived: row.archived,
-            title: row.title,
-            context_usage: None,
-            cost_usd: row.cost_usd,
-            is_subagent: row.is_subagent,
-        }))
+        let guard = self.acp_manager.transition_guard(session_id);
+        let _transition = guard.lock().await;
+        self.try_resume_external_session_locked(session_id, cwd, sink)
+            .await
     }
 
-    /// Route a prompt to a live (or lazily-started post-handoff) external ACP
-    /// session. Returns `Ok(None)` if the session belongs to the native Fulcrum
-    /// harness.
+    /// Public prompt wrapper: acquires the ACP transition guard and holds it
+    /// for the whole prompt (plan §4.5). Returns `Ok(None)` for native
+    /// sessions without taking the guard.
     pub(super) async fn try_send_prompt_external(
         &self,
         session_id: &str,
         text: &str,
         images: &[ImagePayload],
     ) -> Result<Option<StopReason>, SessionError> {
-        let is_live_acp = self.acp_manager.is_live(session_id);
-        let persisted_harness = if !is_live_acp {
-            self.driver
-                .db
-                .as_ref()
-                .and_then(|db| db.session_harness(session_id).ok().flatten())
-                .and_then(|b| b.harness_id)
-        } else {
-            None
-        };
-
-        if !is_live_acp && persisted_harness.is_none() {
-            return Ok(None);
-        }
-
-        validate_images(images)?;
-
-        // Lazily spawn the external ACP session if a mid-session cross-harness
-        // switch parked it until the next prompt.
-        if !is_live_acp {
-            let sink = self
-                .sink
-                .get()
-                .cloned()
-                .ok_or_else(|| SessionError::Io("event sink is not attached".to_string()))?;
-            let cwd = self
+        let is_acp = self.acp_manager.is_live(session_id)
+            || self
                 .driver
                 .db
                 .as_ref()
-                .and_then(|db| db.session(session_id).ok().flatten())
-                .map(|r| PathBuf::from(r.cwd))
-                .ok_or_else(|| SessionError::UnknownSession {
-                    id: session_id.to_string(),
-                })?;
-            self.try_resume_external_session(session_id, &cwd, &sink)
-                .await?;
+                .and_then(|db| db.session_harness(session_id).ok().flatten())
+                .and_then(|binding| binding.harness_id)
+                .is_some();
+        if !is_acp {
+            return Ok(None);
         }
-
-        // Refuse unsupported image attachments BEFORE saving the user message
-        // rather than silently dropping them.
-        if !images.is_empty() && !self.acp_manager.supports_images(session_id) {
-            return Err(SessionError::InvalidPrompt {
-                reason: "this external ACP harness does not advertise image attachment support"
-                    .to_string(),
-            });
-        }
-
-        // Persist the user's clean message in SQLite (never the handoff preamble)
-        // and clear any saved `mark_done` claim before dispatching the new turn,
-        // matching the native prompt path in `session/mod.rs`.
-        if let Some(db) = &self.driver.db {
-            let payload = user_message_payload(text, images);
-            let _ = db.record_message(session_id, "user", None, &payload.to_string());
-            let _ = db.set_session_ready(session_id, Some(false), None);
-        }
-
-        let effective_text = match self.take_handoff_preamble(session_id) {
-            Some(preamble) => format!("{preamble}{text}"),
-            None => text.to_string(),
-        };
-
-        let mut blocks = vec![AcpContentBlock::Text {
-            text: effective_text,
-        }];
-        for img in images {
-            blocks.push(AcpContentBlock::Image {
-                data: img.data.clone(),
-                mime_type: img.mime_type.clone(),
-            });
-        }
-
-        let stop = self.acp_manager.send_prompt(session_id, blocks).await?;
-        Ok(Some(stop))
+        let guard = self.acp_manager.transition_guard(session_id);
+        let _transition = guard.lock().await;
+        self.try_send_prompt_external_locked(session_id, text, images)
+            .await
     }
 
-    /// If a session was handed off (or empty-switched) from an external ACP
-    /// harness back to native Fulcrum, ensure a live native Worker is resumed
-    /// and return any handoff preamble to prepend ONLY to the Worker prompt.
     pub(super) async fn prepare_native_after_handoff(
         &self,
         session_id: &str,
@@ -450,7 +264,6 @@ impl SessionManager {
         let (is_live_native, is_parked_native_handoff) = self
             .with_session(session_id, |s| (s.live.is_some(), s.parked_native_handoff))
             .unwrap_or((false, false));
-
         if !is_live_native && is_parked_native_handoff {
             self.assert_unrestricted_for_external_harness(session_id)
                 .await?;
@@ -468,24 +281,17 @@ impl SessionManager {
                     }
                 }
             }
-            self.with_session_mut(session_id, |s| {
-                s.parked_native_handoff = false;
-            });
+            self.with_session_mut(session_id, |s| s.parked_native_handoff = false);
         }
-
         Ok(self.take_handoff_preamble(session_id))
     }
 
-    /// Close any live ACP process before a rewind truncates SQLite messages.
     pub(super) async fn before_rewind_external(&self, session_id: &str) {
         if self.acp_manager.is_live(session_id) {
             self.acp_manager.close(session_id).await;
         }
     }
 
-    /// After SQLite messages are rewound, clear any external ACP session id so
-    /// the next prompt starts a fresh ACP conversation seeded only from the
-    /// surviving messages.
     pub(super) fn after_rewind_external(&self, session_id: &str) {
         let Some(db) = &self.driver.db else {
             return;
@@ -521,10 +327,17 @@ impl SessionManager {
 
     pub(super) fn try_respond_permission_external(
         &self,
+        session_id: &str,
         request_id: &str,
         outcome: &PermissionOutcome,
     ) -> Result<bool, SessionError> {
-        self.acp_manager.respond_permission(request_id, outcome)
+        if let Some(instance_id) = self.acp_manager.instance_id(session_id) {
+            self.acp_manager
+                .respond_permission_for(session_id, instance_id, request_id, outcome)
+        } else {
+            self.acp_manager
+                .respond_permission_for_session(session_id, request_id, outcome)
+        }
     }
 
     pub(super) async fn try_close_external(&self, session_id: &str) -> bool {
@@ -548,13 +361,9 @@ impl SessionManager {
             } else {
                 None
             };
-        // Also handle a parked post-switch session (neither Worker nor ACP is
-        // currently running, waiting for the next prompt) without touching
-        // unrelated stopped restricted sessions.
         let is_parked_switch = !closed_live
             && !is_live_native
             && (is_parked_native_handoff || persisted_harness.is_some());
-
         if closed_live || is_parked_switch {
             self.with_session_mut(session_id, |s| {
                 s.config_state = None;
@@ -573,217 +382,4 @@ impl SessionManager {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::agent::harness::{Model, DEFAULT_CONTEXT_WINDOW};
-    use crate::storage::Db;
-    use tempfile::TempDir;
-
-    fn dummy_model() -> Model {
-        Model {
-            id: "m1".to_string(),
-            provider: "p1".to_string(),
-            base_url: "http://localhost".to_string(),
-            api_key: String::new(),
-            context_window: DEFAULT_CONTEXT_WINDOW,
-            max_output_tokens: None,
-            cost_per_mtok_in: 0.0,
-            cost_per_mtok_out: 0.0,
-            supports_tools: true,
-            supports_thinking: false,
-            thinking_levels: vec![],
-            api: None,
-        }
-    }
-
-    #[tokio::test]
-    async fn prepare_native_after_handoff_requires_parked_flag_and_rejects_chat() {
-        let dir = TempDir::new().unwrap();
-        let db = Arc::new(Db::open(&dir.path().join("db.sqlite")).unwrap());
-        let mut mgr = SessionManager::new(dir.path().to_path_buf());
-        mgr.attach_db(Arc::clone(&db));
-
-        // 1. Stopped native session with config_state but parked_native_handoff = false:
-        // must NOT attempt resume_native_session (which would fail without WorkerManager).
-        mgr.with_session_entry("stopped-native", |s| {
-            s.config_state = Some(NativeConfigState {
-                model: dummy_model(),
-                thinking_level: None,
-            });
-            s.parked_native_handoff = false;
-        });
-        assert!(mgr
-            .prepare_native_after_handoff("stopped-native")
-            .await
-            .unwrap()
-            .is_none());
-
-        // 2. Chat session with parked_native_handoff = true: defense-in-depth rejects it.
-        let chat_info = SessionInfo {
-            session_id: "chat-1".to_string(),
-            cwd: dir.path().to_path_buf(),
-            capabilities: json!({}),
-            config_options: None,
-            archived: false,
-            title: None,
-            context_usage: None,
-            cost_usd: None,
-            is_subagent: false,
-        };
-        db.record_session(&chat_info).unwrap();
-        db.record_chat_session("chat-1").unwrap();
-        mgr.with_session_entry("chat-1", |s| {
-            s.parked_native_handoff = true;
-        });
-        let err = mgr
-            .prepare_native_after_handoff("chat-1")
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("Chat sessions"));
-    }
-
-    #[tokio::test]
-    async fn try_close_external_respects_parked_flag_and_ignores_stopped_native() {
-        let dir = TempDir::new().unwrap();
-        let db = Arc::new(Db::open(&dir.path().join("db.sqlite")).unwrap());
-        let mut mgr = SessionManager::new(dir.path().to_path_buf());
-        mgr.attach_db(Arc::clone(&db));
-
-        mgr.with_session_entry("stopped-native", |s| {
-            s.config_state = Some(NativeConfigState {
-                model: dummy_model(),
-                thinking_level: None,
-            });
-        });
-        assert!(!mgr.try_close_external("stopped-native").await);
-
-        mgr.with_session_entry("parked-native", |s| {
-            s.config_state = Some(NativeConfigState {
-                model: dummy_model(),
-                thinking_level: None,
-            });
-            s.parked_native_handoff = true;
-        });
-        assert!(mgr.try_close_external("parked-native").await);
-        assert_eq!(
-            mgr.with_session("parked-native", |s| (
-                s.config_state.is_some(),
-                s.parked_native_handoff
-            )),
-            Some((false, false))
-        );
-    }
-
-    #[tokio::test]
-    async fn try_send_prompt_external_clears_ready_on_accepted_prompt_only() {
-        use crate::agent::acp::client::{AcpClient, AcpClientCallbacks};
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-
-        let dir = TempDir::new().unwrap();
-        let space = dir.path().join("space");
-        std::fs::create_dir_all(&space).unwrap();
-        let space_str = space.to_string_lossy().to_string();
-
-        let db = Arc::new(Db::open(&dir.path().join("db.sqlite")).unwrap());
-        let mut mgr = SessionManager::new(dir.path().to_path_buf());
-        mgr.attach_db(Arc::clone(&db));
-
-        let session_id = "ext-ready-1";
-        db.record_session(&SessionInfo {
-            session_id: session_id.to_string(),
-            cwd: space.clone(),
-            capabilities: json!({}),
-            config_options: None,
-            archived: false,
-            title: None,
-            context_usage: None,
-            cost_usd: None,
-            is_subagent: false,
-        })
-        .unwrap();
-        let task = db
-            .create_task(&space_str, "ACP done mark task", None, Some("research"))
-            .unwrap();
-        db.link_session(&task.id, session_id, Some("research"))
-            .unwrap();
-        assert!(db
-            .set_session_ready(session_id, Some(true), Some("approved"))
-            .unwrap());
-
-        // Wire a live duplex-backed ACP client with `supports_images = false`.
-        let (server_to_client_read, mut server_to_client_write) = tokio::io::duplex(4096);
-        let (client_to_server_read, client_to_server_write) = tokio::io::duplex(4096);
-        let client = Arc::new(AcpClient::from_io(
-            server_to_client_read,
-            client_to_server_write,
-            None,
-            AcpClientCallbacks::default(),
-        ));
-        mgr.acp_manager
-            .insert_test_session(session_id, space.clone(), false, client);
-
-        let is_card_ready = || {
-            db.get_board(&space_str)
-                .unwrap()
-                .into_iter()
-                .flat_map(|col| col.tasks)
-                .find(|c| c.task.id == task.id)
-                .unwrap()
-                .ready
-        };
-        assert!(is_card_ready(), "precondition: ready mark must start true");
-
-        // 1. A rejected external prompt (unsupported image) must NOT clear the done mark.
-        let img = ImagePayload {
-            name: "shot.png".to_string(),
-            mime_type: "image/png".to_string(),
-            data: "aGVsbG8=".to_string(),
-            size_bytes: 5,
-        };
-        let err = mgr
-            .send_prompt_with_images(session_id, "look at this".to_string(), vec![img])
-            .await
-            .unwrap_err();
-        assert!(matches!(err, SessionError::InvalidPrompt { .. }), "{err:?}");
-        assert!(
-            is_card_ready(),
-            "rejected external prompt must leave saved ready mark intact"
-        );
-
-        // 2. An accepted external prompt must clear the saved ready mark before dispatch.
-        let server_task = tokio::spawn(async move {
-            let mut reader = BufReader::new(client_to_server_read);
-            let mut line = String::new();
-            reader.read_line(&mut line).await.unwrap();
-            let req: Value = serde_json::from_str(&line).unwrap();
-            assert_eq!(req["method"], "session/prompt");
-            let resp = json!({
-                "jsonrpc": "2.0",
-                "id": req["id"],
-                "result": { "stopReason": "end_turn" }
-            });
-            server_to_client_write
-                .write_all(format!("{resp}\n").as_bytes())
-                .await
-                .unwrap();
-            server_to_client_write.flush().await.unwrap();
-        });
-
-        let stop = mgr
-            .send_prompt_with_images(session_id, "continue work".to_string(), Vec::new())
-            .await
-            .unwrap();
-        assert_eq!(stop, StopReason::EndTurn);
-        server_task.await.unwrap();
-
-        assert!(
-            !is_card_ready(),
-            "accepted external prompt must clear saved ready mark"
-        );
-        let advice = db.workflow_advance_advice(session_id, None, None).unwrap();
-        assert_eq!(
-            advice.reason, "unclaimed",
-            "cleared ready mark must read as unclaimed"
-        );
-    }
-}
+mod tests;

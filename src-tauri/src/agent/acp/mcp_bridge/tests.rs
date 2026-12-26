@@ -65,7 +65,7 @@ async fn bridge_serves_host_tools_and_enforces_auth_and_session_lifecycle() {
 
     let (token, server_desc) = bridge.register(RegisteredAcpSession {
         session_id: session_id.to_string(),
-        cwd: space.clone(),
+        identity_cwd: space.clone(),
         db: Arc::clone(&db),
         enabled_tools: Vec::new(),
         sink: None,
@@ -342,7 +342,7 @@ async fn bridge_respects_enabled_tools_allowlist() {
     let bridge = AcpMcpBridge::start().await.unwrap();
     let (token, AcpMcpServer::Http { url, .. }) = bridge.register(RegisteredAcpSession {
         session_id: "acp-sess-filtered".to_string(),
-        cwd: space,
+        identity_cwd: space,
         db,
         enabled_tools: vec!["list_board".to_string(), "get_task".to_string()],
         sink: None,
@@ -408,7 +408,7 @@ async fn bridge_handles_keep_alive_chunked_and_expect_continue() {
     let bridge = AcpMcpBridge::start().await.unwrap();
     let (token, _) = bridge.register(RegisteredAcpSession {
         session_id: "acp-sess-raw".to_string(),
-        cwd: space,
+        identity_cwd: space,
         db,
         enabled_tools: Vec::new(),
         sink: None,
@@ -489,7 +489,7 @@ async fn mark_done_emits_advance_advice_on_session_update_without_double_countin
     let bridge = AcpMcpBridge::start().await.unwrap();
     let (token, AcpMcpServer::Http { url, .. }) = bridge.register(RegisteredAcpSession {
         session_id: session_id.to_string(),
-        cwd: space.clone(),
+        identity_cwd: space.clone(),
         db: Arc::clone(&db),
         enabled_tools: Vec::new(),
         sink: Some(sink.clone()),
@@ -553,7 +553,7 @@ async fn bridge_rejects_oversized_request_line_without_newline() {
     let bridge = AcpMcpBridge::start().await.unwrap();
     let _ = bridge.register(RegisteredAcpSession {
         session_id: "acp-sess-oversize-req".to_string(),
-        cwd: space,
+        identity_cwd: space,
         db,
         enabled_tools: Vec::new(),
         sink: None,
@@ -582,7 +582,7 @@ async fn bridge_rejects_oversized_header_line_without_newline() {
     let bridge = AcpMcpBridge::start().await.unwrap();
     let _ = bridge.register(RegisteredAcpSession {
         session_id: "acp-sess-oversize-hdr".to_string(),
-        cwd: space,
+        identity_cwd: space,
         db,
         enabled_tools: Vec::new(),
         sink: None,
@@ -615,7 +615,7 @@ async fn bridge_rejects_oversized_chunk_size_and_trailer_lines_without_newline()
     let bridge = AcpMcpBridge::start().await.unwrap();
     let (token, _) = bridge.register(RegisteredAcpSession {
         session_id: "acp-sess-oversize-chunk".to_string(),
-        cwd: space,
+        identity_cwd: space,
         db,
         enabled_tools: Vec::new(),
         sink: None,

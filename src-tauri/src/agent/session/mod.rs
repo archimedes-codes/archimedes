@@ -3094,7 +3094,7 @@ impl SessionManager {
         request_id: &str,
         outcome: permission::PermissionOutcome,
     ) -> Result<bool, SessionError> {
-        if self.try_respond_permission_external(request_id, &outcome)? {
+        if self.try_respond_permission_external(session_id, request_id, &outcome)? {
             return Ok(true);
         }
         let wm = self.worker_manager.get().cloned().ok_or_else(|| {
