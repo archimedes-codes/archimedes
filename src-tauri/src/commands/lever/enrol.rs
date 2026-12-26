@@ -130,6 +130,14 @@ impl VaultKeyStore {
         self.keys_locked().insert(user_id.to_string(), key);
     }
 
+    /// Insert `key` only when this process does not already hold one for `user_id`.
+    ///
+    /// The check and insert share one lock so a delayed keyring restore cannot replace
+    /// a key recovered by password unlock while the restore was in flight.
+    pub fn put_if_missing(&self, user_id: &str, key: [u8; VAULT_KEY_SIZE]) {
+        self.keys_locked().entry(user_id.to_string()).or_insert(key);
+    }
+
     /// The key held for `user_id`, if this process still has one.
     ///
     /// THE CLONE IS THE POINT: a caller that sealed a corpus under the returned
@@ -287,6 +295,11 @@ pub fn put_vault_key(user_id: &str, key: [u8; VAULT_KEY_SIZE]) {
     vault_keys().put(user_id, key);
 }
 
+/// Insert a key only if no key is held for this owner yet.
+fn put_vault_key_if_missing(user_id: &str, key: [u8; VAULT_KEY_SIZE]) {
+    vault_keys().put_if_missing(user_id, key);
+}
+
 static VAULT_KEYRING: std::sync::Mutex<Option<Arc<dyn crate::lever::vault_keyring::VaultKeyring>>> =
     std::sync::Mutex::new(None);
 
@@ -329,7 +342,7 @@ pub fn ensure_vault_key_for_dir(credential_dir: &std::path::Path) {
         return;
     }
     match crate::lever::vault_keyring::restore_vault_key(vault_keyring().as_ref(), &credential) {
-        Ok(Some(key)) => put_vault_key(&credential.owner_hint, key),
+        Ok(Some(key)) => put_vault_key_if_missing(&credential.owner_hint, key),
         Ok(None) => {}
         Err(error) => debuglog::log(&format!(
             "lever vault: keyring restore unavailable: {error}"
@@ -852,12 +865,16 @@ pub async fn lever_enrol(
     // truth for where the credential lives, which is the disagreement that made a
     // doubled `archimedes/` component ship once.
     let credential_dir = state.0.clone();
-    // ⚠ THE CLONE IS FOR `Send`, NOT FOR CARELESSNESS. `tauri::State` is not `Send`
-    // across an `await` point and the call below is one, so the `PathBuf` — a few bytes
-    // of directory name, no secret — is what crosses it. The PASSWORD is only ever
-    // BORROWED from here down: it reaches the KDF and nothing else, and no log line, no
-    // error variant and no field of the outcome can hold it.
-    enrol_with_vaulter(&credential_dir, &password, vaulter())
+    // The whole synchronous body includes the OS keyring save, so it must not occupy
+    // an async worker while the keyring responds. The password moves into the blocking
+    // closure and remains confined to the derivation; no log or error carries it.
+    tauri::async_runtime::spawn_blocking(move || {
+        enrol_with_vaulter(&credential_dir, &password, vaulter())
+    })
+    .await
+    .map_err(|error| {
+        LeverEnrolError::Unreachable(format!("the enrolment thread failed: {error:?}"))
+    })?
 }
 
 /// THE BODY, with the credential dir, the password and the seam taken directly.

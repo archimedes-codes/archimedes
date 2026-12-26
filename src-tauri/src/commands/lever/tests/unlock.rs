@@ -150,6 +150,69 @@ fn keyring_helpers_restore_after_restart_and_preserve_a_recovered_key() {
     set_vault_key(previous_store);
 }
 
+#[test]
+fn a_delayed_keyring_restore_cannot_replace_a_recovered_key() {
+    use std::sync::{Arc, Barrier};
+
+    use crate::commands::lever::enrol::{ensure_vault_key_for_dir, set_test_vault_keyring};
+    use crate::commands::lever::{put_vault_key, take_vault_key};
+    use crate::lever::store::LeverCredential;
+    use crate::lever::vault_keyring::{VaultKeyring, VaultKeyringError};
+
+    struct DelayedKeyring {
+        key: [u8; VAULT_KEY_SIZE],
+        barrier: Barrier,
+    }
+
+    impl VaultKeyring for DelayedKeyring {
+        fn save(&self, _account: &str, _key: &[u8; VAULT_KEY_SIZE]) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn load(&self, _account: &str) -> Result<Option<[u8; VAULT_KEY_SIZE]>, VaultKeyringError> {
+            // The first barrier wait lets the test install the recovered key while the
+            // keyring read is in flight; the second releases the stale restore.
+            self.barrier.wait();
+            self.barrier.wait();
+            Ok(Some(self.key))
+        }
+    }
+
+    let _guard = key_slot_guard();
+    let owner = "usr_delayed_keyring_restore";
+    forget_vault_key(owner);
+    let stale = [21; VAULT_KEY_SIZE];
+    let recovered = [22; VAULT_KEY_SIZE];
+    let keyring = Arc::new(DelayedKeyring {
+        key: stale,
+        barrier: Barrier::new(2),
+    });
+    let previous_keyring = set_test_vault_keyring(keyring.clone());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let credential = LeverCredential {
+        base_url: "https://lever.example".into(),
+        token: "token".into(),
+        owner_hint: owner.into(),
+        paired_at: 1,
+    };
+    store::save(&store::credential_path_in(dir.path()), &credential).expect("credential");
+
+    let credential_dir = dir.path().to_path_buf();
+    let restore = std::thread::spawn(move || ensure_vault_key_for_dir(&credential_dir));
+    keyring.barrier.wait();
+    put_vault_key(owner, recovered);
+    keyring.barrier.wait();
+    let restore_result = restore.join();
+    set_test_vault_keyring(previous_keyring);
+
+    restore_result.expect("the delayed restore finishes");
+    assert_eq!(
+        take_vault_key(owner),
+        Some(recovered),
+        "a late keyring value must not replace the recovered key"
+    );
+}
+
 #[tokio::test]
 #[allow(clippy::await_holding_lock)] // the process-global vault-key slot must stay serialized
 async fn unenrolled_rows_are_refused() {
