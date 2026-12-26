@@ -102,6 +102,17 @@ export interface SessionInfo {
 }
 
 
+/** The accepted execution directory for one session (camelCase over IPC). */
+export interface SessionExecutionDirectoryResult {
+  sessionId: string;
+  cwd: string;
+  outsideSpace: boolean;
+}
+
+/** The `session-execution-directory` event payload. */
+export type SessionExecutionDirectoryPayload = SessionExecutionDirectoryResult;
+
+
 /** A space bookkeeping row (camelCase over IPC). */
 export interface SpaceRow {
   path: string;

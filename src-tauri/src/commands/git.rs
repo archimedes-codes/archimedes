@@ -1,9 +1,14 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
+use tauri::State;
 
-#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+use crate::lever::remote::controller::ActiveTargetState;
+use crate::storage::Db;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GitDiffStat {
     pub additions: u64,
@@ -11,10 +16,11 @@ pub struct GitDiffStat {
     pub files: u64,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct GitSummary {
     pub branch: String,
+    pub repo_root: String,
     pub is_worktree: bool,
     pub worktree_name: Option<String>,
     pub staged: GitDiffStat,
@@ -212,18 +218,27 @@ pub fn git_summary_in(dir: &Path) -> Option<GitSummary> {
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "HEAD".to_string());
 
-    let unstaged = run_git(dir, &["diff", "--numstat"])
+    // Diff counts are repository-wide even when the caller started in a
+    // nested directory or configured `diff.relative=true`. Untracked listing
+    // has no `--no-relative` flag; running it from the top level gives the
+    // same repository-wide scope without inventing a pathspec.
+    let repo_root = resolve_git_path(dir, toplevel_raw);
+    let unstaged = run_git(&repo_root, &["diff", "--numstat", "--no-relative"])
         .map(|s| parse_numstat(&s))
         .unwrap_or_default();
-    let staged = run_git(dir, &["diff", "--cached", "--numstat"])
-        .map(|s| parse_numstat(&s))
-        .unwrap_or_default();
-    let untracked = run_git(dir, &["ls-files", "--others", "--exclude-standard"])
+    let staged = run_git(
+        &repo_root,
+        &["diff", "--cached", "--numstat", "--no-relative"],
+    )
+    .map(|s| parse_numstat(&s))
+    .unwrap_or_default();
+    let untracked = run_git(&repo_root, &["ls-files", "--others", "--exclude-standard"])
         .map(|s| s.lines().filter(|l| !l.is_empty()).count() as u64)
         .unwrap_or(0);
 
     Some(GitSummary {
         branch,
+        repo_root: repo_root.to_string_lossy().into_owned(),
         is_worktree,
         worktree_name,
         staged,
@@ -238,6 +253,44 @@ pub async fn get_git_summary(space_path: String) -> Result<Option<GitSummary>, S
     tokio::task::spawn_blocking(move || git_summary_in(&path))
         .await
         .map_err(|e| format!("git summary task failed: {e}"))
+}
+
+/// Probe the accepted execution directory for a session. The C1 read and
+/// validation happen before the blocking Git probe; unknown sessions and
+/// non-repositories answer `None`, while a missing saved directory is an
+/// explicit error. Remote transport is supplied by C5 separately.
+#[tauri::command]
+pub async fn get_session_git_summary(
+    active: State<'_, Arc<ActiveTargetState>>,
+    db: State<'_, Arc<Db>>,
+    session_id: String,
+) -> Result<Option<GitSummary>, String> {
+    if let Some(controller) = active.controller() {
+        let response = crate::commands::remote_execution::proxy_get_session_git_summary(
+            &controller,
+            &session_id,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        return Ok(response.summary);
+    }
+
+    let Some(execution) = db
+        .session_execution_dir_or_identity(&session_id)
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+    let path = std::fs::canonicalize(&execution)
+        .map_err(|_| format!("session execution directory not found: {execution}"))?;
+    if !path.is_dir() {
+        return Err(format!(
+            "session execution directory is not a directory: {execution}"
+        ));
+    }
+    tokio::task::spawn_blocking(move || git_summary_in(&path))
+        .await
+        .map_err(|e| format!("session git summary task failed: {e}"))
 }
 
 #[cfg(test)]
@@ -293,6 +346,10 @@ mod tests {
         // Clean baseline
         let clean = git_summary_in(dir.path()).expect("summary");
         assert_eq!(clean.branch, "main");
+        assert_eq!(
+            clean.repo_root,
+            dir.path().canonicalize().unwrap().to_string_lossy()
+        );
         assert!(!clean.is_worktree);
         assert_eq!(clean.worktree_name, None);
         assert_eq!(clean.staged, GitDiffStat::default());
@@ -398,6 +455,59 @@ mod tests {
     }
 
     #[test]
+    fn nested_directory_and_diff_relative_still_report_repository_wide_counts() {
+        let dir = TempDir::new().unwrap();
+        git(dir.path(), &["init", "-b", "main"]);
+        git(dir.path(), &["config", "diff.relative", "true"]);
+        fs::create_dir_all(dir.path().join("nested/deeper")).unwrap();
+        fs::write(dir.path().join("root.txt"), "one\ntwo\n").unwrap();
+        fs::write(dir.path().join("nested/child.txt"), "child\n").unwrap();
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "init"]);
+
+        fs::write(dir.path().join("root.txt"), "one\nTWO\nthree\n").unwrap();
+        fs::write(dir.path().join("nested/child.txt"), "child\nmore\n").unwrap();
+        fs::write(dir.path().join("nested/untracked.txt"), "new\n").unwrap();
+        fs::write(dir.path().join("root-untracked.txt"), "new\n").unwrap();
+
+        let nested = dir.path().join("nested/deeper");
+        let summary = git_summary_in(&nested).expect("nested summary");
+        assert_eq!(
+            summary.repo_root,
+            dir.path().canonicalize().unwrap().to_string_lossy()
+        );
+        assert_eq!(summary.unstaged.files, 2);
+        assert_eq!(summary.unstaged.additions, 3);
+        assert_eq!(summary.untracked, 2);
+    }
+
+    #[test]
+    fn repository_switch_uses_the_containing_repository() {
+        let root = TempDir::new().unwrap();
+        let first = root.path().join("first");
+        let second = root.path().join("second");
+        fs::create_dir_all(&first).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        for repo in [&first, &second] {
+            git(repo, &["init", "-b", "main"]);
+            fs::write(repo.join("tracked.txt"), "base\n").unwrap();
+            git(repo, &["add", "tracked.txt"]);
+            git(repo, &["commit", "-m", "init"]);
+        }
+        fs::write(second.join("tracked.txt"), "base\nchanged\n").unwrap();
+        fs::write(second.join("new.txt"), "new\n").unwrap();
+
+        let summary = git_summary_in(&second).expect("second repo");
+        assert_eq!(
+            summary.repo_root,
+            second.canonicalize().unwrap().to_string_lossy()
+        );
+        assert_eq!(summary.unstaged.files, 1);
+        assert_eq!(summary.untracked, 1);
+        assert_eq!(git_summary_in(root.path()), None);
+    }
+
+    #[test]
     fn detects_linked_worktree_and_its_branch() {
         let root = TempDir::new().unwrap();
         let main_repo = root.path().join("repo");
@@ -421,6 +531,10 @@ mod tests {
 
         let summary = git_summary_in(&wt_dir).expect("worktree summary");
         assert_eq!(summary.branch, "feature/sidebar");
+        assert_eq!(
+            summary.repo_root,
+            wt_dir.canonicalize().unwrap().to_string_lossy()
+        );
         assert!(summary.is_worktree);
         assert_eq!(summary.worktree_name.as_deref(), Some("feat-wt"));
     }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { GitBranchIcon, GitForkIcon, RefreshCwIcon } from "lucide-react";
-import { getGitSummary, type GitSummary } from "../lib/tauri";
+import { getSessionGitSummary, type GitSummary } from "../lib/tauri";
 import { MutedCaption } from "./MutedCaption";
 import { useSessions } from "../store/sessions";
 import { Button } from "./ui/button";
@@ -9,8 +9,8 @@ import { cn } from "./lib/utils";
 export interface SidePaneGitSectionProps {
   cwd: string | null | undefined;
   sessionId: string | null;
-  /** Test seam: defaults to `getGitSummary` from `@/lib/tauri`. */
-  fetchSummary?: (spacePath: string) => Promise<GitSummary | null>;
+  /** Test seam: defaults to `getSessionGitSummary` from `@/lib/tauri`. */
+  fetchSummary?: (sessionId: string) => Promise<GitSummary | null>;
 }
 
 /**
@@ -24,7 +24,7 @@ export interface SidePaneGitSectionProps {
 export function SidePaneGitSection({
   cwd,
   sessionId,
-  fetchSummary = getGitSummary,
+  fetchSummary = getSessionGitSummary,
 }: SidePaneGitSectionProps) {
   const [summary, setSummary] = useState<GitSummary | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -35,14 +35,17 @@ export function SidePaneGitSection({
   const requestIdRef = useRef(0);
 
   const load = useCallback(async () => {
-    if (!cwd) {
+    // Invalidate every older request before the falsy-cwd clear. Otherwise a
+    // late response from the previous directory can repaint the hidden card.
+    const id = ++requestIdRef.current;
+    if (!cwd || !sessionId) {
       setSummary(null);
+      setRefreshing(false);
       return;
     }
-    const id = ++requestIdRef.current;
     setRefreshing(true);
     try {
-      const result = await fetchSummary(cwd);
+      const result = await fetchSummary(sessionId);
       if (requestIdRef.current === id) {
         setSummary(result);
       }
@@ -55,7 +58,7 @@ export function SidePaneGitSection({
         setRefreshing(false);
       }
     }
-  }, [cwd, fetchSummary]);
+  }, [cwd, sessionId, fetchSummary]);
 
   // Initial load and reload whenever `cwd` changes.
   useEffect(() => {

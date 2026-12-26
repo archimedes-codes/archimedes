@@ -136,6 +136,8 @@ export type {
   HistoryPage,
   SessionRecency,
   SessionTitledPayload,
+  SessionExecutionDirectoryResult,
+  SessionExecutionDirectoryPayload,
   InteractiveRequestClosePayload,
   WindowFrameState,
   // (attention-alert click route, T2) The `attention-alert-clicked` payload.
@@ -562,8 +564,13 @@ export {
   raiseAttentionWindow,
 } from "./tauri/commands/window";
 
-export { getGitSummary } from "./tauri/commands/git";
+export { getGitSummary, getSessionGitSummary } from "./tauri/commands/git";
 export type { GitDiffStat, GitSummary } from "./tauri/commands/git";
+
+export {
+  changeSessionExecutionDirectory,
+  getSessionExecutionDirectory,
+} from "./tauri/commands/executionDirectory";
 
 export type {
   SessionHandoffMode,
@@ -609,6 +616,7 @@ export {
   listenSessionClosed,
   listenSessionStalled,
   listenSessionTitled,
+  listenSessionExecutionDirectory,
   listenPermissionRequest,
   listenInteractiveRequest,
   listenInteractiveRequestClose,

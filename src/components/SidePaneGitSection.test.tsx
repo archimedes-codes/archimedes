@@ -4,6 +4,16 @@ import type { GitSummary } from "../lib/tauri";
 import { resetStores } from "../test/resetStores";
 import { SidePaneGitSection } from "./SidePaneGitSection";
 
+const cleanSummary = (repoRoot = "/tmp/repo"): GitSummary => ({
+  branch: "main",
+  repoRoot,
+  isWorktree: false,
+  worktreeName: null,
+  staged: { additions: 0, deletions: 0, files: 0 },
+  unstaged: { additions: 0, deletions: 0, files: 0 },
+  untracked: 0,
+});
+
 describe("SidePaneGitSection", () => {
   beforeEach(() => {
     resetStores();
@@ -11,50 +21,35 @@ describe("SidePaneGitSection", () => {
 
   it("renders the worktree name above the branch when the repo is a linked worktree", async () => {
     const fetchSummary = vi.fn().mockResolvedValue({
+      ...cleanSummary("/tmp/wt-sidebar"),
       branch: "feat/sidebar-polish",
       isWorktree: true,
       worktreeName: "wt-sidebar",
-      staged: { additions: 0, deletions: 0, files: 0 },
-      unstaged: { additions: 0, deletions: 0, files: 0 },
-      untracked: 0,
     });
-
     render(
-      <SidePaneGitSection
-        cwd="/tmp/wt-sidebar"
-        sessionId="s-1"
-        fetchSummary={fetchSummary}
-      />,
+      <SidePaneGitSection cwd="/tmp/wt-sidebar" sessionId="s-1" fetchSummary={fetchSummary} />,
     );
-
     const worktree = await screen.findByTestId("side-pane-git-worktree-name");
     const branch = screen.getByTestId("side-pane-git-branch");
     expect(worktree.textContent).toBe("wt-sidebar");
     expect(worktree.compareDocumentPosition(branch)).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING,
     );
+    expect(fetchSummary).toHaveBeenCalledWith("s-1");
   });
 
   it.each([null, ""])(
     "falls back to a worktree indication when worktreeName is %s",
     async (worktreeName) => {
       const fetchSummary = vi.fn().mockResolvedValue({
+        ...cleanSummary("/tmp/linked-worktree"),
         branch: "feat/sidebar-polish",
         isWorktree: true,
         worktreeName,
-        staged: { additions: 0, deletions: 0, files: 0 },
-        unstaged: { additions: 0, deletions: 0, files: 0 },
-        untracked: 0,
       });
-
       render(
-        <SidePaneGitSection
-          cwd="/tmp/linked-worktree"
-          sessionId="s-1"
-          fetchSummary={fetchSummary}
-        />,
+        <SidePaneGitSection cwd="/tmp/linked-worktree" sessionId="s-1" fetchSummary={fetchSummary} />,
       );
-
       const worktree = await screen.findByTestId("side-pane-git-worktree-name");
       expect(worktree.textContent).toBe("worktree");
       expect(worktree.getAttribute("title")).toBe("Git worktree");
@@ -62,8 +57,9 @@ describe("SidePaneGitSection", () => {
     },
   );
 
-  it("renders branch, worktree name, total +N/-M, and staged/unstaged/untracked breakdown", async () => {
+  it("renders branch, totals, and the staged/unstaged/untracked breakdown", async () => {
     const summary: GitSummary = {
+      ...cleanSummary("/tmp/wt-sidebar"),
       branch: "feat/sidebar-polish",
       isWorktree: true,
       worktreeName: "wt-sidebar",
@@ -72,72 +68,58 @@ describe("SidePaneGitSection", () => {
       untracked: 1,
     };
     const fetchSummary = vi.fn().mockResolvedValue(summary);
-
     render(
-      <SidePaneGitSection
-        cwd="/tmp/wt-sidebar"
-        sessionId="s-1"
-        fetchSummary={fetchSummary}
-      />,
+      <SidePaneGitSection cwd="/tmp/wt-sidebar" sessionId="s-1" fetchSummary={fetchSummary} />,
     );
-
-    await waitFor(() => {
-      expect(screen.getByTestId("side-pane-git")).toBeTruthy();
-    });
+    await waitFor(() => expect(screen.getByTestId("side-pane-git")).toBeTruthy());
     expect(screen.getByTestId("side-pane-git-branch").textContent).toBe(
       "feat/sidebar-polish",
     );
     expect(screen.getByTestId("side-pane-git-worktree-name").textContent).toBe(
       "wt-sidebar",
     );
-    expect(screen.getByTestId("side-pane-git-totals").textContent).toBe(
-      "+55-47",
-    );
+    expect(screen.getByTestId("side-pane-git-totals").textContent).toBe("+55-47");
     const breakdown = screen.getByTestId("side-pane-git-breakdown");
     expect(breakdown.textContent).toContain("Staged 2 +30 -10");
     expect(breakdown.textContent).toContain("Unstaged 3 +25 -37");
     expect(breakdown.textContent).toContain("1 untracked");
   });
 
-  it("renders Clean when repo has no changes and hides the worktree row on a main checkout", async () => {
-    const fetchSummary = vi.fn().mockResolvedValue({
-      branch: "main",
-      isWorktree: false,
-      worktreeName: null,
-      staged: { additions: 0, deletions: 0, files: 0 },
-      unstaged: { additions: 0, deletions: 0, files: 0 },
-      untracked: 0,
-    });
-
+  it("renders Clean and hides worktree/breakdown rows on a main checkout", async () => {
+    const fetchSummary = vi.fn().mockResolvedValue(cleanSummary());
     render(
-      <SidePaneGitSection
-        cwd="/tmp/repo"
-        sessionId="s-1"
-        fetchSummary={fetchSummary}
-      />,
+      <SidePaneGitSection cwd="/tmp/repo" sessionId="s-1" fetchSummary={fetchSummary} />,
     );
-
-    await waitFor(() => {
-      expect(screen.getByTestId("side-pane-git")).toBeTruthy();
-    });
+    await waitFor(() => expect(screen.getByTestId("side-pane-git")).toBeTruthy());
     expect(screen.getByText("Clean")).toBeTruthy();
     expect(screen.queryByTestId("side-pane-git-worktree-name")).toBeNull();
     expect(screen.queryByTestId("side-pane-git-breakdown")).toBeNull();
   });
 
-  it("renders nothing when the directory is not a git repo", async () => {
+  it("renders nothing when the session directory is not a git repo", async () => {
     const fetchSummary = vi.fn().mockResolvedValue(null);
     const { container } = render(
-      <SidePaneGitSection
-        cwd="/tmp/plain-dir"
-        sessionId="s-1"
-        fetchSummary={fetchSummary}
-      />,
+      <SidePaneGitSection cwd="/tmp/plain-dir" sessionId="s-1" fetchSummary={fetchSummary} />,
     );
-
-    await waitFor(() => {
-      expect(fetchSummary).toHaveBeenCalledWith("/tmp/plain-dir");
-    });
+    await waitFor(() => expect(fetchSummary).toHaveBeenCalledWith("s-1"));
     expect(container.firstChild).toBeNull();
+  });
+
+  it("does not let an in-flight response repaint after cwd becomes falsy", async () => {
+    let resolveSummary!: (value: GitSummary | null) => void;
+    const fetchSummary = vi.fn().mockImplementation(
+      () => new Promise<GitSummary | null>((resolve) => {
+        resolveSummary = resolve;
+      }),
+    );
+    const { rerender, container } = render(
+      <SidePaneGitSection cwd="/tmp/repo" sessionId="s-1" fetchSummary={fetchSummary} />,
+    );
+    await waitFor(() => expect(fetchSummary).toHaveBeenCalledWith("s-1"));
+    rerender(
+      <SidePaneGitSection cwd={null} sessionId="s-1" fetchSummary={fetchSummary} />,
+    );
+    resolveSummary(cleanSummary());
+    await waitFor(() => expect(container.firstChild).toBeNull());
   });
 });

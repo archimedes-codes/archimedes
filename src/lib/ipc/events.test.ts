@@ -49,6 +49,7 @@ const TAURI_EVENT_NAMES = [
   "session-closed",
   "session-stalled",
   "session-titled",
+  "session-execution-directory",
   "permission-request",
   "interactive-request",
   "interactive-request-close",
@@ -57,7 +58,7 @@ const TAURI_EVENT_NAMES = [
   "subagent-closed",
   "window-state-changed",
   // The alert's body click (the notification side emits it; the renderer's
-  // listener consumes it). Kebab-case like the eleven above it.
+  // listener consumes it). Kebab-case like the preceding Tauri events.
   "attention-alert-clicked",
   // Rust decided the alert survived while the window was unfocused; the app
   // owns the noise (ADR 0133). Kebab-case like its neighbours.
@@ -75,6 +76,7 @@ describe("IPC_EVENTS — the Tauri event names (wire values, exact)", () => {
     ["sessionClosed", "session-closed"],
     ["sessionStalled", "session-stalled"],
     ["sessionTitled", "session-titled"],
+    ["sessionExecutionDirectory", "session-execution-directory"],
     ["permissionRequest", "permission-request"],
     ["interactiveRequest", "interactive-request"],
     ["interactiveRequestClose", "interactive-request-close"],
@@ -93,8 +95,8 @@ describe("IPC_EVENTS — the Tauri event names (wire values, exact)", () => {
     },
   );
 
-  it("the 13th wrapper, in lib/update.ts, is `update://progress`", () => {
-    // NOT kebab-case like the other twelve — the updater plugin's own scheme,
+  it("the updater plugin's event is `update://progress`", () => {
+    // NOT kebab-case like the other Tauri events — the updater plugin's own scheme,
     // so it is the one name a "consistency" rename would break.
     expect(IPC_EVENTS.updateProgress).toBe("update://progress");
   });
@@ -154,7 +156,7 @@ describe("the exported types describe the wire names", () => {
     const interactive: InteractiveEventName[] = Object.values(
       INTERACTIVE_EVENTS,
     );
-    expect(names).toHaveLength(17);
+    expect(names).toHaveLength(18);
     expect(interactive).toHaveLength(5);
   });
 });
