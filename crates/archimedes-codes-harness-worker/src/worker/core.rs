@@ -308,7 +308,7 @@ pub fn default_build_loop(
     open_requester: Arc<dyn archimedes_codes_harness_mcp::OpenRequester>,
 ) -> Box<dyn Fn(&StartEnv) -> LoopHandles + Send> {
     Box::new(move |env: &StartEnv| {
-        let cwd = std::path::PathBuf::from(&env.cwd);
+        let cwd = crate::worker::execution::execution_root(env);
         // (1) The channels/tokens (the in-process construction sites —
         // the unbounded events channel per Task 1's global rule).
         let (events_tx, events_rx) = mpsc::unbounded_channel();
@@ -386,6 +386,7 @@ pub fn default_build_loop(
             // compile.
             open_requester.clone(),
         );
+        loop_.set_identity_cwd(std::path::PathBuf::from(&env.cwd));
         let render_req: Arc<dyn archimedes_codes_harness_web::RenderRequester> =
             Arc::new(IpcRenderRequester::new(
                 env.session_id.clone(),
@@ -1117,7 +1118,7 @@ mod tests {
     /// provider + the Worker seams (`IpcStore` / `IpcEventSink` — the
     /// store + sink frames ride the test-observed outbound channel).
     fn stub_handles(env: &StartEnv, outbound: mpsc::UnboundedSender<Outbound>) -> LoopHandles {
-        let cwd = std::path::PathBuf::from(&env.cwd);
+        let cwd = crate::worker::execution::execution_root(env);
         let (events_tx, events_rx) = mpsc::unbounded_channel();
         let (prompt_tx, prompt_rx) = mpsc::channel(8);
         let cancel = CancellationToken::new();
@@ -1157,6 +1158,7 @@ mod tests {
             // what makes the stub a stub.
             Arc::new(archimedes_codes_harness_mcp::NoOpenRequester),
         );
+        loop_.set_identity_cwd(std::path::PathBuf::from(&env.cwd));
         // The session initialization (the seam stub mirrors the
         // `build_loop` default's init steps — the SAME four arms, so the
         // stub cannot drift from the production `match`. `(Fresh, None)`

@@ -374,6 +374,10 @@ pub struct StartEnv {
     /// not a serde default doing it by accident.
     #[serde(default)]
     pub host_tools: Vec<archimedes_codes_harness_core::provider_types::ToolSpec>,
+    /// The session's execution directory, separate from the identity `cwd`.
+    /// `None` preserves old-envelope behavior and narrowed tenants.
+    #[serde(default)]
+    pub execution_cwd: Option<String>,
 }
 
 // ── `DesktopConfig` ─────────────────────────────────────────────────────────────
@@ -513,6 +517,7 @@ impl StartEnv {
             // [`StartEnv::with_host_tools`]; a child inherits the parent's through
             // the explicit line in `subagent_flow.rs`.
             host_tools: Vec::new(),
+            execution_cwd: None,
         }
     }
 
@@ -617,6 +622,11 @@ impl StartEnv {
         self
     }
 
+    pub fn with_execution_cwd(mut self, dir: Option<String>) -> Self {
+        self.execution_cwd = dir;
+        self
+    }
+
     /// (Context-controls Task 4) Resolve the session's saved-output directory
     /// from the app-data root: `<app_data_dir>/tool-results/<session-id>/`.
     /// The Worker never calls `dirs::data_dir()` — the Supervisor supplies
@@ -643,6 +653,8 @@ pub struct SubagentDispatchWire {
     pub id: String,
     pub parent_session_id: String,
     pub parent_cwd: String,
+    #[serde(default)]
+    pub parent_execution_cwd: Option<String>,
     pub parent_enabled_tools: Vec<String>,
     pub agent_name: String,
     /// (issue #47) The `subagent-session-started` payload's `nameResolution`,

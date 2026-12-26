@@ -1809,7 +1809,7 @@ impl SubagentDispatcher for CountingDispatcher {
     fn dispatch(
         &self,
         _parent_session_id: &str,
-        _parent_cwd: &std::path::Path,
+        _directories: crate::harness::dispatch::ParentDirectories<'_>,
         _parent_model: &Model,
         _parent_enabled_tools: Vec<String>,
         _agent_name: String,

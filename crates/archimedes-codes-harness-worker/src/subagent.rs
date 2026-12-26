@@ -15,11 +15,11 @@
 //! subagents (the child Worker's `enabled_tools` exclude `subagent` /
 //! `list_agents` — the recursion guard, the dispatcher's flow).
 
-use std::path::Path;
 use std::sync::Arc;
 
 use tokio::sync::{oneshot, watch};
 
+use crate::harness::dispatch::ParentDirectories;
 use crate::seams::Dispatcher;
 use crate::worker_types::SubagentDispatchWire;
 use archimedes_codes_harness_core::catalog::Model;
@@ -155,7 +155,7 @@ impl SubagentSessionManager {
     pub fn dispatch_native(
         &self,
         parent_session_id: &str,
-        parent_cwd: &Path,
+        directories: ParentDirectories<'_>,
         parent_model: &Model,
         parent_enabled_tools: Vec<String>,
         agent_name: String,
@@ -187,7 +187,8 @@ impl SubagentSessionManager {
         let wire = SubagentDispatchWire {
             id: uuid::Uuid::new_v4().to_string(),
             parent_session_id: parent_session_id.to_string(),
-            parent_cwd: parent_cwd.display().to_string(),
+            parent_cwd: directories.identity.display().to_string(),
+            parent_execution_cwd: Some(directories.execution.display().to_string()),
             parent_enabled_tools,
             agent_name,
             name_resolution,

@@ -417,6 +417,7 @@ fn dispatch_child_task_with_id(
             id: dispatch_id.to_string(),
             parent_session_id: parent_session_id.to_string(),
             parent_cwd: "/tmp/space".to_string(),
+            parent_execution_cwd: None,
             parent_enabled_tools: vec!["bash".to_string(), "read".to_string()],
             agent_name: "tester".to_string(),
             name_resolution: AgentNameResolution::Matched,
@@ -2260,6 +2261,7 @@ async fn a_gate_whose_tool_closed_without_an_answer_is_still_closed() {
         id: "live-dispatch".to_string(),
         parent_session_id: "cancel-parent".to_string(),
         parent_cwd: "/tmp/space".to_string(),
+        parent_execution_cwd: None,
         parent_enabled_tools: vec!["bash".to_string()],
         agent_name: "tester".to_string(),
         name_resolution: AgentNameResolution::Matched,
@@ -2501,6 +2503,7 @@ async fn tear_down_seeded_drive(manager: &WorkerManager, child_id: &str, parent_
             id: "live-dispatch".to_string(),
             parent_session_id: parent_id.to_string(),
             parent_cwd: "/tmp/space".to_string(),
+            parent_execution_cwd: None,
             parent_enabled_tools: vec!["bash".to_string()],
             agent_name: "tester".to_string(),
             name_resolution: AgentNameResolution::Matched,
@@ -3401,6 +3404,7 @@ async fn the_started_payload_names_a_resolve_miss_and_pins_its_full_key_set() {
                 id: dispatch_id.to_string(),
                 parent_session_id: parent.to_string(),
                 parent_cwd: "/tmp/space".to_string(),
+                parent_execution_cwd: None,
                 parent_enabled_tools: vec!["bash".to_string(), "read".to_string()],
                 agent_name: "tester".to_string(),
                 name_resolution: resolution,
@@ -4444,6 +4448,7 @@ async fn started_payload_for_empty_parent_wire(
             id: dispatch_id.to_string(),
             parent_session_id: parent.to_string(),
             parent_cwd: "/tmp/space".to_string(),
+            parent_execution_cwd: None,
             // THE input under test: the documented harness convention — an EMPTY
             // parent list — paired with `launch.tools: None` below.
             parent_enabled_tools: Vec::new(),
@@ -4733,6 +4738,7 @@ async fn a_dropped_advertised_twin_is_absent_from_the_child_s_enabled_tools() {
             id: "twin-drop-1".to_string(),
             parent_session_id: parent.to_string(),
             parent_cwd: "/tmp/space".to_string(),
+            parent_execution_cwd: None,
             // Irrelevant to the arm this exercises (`launch.tools` is `Some`, so
             // the VERBATIM arm runs), but the documented harness convention.
             parent_enabled_tools: Vec::new(),

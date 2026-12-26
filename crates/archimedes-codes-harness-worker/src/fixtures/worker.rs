@@ -657,6 +657,7 @@ fn emit_subagent_dispatch<W: Write>(
             id: "sub1".to_string(),
             parent_session_id: session_id.to_string(),
             parent_cwd: "/tmp/space".to_string(),
+            parent_execution_cwd: None,
             parent_enabled_tools,
             agent_name: "tester".to_string(),
             // (issue #47) The fixture NAMES an agent, so `Matched` is the
@@ -786,7 +787,9 @@ pub fn worker_main() {
                     // none (the `from_parts` default every fixture sends), so the
                     // NEGATIVE half of the inheritance pin is distinguishable from
                     // a missing key.
-                    "hostTools": env.host_tools
+                    "hostTools": env.host_tools,
+                    "cwd": env.cwd,
+                    "executionCwd": env.execution_cwd
                 });
                 emit(
                     &mut stdout,

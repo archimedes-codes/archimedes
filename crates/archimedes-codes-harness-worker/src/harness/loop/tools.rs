@@ -364,7 +364,10 @@ impl AgentLoop {
             self.subagent.as_ref(),
             &crate::harness::dispatch::SubagentParent {
                 session_id: &self.session_id,
-                space_cwd: &self.space_cwd,
+                directories: crate::harness::dispatch::ParentDirectories {
+                    identity: &self.identity_cwd,
+                    execution: &self.space_cwd,
+                },
                 model: &self.model,
                 enabled_tools: self.enabled_tools(),
                 sink: &self.sink,

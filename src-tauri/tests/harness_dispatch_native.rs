@@ -128,7 +128,10 @@ fn dispatch(
     let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
     manager.dispatch_native(
         "p1",
-        Path::new("/tmp/space"),
+        archimedes_codes_harness::harness::dispatch::ParentDirectories {
+            identity: Path::new("/tmp/space"),
+            execution: Path::new("/tmp/space"),
+        },
         parent_model,
         Vec::new(),
         "tester".to_string(),
@@ -337,7 +340,10 @@ fn dispatch_native_without_a_worker_manager_fails_immediately() {
     let m1 = test_model("m1", "fake", Vec::new());
     let (mut dispatch_rx, cancel) = manager.dispatch_native(
         "parent-1",
-        Path::new("/tmp/space"),
+        archimedes_codes_harness::harness::dispatch::ParentDirectories {
+            identity: Path::new("/tmp/space"),
+            execution: Path::new("/tmp/space"),
+        },
         &m1,
         Vec::new(),
         "tester".to_string(),
