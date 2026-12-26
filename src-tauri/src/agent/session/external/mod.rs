@@ -169,10 +169,13 @@ impl SessionManager {
                     .map(str::to_string)
             });
         let session_id = mint_session_id();
+        let guard = self.transition_guard(&session_id);
+        let _transition = guard.lock().await;
         let started = self
             .acp_manager
-            .start_session(
+            .start_session_locked(
                 &session_id,
+                cwd,
                 cwd,
                 &spawn_spec_from(&harness),
                 &model.id,
@@ -217,23 +220,21 @@ impl SessionManager {
         Ok(Some(info))
     }
 
-    /// Public resume wrapper: acquires the ACP transition guard, then
-    /// delegates to the internal locked implementation (plan §4.5).
     pub(super) async fn try_resume_external_session(
         &self,
         session_id: &str,
-        cwd: &Path,
+        _cwd: &Path,
         sink: &Arc<dyn EventSink>,
     ) -> Result<Option<SessionInfo>, SessionError> {
-        let guard = self.acp_manager.transition_guard(session_id);
-        let _transition = guard.lock().await;
-        self.try_resume_external_session_locked(session_id, cwd, sink)
+        // The public `resume_session` facade holds the session guard. This
+        // internal adapter deliberately does not acquire it again.
+        self.try_resume_external_session_locked(session_id, sink)
             .await
     }
 
-    /// Public prompt wrapper: acquires the ACP transition guard and holds it
-    /// for the whole prompt (plan §4.5). Returns `Ok(None)` for native
-    /// sessions without taking the guard.
+    /// Public prompt wrapper. `send_prompt_with_images` already holds the
+    /// session guard for the entire operation; the locked ACP implementation
+    /// assumes that guard is held and must not acquire it again.
     pub(super) async fn try_send_prompt_external(
         &self,
         session_id: &str,
@@ -251,8 +252,6 @@ impl SessionManager {
         if !is_acp {
             return Ok(None);
         }
-        let guard = self.acp_manager.transition_guard(session_id);
-        let _transition = guard.lock().await;
         self.try_send_prompt_external_locked(session_id, text, images)
             .await
     }
@@ -288,7 +287,8 @@ impl SessionManager {
 
     pub(super) async fn before_rewind_external(&self, session_id: &str) {
         if self.acp_manager.is_live(session_id) {
-            self.acp_manager.close(session_id).await;
+            // `rewind_session` holds the shared session guard.
+            self.acp_manager.close_locked(session_id, None).await;
         }
     }
 
@@ -341,7 +341,9 @@ impl SessionManager {
     }
 
     pub(super) async fn try_close_external(&self, session_id: &str) -> bool {
-        let closed_live = self.acp_manager.close(session_id).await;
+        // `close_session` already holds this same session guard. Use the
+        // locked ACP close so the facade does not recursively acquire it.
+        let closed_live = self.acp_manager.close_locked(session_id, None).await;
         let (is_live_native, has_config_state, is_parked_native_handoff) = self
             .with_session(session_id, |s| {
                 (

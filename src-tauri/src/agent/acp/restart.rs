@@ -31,6 +31,9 @@ pub(crate) struct AcpRestartRequest {
     pub initial_thought_level: Option<String>,
     pub resume_external_id: Option<String>,
     pub enabled_tools: Vec<String>,
+    pub original_capabilities_json: String,
+    pub original_external_id: Option<String>,
+    pub original_execution_dir: Option<String>,
     pub db: Arc<Db>,
 }
 
@@ -120,6 +123,37 @@ impl AcpSessionManager {
         sink: Arc<dyn EventSink>,
         db: Option<Arc<Db>>,
     ) -> Result<PreparedAcpSession, SessionError> {
+        self.prepare_session_inner(
+            session_id,
+            identity_cwd,
+            execution_cwd,
+            spec,
+            initial_model_id,
+            initial_thought_level,
+            resume_external_id,
+            true,
+            enabled_tools,
+            sink,
+            db,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn prepare_session_inner(
+        &self,
+        session_id: &str,
+        identity_cwd: &Path,
+        execution_cwd: &Path,
+        spec: &AcpSpawnSpec,
+        initial_model_id: &str,
+        initial_thought_level: Option<&str>,
+        resume_external_id: Option<&str>,
+        recreate_on_load_failure: bool,
+        enabled_tools: &[String],
+        sink: Arc<dyn EventSink>,
+        db: Option<Arc<Db>>,
+    ) -> Result<PreparedAcpSession, SessionError> {
         let accumulator = Arc::new(StdMutex::new(AcpTurnAccumulator::default()));
         let expected_close = Arc::new(AtomicBool::new(false));
         let turn_active = Arc::new(AtomicBool::new(false));
@@ -187,6 +221,9 @@ impl AcpSessionManager {
                     .await
                 {
                     Ok(loaded) => (ext_id.to_string(), loaded.config_options, false),
+                    Err(error) if !recreate_on_load_failure => {
+                        return Err(acp_err_to_session(error));
+                    }
                     Err(_) => {
                         let created = client
                             .session_new(execution_cwd, mcp_servers)
@@ -320,17 +357,29 @@ impl AcpSessionManager {
             );
     }
 
+    #[cfg(test)]
     pub(crate) async fn restart_execution_directory(
         &self,
         request: AcpRestartRequest,
-        commit: impl FnOnce() -> Result<(), SessionError>,
+        commit: impl FnOnce(&AcpRestartOutcome) -> Result<(), SessionError>,
         after_install: impl FnOnce(&AcpRestartOutcome),
     ) -> Result<AcpRestartOutcome, SessionError> {
         let guard = self.transition_guard(&request.session_id);
         let _transition = guard.try_lock().map_err(|_| SessionError::Command {
             error: "cannot restart ACP session while another transition is in flight".to_string(),
         })?;
+        self.restart_execution_directory_locked(request, commit, after_install)
+            .await
+    }
 
+    pub(crate) async fn restart_execution_directory_locked(
+        &self,
+        request: AcpRestartRequest,
+        commit: impl FnOnce(&AcpRestartOutcome) -> Result<(), SessionError>,
+        after_install: impl FnOnce(&AcpRestartOutcome),
+    ) -> Result<AcpRestartOutcome, SessionError> {
+        // The caller holds the shared SessionManager transition guard. This
+        // locked primitive never acquires another transition mutex.
         let instance_id = request
             .expected_instance_id
             .or_else(|| self.instance_id(&request.session_id))
@@ -354,11 +403,6 @@ impl AcpSessionManager {
             });
         }
 
-        let old_external_id = request
-            .db
-            .session_harness(&request.session_id)
-            .map_err(|e| SessionError::Io(e.to_string()))?
-            .and_then(|binding| binding.external_session_id);
         if !self
             .close_locked(&request.session_id, Some(instance_id))
             .await
@@ -369,17 +413,15 @@ impl AcpSessionManager {
         }
 
         let prepared = match self
-            .prepare_session(
+            .prepare_session_inner(
                 &request.session_id,
                 &request.identity_cwd,
                 &request.execution_cwd,
                 &request.spec,
                 &request.initial_model_id,
                 request.initial_thought_level.as_deref(),
-                request
-                    .resume_external_id
-                    .as_deref()
-                    .or(Some(old.external_session_id.as_str())),
+                request.resume_external_id.as_deref(),
+                false,
                 &request.enabled_tools,
                 Arc::clone(&old.sink),
                 Some(Arc::clone(&request.db)),
@@ -388,21 +430,11 @@ impl AcpSessionManager {
         {
             Ok(prepared) => prepared,
             Err(error) => {
+                // A reload failure must not silently create a replacement
+                // external session: rollback restores the original incarnation
+                // and the original external ID.
                 let mut errors = vec![format!("replacement failed: {error}")];
-                if let Err(rollback) = self
-                    .restore_old(
-                        &request.session_id,
-                        &old,
-                        &request.spec,
-                        &request.initial_model_id,
-                        request.initial_thought_level.as_deref(),
-                        &request.enabled_tools,
-                        &request.db,
-                    )
-                    .await
-                {
-                    errors.push(format!("rollback failed: {rollback}"));
-                }
+                errors.extend(self.rollback_restart(&request, &old, None).await);
                 return Err(SessionError::Command {
                     error: errors.join("; "),
                 });
@@ -417,66 +449,42 @@ impl AcpSessionManager {
                 Some(&prepared.started.external_session_id),
             ) {
                 let mut errors = vec![format!("external-id persistence failed: {error}")];
-                if let Err(rollback) = request
-                    .db
-                    .set_session_external_id(&request.session_id, old_external_id.as_deref())
-                {
-                    errors.push(format!("external-id rollback failed: {rollback}"));
-                }
-                self.discard_prepared(&request.session_id, &prepared).await;
-                if let Err(rollback) = self
-                    .restore_old(
-                        &request.session_id,
-                        &old,
-                        &request.spec,
-                        &request.initial_model_id,
-                        request.initial_thought_level.as_deref(),
-                        &request.enabled_tools,
-                        &request.db,
-                    )
-                    .await
-                {
-                    errors.push(format!("rollback failed: {rollback}"));
-                }
+                errors.extend(self.rollback_restart(&request, &old, Some(prepared)).await);
                 return Err(SessionError::Command {
                     error: errors.join("; "),
                 });
             }
         }
 
-        if let Err(error) = commit() {
-            let mut errors = vec![format!("commit failed: {error}")];
-            if let Err(rollback) = request
-                .db
-                .set_session_external_id(&request.session_id, old_external_id.as_deref())
-            {
-                errors.push(format!("external-id rollback failed: {rollback}"));
-            }
-            self.discard_prepared(&request.session_id, &prepared).await;
-            if let Err(rollback) = self
-                .restore_old(
-                    &request.session_id,
-                    &old,
-                    &request.spec,
-                    &request.initial_model_id,
-                    request.initial_thought_level.as_deref(),
-                    &request.enabled_tools,
-                    &request.db,
-                )
-                .await
-            {
-                errors.push(format!("rollback failed: {rollback}"));
-            }
+        if let Err(error) = request.db.set_session_execution_dir(
+            &request.session_id,
+            &request.execution_cwd.to_string_lossy(),
+        ) {
+            let mut errors = vec![format!("execution-directory persistence failed: {error}")];
+            errors.extend(self.rollback_restart(&request, &old, Some(prepared)).await);
             return Err(SessionError::Command {
                 error: errors.join("; "),
             });
         }
 
+        // Capability state, the external id, and the execution-directory write
+        // are one logical transaction. The closure receives the completed
+        // restart outcome so it can persist the capabilities the replacement
+        // actually advertised; any failure discards it and restores the old
+        // incarnation.
         let outcome = AcpRestartOutcome {
             started: prepared.started.clone(),
             external_id_changed,
             recreated,
         };
+        if let Err(error) = commit(&outcome) {
+            let mut errors = vec![format!("commit failed: {error}")];
+            errors.extend(self.rollback_restart(&request, &old, Some(prepared)).await);
+            return Err(SessionError::Command {
+                error: errors.join("; "),
+            });
+        }
+
         crate::agent::debuglog::log(&format!(
             "acp restart: session '{}' recreated={} external_id_changed={}",
             request.session_id, recreated, external_id_changed
@@ -484,6 +492,55 @@ impl AcpSessionManager {
         self.install_prepared(&request.session_id, prepared);
         after_install(&outcome);
         Ok(outcome)
+    }
+
+    async fn rollback_restart(
+        &self,
+        request: &AcpRestartRequest,
+        old: &AcpSessionSnapshot,
+        prepared: Option<PreparedAcpSession>,
+    ) -> Vec<String> {
+        let mut errors = Vec::new();
+        if let Some(prepared) = prepared {
+            self.discard_prepared(&request.session_id, &prepared).await;
+        }
+        if let Err(error) = request
+            .db
+            .set_session_external_id(&request.session_id, request.original_external_id.as_deref())
+        {
+            errors.push(format!("external-id rollback failed: {error}"));
+        }
+        if let Err(error) = request
+            .db
+            .update_session_capabilities(&request.session_id, &request.original_capabilities_json)
+        {
+            errors.push(format!("capabilities rollback failed: {error}"));
+        }
+        if let Some(original) = request.original_execution_dir.as_deref() {
+            if let Err(error) = request
+                .db
+                .set_session_execution_dir(&request.session_id, original)
+            {
+                errors.push(format!("execution-directory rollback failed: {error}"));
+            }
+        } else if let Err(error) = request.db.clear_session_execution_dir(&request.session_id) {
+            errors.push(format!("execution-directory rollback failed: {error}"));
+        }
+        if let Err(rollback) = self
+            .restore_old(
+                &request.session_id,
+                old,
+                &request.spec,
+                &request.initial_model_id,
+                request.initial_thought_level.as_deref(),
+                &request.enabled_tools,
+                &request.db,
+            )
+            .await
+        {
+            errors.push(format!("rollback failed: {rollback}"));
+        }
+        errors
     }
 
     async fn discard_prepared(&self, session_id: &str, prepared: &PreparedAcpSession) {
@@ -503,7 +560,7 @@ impl AcpSessionManager {
         enabled_tools: &[String],
         db: &Arc<Db>,
     ) -> Result<(), SessionError> {
-        self.start_session_locked(
+        self.prepare_session_inner(
             session_id,
             &old.identity_cwd,
             &old.execution_cwd,
@@ -511,11 +568,17 @@ impl AcpSessionManager {
             initial_model_id,
             initial_thought_level,
             Some(old.external_session_id.as_str()),
+            false,
             enabled_tools,
             Arc::clone(&old.sink),
             Some(Arc::clone(db)),
         )
         .await
+        .map(|prepared| {
+            let started = prepared.started.clone();
+            self.install_prepared(session_id, prepared);
+            started
+        })
         .map(|_| ())
     }
 }

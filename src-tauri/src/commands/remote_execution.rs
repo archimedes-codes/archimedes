@@ -1,14 +1,53 @@
 //! C5 target-local transport for the execution-directory commands.
 //!
-//! C4 owns the three Tauri commands and their local branches. This module
-//! intentionally contains no Tauri command attributes and no target routes. The
-//! helpers below send only portable Space references; a controller absolute
-//! path is never a target filesystem path.
+//! The helpers send only portable Space references; a controller absolute path
+//! is never a target filesystem path. Directory reads/changes have a finite
+//! bound. Git inspection retains the controller's long-running request path.
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent::SessionError;
 pub use crate::commands::execution_directory::SessionExecutionDirectoryResult;
-use crate::lever::remote::controller::RemoteController;
+use crate::lever::remote::controller::{
+    RemoteController, RemoteControllerError, RemoteControllerResponse,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RemoteExecutionError {
+    UnknownSession { id: String },
+    Command { message: String },
+    Transport { message: String },
+    InvalidResponse { message: String },
+}
+
+impl RemoteExecutionError {
+    pub(crate) fn into_session_error(self) -> SessionError {
+        match self {
+            Self::UnknownSession { id } => SessionError::UnknownSession { id },
+            Self::Command { message } => SessionError::Command { error: message },
+            Self::Transport { message } | Self::InvalidResponse { message } => {
+                SessionError::Io(message)
+            }
+        }
+    }
+
+    pub(crate) fn into_string(self) -> String {
+        match self {
+            Self::UnknownSession { id } => format!("unknown session: {id}"),
+            Self::Command { message }
+            | Self::Transport { message }
+            | Self::InvalidResponse { message } => message,
+        }
+    }
+}
+
+impl From<RemoteControllerError> for RemoteExecutionError {
+    fn from(error: RemoteControllerError) -> Self {
+        match error {
+            RemoteControllerError::Transport { message } => Self::Transport { message },
+        }
+    }
+}
 
 /// A target-local directory reference. `relative_path` is relative to the
 /// Space identified by `space_sync_key`; it is never a controller path.
@@ -19,8 +58,7 @@ pub struct RemoteDirectoryRef {
     pub relative_path: String,
 }
 
-/// The target's execution-directory response. It has the same wire shape as
-/// the unified C4 result, while retaining the C5 type name.
+/// The target's execution-directory response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteExecutionDirectory {
@@ -39,9 +77,6 @@ pub struct RemoteSessionGitSummary {
 }
 
 /// Validate the session-id shape before it can become part of a target URL.
-///
-/// Production ids are `arch_<uuidv4>`; parsing the suffix as a UUID also
-/// rejects path separators, query syntax, and non-v4 lookalikes.
 pub(crate) fn validate_session_id(session_id: &str) -> Result<(), String> {
     let Some(suffix) = session_id.strip_prefix("arch_") else {
         return Err(format!("invalid remote session id: {session_id}"));
@@ -77,9 +112,41 @@ pub(crate) fn change_body(
     })
 }
 
-fn decode<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T, String> {
-    serde_json::from_value(value)
-        .map_err(|error| format!("remote execution response was invalid: {error}"))
+fn decode_execution_response<T: serde::de::DeserializeOwned>(
+    session_id: &str,
+    response: RemoteControllerResponse,
+) -> Result<T, RemoteExecutionError> {
+    if response.status == reqwest::StatusCode::NOT_FOUND {
+        return Err(RemoteExecutionError::UnknownSession {
+            id: session_id.to_string(),
+        });
+    }
+    if !response.status.is_success() {
+        let message = serde_json::from_str::<serde_json::Value>(&response.body)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("error")
+                    .and_then(|error| error.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or(response.body);
+        return Err(RemoteExecutionError::Command {
+            message: if message.is_empty() {
+                format!("remote execution request answered {}", response.status)
+            } else {
+                message
+            },
+        });
+    }
+    let value = serde_json::from_str(&response.body).map_err(|error| {
+        RemoteExecutionError::InvalidResponse {
+            message: format!("remote execution response was invalid JSON: {error}"),
+        }
+    })?;
+    serde_json::from_value(value).map_err(|error| RemoteExecutionError::InvalidResponse {
+        message: format!("remote execution response was invalid: {error}"),
+    })
 }
 
 /// Get the accepted execution directory from the target's own database and
@@ -87,9 +154,13 @@ fn decode<T: serde::de::DeserializeOwned>(value: serde_json::Value) -> Result<T,
 pub(crate) async fn proxy_get_execution_directory(
     controller: &RemoteController,
     session_id: &str,
-) -> Result<RemoteExecutionDirectory, String> {
-    let path = execution_directory_path(session_id)?;
-    decode(controller.get_json(&path).await?)
+) -> Result<RemoteExecutionDirectory, RemoteExecutionError> {
+    let path = execution_directory_path(session_id)
+        .map_err(|message| RemoteExecutionError::Command { message })?;
+    let response = controller
+        .execution_request(reqwest::Method::GET, &path, None)
+        .await?;
+    decode_execution_response(session_id, response)
 }
 
 /// Change the target-local directory through a portable Space reference.
@@ -98,10 +169,14 @@ pub(crate) async fn proxy_change_execution_directory(
     session_id: &str,
     reference: &RemoteDirectoryRef,
     approved_outside_space: bool,
-) -> Result<RemoteExecutionDirectory, String> {
-    let path = execution_directory_path(session_id)?;
+) -> Result<RemoteExecutionDirectory, RemoteExecutionError> {
+    let path = execution_directory_path(session_id)
+        .map_err(|message| RemoteExecutionError::Command { message })?;
     let body = change_body(reference, approved_outside_space);
-    decode(controller.post_json(&path, &body).await?)
+    let response = controller
+        .execution_request(reqwest::Method::POST, &path, Some(&body))
+        .await?;
+    decode_execution_response(session_id, response)
 }
 
 /// Probe the target's accepted execution directory for Git. This may run Git
@@ -109,13 +184,13 @@ pub(crate) async fn proxy_change_execution_directory(
 pub(crate) async fn proxy_get_session_git_summary(
     controller: &RemoteController,
     session_id: &str,
-) -> Result<RemoteSessionGitSummary, String> {
-    let path = git_summary_path(session_id)?;
-    decode(
-        controller
-            .post_json_long(&path, &serde_json::json!({}))
-            .await?,
-    )
+) -> Result<RemoteSessionGitSummary, RemoteExecutionError> {
+    let path = git_summary_path(session_id)
+        .map_err(|message| RemoteExecutionError::Command { message })?;
+    let response = controller
+        .post_json_long_response(&path, &serde_json::json!({}))
+        .await?;
+    decode_execution_response(session_id, response)
 }
 
 #[cfg(test)]
@@ -184,6 +259,49 @@ mod tests {
         }
     }
 
+    fn response(status: reqwest::StatusCode, body: &str) -> RemoteControllerResponse {
+        RemoteControllerResponse {
+            status,
+            body: body.to_string(),
+        }
+    }
+
+    #[test]
+    fn response_decoding_maps_status_and_malformed_bodies() {
+        let unknown = decode_execution_response::<RemoteExecutionDirectory>(
+            "arch_1",
+            response(reqwest::StatusCode::NOT_FOUND, "not found"),
+        )
+        .expect_err("404 is typed");
+        assert!(matches!(
+            unknown,
+            RemoteExecutionError::UnknownSession { .. }
+        ));
+
+        let rejected = decode_execution_response::<RemoteExecutionDirectory>(
+            "arch_1",
+            response(
+                reqwest::StatusCode::BAD_REQUEST,
+                r#"{"error":"bad directory"}"#,
+            ),
+        )
+        .expect_err("target validation error");
+        assert!(matches!(
+            rejected,
+            RemoteExecutionError::Command { ref message } if message == "bad directory"
+        ));
+
+        let malformed = decode_execution_response::<RemoteExecutionDirectory>(
+            "arch_1",
+            response(reqwest::StatusCode::OK, "not-json"),
+        )
+        .expect_err("malformed success body");
+        assert!(matches!(
+            malformed,
+            RemoteExecutionError::InvalidResponse { .. }
+        ));
+    }
+
     #[test]
     fn directory_reference_is_a_portable_relative_reference() {
         let reference = RemoteDirectoryRef {
@@ -198,5 +316,20 @@ mod tests {
                 "relativePath": "nested/work",
             })
         );
+    }
+
+    #[test]
+    fn remote_errors_map_without_widening_session_error() {
+        let unknown = RemoteExecutionError::UnknownSession {
+            id: "arch_1".to_string(),
+        };
+        assert!(matches!(
+            unknown.into_session_error(),
+            SessionError::UnknownSession { .. }
+        ));
+        let invalid = RemoteExecutionError::InvalidResponse {
+            message: "bad response".to_string(),
+        };
+        assert!(matches!(invalid.into_session_error(), SessionError::Io(_)));
     }
 }

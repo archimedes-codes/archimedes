@@ -49,7 +49,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::subagent::SubagentOutcome;
-use crate::worker::client::{WorkerError, WorkerHandle, WorkerInboundEvent};
+use crate::worker::client::{WorkerError, WorkerErrorKind, WorkerHandle, WorkerInboundEvent};
 use crate::worker::protocol::{StartEnv, SubagentDispatchWire};
 use archimedes_codes_harness_core::debuglog;
 use archimedes_codes_harness_core::events::EventSink;
@@ -225,40 +225,104 @@ impl WorkerManager {
     /// the `WorkerEntry` records it, and an older pump for the same
     /// session (e.g. from a previous attach after an execution-
     /// directory restart) retires on its first frame instead of
-    /// delivering to the replacement.
+    /// delivering to the replacement. Attach is transactional: every
+    /// failure after spawn closes/kills the child and awaits its exit,
+    /// and no registry entry or pump is left behind.
     pub async fn attach(&self, session_id: &str, env: &StartEnv) -> Result<(), WorkerError> {
-        let handle = (self.state.factory).spawn()?;
-        handle.wait_ready(Duration::from_secs(5)).await?;
-        // The lifecycle transition (the `ARCHIMEDES_DEBUG` log — a
-        // no-op when the var is unset).
-        debuglog::log(&format!("worker ready: {session_id}"));
-        let pump_generation = self.state.mint_pump_generation();
-        // The read-loop pump (the `on_event` / `on_crash` routing —
-        // `is_subagent: false`; subscribed BEFORE `send_start` so the
-        // `Start` frame — the advertised `enabledTools` — is seen).
-        pump::start_pump(
-            self.state.clone(),
-            self.dead_bound,
-            session_id.to_string(),
-            false,
-            handle.clone(),
-            pump_generation,
-        );
-        handle.send_start(env)?;
-        self.state
-            .workers
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .insert(
+        // Check and reserve the session slot before spawning. Otherwise a
+        // duplicate attach replaces the live entry and drops its pump handle,
+        // leaving the old process running without event delivery.
+        {
+            let workers = self.state.workers.lock().unwrap_or_else(|p| p.into_inner());
+            let mut attaching = self
+                .state
+                .attaching_workers
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if workers.contains_key(session_id) || !attaching.insert(session_id.to_string()) {
+                return Err(WorkerError {
+                    kind: WorkerErrorKind::Protocol(format!(
+                        "worker for session '{session_id}' is already attached or attaching"
+                    )),
+                });
+            }
+        }
+        let handle = match (self.state.factory).spawn() {
+            Ok(handle) => handle,
+            Err(error) => {
+                self.state
+                    .attaching_workers
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(session_id);
+                return Err(error);
+            }
+        };
+        let result = async {
+            handle.wait_ready(Duration::from_secs(5)).await?;
+            debuglog::log(&format!("worker ready: {session_id}"));
+            let rx = handle.events();
+            handle.send_start(env)?;
+            let pump_generation = self.state.mint_pump_generation();
+            // Hold the registry and reservation locks across entry insertion,
+            // pump startup, and reservation release. A concurrent detach sees
+            // either the complete entry or no entry, never a half-installed one.
+            let mut workers = self.state.workers.lock().unwrap_or_else(|p| p.into_inner());
+            let mut attaching = self
+                .state
+                .attaching_workers
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if workers.contains_key(session_id) {
+                return Err(WorkerError {
+                    kind: WorkerErrorKind::Protocol(format!(
+                        "worker for session '{session_id}' was attached concurrently"
+                    )),
+                });
+            }
+            workers.insert(
                 session_id.to_string(),
                 WorkerEntry {
                     handle: handle.clone(),
                     env: env.clone(),
                     reaping: false,
                     pump_generation,
+                    pump_task: None,
                 },
             );
-        Ok(())
+            let pump_task = pump::start_pump_with_receiver(
+                self.state.clone(),
+                self.dead_bound,
+                session_id.to_string(),
+                false,
+                handle.clone(),
+                rx,
+                pump_generation,
+            );
+            workers
+                .get_mut(session_id)
+                .expect("attach inserted its worker entry")
+                .pump_task = Some(pump_task);
+            attaching.remove(session_id);
+            drop(attaching);
+            drop(workers);
+            Ok(())
+        }
+        .await;
+        if result.is_err() {
+            self.state
+                .attaching_workers
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(session_id);
+            // No registry entry was installed by this attempt. Close and reap
+            // only the newly spawned process; an existing worker is untouched.
+            let _ = handle.send_close();
+            let _ = tokio::time::timeout(Duration::from_secs(2), handle.exited()).await;
+            let _ = handle.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), handle.exited()).await;
+        }
+        result
     }
 
     /// Detach a session's Worker (the `workers` map bookkeeping — the
@@ -269,19 +333,45 @@ impl WorkerManager {
         self.state.detach_worker(session_id)
     }
 
-    /// Take a session's Worker entry WITHOUT the background reap — the
-    /// caller owns the teardown (the native execution-directory
-    /// restart needs to retire the old pump FIRST, await/kill the old
-    /// exit with a bounded timeout, and only then attach the
-    /// replacement; the background `detach_worker` reap path would
-    /// race that ordering). Returns `(handle, env, pump_generation)`
-    /// or `None` when the session is not attached. The caller must
-    /// drive the old Worker's exit itself (close + bounded wait +
-    /// kill) and await the old pump's retirement.
-    pub fn take_worker(&self, session_id: &str) -> Option<(WorkerHandle, StartEnv, u64)> {
-        let mut map = self.state.workers.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = map.remove(session_id)?;
-        Some((entry.handle, entry.env, entry.pump_generation))
+    /// Retire a main-session Worker for an incarnation restart. The registry
+    /// entry and its pump tombstone are installed atomically, and the returned
+    /// pump task lets the caller stop delivery before the process exits.
+    pub fn take_worker(
+        &self,
+        session_id: &str,
+    ) -> Option<(
+        WorkerHandle,
+        StartEnv,
+        u64,
+        Option<tokio::task::JoinHandle<()>>,
+    )> {
+        let entry = {
+            let mut workers = self.state.workers.lock().unwrap_or_else(|p| p.into_inner());
+            let mut retired = self
+                .state
+                .retired_pumps
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let entry = workers.remove(session_id)?;
+            retired
+                .entry(session_id.to_string())
+                .or_default()
+                .insert(entry.pump_generation);
+            entry
+        };
+        Some((
+            entry.handle,
+            entry.env,
+            entry.pump_generation,
+            entry.pump_task,
+        ))
+    }
+
+    /// Finish retiring a pump after its task has stopped. This is separate
+    /// from `take_worker`: clearing the tombstone while the pump is still
+    /// alive would allow one final frame through.
+    pub fn finish_worker_retirement(&self, session_id: &str, generation: u64) {
+        self.state.clear_retired_pump(session_id, generation);
     }
 
     /// The pump generation currently recorded for a session's main

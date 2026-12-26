@@ -115,11 +115,11 @@ impl SessionManager {
                     // Same external ACP harness — forward live if running.
                     if current_live_acp.is_some() {
                         self.acp_manager
-                            .set_config_option(session_id, "model", &target_model.id)
+                            .set_config_option_locked(session_id, "model", &target_model.id)
                             .await?;
                         if let Some(level) = &current_level {
                             self.acp_manager
-                                .set_config_option(session_id, "thought_level", level)
+                                .set_config_option_locked(session_id, "thought_level", level)
                                 .await?;
                         }
                         caps = with_image_capability(
@@ -131,7 +131,7 @@ impl SessionManager {
                     // Cross-harness switch! Tear down the old live backend cleanly
                     // while preserving the Archimedes session row & transcript.
                     if current_live_acp.is_some() {
-                        self.acp_manager.close(session_id).await;
+                        self.acp_manager.close_locked(session_id, None).await;
                     } else if let Some(wm) = self.worker_manager.get() {
                         if wm.handle_for(session_id).is_some() {
                             let _ = wm.detach(session_id);
@@ -200,7 +200,7 @@ impl SessionManager {
                 }
                 if current_live_acp.is_some() {
                     self.acp_manager
-                        .set_config_option(session_id, "thought_level", value)
+                        .set_config_option_locked(session_id, "thought_level", value)
                         .await?;
                 }
 

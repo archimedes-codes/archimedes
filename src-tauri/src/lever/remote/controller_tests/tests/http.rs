@@ -259,7 +259,11 @@ async fn loopback_invalid_session_id_is_rejected_before_any_request() {
     let error = proxy_get_execution_directory(&controller, "session-1")
         .await
         .expect_err("invalid ids never become URLs");
-    assert!(error.contains("invalid remote session id"));
+    assert!(matches!(
+        error,
+        crate::commands::remote_execution::RemoteExecutionError::Command { ref message }
+            if message.contains("invalid remote session id")
+    ));
     state.disconnect();
 }
 

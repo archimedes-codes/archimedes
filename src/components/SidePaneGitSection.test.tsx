@@ -122,4 +122,25 @@ describe("SidePaneGitSection", () => {
     resolveSummary(cleanSummary());
     await waitFor(() => expect(container.firstChild).toBeNull());
   });
+
+  it("does not let an old session response repaint a different session", async () => {
+    const pending = new Map<string, (value: GitSummary | null) => void>();
+    const fetchSummary = vi.fn().mockImplementation(
+      (sessionId: string) => new Promise<GitSummary | null>((resolve) => {
+        pending.set(sessionId, resolve);
+      }),
+    );
+    const { rerender } = render(
+      <SidePaneGitSection cwd="/tmp/repo" sessionId="s-1" fetchSummary={fetchSummary} />,
+    );
+    await waitFor(() => expect(pending.has("s-1")).toBe(true));
+    rerender(
+      <SidePaneGitSection cwd="/tmp/repo" sessionId="s-2" fetchSummary={fetchSummary} />,
+    );
+    await waitFor(() => expect(pending.has("s-2")).toBe(true));
+    pending.get("s-1")!(cleanSummary());
+    expect(screen.queryByTestId("side-pane-git")).toBeNull();
+    pending.get("s-2")!(cleanSummary());
+    expect(await screen.findByTestId("side-pane-git")).toBeTruthy();
+  });
 });

@@ -866,6 +866,7 @@ impl SessionManager {
     /// settings-driven native session source; there is no agent registry
     /// and no pi config seeding: the desktop is native-only).
     pub fn new(config_dir: PathBuf) -> Self {
+        let transition_guards = Arc::new(StdMutex::new(HashMap::new()));
         Self {
             driver: SessionDriver::new(),
             config_dir,
@@ -885,7 +886,7 @@ impl SessionManager {
             // `SessionManager` ↔ `WorkerManager` cycle); the `StdMutex`
             // maps are fresh.
             worker_manager: Arc::new(OnceLock::new()),
-            transition_guards: Arc::new(StdMutex::new(HashMap::new())),
+            transition_guards: transition_guards.clone(),
             subagent_manager: Arc::new(OnceLock::new()),
             sink: Arc::new(OnceLock::new()),
             persister: Arc::new(OnceLock::new()),
@@ -897,7 +898,11 @@ impl SessionManager {
             sessions: Arc::new(StdMutex::new(HashMap::new())),
             app_handle: Arc::new(OnceLock::new()),
             chat_app_data_dir: Arc::new(OnceLock::new()),
-            acp_manager: Arc::new(crate::agent::acp::manager::AcpSessionManager::new()),
+            acp_manager: Arc::new(
+                crate::agent::acp::manager::AcpSessionManager::with_transition_guards(Arc::clone(
+                    &transition_guards,
+                )),
+            ),
             pending_handoffs: Arc::new(StdMutex::new(HashSet::new())),
         }
     }
@@ -959,12 +964,16 @@ impl SessionManager {
         f(sessions.entry(session_id.to_string()).or_default())
     }
 
+    #[cfg(test)]
+    pub(crate) fn acp_is_live_for_test(&self, session_id: &str) -> bool {
+        self.acp_manager.is_live(session_id)
+    }
+
     /// The per-session transition mutex, shared by `send_prompt` /
     /// `close_session` / `rewind_session` / `change_execution_directory` /
-    /// the idle reaper across the whole async operation. The map entry is
-    /// created lazily and never removed (grow-only, bounded by distinct
-    /// session ids), so every operation for one session serializes on the
-    /// SAME mutex even across a restart.
+    /// the idle reaper and every ACP facade operation across the whole async
+    /// operation. The ACP manager shares this exact map, so the facade and
+    /// ACP locked internals cannot serialize on different mutexes.
     pub(crate) fn transition_guard(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut guards = self
             .transition_guards
@@ -2140,6 +2149,10 @@ impl SessionManager {
         cwd: PathBuf,
         sink: &Arc<dyn EventSink>,
     ) -> Result<SessionInfo, SessionError> {
+        // Serialize lazy ACP resume/start with prompt, close, rewind and
+        // directory restart through the ONE session-level guard.
+        let guard = self.transition_guard(session_id);
+        let _transition = guard.lock().await;
         // Canonicalize (same rationale as `start_session`): everything
         // downstream (the loop cwd, `SessionInfo.cwd`, the space join key)
         // uses the canonical path.
@@ -2548,6 +2561,8 @@ impl SessionManager {
         value: &str,
         sink: &Arc<dyn EventSink>,
     ) -> Result<Vec<Value>, SessionError> {
+        let guard = self.transition_guard(session_id);
+        let _transition = guard.lock().await;
         if let Some(options) = self
             .try_set_config_option_external(session_id, config_id, value, sink)
             .await?

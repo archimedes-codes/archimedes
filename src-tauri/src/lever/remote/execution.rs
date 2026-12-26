@@ -33,7 +33,7 @@ pub(crate) struct ChangeExecutionDirectoryBody {
 /// errors; database and blocking-task failures are internal errors.
 #[derive(Debug)]
 pub(crate) struct ExecutionRouteError {
-    status: StatusCode,
+    pub(crate) status: StatusCode,
     pub(crate) message: String,
 }
 
@@ -41,6 +41,13 @@ impl ExecutionRouteError {
     fn bad_request(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
+            message: message.into(),
+        }
+    }
+
+    fn not_found(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
             message: message.into(),
         }
     }
@@ -81,7 +88,7 @@ fn canonical_directory(path: &Path) -> Result<PathBuf, ExecutionRouteError> {
 fn session_row(db: &Db, id: &str) -> Result<crate::storage::SessionRow, ExecutionRouteError> {
     db.session(id)
         .map_err(|error| ExecutionRouteError::internal(error.to_string()))?
-        .ok_or_else(|| ExecutionRouteError::bad_request(format!("unknown session: {id}")))
+        .ok_or_else(|| ExecutionRouteError::not_found(format!("unknown session: {id}")))
 }
 
 fn session_identity(db: &Db, id: &str) -> Result<PathBuf, ExecutionRouteError> {
@@ -92,7 +99,7 @@ fn execution_directory(db: &Db, id: &str) -> Result<(PathBuf, PathBuf), Executio
     let execution = db
         .session_execution_dir_or_identity(id)
         .map_err(|error| ExecutionRouteError::internal(error.to_string()))?
-        .ok_or_else(|| ExecutionRouteError::bad_request(format!("unknown session: {id}")))?;
+        .ok_or_else(|| ExecutionRouteError::not_found(format!("unknown session: {id}")))?;
     let execution = canonical_directory(Path::new(&execution))?;
     let identity = session_identity(db, id)?;
     Ok((execution, identity))
@@ -172,13 +179,19 @@ pub(crate) async fn change_execution_directory(
     body: ChangeExecutionDirectoryBody,
 ) -> Result<RemoteExecutionDirectory, ExecutionRouteError> {
     validate_session_id(id).map_err(|_| invalid_session_id(id))?;
+    session_row(&state.db, id)?;
     let requested = resolve_directory_reference(&state.db, &body.reference)?;
     let identity = session_identity(&state.db, id)?;
     let accepted = state
         .sessions
         .change_execution_directory(id, &requested, body.approved_outside_space, &state.sink)
         .await
-        .map_err(|error| ExecutionRouteError::bad_request(error.to_string()))?;
+        .map_err(|error| match error {
+            crate::agent::SessionError::UnknownSession { .. } => {
+                ExecutionRouteError::not_found(error.to_string())
+            }
+            _ => ExecutionRouteError::bad_request(error.to_string()),
+        })?;
     Ok(RemoteExecutionDirectory {
         session_id: id.to_string(),
         cwd: accepted.to_string_lossy().into_owned(),
@@ -196,7 +209,7 @@ pub(crate) async fn get_session_git_summary(
         .db
         .session_execution_dir_or_identity(id)
         .map_err(|error| ExecutionRouteError::internal(error.to_string()))?
-        .ok_or_else(|| ExecutionRouteError::bad_request(format!("unknown session: {id}")))?;
+        .ok_or_else(|| ExecutionRouteError::not_found(format!("unknown session: {id}")))?;
     let execution = canonical_directory(Path::new(&execution))?;
     let response_cwd = execution.to_string_lossy().into_owned();
     let summary = tokio::task::spawn_blocking(move || git_summary_in(&execution))

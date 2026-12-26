@@ -103,9 +103,11 @@ impl EventSink for GatedEventSink {
     }
 }
 
-#[derive(Default)]
 pub struct AcpSessionManager {
     pub(crate) sessions: Arc<StdMutex<HashMap<String, LiveAcpSession>>>,
+    /// The exact per-session guard map owned by `SessionManager`. ACP locked
+    /// internals assume the caller holds this guard; public ACP entry points
+    /// acquire it here. No second transition map exists.
     pub(crate) transition_guards: Arc<StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
     pub(crate) pending_permissions: Arc<StdMutex<HashMap<String, PendingAcpPermission>>>,
     pub(crate) mcp_bridge: Arc<tokio::sync::OnceCell<Arc<AcpMcpBridge>>>,
@@ -115,7 +117,20 @@ pub struct AcpSessionManager {
 
 impl AcpSessionManager {
     pub fn new() -> Self {
-        Self::default()
+        Self::with_transition_guards(Arc::new(StdMutex::new(HashMap::new())))
+    }
+
+    pub(crate) fn with_transition_guards(
+        transition_guards: Arc<StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
+    ) -> Self {
+        Self {
+            sessions: Arc::new(StdMutex::new(HashMap::new())),
+            transition_guards,
+            pending_permissions: Arc::new(StdMutex::new(HashMap::new())),
+            mcp_bridge: Arc::new(tokio::sync::OnceCell::new()),
+            next_perm_id: AtomicU64::new(0),
+            next_instance_id: AtomicU64::new(0),
+        }
     }
 
     pub fn is_live(&self, session_id: &str) -> bool {
@@ -278,6 +293,19 @@ impl AcpSessionManager {
     }
 
     pub async fn set_config_option(
+        &self,
+        session_id: &str,
+        config_id: &str,
+        value: &str,
+    ) -> Result<Vec<AcpConfigOption>, SessionError> {
+        let guard = self.transition_guard(session_id);
+        let _transition = guard.lock().await;
+        self.set_config_option_locked(session_id, config_id, value)
+            .await
+    }
+
+    /// Internal config update assumes the shared session guard is held.
+    pub(crate) async fn set_config_option_locked(
         &self,
         session_id: &str,
         config_id: &str,

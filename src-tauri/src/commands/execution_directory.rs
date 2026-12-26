@@ -15,7 +15,7 @@ use tauri::State;
 use crate::agent::{EventSink, SessionError, SessionManager};
 use crate::commands::remote_execution::{
     proxy_change_execution_directory, proxy_get_execution_directory, RemoteDirectoryRef,
-    RemoteExecutionDirectory,
+    RemoteExecutionDirectory, RemoteExecutionError,
 };
 use crate::lever::remote::controller::{ActiveTargetState, RemoteController};
 use crate::storage::Db;
@@ -148,7 +148,7 @@ async fn change_remote(
         approved_outside_space,
     )
     .await
-    .map_err(SessionError::Io)?;
+    .map_err(RemoteExecutionError::into_session_error)?;
     Ok(accepted.into())
 }
 
@@ -181,7 +181,9 @@ async fn get_remote(
     controller: &RemoteController,
     session_id: &str,
 ) -> Result<Option<SessionExecutionDirectoryResult>, String> {
-    let accepted = proxy_get_execution_directory(controller, session_id).await?;
+    let accepted = proxy_get_execution_directory(controller, session_id)
+        .await
+        .map_err(RemoteExecutionError::into_string)?;
     Ok(Some(accepted.into()))
 }
 

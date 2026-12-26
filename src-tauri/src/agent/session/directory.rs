@@ -53,8 +53,8 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
 struct OldWorker {
     handle: WorkerHandle,
     env: StartEnv,
-    #[allow(dead_code)]
-    generation: u64,
+    pump_generation: u64,
+    pump_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// Everything the facade retains about a session before the restart, so
@@ -106,13 +106,20 @@ impl SessionManager {
                 error: "narrowed tenants keep their identity execution directory".to_string(),
             });
         }
+        // Claim the transition guard for the WHOLE async operation, including
+        // the ACP branch. The ACP restart primitive assumes this guard is held.
+        let guard = self.transition_guard(session_id);
+        let _transition = guard.lock().await;
         // ACP-backed sessions use the same public facade, but their lifecycle
         // primitive owns process replacement and rollback.
         let binding = db
             .session_harness(session_id)
             .map_err(|e| SessionError::Io(format!("failed to read session harness: {e}")))?;
         if binding.and_then(|b| b.harness_id).is_some() {
-            self.restart_external_execution_directory(session_id, &requested, &identity, || {
+            if !self.acp_manager.is_live(session_id) {
+                // A stored ACP session has no live incarnation to restart. Keep
+                // the accepted directory without spawning a harness as a side
+                // effect of the directory change.
                 let written = db
                     .set_session_execution_dir(session_id, &requested.to_string_lossy())
                     .map_err(|e| SessionError::Io(e.to_string()))?;
@@ -121,9 +128,24 @@ impl SessionManager {
                         id: session_id.to_string(),
                     });
                 }
-                Ok(())
-            })
-            .await?;
+                self.with_session_mut(session_id, |state| {
+                    state.directory = Some(SessionDirectoryContext {
+                        identity_cwd: identity.clone(),
+                        execution_cwd: requested.clone(),
+                    });
+                });
+                sink.emit(
+                    "session-execution-directory",
+                    json!({
+                        "sessionId": session_id,
+                        "cwd": requested.to_string_lossy().to_string(),
+                        "outsideSpace": outside,
+                    }),
+                );
+                return Ok(requested);
+            }
+            self.restart_external_execution_directory(session_id, &requested, &identity)
+                .await?;
             self.with_session_mut(session_id, |state| {
                 state.directory = Some(SessionDirectoryContext {
                     identity_cwd: identity.clone(),
@@ -141,33 +163,69 @@ impl SessionManager {
             return Ok(requested);
         }
 
-        // Claim the transition guard for the WHOLE async operation.
-        let guard = self.transition_guard(session_id);
-        let _transition = guard.lock().await;
         self.assert_idle_for_directory_change(session_id)?;
 
-        // Retain the old row / configuration for rollback, and clear
-        // `live` so the old expected `Exited` is a no-op.
-        let retained = self.retained_session(session_id, &identity);
         let wm = self.worker_manager.get().cloned().ok_or_else(|| {
             SessionError::Io("the session's WorkerManager is not attached".to_string())
         })?;
-        // Detach the old Worker DIRECTLY (not the background reap path).
+        let original_execution_dir = db
+            .session_execution_dir(session_id)
+            .map_err(|e| SessionError::Io(e.to_string()))?;
+        // A malformed transcript must be rejected before the old Worker is
+        // detached. Stored sessions skip this preflight and use the fast path.
+        let replacement_transcript = if wm.handle_for(session_id).is_some() {
+            self.load_transcript(session_id)?
+        } else {
+            None
+        };
         let old = wm
             .take_worker(session_id)
-            .map(|(handle, env, generation)| OldWorker {
+            .map(|(handle, env, generation, pump_task)| OldWorker {
                 handle,
                 env,
-                generation,
+                pump_generation: generation,
+                pump_task,
             });
-        let old_env = old.as_ref().map(|old| old.env.clone());
-        if old.is_some() {
-            self.with_session_mut(session_id, |row| row.live = None);
-        }
+        let Some(old_worker) = old else {
+            // A stored session has no live incarnation to restart. Persist the
+            // accepted directory without changing liveness or reconstructing a
+            // startup envelope.
+            let written = db
+                .set_session_execution_dir(session_id, &requested.to_string_lossy())
+                .map_err(|e| SessionError::Io(e.to_string()))?;
+            if !written {
+                return Err(SessionError::UnknownSession {
+                    id: session_id.to_string(),
+                });
+            }
+            self.with_session_entry(session_id, |row| {
+                row.directory = Some(SessionDirectoryContext {
+                    identity_cwd: identity.clone(),
+                    execution_cwd: requested.clone(),
+                });
+            });
+            sink.emit(
+                "session-execution-directory",
+                json!({
+                    "sessionId": session_id,
+                    "cwd": requested.to_string_lossy().to_string(),
+                    "outsideSpace": outside,
+                }),
+            );
+            return Ok(requested);
+        };
 
+        let old_env = old_worker.env.clone();
+        let mut retained = self.retained_session(session_id, &identity, &original_execution_dir);
         let result = async {
-            self.replace_native_worker(session_id, &requested, &retained, old)
-                .await?;
+            self.replace_native_worker(
+                session_id,
+                &requested,
+                &retained,
+                old_worker,
+                replacement_transcript,
+            )
+            .await?;
             // C1 persistence ONLY after the new incarnation accepts.
             let written = db
                 .set_session_execution_dir(session_id, &requested.to_string_lossy())
@@ -183,13 +241,12 @@ impl SessionManager {
 
         match result {
             Ok(()) => {
-                self.with_session_mut(session_id, |row| {
+                self.with_session_entry(session_id, |row| {
                     row.directory = Some(SessionDirectoryContext {
                         identity_cwd: identity.clone(),
                         execution_cwd: requested.clone(),
                     });
                 });
-                // Exactly ONE accepted event, after the C1 write.
                 sink.emit(
                     "session-execution-directory",
                     json!({
@@ -201,17 +258,27 @@ impl SessionManager {
                 Ok(requested)
             }
             Err(replacement_error) => {
-                // No C1 write happened and no event was emitted. Restore
-                // the old incarnation / configuration; report rollback
-                // errors combined with the replacement error.
                 let mut errors = vec![format!("replacement failed: {replacement_error}")];
-                if let Some(old_env) = old_env {
-                    if let Err(error) = self.restore_old_worker(session_id, old_env, retained).await
-                    {
-                        errors.push(format!("rollback failed: {error}"));
+                if let Err(error) = self
+                    .restore_old_worker(session_id, old_env, &retained)
+                    .await
+                {
+                    errors.push(format!("rollback failed: {error}"));
+                }
+                // Restore coordinator/configuration state even if reattachment
+                // failed, and restore the exact pre-change side-table value.
+                self.with_session_entry(session_id, |row| {
+                    row.live = retained.live.take();
+                    row.start_overrides = retained.overrides.clone();
+                    row.config_state = retained.config.clone();
+                    row.directory = Some(retained.directories.clone());
+                });
+                if let Some(original) = original_execution_dir.as_deref() {
+                    if let Err(error) = db.set_session_execution_dir(session_id, original) {
+                        errors.push(format!("execution-directory rollback failed: {error}"));
                     }
-                } else {
-                    self.with_session_mut(session_id, |row| row.live = retained.live);
+                } else if let Err(error) = db.clear_session_execution_dir(session_id) {
+                    errors.push(format!("execution-directory rollback failed: {error}"));
                 }
                 if errors.len() > 1 {
                     Err(SessionError::Command {
@@ -233,28 +300,24 @@ impl SessionManager {
         session_id: &str,
         requested: &Path,
         retained: &RetainedSession,
-        old: Option<OldWorker>,
+        old: OldWorker,
+        replacement_transcript: Option<Vec<crate::agent::harness::ChatMessage>>,
     ) -> Result<(), SessionError> {
         let wm = self.worker_manager.get().cloned().ok_or_else(|| {
             SessionError::Io("the session's WorkerManager is not attached".to_string())
         })?;
-        if let Some(old) = &old {
-            // The entry is already removed (take_worker), so the old pump's
-            // generation check fails on its next frame and it retires
-            // silently. Graceful close, bounded exit wait, then kill.
-            let _ = old.handle.send_close();
-            let _ = tokio::time::timeout(EXIT_TIMEOUT, old.handle.exited()).await;
-            let _ = old.handle.kill().await;
+        let retired_pump = old.pump_generation;
+        if let Some(task) = old.pump_task {
+            task.abort();
+            let _ = task.await;
         }
-        let old_env = old
-            .map(|old| old.env)
-            .ok_or_else(|| SessionError::UnknownSession {
-                id: session_id.to_string(),
-            })?;
-        // Build the replacement envelope from the RETAINED old env, with
-        // identity cwd unchanged, execution cwd = requested, a FRESH
-        // incarnation, and the loaded transcript.
-        let mut env = old_env;
+        let _ = old.handle.send_close();
+        let _ = tokio::time::timeout(EXIT_TIMEOUT, old.handle.exited()).await;
+        let _ = old.handle.kill().await;
+        let _ = tokio::time::timeout(EXIT_TIMEOUT, old.handle.exited()).await;
+        wm.finish_worker_retirement(session_id, retired_pump);
+
+        let mut env = old.env;
         env.cwd = retained
             .directories
             .identity_cwd
@@ -263,7 +326,7 @@ impl SessionManager {
         env.execution_cwd = Some(requested.to_string_lossy().to_string());
         env.mode = StartMode::Resume;
         env.incarnation = archimedes_codes_harness::types::mint_incarnation();
-        env.transcript = self.load_transcript(session_id)?;
+        env.transcript = replacement_transcript;
         wm.attach(session_id, &env)
             .await
             .map_err(|e| SessionError::Command {
@@ -275,6 +338,10 @@ impl SessionManager {
             ));
             row.start_overrides = retained.overrides.clone();
             row.config_state = retained.config.clone();
+            row.directory = Some(SessionDirectoryContext {
+                identity_cwd: retained.directories.identity_cwd.clone(),
+                execution_cwd: requested.to_path_buf(),
+            });
         });
         Ok(())
     }
@@ -286,42 +353,57 @@ impl SessionManager {
         &self,
         session_id: &str,
         old: StartEnv,
-        retained: RetainedSession,
+        _retained: &RetainedSession,
     ) -> Result<(), SessionError> {
-        // Remove any partial new state before reattaching the old one.
-        if let Some((handle, _, _)) = self
+        // Remove any partial new state before reattaching the old one. This
+        // also covers the stored-session case where there was no old Worker:
+        // a replacement attached before persistence failed must not survive
+        // the failed change as a live session.
+        if let Some((handle, _, generation, pump_task)) = self
             .worker_manager
             .get()
             .and_then(|wm| wm.take_worker(session_id))
         {
+            if let Some(task) = pump_task {
+                task.abort();
+                let _ = task.await;
+            }
             let _ = handle.send_close();
             let _ = tokio::time::timeout(EXIT_TIMEOUT, handle.exited()).await;
             let _ = handle.kill().await;
+            if let Some(wm) = self.worker_manager.get() {
+                wm.finish_worker_retirement(session_id, generation);
+            }
         }
-        self.worker_manager
-            .get()
-            .expect("worker manager attached")
-            .attach(session_id, &old)
+        let mut old = old;
+        old.incarnation = archimedes_codes_harness::types::mint_incarnation();
+        old.mode = StartMode::Resume;
+        old.transcript = self.load_transcript(session_id)?;
+        let wm = self.worker_manager.get().ok_or_else(|| {
+            SessionError::Io("the session's WorkerManager is not attached".to_string())
+        })?;
+        wm.attach(session_id, &old)
             .await
             .map_err(|e| SessionError::Command {
                 error: format!("restore old Worker: {e}"),
             })?;
-        self.with_session_entry(session_id, |row| {
-            row.live = retained.live;
-            row.start_overrides = retained.overrides;
-            row.config_state = retained.config;
-            row.directory = Some(retained.directories);
-        });
         Ok(())
     }
 
-    /// Snapshot the old row's slices and directories for rollback, and
-    /// take `live` out (the caller clears it separately so the old
-    /// expected `Exited` is a no-op).
-    fn retained_session(&self, session_id: &str, identity: &Path) -> RetainedSession {
+    /// Snapshot the old row's slices and directories for rollback. The caller
+    /// clears `live` before retiring the Worker so its expected exit is a no-op.
+    fn retained_session(
+        &self,
+        session_id: &str,
+        identity: &Path,
+        original_execution_dir: &Option<String>,
+    ) -> RetainedSession {
         let fallback = || SessionDirectoryContext {
             identity_cwd: identity.to_path_buf(),
-            execution_cwd: identity.to_path_buf(),
+            execution_cwd: original_execution_dir
+                .as_deref()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| identity.to_path_buf()),
         };
         let (live, overrides, config, directories) = self
             .with_session_mut(session_id, |row| {

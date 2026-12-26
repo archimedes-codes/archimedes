@@ -7,7 +7,7 @@ use tokio::sync::watch;
 
 use crate::harness::catalog::{Model, ModelCatalog};
 use crate::subagent::{AgentNameResolution, LaunchConfig, SubagentFailureReason, SubagentOutcome};
-use crate::worker::client::{WorkerError, WorkerHandle, WorkerInboundEvent};
+use crate::worker::client::{WorkerError, WorkerErrorKind, WorkerHandle, WorkerInboundEvent};
 use crate::worker::manager::{
     feed_capture, finish_subagent, note_liveness_event, note_liveness_frame, note_liveness_gate,
     SubagentCapture, SubagentDrive, SubagentLiveness, SubagentOutcomeSink, WorkerFactory,
@@ -4051,7 +4051,178 @@ async fn lagged_frames_log_continue_and_preserve_partial_salvage() {
         .expect("dropping the last sender closes the channel and the pump loop breaks");
 }
 
-/// (F7a — Finding 7's "`Exited` arriving between `detach` and the registry
+/// A restart-owned `take_worker` retires the old generation even when the
+/// registry entry is absent. Queued trailing frames and `Exited` must not
+/// reach `on_event`/`on_crash`, including after a replacement attaches.
+#[tokio::test]
+async fn take_worker_retires_trailing_frames_after_replacement_attach() {
+    let (manager, crashes, events, _sinks) = make_manager(None);
+    let handle = FakeWorkerFactory.spawn().expect("fixture spawns");
+    let generation = manager.state.mint_pump_generation();
+    manager
+        .state
+        .workers
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(
+            "restart".to_string(),
+            super::WorkerEntry {
+                handle: handle.clone(),
+                env: test_env("restart", None),
+                reaping: false,
+                pump_generation: generation,
+                pump_task: None,
+            },
+        );
+
+    let (old_tx, old_rx) = tokio::sync::broadcast::channel(8);
+    let old_pump = tokio::spawn(super::pump::run_pump_loop(
+        manager.state.clone(),
+        Duration::from_secs(60),
+        "restart".to_string(),
+        false,
+        old_rx,
+        Some(4242),
+        generation,
+    ));
+
+    let (handle2, env2, generation2, pump2) = manager
+        .take_worker("restart")
+        .expect("the old worker is taken");
+    assert_eq!(generation2, generation);
+    if let Some(task) = pump2 {
+        task.abort();
+        let _ = task.await;
+    }
+    old_tx
+        .send(worker_sink_frame("old", "must-not-route"))
+        .expect("old pump receiver is alive");
+    old_tx
+        .send(WorkerInboundEvent::Exited(Some(137)))
+        .expect("old pump receiver is alive");
+    old_pump.await.expect("retired pump ends");
+
+    manager
+        .attach("restart", &env2)
+        .await
+        .expect("replacement attaches");
+    old_tx
+        .send(worker_sink_frame("old", "still-must-not-route"))
+        .expect_err("the retired pump receiver is gone");
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let delivered = collect_now(&events, "restart");
+    assert!(
+        !delivered.iter().any(|(_, event)| {
+            matches!(event, WorkerInboundEvent::SinkFrame { payload, .. } if payload["update"]["content"]["text"] == "must-not-route" || payload["update"]["content"]["text"] == "still-must-not-route")
+                || matches!(event, WorkerInboundEvent::Exited(_))
+        }),
+        "the retired generation delivered a trailing frame or Exited: {delivered:?}"
+    );
+    assert!(crashes.lock().unwrap().is_empty());
+    assert!(manager.test_is_attached("restart"));
+
+    let _ = handle.send_close();
+    let _ = tokio::time::timeout(Duration::from_secs(2), handle.exited()).await;
+    let _ = handle.kill().await;
+    manager.detach("restart");
+    let _ = handle2.kill().await;
+}
+
+/// A duplicate attach must not replace the live entry and orphan its pump.
+#[tokio::test]
+async fn duplicate_attach_preserves_the_existing_worker() {
+    let (manager, _crashes, _events, _sinks) = make_manager(None);
+    let env = test_env("duplicate", None);
+    manager
+        .attach("duplicate", &env)
+        .await
+        .expect("first attach");
+    let original = manager.test_env_for("duplicate").expect("original env");
+    let original_generation = manager
+        .pump_generation_for("duplicate")
+        .expect("generation");
+    let original_handle = manager.handle_for("duplicate").expect("original handle");
+
+    let error = manager
+        .attach("duplicate", &test_env("duplicate", None))
+        .await
+        .expect_err("duplicate attach is refused");
+    assert!(matches!(error.kind, WorkerErrorKind::Protocol(_)));
+    assert_eq!(manager.test_env_for("duplicate"), Some(original));
+    assert_eq!(
+        manager.pump_generation_for("duplicate"),
+        Some(original_generation)
+    );
+    assert_eq!(
+        manager.handle_for("duplicate").and_then(|h| h.pid()),
+        original_handle.pid()
+    );
+    assert!(!original_handle.has_exited());
+
+    manager.detach("duplicate");
+    let _ = original_handle.send_close();
+    let _ = tokio::time::timeout(Duration::from_secs(2), original_handle.exited()).await;
+    let _ = original_handle.kill().await;
+}
+
+/// Attach failure after `wait_ready` must not leave a registry entry or a
+/// running pump/process behind.
+#[tokio::test]
+async fn attach_cleans_up_when_wait_ready_fails() {
+    let (_manager, crashes, events, _sinks) = make_manager(None);
+    let handle = FakeWorkerFactory.spawn().expect("fixture spawns");
+    // Force the spawned child's exit before ready so `wait_ready` fails.
+    let _ = handle.kill().await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), handle.exited()).await;
+
+    struct ExitedFactory(WorkerHandle);
+    impl WorkerFactory for ExitedFactory {
+        fn spawn(&self) -> Result<WorkerHandle, WorkerError> {
+            Ok(self.0.clone())
+        }
+    }
+    let factory: Arc<dyn WorkerFactory> = Arc::new(ExitedFactory(handle));
+    let manager = WorkerManager::new(
+        factory,
+        Arc::new(|_id, _code, _pid| {}),
+        Arc::new(|_id, _subagent, _evt| {}),
+        Arc::new(|_| None),
+    );
+    let error = manager
+        .attach("failed-ready", &test_env("failed-ready", None))
+        .await
+        .expect_err("an exited child cannot complete ready");
+    assert!(matches!(
+        error.kind,
+        crate::worker::client::WorkerErrorKind::Io(_)
+            | crate::worker::client::WorkerErrorKind::ReadyTimeout
+    ));
+    assert!(!manager.test_is_attached("failed-ready"));
+    assert_eq!(manager.test_session_count(), 0);
+    assert!(crashes.lock().unwrap().is_empty());
+    assert!(events.lock().unwrap().is_empty());
+}
+
+/// The public take/attach regression test above covers restart retirement;
+/// this smaller unit pin proves the absence-of-entry case cannot be confused
+/// with ordinary detach once a tombstone exists.
+#[test]
+fn retired_generation_is_not_current_without_an_entry() {
+    let (manager, _crashes, _events, _sinks) = make_manager(None);
+    manager
+        .state
+        .retired_pumps
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .entry("retired".to_string())
+        .or_default()
+        .insert(41);
+    assert!(!manager.state.pump_is_current("retired", false, 41));
+    assert!(manager.state.pump_is_current("ordinary-detach", false, 41));
+}
+
+/// The `Exited` arriving between `detach` and the registry
 /// write"; a **coverage/regression PIN, NOT a red**: both arms describe
 /// behavior `unexpected_exit` already produces at HEAD, so the test is
 /// green from the moment it lands — see the plan's §2 evidence. Its value
@@ -4101,6 +4272,7 @@ async fn an_exited_after_detach_is_handled_as_expected_and_a_registered_one_fire
                 env: test_env("c1", None),
                 reaping: false,
                 pump_generation: 1,
+                pump_task: None,
             },
         );
     assert!(
@@ -4189,6 +4361,7 @@ async fn an_exited_after_detach_is_handled_as_expected_and_a_registered_one_fire
                 env: test_env("c2", None),
                 reaping: false,
                 pump_generation: 1,
+                pump_task: None,
             },
         );
     let (tx2, rx2) = tokio::sync::broadcast::channel::<WorkerInboundEvent>(8);

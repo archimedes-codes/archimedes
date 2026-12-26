@@ -3,6 +3,7 @@ import { GitBranchIcon, GitForkIcon, RefreshCwIcon } from "lucide-react";
 import { getSessionGitSummary, type GitSummary } from "../lib/tauri";
 import { MutedCaption } from "./MutedCaption";
 import { useSessions } from "../store/sessions";
+import { currentTargetGeneration } from "../store/remoteTarget";
 import { Button } from "./ui/button";
 import { cn } from "./lib/utils";
 
@@ -33,10 +34,13 @@ export function SidePaneGitSection({
   );
   const prevInTurnRef = useRef(inTurn);
   const requestIdRef = useRef(0);
+  const targetGenerationRef = useRef(currentTargetGeneration());
 
   const load = useCallback(async () => {
     // Invalidate every older request before the falsy-cwd clear. Otherwise a
     // late response from the previous directory can repaint the hidden card.
+    const generation = currentTargetGeneration();
+    targetGenerationRef.current = generation;
     const id = ++requestIdRef.current;
     if (!cwd || !sessionId) {
       setSummary(null);
@@ -46,11 +50,19 @@ export function SidePaneGitSection({
     setRefreshing(true);
     try {
       const result = await fetchSummary(sessionId);
-      if (requestIdRef.current === id) {
+      if (
+        requestIdRef.current === id &&
+        targetGenerationRef.current === generation &&
+        generation === currentTargetGeneration()
+      ) {
         setSummary(result);
       }
     } catch {
-      if (requestIdRef.current === id) {
+      if (
+        requestIdRef.current === id &&
+        targetGenerationRef.current === generation &&
+        generation === currentTargetGeneration()
+      ) {
         setSummary(null);
       }
     } finally {

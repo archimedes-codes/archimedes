@@ -5,6 +5,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use tauri::State;
 
+use crate::commands::remote_execution::RemoteExecutionError;
 use crate::lever::remote::controller::ActiveTargetState;
 use crate::storage::Db;
 
@@ -271,7 +272,7 @@ pub async fn get_session_git_summary(
             &session_id,
         )
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(RemoteExecutionError::into_string)?;
         return Ok(response.summary);
     }
 

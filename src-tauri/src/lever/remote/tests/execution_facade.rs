@@ -89,6 +89,65 @@ async fn a_mapped_change_returns_the_accepted_target_directory_and_emits_once() 
 }
 
 #[tokio::test]
+async fn stored_acp_directory_change_persists_without_respawning() {
+    let lever = wiremock::MockServer::start().await;
+    allow_router_requests(&lever).await;
+    let directory = tempfile::tempdir().expect("ACP temp dir");
+    let bus = RemoteEventBus::new();
+    let (sessions, session_id, db, sink, bus, workers, batched) =
+        start_acp_session(directory.path(), bus).await;
+    sessions
+        .close_session(&session_id)
+        .await
+        .expect("close ACP session");
+    assert!(!sessions.acp_is_live_for_test(&session_id));
+    let nested = directory.path().join("nested");
+    std::fs::create_dir(&nested).expect("nested target directory");
+    db.set_space_sync_key(&directory.path().to_string_lossy(), "git:example.test/repo")
+        .expect("Space mapping");
+    let state = acp_router_state(
+        &lever,
+        directory.path(),
+        sessions.clone(),
+        db.clone(),
+        sink,
+        bus,
+        workers,
+        batched,
+    );
+    let (base, client, server) = spawn_router(state).await;
+    let response = client
+        .post(format!(
+            "{base}/remote/v1/sessions/{session_id}/execution-directory"
+        ))
+        .header("Authorization", "Bearer caller-token")
+        .json(&json!({
+            "reference": {
+                "spaceSyncKey": "git:example.test/repo",
+                "relativePath": "nested"
+            },
+            "approvedOutsideSpace": false
+        }))
+        .send()
+        .await
+        .expect("stored ACP change request");
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        db.session_execution_dir(&session_id)
+            .expect("execution row"),
+        Some(
+            nested
+                .canonicalize()
+                .expect("canonical nested")
+                .to_string_lossy()
+                .to_string()
+        )
+    );
+    assert!(!sessions.acp_is_live_for_test(&session_id));
+    server.abort();
+}
+
+#[tokio::test]
 async fn a_failed_change_emits_no_accepted_event_or_dirty_row() {
     let lever = wiremock::MockServer::start().await;
     allow_router_requests(&lever).await;

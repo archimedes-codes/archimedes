@@ -48,6 +48,7 @@ import {
   rowToMessages,
 } from "../lib/transcript/reducer";
 import { useSubagents } from "./subagents";
+import { retireAcceptedExecutionDirectories } from "./executionDirectoryCleanup";
 import { useInteractive, type ChecklistItem } from "./interactive";
 import { useQueuedPrompts } from "./queuedPrompts";
 import { collectLiveTranscriptIds } from "./transcriptPins";
@@ -2304,6 +2305,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
     // never runs, and without this its queued attachments' object URLs are held
     // by nothing but released by nothing for the process lifetime (ADR 0069).
     useQueuedPrompts.getState().clearSession(sessionId);
+    retireAcceptedExecutionDirectories([sessionId]);
     set(
       clearSessionState(sessionId, {
         maps: [...SESSION_KEYED_FIELDS],

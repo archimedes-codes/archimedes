@@ -43,7 +43,6 @@ impl SessionManager {
     pub(super) async fn try_resume_external_session_locked(
         &self,
         session_id: &str,
-        cwd: &Path,
         sink: &Arc<dyn EventSink>,
     ) -> Result<Option<SessionInfo>, SessionError> {
         let Some(db) = &self.driver.db else {
@@ -86,11 +85,20 @@ impl SessionManager {
             .and_then(Value::as_str)
             .map(str::to_string);
         let execution_cwd = resume_execution_directory(db, session_id)?;
+        let identity_cwd = self
+            .with_session(session_id, |state| {
+                state
+                    .directory
+                    .as_ref()
+                    .map(|directory| directory.identity_cwd.clone())
+            })
+            .flatten()
+            .unwrap_or_else(|| PathBuf::from(&row.cwd));
         let started = self
             .acp_manager
             .start_session_locked(
                 session_id,
-                cwd,
+                &identity_cwd,
                 &execution_cwd,
                 &spawn_spec_from(&harness),
                 &model.id,
@@ -135,13 +143,13 @@ impl SessionManager {
                 thinking_level: thinking.clone(),
             });
             state.directory = Some(SessionDirectoryContext {
-                identity_cwd: cwd.to_path_buf(),
+                identity_cwd: identity_cwd.clone(),
                 execution_cwd,
             });
         });
         Ok(Some(SessionInfo {
             session_id: session_id.to_string(),
-            cwd: cwd.to_path_buf(),
+            cwd: identity_cwd.clone(),
             capabilities: caps,
             config_options: synthesize_catalog_config_options(
                 &catalog,
@@ -181,16 +189,7 @@ impl SessionManager {
                 .get()
                 .cloned()
                 .ok_or_else(|| SessionError::Io("event sink is not attached".to_string()))?;
-            let cwd = self
-                .driver
-                .db
-                .as_ref()
-                .and_then(|db| db.session(session_id).ok().flatten())
-                .map(|row| PathBuf::from(row.cwd))
-                .ok_or_else(|| SessionError::UnknownSession {
-                    id: session_id.to_string(),
-                })?;
-            self.try_resume_external_session_locked(session_id, &cwd, &sink)
+            self.try_resume_external_session_locked(session_id, &sink)
                 .await?;
         }
         validate_images(images)?;
@@ -230,7 +229,19 @@ impl SessionManager {
         session_id: &str,
         requested_dir: &Path,
         identity_dir: &Path,
-        commit: impl FnOnce() -> Result<(), SessionError>,
+    ) -> Result<AcpRestartOutcome, SessionError> {
+        // The public native facade acquires the session guard before choosing
+        // the ACP branch. Move that acquisition ahead of the branch in
+        // `change_execution_directory`; this internal method is locked-only.
+        self.restart_external_execution_directory_locked(session_id, requested_dir, identity_dir)
+            .await
+    }
+
+    async fn restart_external_execution_directory_locked(
+        &self,
+        session_id: &str,
+        requested_dir: &Path,
+        identity_dir: &Path,
     ) -> Result<AcpRestartOutcome, SessionError> {
         let db = self.driver.db.clone().ok_or_else(|| {
             SessionError::Io("an ACP session requires an attached database".to_string())
@@ -271,7 +282,11 @@ impl SessionManager {
             .get("thinkingLevel")
             .and_then(Value::as_str)
             .map(str::to_string);
-        let had_pending = stored
+        let original_execution_dir = db
+            .session_execution_dir(session_id)
+            .map_err(|e| SessionError::Io(e.to_string()))?;
+        let original_capabilities_json = row.capabilities_json.clone();
+        let original_pending_handoff = stored
             .get("pendingHandoff")
             .and_then(Value::as_bool)
             .unwrap_or(false)
@@ -280,6 +295,21 @@ impl SessionManager {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .contains(session_id);
+        let original_directory = match self
+            .with_session(session_id, |state| state.directory.clone())
+            .flatten()
+        {
+            Some(directory) => directory,
+            None => SessionDirectoryContext {
+                identity_cwd: identity_dir.to_path_buf(),
+                execution_cwd: resume_execution_directory(&db, session_id)?,
+            },
+        };
+        let original_config = self
+            .with_session(session_id, |state| state.config_state.clone())
+            .flatten();
+        let original_external_id = binding.external_session_id.clone();
+        let had_pending = original_pending_handoff;
         let had_messages = db
             .messages_for(session_id)
             .map(|m| !m.is_empty())
@@ -295,23 +325,56 @@ impl SessionManager {
             resume_external_id: binding.external_session_id.clone(),
             enabled_tools: load_settings(&self.config_dir).enabled_tools,
             db: Arc::clone(&db),
+            original_capabilities_json: original_capabilities_json.clone(),
+            original_external_id: original_external_id.clone(),
+            original_execution_dir: original_execution_dir.clone(),
         };
-        let outcome = self
+        let outcome = match self
             .acp_manager
-            .restart_execution_directory(request, commit, |outcome| {
-                if outcome.recreated && (had_messages || had_pending) {
-                    self.mark_pending_handoff(session_id);
-                }
-            })
-            .await?;
-        let mut caps = with_image_capability(
-            native_capabilities(&model, thinking.as_deref()),
-            outcome.started.supports_images,
-        );
-        if (outcome.recreated && (had_messages || had_pending)) || had_pending {
-            set_pending_handoff_flag(&mut caps, true);
-        }
-        let _ = db.update_session_capabilities(session_id, &caps.to_string());
+            .restart_execution_directory_locked(
+                request,
+                |outcome| {
+                    let mut caps = with_image_capability(
+                        native_capabilities(&model, thinking.as_deref()),
+                        outcome.started.supports_images,
+                    );
+                    if had_pending || (outcome.recreated && (had_messages || had_pending)) {
+                        set_pending_handoff_flag(&mut caps, true);
+                    }
+                    db.update_session_capabilities(session_id, &caps.to_string())
+                        .map_err(|e| SessionError::Io(e.to_string()))?;
+                    if outcome.recreated && (had_messages || had_pending) {
+                        self.pending_handoffs
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .insert(session_id.to_string());
+                    }
+                    Ok(())
+                },
+                |_| {},
+            )
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                self.with_session_entry(session_id, |state| {
+                    state.directory = Some(original_directory.clone());
+                    state.config_state = original_config.clone();
+                    if original_pending_handoff {
+                        self.pending_handoffs
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .insert(session_id.to_string());
+                    } else {
+                        self.pending_handoffs
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .remove(session_id);
+                    }
+                });
+                return Err(error);
+            }
+        };
         self.with_session_entry(session_id, |state| {
             state.directory = Some(SessionDirectoryContext {
                 identity_cwd: identity_dir.to_path_buf(),
@@ -322,7 +385,6 @@ impl SessionManager {
                 thinking_level: thinking.clone(),
             });
         });
-        let _ = synthesize_catalog_config_options(&catalog, &model, thinking.as_deref());
         crate::agent::debuglog::log(&format!(
             "external restart: session '{}' external_id_changed={} recreated={}",
             session_id, outcome.external_id_changed, outcome.recreated

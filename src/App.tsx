@@ -84,6 +84,12 @@ import {
   ExecutionDirectoryContext,
   type AcceptedExecutionDirectories,
 } from "./store/executionDirectory";
+import {
+  evictedSubagentIds,
+  removeAcceptedExecutionDirectories,
+  retireAcceptedExecutionDirectories,
+  subscribeAcceptedExecutionDirectoryRetirement,
+} from "./store/executionDirectoryCleanup";
 import ChangeExecutionDirectoryDialog from "./components/ChangeExecutionDirectoryDialog";
 import { getSessionExecutionDirectory } from "./lib/tauri";
 import { useSessionTitleRecovery } from "./hooks/useSessionTitleRecovery";
@@ -97,6 +103,29 @@ function App() {
     useState<string | null>(null);
   const activeSessionId = useSessions((s) => s.activeSessionId);
   const acceptedSessionIds = useRef(new Set<string>());
+
+  useEffect(() => {
+    return subscribeAcceptedExecutionDirectoryRetirement((sessionIds) => {
+      for (const sessionId of sessionIds) acceptedSessionIds.current.delete(sessionId);
+      setAcceptedExecutionDirectories((current) =>
+        removeAcceptedExecutionDirectories(current, sessionIds),
+      );
+      setExecutionDirectorySessionId((current) =>
+        current && sessionIds.includes(current) ? null : current,
+      );
+    });
+  }, []);
+
+  useEffect(() => {
+    let previous = useSubagents.getState().entries;
+    return useSubagents.subscribe((state) => {
+      const evicted = evictedSubagentIds(previous, state.entries);
+      previous = state.entries;
+      if (evicted.length > 0) {
+        retireAcceptedExecutionDirectories(evicted);
+      }
+    });
+  }, []);
 
   // The remote target's SSE stream dropped (`remote-target-disconnected`, Task
   // 5): the notice the listener effect above records, rendered as a banner at

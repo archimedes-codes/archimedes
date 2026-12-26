@@ -84,6 +84,18 @@ impl Db {
         Ok(true)
     }
 
+    /// Clear the session's execution-directory override, returning `true`
+    /// when a row existed. Used by restart rollback to restore the exact
+    /// pre-change state (`None` versus a saved directory).
+    pub fn clear_session_execution_dir(&self, session_id: &str) -> Result<bool, DbError> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let deleted = guard.execute(
+            "DELETE FROM session_execution_dirs WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        Ok(deleted > 0)
+    }
+
     /// The stored execution directory for a session, VERBATIM — `None` when no
     /// side row exists.
     ///

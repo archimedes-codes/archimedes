@@ -90,6 +90,19 @@ async fn get_and_git_validate_ids_and_report_unknown_or_missing_directories() {
         .await
         .expect_err("unknown id");
     assert!(unknown.message.contains("unknown session"));
+    assert_eq!(unknown.status, axum::http::StatusCode::NOT_FOUND);
+    let unknown_id = format!("arch_{}", uuid::Uuid::new_v4());
+    let missing_change = change_execution_directory(
+        &state,
+        &unknown_id,
+        ChangeExecutionDirectoryBody {
+            reference: reference("git:example.test/repo", "nested"),
+            approved_outside_space: false,
+        },
+    )
+    .await
+    .expect_err("unknown session");
+    assert_eq!(missing_change.status, axum::http::StatusCode::NOT_FOUND);
     assert!(get_execution_directory(&state, "session-1").await.is_err());
 
     let saved = directory.path().join("saved");

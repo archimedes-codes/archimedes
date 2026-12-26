@@ -33,11 +33,34 @@ pub(crate) fn start_pump(
     is_subagent: bool,
     handle: WorkerHandle,
     generation: u64,
-) {
+) -> tokio::task::JoinHandle<()> {
+    let rx = handle.events();
+    start_pump_with_receiver(
+        state,
+        dead_bound,
+        session_id,
+        is_subagent,
+        handle,
+        rx,
+        generation,
+    )
+}
+
+/// Start a pump with an already-subscribed receiver. `attach` uses this to
+/// subscribe before `send_start` (so no Start frame is lost) while delaying
+/// delivery until the start frame has been accepted.
+pub(crate) fn start_pump_with_receiver(
+    state: Arc<ManagerState>,
+    dead_bound: Duration,
+    session_id: String,
+    is_subagent: bool,
+    handle: WorkerHandle,
+    rx: tokio::sync::broadcast::Receiver<WorkerInboundEvent>,
+    generation: u64,
+) -> tokio::task::JoinHandle<()> {
     // The pump owns the sole ACTIVE receiver (a clone — the handle's
     // stored receiver is idle, so every frame routes to the polled
     // clone).
-    let rx = handle.events();
     // The DEAD child's pid, read HERE rather than at the fire site below:
     // `Child::id()` answers `None` once the child is reaped — exactly the
     // state a crash leaves — so the only value that can still attribute the
@@ -53,7 +76,7 @@ pub(crate) fn start_pump(
         rx,
         pid,
         generation,
-    ));
+    ))
 }
 
 /// The main pump loop consuming events from the worker's broadcast receiver.
@@ -210,7 +233,7 @@ pub(crate) async fn run_pump_loop(
                 // let the drive's teardown remove the `drives` entry in
                 // between, and a genuinely crashed child would then read as
                 // an EXPECTED exit and lose its `on_crash`.
-                let crashed = unexpected_exit(&state, &session_id);
+                let crashed = unexpected_exit(&state, &session_id, is_subagent, generation);
                 // The PUMP-FIRED exit signal (ADR 0055 review, thread 3):
                 // publish the code through the drive's `exit` watch once
                 // every frame the child wrote has ALREADY been fed (the

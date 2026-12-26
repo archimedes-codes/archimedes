@@ -13,6 +13,7 @@
 //! - narrowed tenants are refused before any restart.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,6 +31,21 @@ struct FixtureFactory;
 impl WorkerFactory for FixtureFactory {
     fn spawn(&self) -> Result<WorkerHandle, WorkerError> {
         WorkerHandle::spawn(Path::new(env!("CARGO_BIN_EXE_fake_worker")))
+    }
+}
+
+struct FailSecondSpawnFactory {
+    calls: AtomicUsize,
+}
+
+impl WorkerFactory for FailSecondSpawnFactory {
+    fn spawn(&self) -> Result<WorkerHandle, WorkerError> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 1 {
+            return Err(WorkerError {
+                kind: archimedes_lib::agent::worker::client::WorkerErrorKind::SpawnFailed,
+            });
+        }
+        FixtureFactory.spawn()
     }
 }
 
@@ -84,9 +100,10 @@ fn fixture() -> (ScratchDir, PathBuf, PathBuf) {
     (root, identity, execution)
 }
 
-fn manager(
+fn manager_with_factory(
     root: &Path,
     sink: &Arc<dyn EventSink>,
+    factory: Arc<dyn WorkerFactory>,
 ) -> (Arc<SessionManager>, Arc<WorkerManager>, Arc<Db>) {
     let db = Arc::new(Db::open(&root.join("archimedes.db")).unwrap());
     let mut sm = SessionManager::new(root.to_path_buf());
@@ -98,7 +115,7 @@ fn manager(
         let crash_sm = sm.clone();
         let event_sm = sm.clone();
         Arc::new(WorkerManager::new(
-            Arc::new(FixtureFactory),
+            factory,
             Arc::new(move |id, code, pid| crash_sm.handle_crash(&id, code, pid)),
             Arc::new(move |id, subagent, event| event_sm.route_event(&id, subagent, event)),
             Arc::new(|_| None),
@@ -106,6 +123,29 @@ fn manager(
     };
     sm.attach_worker_manager(wm.clone());
     (sm, wm, db)
+}
+
+fn manager(
+    root: &Path,
+    sink: &Arc<dyn EventSink>,
+) -> (Arc<SessionManager>, Arc<WorkerManager>, Arc<Db>) {
+    manager_with_factory(root, sink, Arc::new(FixtureFactory))
+}
+
+/// Fail only the requested directory write, after the replacement Worker has
+/// attached. A second SQLite connection is intentional: the test needs to
+/// install a trigger without adding a production test-only database API.
+fn fail_requested_directory_write(db: &Db, requested: &Path) {
+    let connection = rusqlite::Connection::open(db.path()).expect("open trigger connection");
+    let requested = requested.to_string_lossy().replace('\'', "''");
+    connection
+        .execute_batch(&format!(
+            "CREATE TRIGGER fail_requested_execution_directory \
+             BEFORE INSERT ON session_execution_dirs \
+             WHEN NEW.cwd = '{requested}' \
+             BEGIN SELECT RAISE(ABORT, 'injected persistence failure'); END;"
+        ))
+        .expect("install persistence failure trigger");
 }
 
 /// Wait for a `session_info` `session-update` frame whose `executionCwd`
@@ -306,6 +346,173 @@ async fn resume_and_rewind_retain_the_accepted_execution_directory() {
         Some(execution.to_string_lossy().to_string())
     );
     let _ = sm.close_session(&info.session_id).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_replacement_rolls_back_worker_directory_and_transcript() {
+    let (root, identity, execution) = fixture();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(RecSink { tx });
+    let factory = Arc::new(FailSecondSpawnFactory {
+        calls: AtomicUsize::new(0),
+    });
+    let (sm, wm, db) = manager_with_factory(root.path(), &sink, factory);
+    let info = sm.start_session(identity.clone(), &sink).await.unwrap();
+    let first = wait_for_start(&mut rx, &identity).await;
+    db.record_message(
+        &info.session_id,
+        "user",
+        None,
+        r#"{"role":"user","content":"preserved"}"#,
+    )
+    .unwrap();
+    let transcript_before = db.messages_for(&info.session_id).unwrap();
+    drain(&mut rx);
+
+    let error = sm
+        .change_execution_directory(&info.session_id, &execution, true, &sink)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("spawn failed"), "{error}");
+    assert_eq!(
+        db.session_execution_dir(&info.session_id).unwrap(),
+        None,
+        "a failed replacement does not persist the requested directory"
+    );
+    assert_eq!(
+        db.messages_for(&info.session_id).unwrap(),
+        transcript_before
+    );
+    assert_eq!(
+        db.session(&info.session_id).unwrap().unwrap().cwd,
+        identity.to_string_lossy().to_string()
+    );
+    assert!(wm.test_is_attached(&info.session_id), "rollback reattaches");
+    let restored = wait_for_start(&mut rx, &identity).await;
+    assert_ne!(
+        restored["incarnation"].as_str(),
+        first["incarnation"].as_str()
+    );
+    assert!(rx.try_recv().is_err(), "rollback emits no accepted event");
+    let _ = sm.close_session(&info.session_id).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn persistence_failure_after_replacement_rolls_back_and_preserves_transcript() {
+    let (root, identity, execution) = fixture();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(RecSink { tx });
+    let (sm, wm, db) = manager(root.path(), &sink);
+    let info = sm.start_session(identity.clone(), &sink).await.unwrap();
+    let first = wait_for_start(&mut rx, &identity).await;
+    db.record_message(
+        &info.session_id,
+        "user",
+        None,
+        r#"{"role":"user","content":"preserved"}"#,
+    )
+    .unwrap();
+    let transcript_before = db.messages_for(&info.session_id).unwrap();
+    fail_requested_directory_write(&db, &execution);
+    drain(&mut rx);
+
+    let error = sm
+        .change_execution_directory(&info.session_id, &execution, true, &sink)
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("injected persistence failure"),
+        "{error}"
+    );
+    assert!(wm.test_is_attached(&info.session_id), "rollback reattaches");
+    assert_eq!(db.session_execution_dir(&info.session_id).unwrap(), None);
+    assert_eq!(
+        db.messages_for(&info.session_id).unwrap(),
+        transcript_before
+    );
+    assert_eq!(
+        db.session(&info.session_id).unwrap().unwrap().cwd,
+        identity.to_string_lossy().to_string()
+    );
+    let restored = wait_for_start(&mut rx, &identity).await;
+    assert_ne!(
+        restored["incarnation"].as_str(),
+        first["incarnation"].as_str()
+    );
+    assert!(rx.try_recv().is_err(), "rollback emits no accepted event");
+    let _ = sm.close_session(&info.session_id).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn transcript_preflight_failure_preserves_the_original_worker() {
+    let (root, identity, execution) = fixture();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(RecSink { tx });
+    let (sm, wm, db) = manager(root.path(), &sink);
+    let info = sm.start_session(identity.clone(), &sink).await.unwrap();
+    let first = wait_for_start(&mut rx, &identity).await;
+    let original_handle = wm.handle_for(&info.session_id).expect("original worker");
+    db.insert_native_message(&info.session_id, 0, "user", "not-json")
+        .unwrap();
+    drain(&mut rx);
+
+    let error = sm
+        .change_execution_directory(&info.session_id, &execution, true, &sink)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, archimedes_lib::agent::SessionError::Io(_)));
+    assert!(wm.test_is_attached(&info.session_id));
+    assert_eq!(
+        wm.handle_for(&info.session_id).and_then(|h| h.pid()),
+        original_handle.pid()
+    );
+    assert_eq!(
+        wm.test_env_for(&info.session_id).unwrap().incarnation,
+        first["incarnation"].as_str().unwrap()
+    );
+    assert_eq!(db.session_execution_dir(&info.session_id).unwrap(), None);
+    let _ = sm.close_session(&info.session_id).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stored_native_directory_change_persists_without_starting_a_worker() {
+    let (root, identity, execution) = fixture();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(RecSink { tx });
+    let (sm, wm, db) = manager(root.path(), &sink);
+    let info = sm.start_session(identity.clone(), &sink).await.unwrap();
+    wait_for_start(&mut rx, &identity).await;
+    sm.close_session(&info.session_id).await.unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for session-closed");
+        let (event, _) = tokio::time::timeout(remaining, rx.recv())
+            .await
+            .expect("sink channel stayed open")
+            .expect("a frame arrived");
+        if event == "session-closed" {
+            break;
+        }
+    }
+    drain(&mut rx);
+
+    sm.change_execution_directory(&info.session_id, &execution, true, &sink)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.session_execution_dir(&info.session_id).unwrap(),
+        Some(execution.to_string_lossy().to_string())
+    );
+    assert!(!wm.test_is_attached(&info.session_id));
+    let (event, payload) = rx.try_recv().expect("one accepted directory event");
+    assert_eq!(event, "session-execution-directory");
+    assert_eq!(payload["sessionId"], json!(info.session_id));
+    assert_eq!(
+        payload["cwd"],
+        json!(execution.to_string_lossy().to_string())
+    );
+    assert!(rx.try_recv().is_err(), "no additional start or event");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
