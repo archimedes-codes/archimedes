@@ -211,9 +211,9 @@ pub async fn fetch_and_stage_snapshot(
     let created = tokio::time::timeout_at(deadline, client.create_snapshot())
         .await
         .map_err(|_| {
-            SnapshotError::Transport(format!(
-                "the snapshot creation request exceeded the whole-snapshot deadline"
-            ))
+            SnapshotError::Transport(
+                "the snapshot creation request exceeded the whole-snapshot deadline".into(),
+            )
         })?
         .map_err(map_create_error)?;
 
@@ -240,9 +240,9 @@ pub async fn fetch_and_stage_snapshot(
         )
         .await
         .map_err(|_| {
-            SnapshotError::Transport(format!(
-                "a snapshot page request exceeded the whole-snapshot deadline"
-            ))
+            SnapshotError::Transport(
+                "a snapshot page request exceeded the whole-snapshot deadline".into(),
+            )
         })?
         .map_err(map_page_error)?;
         pages += 1;
@@ -262,9 +262,9 @@ pub async fn fetch_and_stage_snapshot(
             }
             last_ordinal = record.ordinal;
             if !seen_ids.insert(record.record_id.clone()) {
-                return Err(SnapshotError::Incomplete(format!(
-                    "a record id appears more than once in the snapshot"
-                )));
+                return Err(SnapshotError::Incomplete(
+                    "a record id appears more than once in the snapshot".into(),
+                ));
             }
         }
 
@@ -328,10 +328,11 @@ pub async fn fetch_and_stage_snapshot(
     }
     let computed_digest = snapshot_digest(&all_records);
     if computed_digest != created.digest {
-        return Err(SnapshotError::Incomplete(format!(
+        return Err(SnapshotError::Incomplete(
             "the accumulated records' SHA-256 digest does not match the creation response's \
              digest"
-        )));
+                .into(),
+        ));
     }
 
     // (6) OPEN AND VALIDATE EVERY STAGED RECORD THROUGH THE EXISTING PIPELINE.
@@ -384,24 +385,24 @@ fn validate_page_metadata(
     page: &SnapshotPage,
 ) -> Result<(), SnapshotError> {
     if page.snapshot_id != created.snapshot_id {
-        return Err(SnapshotError::Incomplete(format!(
-            "a page echoed a different snapshot_id"
-        )));
+        return Err(SnapshotError::Incomplete(
+            "a page echoed a different snapshot_id".into(),
+        ));
     }
     if page.base_version != created.base_version {
-        return Err(SnapshotError::Incomplete(format!(
-            "a page carried a different base_version"
-        )));
+        return Err(SnapshotError::Incomplete(
+            "a page carried a different base_version".into(),
+        ));
     }
     if page.record_count != created.record_count {
-        return Err(SnapshotError::Incomplete(format!(
-            "a page carried a different record_count"
-        )));
+        return Err(SnapshotError::Incomplete(
+            "a page carried a different record_count".into(),
+        ));
     }
     if page.digest != created.digest {
-        return Err(SnapshotError::Incomplete(format!(
-            "a page carried a different digest — the snapshot changed underneath the reader"
-        )));
+        return Err(SnapshotError::Incomplete(
+            "a page carried a different digest — the snapshot changed underneath the reader".into(),
+        ));
     }
     Ok(())
 }
@@ -467,9 +468,9 @@ fn validate_staged_records(
                 | RecordKind::SpaceConfig
                 | RecordKind::RemoteTaskSession
         ) {
-            return Err(SnapshotError::Invalid(format!(
-                "a record has an unsupported kind"
-            )));
+            return Err(SnapshotError::Invalid(
+                "a record has an unsupported kind".into(),
+            ));
         }
     }
 

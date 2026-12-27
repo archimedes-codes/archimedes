@@ -336,10 +336,10 @@ fn replace_corpus_tx(
             ) {
                 outcome.workflows_changed = true;
             }
-            if matches!(kind, RecordKind::WorkflowAction | RecordKind::WorkflowEdge) {
-                if !workflow_spaces.contains(&row.space_path) {
-                    workflow_spaces.push(row.space_path.clone());
-                }
+            if matches!(kind, RecordKind::WorkflowAction | RecordKind::WorkflowEdge)
+                && !workflow_spaces.contains(&row.space_path)
+            {
+                workflow_spaces.push(row.space_path.clone());
             }
         }
     }

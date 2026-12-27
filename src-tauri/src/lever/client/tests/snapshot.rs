@@ -60,7 +60,7 @@ fn record_body(ordinal: i64, record_id: &str) -> serde_json::Value {
         "ordinal": ordinal,
         "record_id": record_id,
         "payload": "c2VhbGVkLWJsb2I=",
-        "version": ordinal as i64 + 2,
+        "version": ordinal + 2,
         "updated_at": "2026-12-14T09:30:00.123456Z",
     })
 }
