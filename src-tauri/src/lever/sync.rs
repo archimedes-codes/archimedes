@@ -53,6 +53,11 @@ pub mod cursor;
 pub mod dirty_cells;
 pub mod engine;
 pub mod events;
+// THE PULL-ONLY PASS (Task 2's remediation): `SyncEngine::pull_once` and the per-page
+// apply-into-cycle callback it shares with the cycle's pull half live in this sibling,
+// not in `engine.rs` — a subject of its own on ADR 0113's rule, and the reason
+// `engine.rs` fits its baseline with its inline tests counted in.
+pub mod pull;
 // THE TRIGGER (Task 5): which pass runs, in what order, and with which key. A sibling
 // rather than more lines in this barrel, on the size rule this file's own header states
 // for the other six subjects.

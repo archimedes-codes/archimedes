@@ -36,7 +36,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex as StdMutex;
 
 use rusqlite::{params, Connection, Transaction};
-use tokio::sync::Mutex as TokioMutex;
 
 // T5/S4 (plan Step B-bis): the ROW TYPES moved to `fulcrum-core`, because the
 // crate's `FulcrumPersistence` trait returns them and a crate cannot name a type
@@ -185,25 +184,7 @@ pub struct Db {
     conn: StdMutex<Connection>,
     /// The file `open` was given, kept so [`Self::path`] can answer it.
     path: PathBuf,
-    /// THE SYNC-PASS GATE: one `tokio::sync::Mutex<()>` per `Db`, serialising every
-    /// corpus pass — Seed, Cycle, Pull and (Task 4's) Replace — through the ONE
-    /// `Arc<Db>` production manages.
-    ///
-    /// ⚠ **WHY A GATE ON THE `Db` AND NOT A MODULE-LEVEL ONE.** Production shares a
-    /// single managed `Arc<Db>` through the command, the loop, the HTTP driver and the
-    /// pre-dispatch path, so a gate stored on the `Db` is shared by every caller.
-    /// Fresh test-only `Db` instances have independent gates and must not be used to
-    /// simulate shared production state. The gate is acquired in
-    /// `lever::sync::run_once` for the complete Seed/Cycle/Pull operation, and Replace's
-    /// separate command acquires the same gate before its fetch/stage/apply sequence.
-    ///
-    /// ⚠ **THE GATE IS `tokio::sync::Mutex`, NOT THE CONNECTION'S `StdMutex`.** The
-    /// SQLite connection mutex is held only for the duration of each synchronous
-    /// statement and is NEVER held across a network `.await` — holding it across an
-    /// await would make the future non-`Send` and stall every other writer. The pass
-    /// gate is a separate, async lock held for the whole pass, which is exactly the
-    /// serialization the stale-pass cursor rewind needed.
-    sync_pass_gate: TokioMutex<()>,
+    sync_pass_gate: SyncPassGate,
 }
 
 impl Db {
@@ -218,16 +199,9 @@ impl Db {
         &self.path
     }
 
-    /// The sync-pass gate, shared by every production caller of this `Db`.
-    ///
-    /// Acquire it with `.lock().await` at the start of a corpus pass and hold the guard
-    /// for the complete fetch/stage/apply sequence. Seed, Cycle, Pull and Replace all
-    /// go through this one gate, so two passes on the same managed `Arc<Db>` cannot
-    /// overlap. ⚠ The guard is a `tokio::sync::MutexGuard`, which IS `Send` — safe to
-    /// hold across the pass's network awaits. The SQLite connection mutex below is
-    /// NEVER held across an await; this gate is its async counterpart for whole-pass
-    /// serialization.
-    pub fn sync_pass_gate(&self) -> &TokioMutex<()> {
+    /// The sync-pass gate, shared by every production caller of this `Db` — its type
+    /// and WHYs live in the [`sync_pass`] sibling.
+    pub fn sync_pass_gate(&self) -> &SyncPassGate {
         &self.sync_pass_gate
     }
 
@@ -968,7 +942,7 @@ impl Db {
         Ok(Self {
             conn: StdMutex::new(conn),
             path: path.to_path_buf(),
-            sync_pass_gate: TokioMutex::new(()),
+            sync_pass_gate: SyncPassGate::new(),
         })
     }
 }
@@ -1586,6 +1560,7 @@ pub(crate) mod remote_task_sessions;
 pub(super) mod retention;
 mod rows;
 mod seams;
+mod sync_pass;
 // The API key of a desktop-owned Search provider (ADR 0121) is its own subject: it
 // is the only table in this unit that stores a credential, its read is deliberately
 // blind to the environment the eventual consumer resolves first, and its projection
@@ -1640,6 +1615,7 @@ pub use lever_dirty::{
     workflow_edge_record_id, LeverDirtyEntry, LeverMarker, LeverRow, RecordKindError,
 };
 pub use lever_replace::{ReplaceConflict, ReplaceOutcome, ReplaceRecord};
+pub use sync_pass::SyncPassGate;
 pub use task_assistant::TaskAssistantSessionRecord;
 
 // The Chat tenant's PUBLIC surface: the record its list read returns. The TWO-HOP
