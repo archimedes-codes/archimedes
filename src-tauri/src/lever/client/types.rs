@@ -162,6 +162,79 @@ pub struct PullPage {
     pub truncated: bool,
 }
 
+/// A successful `POST /v1/sync/snapshots` — EXACTLY FOUR KEYS
+/// (`handlers_sync_snapshots.go`'s `syncSnapshotCreateResponse`).
+///
+/// The four keys are the whole validation contract of the snapshot: [`Self::snapshot_id`]
+/// is the only handle the page route accepts, [`Self::base_version`] is the Replace cursor
+/// boundary, and [`Self::record_count`] + [`Self::digest`] are what the client re-verifies
+/// over the accumulated paged records before any local write. A fifth key would be a
+/// contract change, and lever's key-count assertions pin the shape.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SnapshotCreate {
+    /// The server-generated opaque handle (32 hex chars). It carries no user-derived or
+    /// record-derived information.
+    pub snapshot_id: String,
+    /// The counter value from the snapshot's consistent view — the top of the last
+    /// allocated version block, or 0 when no sequence row exists. After a complete
+    /// Replace the desktop advances its cursor to this boundary, never past it.
+    pub base_version: i64,
+    /// The number of copied rows in the snapshot.
+    pub record_count: i64,
+    /// The hex SHA-256 over the ordinal-ordered record stream, defined identically in
+    /// Go and Rust.
+    pub digest: String,
+}
+
+/// One record on a snapshot page: the ordinal, the id, the WHOLE sealed blob
+/// base64-encoded (nonce included), the version and the canonical timestamp.
+///
+/// `updated_at` is rendered by lever as UTC RFC3339 with exactly six fractional digits
+/// and a `Z` suffix — the canonical form the digest is defined over — so the client
+/// hashes the exact timestamp string it received with no lossy parser involved.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SnapshotRecord {
+    /// The 1-based position in the snapshot's (version, record_id) order. It is the page
+    /// cursor: filtering is strictly `ordinal > after_ordinal`.
+    pub ordinal: i64,
+    /// The client-chosen natural key.
+    pub record_id: String,
+    /// base64 of the whole stored blob, nonce included. The server never looks inside it.
+    pub payload: String,
+    /// The row's version at copy time. It is OPAQUE and MAY SKIP.
+    pub version: i64,
+    /// The canonical UTC RFC3339 rendering with exactly six fractional digits and a `Z`
+    /// suffix — the exact string the digest is defined over.
+    pub updated_at: String,
+}
+
+/// A successful `GET /v1/sync/snapshots/{id}/records` — EXACTLY SEVEN KEYS
+/// (`handlers_sync_snapshots.go`'s `syncSnapshotPageResponse`).
+///
+/// The metadata keys are identical on every page, so a client can tell a complete,
+/// authentic read from a torn one by recomputing the digest over the accumulated records
+/// and comparing it with [`Self::digest`] and [`Self::record_count`].
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SnapshotPage {
+    /// Echoes the snapshot handle the path named.
+    pub snapshot_id: String,
+    /// The snapshot's high-water boundary, identical on every page.
+    pub base_version: i64,
+    /// The snapshot's total record count, identical on every page.
+    pub record_count: i64,
+    /// The snapshot's validation digest, identical on every page.
+    pub digest: String,
+    /// The page's rows in ascending ordinal order. It is an ARRAY, never null: a terminal
+    /// empty page answers `"records":[]`.
+    pub records: Vec<SnapshotRecord>,
+    /// The last ordinal ACTUALLY RETURNED, never past it; a terminal empty page returns the
+    /// input cursor. The client echoes it back as the next page's exclusive `after_ordinal`.
+    pub next_ordinal: i64,
+    /// Whether records remain behind the cursor, from the store's over-fetch row — not from
+    /// a length comparison against the cap.
+    pub has_more: bool,
+}
+
 /// One metadata entry on a manifest — the id, the version, the byte size and the
 /// timestamp, and NOTHING ELSE. The manifest carries no payload and the guarantee is
 /// two-sided: the store's statement selects no payload column and the response type
@@ -622,6 +695,37 @@ pub enum LeverError {
         body: String,
     },
 
+    /// **404** on `GET /v1/sync/snapshots/{id}/records`: the snapshot id is unknown,
+    /// belongs to another owner, or was replaced by a newer snapshot — ONE answer for all
+    /// three, because the store's owner predicate makes "not yours" and "not found"
+    /// indistinguishable so the route cannot enumerate another tenant's snapshots.
+    ///
+    /// ⚠ THIS IS *NOT* PERMISSION TO FALL BACK TO A LIVE PULL. A 404 mid-download means the
+    /// snapshot was replaced underneath the reader; the desktop discards its staging and
+    /// retries only by creating a fresh snapshot, always before any local mutation. A
+    /// client that treated this as "no records" would Replace an empty corpus — the exact
+    /// data loss the snapshot API exists to prevent.
+    #[error("the sync snapshot was not found (404) — it may have been replaced")]
+    SnapshotNotFound {
+        /// lever's fixed message for this status.
+        body: String,
+    },
+
+    /// **404** on `POST /v1/sync/snapshots`: the deployment does not have the snapshot
+    /// endpoint registered at all (chi answers 404 for an unregistered pattern). This is
+    /// a DIFFERENT fact from [`Self::SnapshotNotFound`]: there is no snapshot to look up,
+    /// the route itself is missing.
+    ///
+    /// ⚠ Replace must fail here with actionable upgrade guidance — "update your lever
+    /// deployment" — and NEVER fall back to a client-side cursor-0 replay, which lever
+    /// explicitly rejects because independent pull pages read a moving target.
+    #[error("this lever deployment does not serve the snapshot endpoint (404) — update lever to a version that has it")]
+    SnapshotUnsupported {
+        /// lever's fixed message for this status, or `""` when the 404 came from the
+        /// router rather than a handler.
+        body: String,
+    },
+
     /// A status this module has no variant for.
     ///
     /// It CARRIES THE STATUS rather than dropping it, because collapsing an unknown
@@ -672,7 +776,9 @@ impl LeverError {
             | Self::ValidatorRequired { body }
             | Self::TooLarge { body }
             | Self::NotificationFailed { body }
-            | Self::Unavailable { body } => Some(body.as_str()),
+            | Self::Unavailable { body }
+            | Self::SnapshotNotFound { body }
+            | Self::SnapshotUnsupported { body } => Some(body.as_str()),
         }
     }
 

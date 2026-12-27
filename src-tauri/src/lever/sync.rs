@@ -59,6 +59,7 @@ pub mod events;
 pub mod push;
 pub mod run;
 pub mod seal;
+pub mod snapshot;
 pub mod walk;
 
 use crate::lever::client::types::{LeverError, PushRecord};
@@ -133,3 +134,12 @@ pub(super) fn now_millis() -> i64 {
 #[cfg(test)]
 #[path = "sync_trigger_tests.rs"]
 mod sync_trigger_tests;
+
+// THE SNAPSHOT CLIENT AND STAGING LAYER'S TESTS (Task 3) LIVE IN `sync/tests/snapshot.rs`,
+// attached by the `#[path]` below — the same shape `seal.rs` and `engine.rs` use for
+// subjects that crossed the file-size gate. The subject is the one this file decides: a
+// complete, authentic, valid snapshot staged to temporary files, with every error path
+// leaving local state untouched.
+#[cfg(test)]
+#[path = "sync/tests/snapshot.rs"]
+mod snapshot_tests;

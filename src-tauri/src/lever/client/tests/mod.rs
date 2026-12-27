@@ -27,5 +27,6 @@
 
 mod control;
 mod http;
+mod snapshot;
 mod support;
 mod types;
