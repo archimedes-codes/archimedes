@@ -567,18 +567,7 @@ impl AcpSessionManager {
         } else if let Err(error) = request.db.clear_session_execution_dir(&request.session_id) {
             errors.push(format!("execution-directory rollback failed: {error}"));
         }
-        if let Err(rollback) = self
-            .restore_old(
-                &request.session_id,
-                old,
-                &request.spec,
-                &request.initial_model_id,
-                request.initial_thought_level.as_deref(),
-                &request.enabled_tools,
-                &request.db,
-            )
-            .await
-        {
+        if let Err(rollback) = self.restore_old(request, old).await {
             errors.push(format!("rollback failed: {rollback}"));
         }
         errors
@@ -593,31 +582,26 @@ impl AcpSessionManager {
 
     async fn restore_old(
         &self,
-        session_id: &str,
+        request: &AcpRestartRequest,
         old: &AcpSessionSnapshot,
-        spec: &AcpSpawnSpec,
-        initial_model_id: &str,
-        initial_thought_level: Option<&str>,
-        enabled_tools: &[String],
-        db: &Arc<Db>,
     ) -> Result<(), SessionError> {
         self.prepare_session_inner(
-            session_id,
+            &request.session_id,
             &old.identity_cwd,
             &old.execution_cwd,
-            spec,
-            initial_model_id,
-            initial_thought_level,
+            &request.spec,
+            &request.initial_model_id,
+            request.initial_thought_level.as_deref(),
             Some(old.external_session_id.as_str()),
             false,
-            enabled_tools,
+            &request.enabled_tools,
             Arc::clone(&old.sink),
-            Some(Arc::clone(db)),
+            Some(Arc::clone(&request.db)),
         )
         .await
         .map(|prepared| {
             let started = prepared.started.clone();
-            self.install_prepared(session_id, prepared);
+            self.install_prepared(&request.session_id, prepared);
             started
         })
         .map(|_| ())

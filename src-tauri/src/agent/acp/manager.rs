@@ -210,6 +210,12 @@ pub struct AcpSessionManager {
     pub(crate) next_instance_id: AtomicU64,
 }
 
+impl Default for AcpSessionManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AcpSessionManager {
     pub fn new() -> Self {
         Self::with_transition_guards(Arc::new(StdMutex::new(HashMap::new())))

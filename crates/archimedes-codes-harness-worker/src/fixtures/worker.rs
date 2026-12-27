@@ -664,14 +664,14 @@ fn emit_subagent_dispatch<W: Write>(
             // truthful canned value; a manager-level test that wants another
             // leg of the tri-state builds its own wire.
             name_resolution: AgentNameResolution::Matched,
-            launch: LaunchConfig {
+            launch: Box::new(LaunchConfig {
                 system_prompt: Some("be brief".to_string()),
                 model: None,
                 thinking: None,
                 frontmatter_thinking: None,
                 tools,
                 permission: None,
-            },
+            }),
             task: task.to_string(),
             model_key: model_key.to_string(),
         },

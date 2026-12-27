@@ -337,7 +337,7 @@ pub enum Outbound {
         /// `ARCHIMEDES_DEBUG`, which is why the self-exec pin above, not the
         /// log, is what keeps this consequence unpayable.
         name_resolution: crate::subagent::AgentNameResolution,
-        launch: crate::subagent::LaunchConfig,
+        launch: Box<crate::subagent::LaunchConfig>,
         task: String,
         model_key: String,
     },
@@ -1669,7 +1669,7 @@ mod tests {
             parent_enabled_tools: vec!["bash".to_string()],
             agent_name: "tester".to_string(),
             name_resolution: AgentNameResolution::Matched,
-            launch: LaunchConfig::default(),
+            launch: Box::new(LaunchConfig::default()),
             task: "do the thing".to_string(),
             model_key: "fake/m1".to_string(),
         };
@@ -1781,7 +1781,7 @@ mod tests {
                 parent_enabled_tools: vec!["bash".to_string()],
                 agent_name: "tester".to_string(),
                 name_resolution: AgentNameResolution::Matched,
-                launch: LaunchConfig::default(),
+                launch: Box::new(LaunchConfig::default()),
                 task: "do the thing".to_string(),
                 model_key: "fake/m1".to_string(),
             },

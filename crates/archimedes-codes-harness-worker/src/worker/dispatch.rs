@@ -75,7 +75,7 @@ impl SubagentDispatcher for IpcDispatcher {
             parent_enabled_tools,
             agent_name,
             name_resolution,
-            launch,
+            launch: Box::new(launch),
             task,
             model_key,
         });

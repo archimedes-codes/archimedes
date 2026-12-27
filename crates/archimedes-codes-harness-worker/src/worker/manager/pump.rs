@@ -201,7 +201,7 @@ pub(crate) async fn run_pump_loop(
                     state.clone(),
                     dead_bound,
                     session_id.clone(),
-                    wire,
+                    *wire,
                     SubagentOutcomeSink::Requester,
                     None,
                 );

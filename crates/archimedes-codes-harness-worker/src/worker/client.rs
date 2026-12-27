@@ -117,7 +117,9 @@ pub enum WorkerInboundEvent {
     InteractiveRequest { id: String, payload: Value },
     /// The `subagent` tool's dispatch frame (the Supervisor runs the
     /// subagent-dispatch flow — `WorkerManager::dispatch_subagent`).
-    SubagentDispatch(SubagentDispatchWire),
+    /// Boxed — the largest variant (keeps the enum small; serde is
+    /// transparent to the box).
+    SubagentDispatch(Box<SubagentDispatchWire>),
     /// The loop's `SubagentCancel` (a parent turn abort cancelled an
     /// in-flight dispatch — the Supervisor aborts + reaps the
     /// subagent Worker).
@@ -1181,7 +1183,7 @@ fn route_outbound(frame: Outbound) -> Option<WorkerInboundEvent> {
             launch,
             task,
             model_key,
-        } => WorkerInboundEvent::SubagentDispatch(SubagentDispatchWire {
+        } => WorkerInboundEvent::SubagentDispatch(Box::new(SubagentDispatchWire {
             id,
             parent_session_id,
             parent_cwd,
@@ -1189,10 +1191,10 @@ fn route_outbound(frame: Outbound) -> Option<WorkerInboundEvent> {
             parent_enabled_tools,
             agent_name,
             name_resolution,
-            launch,
+            launch: *launch,
             task,
             model_key,
-        }),
+        })),
         Outbound::SubagentCancel { id } => WorkerInboundEvent::SubagentCancel { id },
         Outbound::FetchRenderRequest { id, payload } => {
             WorkerInboundEvent::FetchRenderRequest { id, payload }

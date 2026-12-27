@@ -169,7 +169,7 @@ fn dispatch_wire_parent_execution_directory_round_trips_and_defaults() {
         parent_enabled_tools: wire.parent_enabled_tools.clone(),
         agent_name: wire.agent_name.clone(),
         name_resolution: wire.name_resolution,
-        launch: wire.launch.clone(),
+        launch: Box::new(wire.launch.clone()),
         task: wire.task.clone(),
         model_key: wire.model_key.clone(),
     };
