@@ -516,6 +516,47 @@ async fn stored_native_directory_change_persists_without_starting_a_worker() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn directory_change_is_refused_while_a_turn_is_active() {
+    let (_root, identity, execution) = fixture();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(RecSink { tx });
+    let (sm, _wm, db) = manager(_root.path(), &sink);
+
+    let info = sm.start_session(identity.clone(), &sink).await.unwrap();
+    wait_for_start(&mut rx, &identity).await;
+    drain(&mut rx);
+
+    let prompt_manager = sm.clone();
+    let prompt_session = info.session_id.clone();
+    let prompt = tokio::spawn(async move {
+        prompt_manager
+            .send_prompt(&prompt_session, "__slow__".to_string())
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let error = sm
+        .change_execution_directory(&info.session_id, &execution, true, &sink)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("cannot change execution directory during a turn"),
+        "{error}"
+    );
+    assert_eq!(db.session_execution_dir(&info.session_id).unwrap(), None);
+
+    sm.close_session(&info.session_id).await.unwrap();
+    let stop = tokio::time::timeout(Duration::from_secs(5), prompt)
+        .await
+        .expect("the active prompt settles after close")
+        .expect("the prompt task")
+        .expect("the close resolves the prompt");
+    assert_eq!(stop, archimedes_lib::agent::StopReason::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn narrowed_tenant_directory_change_is_refused_before_restart() {
     let (_root, identity, execution) = fixture();
     let (tx, _rx) = mpsc::unbounded_channel();

@@ -2171,11 +2171,9 @@ impl SessionManager {
         text: String,
         images: Vec<ImagePayload>,
     ) -> Result<StopReason, SessionError> {
-        // The per-session transition guard, held for the WHOLE prompt:
-        // a directory change (or close / rewind) cannot interleave with
-        // an in-flight turn.
-        let guard = self.transition_guard(session_id);
-        let _transition = guard.lock().await;
+        // The per-session transition guard, held for prompt setup/dispatch and
+        // released before settlement so close can cancel this turn.
+        let _transition = self.transition_guard(session_id).lock_owned().await;
         if let Some(stop) = self
             .try_send_prompt_external(session_id, &text, &images)
             .await?
@@ -2408,6 +2406,10 @@ impl SessionManager {
                 other => return Err(other),
             }
         }
+
+        // Release the transition guard before awaiting settlement so close can
+        // cancel this owned turn without waiting for the Worker to finish.
+        drop(_transition);
 
         // Await the turn (unbounded — the turn can block on a user-paced permission
         // prompt). The Worker's `agent_settled` (the `Event(RpcEvent)` bookkeeping)
