@@ -13,25 +13,30 @@ pub(crate) fn execution_root(env: &StartEnv) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::execution_root;
+    use crate::worker::core::WorkerCore;
+    use crate::worker::protocol::{Inbound, Outbound};
     use crate::worker_types::{StartEnv, StartMode};
     use archimedes_codes_harness_core::catalog::{Model, ModelCatalog};
+    use archimedes_codes_harness_core::test_support::ScratchDir;
+    use archimedes_codes_harness_mcp::NoOpenRequester;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
-    fn env() -> StartEnv {
-        let model = Model {
+    fn model() -> Model {
+        Model {
             id: "m1".to_string(),
             provider: "fake".to_string(),
             base_url: "http://fake/v1".to_string(),
             api_key: "k".to_string(),
             context_window: 100_000,
-            max_output_tokens: None,
-            cost_per_mtok_in: 0.0,
-            cost_per_mtok_out: 0.0,
             supports_tools: true,
-            supports_thinking: false,
-            thinking_levels: Vec::new(),
             api: Some("openai-completions".to_string()),
-        };
+            ..Default::default()
+        }
+    }
+
+    fn env() -> StartEnv {
+        let model = model();
         StartEnv::from_parts(
             "s1".to_string(),
             "/identity".to_string(),
@@ -59,5 +64,63 @@ mod tests {
         let env = env.with_execution_cwd(Some("/execution".to_string()));
         assert_eq!(execution_root(&env), PathBuf::from("/execution"));
         assert_eq!(env.cwd, "/identity");
+    }
+
+    #[tokio::test]
+    async fn production_default_build_loop_uses_execution_root_in_the_start_prompt() {
+        let identity = ScratchDir::in_env_temp("execution-identity-", "identity");
+        let execution = ScratchDir::in_env_temp("execution-root-", "execution");
+        let env = StartEnv::from_parts(
+            "s1".to_string(),
+            identity.path().display().to_string(),
+            StartMode::Fresh,
+            None,
+            model(),
+            ModelCatalog {
+                models: vec![model()],
+                ..Default::default()
+            },
+            None,
+            true,
+            None,
+            "/config".to_string(),
+            true,
+            None,
+            None,
+        )
+        .with_execution_cwd(Some(execution.path().display().to_string()));
+
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (mut core, _in_tx) = WorkerCore::new(out_tx, Arc::new(NoOpenRequester));
+        core.handle(Inbound::from(&env)).await;
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let prompt = loop {
+            let frame = tokio::time::timeout_at(deadline, out_rx.recv())
+                .await
+                .expect("the production start prompt arrives")
+                .expect("the outbound channel remains open");
+            if let Outbound::TranscriptInsert {
+                seq: 0,
+                role,
+                content_json,
+                ..
+            } = frame
+            {
+                if role == "system" {
+                    break content_json;
+                }
+            }
+        };
+        let prompt: serde_json::Value = serde_json::from_str(&prompt).expect("transcript JSON");
+        let prompt = prompt["content"].as_str().expect("system text content");
+        assert!(
+            prompt.contains(&format!("<cwd>\n{}\n</cwd>", execution.path().display())),
+            "the real default_build_loop prompt uses execution cwd: {prompt}"
+        );
+        assert!(
+            !prompt.contains(&format!("<cwd>\n{}\n</cwd>", identity.path().display())),
+            "identity cwd does not replace execution cwd in the prompt: {prompt}"
+        );
     }
 }

@@ -24,8 +24,6 @@ pub mod client;
 pub mod core;
 pub mod dispatch;
 pub(crate) mod execution;
-#[cfg(test)]
-mod execution_tests;
 /// (ADR 0102 / issue #183 F2) The generic host-tool requester — the twin of the
 /// `task_store` module that carries NO tool vocabulary. F2 added this one and left
 /// that one standing; F3 deleted `task_store`, so this is now the only requester
