@@ -7,6 +7,7 @@ mod param_rejection;
 mod policy_gate;
 mod provider_switch;
 mod race_config_update;
+mod resume_directory;
 mod retry_budget;
 mod saved_outputs;
 mod settle_diagnostics;

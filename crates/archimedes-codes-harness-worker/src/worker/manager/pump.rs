@@ -14,17 +14,53 @@ use super::subagent_flow::{
 /// The read-loop pump (the `events()` consumer — the `on_event` /
 /// `on_crash` routing; the `is_subagent` flag threaded; the
 /// `dead_bound` for the `SubagentDispatch` it runs).
+///
+/// `generation` is the incarnation-qualified retirement token: before
+/// EVERY delivery (the `on_event` call, the subagent capture feed, the
+/// `SubagentDispatch` / `SubagentCancel` handling, and the `Exited`
+/// crash classification) the pump checks that its generation still
+/// matches the session's current entry / drive. A mismatch means the
+/// Worker was replaced (a native execution-directory restart) or the
+/// entry was detached — the pump retires silently and delivers
+/// NOTHING, not even a trailing frame. This is the concrete seam that
+/// guarantees no old pump can deliver `on_event` / `on_crash` after a
+/// replacement attached; clearing the live registry row alone cannot
+/// do that, because a detached Worker's read task can still broadcast.
 pub(crate) fn start_pump(
     state: Arc<ManagerState>,
     dead_bound: Duration,
     session_id: String,
     is_subagent: bool,
     handle: WorkerHandle,
-) {
+    generation: u64,
+) -> tokio::task::JoinHandle<()> {
+    let rx = handle.events();
+    start_pump_with_receiver(
+        state,
+        dead_bound,
+        session_id,
+        is_subagent,
+        handle,
+        rx,
+        generation,
+    )
+}
+
+/// Start a pump with an already-subscribed receiver. `attach` uses this to
+/// subscribe before `send_start` (so no Start frame is lost) while delaying
+/// delivery until the start frame has been accepted.
+pub(crate) fn start_pump_with_receiver(
+    state: Arc<ManagerState>,
+    dead_bound: Duration,
+    session_id: String,
+    is_subagent: bool,
+    handle: WorkerHandle,
+    rx: tokio::sync::broadcast::Receiver<WorkerInboundEvent>,
+    generation: u64,
+) -> tokio::task::JoinHandle<()> {
     // The pump owns the sole ACTIVE receiver (a clone — the handle's
     // stored receiver is idle, so every frame routes to the polled
     // clone).
-    let rx = handle.events();
     // The DEAD child's pid, read HERE rather than at the fire site below:
     // `Child::id()` answers `None` once the child is reaped — exactly the
     // state a crash leaves — so the only value that can still attribute the
@@ -39,7 +75,8 @@ pub(crate) fn start_pump(
         is_subagent,
         rx,
         pid,
-    ));
+        generation,
+    ))
 }
 
 /// The main pump loop consuming events from the worker's broadcast receiver.
@@ -50,6 +87,7 @@ pub(crate) async fn run_pump_loop(
     is_subagent: bool,
     mut rx: tokio::sync::broadcast::Receiver<WorkerInboundEvent>,
     pid: Option<u32>,
+    generation: u64,
 ) {
     loop {
         let result = rx.recv().await;
@@ -82,6 +120,13 @@ pub(crate) async fn run_pump_loop(
                 Ok(_) => unreachable!("the `let-else` excluded `Ok`"),
             }
         };
+        // The incarnation-qualified retirement check: if this pump's
+        // generation no longer matches the session's current entry /
+        // drive, the Worker was replaced or detached — retire NOW,
+        // before delivering anything (not even the `Exited` frame).
+        if !state.pump_is_current(&session_id, is_subagent, generation) {
+            break;
+        }
         // (a) The router sees EVERY variant (including `Exited`).
         // A subagent's frames are delivered under the PARENT
         // session's id (the subagent's UI belongs to the parent's
@@ -156,7 +201,7 @@ pub(crate) async fn run_pump_loop(
                     state.clone(),
                     dead_bound,
                     session_id.clone(),
-                    wire,
+                    *wire,
                     SubagentOutcomeSink::Requester,
                     None,
                 );
@@ -188,7 +233,7 @@ pub(crate) async fn run_pump_loop(
                 // let the drive's teardown remove the `drives` entry in
                 // between, and a genuinely crashed child would then read as
                 // an EXPECTED exit and lose its `on_crash`.
-                let crashed = unexpected_exit(&state, &session_id);
+                let crashed = unexpected_exit(&state, &session_id, is_subagent, generation);
                 // The PUMP-FIRED exit signal (ADR 0055 review, thread 3):
                 // publish the code through the drive's `exit` watch once
                 // every frame the child wrote has ALREADY been fed (the

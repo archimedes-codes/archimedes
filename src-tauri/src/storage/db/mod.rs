@@ -1522,6 +1522,11 @@ mod chat_sessions;
 // of those verbs ask, and its only caller is `tasks.rs`'s `move_task`.
 mod edges;
 mod errors;
+// The execution-directory side table (`session_execution_dirs`) is its own
+// production sibling: space identity (`sessions.cwd`) and execution directory are
+// different values, and the override lives in its own table keyed by session id
+// so no directory change can rewrite the identity row.
+mod execution_dirs;
 mod external_harness;
 // The Lever sync CURSOR is its own subject: the `lever_sync_state` table's two
 // verbs, and the ONE page bound the six corpus read-alls share. Its own file rather

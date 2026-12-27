@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::harness::catalog::Model;
-use crate::harness::dispatch::SubagentDispatcher;
+use crate::harness::dispatch::{ParentDirectories, SubagentDispatcher};
 use crate::harness::ModelKey;
 use crate::subagent::{AgentNameResolution, LaunchConfig, SubagentCancel, SubagentOutcome};
 use crate::worker::protocol::Outbound;
@@ -48,7 +48,7 @@ impl SubagentDispatcher for IpcDispatcher {
     fn dispatch(
         &self,
         parent_session_id: &str,
-        parent_cwd: &std::path::Path,
+        directories: ParentDirectories<'_>,
         parent_model: &Model,
         parent_enabled_tools: Vec<String>,
         agent_name: String,
@@ -70,11 +70,12 @@ impl SubagentDispatcher for IpcDispatcher {
         let _ = self.outbound.send(Outbound::SubagentDispatch {
             id: id.clone(),
             parent_session_id: parent_session_id.to_string(),
-            parent_cwd: parent_cwd.display().to_string(),
+            parent_cwd: directories.identity.display().to_string(),
+            parent_execution_cwd: Some(directories.execution.display().to_string()),
             parent_enabled_tools,
             agent_name,
             name_resolution,
-            launch,
+            launch: Box::new(launch),
             task,
             model_key,
         });
@@ -162,7 +163,10 @@ mod tests {
         let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
         let (outcome_rx, _cancel) = dispatcher.dispatch(
             "s1",
-            std::path::Path::new("/tmp/space"),
+            ParentDirectories {
+                identity: std::path::Path::new("/tmp/space"),
+                execution: std::path::Path::new("/tmp/execution"),
+            },
             &test_model(),
             vec!["bash".to_string()],
             "tester".to_string(),
@@ -179,6 +183,7 @@ mod tests {
                 id,
                 parent_session_id,
                 parent_cwd,
+                parent_execution_cwd,
                 parent_enabled_tools,
                 agent_name,
                 name_resolution,
@@ -188,6 +193,7 @@ mod tests {
             } => {
                 assert_eq!(parent_session_id, "s1");
                 assert_eq!(parent_cwd, "/tmp/space");
+                assert_eq!(parent_execution_cwd.as_deref(), Some("/tmp/execution"));
                 assert_eq!(parent_enabled_tools, vec!["bash".to_string()]);
                 assert_eq!(agent_name, "tester");
                 assert_eq!(
@@ -247,7 +253,10 @@ mod tests {
         let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
         let (outcome_rx, cancel) = dispatcher.dispatch(
             "s1",
-            std::path::Path::new("/tmp/space"),
+            ParentDirectories {
+                identity: std::path::Path::new("/tmp/space"),
+                execution: std::path::Path::new("/tmp/execution"),
+            },
             &test_model(),
             Vec::new(),
             "a".to_string(),

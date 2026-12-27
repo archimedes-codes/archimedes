@@ -316,6 +316,9 @@ export const useQueuedPrompts = create<QueuedPromptsState>((set, get) => ({
     for (const prompt of get().bySession[sessionId] ?? []) {
       for (const attachment of prompt.attachments) releaseAttachment(attachment);
     }
+    // A DELETE has no `onSessionClosed` to fan out through, so the queue is
+    // dropped here. The accepted execution directory is retired separately by
+    // the delete action; closing or merely clearing a queue must not lose it.
     set((state) => {
       if (!state.bySession[sessionId]) return state;
       const bySession = { ...state.bySession };

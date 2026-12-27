@@ -634,6 +634,10 @@ pub(crate) struct SubagentDrive {
     pub(crate) capture: Arc<SubagentCapture>,
     pub(crate) handle: Option<WorkerHandle>,
     pub(crate) reaping: bool,
+    /// The pump-generation token this drive's pump carries (see
+    /// [`WorkerEntry::pump_generation`]): a pump whose generation no
+    /// longer matches is retired before it delivers any frame.
+    pub(crate) pump_generation: u64,
 }
 
 /// Feed the subagent's `SubagentCapture` AND its `SubagentLiveness` (the
@@ -926,6 +930,12 @@ pub(crate) fn dispatch_subagent(
         // `clone()` on the `Box` clones the block, which is what we want here).
         wire.launch.permission.as_deref().cloned(),
     );
+    let child_execution = wire
+        .parent_execution_cwd
+        .clone()
+        .or_else(|| parent_env.execution_cwd.clone())
+        .unwrap_or_else(|| parent_env.cwd.clone());
+    let env = env.with_execution_cwd(Some(child_execution));
     // (Fulcrum T3) The child inherits the PARENT's five packaged desktop-config
     // fields. THIS line is ADR 0023's live property on the child path: a
     // `config-update` push refreshes the parent's stored env in the registry,
@@ -1034,6 +1044,7 @@ pub(crate) fn dispatch_subagent(
         open_gates: Default::default(),
     });
     let capture = Arc::new(SubagentCapture::new());
+    let pump_generation = state.mint_pump_generation();
     {
         let mut drives = state.drives.lock().unwrap_or_else(|p| p.into_inner());
         drives.insert(
@@ -1048,6 +1059,7 @@ pub(crate) fn dispatch_subagent(
                 capture: capture.clone(),
                 handle: None,
                 reaping: false,
+                pump_generation,
             },
         );
     }
@@ -1081,6 +1093,7 @@ pub(crate) fn dispatch_subagent(
                     child_id.clone(),
                     true,
                     handle.clone(),
+                    pump_generation,
                 );
                 drive_subagent(
                     &state,
@@ -2470,6 +2483,7 @@ mod rollup_tests {
             id: "d1".to_string(),
             parent_session_id: "parent-1".to_string(),
             parent_cwd: "/tmp".to_string(),
+            parent_execution_cwd: Some("/tmp/execution".to_string()),
             parent_enabled_tools: Vec::new(),
             agent_name: "tester".to_string(),
             name_resolution: crate::subagent::AgentNameResolution::Matched,

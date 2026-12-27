@@ -308,6 +308,8 @@ pub enum Outbound {
         id: String,
         parent_session_id: String,
         parent_cwd: String,
+        #[serde(default)]
+        parent_execution_cwd: Option<String>,
         parent_enabled_tools: Vec<String>,
         agent_name: String,
         /// (issue #47) `resolve_launch`'s report on `agent_name` (computed
@@ -335,7 +337,7 @@ pub enum Outbound {
         /// `ARCHIMEDES_DEBUG`, which is why the self-exec pin above, not the
         /// log, is what keeps this consequence unpayable.
         name_resolution: crate::subagent::AgentNameResolution,
-        launch: crate::subagent::LaunchConfig,
+        launch: Box<crate::subagent::LaunchConfig>,
         task: String,
         model_key: String,
     },
@@ -780,6 +782,7 @@ mod tests {
                     "properties": { "note": { "type": "string" } },
                 }),
             }],
+            execution_cwd: Some("/tmp/execution".to_string()),
         }))
     }
 
@@ -1662,10 +1665,11 @@ mod tests {
             id: "sub1".to_string(),
             parent_session_id: "s1".to_string(),
             parent_cwd: "/tmp/space".to_string(),
+            parent_execution_cwd: Some("/tmp/execution".to_string()),
             parent_enabled_tools: vec!["bash".to_string()],
             agent_name: "tester".to_string(),
             name_resolution: AgentNameResolution::Matched,
-            launch: LaunchConfig::default(),
+            launch: Box::new(LaunchConfig::default()),
             task: "do the thing".to_string(),
             model_key: "fake/m1".to_string(),
         };
@@ -1773,10 +1777,11 @@ mod tests {
                 id: "sub1".to_string(),
                 parent_session_id: "s1".to_string(),
                 parent_cwd: "/tmp/space".to_string(),
+                parent_execution_cwd: Some("/tmp/execution".to_string()),
                 parent_enabled_tools: vec!["bash".to_string()],
                 agent_name: "tester".to_string(),
                 name_resolution: AgentNameResolution::Matched,
-                launch: LaunchConfig::default(),
+                launch: Box::new(LaunchConfig::default()),
                 task: "do the thing".to_string(),
                 model_key: "fake/m1".to_string(),
             },

@@ -306,5 +306,6 @@ pub(super) fn backfill_spaces_from_sessions(conn: &Connection) -> Result<(), DbE
 pub(super) fn init_standalone_schemas(conn: &Connection) -> Result<(), DbError> {
     super::remote_task_sessions::init_schema(conn)?;
     super::workflow_v2::init_schema(conn)?;
-    super::lever_dirty::init_schema(conn)
+    super::lever_dirty::init_schema(conn)?;
+    super::execution_dirs::init_schema(conn)
 }

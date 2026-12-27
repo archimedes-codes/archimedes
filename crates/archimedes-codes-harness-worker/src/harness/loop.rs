@@ -635,6 +635,7 @@ impl PermissionContext {
 pub struct AgentLoop {
     pub session_id: String,
     pub space_cwd: PathBuf,
+    identity_cwd: PathBuf,
     pub model: Model,
     pub provider: Box<dyn Provider>,
     pub catalog: ModelCatalog,
@@ -860,6 +861,12 @@ pub struct AgentLoop {
 }
 
 impl AgentLoop {
+    /// Set the identity directory separately from the execution `space_cwd`.
+    /// Called by the Worker start path without widening `AgentLoop::new`.
+    pub(crate) fn set_identity_cwd(&mut self, identity: PathBuf) {
+        self.identity_cwd = identity;
+    }
+
     // 23 args (22 through T3, +1 for S5a's injected `open_requester`) — kept;
     // > default threshold 7 (no clippy.toml). A LoopParams
     // collapse is out of F6's scope (the commit is the type pair, not the lint
@@ -952,7 +959,8 @@ impl AgentLoop {
         );
         Self {
             session_id,
-            space_cwd,
+            space_cwd: space_cwd.clone(),
+            identity_cwd: space_cwd,
             model,
             provider,
             catalog,

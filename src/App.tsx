@@ -7,6 +7,7 @@ import {
   listenSessionClosed,
   listenSessionStalled,
   listenSessionTitled,
+  listenSessionExecutionDirectory,
   listenSessionUpdate,
   listenSubagentClosed,
   listenSubagentSessionStarted,
@@ -78,11 +79,54 @@ import NewSpaceDialog from "./components/NewSpaceDialog";
 import NewSessionErrorBanner from "./components/NewSessionErrorBanner";
 import BootErrorBanner from "./components/BootErrorBanner";
 import { useActiveSpaceCwd } from "./hooks/useActiveSpaceCwd";
+import {
+  acceptExecutionDirectory,
+  ExecutionDirectoryContext,
+  type AcceptedExecutionDirectories,
+} from "./store/executionDirectory";
+import {
+  evictedSubagentIds,
+  removeAcceptedExecutionDirectories,
+  retireAcceptedExecutionDirectories,
+  subscribeAcceptedExecutionDirectoryRetirement,
+} from "./store/executionDirectoryCleanup";
+import ChangeExecutionDirectoryDialog from "./components/ChangeExecutionDirectoryDialog";
+import { getSessionExecutionDirectory } from "./lib/tauri";
 import { useSessionTitleRecovery } from "./hooks/useSessionTitleRecovery";
 import { useWindowMaximized } from "./hooks/useWindowMaximized";
 import type { AppView } from "./lib/appView";
 
 function App() {
+  const [acceptedExecutionDirectories, setAcceptedExecutionDirectories] =
+    useState<AcceptedExecutionDirectories>({});
+  const [executionDirectorySessionId, setExecutionDirectorySessionId] =
+    useState<string | null>(null);
+  const activeSessionId = useSessions((s) => s.activeSessionId);
+  const acceptedSessionIds = useRef(new Set<string>());
+
+  useEffect(() => {
+    return subscribeAcceptedExecutionDirectoryRetirement((sessionIds) => {
+      for (const sessionId of sessionIds) acceptedSessionIds.current.delete(sessionId);
+      setAcceptedExecutionDirectories((current) =>
+        removeAcceptedExecutionDirectories(current, sessionIds),
+      );
+      setExecutionDirectorySessionId((current) =>
+        current && sessionIds.includes(current) ? null : current,
+      );
+    });
+  }, []);
+
+  useEffect(() => {
+    let previous = useSubagents.getState().entries;
+    return useSubagents.subscribe((state) => {
+      const evicted = evictedSubagentIds(previous, state.entries);
+      previous = state.entries;
+      if (evicted.length > 0) {
+        retireAcceptedExecutionDirectories(evicted);
+      }
+    });
+  }, []);
+
   // The remote target's SSE stream dropped (`remote-target-disconnected`, Task
   // 5): the notice the listener effect above records, rendered as a banner at
   // this root so it survives every view. `null` while no drop has been
@@ -208,6 +252,14 @@ function App() {
               });
             }
           });
+      }),
+    );
+    unlistenPromises.push(
+      listenSessionExecutionDirectory((payload) => {
+        acceptedSessionIds.current.add(payload.sessionId);
+        setAcceptedExecutionDirectories((current) =>
+          acceptExecutionDirectory(current, payload),
+        );
       }),
     );
     unlistenPromises.push(
@@ -581,6 +633,9 @@ function App() {
   useEffect(() => {
     if (switchNonce !== previousSwitchNonce.current) {
       previousSwitchNonce.current = switchNonce;
+      acceptedSessionIds.current.clear();
+      setAcceptedExecutionDirectories({});
+      setExecutionDirectorySessionId(null);
       setRemoteDropNotice((notice) =>
         notice !== null && notice.switchNonce < switchNonce ? null : notice,
       );
@@ -592,6 +647,29 @@ function App() {
       );
     }
   }, [switchNonce]);
+  useEffect(() => {
+    if (!activeSessionId || acceptedSessionIds.current.has(activeSessionId)) return;
+    const generation = currentTargetGeneration();
+    let cancelled = false;
+    void getSessionExecutionDirectory(activeSessionId)
+      .then((result) => {
+        if (
+          !cancelled &&
+          generation === currentTargetGeneration() &&
+          result &&
+          !acceptedSessionIds.current.has(activeSessionId)
+        ) {
+          acceptedSessionIds.current.add(activeSessionId);
+          setAcceptedExecutionDirectories((current) =>
+            acceptExecutionDirectory(current, result),
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSessionId, switchNonce]);
   const mode = useAppMode((s) => s.mode);
   const setMode = useAppMode((s) => s.setMode);
   const applyLaunchMode = useAppMode((s) => s.applyLaunchMode);
@@ -987,7 +1065,8 @@ function App() {
             paths, and shadowing it is the fix. This provider stays outside the
             ternary for the subagent reasons above; the override belongs to the
             surface that knows its own folder. */}
-        <SpaceCwdProvider cwd={spaceCwd}>
+        <ExecutionDirectoryContext.Provider value={acceptedExecutionDirectories}>
+          <SpaceCwdProvider cwd={spaceCwd}>
           {onboardingOpen ? (
             <OnboardingFlow onFinish={() => setView("workspace")} />
           ) : (
@@ -1148,7 +1227,22 @@ function App() {
                 {!hasSelectedSubagent && <ChatStream />}
                 <SubagentDetailHost />
               </div>
-              <SidePane />
+              <SidePane
+                headerActions={
+                  activeSessionId ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        setExecutionDirectorySessionId(activeSessionId)
+                      }
+                    >
+                      Change execution directory
+                    </Button>
+                  ) : undefined
+                }
+              />
             </>
           )}
             </>
@@ -1204,7 +1298,20 @@ function App() {
           {newSpaceDialogOpen && (
             <NewSpaceDialog onClose={() => setNewSpaceDialogOpen(false)} />
           )}
-        </SpaceCwdProvider>
+          {executionDirectorySessionId && (
+            <ChangeExecutionDirectoryDialog
+              sessionId={executionDirectorySessionId}
+              onAccepted={(result) => {
+                acceptedSessionIds.current.add(result.sessionId);
+                setAcceptedExecutionDirectories((current) =>
+                  acceptExecutionDirectory(current, result),
+                );
+              }}
+              onClose={() => setExecutionDirectorySessionId(null)}
+            />
+          )}
+          </SpaceCwdProvider>
+        </ExecutionDirectoryContext.Provider>
       </div>
     </div>
   );

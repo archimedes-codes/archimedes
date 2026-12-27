@@ -250,7 +250,10 @@ fn dispatch(
     let sink: Arc<dyn EventSink> = Arc::new(CollectorSink::new().0);
     manager.dispatch_native(
         "p1",
-        std::path::Path::new("/tmp/space"),
+        archimedes_codes_harness::harness::dispatch::ParentDirectories {
+            identity: std::path::Path::new("/tmp/space"),
+            execution: std::path::Path::new("/tmp/space"),
+        },
         parent_model,
         parent_enabled_tools,
         "tester".to_string(),
@@ -943,7 +946,10 @@ async fn in_process_dispatcher_resolves_the_oneshot() {
     let cwd = std::env::temp_dir();
     let (rx, cancel) = dispatcher.dispatch(
         "parent-1",
-        &cwd,
+        archimedes_codes_harness::harness::dispatch::ParentDirectories {
+            identity: &cwd,
+            execution: &cwd,
+        },
         &test_model("m1", Vec::new()),
         Vec::new(),
         "tester".to_string(),

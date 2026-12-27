@@ -35,7 +35,7 @@ pub trait SubagentDispatcher: Send + Sync {
     fn dispatch(
         &self,
         parent_session_id: &str,
-        parent_cwd: &std::path::Path,
+        directories: ParentDirectories<'_>,
         parent_model: &Model,
         parent_enabled_tools: Vec<String>,
         agent_name: String,
@@ -65,7 +65,7 @@ impl SubagentDispatcher for InProcessDispatcher {
     fn dispatch(
         &self,
         parent_session_id: &str,
-        parent_cwd: &std::path::Path,
+        directories: ParentDirectories<'_>,
         parent_model: &Model,
         parent_enabled_tools: Vec<String>,
         agent_name: String,
@@ -79,7 +79,7 @@ impl SubagentDispatcher for InProcessDispatcher {
     ) {
         self.0.dispatch_native(
             parent_session_id,
-            parent_cwd,
+            directories,
             parent_model,
             parent_enabled_tools,
             agent_name,
@@ -139,7 +139,7 @@ impl SubagentDispatcher for MockDispatcher {
     fn dispatch(
         &self,
         _parent_session_id: &str,
-        _parent_cwd: &std::path::Path,
+        _directories: ParentDirectories<'_>,
         _parent_model: &Model,
         _parent_enabled_tools: Vec<String>,
         _agent_name: String,
@@ -193,12 +193,18 @@ pub(crate) fn is_enabled_subagent_call(enabled_tools: Option<&[String]>, tc: &To
     is_subagent_call(&tc.name) && is_tool_enabled(enabled_tools, &tc.name)
 }
 
+#[derive(Clone, Copy)]
+pub struct ParentDirectories<'a> {
+    pub identity: &'a std::path::Path,
+    pub execution: &'a std::path::Path,
+}
+
 /// The parent-session values a subagent dispatch needs (the `AgentLoop`
 /// fields the flow reads, passed explicitly so `dispatch.rs` stays free of
 /// `AgentLoop`).
 pub(crate) struct SubagentParent<'a> {
     pub session_id: &'a str,
-    pub space_cwd: &'a std::path::Path,
+    pub directories: ParentDirectories<'a>,
     pub model: &'a Model,
     pub enabled_tools: Option<&'a [String]>,
     pub sink: &'a Arc<dyn EventSink>,
@@ -390,7 +396,7 @@ pub(crate) async fn dispatch_subagent_with_close(
         &agent_name,
         parent.catalog,
         parent.agent_overrides,
-        parent.space_cwd,
+        parent.directories.identity,
         &parent.host_tool_names,
         parent.enabled_tools,
     );
@@ -425,7 +431,7 @@ pub(crate) async fn dispatch_subagent_with_close(
     }
     let (dispatch_rx, cancel) = dispatcher.dispatch(
         parent.session_id,
-        parent.space_cwd,
+        parent.directories,
         parent.model,
         parent.enabled_tools.map(|v| v.to_vec()).unwrap_or_default(),
         agent_name,
@@ -649,7 +655,10 @@ mod tests {
             Some(&dispatcher),
             &SubagentParent {
                 session_id: "p1",
-                space_cwd: std::path::Path::new("/tmp/space"),
+                directories: ParentDirectories {
+                    identity: std::path::Path::new("/tmp/space"),
+                    execution: std::path::Path::new("/tmp/space"),
+                },
                 model: &model,
                 enabled_tools: None,
                 sink: &sink,
@@ -722,7 +731,10 @@ mod tests {
             Some(&dispatcher),
             &SubagentParent {
                 session_id: "p1",
-                space_cwd: std::path::Path::new("/tmp/space"),
+                directories: ParentDirectories {
+                    identity: std::path::Path::new("/tmp/space"),
+                    execution: std::path::Path::new("/tmp/space"),
+                },
                 model: &model,
                 enabled_tools: None,
                 sink: &sink,
@@ -768,7 +780,10 @@ mod tests {
             Some(&dispatcher),
             &SubagentParent {
                 session_id: "p1",
-                space_cwd: std::path::Path::new("/tmp/space"),
+                directories: ParentDirectories {
+                    identity: std::path::Path::new("/tmp/space"),
+                    execution: std::path::Path::new("/tmp/space"),
+                },
                 model: &model,
                 enabled_tools: None,
                 sink: &sink,
@@ -806,7 +821,10 @@ mod tests {
 
         let (dispatch_rx, cancel) = dispatcher.dispatch(
             "s1",
-            std::path::Path::new("/tmp"),
+            ParentDirectories {
+                identity: std::path::Path::new("/tmp"),
+                execution: std::path::Path::new("/tmp"),
+            },
             &test_model(),
             Vec::new(),
             "a".to_string(),
@@ -848,7 +866,10 @@ mod tests {
         let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
         let (rx, cancel) = dispatcher.dispatch(
             "s1",
-            std::path::Path::new("/tmp"),
+            ParentDirectories {
+                identity: std::path::Path::new("/tmp"),
+                execution: std::path::Path::new("/tmp"),
+            },
             &test_model(),
             Vec::new(),
             "a".to_string(),
@@ -949,7 +970,10 @@ mod tests {
             Some(&dispatcher),
             &SubagentParent {
                 session_id: "p1",
-                space_cwd: space.path(),
+                directories: ParentDirectories {
+                    identity: space.path(),
+                    execution: space.path(),
+                },
                 model: &model,
                 // The app's Settings have `read` switched OFF — the verb the
                 // definition's `tools:` list asks for.

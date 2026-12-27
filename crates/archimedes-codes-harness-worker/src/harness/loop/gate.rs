@@ -330,7 +330,7 @@ impl AgentLoop {
     fn space_trusted(&self) -> bool {
         self.trust
             .as_ref()
-            .map(|t| t.is_trusted(&self.space_cwd))
+            .map(|t| t.is_trusted(&self.identity_cwd))
             .unwrap_or(false)
     }
 
@@ -678,7 +678,7 @@ impl AgentLoop {
             &self.sink,
             &self.pending_permissions,
             self.trust.as_deref(),
-            &self.space_cwd,
+            &self.identity_cwd,
             turn,
             options,
         )

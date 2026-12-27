@@ -555,6 +555,19 @@ pub struct RemoteController {
     pending_disconnect: Arc<Mutex<Option<String>>>,
 }
 
+/// The raw response from a controller request. The status is retained so a
+/// command can map an unknown remote session without parsing error prose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteControllerResponse {
+    pub status: reqwest::StatusCode,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteControllerError {
+    Transport { message: String },
+}
+
 impl RemoteController {
     /// Connect to `target`: dial the candidate `lan_addrs` in preference
     /// order, open `GET /remote/v1/events`, and return the controller plus
@@ -741,6 +754,74 @@ impl RemoteController {
                 "reason": reason,
             }),
         );
+    }
+
+    /// A bounded request that retains the HTTP status and raw body. Used by
+    /// execution-directory proxies, which need typed unknown-session errors.
+    pub async fn execution_request(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<RemoteControllerResponse, RemoteControllerError> {
+        let client = super::pinned_client::build_pinned_client(
+            self.summary
+                .tls_pin
+                .clone()
+                .ok_or_else(|| RemoteControllerError::Transport {
+                    message: "remote: target has no TLS SPKI pin".to_string(),
+                })?,
+            CANDIDATE_CONNECT_TIMEOUT,
+            Some(Duration::from_secs(30)),
+        )
+        .map_err(|message| RemoteControllerError::Transport { message })?;
+        self.request_with_client(&client, method, path, body).await
+    }
+
+    /// A long-running request that retains status and body. Git probes may run
+    /// repository commands and therefore do not use the finite request bound.
+    pub async fn post_json_long_response(
+        &self,
+        path: &str,
+        body: &Value,
+    ) -> Result<RemoteControllerResponse, RemoteControllerError> {
+        self.request_with_client(&self.long_client, reqwest::Method::POST, path, Some(body))
+            .await
+    }
+
+    async fn request_with_client(
+        &self,
+        client: &reqwest::Client,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<RemoteControllerResponse, RemoteControllerError> {
+        let url = self
+            .base_url
+            .join(path)
+            .map_err(|error| RemoteControllerError::Transport {
+                message: format!("remote: bad path {path}: {error}"),
+            })?;
+        let mut request = client
+            .request(method.clone(), url)
+            .header("Authorization", format!("Bearer {}", self.token));
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|error| RemoteControllerError::Transport {
+                message: format!("remote: {method} {path} failed: {error}"),
+            })?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|error| RemoteControllerError::Transport {
+                message: format!("remote: {method} {path} body failed: {error}"),
+            })?;
+        Ok(RemoteControllerResponse { status, body: text })
     }
 
     /// A GET to a target route, returning the raw JSON body.

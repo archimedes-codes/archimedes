@@ -11,5 +11,6 @@ pub mod handoff;
 pub mod manager;
 pub mod mcp_bridge;
 pub mod protocol;
+pub(crate) mod restart;
 pub mod translate;
 pub mod usage;

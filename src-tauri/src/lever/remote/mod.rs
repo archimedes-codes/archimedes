@@ -57,6 +57,7 @@
 pub mod auth;
 pub mod controller;
 pub mod events;
+pub mod execution;
 pub mod lan_addrs;
 pub mod pending_requests;
 pub mod permission;

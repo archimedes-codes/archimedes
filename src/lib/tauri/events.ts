@@ -22,6 +22,7 @@ import type {
   PermissionRequestPayload,
   SessionClosedPayload,
   SessionTitledPayload,
+  SessionExecutionDirectoryPayload,
   SessionUpdatePayload,
   StalledPayload,
   SubagentClosedPayload,
@@ -87,6 +88,16 @@ export function listenSessionTitled(
 ): Promise<UnlistenFn> {
   return listen<SessionTitledPayload>(IPC_EVENTS.sessionTitled, (event) =>
     callback(event.payload),
+  );
+}
+
+
+export function listenSessionExecutionDirectory(
+  callback: (payload: SessionExecutionDirectoryPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<SessionExecutionDirectoryPayload>(
+    IPC_EVENTS.sessionExecutionDirectory,
+    (event) => callback(event.payload),
   );
 }
 

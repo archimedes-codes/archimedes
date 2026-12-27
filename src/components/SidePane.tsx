@@ -7,6 +7,7 @@ import type { Message } from "../lib/sessionTypes";
 import { taskBadgeOf } from "../lib/taskNumber";
 import type { SessionConfigOption } from "../lib/tauri";
 import { useSessions } from "../store/sessions";
+import { useAcceptedExecutionDirectory } from "../store/executionDirectory";
 import { useSidePane } from "../store/sidePane";
 import ChecklistPanel from "./ChecklistPanel";
 import { cn } from "./lib/utils";
@@ -250,6 +251,9 @@ export default function SidePane({
           ? basenameOfPath(activeCwd)
           : null;
 
+  const acceptedExecutionDirectory = useAcceptedExecutionDirectory(activeSessionId);
+  const executionCwd = acceptedExecutionDirectory?.cwd ?? activeCwd;
+
   if (!open) return null;
 
   return (
@@ -317,7 +321,7 @@ export default function SidePane({
           />
           {/* Git branch / worktree and working-tree diff summary (`+N -M`,
               staged, unstaged, untracked). Renders nothing outside a git repo. */}
-          <SidePaneGitSection cwd={activeCwd} sessionId={activeSessionId} />
+          <SidePaneGitSection cwd={executionCwd} sessionId={activeSessionId} />
           {/* The CALLER's own controls (a surface's `Save` / `Clear` pair, say),
               rendered BARE and after the cost line: the pane decides nothing about
               what they are or whether they apply — `undefined` (the default)

@@ -42,6 +42,7 @@ export const IPC_EVENTS = {
   sessionClosed: "session-closed",
   sessionStalled: "session-stalled",
   sessionTitled: "session-titled",
+  sessionExecutionDirectory: "session-execution-directory",
   permissionRequest: "permission-request",
   interactiveRequest: "interactive-request",
   interactiveRequestClose: "interactive-request-close",

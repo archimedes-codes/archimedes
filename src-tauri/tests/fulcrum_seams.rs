@@ -395,6 +395,7 @@ fn moved_wire_types_keep_every_existing_desktop_path_resolving() {
         id: "w1".to_string(),
         parent_session_id: "parent-1".to_string(),
         parent_cwd: "/tmp".to_string(),
+        parent_execution_cwd: Some("/tmp/execution".to_string()),
         parent_enabled_tools: vec!["read".to_string()],
         agent_name: "scout".to_string(),
         name_resolution: AgentNameResolution::Matched,

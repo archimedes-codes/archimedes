@@ -445,6 +445,8 @@ const TAURI_PUBLIC_API = [
   "FontSettings",
   "GitDiffStat",
   "GitSummary",
+  "SessionExecutionDirectoryResult",
+  "SessionExecutionDirectoryPayload",
   "SessionHandoffMode",
   "WorkflowEndpointKind",
   "WorkflowActionKind",
@@ -566,6 +568,7 @@ const TAURI_PUBLIC_API = [
   "listenSessionClosed",
   "listenSessionStalled",
   "listenSessionTitled",
+  "listenSessionExecutionDirectory",
   "listenSessionUpdate",
   "listenSubagentClosed",
   "listenSubagentSessionStarted",
@@ -661,6 +664,9 @@ const TAURI_PUBLIC_API = [
   "scratchpadClearSession",
   "scratchpadEnsureSession",
   "getGitSummary",
+  "getSessionGitSummary",
+  "changeSessionExecutionDirectory",
+  "getSessionExecutionDirectory",
   "getWorkflowGraph",
   "upsertWorkflowEdge",
   "updateWorkflowEdge",
@@ -1001,6 +1007,7 @@ const TAURI_RUNTIME_API = [
   "listenSessionClosed",
   "listenSessionStalled",
   "listenSessionTitled",
+  "listenSessionExecutionDirectory",
   "listenSessionUpdate",
   "listenSubagentClosed",
   "listenSubagentSessionStarted",
@@ -1045,6 +1052,9 @@ const TAURI_RUNTIME_API = [
   "scratchpadClearSession",
   "scratchpadEnsureSession",
   "getGitSummary",
+  "getSessionGitSummary",
+  "changeSessionExecutionDirectory",
+  "getSessionExecutionDirectory",
   "getWorkflowGraph",
   "upsertWorkflowEdge",
   "updateWorkflowEdge",
@@ -1900,12 +1910,16 @@ describe("the scanner actually reads the tree", () => {
     // And 107 -> 108 for `src/components/RemoteTargetPicker.test.tsx`, which
     // mounts the picker and mocks the barrel with `vi.importActual` to verify
     // the mount-time discovery refresh replaces an expired cached target.
-    expect(mockers).toHaveLength(108);
+    // And 108 -> 109 for B5's new execution-directory dialog test, which
+    // mocks the barrel with `vi.importActual` to drive the change wrapper.
+    // And 109 -> 110 for the execution-directory lifecycle test, which also
+    // drives a real store deletion through the mocked command boundary.
+    expect(mockers).toHaveLength(110);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(104);
+    ).toBe(106);
   });
 });
 

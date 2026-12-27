@@ -44,7 +44,8 @@ const EXCLUDED_ACP_HOST_TOOLS: &[&str] = &["remember"];
 #[derive(Clone)]
 pub struct RegisteredAcpSession {
     pub session_id: String,
-    pub cwd: PathBuf,
+    /// Space identity used only for MCP `space_path` defaults/descriptions.
+    pub identity_cwd: PathBuf,
     pub db: Arc<Db>,
     pub enabled_tools: Vec<String>,
     /// Optional event sink used to forward `mark_done`'s `advanceAdvice` on the
@@ -174,7 +175,7 @@ fn tool_has_space_path_param(name: &str) -> bool {
 /// so external harnesses that don't carry Archimedes's native system prompt can
 /// still invoke board tools without guessing the workspace path.
 fn mcp_tools_for_session(session: &RegisteredAcpSession) -> Vec<Value> {
-    let cwd_display = session.cwd.to_string_lossy();
+    let cwd_display = session.identity_cwd.to_string_lossy();
     host_tool_specs()
         .into_iter()
         .filter(|spec| is_tool_allowed(&spec.name, &session.enabled_tools))
@@ -331,7 +332,7 @@ async fn handle_tools_call(session: &RegisteredAcpSession, id: Value, params: Va
             if needs_default {
                 map.insert(
                     "space_path".to_string(),
-                    Value::String(session.cwd.to_string_lossy().to_string()),
+                    Value::String(session.identity_cwd.to_string_lossy().to_string()),
                 );
             }
         }

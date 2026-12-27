@@ -656,6 +656,7 @@ impl SessionManager {
                 row.config_state = None;
                 row.naming = None;
                 row.enabled_tools = None;
+                row.directory = None; // LIVE state, not resume persistence
             });
         } else {
             self.remove_session(session_id);
@@ -776,10 +777,14 @@ impl SessionManager {
             // harness): nothing is running, so there is nothing to push to.
             return 0;
         };
-        // The live MAIN session ids, collected BEFORE any send.
+        // The live MAIN session ids with a live `live` slice, collected
+        // BEFORE any send (a stored session has no handle to push to).
         let ids: Vec<String> = {
-            let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
-            sessions.keys().cloned().collect()
+            let m = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            m.iter()
+                .filter(|(_, r)| r.live.is_some())
+                .map(|(i, _)| i.clone())
+                .collect()
         };
         // THE ONE SITE WHERE THIS ERROR CANNOT REACH A USER, so it is logged
         // rather than propagated (#155 Task 4). Propagating it here would mean

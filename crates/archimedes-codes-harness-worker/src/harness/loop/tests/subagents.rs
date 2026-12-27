@@ -283,7 +283,7 @@ impl SubagentDispatcher for ConcurrentCountingDispatcher {
     fn dispatch(
         &self,
         _parent_session_id: &str,
-        _parent_cwd: &std::path::Path,
+        _directories: crate::harness::dispatch::ParentDirectories<'_>,
         _parent_model: &Model,
         _parent_enabled_tools: Vec<String>,
         _agent_name: String,
@@ -420,7 +420,7 @@ impl SubagentDispatcher for CancellingDispatcher {
     fn dispatch(
         &self,
         _parent_session_id: &str,
-        _parent_cwd: &std::path::Path,
+        _directories: crate::harness::dispatch::ParentDirectories<'_>,
         _parent_model: &Model,
         _parent_enabled_tools: Vec<String>,
         _agent_name: String,
@@ -468,7 +468,7 @@ impl SubagentDispatcher for OutOfOrderDispatcher {
     fn dispatch(
         &self,
         _parent_session_id: &str,
-        _parent_cwd: &std::path::Path,
+        _directories: crate::harness::dispatch::ParentDirectories<'_>,
         _parent_model: &Model,
         _parent_enabled_tools: Vec<String>,
         _agent_name: String,
@@ -770,7 +770,7 @@ impl SubagentDispatcher for PartialResolveDispatcher {
     fn dispatch(
         &self,
         _parent_session_id: &str,
-        _parent_cwd: &std::path::Path,
+        _directories: crate::harness::dispatch::ParentDirectories<'_>,
         _parent_model: &Model,
         _parent_enabled_tools: Vec<String>,
         _agent_name: String,

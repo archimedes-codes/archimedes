@@ -56,6 +56,13 @@ pub struct AcpResponder {
     outbound_tx: mpsc::UnboundedSender<String>,
 }
 
+#[cfg(test)]
+impl AcpResponder {
+    pub(crate) fn new_for_test(id: Value, outbound_tx: mpsc::UnboundedSender<String>) -> Self {
+        Self { id, outbound_tx }
+    }
+}
+
 impl AcpResponder {
     /// Send a JSON-RPC success response (`result`).
     pub fn respond_ok(&self, result: Value) -> Result<(), AcpError> {
@@ -110,6 +117,45 @@ impl Default for AcpClientCallbacks {
 }
 
 type PendingMap = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<Value, AcpError>>>>>;
+
+/// An ACP request that has been registered and sent, but whose response has
+/// not yet been awaited. Keeping the receiver owned lets a caller release a
+/// transition guard between dispatch and response settlement.
+pub(crate) struct AcpResponse {
+    id: u64,
+    receiver: Option<oneshot::Receiver<Result<Value, AcpError>>>,
+    pending: PendingMap,
+}
+
+impl AcpResponse {
+    pub(crate) async fn wait<R: DeserializeOwned>(mut self) -> Result<R, AcpError> {
+        // Take the receiver out so the struct can be dropped normally (it
+        // implements `Drop` to deregister the pending RPC). Dropping `self`
+        // after the await is what releases the session's turn claim on every
+        // path, including a cancelled future.
+        let receiver = self
+            .receiver
+            .take()
+            .expect("AcpResponse::wait consumes the response exactly once");
+        let raw = receiver
+            .await
+            .map_err(|_| AcpError::TransportClosed("response channel dropped".to_string()))??;
+        serde_json::from_value(raw).map_err(|e| AcpError::Deserialize(e.to_string()))
+    }
+}
+
+impl Drop for AcpResponse {
+    fn drop(&mut self) {
+        // Deregister the pending RPC. A prompt future aborted after dispatch
+        // but before/during `wait` drops this waiter, so the pending entry must
+        // not survive until transport close — a stale entry would otherwise
+        // pin the session's turn state and refuse lifecycle operations.
+        self.pending
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.id);
+    }
+}
 
 /// An active JSON-RPC 2.0 client connected to an ACP server.
 pub struct AcpClient {
@@ -270,12 +316,14 @@ impl AcpClient {
         }
     }
 
-    /// Send a JSON-RPC 2.0 request and await its typed `result`.
-    pub async fn request<P: Serialize, R: DeserializeOwned>(
+    /// Register and send a JSON-RPC 2.0 request, returning its owned response
+    /// waiter. Dispatch is eager: the pending RPC exists and the outbound line
+    /// is queued before this method returns.
+    pub(crate) fn dispatch<P: Serialize>(
         &self,
         method: &str,
         params: &P,
-    ) -> Result<R, AcpError> {
+    ) -> Result<AcpResponse, AcpError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let params_val =
             serde_json::to_value(params).map_err(|e| AcpError::Serialize(e.to_string()))?;
@@ -303,10 +351,20 @@ impl AcpClient {
             ));
         }
 
-        let raw = rx
-            .await
-            .map_err(|_| AcpError::TransportClosed("response channel dropped".to_string()))??;
-        serde_json::from_value(raw).map_err(|e| AcpError::Deserialize(e.to_string()))
+        Ok(AcpResponse {
+            id,
+            receiver: Some(rx),
+            pending: Arc::clone(&self.pending),
+        })
+    }
+
+    /// Send a JSON-RPC 2.0 request and await its typed `result`.
+    pub async fn request<P: Serialize, R: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: &P,
+    ) -> Result<R, AcpError> {
+        self.dispatch(method, params)?.wait().await
     }
 
     /// Send a JSON-RPC 2.0 notification (fire-and-forget).
@@ -366,17 +424,32 @@ impl AcpClient {
         self.request("session/load", &params).await
     }
 
+    /// Dispatch a user prompt turn, returning its owned response waiter.
+    ///
+    /// Registration and the outbound `session/prompt` send happen before this
+    /// returns, so callers can serialize dispatch and release a transition
+    /// guard before awaiting the potentially long-running turn.
+    pub(crate) fn dispatch_session_prompt(
+        &self,
+        session_id: &str,
+        prompt: Vec<AcpContentBlock>,
+    ) -> Result<AcpResponse, AcpError> {
+        let params = SessionPromptParams {
+            session_id: session_id.to_string(),
+            prompt,
+        };
+        self.dispatch("session/prompt", &params)
+    }
+
     /// Send a user prompt turn and await its completion (`stopReason`).
     pub async fn session_prompt(
         &self,
         session_id: &str,
         prompt: Vec<AcpContentBlock>,
     ) -> Result<SessionPromptResult, AcpError> {
-        let params = SessionPromptParams {
-            session_id: session_id.to_string(),
-            prompt,
-        };
-        self.request("session/prompt", &params).await
+        self.dispatch_session_prompt(session_id, prompt)?
+            .wait()
+            .await
     }
 
     /// Request cancellation of an in-flight turn (`session/cancel` notification).

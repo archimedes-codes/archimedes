@@ -25,6 +25,7 @@ import { useInteractive, type ChecklistItem } from "./interactive";
 import { mergeTranscript } from "./transcriptMerge";
 import { registerLiveTranscriptIdProvider } from "./transcriptPins";
 import { useSessions } from "./sessions";
+import { retireAcceptedExecutionDirectories } from "./executionDirectoryCleanup";
 
 /**
  * The Chat Client Mode's store (ADR 0135) — the third narrowed session tenant.
@@ -808,6 +809,7 @@ export const useChat = create<ChatState>((set, get) => {
         });
       }
       await deleteSessionCommand(sessionId);
+      retireAcceptedExecutionDirectories([sessionId]);
       useInteractive.getState().applyTodoClear(sessionId);
       configOptionsBySession.delete(sessionId);
       failedResumeIds.delete(sessionId);
