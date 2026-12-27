@@ -1468,6 +1468,46 @@ describe("leverSyncNow (the total-sync trigger)", () => {
     expect(keys).toEqual(["applied", "cursor", "mode", "pages", "pushed"]);
     expect(keys).not.toContain("keyRecovered");
   });
+
+  it("accepts `pull` as a mode and forwards it VERBATIM", async () => {
+    // ⚠ **PULL IS THE THIRD SUPPORTED MODE** alongside `seed` and `cycle`. The wrapper
+    // forwards it unchanged — the vocabulary check is Rust's alone, and a wrapper that
+    // trimmed or re-mapped `"pull"` would turn it into a different argument than the one
+    // the user asked for.
+    mockedInvoke.mockResolvedValue({
+      mode: "pull",
+      pushed: 0,
+      cursor: 9,
+      pages: 2,
+      applied: 5,
+    });
+    await expect(leverSyncNow("pull")).resolves.toEqual({
+      mode: "pull",
+      pushed: 0,
+      cursor: 9,
+      pages: 2,
+      applied: 5,
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("lever_sync_now", { mode: "pull" });
+    expect(mockedInvoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the five-key outcome contract for `pull` — no extra count fields", async () => {
+    // ⚠ Pull reports `pushed = 0` and the existing `applied`/`cursor`/`pages` fields.
+    // The public contract does NOT grow deleted/skipped/refused/conflict/parked fields,
+    // and the wrapper returns the payload unchanged.
+    mockedInvoke.mockResolvedValue({
+      mode: "pull",
+      pushed: 0,
+      cursor: 9,
+      pages: 1,
+      applied: 3,
+    });
+    const outcome = await leverSyncNow("pull");
+    const keys = Object.keys(outcome).sort();
+    expect(keys).toEqual(["applied", "cursor", "mode", "pages", "pushed"]);
+    expect(outcome.pushed).toBe(0);
+  });
 });
 
 describe("Space sync-link IPC wrappers", () => {

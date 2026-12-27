@@ -283,8 +283,8 @@ export async function leverUnlock(password: string): Promise<LeverUnlockOutcome>
  * its one wrapper is also where a reader looks for it.
  */
 export interface LeverSyncOutcome {
-  /** Which pass ran — `"seed"` or `"cycle"`, Rust's own spelling. */
-  mode: "seed" | "cycle";
+  /** Which pass ran — `"seed"`, `"cycle"` or `"pull"`, Rust's own spelling. */
+  mode: "seed" | "cycle" | "pull";
   /** How many records the push sent. */
   pushed: number;
   /**
@@ -339,8 +339,14 @@ export type LeverSyncErrorKind =
 
 /**
  * Run ONE sync pass now: `"seed"` pushes the whole corpus, `"cycle"` drains the park,
- * pushes the dirty set and applies every page that comes back (the landed
- * `lever_sync_now`).
+ * pushes the dirty set and applies every page that comes back, and `"pull"` drains the
+ * park and applies every page WITHOUT pushing anything (the landed `lever_sync_now`).
+ *
+ * ⚠ **PULL IS INCREMENTAL, NOT A FULL RESTORE.** It starts at the stored cursor, applies
+ * remote updates/tombstones through the normal apply path, preserves local-only rows and
+ * the existing conflict rules, and does not overwrite every local edit. Pre-existing
+ * dirty rows stay on the queue unpushed. Replace is a separate confirmed command
+ * (Task 5) and is NOT a mode of this one.
  *
  * ⚠ **THE UNWRAPPED KEY IS IN RUST'S PROCESS MEMORY AND NOWHERE ELSE, so a restart locks
  * the vault.** Rust holds it for the life of the process, keyed on the lever user id, and
@@ -356,7 +362,7 @@ export type LeverSyncErrorKind =
  * A REJECTION IS NOT RETRIED HERE. A 401 means pair again; a 403 means this device has no
  * user; `lever_unknown_mode` is a caller bug and costs nothing to fix at the call site.
  */
-export async function leverSyncNow(mode: "seed" | "cycle"): Promise<LeverSyncOutcome> {
+export async function leverSyncNow(mode: "seed" | "cycle" | "pull"): Promise<LeverSyncOutcome> {
   // The arg key is `mode`, matching the Rust parameter's name, and the value is forwarded
   // VERBATIM — no trimming and no case folding, because Rust refuses a third word with
   // `lever_unknown_mode` rather than normalising it into a different argument. The literal

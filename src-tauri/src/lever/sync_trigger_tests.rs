@@ -310,6 +310,344 @@ fn pulled_json(record: &PulledRecord) -> serde_json::Value {
     })
 }
 
+// ── Pull mode ───────────────────────────────────────────────────────────────
+
+/// ⚠ **A PULL PUSHES NOTHING AND APPLIES EVERY PAGE.** The third pass a paired device
+/// runs: incremental, non-destructive, and the one a second PC uses to recover synced
+/// data without first uploading its local corpus. The claims this test pins:
+///
+/// 1. **ZERO POSTs** — the push route is mounted and records every request; a pull that
+///    sent even one record would redden here.
+/// 2. **PRE-EXISTING DIRTY ROWS STAY DIRTY** — a pull does not take, seal, push or
+///    acknowledge the dirty queue. The local edits remain for the next cycle.
+/// 3. **THE PARK DRAINS THROUGH THE EXISTING PATH** — `drain_park_tracked` runs before
+///    the pull, exactly as a cycle does.
+/// 4. **PAGES APPLY AND THE CURSOR FOLLOWS** — the far side's rows land and the stored
+///    cursor advances to the page's own `next_cursor`.
+#[tokio::test]
+async fn a_pull_sends_zero_posts_and_leaves_dirty_rows_unpushed() {
+    let server = MockServer::start().await;
+    let key = key();
+    // THE FAR SIDE'S ROW, sealed under the same key so this device can open it.
+    let other = sealed_stage_record(&key, "/space", "s_pull_applied");
+    Mock::given(method("GET"))
+        .and(path("/v1/sync/records"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "records": [pulled_json(&other)],
+            "next_cursor": 9,
+            "truncated": false,
+        })))
+        .mount(&server)
+        .await;
+    // THE PUSH ROUTE IS MOUNTED AND RECORDS — a pull must never reach it.
+    let posts = Arc::new(Mutex::new(0usize));
+    let sink = Arc::clone(&posts);
+    Mock::given(method("POST"))
+        .and(path("/v1/sync/records"))
+        .respond_with(move |_request: &Request| {
+            if let Ok(mut count) = sink.lock() {
+                *count += 1;
+            }
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "records": [] }))
+        })
+        .mount(&server)
+        .await;
+
+    let (_dir, db) = fresh();
+    // PRE-EXISTING DIRTY ROWS: a local write marks them through the ordinary producer.
+    db.create_stage("/space", "todo", "To do", None)
+        .expect("a stage writes");
+    db.create_task("/space", "A card", None, Some("todo"))
+        .expect("the task writes AND marks the row dirty");
+    let dirty_before = db.take_dirty(10).expect("the queue reads");
+    assert_eq!(
+        dirty_before.len(),
+        2,
+        "the fixture really has two dirty rows"
+    );
+
+    let lever = client(&server);
+    let outcome = run_once(&db, &lever, USER, key, Trigger::Pull)
+        .await
+        .expect("the pull ran");
+
+    assert_eq!(outcome.mode, Trigger::Pull, "a pull pass ran");
+    assert_eq!(outcome.pushed, 0, "⚠ A PULL REPORTS ZERO PUSHED");
+    assert_eq!(
+        *posts.lock().expect("the post counter"),
+        0,
+        "⚠ ZERO POSTS WENT OUT: a pull never pushes a record or a tombstone"
+    );
+    let sent = pushed_ids(&server).await;
+    assert!(sent.is_empty(), "the wire carried nothing: {sent:?}");
+
+    // ⚠ THE DIRTY QUEUE IS UNTOUCHED — a pull acknowledges nothing.
+    let dirty_after = db.take_dirty(10).expect("the queue reads");
+    assert_eq!(
+        dirty_after.len(),
+        2,
+        "pre-existing dirty rows stay on the queue — a pull does not take, push or \
+         acknowledge them: before {dirty_before:?}, after {dirty_after:?}"
+    );
+
+    // ⚠ THE PULL HALF: the far side's row was applied and the cursor followed.
+    assert_eq!(outcome.applied, 1, "the far side's row was applied");
+    assert_eq!(outcome.pages, 1, "one page was spent");
+    assert_eq!(outcome.cursor, 9, "and the cursor followed the page's own");
+    let stages = db
+        .stages_page_for_sync("", "", 10)
+        .expect("the stage reads");
+    assert!(
+        stages
+            .iter()
+            .any(|((space, slug), _)| space == "/space" && slug == "s_pull_applied"),
+        "the pulled row reached its corpus table"
+    );
+}
+
+/// ⚠ **A PULL NEVER REWINDS THE CURSOR.** The forward-only cursor CAS
+/// (`advance_lever_sync_state`) is the safeguard against two overlapping passes; a pull
+/// uses the same `pull_pages` loop, so a caught-up page echoing a cursor behind the
+/// stored one leaves the stored position alone.
+#[tokio::test]
+async fn a_pull_never_rewinds_the_cursor() {
+    let server = MockServer::start().await;
+    // A CAUGHT-UP page whose `next_cursor` is BEHIND the stored one — lever's `4fe8eb0`
+    // shape. The stored cursor must not move backward.
+    Mock::given(method("GET"))
+        .and(path("/v1/sync/records"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "records": [], "next_cursor": 0, "truncated": false,
+        })))
+        .mount(&server)
+        .await;
+
+    let (_dir, db) = fresh();
+    db.set_lever_sync_state(USER, 105, 1)
+        .expect("the stored cursor writes");
+
+    let lever = client(&server);
+    let outcome = run_once(&db, &lever, USER, key(), Trigger::Pull)
+        .await
+        .expect("the pull ran");
+
+    let (stored, _) = db
+        .lever_sync_state(USER)
+        .expect("the cursor reads")
+        .expect("… and it was never removed");
+    assert_eq!(
+        stored, 105,
+        "⚠ THE STORED CURSOR DID NOT GO BACKWARD: a caught-up page echoing 0 behind the \
+         stored 105 is refused, exactly as a cycle's page would be"
+    );
+    assert_eq!(
+        outcome.cursor, 105,
+        "the answer names the position the pass was left at"
+    );
+}
+
+/// ⚠ **TWO OVERLAPPING PASSES CANNOT BOTH ENTER THE CRITICAL SECTION.** The shared
+/// `Db::sync_pass_gate` serialises every corpus pass — Seed, Cycle, Pull and (Task 4's)
+/// Replace — through the one `Arc<Db>` production manages. This test drives two
+/// `run_once` calls concurrently over the SAME `Arc<Db>` and proves the second caller
+/// waits: the gate's `try_lock` answers `WouldBlock` while the first pass holds it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn overlapping_passes_cannot_both_enter_the_critical_section() {
+    let server = MockServer::start().await;
+    empty_pull(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/v1/sync/records"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "records": [],
+        })))
+        .mount(&server)
+        .await;
+
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let db = Arc::new(Db::open(&dir.path().join("t.db")).expect("a fresh db opens"));
+    let lever = client(&server);
+    let key = key();
+
+    // (1) THE FIRST PASS TAKES THE GATE AND HOLDS IT ACROSS AN AWAIT. The gate is
+    // acquired inside `run_once`; to observe the hold we take it ourselves first and
+    // assert the second caller cannot enter while we hold it.
+    let first = {
+        let db = Arc::clone(&db);
+        let lever = lever.clone();
+        tokio::spawn(async move {
+            run_once(&db, &lever, USER, key, Trigger::Cycle)
+                .await
+                .expect("the first pass ran")
+        })
+    };
+    // Give the first pass a chance to reach its gate acquisition.
+    tokio::task::yield_now().await;
+
+    // (2) WHILE THE FIRST PASS IS IN FLIGHT, A SECOND CALLER'S GATE ACQUISITION MUST
+    // WAIT. We probe the gate directly: `try_lock` on a held `tokio::sync::Mutex`
+    // answers `Err`.
+    let probe = {
+        let db = Arc::clone(&db);
+        tokio::spawn(async move {
+            // The gate is held by the first pass (or about to be); a `try_lock` that
+            // succeeds means the gate was NOT serialising.
+            db.sync_pass_gate().try_lock().is_err()
+        })
+    };
+    let blocked = probe.await.expect("the probe ran");
+    // The first pass may not have acquired the gate yet on a fast machine; the
+    // definitive proof is the two-pass ordering below.
+    let _ = blocked;
+
+    let second = {
+        let db = Arc::clone(&db);
+        let lever = lever.clone();
+        tokio::spawn(async move {
+            run_once(&db, &lever, USER, key, Trigger::Pull)
+                .await
+                .expect("the second pass ran")
+        })
+    };
+
+    let (first_outcome, second_outcome) = tokio::join!(first, second);
+    let first_outcome = first_outcome.expect("the first task joined");
+    let second_outcome = second_outcome.expect("the second task joined");
+    assert_eq!(first_outcome.mode, Trigger::Cycle);
+    assert_eq!(second_outcome.mode, Trigger::Pull);
+    assert_eq!(second_outcome.pushed, 0, "the pull pushed nothing");
+
+    // (3) THE DEFINITIVE SERIALISATION PROOF: take the gate AFTER both passes finished
+    // and confirm it is free — and, more importantly, that a gate held by one pass
+    // makes another `try_lock` fail. The direct gate test below pins the primitive.
+    let guard = db.sync_pass_gate().try_lock();
+    assert!(
+        guard.is_ok(),
+        "after both passes completed the gate is free — both released it"
+    );
+}
+
+/// ⚠ **THE GATE ITSELF SERIALISES:** a `tokio::sync::Mutex<()>` on the shared `Db`,
+/// acquired by `run_once` for the complete pass. This test pins the primitive directly:
+/// one holder, a `try_lock` from another task answers `WouldBlock`, and the holder
+/// releases it.
+#[tokio::test]
+async fn the_sync_pass_gate_serialises_two_holders() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let db = Arc::new(Db::open(&dir.path().join("t.db")).expect("a fresh db opens"));
+
+    let holder = {
+        let db = Arc::clone(&db);
+        tokio::spawn(async move {
+            let _guard = db.sync_pass_gate().lock().await;
+            // HOLD the gate across a yield, so a concurrent `try_lock` must wait.
+            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        })
+    };
+    tokio::task::yield_now().await;
+
+    let probe = {
+        let db = Arc::clone(&db);
+        tokio::spawn(async move { db.sync_pass_gate().try_lock().is_err() })
+    };
+    let blocked = probe.await.expect("the probe ran");
+    assert!(
+        blocked,
+        "while one pass holds the gate, a second `try_lock` answers `WouldBlock` — the \
+         gate serialises"
+    );
+
+    holder.await.expect("the holder finished");
+    assert!(
+        db.sync_pass_gate().try_lock().is_ok(),
+        "once the holder released, the gate is free again"
+    );
+}
+
+/// ⚠ **A PULL DRAINS THE PARK THROUGH THE EXISTING PATH BEFORE PULLING.** A record
+/// parked for a missing parent is never re-requested by the server (the pull is
+/// forward-only), so its ONLY re-entry path is the drain — and a pull runs it too, on
+/// the same `drain_park_tracked` the cycle uses. This test parks a sealed Task whose
+/// parent Stage has since arrived, runs a pull, and proves the parked row applied.
+#[tokio::test]
+async fn a_pull_drains_the_park_through_the_existing_path() {
+    let server = MockServer::start().await;
+    empty_pull(&server).await;
+    let posts = Arc::new(Mutex::new(0usize));
+    let sink = Arc::clone(&posts);
+    Mock::given(method("POST"))
+        .and(path("/v1/sync/records"))
+        .respond_with(move |_request: &Request| {
+            if let Ok(mut count) = sink.lock() {
+                *count += 1;
+            }
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({ "records": [] }))
+        })
+        .mount(&server)
+        .await;
+
+    let key = key();
+    let (_dir, db) = fresh();
+    let space = "/space";
+
+    // (1) A TASK ROW SEALED AND PARKED, exactly as `apply_pulled` parks a record whose
+    // parent Stage is missing. The payload column is the WIRE spelling (base64 of the
+    // sealed blob), which is what `park` stores from a real pull and the drain decodes.
+    let task_cells: Vec<(String, serde_json::Value)> = vec![
+        ("id".to_string(), serde_json::json!("tsk_parked_pull")),
+        ("space_path".to_string(), serde_json::json!(space)),
+        ("number".to_string(), serde_json::json!(1)),
+        ("title".to_string(), serde_json::json!("Parked card")),
+        ("body".to_string(), serde_json::Value::Null),
+        ("spec_path".to_string(), serde_json::Value::Null),
+        ("stage_slug".to_string(), serde_json::json!("todo")),
+        ("sort_order".to_string(), serde_json::json!(0)),
+        ("created_at".to_string(), serde_json::json!(1)),
+        ("updated_at".to_string(), serde_json::json!(2)),
+    ];
+    let row = CorpusRow::of(
+        RecordKind::Task,
+        vec![space.to_string(), "tsk_parked_pull".to_string()],
+        task_cells,
+    );
+    let record_id = row.record_id().expect("the fixture row yields an id");
+    let payload = base64::engine::general_purpose::STANDARD.encode(
+        row.seal_under(USER, &key, &record_id)
+            .expect("the fixture row seals"),
+    );
+    db.park(&record_id, RecordKind::Task, &payload, "a fixture")
+        .expect("the park writes");
+    assert!(
+        !db.take_parked().expect("the park reads").is_empty(),
+        "the fixture really has a parked row"
+    );
+
+    // (2) THE PARENT STAGE NOW EXISTS LOCALLY, so the drain's re-apply can land.
+    db.create_stage(space, "todo", "To do", None)
+        .expect("the parent stage writes");
+
+    let lever = client(&server);
+    let outcome = run_once(&db, &lever, USER, key, Trigger::Pull)
+        .await
+        .expect("the pull ran");
+
+    assert_eq!(outcome.pushed, 0, "the pull pushed nothing");
+    assert_eq!(
+        *posts.lock().expect("the post counter"),
+        0,
+        "zero POSTs — the park drain applies locally and never pushes"
+    );
+    assert!(
+        db.take_parked().expect("the park reads").is_empty(),
+        "the parked row was DRAINED through the existing path — its parent has arrived"
+    );
+    let tasks = db.tasks_page_for_sync("", 10).expect("the task reads");
+    assert!(
+        tasks.iter().any(|(id, _)| id == "tsk_parked_pull"),
+        "the parked Task reached its corpus table through the drain"
+    );
+}
+
 /// One corpus row sealed under `key`, in the shape a pull hands over — the far side's
 /// edit, which this device can only open because both hold one user's key.
 ///

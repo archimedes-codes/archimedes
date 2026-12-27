@@ -628,10 +628,10 @@ const ENROLMENT_HEADINGS: Record<string, string> = {
   // table.
   lever_not_enrolled:
     "This install has not enrolled an encryption password, so it cannot sync yet — enrol one above.",
-  // ⚠ AND THE TRIGGER'S SECOND OWN KIND: a `mode` that is neither `seed` nor `cycle`. It is
-  // a caller bug rather than a user state, so the sentence names the two words rather than
-  // advising an action.
-  lever_unknown_mode: "That is not a sync mode — the two are `seed` and `cycle`.",
+  // ⚠ AND THE TRIGGER'S SECOND OWN KIND: a `mode` that is neither `seed`, `cycle` nor
+  // `pull`. It is a caller bug rather than a user state, so the sentence names the three
+  // words rather than advising an action.
+  lever_unknown_mode: "That is not a sync mode — the three are `seed`, `cycle` and `pull`.",
   lever_not_paired:
     "This device is not paired with a lever deployment, so pair it first.",
   lever_ownerless:
@@ -775,7 +775,7 @@ function SyncCard(): ReactElement {
   const [refusal, setRefusal] = useState<IpcRefusal | null>(null);
   const [ran, setRan] = useState<LeverSyncOutcome | null>(null);
 
-  const run = useCallback(async (mode: "seed" | "cycle") => {
+  const run = useCallback(async (mode: "seed" | "cycle" | "pull") => {
     setBusy(true);
     setRefusal(null);
     try {
@@ -801,7 +801,10 @@ function SyncCard(): ReactElement {
             Sync also runs on its own every two minutes once this device is paired and
             enrolled. <strong>Seed</strong> pushes this device&apos;s whole corpus and does
             not disturb the pull position; <strong>Cycle</strong> pushes what changed and
-            brings back what other devices sent.
+            brings back what other devices sent; <strong>Pull now</strong> is incremental —
+            it applies what other devices sent without pushing anything, may retain
+            local-only rows and conflicts, and does not overwrite every local edit. It is
+            not a full restore.
           </MutedCaption>
           <div className="mt-3 flex flex-wrap gap-2">
             {status?.unlocked && <SettingsBadge>Unlocked</SettingsBadge>}
@@ -823,6 +826,15 @@ function SyncCard(): ReactElement {
             >
               Run a cycle
             </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => void run("pull")}
+            >
+              Pull now
+            </Button>
           </div>
           {refusal !== null && (
             refusal.kind === "lever_not_enrolled" &&
@@ -841,7 +853,9 @@ function SyncCard(): ReactElement {
             >
               {ran.mode === "seed"
                 ? `Seeded — ${ran.pushed} record(s) pushed.`
-                : `Cycle ran — ${ran.pushed} pushed, ${ran.applied} applied.`}
+                : ran.mode === "pull"
+                  ? `Pulled — 0 pushed; ${ran.applied} applied over ${ran.pages} page(s).`
+                  : `Cycle ran — ${ran.pushed} pushed, ${ran.applied} applied.`}
             </p>
           )}
         </SettingsDataRow>

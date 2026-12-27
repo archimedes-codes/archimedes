@@ -53,6 +53,7 @@ use crate::commands::lever::sync::{
 };
 use crate::lever::client::types::{VaultPut, VaultRead};
 use crate::lever::crypto::{self, VAULT_KEY_SIZE};
+use crate::lever::sync::Trigger;
 use crate::lever::sync::{seal, VaultInputs, SUPPORTED_KDF_VERSION};
 use crate::storage::Db;
 
@@ -1201,4 +1202,83 @@ fn pulled_json(record: &crate::lever::client::types::PulledRecord) -> serde_json
         "version": record.version,
         "updated_at": record.updated_at,
     })
+}
+
+// ── Pull mode ───────────────────────────────────────────────────────────────
+
+/// ⚠ **PULL IS A SUPPORTED MODE, NOT A REFUSAL.** `lever_sync_now` accepts the third
+/// word `pull` alongside `seed` and `cycle`; the parser is case-sensitive and refuses
+/// anything else with `lever_unknown_mode`, whose sentence now names ALL THREE modes.
+#[test]
+fn pull_is_a_supported_mode_and_unknown_mode_names_all_three() {
+    assert!(LeverSyncMode::parse("pull").is_ok());
+    assert_eq!(LeverSyncMode::Pull.as_str(), "pull");
+    assert_eq!(
+        Trigger::from(LeverSyncMode::Pull),
+        crate::lever::sync::Trigger::Pull,
+        "the command's mode converts to the engine's trigger"
+    ); // The existing two are unchanged.
+    assert!(LeverSyncMode::parse("seed").is_ok());
+    assert!(LeverSyncMode::parse("cycle").is_ok());
+    assert_eq!(LeverSyncMode::Seed.as_str(), "seed");
+    assert_eq!(LeverSyncMode::Cycle.as_str(), "cycle");
+    // Case-sensitivity and whitespace are still refused.
+    assert!(LeverSyncMode::parse("Pull").is_err());
+    assert!(LeverSyncMode::parse(" pull").is_err());
+    assert!(LeverSyncMode::parse("").is_err());
+
+    // ⚠ THE UNKNOWN-MODE SENTENCE NAMES ALL SUPPORTED MODES — a caller reading the
+    // refusal must be able to tell which words the command accepts.
+    let error = LeverSyncMode::parse("replace").expect_err("an unsupported mode is refused");
+    let sentence = error.to_string();
+    assert!(
+        sentence.contains("seed") && sentence.contains("cycle") && sentence.contains("pull"),
+        "the unknown-mode sentence names every supported mode: {sentence}"
+    );
+    assert_eq!(error.kind(), "lever_unknown_mode");
+}
+
+/// ⚠ **A PULL PASS RUNS THROUGH THE COMMAND AND REPORTS `pushed = 0`.** The five-key
+/// outcome contract (`mode`, `pushed`, `cursor`, `pages`, `applied`) is unchanged for
+/// Seed/Cycle/Pull — Pull reports `pushed = 0` and the existing `applied`/`cursor`/
+/// `pages` fields. No deleted/skipped/refused/conflict/parked field is added.
+#[test]
+fn a_pull_pass_reports_the_five_key_outcome_with_zero_pushed() {
+    let driver = RecordingDriver::new(Ok(LeverSyncOutcome {
+        mode: "pull".to_string(),
+        pushed: 0,
+        cursor: 9,
+        pages: 1,
+        applied: 2,
+    }));
+    let fixture = Fixture::paired();
+    let outcome = with_slots(CannedVaulter(vault_hit()), Some(fixture_key()), || {
+        sync_now_body(
+            &fixture.credential_dir,
+            &fixture.db,
+            "pull".to_string(),
+            driver.closure(),
+        )
+    })
+    .expect("a paired, enrolled device pulls");
+    assert_eq!(driver.calls(), vec![LeverSyncMode::Pull]);
+    assert_eq!(outcome.mode, "pull");
+    assert_eq!(outcome.pushed, 0, "a pull reports zero pushed");
+    assert_eq!(outcome.applied, 2);
+    assert_eq!(outcome.cursor, 9);
+    assert_eq!(outcome.pages, 1);
+    let wire = serde_json::to_value(&outcome).expect("the outcome serialises");
+    let mut keys: Vec<&str> = wire
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec!["applied", "cursor", "mode", "pages", "pushed"],
+        "FIVE keys and none of them a secret — Pull adds no deleted/skipped/refused/\
+         conflict/parked field to this public contract"
+    );
 }
