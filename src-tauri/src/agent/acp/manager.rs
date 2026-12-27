@@ -23,6 +23,67 @@ use super::protocol::{
 };
 use super::translate::{map_stop_reason, translate_permission_request, AcpTurnAccumulator};
 
+/// Atomic per-session ACP turn claim, owned by the `PendingAcpPrompt` that
+/// claimed it. A prompt turn is claimed with a compare-exchange on
+/// `turn_active` BEFORE any prompt side effect (accumulator `begin_turn`, the
+/// external facade's DB write, handoff-preamble consumption and dispatch), so
+/// a second prompt can never interleave with the first on the same
+/// accumulator. The claim carries a generation counter: cleanup clears
+/// `turn_active` only while the generation still matches, so a dropped or
+/// late-settling waiter can never clear a NEWER turn's claim.
+pub(crate) struct AcpTurnClaim {
+    turn_active: Arc<AtomicBool>,
+    generation: Arc<AtomicU64>,
+    mine: u64,
+}
+
+impl AcpTurnClaim {
+    /// Try to claim the session's turn. Returns `None` when a turn is already
+    /// active (or the claim generation counter is exhausted). A FAILED claim
+    /// does not touch the generation counter, so the current owner's release
+    /// can never be invalidated by a rejected overlapping prompt.
+    fn try_claim(turn_active: &Arc<AtomicBool>, generation: &Arc<AtomicU64>) -> Option<Self> {
+        if turn_active
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return None;
+        }
+        let mine = generation.fetch_add(1, Ordering::SeqCst) + 1;
+        if mine == 0 {
+            // Generation wraparound: undo the flag and refuse the claim
+            // rather than risk a stale waiter clearing a newer turn.
+            turn_active.store(false, Ordering::SeqCst);
+            return None;
+        }
+        Some(Self {
+            turn_active: Arc::clone(turn_active),
+            generation: Arc::clone(generation),
+            mine,
+        })
+    }
+
+    /// Release THIS claim. A waiter that no longer owns the current
+    /// generation leaves `turn_active` untouched — a newer turn holds it.
+    fn release(&self) {
+        if self
+            .generation
+            .compare_exchange(self.mine, self.mine + 1, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            self.turn_active.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for AcpTurnClaim {
+    fn drop(&mut self) {
+        // RAII cleanup: an aborted prompt future drops this claim exactly
+        // once, on the same ownership-checked path as normal settlement.
+        self.release();
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AcpSpawnSpec {
     pub harness_id: String,
@@ -52,6 +113,7 @@ pub(crate) struct PreparedAcpSession {
     pub expected_close: Arc<AtomicBool>,
     pub mcp_token: Arc<StdMutex<Option<String>>>,
     pub turn_active: Arc<AtomicBool>,
+    pub turn_generation: Arc<AtomicU64>,
     pub recreated: bool,
     pub sink: Arc<dyn EventSink>,
 }
@@ -70,6 +132,7 @@ pub(crate) struct LiveAcpSession {
     pub expected_close: Arc<AtomicBool>,
     pub mcp_token: Arc<StdMutex<Option<String>>>,
     pub turn_active: Arc<AtomicBool>,
+    pub turn_generation: Arc<AtomicU64>,
     pub sink: Arc<dyn EventSink>,
 }
 
@@ -93,19 +156,31 @@ pub(crate) struct PendingAcpPermission {
 /// A prompt whose setup and outbound dispatch are complete. The response is
 /// deliberately separate from prompt setup so a caller can release the shared
 /// transition guard before awaiting a user-paced ACP turn.
+///
+/// The struct owns the session's ACP turn claim. Dropping it — whether the
+/// future is aborted after dispatch, or the response settles — releases the
+/// claim exactly once, and only if no newer turn has claimed the session in
+/// the meantime.
 pub(crate) struct PendingAcpPrompt {
     response: AcpResponse,
-    turn_active: Arc<AtomicBool>,
+    claim: AcpTurnClaim,
 }
 
 impl PendingAcpPrompt {
     pub(crate) async fn wait(self) -> Result<StopReason, SessionError> {
-        let result = self
-            .response
+        // `self` (and therefore the claim) drops at the end of this method on
+        // EVERY path: a settled response, an error, or a cancelled future.
+        // Keep the claim alive until the response has been awaited so the
+        // turn stays marked active for the whole turn.
+        let PendingAcpPrompt { response, claim } = self;
+        let result = response
             .wait::<crate::agent::acp::protocol::SessionPromptResult>()
             .await
             .map_err(acp_err_to_session);
-        self.turn_active.store(false, Ordering::SeqCst);
+        // Release the claim explicitly (idempotent with `Drop`): a settled
+        // response frees the turn before the result is returned to the
+        // caller, and a newer prompt may claim the session immediately.
+        claim.release();
         Ok(map_stop_reason(&result?.stop_reason))
     }
 }
@@ -246,16 +321,42 @@ impl AcpSessionManager {
         .await
     }
 
-    /// Dispatch an ACP prompt while the caller holds the shared transition
-    /// guard. Setup and outbound dispatch finish before this returns; awaiting
-    /// [`PendingAcpPrompt::wait`] happens after the guard is released so a
-    /// user-paced permission prompt cannot block close or directory restart.
-    pub(crate) fn send_prompt_locked(
+    /// Claim the session's ACP turn WITHOUT dispatching. The external facade
+    /// calls this BEFORE its prompt side effects (the transcript DB write and
+    /// handoff-preamble consumption) so an overlapping prompt is rejected
+    /// before any of them run. The returned claim must be handed to
+    /// [`AcpSessionManager::send_prompt_claimed`]; dropping it without
+    /// dispatching releases the turn.
+    pub(crate) fn claim_acp_turn(&self, session_id: &str) -> Result<AcpTurnClaim, SessionError> {
+        let (turn_active, turn_generation) = {
+            let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            let live = sessions
+                .get(session_id)
+                .ok_or_else(|| SessionError::UnknownSession {
+                    id: session_id.to_string(),
+                })?;
+            (
+                Arc::clone(&live.turn_active),
+                Arc::clone(&live.turn_generation),
+            )
+        };
+        AcpTurnClaim::try_claim(&turn_active, &turn_generation).ok_or_else(|| {
+            SessionError::Command {
+                error: format!("session '{session_id}' already has an active ACP turn"),
+            }
+        })
+    }
+
+    /// Dispatch an ACP prompt with an ALREADY-HELD turn claim (from
+    /// [`AcpSessionManager::claim_acp_turn`]). Used by the external facade,
+    /// which claims before its DB write / handoff-preamble side effects.
+    pub(crate) fn send_prompt_claimed(
         &self,
         session_id: &str,
         prompt: Vec<AcpContentBlock>,
+        claim: AcpTurnClaim,
     ) -> Result<PendingAcpPrompt, SessionError> {
-        let (client, ext_id, accumulator, turn_active) = {
+        let (client, ext_id, accumulator) = {
             let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             let live = sessions
                 .get(session_id)
@@ -266,10 +367,8 @@ impl AcpSessionManager {
                 Arc::clone(&live.client),
                 live.external_session_id.clone(),
                 Arc::clone(&live.accumulator),
-                Arc::clone(&live.turn_active),
             )
         };
-        turn_active.store(true, Ordering::SeqCst);
         accumulator
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -277,14 +376,34 @@ impl AcpSessionManager {
         let response = match client.dispatch_session_prompt(&ext_id, prompt) {
             Ok(response) => response,
             Err(error) => {
-                turn_active.store(false, Ordering::SeqCst);
+                // Dispatch failed: drop the claim so a later prompt can run.
+                drop(claim);
                 return Err(acp_err_to_session(error));
             }
         };
-        Ok(PendingAcpPrompt {
-            response,
-            turn_active,
-        })
+        Ok(PendingAcpPrompt { response, claim })
+    }
+
+    /// Dispatch an ACP prompt while the caller holds the shared transition
+    /// guard. Setup and outbound dispatch finish before this returns; awaiting
+    /// [`PendingAcpPrompt::wait`] happens after the guard is released so a
+    /// user-paced permission prompt cannot block close or directory restart.
+    ///
+    /// The per-session ACP turn is claimed with an atomic compare-exchange
+    /// BEFORE any prompt side effect (accumulator `begin_turn`, the external
+    /// facade's DB write / handoff-preamble consumption, and dispatch). A
+    /// second prompt arriving while the first is still pending is REJECTED,
+    /// so two prompts can never interleave `begin_turn()` on one accumulator,
+    /// and no response can clear the shared flag while another turn is
+    /// active. The claim is owned by the returned [`PendingAcpPrompt`], whose
+    /// drop releases it exactly once (response, error, or cancelled future).
+    pub(crate) fn send_prompt_locked(
+        &self,
+        session_id: &str,
+        prompt: Vec<AcpContentBlock>,
+    ) -> Result<PendingAcpPrompt, SessionError> {
+        let claim = self.claim_acp_turn(session_id)?;
+        self.send_prompt_claimed(session_id, prompt, claim)
     }
 
     pub async fn send_prompt(

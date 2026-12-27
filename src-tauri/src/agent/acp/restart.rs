@@ -1,7 +1,7 @@
 //! ACP process startup and execution-directory restart (plan §4.4–§4.8).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -157,6 +157,7 @@ impl AcpSessionManager {
         let accumulator = Arc::new(StdMutex::new(AcpTurnAccumulator::default()));
         let expected_close = Arc::new(AtomicBool::new(false));
         let turn_active = Arc::new(AtomicBool::new(false));
+        let turn_generation = Arc::new(AtomicU64::new(0));
         let mcp_token_slot: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));
         let instance_id = self.next_instance_id.fetch_add(1, Ordering::Relaxed) + 1;
         let callbacks = self.build_callbacks(
@@ -327,6 +328,7 @@ impl AcpSessionManager {
             expected_close,
             mcp_token: mcp_token_slot,
             turn_active,
+            turn_generation,
             recreated,
             sink,
         })
@@ -352,6 +354,7 @@ impl AcpSessionManager {
                     expected_close: prepared.expected_close,
                     mcp_token: prepared.mcp_token,
                     turn_active: prepared.turn_active,
+                    turn_generation: prepared.turn_generation,
                     sink: prepared.sink,
                 },
             );

@@ -201,6 +201,11 @@ impl SessionManager {
                     .to_string(),
             });
         }
+        // Claim the ACP turn BEFORE any prompt side effect: the transcript
+        // DB write below and the handoff-preamble consumption must never run
+        // for a prompt that loses a turn race. An overlapping prompt is
+        // rejected here, before the DB write or preamble are touched.
+        let claim = self.acp_manager.claim_acp_turn(session_id)?;
         if let Some(db) = &self.driver.db {
             let payload = user_message_payload(text, images);
             let _ = db.record_message(session_id, "user", None, &payload.to_string());
@@ -219,7 +224,9 @@ impl SessionManager {
                 mime_type: image.mime_type.clone(),
             });
         }
-        let pending = self.acp_manager.send_prompt_locked(session_id, blocks)?;
+        let pending = self
+            .acp_manager
+            .send_prompt_claimed(session_id, blocks, claim)?;
         // Registration and the outbound send are complete. Release the shared
         // lifecycle guard before awaiting the ACP response: close can then
         // remove the live session and fail this request through close_and_kill.

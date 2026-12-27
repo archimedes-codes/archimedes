@@ -122,16 +122,38 @@ type PendingMap = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<Value, AcpErr
 /// not yet been awaited. Keeping the receiver owned lets a caller release a
 /// transition guard between dispatch and response settlement.
 pub(crate) struct AcpResponse {
-    receiver: oneshot::Receiver<Result<Value, AcpError>>,
+    id: u64,
+    receiver: Option<oneshot::Receiver<Result<Value, AcpError>>>,
+    pending: PendingMap,
 }
 
 impl AcpResponse {
-    pub(crate) async fn wait<R: DeserializeOwned>(self) -> Result<R, AcpError> {
-        let raw = self
+    pub(crate) async fn wait<R: DeserializeOwned>(mut self) -> Result<R, AcpError> {
+        // Take the receiver out so the struct can be dropped normally (it
+        // implements `Drop` to deregister the pending RPC). Dropping `self`
+        // after the await is what releases the session's turn claim on every
+        // path, including a cancelled future.
+        let receiver = self
             .receiver
+            .take()
+            .expect("AcpResponse::wait consumes the response exactly once");
+        let raw = receiver
             .await
             .map_err(|_| AcpError::TransportClosed("response channel dropped".to_string()))??;
         serde_json::from_value(raw).map_err(|e| AcpError::Deserialize(e.to_string()))
+    }
+}
+
+impl Drop for AcpResponse {
+    fn drop(&mut self) {
+        // Deregister the pending RPC. A prompt future aborted after dispatch
+        // but before/during `wait` drops this waiter, so the pending entry must
+        // not survive until transport close — a stale entry would otherwise
+        // pin the session's turn state and refuse lifecycle operations.
+        self.pending
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.id);
     }
 }
 
@@ -329,7 +351,11 @@ impl AcpClient {
             ));
         }
 
-        Ok(AcpResponse { receiver: rx })
+        Ok(AcpResponse {
+            id,
+            receiver: Some(rx),
+            pending: Arc::clone(&self.pending),
+        })
     }
 
     /// Send a JSON-RPC 2.0 request and await its typed `result`.
