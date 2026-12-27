@@ -21,13 +21,10 @@
 //! * `after_ordinal` absent means 0; a non-integer or negative value is a 400 with the
 //!   value never echoed.
 
-use url::Url;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use super::super::http::{
-    LeverClient, PATH_SYNC_SNAPSHOTS, PATH_SYNC_SNAPSHOT_RECORDS,
-};
+use super::super::http::PATH_SYNC_SNAPSHOTS;
 use super::super::types::LeverError;
 use super::support::{client, error_body, mock, mount, StatusCase};
 
@@ -170,10 +167,7 @@ async fn snapshot_page_answers_200_with_the_seven_key_page() {
     let server = MockServer::start().await;
     mount(
         Mock::given(method("GET"))
-            .and(path(format!(
-                "{PATH_SYNC_SNAPSHOT_RECORDS}",
-                PATH_SYNC_SNAPSHOT_RECORDS = PATH_SYNC_SNAPSHOT_RECORDS
-            )))
+            .and(path(format!("/v1/sync/snapshots/{SNAPSHOT_ID}/records")))
             .and(query_param("after_ordinal", "0"))
             .respond_with(ResponseTemplate::new(200).set_body_json(page_body(
                 serde_json::json!([record_body(1, "r1"), record_body(2, "r2")]),
@@ -209,9 +203,7 @@ async fn snapshot_page_maps_404_to_snapshot_not_found() {
     let server = MockServer::start().await;
     mount(
         Mock::given(method("GET"))
-            .and(path(format!(
-                "/v1/sync/snapshots/{SNAPSHOT_ID}/records"
-            )))
+            .and(path(format!("/v1/sync/snapshots/{SNAPSHOT_ID}/records")))
             .respond_with(
                 ResponseTemplate::new(404)
                     .set_body_string(error_body("the sync snapshot was not found")),
@@ -237,9 +229,7 @@ async fn snapshot_page_maps_400_to_bad_request() {
     let server = MockServer::start().await;
     mount(
         Mock::given(method("GET"))
-            .and(path(format!(
-                "/v1/sync/snapshots/{SNAPSHOT_ID}/records"
-            )))
+            .and(path(format!("/v1/sync/snapshots/{SNAPSHOT_ID}/records")))
             .respond_with(
                 ResponseTemplate::new(400)
                     .set_body_string(error_body("after_ordinal must be a non-negative integer")),
@@ -272,12 +262,11 @@ async fn snapshot_page_maps_the_remaining_statuses() {
         let server = MockServer::start().await;
         mount(
             Mock::given(method("GET"))
-                .and(path(format!(
-                    "/v1/sync/snapshots/{SNAPSHOT_ID}/records"
-                )))
-                .respond_with(ResponseTemplate::new(*status).set_body_string(error_body(
-                    "a fixed lever message",
-                ))),
+                .and(path(format!("/v1/sync/snapshots/{SNAPSHOT_ID}/records")))
+                .respond_with(
+                    ResponseTemplate::new(*status)
+                        .set_body_string(error_body("a fixed lever message")),
+                ),
             &server,
         )
         .await;
@@ -324,9 +313,7 @@ async fn snapshot_page_substitutes_the_id_into_the_member_path() {
     let server = MockServer::start().await;
     mount(
         Mock::given(method("GET"))
-            .and(path(format!(
-                "/v1/sync/snapshots/{SNAPSHOT_ID}/records"
-            )))
+            .and(path(format!("/v1/sync/snapshots/{SNAPSHOT_ID}/records")))
             .respond_with(ResponseTemplate::new(200).set_body_json(page_body(
                 serde_json::json!([]),
                 0,
@@ -346,7 +333,7 @@ async fn snapshot_page_substitutes_the_id_into_the_member_path() {
     assert!(
         requests[0].url.path().contains(SNAPSHOT_ID),
         "the snapshot id is substituted into the member path, not sent as a literal \
-         `{id}` placeholder"
+         placeholder"
     );
     assert!(
         !requests[0].url.path().contains("{id}"),

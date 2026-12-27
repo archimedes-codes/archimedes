@@ -129,6 +129,12 @@ pub struct StagedRecord {
 /// The `TempDir` guard owns the staging directory and cleans it up on drop — every
 /// success/error path. The records hold paths into that directory; they must not outlive
 /// the guard.
+///
+/// ⚠ **NO `Debug` IMPL ON PURPOSE.** `StagedRecord::staged_path` and the record ids name
+/// local temporary files and corpus identities; a derived `Debug` would let a test failure
+/// or a log line print them. Every assertion on this type below uses an explicit `match`
+/// on the error variant instead of `expect_err`'s `Debug`-bound formatting, so staged
+/// payloads and paths never reach test output.
 pub struct StagedSnapshot {
     /// The creation response's metadata.
     pub snapshot_id: String,
@@ -216,13 +222,18 @@ pub async fn fetch_and_stage_snapshot(
 
     let mut staged: Vec<StagedRecord> = Vec::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut space_sync_keys: HashSet<String> = HashSet::new();
     let mut all_records: Vec<SnapshotRecord> = Vec::new();
     let mut after_ordinal: i64 = 0;
 
     loop {
         let page = tokio::time::timeout_at(
             deadline,
-            client.snapshot_page(&created.snapshot_id, after_ordinal, STAGING_PAGE_LIMIT_BYTES),
+            client.snapshot_page(
+                &created.snapshot_id,
+                after_ordinal,
+                STAGING_PAGE_LIMIT_BYTES,
+            ),
         )
         .await
         .map_err(|_| {
@@ -260,10 +271,21 @@ pub async fn fetch_and_stage_snapshot(
                 .map_err(|e| {
                     SnapshotError::Invalid(format!("a record payload is not valid base64: {e}"))
                 })?;
-            let staged_path = staging.path().join(format!("record-{}.bin", record.ordinal));
-            std::fs::write(&staged_path, &payload).map_err(|e| {
-                SnapshotError::Transport(format!("could not stage a record: {e}"))
-            })?;
+            let staged_path = staging
+                .path()
+                .join(format!("record-{}.bin", record.ordinal));
+            std::fs::write(&staged_path, &payload)
+                .map_err(|e| SnapshotError::Transport(format!("could not stage a record: {e}")))?;
+
+            // Collect any portable `space_sync_key` for the unresolved-key pre-flight.
+            // The key itself stays on disk with the sealed payload; only the COUNT is
+            // ever reported in the error below.
+            if let Some(key) =
+                opened_space_sync_key(&payload, &record.record_id, vault_key, user_id)
+            {
+                space_sync_keys.insert(key);
+            }
+
             staged.push(StagedRecord {
                 record_id: record.record_id.clone(),
                 ordinal: record.ordinal,
@@ -296,7 +318,8 @@ pub async fn fetch_and_stage_snapshot(
         return Err(SnapshotError::Incomplete(format!(
             "the accumulated record count ({}) does not match the creation response's \
              record_count ({})",
-            staged.len(), created.record_count
+            staged.len(),
+            created.record_count
         )));
     }
     let computed_digest = snapshot_digest(&all_records);
@@ -308,7 +331,7 @@ pub async fn fetch_and_stage_snapshot(
     }
 
     // (6) OPEN AND VALIDATE EVERY STAGED RECORD THROUGH THE EXISTING PIPELINE.
-    validate_staged_records(&staged, vault_key, user_id)?;
+    validate_staged_records(&staged, vault_key, user_id, &space_sync_keys)?;
 
     Ok(StagedSnapshot {
         snapshot_id: created.snapshot_id,
@@ -326,9 +349,9 @@ fn map_create_error(error: LeverError) -> SnapshotError {
         LeverError::SnapshotUnsupported { .. } => {
             SnapshotError::Unsupported("the deployment lacks the snapshot endpoint".into())
         }
-        LeverError::SnapshotNotFound { .. } => SnapshotError::Incomplete(
-            "the snapshot was not found at creation".into(),
-        ),
+        LeverError::SnapshotNotFound { .. } => {
+            SnapshotError::Incomplete("the snapshot was not found at creation".into())
+        }
         LeverError::Transport(e) => SnapshotError::Transport(e.to_string()),
         other => SnapshotError::Transport(other.to_string()),
     }
@@ -351,7 +374,10 @@ fn map_page_error(error: LeverError) -> SnapshotError {
 }
 
 /// Validate that a page's metadata matches the creation response exactly.
-fn validate_page_metadata(created: &SnapshotCreate, page: &SnapshotPage) -> Result<(), SnapshotError> {
+fn validate_page_metadata(
+    created: &SnapshotCreate,
+    page: &SnapshotPage,
+) -> Result<(), SnapshotError> {
     if page.snapshot_id != created.snapshot_id {
         return Err(SnapshotError::Incomplete(format!(
             "a page echoed a different snapshot_id"
@@ -375,6 +401,25 @@ fn validate_page_metadata(created: &SnapshotCreate, page: &SnapshotPage) -> Resu
     Ok(())
 }
 
+/// Open one staged payload just far enough to read its portable `space_sync_key`, if the
+/// row carries one. Returns `None` for a blob that will not open (the later validation
+/// pass reports that as `Invalid`) or for a row without the key. The key is collected
+/// during staging so the validation pass can report only the unresolved COUNT.
+fn opened_space_sync_key(
+    payload: &[u8],
+    record_id: &str,
+    vault_key: &[u8; VAULT_KEY_SIZE],
+    user_id: &str,
+) -> Option<String> {
+    let opened = open_payload(user_id, record_id, vault_key, payload).ok()?;
+    opened
+        .row
+        .as_object()
+        .and_then(|obj| obj.get("space_sync_key"))
+        .and_then(|v| v.as_str())
+        .map(String::from)
+}
+
 /// Open and validate every staged record through the existing `open_payload` pipeline.
 ///
 /// The seven supported kinds are validated; legacy session/message/native records are
@@ -385,9 +430,8 @@ fn validate_staged_records(
     staged: &[StagedRecord],
     vault_key: &[u8; VAULT_KEY_SIZE],
     user_id: &str,
+    space_sync_keys: &HashSet<String>,
 ) -> Result<(), SnapshotError> {
-    let mut unresolved_space_keys: HashSet<String> = HashSet::new();
-
     for record in staged {
         let blob = std::fs::read(&record.staged_path).map_err(|e| {
             SnapshotError::Transport(format!("could not read a staged record: {e}"))
@@ -422,24 +466,16 @@ fn validate_staged_records(
                 "a record has an unsupported kind"
             )));
         }
-
-        // An unresolved portable `space_sync_key` fails the whole operation. We collect the
-        // keys and report only the count — never the key itself.
-        if let Some(key) = opened
-            .row
-            .as_object()
-            .and_then(|obj| obj.get("space_sync_key"))
-            .and_then(|v| v.as_str())
-        {
-            unresolved_space_keys.insert(key.to_string());
-        }
     }
 
-    if !unresolved_space_keys.is_empty() {
+    // An unresolved portable `space_sync_key` fails the whole operation. The keys were
+    // collected while staging (the sealed payload is on disk, not in memory); only the
+    // COUNT is reported — never a key itself.
+    if !space_sync_keys.is_empty() {
         return Err(SnapshotError::Invalid(format!(
             "{} portable space_sync_key(s) could not be resolved to a local Space; link the \
              required Spaces before Replace",
-            unresolved_space_keys.len()
+            space_sync_keys.len()
         )));
     }
 

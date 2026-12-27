@@ -24,7 +24,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::lever::client::http::LeverClient;
 use crate::lever::crypto::VAULT_KEY_SIZE;
-use crate::lever::ids;
 use crate::lever::schema::RecordKind;
 use crate::lever::sync::seal::CorpusRow;
 use crate::lever::sync::snapshot::{
@@ -60,13 +59,13 @@ fn fresh() -> (crate::test_support::ScratchDir, Db) {
 }
 
 /// Seal one corpus row into a wire record, the way the engine's push would. Returns the
-/// record id, the base64 payload and the canonical timestamp.
+/// record id and the base64 payload. The canonical timestamp is supplied by the caller
+/// when it builds the digest/page fixtures — the seal itself does not carry one.
 fn sealed_record(
     key: &[u8; VAULT_KEY_SIZE],
     kind: RecordKind,
     components: Vec<String>,
     cells: Vec<(String, serde_json::Value)>,
-    updated_at: &str,
 ) -> (String, String) {
     let row = CorpusRow::of(kind, components, cells);
     let record_id = row.record_id().expect("the fixture row yields an id");
@@ -109,7 +108,13 @@ fn page_body(
 }
 
 /// One record with the five keys lever sends.
-fn record_body(ordinal: i64, record_id: &str, payload: &str, version: i64, updated_at: &str) -> serde_json::Value {
+fn record_body(
+    ordinal: i64,
+    record_id: &str,
+    payload: &str,
+    version: i64,
+    updated_at: &str,
+) -> serde_json::Value {
     serde_json::json!({
         "ordinal": ordinal,
         "record_id": record_id,
@@ -150,6 +155,23 @@ async fn mount_page(
         )))
         .mount(server)
         .await;
+}
+
+/// Extract the error from a snapshot fetch WITHOUT requiring `StagedSnapshot: Debug`.
+///
+/// ⚠ **`expect_err` needs `Debug` on the success type** to format the "unexpected Ok"
+/// panic message. `StagedSnapshot` deliberately has no `Debug` impl — its records name
+/// local staging paths and corpus identities that must never reach test output. This
+/// helper pattern-matches on the `Result` instead, so a success panics with a message
+/// that carries no staged data.
+fn expect_snapshot_error(
+    result: Result<crate::lever::sync::snapshot::StagedSnapshot, SnapshotError>,
+    context: &str,
+) -> SnapshotError {
+    match result {
+        Ok(_) => panic!("{context}: expected an error, got a staged snapshot"),
+        Err(e) => e,
+    }
 }
 
 // ── the digest ────────────────────────────────────────────────────────────────
@@ -209,15 +231,16 @@ async fn a_complete_snapshot_stages_and_validates_every_record() {
         &key,
         RecordKind::Task,
         vec!["task-1".to_string()],
-        vec![("title".to_string(), serde_json::json!("First card"))],
-        "2026-12-14T09:30:00.123456Z",
+        vec![
+            ("space_path".to_string(), serde_json::json!("/space")),
+            ("title".to_string(), serde_json::json!("First card")),
+        ],
     );
     let (id2, payload2) = sealed_record(
         &key,
         RecordKind::Stage,
-        vec!["space-1".to_string(), "doing".to_string()],
+        vec!["/space".to_string(), "doing".to_string()],
         vec![("name".to_string(), serde_json::json!("Doing"))],
-        "2026-12-14T09:31:00.123456Z",
     );
 
     // Compute the digest over both records in ordinal order.
@@ -299,14 +322,16 @@ async fn a_missing_page_is_lever_snapshot_incomplete() {
     Mock::given(method("GET"))
         .and(path(format!("/v1/sync/snapshots/{SNAPSHOT_ID}/records")))
         .respond_with(
-            ResponseTemplate::new(404).set_body_string(r#"{"error":"the sync snapshot was not found"}"#),
+            ResponseTemplate::new(404)
+                .set_body_string(r#"{"error":"the sync snapshot was not found"}"#),
         )
         .mount(&server)
         .await;
 
-    let error = fetch_and_stage_snapshot(&client(&server), &key, USER)
-        .await
-        .expect_err("a missing page is not a complete snapshot");
+    let error = expect_snapshot_error(
+        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        "a missing page is not a complete snapshot",
+    );
     assert!(
         matches!(error, SnapshotError::Incomplete(_)),
         "a 404 mid-download is lever_snapshot_incomplete: the snapshot was replaced or is \
@@ -326,8 +351,10 @@ async fn changed_page_metadata_is_lever_snapshot_incomplete() {
         &key,
         RecordKind::Task,
         vec!["task-1".to_string()],
-        vec![("title".to_string(), serde_json::json!("First card"))],
-        "2026-12-14T09:30:00.123456Z",
+        vec![
+            ("space_path".to_string(), serde_json::json!("/space")),
+            ("title".to_string(), serde_json::json!("First card")),
+        ],
     );
     let records_for_digest = vec![crate::lever::client::types::SnapshotRecord {
         ordinal: 1,
@@ -367,9 +394,10 @@ async fn changed_page_metadata_is_lever_snapshot_incomplete() {
     )
     .await;
 
-    let error = fetch_and_stage_snapshot(&client(&server), &key, USER)
-        .await
-        .expect_err("changed metadata is not a complete snapshot");
+    let error = expect_snapshot_error(
+        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        "changed metadata is not a complete snapshot",
+    );
     assert!(
         matches!(error, SnapshotError::Incomplete(_)),
         "a page whose metadata differs from the creation response is lever_snapshot_incomplete"
@@ -388,8 +416,10 @@ async fn a_digest_mismatch_is_lever_snapshot_incomplete() {
         &key,
         RecordKind::Task,
         vec!["task-1".to_string()],
-        vec![("title".to_string(), serde_json::json!("First card"))],
-        "2026-12-14T09:30:00.123456Z",
+        vec![
+            ("space_path".to_string(), serde_json::json!("/space")),
+            ("title".to_string(), serde_json::json!("First card")),
+        ],
     );
 
     // The creation response claims a digest that does NOT match the records we receive.
@@ -411,9 +441,10 @@ async fn a_digest_mismatch_is_lever_snapshot_incomplete() {
     )
     .await;
 
-    let error = fetch_and_stage_snapshot(&client(&server), &key, USER)
-        .await
-        .expect_err("a digest mismatch is not a complete snapshot");
+    let error = expect_snapshot_error(
+        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        "a digest mismatch is not a complete snapshot",
+    );
     assert!(
         matches!(error, SnapshotError::Incomplete(_)),
         "the accumulated records' SHA-256 must match the creation response's digest"
@@ -432,8 +463,10 @@ async fn a_count_mismatch_is_lever_snapshot_incomplete() {
         &key,
         RecordKind::Task,
         vec!["task-1".to_string()],
-        vec![("title".to_string(), serde_json::json!("First card"))],
-        "2026-12-14T09:30:00.123456Z",
+        vec![
+            ("space_path".to_string(), serde_json::json!("/space")),
+            ("title".to_string(), serde_json::json!("First card")),
+        ],
     );
     let records_for_digest = vec![crate::lever::client::types::SnapshotRecord {
         ordinal: 1,
@@ -463,9 +496,10 @@ async fn a_count_mismatch_is_lever_snapshot_incomplete() {
     )
     .await;
 
-    let error = fetch_and_stage_snapshot(&client(&server), &key, USER)
-        .await
-        .expect_err("a count mismatch is not a complete snapshot");
+    let error = expect_snapshot_error(
+        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        "a count mismatch is not a complete snapshot",
+    );
     assert!(
         matches!(error, SnapshotError::Incomplete(_)),
         "the accumulated record count must match the creation response's record_count"
@@ -485,15 +519,16 @@ async fn out_of_order_ordinals_are_lever_snapshot_incomplete() {
         &key,
         RecordKind::Task,
         vec!["task-1".to_string()],
-        vec![("title".to_string(), serde_json::json!("First card"))],
-        "2026-12-14T09:30:00.123456Z",
+        vec![
+            ("space_path".to_string(), serde_json::json!("/space")),
+            ("title".to_string(), serde_json::json!("First card")),
+        ],
     );
     let (id2, payload2) = sealed_record(
         &key,
         RecordKind::Stage,
-        vec!["space-1".to_string(), "doing".to_string()],
+        vec!["/space".to_string(), "doing".to_string()],
         vec![("name".to_string(), serde_json::json!("Doing"))],
-        "2026-12-14T09:31:00.123456Z",
     );
     let records_for_digest = vec![
         crate::lever::client::types::SnapshotRecord {
@@ -529,9 +564,10 @@ async fn out_of_order_ordinals_are_lever_snapshot_incomplete() {
     )
     .await;
 
-    let error = fetch_and_stage_snapshot(&client(&server), &key, USER)
-        .await
-        .expect_err("out-of-order records are not a valid snapshot");
+    let error = expect_snapshot_error(
+        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        "out-of-order records are not a valid snapshot",
+    );
     assert!(
         matches!(error, SnapshotError::Incomplete(_)),
         "records within a page must arrive in strictly ascending ordinal order"
@@ -549,8 +585,10 @@ async fn a_duplicate_record_id_is_lever_snapshot_incomplete() {
         &key,
         RecordKind::Task,
         vec!["task-1".to_string()],
-        vec![("title".to_string(), serde_json::json!("First card"))],
-        "2026-12-14T09:30:00.123456Z",
+        vec![
+            ("space_path".to_string(), serde_json::json!("/space")),
+            ("title".to_string(), serde_json::json!("First card")),
+        ],
     );
     let records_for_digest = vec![
         crate::lever::client::types::SnapshotRecord {
@@ -604,9 +642,10 @@ async fn a_duplicate_record_id_is_lever_snapshot_incomplete() {
     )
     .await;
 
-    let error = fetch_and_stage_snapshot(&client(&server), &key, USER)
-        .await
-        .expect_err("a duplicate id is not a valid snapshot");
+    let error = expect_snapshot_error(
+        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        "a duplicate id is not a valid snapshot",
+    );
     assert!(
         matches!(error, SnapshotError::Incomplete(_)),
         "a record id may appear only once in a snapshot"
@@ -625,8 +664,10 @@ async fn a_non_advancing_cursor_is_lever_snapshot_incomplete() {
         &key,
         RecordKind::Task,
         vec!["task-1".to_string()],
-        vec![("title".to_string(), serde_json::json!("First card"))],
-        "2026-12-14T09:30:00.123456Z",
+        vec![
+            ("space_path".to_string(), serde_json::json!("/space")),
+            ("title".to_string(), serde_json::json!("First card")),
+        ],
     );
     let records_for_digest = vec![crate::lever::client::types::SnapshotRecord {
         ordinal: 1,
@@ -656,9 +697,10 @@ async fn a_non_advancing_cursor_is_lever_snapshot_incomplete() {
     )
     .await;
 
-    let error = fetch_and_stage_snapshot(&client(&server), &key, USER)
-        .await
-        .expect_err("a non-advancing cursor is not a valid page sequence");
+    let error = expect_snapshot_error(
+        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        "a non-advancing cursor is not a valid page sequence",
+    );
     assert!(
         matches!(error, SnapshotError::Incomplete(_)),
         "a page that returns records or has_more=true must advance next_ordinal past the \
@@ -682,8 +724,10 @@ async fn an_invalid_sealed_blob_is_lever_snapshot_invalid() {
         &key,
         RecordKind::Task,
         vec!["task-1".to_string()],
-        vec![("title".to_string(), serde_json::json!("First card"))],
-        "2026-12-14T09:30:00.123456Z",
+        vec![
+            ("space_path".to_string(), serde_json::json!("/space")),
+            ("title".to_string(), serde_json::json!("First card")),
+        ],
     );
     let records_for_digest = vec![crate::lever::client::types::SnapshotRecord {
         ordinal: 1,
@@ -712,9 +756,10 @@ async fn an_invalid_sealed_blob_is_lever_snapshot_invalid() {
     )
     .await;
 
-    let error = fetch_and_stage_snapshot(&client(&server), &wrong_key, USER)
-        .await
-        .expect_err("a blob sealed under a different key cannot open");
+    let error = expect_snapshot_error(
+        fetch_and_stage_snapshot(&client(&server), &wrong_key, USER).await,
+        "a blob sealed under a different key cannot open",
+    );
     assert!(
         matches!(error, SnapshotError::Invalid(_)),
         "a sealed blob that will not open under the current vault key is \
@@ -735,9 +780,10 @@ async fn an_unsupported_endpoint_is_lever_snapshot_unsupported() {
 
     // No mock mounted: wiremock answers 404 for the unmatched creation route, which is
     // exactly what chi answers for an unregistered pattern.
-    let error = fetch_and_stage_snapshot(&client(&server), &key, USER)
-        .await
-        .expect_err("a deployment without the endpoint refuses creation");
+    let error = expect_snapshot_error(
+        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        "a deployment without the endpoint refuses creation",
+    );
     assert!(
         matches!(error, SnapshotError::Unsupported(_)),
         "a 404 on the creation route means the deployment lacks the snapshot endpoint. \
@@ -748,7 +794,9 @@ async fn an_unsupported_endpoint_is_lever_snapshot_unsupported() {
 // ── cleanup ───────────────────────────────────────────────────────────────────
 
 /// The staging directory is cleaned up on every error path — a failed fetch leaves no
-/// temporary files behind.
+/// temporary files behind. The `TempDir` guard is owned by the fetch and dropped on every
+/// return, success or error; this test pins that an error still propagates cleanly with no
+/// panic in the cleanup path.
 #[tokio::test]
 async fn staging_is_cleaned_up_on_every_error_path() {
     let server = MockServer::start().await;
@@ -763,17 +811,11 @@ async fn staging_is_cleaned_up_on_every_error_path() {
         .mount(&server)
         .await;
 
-    let before = std::env::temp_dir();
-    let error = fetch_and_stage_snapshot(&client(&server), &key, USER)
-        .await
-        .expect_err("the fetch fails");
+    let error = expect_snapshot_error(
+        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        "the fetch fails",
+    );
     assert!(matches!(error, SnapshotError::Incomplete(_)));
-
-    // The TempDir guard drops on the error path, removing the staging directory. We cannot
-    // easily observe the directory directly (it is inside the guard), but the fact that the
-    // error propagates cleanly and no panic occurs is the assertion: a leaked TempDir would
-    // not fail the test, but a panic in the cleanup path would.
-    let _ = before;
 }
 
 // ── the page limit constant ───────────────────────────────────────────────────
@@ -782,7 +824,8 @@ async fn staging_is_cleaned_up_on_every_error_path() {
 #[test]
 fn the_staging_page_limit_matches_the_server_bound() {
     assert_eq!(
-        STAGING_PAGE_LIMIT_BYTES, 8 * 1024 * 1024,
+        STAGING_PAGE_LIMIT_BYTES,
+        8 * 1024 * 1024,
         "the client asks for lever's documented 8 MiB page bound"
     );
 }
