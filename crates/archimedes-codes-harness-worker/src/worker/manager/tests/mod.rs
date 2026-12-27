@@ -3595,7 +3595,7 @@ async fn duplicate_attach_preserves_the_existing_worker() {
         manager.handle_for("duplicate").and_then(|h| h.pid()),
         original_handle.pid()
     );
-    assert!(!original_handle.is_running().await);
+    assert!(original_handle.is_running().await);
 
     manager.detach("duplicate");
     let _ = original_handle.send_close();
@@ -3631,7 +3631,10 @@ async fn resume_attach_replaces_the_old_worker_but_fresh_attach_stays_strict() {
         env.incarnation,
         "a replacement must not reuse the previous worker's id namespace"
     );
-    assert!(!old_handle.is_running().await);
+    assert!(
+        !old_handle.is_running().await,
+        "the OLD handle must have been stopped by the resume replacement"
+    );
     let replacement = manager
         .handle_for("resume-replace")
         .expect("replacement handle");
