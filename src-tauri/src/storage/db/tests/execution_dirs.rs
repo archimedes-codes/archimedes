@@ -341,6 +341,97 @@ fn the_two_reads_have_distinct_three_way_semantics() {
     );
 }
 
+/// Re-setting an override and then clearing it restores the exact pre-change
+/// state (`None`): the rollback verbs compose in both directions.
+#[test]
+fn clear_restores_a_preexisting_override_and_reports_whether_a_row_existed() {
+    let (dir, db) = fresh("db-exec-dirs-");
+    let identity = dir.join("identity");
+    let first = dir.join("first");
+    let second = dir.join("second");
+    std::fs::create_dir_all(&identity).expect("identity dir");
+    std::fs::create_dir_all(&first).expect("first dir");
+    std::fs::create_dir_all(&second).expect("second dir");
+    record_at(&db, "s1", &identity);
+
+    // No override: clearing is a no-op that reports false.
+    assert!(
+        !db.clear_session_execution_dir("s1").expect("clear"),
+        "clearing a session with no override reports false"
+    );
+    assert_eq!(db.session_execution_dir("s1").expect("side read"), None);
+
+    // A pre-existing override: clearing restores the `None` state and
+    // reports true (a row was deleted).
+    db.set_session_execution_dir("s1", first.to_str().expect("utf8"))
+        .expect("set");
+    assert!(
+        db.clear_session_execution_dir("s1").expect("clear"),
+        "clearing an existing override reports true"
+    );
+    assert_eq!(
+        db.session_execution_dir("s1").expect("side read"),
+        None,
+        "the pre-change no-override state is restored"
+    );
+
+    // An unknown id: false, no error, no row.
+    assert!(
+        !db.clear_session_execution_dir("nope").expect("clear"),
+        "clearing an unknown session id reports false"
+    );
+
+    // Move-then-clear: the second value is what gets deleted.
+    db.set_session_execution_dir("s1", first.to_str().expect("utf8"))
+        .expect("first set");
+    db.set_session_execution_dir("s1", second.to_str().expect("utf8"))
+        .expect("second set");
+    assert!(
+        db.clear_session_execution_dir("s1").expect("clear"),
+        "clearing the moved override reports true"
+    );
+    assert_eq!(
+        raw_scalar(
+            &db,
+            "SELECT COUNT(*) FROM session_execution_dirs WHERE session_id = 's1'"
+        ),
+        0,
+        "the moved override row is gone"
+    );
+}
+
+/// The unknown-id arm of `set_session_execution_dir` rolls the transaction
+/// back explicitly (not by dropping the guard): the side table stays empty
+/// and a pre-existing override for ANOTHER session is untouched.
+#[test]
+fn unknown_session_set_rolls_back_without_touching_other_rows() {
+    let (dir, db) = fresh("db-exec-dirs-");
+    let identity = dir.join("identity");
+    let exec = dir.join("exec");
+    std::fs::create_dir_all(&identity).expect("identity dir");
+    std::fs::create_dir_all(&exec).expect("exec dir");
+    record_at(&db, "s1", &identity);
+    db.set_session_execution_dir("s1", exec.to_str().expect("utf8"))
+        .expect("set");
+    let before = db.session_execution_dir("s1").expect("side read");
+
+    assert!(
+        !db.set_session_execution_dir("nope", exec.to_str().expect("utf8"))
+            .expect("unknown id does not error"),
+        "an unknown session id reports false"
+    );
+    assert_eq!(
+        raw_scalar(&db, "SELECT COUNT(*) FROM session_execution_dirs"),
+        1,
+        "the refused write stored no row"
+    );
+    assert_eq!(
+        db.session_execution_dir("s1").expect("side read"),
+        before,
+        "another session's override is untouched by the rolled-back write"
+    );
+}
+
 /// The table is initialized through `init_standalone_schemas` (after
 /// `lever_dirty`), not through `SCHEMA` or a `gate()` entry: a fresh `Db::open`
 /// already has it, and the DDL lives only in `execution_dirs.rs`.

@@ -40,9 +40,15 @@ use crate::agent::errors::SessionError;
 use crate::agent::events::EventSink;
 use crate::agent::worker::client::WorkerHandle;
 use crate::agent::worker::protocol::{StartEnv, StartMode};
+use crate::types::ContextUsage;
 
+use super::config_options::resolve_native_model;
 use super::directory_context::SessionDirectoryContext;
-use super::{LiveWorkerSession, NativeConfigState, SessionManager, SessionStartOverrides};
+use super::overrides::resolve_override_thinking_level;
+use super::{
+    resolve_composed_model, LiveWorkerSession, NativeConfigState, SessionManager,
+    SessionStartOverrides,
+};
 
 /// Bounded wait for the old Worker's process exit during a restart.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -291,8 +297,13 @@ impl SessionManager {
 
     /// Retire the old Worker (pump generation + bounded exit wait + kill),
     /// then attach the replacement at the requested directory with a fresh
-    /// incarnation. The replacement envelope is built from `requested`
-    /// explicitly — never re-read from the old C1 value.
+    /// incarnation. The replacement envelope is built through the SAME
+    /// resume-envelope construction path `establish_worker_session` uses —
+    /// never by cloning the old `StartEnv` and patching a few fields — so
+    /// every mutable field (model, thinking, enabled tools, trust, cost seed,
+    /// desktop config, providers, MCP, catalog) reflects CURRENT persisted
+    /// state, not the session's start-time snapshot. Only the identity and
+    /// accepted execution directories are carried over explicitly.
     async fn replace_native_worker(
         &self,
         session_id: &str,
@@ -303,6 +314,9 @@ impl SessionManager {
     ) -> Result<(), SessionError> {
         let wm = self.worker_manager.get().cloned().ok_or_else(|| {
             SessionError::Io("the session's WorkerManager is not attached".to_string())
+        })?;
+        let db = self.driver.db.clone().ok_or_else(|| {
+            SessionError::Io("a native session requires an attached database".to_string())
         })?;
         let retired_pump = old.pump_generation;
         if let Some(task) = old.pump_task {
@@ -315,16 +329,64 @@ impl SessionManager {
         let _ = tokio::time::timeout(EXIT_TIMEOUT, old.handle.exited()).await;
         wm.finish_worker_retirement(session_id, retired_pump);
 
-        let mut env = old.env;
-        env.cwd = retained
-            .directories
-            .identity_cwd
-            .to_string_lossy()
-            .to_string();
-        env.execution_cwd = Some(requested.to_string_lossy().to_string());
-        env.mode = StartMode::Resume;
-        env.incarnation = archimedes_codes_harness::types::mint_incarnation();
-        env.transcript = replacement_transcript;
+        // Build the replacement envelope through the normal resume-envelope
+        // construction path so every mutable field is refreshed from current
+        // DB/settings/config state. The stored row carries the model /
+        // thinking / cost the resume chain resolves; the retained overrides
+        // carry the tenant shape. The execution directory rides the envelope
+        // explicitly (`with_execution_cwd`) because the C1 side row still
+        // holds the ORIGINAL directory at this point (the C1 write happens
+        // only after the new incarnation accepts).
+        let row = db
+            .session(session_id)
+            .map_err(|e| SessionError::Io(format!("failed to read session row: {e}")))?
+            .ok_or_else(|| SessionError::UnknownSession {
+                id: session_id.to_string(),
+            })?;
+        let caps: serde_json::Value =
+            serde_json::from_str(&row.capabilities_json).unwrap_or(serde_json::Value::Null);
+        let catalog = self.effective_catalog(None, true).await;
+        let settings = crate::config::load_settings(&self.config_dir);
+        let model = caps
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|key| resolve_composed_model(&catalog, key))
+            .or_else(|| resolve_native_model(&catalog, &settings.default_model).ok())
+            .ok_or_else(|| SessionError::Command {
+                error: "no models available for the native session".to_string(),
+            })?;
+        let stored_level = caps
+            .get("thinkingLevel")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+        let context_usage = row
+            .context_usage_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<ContextUsage>(s).ok());
+        let pending_handoff = caps
+            .get("pendingHandoff")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let overrides = retained
+            .overrides
+            .clone()
+            .unwrap_or_else(SessionStartOverrides::default_main);
+        let identity = retained.directories.identity_cwd.clone();
+        let env = self.build_resume_envelope(
+            session_id,
+            &identity,
+            requested,
+            &row,
+            model,
+            stored_level,
+            context_usage,
+            row.cost_usd,
+            pending_handoff,
+            &catalog,
+            &settings,
+            &overrides,
+            replacement_transcript,
+        )?;
         wm.attach(session_id, &env)
             .await
             .map_err(|e| SessionError::Command {
@@ -342,6 +404,93 @@ impl SessionManager {
             });
         });
         Ok(())
+    }
+
+    /// Build the replacement `StartEnv` for a native directory restart,
+    /// mirroring `establish_worker_session`'s RESUME envelope construction
+    /// field-for-field: the model + thinking level resolve from the stored
+    /// row against the EFFECTIVE catalog, the cost seed comes from the
+    /// stored `cost_usd`, the desktop config / providers / MCP / agent
+    /// overrides come from a fresh `load_settings`, trust from the Space
+    /// lookup, and the transcript is the re-read `native_messages`. The
+    /// identity cwd and the REQUESTED execution directory ride the envelope
+    /// explicitly. This is the ONE place the restart envelope is built, so
+    /// no mutable field can go stale versus current persisted state.
+    #[allow(clippy::too_many_arguments)]
+    fn build_resume_envelope(
+        &self,
+        session_id: &str,
+        identity: &Path,
+        requested_execution: &Path,
+        _row: &crate::storage::SessionRow,
+        model: crate::agent::harness::Model,
+        stored_level: Option<String>,
+        _context_usage: Option<crate::types::ContextUsage>,
+        cost_usd: Option<f64>,
+        _pending_handoff: bool,
+        catalog: &crate::agent::harness::ModelCatalog,
+        settings: &crate::config::Settings,
+        overrides: &SessionStartOverrides,
+        transcript: Option<Vec<crate::agent::harness::ChatMessage>>,
+    ) -> Result<StartEnv, SessionError> {
+        use std::collections::HashMap;
+
+        let thinking_level = resolve_override_thinking_level(
+            &overrides.default_thinking_level,
+            &settings.default_thinking_levels,
+            &stored_level,
+            &settings.default_thinking_level,
+            &model,
+        );
+        let enabled_tools = overrides.enabled_tools.clone().or_else(|| {
+            if settings.enabled_tools.is_empty() {
+                None
+            } else {
+                Some(settings.enabled_tools.clone())
+            }
+        });
+        let space_trusted = !overrides.skip_upsert_space
+            && self
+                .driver
+                .db
+                .as_ref()
+                .and_then(|db| db.space_trusted(identity).ok())
+                .unwrap_or(false);
+        let env = StartEnv::from_parts(
+            session_id.to_string(),
+            identity.display().to_string(),
+            StartMode::Resume,
+            transcript,
+            model.clone(),
+            catalog.clone(),
+            thinking_level.clone(),
+            space_trusted,
+            enabled_tools,
+            self.config_dir.display().to_string(),
+            overrides.subagent_enabled,
+            overrides.system_prompt.clone(),
+            None,
+        )
+        .with_diagnostics_dir(self.diagnostics_dir.get().cloned())
+        .with_app_data_dir(self.app_data_dir.get().cloned())
+        .with_execution_cwd(Some(requested_execution.to_string_lossy().to_string()))
+        .with_desktop_config(crate::agent::worker::protocol::DesktopConfig {
+            file_policy: overrides
+                .file_policy
+                .clone()
+                .unwrap_or_else(|| settings.file_policy.clone()),
+            web: settings.web.clone(),
+            mcp_servers: if overrides.mcp_enabled {
+                settings.mcp_servers.clone()
+            } else {
+                HashMap::new()
+            },
+            agent_overrides: settings.agent_overrides.clone(),
+            providers: settings.providers.clone(),
+        })
+        .with_host_tools(crate::agent::host_tools::host_tool_specs())
+        .with_seed_cost(cost_usd);
+        Ok(env)
     }
 
     /// Reattach the retained old `StartEnv` and old configuration after a

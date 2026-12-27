@@ -72,7 +72,12 @@ impl Db {
             |row| row.get(0),
         )?;
         if exists == 0 {
-            // Unknown id: roll back (nothing was written) and report false.
+            // Unknown id: nothing was written. ROLL BACK the transaction
+            // explicitly (rather than returning `Ok(false)` while the
+            // `tx` guard is still alive and its Drop would roll back
+            // implicitly) so the "no write happened" claim is a statement
+            // about the database, not about a destructor.
+            tx.rollback()?;
             return Ok(false);
         }
         tx.execute(
@@ -86,7 +91,9 @@ impl Db {
 
     /// Clear the session's execution-directory override, returning `true`
     /// when a row existed. Used by restart rollback to restore the exact
-    /// pre-change state (`None` versus a saved directory).
+    /// pre-change state (`None` versus a saved directory). An unknown session
+    /// id (or a session with no override) returns `Ok(false)` — a missing row
+    /// is a no-op, matching the `set_session_execution_dir` dialect.
     pub fn clear_session_execution_dir(&self, session_id: &str) -> Result<bool, DbError> {
         let guard = self.conn.lock().expect("db mutex poisoned");
         let deleted = guard.execute(

@@ -6,7 +6,7 @@
 # an exemption would be indistinguishable from a grandfathered entry and none applies.
 5537	src/store/sessions.test.ts
 3709	crates/archimedes-codes-harness-worker/src/worker/manager/tests/mod.rs
-3313	src-tauri/src/agent/session/tests/mod.rs
+3314	src-tauri/src/agent/session/tests/mod.rs
 3290	crates/archimedes-codes-harness-worker/src/harness/loop/tests/turn_lifecycle.rs
 2500	crates/archimedes-codes-harness-worker/src/harness/loop/tests/policy_gate.rs
 2490	src-tauri/tests/worker_e2e.rs

@@ -220,27 +220,23 @@ mod tests {
         in_turn: bool,
         pending_modal: Option<&str>,
     ) {
-        let mut modals = HashSet::new();
-        if let Some(req) = pending_modal {
-            modals.insert(req.to_string());
-        }
         let pending_turn = if in_turn {
             let (tx, _rx) = oneshot::channel::<StopReason>();
             Arc::new(StdMutex::new(Some(tx)))
         } else {
             Arc::new(StdMutex::new(None))
         };
+        let mut modals = HashSet::new();
+        if let Some(req) = pending_modal {
+            modals.insert(req.to_string());
+        }
         mgr.with_session_entry(id, |row| {
             row.start_overrides = Some(SessionStartOverrides::default_main());
             row.last_activity = Some(last_activity);
-            row.live = Some(LiveWorkerSession {
-                cwd: PathBuf::from("/tmp"),
-                close_kind: Arc::new(StdMutex::new(None)),
-                pending_turn,
-                cancel_requested: Arc::new(StdMutex::new(false)),
-                disposition: Arc::new(StdMutex::new(None)),
-                pending_modal_ids: StdMutex::new(modals),
-            });
+            let mut live = LiveWorkerSession::fresh(PathBuf::from("/tmp"));
+            live.pending_turn = pending_turn;
+            live.pending_modal_ids = StdMutex::new(modals);
+            row.live = Some(live);
         });
     }
 

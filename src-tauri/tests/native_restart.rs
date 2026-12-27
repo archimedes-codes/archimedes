@@ -20,6 +20,7 @@ use std::time::Duration;
 use archimedes_lib::agent::harness::{CompactionConfig, Model, ModelCatalog};
 use archimedes_lib::agent::worker::client::{WorkerError, WorkerHandle};
 use archimedes_lib::agent::worker::manager::{WorkerFactory, WorkerManager};
+use archimedes_lib::agent::worker::protocol::StartMode;
 use archimedes_lib::agent::{EventSink, SessionManager};
 use archimedes_lib::storage::Db;
 use archimedes_lib::test_support::ScratchDir;
@@ -105,10 +106,19 @@ fn manager_with_factory(
     sink: &Arc<dyn EventSink>,
     factory: Arc<dyn WorkerFactory>,
 ) -> (Arc<SessionManager>, Arc<WorkerManager>, Arc<Db>) {
+    manager_with_catalog(root, sink, factory, catalog())
+}
+
+fn manager_with_catalog(
+    root: &Path,
+    sink: &Arc<dyn EventSink>,
+    factory: Arc<dyn WorkerFactory>,
+    catalog: ModelCatalog,
+) -> (Arc<SessionManager>, Arc<WorkerManager>, Arc<Db>) {
     let db = Arc::new(Db::open(&root.join("archimedes.db")).unwrap());
     let mut sm = SessionManager::new(root.to_path_buf());
     sm.attach_db(db.clone());
-    sm.set_catalog(catalog());
+    sm.set_catalog(catalog);
     sm.set_sink(sink.clone());
     let sm = Arc::new(sm);
     let wm = {
@@ -554,6 +564,75 @@ async fn directory_change_is_refused_while_a_turn_is_active() {
         .expect("the prompt task")
         .expect("the close resolves the prompt");
     assert_eq!(stop, archimedes_lib::agent::StopReason::Cancelled);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_replacement_envelope_reflects_current_persisted_state() {
+    let (root, identity, execution) = fixture();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(RecSink { tx });
+
+    // The catalog carries BOTH models from the start so the persisted
+    // model/thinking change can resolve against the effective catalog.
+    let mut initial_catalog = catalog();
+    initial_catalog.models.push(model("m2"));
+    let (sm, wm, db) = manager_with_catalog(
+        root.path(),
+        &sink,
+        Arc::new(FixtureFactory),
+        initial_catalog,
+    );
+
+    let info = sm.start_session(identity.clone(), &sink).await.unwrap();
+    wait_for_start(&mut rx, &identity).await;
+
+    // Change the model + thinking + cost in the PERSISTED state AFTER the
+    // session started. The restart must build the replacement envelope from
+    // THIS current state, not from the old StartEnv's start-time snapshot.
+    let new_caps = json!({
+        "model": "fake/m2",
+        "thinkingLevel": "high",
+        "loadSession": true
+    });
+    db.update_session_capabilities(&info.session_id, &new_caps.to_string())
+        .unwrap();
+    db.record_session_cost(&info.session_id, 12.5).unwrap();
+    drain(&mut rx);
+
+    let accepted = sm
+        .change_execution_directory(&info.session_id, &execution, true, &sink)
+        .await
+        .unwrap();
+    assert_eq!(accepted, execution);
+    wait_for_start(&mut rx, &execution).await;
+
+    let env = wm.test_env_for(&info.session_id).unwrap();
+    assert_eq!(
+        env.model.id, "m2",
+        "the replacement envelope carries the CURRENT persisted model, not the start-time one"
+    );
+    assert_eq!(
+        env.thinking.as_deref(),
+        Some("high"),
+        "the replacement envelope carries the CURRENT persisted thinking level"
+    );
+    assert_eq!(
+        env.cost_usd,
+        Some(12.5),
+        "the replacement envelope carries the CURRENT persisted cost seed"
+    );
+    assert_eq!(
+        env.cwd,
+        identity.to_string_lossy().to_string(),
+        "identity cwd is preserved"
+    );
+    assert_eq!(
+        env.execution_cwd.as_deref(),
+        Some(execution.to_string_lossy().as_ref()),
+        "the accepted execution directory rides the envelope"
+    );
+    assert_eq!(env.mode, StartMode::Resume);
+    let _ = sm.close_session(&info.session_id).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

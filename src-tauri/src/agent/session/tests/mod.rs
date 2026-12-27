@@ -33,6 +33,7 @@ use tokio::sync::mpsc;
 // actually resolve, and which costs `mod.rs` no code lines because this line is
 // inside the comment block above it.
 mod chat_isolation;
+mod directory_teardown;
 mod fail_closed;
 mod file_policy;
 mod output_limits;

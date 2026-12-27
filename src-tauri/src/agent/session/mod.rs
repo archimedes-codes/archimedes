@@ -1853,14 +1853,7 @@ impl SessionManager {
             row.start_overrides = Some(live_overrides);
             row.directory = Some(directory_context);
             row.last_activity = Some(std::time::Instant::now());
-            row.live = Some(LiveWorkerSession {
-                cwd: cwd.clone(),
-                close_kind: Arc::new(StdMutex::new(None)),
-                pending_turn: Arc::new(StdMutex::new(None)),
-                cancel_requested: Arc::new(StdMutex::new(false)),
-                disposition: Arc::new(StdMutex::new(None)),
-                pending_modal_ids: StdMutex::new(HashSet::new()),
-            });
+            row.live = Some(LiveWorkerSession::fresh(cwd.clone()));
         });
         // The `sink` is threaded for the `config_option_update` re-synthesis
         // (the `set_config_option` path); the router uses `self.sink` (the
@@ -2171,15 +2164,25 @@ impl SessionManager {
         text: String,
         images: Vec<ImagePayload>,
     ) -> Result<StopReason, SessionError> {
-        // The per-session transition guard, held for prompt setup/dispatch and
-        // released before settlement so close can cancel this turn.
-        let _transition = self.transition_guard(session_id).lock_owned().await;
+        // The per-session transition guard, held for prompt setup/dispatch
+        // and released before settlement so close can cancel this turn.
+        //
+        // The ACP branch re-acquires the SAME guard fresh (the tokio mutex
+        // is not reentrant, so the caller must NOT hold it when calling in).
+        // We therefore probe the ACP liveness WITHOUT holding the guard,
+        // and only acquire it for the native path. The ACP path
+        // (`try_send_prompt_external` → `try_send_prompt_external_locked`)
+        // acquires the guard itself, runs prompt setup/dispatch under it,
+        // and drops it before awaiting the ACP turn — a blocked turn must
+        // not hold the guard, or close/cancel/restart would wait for the
+        // whole turn.
         if let Some(stop) = self
             .try_send_prompt_external(session_id, &text, &images)
             .await?
         {
             return Ok(stop);
         }
+        let _transition = self.transition_guard(session_id).lock_owned().await;
         let handoff_prefix = self.prepare_native_after_handoff(session_id).await?;
         // The `WorkerManager` (the late-wire) + the per-session coordinator
         // state (the `LiveWorkerSession` — the `pending_turn` / `cancel_requested`
@@ -3369,15 +3372,25 @@ fn remembered_thinking_level(levels: &HashMap<String, String>, model: &Model) ->
         .cloned()
 }
 
-/// The test-only ACP liveness probe, kept in the `#[cfg(test)] mod tests`
-/// child (declared at the bottom of this file, at brace depth 0) rather than as
-/// a `#[cfg(test)]` method inside the production `impl SessionManager` block:
-/// the layering census refuses a `#[cfg(test)]` attribute met at brace depth 1,
-/// and every live test attribute in `agent/` sits at depth 0.
+/// The test-only ACP liveness probe and the expected-exit teardown entry
+/// point, kept in `#[cfg(test)] impl` blocks at the bottom of this file
+/// (brace depth 0) rather than as `#[cfg(test)]` methods inside the
+/// production `impl SessionManager` block: the layering census refuses a
+/// `#[cfg(test)]` attribute met at brace depth 1, and every live test
+/// attribute in `agent/` sits at depth 0.
 #[cfg(test)]
 impl SessionManager {
     pub(crate) fn acp_is_live_for_test(&self, session_id: &str) -> bool {
         self.acp_manager.is_live(session_id)
+    }
+
+    /// The expected-exit teardown, exposed for the router-child test (the
+    /// inline `router.rs` test module would otherwise push the file over
+    /// its size ratchet). The accepted execution directory lives in the
+    /// `session_execution_dirs` side table, so clearing the in-memory
+    /// `directory` slice does not break a later resume.
+    pub(crate) fn test_clear_live_slices_on_stalled_expected_exit(&self, session_id: &str) {
+        self.on_session_exited_expected(session_id);
     }
 }
 

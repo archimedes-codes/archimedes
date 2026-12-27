@@ -388,15 +388,15 @@ impl AcpSessionManager {
             });
         }
 
-        if !self
-            .close_locked(&request.session_id, Some(instance_id))
-            .await
-        {
-            return Err(SessionError::UnknownSession {
-                id: request.session_id,
-            });
-        }
-
+        // Prepare-first replacement. ACP permits a NEW process to register its
+        // own external session while the old one is still live: the MCP bridge
+        // keys registrations by a fresh per-session Bearer token (not by
+        // session_id), and the `sessions` map swap happens only at
+        // `install_prepared` AFTER the replacement has fully started. The old
+        // incarnation is closed only AFTER the replacement accepts, so a
+        // preparation failure leaves the original process running — rollback
+        // then only restores persisted state (external id, capabilities,
+        // execution directory), never resurrecting a killed process.
         let prepared = match self
             .prepare_session_inner(
                 &request.session_id,
@@ -415,11 +415,13 @@ impl AcpSessionManager {
         {
             Ok(prepared) => prepared,
             Err(error) => {
-                // A reload failure must not silently create a replacement
-                // external session: rollback restores the original incarnation
-                // and the original external ID.
+                // A preparation failure must NOT silently create a
+                // replacement external session: the original incarnation is
+                // still live (we have not closed it), so rollback only
+                // restores the persisted side-table values. No cosmetic
+                // persistence or event occurs on this failure path.
                 let mut errors = vec![format!("replacement failed: {error}")];
-                errors.extend(self.rollback_restart(&request, &old, None).await);
+                errors.extend(self.rollback_persisted_only(&request).await);
                 return Err(SessionError::Command {
                     error: errors.join("; "),
                 });
@@ -470,6 +472,24 @@ impl AcpSessionManager {
             });
         }
 
+        // The replacement has fully started and all persistence has
+        // committed. Only NOW close the old incarnation and swap the live
+        // registration. The old process is killed, not restored — rollback
+        // after this point recreates/reloads a fresh process and the error
+        // message says so.
+        if !self
+            .close_locked(&request.session_id, Some(instance_id))
+            .await
+        {
+            // The old session was already gone (e.g. its process exited on
+            // its own between the snapshot and now). The replacement is
+            // fully prepared and persisted; install it rather than failing.
+            crate::agent::debuglog::log(&format!(
+                "acp restart: session '{}' old incarnation already gone; installing replacement",
+                request.session_id
+            ));
+        }
+
         crate::agent::debuglog::log(&format!(
             "acp restart: session '{}' recreated={} external_id_changed={}",
             request.session_id, recreated, external_id_changed
@@ -477,6 +497,39 @@ impl AcpSessionManager {
         self.install_prepared(&request.session_id, prepared);
         after_install(&outcome);
         Ok(outcome)
+    }
+
+    /// Roll back ONLY the persisted side-table values (external id,
+    /// capabilities, execution directory) after a PREPARATION failure. The
+    /// original live incarnation was never closed on this path, so there is
+    /// nothing to recreate — no process is killed or restored. No cosmetic
+    /// persistence or event occurs: the values written are the ORIGINAL
+    /// ones, restoring the exact pre-change state.
+    async fn rollback_persisted_only(&self, request: &AcpRestartRequest) -> Vec<String> {
+        let mut errors = Vec::new();
+        if let Err(error) = request
+            .db
+            .set_session_external_id(&request.session_id, request.original_external_id.as_deref())
+        {
+            errors.push(format!("external-id rollback failed: {error}"));
+        }
+        if let Err(error) = request
+            .db
+            .update_session_capabilities(&request.session_id, &request.original_capabilities_json)
+        {
+            errors.push(format!("capabilities rollback failed: {error}"));
+        }
+        if let Some(original) = request.original_execution_dir.as_deref() {
+            if let Err(error) = request
+                .db
+                .set_session_execution_dir(&request.session_id, original)
+            {
+                errors.push(format!("execution-directory rollback failed: {error}"));
+            }
+        } else if let Err(error) = request.db.clear_session_execution_dir(&request.session_id) {
+            errors.push(format!("execution-directory rollback failed: {error}"));
+        }
+        errors
     }
 
     async fn rollback_restart(

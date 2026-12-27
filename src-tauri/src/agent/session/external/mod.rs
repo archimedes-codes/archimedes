@@ -232,9 +232,13 @@ impl SessionManager {
             .await
     }
 
-    /// Public prompt wrapper. `send_prompt_with_images` already holds the
-    /// session guard for the entire operation; the locked ACP implementation
-    /// assumes that guard is held and must not acquire it again.
+    /// Public prompt wrapper. `send_prompt_with_images` holds the session
+    /// guard for the entire operation; the ACP branch re-acquires that same
+    /// guard with `try_lock` (it is already held by the caller), dispatches
+    /// the prompt, and drops its acquisition BEFORE awaiting the ACP turn —
+    /// the turn can block on a user-paced permission prompt and close/cancel
+    /// must be able to interrupt it. The outer guard in
+    /// `send_prompt_with_images` is dropped on the ACP return path.
     pub(super) async fn try_send_prompt_external(
         &self,
         session_id: &str,

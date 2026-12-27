@@ -559,7 +559,7 @@ fn note_success(state: &StdMutex<HashMap<String, SessionState>>, session_id: &st
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{HashSet, VecDeque};
+    use std::collections::VecDeque;
     use std::sync::{Arc, Mutex as StdMutex};
 
     use futures_util::stream::{self, BoxStream, StreamExt};
@@ -2324,14 +2324,7 @@ mod tests {
     /// session that is not live).
     fn seed_teardown(h: &Harness, id: &str) {
         h.manager.with_session_entry(id, |row| {
-            row.live = Some(LiveWorkerSession {
-                cwd: h.dir.to_path_buf(),
-                close_kind: Arc::new(StdMutex::new(None)),
-                pending_turn: Arc::new(StdMutex::new(None)),
-                cancel_requested: Arc::new(StdMutex::new(false)),
-                disposition: Arc::new(StdMutex::new(None)),
-                pending_modal_ids: StdMutex::new(HashSet::new()),
-            });
+            row.live = Some(LiveWorkerSession::fresh(h.dir.to_path_buf()));
             row.naming = Some(NamingState {
                 fails: 2,
                 in_flight: true,
