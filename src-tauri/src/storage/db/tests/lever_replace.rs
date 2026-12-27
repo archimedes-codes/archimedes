@@ -1,136 +1,18 @@
-//! The REPLACE transaction's own subject child (`db/lever_replace.rs`, ADR 0113's
-//! same-named mirror rule): the one storage replacement transaction that makes the
-//! in-scope synced corpus match a validated snapshot while preserving machine-local
-//! data.
+//! The REPLACE transaction's core corpus subject: remote-wins writes, absent-row
+//! deletion, machine-local preservation, SpaceConfig policy updates, cursor rules,
+//! tombstones, and legacy-record skipping.
 //!
-//! ⚠ **WHY THIS FILE EXISTS SEPARATELY FROM `lever_apply`.** A pull applies records
-//! one at a time through the conflict/park path. Replace is DIFFERENT IN KIND: it is
-//! ONE transaction that upserts every remote record with an explicit remote-wins
-//! policy (no timestamp comparison — the snapshot is the authority), then deletes
-//! every in-scope local row whose identity is absent remotely. The never-write column
-//! list (`tasks.number`/`sort_order`, `spaces.trusted`/`sort_order`/timestamps, `stages.sort_order`)
-//! still holds, but the conflict rule does NOT: remote wins even when the local
-//! `updated_at` is newer. And every delete is guarded by an explicit dependent-reference
-//! query — a delete that would orphan a non-synced dependent aborts the whole
-//! transaction with `lever_replace_conflict` and leaves the corpus unchanged.
-//!
-//! The tests below pin, at the STORAGE layer (no engine, no wire):
-//!
-//! - remote-wins upserts preserve the local-only columns;
-//! - absent in-scope rows are deleted; machine-local rows are preserved;
-//! - `spaces` rows and `space_sync_links` are never created or deleted;
-//! - dependent references (`task_sessions`, `workflow_runs`, `workflow_loop_runs`,
-//!   `workflow_loop_task_picks`, `space_sync_links`) refuse the delete with
-//!   `lever_replace_conflict` and roll back everything;
-//! - dirty/parked reconciliation and the forward-only cursor advance happen in the
-//!   SAME transaction; a stored cursor greater than `base_version` refuses with
-//!   `lever_cursor_ahead` and changes nothing.
+//! This is the same-named child of `db/lever_replace.rs`. The subject-split siblings
+//! own unlinked-parent preservation, dirty/parked identity reconciliation, and the
+//! complete dependent-reference matrix; shared fixtures live in
+//! `lever_replace_support`.
 
+use super::lever_replace_support::{
+    count, fresh, live, read_col, stage_cells, task_cells, tombstone, LOCAL_SPACE, SPACE,
+};
 use crate::lever::schema::RecordKind;
-use crate::storage::db::lever_replace::{ReplaceConflict, ReplaceRecord};
+use crate::storage::db::lever_replace::ReplaceRecord;
 use crate::storage::db::*;
-
-/// A custom Space, and NOT the repo's own path: `create_task` seeds a default stage
-/// set for the Space it is given, so pointing a fixture at a real checkout would read
-/// THAT Space's board and make the corpus a function of whoever ran the test.
-const SPACE: &str = "/home/tester/Coding/lever-replace";
-const LOCAL_SPACE: &str = "/home/tester/Coding/lever-replace-local";
-
-fn fresh() -> (crate::test_support::ScratchDir, Db) {
-    let dir = crate::test_support::ScratchDir::in_env_temp("db-lever-replace-", "scratch");
-    let db = Db::open(&dir.join("t.db")).expect("a fresh db opens");
-    (dir, db)
-}
-
-/// One remote record as the replacement transaction consumes it: the record id, the
-/// kind, the opened row's cells, and whether the payload says the row is gone.
-fn live(
-    record_id: &str,
-    kind: RecordKind,
-    cells: Vec<(String, serde_json::Value)>,
-) -> ReplaceRecord {
-    ReplaceRecord {
-        record_id: record_id.to_string(),
-        kind,
-        cells,
-        deleted: false,
-    }
-}
-
-fn tombstone(record_id: &str, kind: RecordKind) -> ReplaceRecord {
-    ReplaceRecord {
-        record_id: record_id.to_string(),
-        kind,
-        cells: vec![],
-        deleted: true,
-    }
-}
-
-fn task_cells(id: &str, space: &str, title: &str, stage: &str) -> Vec<(String, serde_json::Value)> {
-    vec![
-        ("id".to_string(), serde_json::json!(id)),
-        ("space_path".to_string(), serde_json::json!(space)),
-        ("number".to_string(), serde_json::json!(999)),
-        ("title".to_string(), serde_json::json!(title)),
-        ("body".to_string(), serde_json::Value::Null),
-        ("spec_path".to_string(), serde_json::Value::Null),
-        ("stage_slug".to_string(), serde_json::json!(stage)),
-        ("sort_order".to_string(), serde_json::json!(888)),
-        (
-            "created_at".to_string(),
-            serde_json::json!(1_700_000_000_000i64),
-        ),
-        (
-            "updated_at".to_string(),
-            serde_json::json!(1_800_000_000_000i64),
-        ),
-        ("tags".to_string(), serde_json::Value::Null),
-    ]
-}
-
-fn stage_cells(space: &str, slug: &str, label: &str) -> Vec<(String, serde_json::Value)> {
-    vec![
-        ("space_path".to_string(), serde_json::json!(space)),
-        ("slug".to_string(), serde_json::json!(slug)),
-        ("label".to_string(), serde_json::json!(label)),
-        ("on_enter".to_string(), serde_json::json!("none")),
-        ("on_enter_skill".to_string(), serde_json::Value::Null),
-        ("next_slugs".to_string(), serde_json::Value::Null),
-        ("auto".to_string(), serde_json::json!(0)),
-        ("prompt_prefix".to_string(), serde_json::Value::Null),
-        ("position_x".to_string(), serde_json::json!(1.5)),
-        ("position_y".to_string(), serde_json::json!(2.5)),
-        ("next_outcomes".to_string(), serde_json::Value::Null),
-        ("graph_mirrored".to_string(), serde_json::json!(0)),
-    ]
-}
-
-/// Read one column of one row through an independent connection.
-fn read_col(db: &Db, sql: &str, params: &[&dyn rusqlite::ToSql]) -> Option<serde_json::Value> {
-    let conn = rusqlite::Connection::open(db.path()).expect("an independent connection");
-    conn.query_row(sql, params, |row| {
-        Ok(match row.get_ref(0).expect("a column") {
-            rusqlite::types::ValueRef::Null => serde_json::Value::Null,
-            rusqlite::types::ValueRef::Integer(n) => serde_json::json!(n),
-            rusqlite::types::ValueRef::Real(r) => serde_json::json!(r),
-            rusqlite::types::ValueRef::Text(t) => {
-                serde_json::json!(String::from_utf8_lossy(t).into_owned())
-            }
-            rusqlite::types::ValueRef::Blob(_) => serde_json::Value::Null,
-        })
-    })
-    .ok()
-}
-
-fn count(db: &Db, table: &str) -> i64 {
-    let conn = rusqlite::Connection::open(db.path()).expect("an independent connection");
-    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-        row.get(0)
-    })
-    .expect("a count")
-}
-
-// ── remote-wins and local-only preservation ───────────────────────────────────
 
 /// A remote record wins even when the local `updated_at` is NEWER, and the local-only
 /// columns (`tasks.number`, `tasks.sort_order`) are preserved on the update arm.
@@ -194,8 +76,6 @@ fn remote_wins_preserves_local_only_columns() {
     assert_eq!(number_after, number_before, "`tasks.number` is local-only");
     assert_eq!(sort_after, sort_before, "`tasks.sort_order` is local-only");
 }
-
-// ── absent-row deletion and machine-local preservation ────────────────────────
 
 /// An in-scope local row whose identity is absent remotely is DELETED; a machine-local
 /// Space's rows are PRESERVED. `spaces` and `space_sync_links` rows are never deleted.
@@ -302,8 +182,6 @@ fn absent_in_scope_rows_are_deleted_and_machine_local_rows_are_preserved() {
     );
 }
 
-// ── SpaceConfig never creates or deletes a `spaces` row ───────────────────────
-
 /// A SpaceConfig record updates only the existing synced policy fields on a linked
 /// local Space. It never creates a `spaces` row, and it never touches trust/order/
 /// timestamps.
@@ -384,96 +262,6 @@ fn space_config_updates_policy_fields_and_never_creates_a_space_row() {
         "no fabricated `spaces` row appears"
     );
 }
-
-// ── dependent-reference refusal ───────────────────────────────────────────────
-
-/// A delete that would orphan a `task_sessions` row aborts the whole transaction with
-/// `lever_replace_conflict` and leaves the corpus unchanged.
-#[test]
-fn a_task_sessions_dependent_refuses_the_delete_and_rolls_back() {
-    let (_dir, db) = fresh();
-    db.upsert_space(SPACE, false).expect("a space writes");
-    db.set_space_sync_key(SPACE, "git:example.com/team/shared")
-        .expect("the link writes");
-    let stored_space = db
-        .find_space(SPACE)
-        .expect("the space reads")
-        .expect("the space row exists");
-    let space = stored_space.as_str();
-    db.create_stage(space, "todo", "To do", None)
-        .expect("a stage writes");
-    let card = db
-        .create_task(space, "Linked card", None, Some("todo"))
-        .expect("a task writes");
-    let session = crate::types::SessionInfo {
-        session_id: "replace-session-1".to_string(),
-        cwd: std::path::PathBuf::from(space),
-        capabilities: serde_json::json!({}),
-        config_options: None,
-        archived: false,
-        title: None,
-        context_usage: None,
-        cost_usd: None,
-        is_subagent: false,
-    };
-    db.record_session(&session).expect("a session writes");
-    db.link_session(&card.id, &session.session_id, None)
-        .expect("the link writes");
-
-    // The snapshot is EMPTY for this Space — the task is absent remotely, so the
-    // replace would delete it. The dependent `task_sessions` row must refuse.
-    let result = db.replace_corpus("user-0123456789abcdef", 100, vec![]);
-    match result {
-        Err(ReplaceConflict::Dependent { table, .. }) => {
-            assert_eq!(table, "task_sessions");
-        }
-        other => panic!("expected a dependent refusal, got {other:?}"),
-    }
-    assert!(
-        read_col(&db, "SELECT 1 FROM tasks WHERE id = ?1", &[&card.id]).is_some(),
-        "the task survives — the transaction rolled back"
-    );
-    assert_eq!(count(&db, "task_sessions"), 1, "the dependent row survives");
-}
-
-/// A delete that would orphan a `workflow_runs` row aborts with
-/// `lever_replace_conflict`.
-#[test]
-fn a_workflow_run_dependent_refuses_the_delete() {
-    let (_dir, db) = fresh();
-    db.upsert_space(SPACE, false).expect("a space writes");
-    db.set_space_sync_key(SPACE, "git:example.com/team/shared")
-        .expect("the link writes");
-    let stored_space = db
-        .find_space(SPACE)
-        .expect("the space reads")
-        .expect("the space row exists");
-    let space = stored_space.as_str();
-    db.create_stage(space, "todo", "To do", None)
-        .expect("a stage writes");
-    let card = db
-        .create_task(space, "Run card", None, Some("todo"))
-        .expect("a task writes");
-    db.workflow_run_step(space, &card.id, None)
-        .expect("a run opens");
-
-    let result = db.replace_corpus("user-0123456789abcdef", 100, vec![]);
-    match result {
-        Err(ReplaceConflict::Dependent { table, .. }) => {
-            assert!(
-                table == "workflow_runs" || table == "task_sessions",
-                "a non-synced dependent refuses — got {table}"
-            );
-        }
-        other => panic!("expected a dependent refusal, got {other:?}"),
-    }
-    assert!(
-        read_col(&db, "SELECT 1 FROM tasks WHERE id = ?1", &[&card.id]).is_some(),
-        "the task survives — the transaction rolled back"
-    );
-}
-
-// ── dirty/parked reconciliation and the cursor ────────────────────────────────
 
 /// The dirty entries for in-scope records are discarded in the same transaction; the
 /// cursor advances forward-only to `base_version`.
@@ -570,7 +358,7 @@ fn a_stored_cursor_ahead_of_base_version_refuses_and_changes_nothing() {
         )],
     );
     match result {
-        Err(ReplaceConflict::CursorAhead { stored, base }) => {
+        Err(crate::storage::db::lever_replace::ReplaceConflict::CursorAhead { stored, base }) => {
             assert_eq!(stored, 500);
             assert_eq!(base, 100);
         }
@@ -590,8 +378,6 @@ fn a_stored_cursor_ahead_of_base_version_refuses_and_changes_nothing() {
         .expect("a cursor row exists");
     assert_eq!(cursor.0, 500, "the cursor is never rewound");
 }
-
-// ── an empty snapshot ─────────────────────────────────────────────────────────
 
 /// An empty snapshot deletes every in-scope synced row (subject to the dependent
 /// guards) and advances the cursor. Machine-local rows survive.
@@ -634,8 +420,6 @@ fn an_empty_snapshot_clears_the_in_scope_corpus() {
     assert_eq!(count(&db, "spaces"), 2, "no `spaces` row is deleted");
 }
 
-// ── a tombstone is a deletion ─────────────────────────────────────────────────
-
 /// A remote tombstone deletes the local row it names, through the same dependent
 /// guards as an absent-row delete.
 #[test]
@@ -669,8 +453,6 @@ fn a_remote_tombstone_deletes_the_named_row() {
         "the tombstoned row is gone"
     );
 }
-
-// ── legacy coding-session records are skipped and untouched ───────────────────
 
 /// A legacy `session`/`message`/`native_message` record in the snapshot is SKIPPED —
 /// its local rows are preserved and it is not counted as applied.

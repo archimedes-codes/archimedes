@@ -46,6 +46,10 @@ use crate::lever::schema::RecordKind;
 
 use super::lever_replace_delete::{delete_guarded, delete_predicate, delete_tombstoned};
 use super::lever_replace_upsert::{upsert_remote_wins, Upsert};
+use super::lever_scope::{
+    identity_marker_spellings, identity_of, is_linked_space, local_record_id_for_identity,
+    marker_spellings, resolve_scope, ScopeResolution,
+};
 use super::{Db, DbError};
 
 /// The seven synced kinds, in dependency order (parents before children).
@@ -225,12 +229,11 @@ fn replace_corpus_tx(
     let mut resolved: Vec<ResolvedRecord> = Vec::with_capacity(records.len());
     for record in &records {
         match resolve_record_scope(tx, record)? {
-            ScopeResolution::InScope(cells) => {
-                let scope = record_scope(record, &cells);
+            ScopeResolution::InScope { path, cells } => {
                 resolved.push(ResolvedRecord {
                     record: record.clone(),
                     cells,
-                    scope,
+                    scope: Some(path),
                 });
             }
             ScopeResolution::MachineLocal => continue,
@@ -251,6 +254,22 @@ fn replace_corpus_tx(
     let mut remote_identities: std::collections::HashSet<(RecordKind, String)> =
         std::collections::HashSet::new();
     let mut workflow_spaces: Vec<String> = Vec::new();
+    let mut deleted_spellings: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // Capture local identities BEFORE the write passes. A child cascade-deleted with
+    // its parent cannot be queried during reconciliation, and a tombstone may have no
+    // cells at all. Only linked Spaces contribute spellings; machine-local rows and
+    // their queue entries remain untouched.
+    for kind in REPLACE_KIND_ORDER {
+        let candidates = absent_in_scope_rows(tx, kind, &std::collections::HashSet::new())?;
+        for row in candidates {
+            deleted_spellings.extend(identity_marker_spellings(
+                tx,
+                kind,
+                &row.identity,
+                &row.space_path,
+            ));
+        }
+    }
     for kind in REPLACE_KIND_ORDER {
         for resolved_record in resolved
             .iter()
@@ -303,6 +322,7 @@ fn replace_corpus_tx(
             if delete_tombstoned(tx, record)? {
                 outcome.applied += 1;
                 outcome.deleted += 1;
+                deleted_spellings.insert(record.record_id.clone());
                 if let Some(space) = &resolved_record.scope {
                     note_space(&mut outcome, &Some(space.clone()));
                 }
@@ -345,7 +365,7 @@ fn replace_corpus_tx(
     }
 
     // (5) RECONCILE DIRTY/PARKED FOR THE IN-SCOPE RECORDS, IN THE SAME TRANSACTION.
-    reconcile_dirty_parked(tx, &resolved, &remote_identities)?;
+    reconcile_dirty_parked(tx, &resolved, &remote_identities, &deleted_spellings)?;
 
     // (6) ADVANCE THE CURSOR FORWARD-ONLY TO `base_version`.
     advance_cursor_forward_only(tx, user_id, base_version)?;
@@ -375,157 +395,27 @@ pub(super) struct ResolvedRecord {
     scope: Option<String>,
 }
 
-/// How one remote record's Space scope resolves.
-enum ScopeResolution {
-    /// The record belongs to the synced corpus; its cells are remapped to the local
-    /// path.
-    InScope(Vec<(String, serde_json::Value)>),
-    /// A machine-local (unlinked) Space's row — preserved, not part of the scope.
-    MachineLocal,
-    /// A portable key with no local link — aborts the whole operation.
-    Unresolved,
-    /// A legacy coding-session record — skipped and untouched.
-    LegacySkipped,
-}
-
 /// Resolve one remote record's Space scope against the local links.
+///
+/// Delegates to the shared [`super::lever_scope`] layer so Replace's scope grammar is
+/// the same one normal Pull uses. Child records (`task_artifacts`,
+/// `remote_task_sessions`) resolve from their parent Task: a missing or unlinked parent
+/// is preserved or rejected as inconsistent, NEVER defaulted InScope.
 fn resolve_record_scope(
     tx: &Transaction<'_>,
     record: &ReplaceRecord,
 ) -> Result<ScopeResolution, ReplaceConflict> {
-    // Legacy coding-session records are skipped and their local rows preserved.
-    if matches!(
+    match resolve_scope(
+        tx,
         record.kind,
-        RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage
-    ) {
-        return Ok(ScopeResolution::LegacySkipped);
-    }
-
-    let payload_key = cell_text(&record.cells, "space_sync_key");
-    let id_scope = ids::split_record_id(&record.record_id)
-        .ok()
-        .and_then(|parts| match record.kind {
-            RecordKind::Task => Some(parts.subject),
-            RecordKind::Stage | RecordKind::SpaceConfig => parts.components.first().cloned(),
-            _ => None,
-        });
-    let sync_key = payload_key.map(str::to_string).or(id_scope);
-
-    let Some(sync_key) = sync_key else {
-        // No portable scope: a workflow/artifact/remote-session record. Its
-        // `space_path` cell (if any) is the scope.
-        let raw_path = cell_text(&record.cells, "space_path").map(str::to_string);
-        return Ok(match raw_path {
-            Some(path) if is_linked_space(tx, &path)? => {
-                ScopeResolution::InScope(record.cells.clone())
-            }
-            Some(_) => ScopeResolution::MachineLocal,
-            None => ScopeResolution::InScope(record.cells.clone()),
-        });
-    };
-
-    // A portable key: resolve it through `space_sync_links`.
-    let local_path: Option<String> = tx
-        .query_row(
-            "SELECT space_path FROM space_sync_links WHERE sync_key = ?1",
-            params![sync_key],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let Some(local_path) = local_path else {
-        // A legacy absolute-path scope is a local path even when no link exists (the
-        // legacy raw-path grammar). An unlinked custom key is NOT a path and must
-        // abort — never fabricated into a Space.
-        if payload_key.is_none() && looks_like_local_path(&sync_key) {
-            let mut cells = record.cells.clone();
-            remap_space_path(&mut cells, &sync_key);
-            return Ok(ScopeResolution::InScope(cells));
-        }
-        return Ok(ScopeResolution::Unresolved);
-    };
-    let mut cells = record.cells.clone();
-    remap_space_path(&mut cells, &local_path);
-    cells.retain(|(name, _)| name != "space_sync_key");
-    Ok(ScopeResolution::InScope(cells))
-}
-
-/// Whether a local path is a linked (in-scope) Space.
-fn is_linked_space(tx: &Transaction<'_>, path: &str) -> Result<bool, ReplaceConflict> {
-    let linked: Option<String> = tx
-        .query_row(
-            "SELECT space_path FROM space_sync_links WHERE space_path = ?1",
-            params![path],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(linked.is_some())
-}
-
-/// Remap a `space_path` cell (and add one when absent) to the local path.
-fn remap_space_path(cells: &mut Vec<(String, serde_json::Value)>, local_path: &str) {
-    let mut found = false;
-    for (name, value) in cells.iter_mut() {
-        if name == "space_path" {
-            *value = serde_json::Value::String(local_path.to_string());
-            found = true;
-        }
-    }
-    if !found {
-        cells.push((
-            "space_path".to_string(),
-            serde_json::Value::String(local_path.to_string()),
-        ));
-    }
-}
-
-/// The record's Space scope (the local path), when the kind carries one.
-fn record_scope(record: &ReplaceRecord, cells: &[(String, serde_json::Value)]) -> Option<String> {
-    cell_text(cells, "space_path")
-        .map(str::to_string)
-        .or_else(|| {
-            ids::split_record_id(&record.record_id)
-                .ok()
-                .and_then(|parts| match record.kind {
-                    RecordKind::Task => Some(parts.subject),
-                    RecordKind::Stage | RecordKind::SpaceConfig => {
-                        parts.components.first().cloned()
-                    }
-                    _ => None,
-                })
-        })
-}
-
-/// One cell of text, by column name.
-fn cell_text<'c>(cells: &'c [(String, serde_json::Value)], name: &str) -> Option<&'c str> {
-    cells
-        .iter()
-        .find(|(column, _)| column == name)
-        .and_then(|(_, value)| value.as_str())
-}
-
-/// Whether a scope string looks like a legacy local path (absolute or Windows).
-fn looks_like_local_path(scope: &str) -> bool {
-    scope.starts_with('/') || scope.starts_with("\\\\") || scope.contains(":\\") || scope == "C:"
-}
-
-/// The row identity a remote record names, per ADR 0147 §2's table — the key columns
-/// the local row is keyed by, joined with the record-id delimiter.
-fn identity_of(kind: RecordKind, cells: &[(String, serde_json::Value)]) -> Option<String> {
-    let text = |name: &str| cell_text(cells, name).map(str::to_string);
-    let d = ids::RECORD_ID_DELIMITER.to_string();
-    match kind {
-        RecordKind::Task => Some(format!("{}{d}{}", text("space_path")?, text("id")?)),
-        RecordKind::Stage => Some(format!("{}{d}{}", text("space_path")?, text("slug")?)),
-        RecordKind::SpaceConfig => Some(text("space_path")?),
-        RecordKind::WorkflowAction | RecordKind::WorkflowEdge => Some(text("id")?),
-        RecordKind::TaskArtifact => Some(format!("{}{d}{}", text("task_id")?, text("key")?)),
-        RecordKind::RemoteTaskSession => Some(format!(
-            "{}{d}{}{d}{}",
-            text("task_id")?,
-            text("device_id")?,
-            text("session_id")?
-        )),
-        _ => None,
+        &record.record_id,
+        &record.cells,
+        record.deleted,
+    )? {
+        ScopeResolution::InScope { path, cells } => Ok(ScopeResolution::InScope { path, cells }),
+        ScopeResolution::MachineLocal => Ok(ScopeResolution::MachineLocal),
+        ScopeResolution::Unresolved => Ok(ScopeResolution::Unresolved),
+        ScopeResolution::LegacySkipped => Ok(ScopeResolution::LegacySkipped),
     }
 }
 
@@ -598,6 +488,8 @@ fn absent_in_scope_rows(
             RecordKind::Task => (format!("{}{d}{}", values[1], values[0]), values[1].clone()),
             RecordKind::TaskArtifact => {
                 let task_id = &values[0];
+                // Resolve the child's scope from its parent Task. A missing parent is
+                // inconsistent — preserve, never default InScope.
                 let parent: Option<String> = tx
                     .query_row(
                         "SELECT space_path FROM tasks WHERE id = ?1",
@@ -605,10 +497,10 @@ fn absent_in_scope_rows(
                         |row| row.get(0),
                     )
                     .optional()?;
-                (
-                    format!("{}{d}{}", values[0], values[1]),
-                    parent.unwrap_or_default(),
-                )
+                let Some(parent) = parent else {
+                    continue; // an orphaned child is preserved, not deleted
+                };
+                (format!("{}{d}{}", values[0], values[1]), parent)
             }
             RecordKind::RemoteTaskSession => {
                 let task_id = &values[0];
@@ -619,9 +511,12 @@ fn absent_in_scope_rows(
                         |row| row.get(0),
                     )
                     .optional()?;
+                let Some(parent) = parent else {
+                    continue; // an orphaned child is preserved, not deleted
+                };
                 (
                     format!("{}{d}{}{d}{}", values[0], values[1], values[2]),
-                    parent.unwrap_or_default(),
+                    parent,
                 )
             }
             _ => continue,
@@ -630,8 +525,9 @@ fn absent_in_scope_rows(
             continue;
         }
         // Only in-scope Spaces are replaced. A machine-local (unlinked) Space's rows
-        // are preserved.
-        if !space_path.is_empty() && !is_linked_space(tx, &space_path)? {
+        // are preserved. An empty space_path (should not happen after the parent
+        // resolution above) is preserved too — never defaulted InScope.
+        if space_path.is_empty() || !is_linked_space(tx, &space_path)? {
             continue;
         }
         let (where_sql, bind_values) = delete_predicate(kind, &identity)?;
@@ -651,27 +547,44 @@ fn absent_in_scope_rows(
 /// Entries for in-scope records in the seven synced kinds are discarded AFTER
 /// validation and pre-flight succeed; unrelated, legacy, and machine-local entries are
 /// preserved. This is intentional destructive behavior covered by the confirmation.
+///
+/// ⚠ **EVERY SPELLING MATCHES.** A dirty/parked marker may carry the wire record id,
+/// the raw local identity key, or the portable wire spelling the engine seals. All
+/// three are derived for every resolved record — including tombstones — using the same
+/// grammar Push/Pull use, so a live portable record with a raw local dirty marker and a
+/// remote tombstone with a dirty tombstone marker are both reconciled.
 fn reconcile_dirty_parked(
     tx: &Transaction<'_>,
     resolved: &[ResolvedRecord],
     remote_identities: &std::collections::HashSet<(RecordKind, String)>,
+    deleted_spellings: &std::collections::HashSet<String>,
 ) -> Result<(), ReplaceConflict> {
-    // The in-scope record ids the replacement touched (upserted or tombstoned), plus
-    // the local identities of the rows it deleted.
-    let mut in_scope_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // Every spelling a marker may carry for each in-scope record. Built from the
+    // resolved records (live AND tombstoned) plus the remote identities of rows that
+    // were deleted as absent.
+    let mut in_scope_spellings: std::collections::HashSet<String> =
+        std::collections::HashSet::new();
     for resolved_record in resolved {
-        in_scope_ids.insert(resolved_record.record.record_id.clone());
-        if let Some(identity) = identity_of(resolved_record.record.kind, &resolved_record.cells) {
-            in_scope_ids.insert(identity);
+        for spelling in marker_spellings(
+            tx,
+            resolved_record.record.kind,
+            &resolved_record.record.record_id,
+            &resolved_record.cells,
+            resolved_record.scope.as_deref(),
+        ) {
+            in_scope_spellings.insert(spelling);
         }
     }
-    for (_, identity) in remote_identities {
-        in_scope_ids.insert(identity.clone());
+    // The remote identities of upserted records (their full local record-id spelling).
+    for (kind, identity) in remote_identities {
+        if let Some(spelling) = local_record_id_for_identity(*kind, identity) {
+            in_scope_spellings.insert(spelling);
+        }
     }
+    in_scope_spellings.extend(deleted_spellings.iter().cloned());
 
     // Discard dirty entries for the in-scope records. A dirty entry names a record id
-    // (the wire spelling); the local writers mark under the raw local id. Both
-    // spellings are discarded when the record is in scope.
+    // in one of the spellings above; all are discarded when the record is in scope.
     let dirty_rows: Vec<(String, String)> = {
         let mut stmt = tx.prepare("SELECT record_id, kind FROM lever_dirty")?;
         let rows = stmt
@@ -690,7 +603,7 @@ fn reconcile_dirty_parked(
         if !REPLACE_KIND_ORDER.contains(&kind) {
             continue; // legacy coding-session entries are preserved
         }
-        if in_scope_ids.contains(&record_id) {
+        if in_scope_spellings.contains(&record_id) {
             tx.execute(
                 "DELETE FROM lever_dirty WHERE record_id = ?1",
                 params![record_id],
@@ -717,7 +630,7 @@ fn reconcile_dirty_parked(
         if !REPLACE_KIND_ORDER.contains(&kind) {
             continue;
         }
-        if in_scope_ids.contains(&record_id) {
+        if in_scope_spellings.contains(&record_id) {
             tx.execute(
                 "DELETE FROM lever_parked WHERE record_id = ?1",
                 params![record_id],

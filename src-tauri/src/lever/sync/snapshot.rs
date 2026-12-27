@@ -58,6 +58,7 @@ use crate::lever::client::types::{LeverError, SnapshotCreate, SnapshotPage, Snap
 use crate::lever::crypto::VAULT_KEY_SIZE;
 use crate::lever::schema::RecordKind;
 use crate::lever::sync::seal::open_payload;
+use crate::storage::Db;
 
 /// The payload-byte limit the client asks for on each page — lever's documented 8 MiB
 /// bound (`maxSyncSnapshotPageBytes = 8 << 20` in `store_sync_snapshots.go`). The server
@@ -197,10 +198,15 @@ pub fn snapshot_digest(records: &[SnapshotRecord]) -> String {
 ///    current user/vault key, validating the seven supported kinds and skipping legacy
 ///    session/message/native records.
 ///
+/// A portable `space_sync_key` is resolved against the local `space_sync_links` via
+/// `db`: only keys with NO local mapping are unresolved (reported by count only, never
+/// the key itself). A valid linked portable Space stages and validates normally.
+///
 /// ⚠ **NO LOCAL CORPUS WRITE OCCURS UNTIL THIS RETURNS `Ok`.** Every error path leaves the
 /// local database untouched and cleans up the staging directory. A 404 mid-download (unknown,
 /// foreign or replaced snapshot) is `SnapshotError::Incomplete` — never a live pull.
 pub async fn fetch_and_stage_snapshot(
+    db: &Db,
     client: &LeverClient,
     vault_key: &[u8; VAULT_KEY_SIZE],
     user_id: &str,
@@ -225,7 +231,11 @@ pub async fn fetch_and_stage_snapshot(
     let mut staged: Vec<StagedRecord> = Vec::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
     let mut space_sync_keys: HashSet<String> = HashSet::new();
-    let mut all_records: Vec<SnapshotRecord> = Vec::new();
+    // The SHA-256 hasher is fed INCREMENTALLY as each record arrives — the whole
+    // corpus is NEVER buffered in memory. Only the staged metadata (record id,
+    // ordinal, version, timestamp, staging path) travels in memory; the sealed
+    // payload bytes live on disk in the staging TempDir.
+    let mut hasher = sha2::Sha256::new();
     let mut after_ordinal: i64 = 0;
     let mut pages = 0usize;
 
@@ -268,7 +278,9 @@ pub async fn fetch_and_stage_snapshot(
             }
         }
 
-        // Stage each record to a temporary file.
+        // Stage each record to a temporary file, feeding the digest hasher as it
+        // arrives. The payload bytes are decoded once, written to disk, and fed to
+        // the hasher — they are NOT retained in memory.
         for record in &page.records {
             let payload = base64::engine::general_purpose::STANDARD
                 .decode(&record.payload)
@@ -280,6 +292,18 @@ pub async fn fetch_and_stage_snapshot(
                 .join(format!("record-{}.bin", record.ordinal));
             std::fs::write(&staged_path, &payload)
                 .map_err(|e| SnapshotError::Transport(format!("could not stage a record: {e}")))?;
+
+            // Feed the canonical digest stream INCREMENTALLY: record id, payload,
+            // version, timestamp — in ordinal order, exactly as the Go store folds.
+            let record_id = record.record_id.as_bytes();
+            hasher.update((record_id.len() as u32).to_be_bytes());
+            hasher.update(record_id);
+            hasher.update((payload.len() as u64).to_be_bytes());
+            hasher.update(&payload);
+            hasher.update(record.version.to_be_bytes());
+            let ts = record.updated_at.as_bytes();
+            hasher.update((ts.len() as u32).to_be_bytes());
+            hasher.update(ts);
 
             // Collect any portable `space_sync_key` for the unresolved-key pre-flight.
             // The key itself stays on disk with the sealed payload; only the COUNT is
@@ -298,8 +322,6 @@ pub async fn fetch_and_stage_snapshot(
                 staged_path,
             });
         }
-
-        all_records.extend(page.records.iter().cloned());
 
         // Cursor arithmetic: a non-advancing cursor when records were returned or
         // has_more=true is a torn page sequence — reject it rather than spin forever.
@@ -326,7 +348,7 @@ pub async fn fetch_and_stage_snapshot(
             created.record_count
         )));
     }
-    let computed_digest = snapshot_digest(&all_records);
+    let computed_digest = format!("{:x}", hasher.finalize());
     if computed_digest != created.digest {
         return Err(SnapshotError::Incomplete(
             "the accumulated records' SHA-256 digest does not match the creation response's \
@@ -336,7 +358,7 @@ pub async fn fetch_and_stage_snapshot(
     }
 
     // (6) OPEN AND VALIDATE EVERY STAGED RECORD THROUGH THE EXISTING PIPELINE.
-    validate_staged_records(&staged, vault_key, user_id, &space_sync_keys)?;
+    validate_staged_records(db, &staged, vault_key, user_id, &space_sync_keys)?;
 
     Ok(StagedSnapshot {
         snapshot_id: created.snapshot_id,
@@ -430,9 +452,11 @@ fn opened_space_sync_key(
 ///
 /// The seven supported kinds are validated; legacy session/message/native records are
 /// skipped and their local rows preserved. Any record that will not open, any unsupported
-/// kind, or any unresolved portable `space_sync_key` fails the entire operation as
-/// [`SnapshotError::Invalid`] — before any local mutation.
+/// kind, or any portable `space_sync_key` with NO local `space_sync_links` mapping fails
+/// the entire operation as [`SnapshotError::Invalid`] — before any local mutation. Only
+/// the unresolved COUNT is reported, never a key itself.
 fn validate_staged_records(
+    db: &Db,
     staged: &[StagedRecord],
     vault_key: &[u8; VAULT_KEY_SIZE],
     user_id: &str,
@@ -474,14 +498,23 @@ fn validate_staged_records(
         }
     }
 
-    // An unresolved portable `space_sync_key` fails the whole operation. The keys were
-    // collected while staging (the sealed payload is on disk, not in memory); only the
-    // COUNT is reported — never a key itself.
-    if !space_sync_keys.is_empty() {
+    // A portable `space_sync_key` is unresolved ONLY when it has no local
+    // `space_sync_links` mapping. A valid linked portable Space resolves and stages
+    // normally. Only the unresolved COUNT is reported — never a key itself.
+    let mut unresolved: usize = 0;
+    for key in space_sync_keys {
+        let linked = db
+            .local_space_path_for_sync_key(key)
+            .map_err(|e| SnapshotError::Transport(format!("could not resolve a key: {e}")))?;
+        if linked.is_none() {
+            unresolved += 1;
+        }
+    }
+    if unresolved > 0 {
         return Err(SnapshotError::Invalid(format!(
             "{} portable space_sync_key(s) could not be resolved to a local Space; link the \
              required Spaces before Replace",
-            space_sync_keys.len()
+            unresolved
         )));
     }
 

@@ -41,9 +41,7 @@ use crate::storage::{Db, ReplaceConflict, ReplaceRecord};
 
 use super::events::LeverSyncApplied;
 use super::seal::open_payload;
-use super::snapshot::{fetch_and_stage_snapshot, SnapshotError, StagedSnapshot};
-use super::SyncError;
-
+use super::snapshot::{fetch_and_stage_snapshot, SnapshotError};
 /// What ONE Replace pass did.
 ///
 /// ⚠ **NO VAULT KEY, NO PASSWORD, NO RECORD ID AND NO BLOB IS A FIELD.** Replace
@@ -160,7 +158,7 @@ pub async fn replace_corpus(
     let _pass_guard = db.sync_pass_gate().lock().await;
 
     // (1) FETCH, STAGE AND VALIDATE the complete snapshot. No local write yet.
-    let staged = fetch_and_stage_snapshot(client, &vault_key, user_id).await?;
+    let staged = fetch_and_stage_snapshot(db, client, &vault_key, user_id).await?;
 
     // (2) OPEN EVERY STAGED RECORD and build the replacement list. Legacy
     // coding-session records are skipped; an unresolved portable key has already
@@ -227,13 +225,3 @@ pub async fn replace_corpus(
         applied_event,
     })
 }
-
-/// Keep `StagedSnapshot` referenced: the orchestration consumes it but the type's
-/// fields are private to the staging layer.
-#[allow(dead_code)]
-fn _staged_snapshot_pin(_: &StagedSnapshot) {}
-
-/// Keep `SyncError` referenced: the orchestration's error type is `ReplaceError`,
-/// which is deliberately separate from the ordinary runner's `SyncError`.
-#[allow(dead_code)]
-fn _sync_error_pin(_: SyncError) {}

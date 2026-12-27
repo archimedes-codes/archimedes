@@ -224,7 +224,7 @@ fn snapshot_digest_matches_the_go_canonical_stream() {
 async fn a_complete_snapshot_stages_and_validates_every_record() {
     let server = MockServer::start().await;
     let key = test_key();
-    let (_dir, _db) = fresh();
+    let (_dir, db) = fresh();
 
     // Two board records across two pages.
     let (id1, payload1) = sealed_record(
@@ -296,7 +296,7 @@ async fn a_complete_snapshot_stages_and_validates_every_record() {
     )
     .await;
 
-    let staged = fetch_and_stage_snapshot(&client(&server), &key, USER)
+    let staged = fetch_and_stage_snapshot(&db, &client(&server), &key, USER)
         .await
         .expect("a complete snapshot stages and validates");
     assert_eq!(staged.records.len(), 2, "both records are staged");
@@ -316,7 +316,7 @@ async fn a_complete_snapshot_stages_and_validates_every_record() {
 async fn a_missing_page_is_lever_snapshot_incomplete() {
     let server = MockServer::start().await;
     let key = test_key();
-    let (_dir, _db) = fresh();
+    let (_dir, db) = fresh();
 
     mount_create(&server, 1, DIGEST_A).await;
     // The first page answers 404 — the snapshot was replaced or never existed.
@@ -330,7 +330,7 @@ async fn a_missing_page_is_lever_snapshot_incomplete() {
         .await;
 
     let error = expect_snapshot_error(
-        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        fetch_and_stage_snapshot(&db, &client(&server), &key, USER).await,
         "a missing page is not a complete snapshot",
     );
     assert!(
@@ -346,7 +346,7 @@ async fn a_missing_page_is_lever_snapshot_incomplete() {
 async fn changed_page_metadata_is_lever_snapshot_incomplete() {
     let server = MockServer::start().await;
     let key = test_key();
-    let (_dir, _db) = fresh();
+    let (_dir, db) = fresh();
 
     let (id1, payload1) = sealed_record(
         &key,
@@ -396,7 +396,7 @@ async fn changed_page_metadata_is_lever_snapshot_incomplete() {
     .await;
 
     let error = expect_snapshot_error(
-        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        fetch_and_stage_snapshot(&db, &client(&server), &key, USER).await,
         "changed metadata is not a complete snapshot",
     );
     assert!(
@@ -411,7 +411,7 @@ async fn changed_page_metadata_is_lever_snapshot_incomplete() {
 async fn a_digest_mismatch_is_lever_snapshot_incomplete() {
     let server = MockServer::start().await;
     let key = test_key();
-    let (_dir, _db) = fresh();
+    let (_dir, db) = fresh();
 
     let (id1, payload1) = sealed_record(
         &key,
@@ -443,7 +443,7 @@ async fn a_digest_mismatch_is_lever_snapshot_incomplete() {
     .await;
 
     let error = expect_snapshot_error(
-        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        fetch_and_stage_snapshot(&db, &client(&server), &key, USER).await,
         "a digest mismatch is not a complete snapshot",
     );
     assert!(
@@ -458,7 +458,7 @@ async fn a_digest_mismatch_is_lever_snapshot_incomplete() {
 async fn a_count_mismatch_is_lever_snapshot_incomplete() {
     let server = MockServer::start().await;
     let key = test_key();
-    let (_dir, _db) = fresh();
+    let (_dir, db) = fresh();
 
     let (id1, payload1) = sealed_record(
         &key,
@@ -498,7 +498,7 @@ async fn a_count_mismatch_is_lever_snapshot_incomplete() {
     .await;
 
     let error = expect_snapshot_error(
-        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        fetch_and_stage_snapshot(&db, &client(&server), &key, USER).await,
         "a count mismatch is not a complete snapshot",
     );
     assert!(
@@ -514,7 +514,7 @@ async fn a_count_mismatch_is_lever_snapshot_incomplete() {
 async fn out_of_order_ordinals_are_lever_snapshot_incomplete() {
     let server = MockServer::start().await;
     let key = test_key();
-    let (_dir, _db) = fresh();
+    let (_dir, db) = fresh();
 
     let (id1, payload1) = sealed_record(
         &key,
@@ -566,7 +566,7 @@ async fn out_of_order_ordinals_are_lever_snapshot_incomplete() {
     .await;
 
     let error = expect_snapshot_error(
-        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        fetch_and_stage_snapshot(&db, &client(&server), &key, USER).await,
         "out-of-order records are not a valid snapshot",
     );
     assert!(
@@ -580,7 +580,7 @@ async fn out_of_order_ordinals_are_lever_snapshot_incomplete() {
 async fn a_duplicate_record_id_is_lever_snapshot_incomplete() {
     let server = MockServer::start().await;
     let key = test_key();
-    let (_dir, _db) = fresh();
+    let (_dir, db) = fresh();
 
     let (id1, payload1) = sealed_record(
         &key,
@@ -644,7 +644,7 @@ async fn a_duplicate_record_id_is_lever_snapshot_incomplete() {
     .await;
 
     let error = expect_snapshot_error(
-        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        fetch_and_stage_snapshot(&db, &client(&server), &key, USER).await,
         "a duplicate id is not a valid snapshot",
     );
     assert!(
@@ -659,7 +659,7 @@ async fn a_duplicate_record_id_is_lever_snapshot_incomplete() {
 async fn a_non_advancing_cursor_is_lever_snapshot_incomplete() {
     let server = MockServer::start().await;
     let key = test_key();
-    let (_dir, _db) = fresh();
+    let (_dir, db) = fresh();
 
     let (id1, payload1) = sealed_record(
         &key,
@@ -699,7 +699,7 @@ async fn a_non_advancing_cursor_is_lever_snapshot_incomplete() {
     .await;
 
     let error = expect_snapshot_error(
-        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        fetch_and_stage_snapshot(&db, &client(&server), &key, USER).await,
         "a non-advancing cursor is not a valid page sequence",
     );
     assert!(
@@ -718,7 +718,7 @@ async fn an_invalid_sealed_blob_is_lever_snapshot_invalid() {
     let server = MockServer::start().await;
     let key = test_key();
     let wrong_key = test_key(); // a DIFFERENT key
-    let (_dir, _db) = fresh();
+    let (_dir, db) = fresh();
 
     // Seal under `key`, but the snapshot is read with `wrong_key` — the blob cannot open.
     let (id1, payload1) = sealed_record(
@@ -758,7 +758,7 @@ async fn an_invalid_sealed_blob_is_lever_snapshot_invalid() {
     .await;
 
     let error = expect_snapshot_error(
-        fetch_and_stage_snapshot(&client(&server), &wrong_key, USER).await,
+        fetch_and_stage_snapshot(&db, &client(&server), &wrong_key, USER).await,
         "a blob sealed under a different key cannot open",
     );
     assert!(
@@ -777,12 +777,12 @@ async fn an_invalid_sealed_blob_is_lever_snapshot_invalid() {
 async fn an_unsupported_endpoint_is_lever_snapshot_unsupported() {
     let server = MockServer::start().await;
     let key = test_key();
-    let (_dir, _db) = fresh();
+    let (_dir, db) = fresh();
 
     // No mock mounted: wiremock answers 404 for the unmatched creation route, which is
     // exactly what chi answers for an unregistered pattern.
     let error = expect_snapshot_error(
-        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        fetch_and_stage_snapshot(&db, &client(&server), &key, USER).await,
         "a deployment without the endpoint refuses creation",
     );
     assert!(
@@ -802,7 +802,7 @@ async fn an_unsupported_endpoint_is_lever_snapshot_unsupported() {
 async fn staging_is_cleaned_up_on_every_error_path() {
     let server = MockServer::start().await;
     let key = test_key();
-    let (_dir, _db) = fresh();
+    let (_dir, db) = fresh();
 
     mount_create(&server, 1, DIGEST_A).await;
     // The page answers 404 — the fetch fails mid-download.
@@ -813,7 +813,7 @@ async fn staging_is_cleaned_up_on_every_error_path() {
         .await;
 
     let error = expect_snapshot_error(
-        fetch_and_stage_snapshot(&client(&server), &key, USER).await,
+        fetch_and_stage_snapshot(&db, &client(&server), &key, USER).await,
         "the fetch fails",
     );
     assert!(matches!(error, SnapshotError::Incomplete(_)));

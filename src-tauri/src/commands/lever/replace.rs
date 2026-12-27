@@ -77,11 +77,12 @@ pub struct LeverReplaceOutcome {
 
 /// The ways a Replace is refused, each with its own `kind()` on the wire.
 ///
-/// ⚠ **NO VARIANT CARRIES THE PASSWORD, THE KEY, A BLOB, A RECORD ID OR A LOCAL
-/// PATH**, and that is a property of the VARIANTS rather than of the `Display` impls.
-/// The three local refusals are payload-free, the snapshot refusals carry lever's fixed
-/// reason strings (never payload bytes), and the transport arm carries a sentence built
-/// from a [`ReplaceError`]'s own variants — none of which holds a secret.
+/// ⚠ **EVERY VARIANT MAPS TO A FIXED PUBLIC MESSAGE.** The `Display` impls never carry
+/// server error bodies, local paths, record ids, parser/SQLite details, vault keys, or
+/// sealed bytes. The `{0}` payloads on `SnapshotIncomplete`/`SnapshotInvalid`/
+/// `ReplaceConflict`/`Unreachable`/`Seal` are internal-only fixed strings chosen by this
+/// file — never forwarded server text. Detailed diagnostics are retained only in
+/// redacted internal logs (`debuglog`), never on the IPC wire.
 ///
 /// ⚠ **FIVE OF THE KINDS ARE THE SYNC/ENROLMENT FAMILY'S, VERBATIM, and that is
 /// deliberate rather than lazy.** "This device is not paired", "this device has no
@@ -135,16 +136,23 @@ pub enum LeverReplaceError {
     /// The snapshot is incomplete or torn (missing page, changed metadata, count or
     /// digest mismatch, out-of-order ordinals, duplicate ids, non-advancing cursor).
     /// Nothing was written; retry only by creating a fresh snapshot.
-    #[error("lever replace: the sync snapshot is incomplete or was replaced mid-download: {0}")]
+    ///
+    /// ⚠ THE PAYLOAD IS A FIXED INTERNAL STRING, never a forwarded server body.
+    #[error("lever replace: the sync snapshot is incomplete or was replaced mid-download")]
     SnapshotIncomplete(String),
 
     /// A record is invalid: a sealed blob that will not open, an unsupported kind, or
     /// an unresolved portable `space_sync_key`. Nothing was written.
-    #[error("lever replace: the sync snapshot contains an invalid record: {0}")]
+    ///
+    /// ⚠ THE PAYLOAD IS A FIXED INTERNAL STRING, never a forwarded server body, path,
+    /// record id, or payload-like string.
+    #[error("lever replace: the sync snapshot contains an invalid record")]
     SnapshotInvalid(String),
 
     /// A delete would orphan a non-synced dependent row. Nothing changed.
-    #[error("lever replace: a dependent local record would be orphaned: {0}")]
+    ///
+    /// ⚠ THE PAYLOAD IS A FIXED INTERNAL STRING naming a table, never a path or id.
+    #[error("lever replace: a dependent local record would be orphaned")]
     ReplaceConflict(String),
 
     /// The stored cursor is greater than the snapshot's `base_version` — the snapshot
@@ -156,13 +164,18 @@ pub enum LeverReplaceError {
     /// usable count, a KDF generation it does not know, or a body it could not
     /// serialise. **ENROLMENT'S OWN KIND, VERBATIM**, because the fact and the fix are
     /// enrolment's.
-    #[error("lever replace: the stored vault row is not one this build can read: {0}")]
+    ///
+    /// ⚠ THE UNDERLYING `SealError` IS NEVER FORWARDED — only its kind reaches the
+    /// wire. Detailed diagnostics go to the redacted internal log.
+    #[error("lever replace: the stored vault row is not one this build can read")]
     Seal(#[from] crate::lever::sync::seal::SealError),
 
     /// The pass never completed: the corpus could not be read, a record could not be
-    /// opened, or the request did not reach lever. Lever's own sentence rides inside
-    /// and it NEVER carries a key, a blob or a password.
-    #[error("lever replace: the replacement did not complete: {0}")]
+    /// opened, or the request did not reach lever.
+    ///
+    /// ⚠ THE PAYLOAD IS A FIXED INTERNAL STRING, never a forwarded server message,
+    /// transport error, parser detail, or SQLite error.
+    #[error("lever replace: the replacement did not complete")]
     Unreachable(String),
 }
 
@@ -207,21 +220,35 @@ impl From<LeverReplaceError> for tauri::ipc::InvokeError {
 
 impl From<ReplaceError> for LeverReplaceError {
     fn from(error: ReplaceError) -> Self {
+        // ⚠ DETAILED DIAGNOSTICS GO TO THE REDACTED INTERNAL LOG, never to the wire.
+        // The public message is always a fixed string from this file.
         match error {
             ReplaceError::SnapshotUnsupported => LeverReplaceError::SnapshotUnsupported,
-            ReplaceError::SnapshotIncomplete(_) => LeverReplaceError::SnapshotIncomplete(
-                "the snapshot was incomplete or was replaced mid-download".into(),
-            ),
-            ReplaceError::SnapshotInvalid(_) => {
-                LeverReplaceError::SnapshotInvalid("the snapshot contains an invalid record".into())
+            ReplaceError::SnapshotIncomplete(reason) => {
+                debuglog::log(&format!(
+                    "lever replace: snapshot incomplete (internal detail redacted): {reason}"
+                ));
+                LeverReplaceError::SnapshotIncomplete(String::new())
+            }
+            ReplaceError::SnapshotInvalid(reason) => {
+                debuglog::log(&format!(
+                    "lever replace: snapshot invalid (internal detail redacted): {reason}"
+                ));
+                LeverReplaceError::SnapshotInvalid(String::new())
             }
             ReplaceError::CursorAhead => LeverReplaceError::CursorAhead,
-            ReplaceError::ReplaceConflict(_) => LeverReplaceError::ReplaceConflict(
-                "a dependent local record would be orphaned".into(),
-            ),
-            ReplaceError::Storage(_) => LeverReplaceError::Unreachable(
-                "the local replacement transaction could not be completed".into(),
-            ),
+            ReplaceError::ReplaceConflict(detail) => {
+                debuglog::log(&format!(
+                    "lever replace: dependent conflict (internal detail redacted): {detail}"
+                ));
+                LeverReplaceError::ReplaceConflict(String::new())
+            }
+            ReplaceError::Storage(db_error) => {
+                debuglog::log(&format!(
+                    "lever replace: storage failure (internal detail redacted): {db_error}"
+                ));
+                LeverReplaceError::Unreachable(String::new())
+            }
             ReplaceError::Server(LeverError::Unauthenticated { .. }) => {
                 LeverReplaceError::Unauthenticated
             }
@@ -230,18 +257,23 @@ impl From<ReplaceError> for LeverReplaceError {
                 LeverReplaceError::SnapshotUnsupported
             }
             ReplaceError::Server(LeverError::SnapshotNotFound { .. }) => {
-                LeverReplaceError::SnapshotIncomplete("snapshot not found or replaced".into())
+                LeverReplaceError::SnapshotIncomplete(String::new())
             }
-            ReplaceError::Server(other) => LeverReplaceError::Unreachable(format!(
-                "lever request failed ({})",
-                match other {
+            ReplaceError::Server(other) => {
+                // The server error body, transport detail, or parser message is NEVER
+                // forwarded. Only a fixed category name goes to the internal log.
+                let category = match other {
                     LeverError::Transport(_) => "transport",
                     LeverError::MalformedBody(_) => "malformed response",
                     LeverError::SnapshotNotFound { .. } => "snapshot not found",
                     LeverError::SnapshotUnsupported { .. } => "snapshot unsupported",
                     _ => "server response",
-                }
-            )),
+                };
+                debuglog::log(&format!(
+                    "lever replace: server failure ({category}), detail redacted"
+                ));
+                LeverReplaceError::Unreachable(String::new())
+            }
         }
     }
 }
@@ -249,16 +281,26 @@ impl From<ReplaceError> for LeverReplaceError {
 impl From<LeverEnrolError> for LeverReplaceError {
     /// THE ENROLMENT FAMILY'S REFUSALS, forwarded with their own kinds so a reader of
     /// `require_credential`'s answer does not have to know which family raised it.
+    ///
+    /// ⚠ DETAILED DIAGNOSTICS GO TO THE REDACTED INTERNAL LOG, never to the wire.
     fn from(error: LeverEnrolError) -> Self {
         match error {
             LeverEnrolError::NotPaired => LeverReplaceError::NotPaired,
             LeverEnrolError::Ownerless => LeverReplaceError::Ownerless,
-            LeverEnrolError::Seal(error) => LeverReplaceError::Seal(error),
+            LeverEnrolError::Seal(error) => {
+                debuglog::log(&format!(
+                    "lever replace: vault row unreadable (internal detail redacted): {error}"
+                ));
+                LeverReplaceError::Seal(error)
+            }
             LeverEnrolError::Unauthenticated => LeverReplaceError::Unauthenticated,
             LeverEnrolError::Forbidden => LeverReplaceError::Forbidden,
-            _ => LeverReplaceError::Unreachable(
-                "the enrolment request could not be completed".into(),
-            ),
+            other => {
+                debuglog::log(&format!(
+                    "lever replace: enrolment failure (internal detail redacted): {other}"
+                ));
+                LeverReplaceError::Unreachable(String::new())
+            }
         }
     }
 }

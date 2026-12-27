@@ -15,7 +15,9 @@
 //! - `workflow_runs.space_path` / `task_id`;
 //! - `workflow_loop_runs.space_path` / `action_id`;
 //! - `workflow_loop_task_picks.loop_run_id` / `task_id`;
-//! - `space_sync_links.space_path`.
+//! - `space_sync_links.space_path`;
+//! - Stage-referencing `workflow_edges` (`target_kind = 'stage'` / `source_kind =
+//!   'stage'`).
 //!
 //! A delete that would orphan any of these aborts the whole transaction with
 //! `lever_replace_conflict` and leaves the corpus unchanged. Synced child rows
@@ -33,7 +35,7 @@ use rusqlite::{params, OptionalExtension, Transaction};
 use crate::lever::ids;
 use crate::lever::schema::RecordKind;
 
-use super::lever_replace::{missing_cell, LocalRowToDelete, ReplaceConflict, ReplaceRecord};
+use super::lever_replace::{LocalRowToDelete, ReplaceConflict, ReplaceRecord};
 use super::DbError;
 
 /// Delete one local row, GUARDED by every dependent reference.
@@ -47,8 +49,16 @@ pub(super) fn delete_guarded(
         RecordKind::Task => {
             // The task id is the SECOND identity part (space_path ␁ id).
             let task_id = row.identity.split(d).nth(1).unwrap_or("");
+            // Every NON-SYNCED dependent that references this Task by id: a delete
+            // that would orphan any of them aborts the whole transaction.
             guard_dependent(tx, "task_sessions", "task_id = ?1", &[task_id])?;
             guard_dependent(tx, "workflow_runs", "task_id = ?1", &[task_id])?;
+            guard_dependent(
+                tx,
+                "workflow_runs",
+                "space_path = ?1",
+                &[row.space_path.as_str()],
+            )?;
             guard_dependent(tx, "workflow_loop_task_picks", "task_id = ?1", &[task_id])?;
             // The synced children are deleted in dependency order with the parent.
             tx.execute(
@@ -59,16 +69,17 @@ pub(super) fn delete_guarded(
                 "DELETE FROM task_artifacts WHERE task_id = ?1",
                 params![task_id],
             )?;
+            // A loop run in this Space is a non-synced dependent even when its
+            // action_id does not name this Task directly.
+            guard_dependent(
+                tx,
+                "workflow_loop_runs",
+                "space_path = ?1",
+                &[row.space_path.as_str()],
+            )?;
         }
         RecordKind::Stage => {
             // A Stage delete would orphan the cards' `stage_slug` column reference.
-            // The cards are SYNCED rows, not non-synced dependents: they are handled
-            // by their own kind's delete pass (Task), which runs BEFORE Stage in the
-            // reverse `REPLACE_KIND_ORDER`. By the time we reach Stage, every in-scope
-            // card that is absent remotely has already been deleted. Only a card that
-            // is remotely PRESENT and still points at this Stage is a real conflict —
-            // the snapshot kept the card but dropped its column. Refuse rather than
-            // move the card to another column.
             let space_path = row.identity.split(d).next().unwrap_or("");
             let slug = row.identity.split(d).nth(1).unwrap_or("");
             let cards: i64 = tx.query_row(
@@ -82,10 +93,33 @@ pub(super) fn delete_guarded(
                     count: cards,
                 });
             }
+            // Stage-referencing workflow edges: an edge whose source or target is this
+            // Stage would be orphaned. Synced edges are replaced in their own pass, but
+            // an edge that is remotely PRESENT and still references this Stage is a real
+            // conflict.
+            let edges: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM workflow_edges WHERE space_path = ?1 AND \
+                 ((source_kind = 'stage' AND source_id = ?2) OR \
+                  (target_kind = 'stage' AND target_id = ?2))",
+                params![space_path, slug],
+                |row| row.get(0),
+            )?;
+            if edges > 0 {
+                return Err(ReplaceConflict::Dependent {
+                    table: "workflow_edges",
+                    count: edges,
+                });
+            }
+            // Workflow runs and loop runs also retain the Space scope; a Stage delete
+            // must not leave either non-synced table pointing at a vanished Space stage.
+            guard_dependent(tx, "workflow_runs", "space_path = ?1", &[space_path])?;
+            guard_dependent(tx, "workflow_loop_runs", "space_path = ?1", &[space_path])?;
         }
         RecordKind::SpaceConfig => {
             // `spaces` rows are NEVER deleted by Replace — a SpaceConfig record updates
             // policy fields only. An absent config resets the policy fields instead.
+            // `space_sync_links.space_path` references the Space, but Replace never
+            // deletes a `spaces` row and never deletes a link, so no guard fires here.
             tx.execute(
                 "UPDATE spaces SET board_strict = 0, auto_max_steps = NULL, \
                  auto_ceiling_usd = NULL WHERE path = ?1",
@@ -96,6 +130,12 @@ pub(super) fn delete_guarded(
         RecordKind::WorkflowAction => {
             let action_id = row.identity.as_str();
             guard_dependent(tx, "workflow_loop_runs", "action_id = ?1", &[action_id])?;
+            guard_dependent(
+                tx,
+                "workflow_loop_runs",
+                "space_path = ?1",
+                &[row.space_path.as_str()],
+            )?;
         }
         RecordKind::WorkflowEdge | RecordKind::TaskArtifact | RecordKind::RemoteTaskSession => {
             // No non-synced dependents: the stage mirrors are recomputed after the
@@ -345,8 +385,3 @@ pub(super) fn delete_predicate(
 fn looks_like_local_path(scope: &str) -> bool {
     scope.starts_with('/') || scope.starts_with("\\\\") || scope.contains(":\\") || scope == "C:"
 }
-
-// Keep `missing_cell` referenced: the delete module shares the cell-reader error
-// carrier with the upsert module.
-#[allow(unused_imports)]
-use missing_cell as _missing_cell_pin;
