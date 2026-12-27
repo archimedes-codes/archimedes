@@ -302,6 +302,7 @@ async fn a_complete_snapshot_stages_and_validates_every_record() {
     assert_eq!(staged.records.len(), 2, "both records are staged");
     assert_eq!(staged.base_version, 7);
     assert_eq!(staged.record_count, 2);
+    assert_eq!(staged.pages, 2, "two fetched pages, not two records");
 
     // The staging directory is cleaned up when the staging guard drops.
     drop(staged);

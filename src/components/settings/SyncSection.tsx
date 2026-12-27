@@ -9,11 +9,13 @@ import {
   leverUnlock,
   type AppSettings,
   type LeverPairErrorKind,
+  type LeverReplaceOutcome,
   type LeverStatus as LeverStatusState,
   type LeverSyncOutcome,
 } from "@/lib/tauri";
 import { describeIpcError } from "@/lib/ipcError";
 import SpaceSyncLinksCard from "./SpaceSyncLinksCard";
+import ReplaceCorpusDialog from "./ReplaceCorpusDialog";
 import { MutedCaption } from "@/components/MutedCaption";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -774,10 +776,14 @@ function SyncCard(): ReactElement {
   const [busy, setBusy] = useState(false);
   const [refusal, setRefusal] = useState<IpcRefusal | null>(null);
   const [ran, setRan] = useState<LeverSyncOutcome | null>(null);
+  const [replaceOpen, setReplaceOpen] = useState(false);
+  const [replaced, setReplaced] = useState<LeverReplaceOutcome | null>(null);
 
   const run = useCallback(async (mode: "seed" | "cycle" | "pull") => {
     setBusy(true);
     setRefusal(null);
+    setRan(null);
+    setReplaced(null);
     try {
       setRan(await leverSyncNow(mode));
     } catch (error) {
@@ -835,6 +841,20 @@ function SyncCard(): ReactElement {
             >
               Pull now
             </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setRan(null);
+                setRefusal(null);
+                setReplaced(null);
+                setReplaceOpen(true);
+              }}
+            >
+              Replace local corpus
+            </Button>
           </div>
           {refusal !== null && (
             refusal.kind === "lever_not_enrolled" &&
@@ -858,6 +878,20 @@ function SyncCard(): ReactElement {
                   : `Cycle ran — ${ran.pushed} pushed, ${ran.applied} applied.`}
             </p>
           )}
+          {replaced !== null && (
+            <p
+              data-testid="sync-replace-done"
+              role="status"
+              className="mt-2 text-ui-sm text-foreground-subtle"
+            >
+              Replaced — {replaced.applied} applied, {replaced.deleted} deleted, {replaced.skipped} skipped over {replaced.pages} page(s).
+            </p>
+          )}
+          <ReplaceCorpusDialog
+            open={replaceOpen}
+            onClose={() => setReplaceOpen(false)}
+            onReplaced={setReplaced}
+          />
         </SettingsDataRow>
       </SettingsGroupCard>
     </div>

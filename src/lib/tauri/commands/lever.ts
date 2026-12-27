@@ -270,6 +270,51 @@ export async function leverUnlock(password: string): Promise<LeverUnlockOutcome>
   return invoke<LeverUnlockOutcome>("lever_unlock", { password });
 }
 
+export interface LeverReplaceOutcome {
+  /** How many remote records landed (upserted or deleted by tombstone). */
+  applied: number;
+  /** In-scope local rows deleted because they were absent remotely. */
+  deleted: number;
+  /** Legacy coding-session records skipped; their local rows were preserved. */
+  skipped: number;
+  /** The snapshot boundary the local cursor advanced to, never backward. */
+  cursor: number;
+  /** How many snapshot pages were fetched. */
+  pages: number;
+}
+
+/** The Replace-specific refusals, in Rust's wire spelling. */
+export type LeverReplaceErrorKind =
+  | "lever_not_enrolled"
+  | "lever_not_paired"
+  | "lever_ownerless"
+  | "lever_enrol_unauthenticated"
+  | "lever_enrol_forbidden"
+  | "lever_enrol_seal"
+  | "lever_snapshot_unsupported"
+  | "lever_snapshot_incomplete"
+  | "lever_snapshot_invalid"
+  | "lever_replace_conflict"
+  | "lever_cursor_ahead"
+  | "lever_unreachable";
+
+/** The structured refusal returned by `lever_replace_corpus`. */
+export interface LeverReplaceError {
+  kind: LeverReplaceErrorKind;
+  message: string;
+}
+
+/**
+ * Replace the in-scope synced corpus from one complete Lever snapshot.
+ *
+ * This is a separate destructive command, not a fourth `leverSyncNow` mode. The
+ * caller must obtain explicit confirmation first; this wrapper performs no
+ * confirmation and sends no arguments.
+ */
+export async function leverReplaceCorpus(): Promise<LeverReplaceOutcome> {
+  return invoke<LeverReplaceOutcome>("lever_replace_corpus");
+}
+
 // ---------------------------------------------------------------------------
 // The trigger (total sync — seed once, then a cycle on the loop's timer)
 // ---------------------------------------------------------------------------

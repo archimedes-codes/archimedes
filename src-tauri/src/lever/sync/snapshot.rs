@@ -144,6 +144,8 @@ pub struct StagedSnapshot {
     pub record_count: i64,
     /// The snapshot's validation digest.
     pub digest: String,
+    /// How many snapshot pages were fetched, including the terminal empty page.
+    pub pages: usize,
     /// Every record staged to a temporary file, in ordinal order.
     pub records: Vec<StagedRecord>,
     /// The staging directory guard. Drops clean up every temporary file.
@@ -225,6 +227,7 @@ pub async fn fetch_and_stage_snapshot(
     let mut space_sync_keys: HashSet<String> = HashSet::new();
     let mut all_records: Vec<SnapshotRecord> = Vec::new();
     let mut after_ordinal: i64 = 0;
+    let mut pages = 0usize;
 
     loop {
         let page = tokio::time::timeout_at(
@@ -242,6 +245,7 @@ pub async fn fetch_and_stage_snapshot(
             ))
         })?
         .map_err(map_page_error)?;
+        pages += 1;
 
         // Validate the page metadata against the creation response.
         validate_page_metadata(&created, &page)?;
@@ -338,6 +342,7 @@ pub async fn fetch_and_stage_snapshot(
         base_version: created.base_version,
         record_count: created.record_count,
         digest: created.digest,
+        pages,
         records: staged,
         _staging: staging,
     })

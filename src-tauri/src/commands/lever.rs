@@ -90,6 +90,10 @@ pub mod enrol;
 // `PUT /v1/sync/vault` + the vault key's one journey, and the TRIGGER is "run a pass now"
 // — and the re-export below keeps `commands::lever::lever_sync_now` the path `lib.rs`'s
 // `generate_handler!` names, which is what `scripts/check-commands.sh` extracts on.
+// THE REPLACE COMMAND (Task 5): the destructive, confirmation-only whole-corpus
+// recovery, on the same subject-split rule the trigger records above — Replace has its
+// own outcome and error mapping and is NOT a fourth mode of `lever_sync_now`.
+pub mod replace;
 pub mod space_links;
 pub mod sync;
 
