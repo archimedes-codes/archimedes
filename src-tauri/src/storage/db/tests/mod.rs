@@ -128,6 +128,7 @@ mod execution_dirs;
 // rule names the file, not the verb.
 mod lever_apply;
 mod lever_dirty;
+mod lever_replace;
 mod lever_sync;
 mod messages;
 mod migrations;

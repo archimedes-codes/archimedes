@@ -1575,6 +1575,9 @@ mod external_harness;
 // keeps a pull from moving a local board.
 mod lever_apply;
 mod lever_dirty;
+mod lever_replace;
+mod lever_replace_delete;
+mod lever_replace_upsert;
 mod lever_sync;
 mod messages;
 mod migrations;
@@ -1636,6 +1639,7 @@ pub use lever_dirty::{
     session_record_id, stage_record_id, task_record_id, workflow_action_record_id,
     workflow_edge_record_id, LeverDirtyEntry, LeverMarker, LeverRow, RecordKindError,
 };
+pub use lever_replace::{ReplaceConflict, ReplaceOutcome, ReplaceRecord};
 pub use task_assistant::TaskAssistantSessionRecord;
 
 // The Chat tenant's PUBLIC surface: the record its list read returns. The TWO-HOP

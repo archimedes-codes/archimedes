@@ -33,7 +33,7 @@ pub const PAYLOAD_SCHEMA_VERSION: u8 = 1;
 /// `"workflow_action"`, `"workflow_edge"`, `"space_config"`. It is the same strings the record-id
 /// convention leads with, which is why the two conventions cannot drift into
 /// disagreeing about what a kind IS — one enum, two uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecordKind {
     Session,

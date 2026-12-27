@@ -57,6 +57,7 @@ pub mod events;
 // rather than more lines in this barrel, on the size rule this file's own header states
 // for the other six subjects.
 pub mod push;
+pub mod replace;
 pub mod run;
 pub mod seal;
 pub mod snapshot;
@@ -80,6 +81,7 @@ pub use events::{
 // THE TRIGGER'S OWN FACE, re-exported so a caller names `lever::sync::run_once` and not
 // the path that happens to declare it — the rule this barrel already states for its six
 // subjects.
+pub use replace::{replace_corpus, ReplaceError, ReplaceOutcome};
 pub use run::{client_for, run_once, SyncOutcome, Trigger};
 pub use seal::{
     fresh_nonce, iterations_of, open_payload, vault_inputs, vault_put_request, vault_unwrap,
@@ -143,3 +145,11 @@ mod sync_trigger_tests;
 #[cfg(test)]
 #[path = "sync/tests/snapshot.rs"]
 mod snapshot_tests;
+
+// THE REPLACE ORCHESTRATION'S TESTS (Task 4) LIVE IN `sync/tests/replace.rs`, attached
+// by the `#[path]` below — the same shape the snapshot tests use. The subject is the
+// one this file decides: fetch → stage → validate → replace, with NO push and NO local
+// write before the snapshot validates.
+#[cfg(test)]
+#[path = "sync/tests/replace.rs"]
+mod replace_tests;
