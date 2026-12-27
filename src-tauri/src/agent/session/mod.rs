@@ -627,11 +627,13 @@ pub struct SessionManager {
     worker_manager: Arc<OnceLock<Arc<WorkerManager>>>,
     /// One deterministic transition mutex PER SESSION, shared by
     /// `send_prompt` / `close_session` / `rewind_session` /
-    /// `change_execution_directory` / the idle reaper across the WHOLE
-    /// async operation. A directory change holds it for its entire
-    /// detach → retire → attach → persist sequence, so no prompt, close,
-    /// rewind or idle reap can interleave with the restart. The map is
-    /// grow-only, bounded by distinct session ids.
+    /// `change_execution_directory` / the idle reaper. Lifecycle operations
+    /// hold it for their critical sections; prompt setup/dispatch holds it only
+    /// until the outbound request is sent, then releases it before the response
+    /// or native turn is awaited. A directory change holds it for its entire
+    /// detach → retire → attach → persist sequence, so no prompt setup, close,
+    /// rewind or idle reap can interleave with the restart. The map is grow-only,
+    /// bounded by distinct session ids.
     transition_guards: Arc<StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     /// The `SubagentSessionManager` (the `dispatch_native` home — the
     /// ADR 0025 Task 5 re-plumb: the native dispatch runs in a WORKER
@@ -938,9 +940,10 @@ impl SessionManager {
 
     /// The per-session transition mutex, shared by `send_prompt` /
     /// `close_session` / `rewind_session` / `change_execution_directory` /
-    /// the idle reaper and every ACP facade operation across the whole async
-    /// operation. The ACP manager shares this exact map, so the facade and
-    /// ACP locked internals cannot serialize on different mutexes.
+    /// the idle reaper and every ACP facade operation. Prompt dispatch holds it
+    /// only through setup and outbound send; lifecycle operations hold it for
+    /// their critical sections. The ACP manager shares this exact map, so the
+    /// facade and ACP locked internals cannot serialize on different mutexes.
     pub(crate) fn transition_guard(&self, session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut guards = self
             .transition_guards
@@ -2167,15 +2170,12 @@ impl SessionManager {
         // The per-session transition guard, held for prompt setup/dispatch
         // and released before settlement so close can cancel this turn.
         //
-        // The ACP branch re-acquires the SAME guard fresh (the tokio mutex
-        // is not reentrant, so the caller must NOT hold it when calling in).
-        // We therefore probe the ACP liveness WITHOUT holding the guard,
-        // and only acquire it for the native path. The ACP path
-        // (`try_send_prompt_external` → `try_send_prompt_external_locked`)
-        // acquires the guard itself, runs prompt setup/dispatch under it,
-        // and drops it before awaiting the ACP turn — a blocked turn must
-        // not hold the guard, or close/cancel/restart would wait for the
-        // whole turn.
+        // The external wrapper takes the shared transition guard before
+        // probing ACP liveness, runs ACP setup/dispatch under it, and drops it
+        // before awaiting the ACP response. If it returns `None`, this native
+        // path acquires the same guard before native prompt setup. The tokio
+        // mutex is not reentrant, so the wrapper releases its acquisition before
+        // returning to this method.
         if let Some(stop) = self
             .try_send_prompt_external(session_id, &text, &images)
             .await?

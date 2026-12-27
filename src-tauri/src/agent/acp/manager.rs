@@ -15,7 +15,7 @@ use crate::agent::permission::PermissionOutcome;
 use crate::agent::session::StopReason;
 use crate::storage::Db;
 
-use super::client::{AcpClient, AcpClientCallbacks, AcpError, AcpResponder};
+use super::client::{AcpClient, AcpClientCallbacks, AcpError, AcpResponder, AcpResponse};
 use super::mcp_bridge::AcpMcpBridge;
 use super::protocol::{
     permission_cancelled_result, permission_selected_result, AcpConfigOption, AcpContentBlock,
@@ -88,6 +88,26 @@ pub(crate) struct PendingAcpPermission {
     pub instance_id: u64,
     pub responder: AcpResponder,
     pub sink: Arc<dyn EventSink>,
+}
+
+/// A prompt whose setup and outbound dispatch are complete. The response is
+/// deliberately separate from prompt setup so a caller can release the shared
+/// transition guard before awaiting a user-paced ACP turn.
+pub(crate) struct PendingAcpPrompt {
+    response: AcpResponse,
+    turn_active: Arc<AtomicBool>,
+}
+
+impl PendingAcpPrompt {
+    pub(crate) async fn wait(self) -> Result<StopReason, SessionError> {
+        let result = self
+            .response
+            .wait::<crate::agent::acp::protocol::SessionPromptResult>()
+            .await
+            .map_err(acp_err_to_session);
+        self.turn_active.store(false, Ordering::SeqCst);
+        Ok(map_stop_reason(&result?.stop_reason))
+    }
 }
 
 pub(crate) struct GatedEventSink {
@@ -226,35 +246,15 @@ impl AcpSessionManager {
         .await
     }
 
-    pub async fn send_prompt(
+    /// Dispatch an ACP prompt while the caller holds the shared transition
+    /// guard. Setup and outbound dispatch finish before this returns; awaiting
+    /// [`PendingAcpPrompt::wait`] happens after the guard is released so a
+    /// user-paced permission prompt cannot block close or directory restart.
+    pub(crate) fn send_prompt_locked(
         &self,
         session_id: &str,
         prompt: Vec<AcpContentBlock>,
-    ) -> Result<StopReason, SessionError> {
-        // Prompt setup/dispatch is serialized through the transition guard,
-        // but the guard is released BEFORE awaiting the turn's completion
-        // (`session/prompt`'s response). A turn can block indefinitely on a
-        // user-paced permission prompt; holding the transition guard across
-        // that await would make `close`, `change_execution_directory` and
-        // `rewind_session` wait for the whole turn. The native path
-        // (`SessionManager::send_prompt_with_images`) uses the same shape:
-        // claim the guard, dispatch, drop it, then await settlement. ACP
-        // cancellation (`cancel`) and close both work WITHOUT the guard —
-        // `cancel` deliberately does not await the transition mutex, and
-        // `close_locked` removes the live registration so the client's
-        // `close_and_kill` fails the in-flight prompt with
-        // `TransportClosed`. The `turn_active` flag (set below, cleared when
-        // the prompt resolves) is what the restart primitive reads to refuse
-        // a directory restart while a turn is in flight.
-        //
-        // The guard is held ONLY for the synchronous setup/dispatch inside
-        // `send_prompt_locked` up to the point it awaits the ACP response.
-        // We split that: acquire the guard, run the setup, release the
-        // guard, then await the turn. `send_prompt_locked` is split into
-        // `send_prompt_setup_locked` (guard-held) and the turn await
-        // (guard-free) so the guard is provably not held across the await.
-        let guard = self.transition_guard(session_id);
-        let _transition = guard.lock().await;
+    ) -> Result<PendingAcpPrompt, SessionError> {
         let (client, ext_id, accumulator, turn_active) = {
             let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             let live = sessions
@@ -274,59 +274,37 @@ impl AcpSessionManager {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .begin_turn();
-        // Dispatch the prompt request (registers the pending RPC) while the
-        // guard is held, then RELEASE the guard before awaiting the response.
-        let turn = client.session_prompt(&ext_id, prompt);
-        drop(_transition);
-        let result = turn.await.map_err(acp_err_to_session);
-        turn_active.store(false, Ordering::SeqCst);
-        Ok(map_stop_reason(&result?.stop_reason))
+        let response = match client.dispatch_session_prompt(&ext_id, prompt) {
+            Ok(response) => response,
+            Err(error) => {
+                turn_active.store(false, Ordering::SeqCst);
+                return Err(acp_err_to_session(error));
+            }
+        };
+        Ok(PendingAcpPrompt {
+            response,
+            turn_active,
+        })
     }
 
-    /// Internal prompt assumes the transition guard is held for prompt
-    /// setup/dispatch only. The `client.session_prompt(...).await` that
-    /// follows is the TURN — it must NOT hold the transition guard, or
-    /// close/cancel/restart would block behind it. The caller
-    /// (`try_send_prompt_external_locked`) acquires the guard with
-    /// `try_lock` (the public `send_prompt_with_images` already holds it),
-    /// runs the setup, drops its acquisition, and awaits the turn
-    /// guard-free. The `turn_active` flag carries the in-flight state for
-    /// the restart primitive.
-    pub(crate) async fn send_prompt_locked(
+    pub async fn send_prompt(
         &self,
         session_id: &str,
         prompt: Vec<AcpContentBlock>,
     ) -> Result<StopReason, SessionError> {
-        let (client, ext_id, accumulator, turn_active) = {
-            let guard = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
-            let live = guard
-                .get(session_id)
-                .ok_or_else(|| SessionError::UnknownSession {
-                    id: session_id.to_string(),
-                })?;
-            (
-                Arc::clone(&live.client),
-                live.external_session_id.clone(),
-                Arc::clone(&live.accumulator),
-                Arc::clone(&live.turn_active),
-            )
-        };
-        turn_active.store(true, Ordering::SeqCst);
-        accumulator
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .begin_turn();
-        // Dispatch the prompt request (registers the pending RPC) and await
-        // the response WITHOUT the transition guard: the caller releases its
-        // acquisition before this await. A blocked turn (user-paced
-        // permission) must not hold the guard, or close/cancel/restart would
-        // wait for the whole turn.
-        let result = client
-            .session_prompt(&ext_id, prompt)
-            .await
-            .map_err(acp_err_to_session);
-        turn_active.store(false, Ordering::SeqCst);
-        Ok(map_stop_reason(&result?.stop_reason))
+        // Prompt setup/dispatch is serialized through the transition guard,
+        // but the guard is released BEFORE awaiting the turn's completion
+        // (`session/prompt`'s response). A turn can block indefinitely on a
+        // user-paced permission prompt; holding the transition guard across
+        // that await would make `close`, `change_execution_directory` and
+        // `rewind_session` wait for the whole turn. ACP cancellation does not
+        // await the transition mutex, and close removes the live registration
+        // so `close_and_kill` fails the in-flight prompt with `TransportClosed`.
+        let guard = self.transition_guard(session_id);
+        let _transition = guard.lock().await;
+        let pending = self.send_prompt_locked(session_id, prompt)?;
+        drop(_transition);
+        pending.wait().await
     }
 
     pub fn supports_images(&self, session_id: &str) -> bool {

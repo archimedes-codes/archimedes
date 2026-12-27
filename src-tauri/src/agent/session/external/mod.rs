@@ -232,19 +232,24 @@ impl SessionManager {
             .await
     }
 
-    /// Public prompt wrapper. `send_prompt_with_images` holds the session
-    /// guard for the entire operation; the ACP branch re-acquires that same
-    /// guard with `try_lock` (it is already held by the caller), dispatches
-    /// the prompt, and drops its acquisition BEFORE awaiting the ACP turn —
-    /// the turn can block on a user-paced permission prompt and close/cancel
-    /// must be able to interrupt it. The outer guard in
-    /// `send_prompt_with_images` is dropped on the ACP return path.
+    /// Public prompt wrapper. The ACP branch takes the shared session guard
+    /// before probing ACP liveness, so lifecycle changes cannot race the probe.
+    /// External resume, validation, persistence and prompt setup/dispatch run
+    /// under that guard; the response is awaited only after the guard is dropped
+    /// so close/cancel can interrupt a turn. The native facade acquires its guard
+    /// after this wrapper returns `None`.
     pub(super) async fn try_send_prompt_external(
         &self,
         session_id: &str,
         text: &str,
         images: &[ImagePayload],
     ) -> Result<Option<StopReason>, SessionError> {
+        // The guard covers the ACP liveness probe as well as external resume,
+        // validation, persistence and prompt dispatch. It is released before
+        // the response waiter is awaited; the native facade acquires its guard
+        // only after this wrapper returns `None`.
+        let guard = self.transition_guard(session_id);
+        let transition = guard.lock_owned().await;
         let is_acp = self.acp_manager.is_live(session_id)
             || self
                 .driver
@@ -254,9 +259,10 @@ impl SessionManager {
                 .and_then(|binding| binding.harness_id)
                 .is_some();
         if !is_acp {
+            drop(transition);
             return Ok(None);
         }
-        self.try_send_prompt_external_locked(session_id, text, images)
+        self.try_send_prompt_external_locked(session_id, text, images, transition)
             .await
     }
 

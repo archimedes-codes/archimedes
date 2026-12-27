@@ -170,6 +170,7 @@ impl SessionManager {
         session_id: &str,
         text: &str,
         images: &[ImagePayload],
+        _transition: tokio::sync::OwnedMutexGuard<()>,
     ) -> Result<Option<StopReason>, SessionError> {
         let is_live = self.acp_manager.is_live(session_id);
         if !is_live {
@@ -218,34 +219,12 @@ impl SessionManager {
                 mime_type: image.mime_type.clone(),
             });
         }
-        let stop = {
-            // Prompt setup/dispatch runs under the transition guard the
-            // public `send_prompt_with_images` holds. The ACP turn itself
-            // (`session/prompt`) can block indefinitely on a user-paced
-            // permission prompt, so the guard is released BEFORE awaiting
-            // the turn — close/cancel must be able to interrupt an active
-            // ACP turn, and `close_locked` fails the in-flight prompt via
-            // the client's `close_and_kill`. `turn_active` (set inside
-            // `send_prompt_locked`) is what the restart primitive reads to
-            // refuse a directory restart while a turn is in flight.
-            //
-            // The public caller (`send_prompt_with_images`) holds the guard
-            // via `lock_owned` (an owned guard it drops explicitly on the
-            // ACP return path). The tokio mutex is NOT reentrant, so we do
-            // NOT `try_lock` here (that would fail while the caller holds
-            // it). Instead `send_prompt_with_images` drops its owned guard
-            // BEFORE calling into this branch, so by the time we reach here
-            // the guard is free. We acquire it fresh, run the setup, and
-            // drop it before the turn await.
-            let guard = self.transition_guard(session_id);
-            let _transition = guard.lock().await;
-            let result = self
-                .acp_manager
-                .send_prompt_locked(session_id, blocks)
-                .await;
-            drop(_transition);
-            result?
-        };
+        let pending = self.acp_manager.send_prompt_locked(session_id, blocks)?;
+        // Registration and the outbound send are complete. Release the shared
+        // lifecycle guard before awaiting the ACP response: close can then
+        // remove the live session and fail this request through close_and_kill.
+        drop(_transition);
+        let stop = pending.wait().await?;
         Ok(Some(stop))
     }
 

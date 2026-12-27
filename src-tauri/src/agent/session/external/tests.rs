@@ -101,6 +101,185 @@ async fn try_close_external_respects_parked_flag_and_ignores_stopped_native() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn external_facade_releases_the_guard_while_a_prompt_is_blocked() {
+    use crate::agent::acp::client::{AcpClient, AcpClientCallbacks};
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let dir = TempDir::new().unwrap();
+    let space = dir.path().join("space");
+    let requested = dir.path().join("requested");
+    std::fs::create_dir_all(&space).unwrap();
+    std::fs::create_dir_all(&requested).unwrap();
+    let db = Arc::new(Db::open(&dir.path().join("db.sqlite")).unwrap());
+    let session_id = "ext-blocked-facade";
+    db.record_session(&SessionInfo {
+        session_id: session_id.to_string(),
+        cwd: space.clone(),
+        capabilities: json!({ "model": "test-acp/m1", "loadSession": true }),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .unwrap();
+    db.set_session_harness(session_id, Some("test-acp"), Some("ext-session"))
+        .unwrap();
+
+    let mut catalog = crate::agent::harness::ModelCatalog::default();
+    catalog.models.push(Model {
+        id: "m1".to_string(),
+        provider: "test-acp".to_string(),
+        base_url: "acp://test-acp".to_string(),
+        api_key: String::new(),
+        context_window: DEFAULT_CONTEXT_WINDOW,
+        max_output_tokens: None,
+        cost_per_mtok_in: 0.0,
+        cost_per_mtok_out: 0.0,
+        supports_tools: true,
+        supports_thinking: false,
+        thinking_levels: vec![],
+        api: Some("openai-completions".to_string()),
+    });
+    std::fs::write(
+        dir.path().join("settings.json"),
+        serde_json::to_string(&json!({
+            "defaultModel": "test-acp/m1",
+            "sessionNamingEnabled": false,
+            "externalHarnesses": [{
+                "id": "test-acp",
+                "name": "Test ACP",
+                "command": "/nonexistent/acp/harness",
+                "enabled": true,
+                "models": ["m1"]
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let (client_read, server_write) = tokio::io::duplex(4096);
+    let (mut client_to_server_read, client_write) = tokio::io::duplex(4096);
+    let client = Arc::new(AcpClient::from_io(
+        client_read,
+        client_write,
+        None,
+        AcpClientCallbacks::default(),
+    ));
+    let mut mgr = SessionManager::new(dir.path().to_path_buf());
+    mgr.attach_db(Arc::clone(&db));
+    mgr.set_catalog(catalog);
+    let turn_active = mgr
+        .acp_manager
+        .insert_test_session(session_id, space.clone(), false, client);
+    let mgr = Arc::new(mgr);
+
+    let prompt_manager = Arc::clone(&mgr);
+    let prompt = tokio::spawn(async move {
+        prompt_manager
+            .send_prompt_with_images(session_id, "blocked".to_string(), Vec::new())
+            .await
+    });
+
+    let mut reader = BufReader::new(&mut client_to_server_read);
+    let mut line = String::new();
+    reader.read_line(&mut line).await.unwrap();
+    let request: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(request["method"], "session/prompt");
+    let prompt_id = request["id"].clone();
+    assert!(
+        turn_active.load(Ordering::SeqCst),
+        "the facade prompt marks the ACP turn active"
+    );
+
+    let restart_manager = Arc::clone(&mgr);
+    let restart = tokio::spawn(async move {
+        restart_manager
+            .change_execution_directory(session_id, &requested, true, &sink_for_test())
+            .await
+    });
+    let restart_error = tokio::time::timeout(Duration::from_secs(2), restart)
+        .await
+        .expect("directory restart must not wait for the blocked prompt")
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        restart_error.to_string().contains("active ACP session"),
+        "{restart_error}"
+    );
+    assert!(mgr.acp_manager.is_live(session_id));
+    assert!(
+        turn_active.load(Ordering::SeqCst),
+        "the refused restart leaves turn_active set"
+    );
+
+    let mut server_write = server_write;
+    mgr.cancel_session(session_id).await.unwrap();
+    let mut cancel_line = String::new();
+    reader.read_line(&mut cancel_line).await.unwrap();
+    let cancel: Value = serde_json::from_str(&cancel_line).unwrap();
+    assert_eq!(cancel["method"], "session/cancel");
+    let cancelled = json!({
+        "jsonrpc": "2.0",
+        "id": prompt_id,
+        "result": { "stopReason": "cancelled" }
+    });
+    server_write
+        .write_all(format!("{cancelled}\n").as_bytes())
+        .await
+        .unwrap();
+    server_write.flush().await.unwrap();
+    let stop = tokio::time::timeout(Duration::from_secs(5), prompt)
+        .await
+        .expect("cancel interrupts the facade prompt")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stop, StopReason::Cancelled);
+    assert!(!turn_active.load(Ordering::SeqCst));
+
+    // Start a second blocked prompt through the same public facade. Close must
+    // acquire the released guard and fail its pending response through the
+    // client transport, rather than waiting for the ACP turn to answer.
+    let prompt_manager = Arc::clone(&mgr);
+    let prompt = tokio::spawn(async move {
+        prompt_manager
+            .send_prompt_with_images(session_id, "blocked again".to_string(), Vec::new())
+            .await
+    });
+    let mut line = String::new();
+    reader.read_line(&mut line).await.unwrap();
+    let request: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(request["method"], "session/prompt");
+    assert!(turn_active.load(Ordering::SeqCst));
+
+    let close_manager = Arc::clone(&mgr);
+    let close = tokio::spawn(async move { close_manager.close_session(session_id).await });
+    tokio::time::timeout(Duration::from_secs(5), close)
+        .await
+        .expect("close must not wait for the blocked prompt")
+        .unwrap()
+        .unwrap();
+    let prompt_result = tokio::time::timeout(Duration::from_secs(5), prompt)
+        .await
+        .expect("close interrupts the facade prompt")
+        .unwrap();
+    assert!(prompt_result.is_err(), "{prompt_result:?}");
+    assert!(!turn_active.load(Ordering::SeqCst));
+    drop(server_write);
+}
+
+fn sink_for_test() -> Arc<dyn EventSink> {
+    struct NullSink;
+    impl EventSink for NullSink {
+        fn emit(&self, _event: &str, _payload: Value) {}
+    }
+    Arc::new(NullSink)
+}
+
 #[tokio::test]
 async fn try_send_prompt_external_clears_ready_on_accepted_prompt_only() {
     use crate::agent::acp::client::{AcpClient, AcpClientCallbacks};
