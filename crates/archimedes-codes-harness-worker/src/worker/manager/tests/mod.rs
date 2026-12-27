@@ -4166,6 +4166,108 @@ async fn duplicate_attach_preserves_the_existing_worker() {
     let _ = original_handle.kill().await;
 }
 
+/// A resume attach replaces the old incarnation instead of rejecting it as a
+/// duplicate, while an ordinary fresh attach for the same id remains refused.
+#[tokio::test]
+async fn resume_attach_replaces_the_old_worker_but_fresh_attach_stays_strict() {
+    let (manager, _crashes, _events, _sinks) = make_manager(None);
+    let env = test_env("resume-replace", None);
+    manager
+        .attach("resume-replace", &env)
+        .await
+        .expect("first attach");
+    let old_handle = manager
+        .handle_for("resume-replace")
+        .expect("original handle");
+
+    let mut resume = env.clone();
+    resume.mode = StartMode::Resume;
+    manager
+        .attach("resume-replace", &resume)
+        .await
+        .expect("resume replaces the old incarnation");
+    assert_ne!(
+        manager
+            .test_env_for("resume-replace")
+            .expect("replacement envelope")
+            .incarnation,
+        env.incarnation,
+        "a replacement must not reuse the previous worker's id namespace"
+    );
+    assert!(old_handle.has_exited());
+    let replacement = manager
+        .handle_for("resume-replace")
+        .expect("replacement handle");
+    assert_ne!(replacement.pid(), old_handle.pid());
+
+    let error = manager
+        .attach("resume-replace", &env)
+        .await
+        .expect_err("a fresh duplicate attach is still refused");
+    assert!(matches!(error.kind, WorkerErrorKind::Protocol(_)));
+
+    manager.detach("resume-replace");
+    let _ = replacement.send_close();
+    let _ = tokio::time::timeout(Duration::from_secs(2), replacement.exited()).await;
+    let _ = replacement.kill().await;
+}
+
+/// A failed resume replacement restores a live Worker instead of leaving the
+/// session detached when the replacement cannot spawn.
+#[tokio::test]
+async fn failed_resume_replacement_restores_a_live_worker() {
+    struct FailSecondSpawn {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+    impl WorkerFactory for FailSecondSpawn {
+        fn spawn(&self) -> Result<WorkerHandle, WorkerError> {
+            if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                return Err(WorkerError {
+                    kind: WorkerErrorKind::SpawnFailed,
+                });
+            }
+            FakeWorkerFactory.spawn()
+        }
+    }
+
+    let factory: Arc<dyn WorkerFactory> = Arc::new(FailSecondSpawn {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let manager = WorkerManager::new(
+        factory,
+        Arc::new(|_id, _code, _pid| {}),
+        Arc::new(|_id, _subagent, _evt| {}),
+        Arc::new(|_| None),
+    );
+    let env = test_env("resume-rollback", None);
+    manager
+        .attach("resume-rollback", &env)
+        .await
+        .expect("first attach");
+    let original = manager
+        .handle_for("resume-rollback")
+        .expect("original handle");
+
+    let mut resume = env;
+    resume.mode = StartMode::Resume;
+    let error = manager
+        .attach("resume-rollback", &resume)
+        .await
+        .expect_err("the replacement spawn fails");
+    assert!(matches!(error.kind, WorkerErrorKind::SpawnFailed));
+    assert!(!original.has_exited());
+    let restored = manager
+        .handle_for("resume-rollback")
+        .expect("the original Worker remains registered");
+    assert_eq!(restored.pid(), original.pid());
+    assert!(!restored.has_exited());
+
+    manager.detach("resume-rollback");
+    let _ = restored.send_close();
+    let _ = tokio::time::timeout(Duration::from_secs(2), restored.exited()).await;
+    let _ = restored.kill().await;
+}
+
 /// Attach failure after `wait_ready` must not leave a registry entry or a
 /// running pump/process behind.
 #[tokio::test]

@@ -50,7 +50,7 @@ use std::time::Duration;
 
 use crate::subagent::SubagentOutcome;
 use crate::worker::client::{WorkerError, WorkerErrorKind, WorkerHandle, WorkerInboundEvent};
-use crate::worker::protocol::{StartEnv, SubagentDispatchWire};
+use crate::worker::protocol::{StartEnv, StartMode, SubagentDispatchWire};
 use archimedes_codes_harness_core::debuglog;
 use archimedes_codes_harness_core::events::EventSink;
 
@@ -229,7 +229,176 @@ impl WorkerManager {
     /// failure after spawn closes/kills the child and awaits its exit,
     /// and no registry entry or pump is left behind.
     pub async fn attach(&self, session_id: &str, env: &StartEnv) -> Result<(), WorkerError> {
-        // Check and reserve the session slot before spawning. Otherwise a
+        // A resume replaces the current incarnation only after its replacement
+        // has completed the handshake. Fresh attaches keep the strict duplicate
+        // guard in [`Self::attach_fresh`].
+        if env.mode == StartMode::Resume
+            && self
+                .state
+                .workers
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains_key(session_id)
+        {
+            return self.attach_resume(session_id, env).await;
+        }
+        self.attach_fresh(session_id, env).await
+    }
+
+    /// Prepare a replacement Worker before retiring the current one. The old
+    /// entry stays live throughout spawn/ready/start, so any failure leaves it
+    /// untouched. The registry swap is the commit point; afterwards the old
+    /// pump is tombstoned and the old process is reaped.
+    async fn attach_resume(&self, session_id: &str, env: &StartEnv) -> Result<(), WorkerError> {
+        let mut env = env.clone();
+        env.incarnation = archimedes_codes_harness_core::types::mint_incarnation();
+        let env = &env;
+        let old_generation = {
+            let workers = self.state.workers.lock().unwrap_or_else(|p| p.into_inner());
+            let mut attaching = self
+                .state
+                .attaching_workers
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if !attaching.insert(session_id.to_string()) {
+                return Err(WorkerError {
+                    kind: WorkerErrorKind::Protocol(format!(
+                        "worker for session '{session_id}' is already attaching"
+                    )),
+                });
+            }
+            match workers.get(session_id) {
+                Some(entry) if !entry.reaping => Some(entry.pump_generation),
+                Some(_) => {
+                    attaching.remove(session_id);
+                    return Err(WorkerError {
+                        kind: WorkerErrorKind::Protocol(format!(
+                            "worker for session '{session_id}' is already reaping"
+                        )),
+                    });
+                }
+                None => None,
+            }
+        };
+        let Some(old_generation) = old_generation else {
+            self.state
+                .attaching_workers
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(session_id);
+            return self.attach_fresh(session_id, env).await;
+        };
+
+        let handle = match (self.state.factory).spawn() {
+            Ok(handle) => handle,
+            Err(error) => {
+                self.state
+                    .attaching_workers
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(session_id);
+                return Err(error);
+            }
+        };
+        let result = async {
+            handle.wait_ready(Duration::from_secs(5)).await?;
+            debuglog::log(&format!("worker ready: {session_id}"));
+            let rx = handle.events();
+            let replacement_generation = self.state.mint_pump_generation();
+            let old_entry = {
+                let mut workers = self.state.workers.lock().unwrap_or_else(|p| p.into_inner());
+                let mut retired = self
+                    .state
+                    .retired_pumps
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                let current_is_old = workers
+                    .get(session_id)
+                    .is_some_and(|entry| entry.pump_generation == old_generation && !entry.reaping);
+                if !current_is_old {
+                    return Err(WorkerError {
+                        kind: WorkerErrorKind::Protocol(format!(
+                            "worker for session '{session_id}' changed during resume"
+                        )),
+                    });
+                }
+                handle.send_start(env)?;
+                let old_entry = workers
+                    .remove(session_id)
+                    .expect("the old worker was present at the swap");
+                retired
+                    .entry(session_id.to_string())
+                    .or_default()
+                    .insert(old_generation);
+                workers.insert(
+                    session_id.to_string(),
+                    WorkerEntry {
+                        handle: handle.clone(),
+                        env: env.clone(),
+                        reaping: false,
+                        pump_generation: replacement_generation,
+                        pump_task: None,
+                    },
+                );
+                let pump_task = pump::start_pump_with_receiver(
+                    self.state.clone(),
+                    self.dead_bound,
+                    session_id.to_string(),
+                    false,
+                    handle.clone(),
+                    rx,
+                    replacement_generation,
+                );
+                workers
+                    .get_mut(session_id)
+                    .expect("resume inserted its replacement")
+                    .pump_task = Some(pump_task);
+                old_entry
+            };
+            self.state
+                .attaching_workers
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(session_id);
+            Ok(old_entry)
+        }
+        .await;
+        let old_entry = match result {
+            Ok(old_entry) => old_entry,
+            Err(error) => {
+                self.state
+                    .attaching_workers
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .remove(session_id);
+                let _ = handle.send_close();
+                let _ = tokio::time::timeout(Duration::from_secs(2), handle.exited()).await;
+                let _ = handle.kill().await;
+                let _ = tokio::time::timeout(Duration::from_secs(2), handle.exited()).await;
+                return Err(error);
+            }
+        };
+
+        let WorkerEntry {
+            handle: old_handle,
+            pump_task,
+            ..
+        } = old_entry;
+        if let Some(task) = pump_task {
+            task.abort();
+            let _ = task.await;
+        }
+        self.finish_worker_retirement(session_id, old_generation);
+        let _ = old_handle.send_close();
+        let _ = tokio::time::timeout(Duration::from_secs(3), old_handle.exited()).await;
+        let _ = old_handle.kill().await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), old_handle.exited()).await;
+        Ok(())
+    }
+
+    /// Spawn and install one fresh Worker, preserving the original strict
+    /// duplicate-attach reservation and transactional cleanup.
+    async fn attach_fresh(&self, session_id: &str, env: &StartEnv) -> Result<(), WorkerError> {
         // duplicate attach replaces the live entry and drops its pump handle,
         // leaving the old process running without event delivery.
         {
