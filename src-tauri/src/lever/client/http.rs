@@ -514,7 +514,10 @@ impl LeverClient {
         let path = PATH_SYNC_SNAPSHOT_RECORDS.replace("{id}", snapshot_id);
         let response = self
             .get(&path)
-            .query(&[("after_ordinal", after_ordinal), ("limit_bytes", limit_bytes)])
+            .query(&[
+                ("after_ordinal", after_ordinal),
+                ("limit_bytes", limit_bytes),
+            ])
             .send()
             .await
             .map_err(LeverError::Transport)?;
