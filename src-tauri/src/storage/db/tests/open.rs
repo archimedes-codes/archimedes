@@ -15,8 +15,8 @@
 //! [`gated_columns_in_open_source`]) reads this parent's source text and counts
 //! the gates inside `open`, so moving them would move the pin's premise.
 
-use crate::storage::db::*;
 use crate::storage::db::journal::set_journal_pragmas;
+use crate::storage::db::*;
 
 use super::support::*;
 

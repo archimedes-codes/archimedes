@@ -1451,13 +1451,13 @@ mod external_harness;
 // plus the record-id helpers the NINE local writers mark with; `lever_apply` owns the
 // six per-kind writers a pulled record lands in and the never-write column list that
 // keeps a pull from moving a local board.
+mod journal;
 mod lever_apply;
 mod lever_dirty;
 mod lever_replace;
 mod lever_replace_delete;
 mod lever_replace_upsert;
 mod lever_sync;
-mod journal;
 mod messages;
 mod migrations;
 mod parent_link;
@@ -1465,9 +1465,9 @@ pub(crate) mod remote_task_sessions;
 pub(super) mod retention;
 mod rows;
 mod seams;
-mod sync_pass;
 mod search_providers;
 mod space_sync;
+mod sync_pass;
 // The session→card read (D16) is its own subject: it answers a question no other
 // sibling asks (which card does THIS Session own, and what does that card sit on),
 // and its only caller is the decider above — which is why its read lives on
