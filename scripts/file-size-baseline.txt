@@ -25,7 +25,7 @@
 1338	crates/archimedes-codes-harness-mcp/src/http.rs
 1329	crates/archimedes-codes-harness-mcp/src/tool.rs
 1291	src-tauri/src/config.rs
-1228	src/store/sessions.ts
+1230	src/store/sessions.ts
 1200	src-tauri/src/commands/settings.rs
 1165	src-tauri/src/commands/agents.rs
 1145	src-tauri/src/agent/session/router.rs
@@ -63,7 +63,7 @@
 733	src-tauri/src/commands/update.rs
 730	src-tauri/src/lever/remote/server.rs
 723	src-tauri/src/lib.rs
-720	src-tauri/src/agent/session/chat_session.rs
+721	src-tauri/src/agent/session/chat_session.rs
 719	crates/archimedes-codes-harness-web/src/providers/duckduckgo.rs
 719	src-tauri/src/lever/remote/controller.rs
 713	src/store/tasks.ts
