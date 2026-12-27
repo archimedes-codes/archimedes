@@ -964,11 +964,11 @@ fn the_loop_passes_the_same_managed_db_handle_to_the_gated_pass() {
     // path would be a DIFFERENT gate, and the loop must never open one.
     let gate_ptr = {
         let guard = handed.sync_pass_gate();
-        guard as *const crate::storage::SyncPassGate
+        guard as *const _
     };
     let loop_gate_ptr = {
         let guard = sync_loop.db.sync_pass_gate();
-        guard as *const crate::storage::SyncPassGate
+        guard as *const _
     };
     assert_eq!(
         gate_ptr, loop_gate_ptr,

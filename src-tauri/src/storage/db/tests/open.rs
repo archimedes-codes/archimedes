@@ -1,5 +1,6 @@
 //! Tests for what `db/mod.rs` keeps: `Db::open` and its migration gates,
-//! `SCHEMA`, `LAST_ACTIVITY`, `set_journal_pragmas`.
+//! `SCHEMA`, `LAST_ACTIVITY`. (`set_journal_pragmas` lives in the `journal`
+//! sibling and is tested there.)
 //!
 //! The gate COUNT is deliberately not stated here, because it moves with every gated
 //! column and a stale figure reads as a broken guard. Measure it when you need it:
@@ -15,6 +16,7 @@
 //! the gates inside `open`, so moving them would move the pin's premise.
 
 use crate::storage::db::*;
+use crate::storage::db::journal::set_journal_pragmas;
 
 use super::support::*;
 

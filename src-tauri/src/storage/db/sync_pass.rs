@@ -24,8 +24,7 @@ use tokio::sync::Mutex as TokioMutex;
 /// The per-`Db` sync-pass gate: a `tokio::sync::Mutex<()>` newtype.
 ///
 /// Acquire it with `.lock().await` at the start of a corpus pass and hold the guard for
-/// the complete fetch/stage/apply sequence. `Db::sync_pass_gate()` hands out the one
-/// gate this `Db` owns.
+/// the complete fetch/stage/apply sequence. `Db` hands out the one gate it owns.
 pub struct SyncPassGate {
     inner: TokioMutex<()>,
 }

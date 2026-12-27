@@ -22,7 +22,7 @@ pub use db::{
     Db, DbError, FieldPatch, HostToolError, LeverDirtyEntry, LeverMarker, LeverRow, MessageRow,
     MoveAuthor, MoveOutcome, MoveToolOutcome, ParkedRow, PrunedCounts, RecordKindError,
     ReplaceConflict, ReplaceOutcome, ReplaceRecord, SessionRecency, SessionRow, SpaceRow,
-    SpaceSyncLink, StageRow, StageWithTasks, SyncPassGate, TaskAssistantSessionRecord,
+    SpaceSyncLink, StageRow, StageWithTasks, TaskAssistantSessionRecord,
     TaskCardView, TaskDetail, TaskNumberRow, TaskRow, TaskSessionRow, TenantFilter, WorkflowRunRow,
     DEFAULT_AUTO_CEILING_USD, DEFAULT_AUTO_MAX_STEPS, MAX_CLOSED_SUBAGENT_TRANSCRIPT_AGE,
     PARK_ATTEMPT_CAP, VACUUM_FREELIST_THRESHOLD_BYTES,
