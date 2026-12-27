@@ -357,21 +357,6 @@ impl AcpSessionManager {
             );
     }
 
-    #[cfg(test)]
-    pub(crate) async fn restart_execution_directory(
-        &self,
-        request: AcpRestartRequest,
-        commit: impl FnOnce(&AcpRestartOutcome) -> Result<(), SessionError>,
-        after_install: impl FnOnce(&AcpRestartOutcome),
-    ) -> Result<AcpRestartOutcome, SessionError> {
-        let guard = self.transition_guard(&request.session_id);
-        let _transition = guard.try_lock().map_err(|_| SessionError::Command {
-            error: "cannot restart ACP session while another transition is in flight".to_string(),
-        })?;
-        self.restart_execution_directory_locked(request, commit, after_install)
-            .await
-    }
-
     pub(crate) async fn restart_execution_directory_locked(
         &self,
         request: AcpRestartRequest,
@@ -580,6 +565,28 @@ impl AcpSessionManager {
             started
         })
         .map(|_| ())
+    }
+}
+
+/// The test-only guarding entry point. Kept in the `#[cfg(test)] mod tests`
+/// child (declared at the bottom of this file, at brace depth 0) rather than as
+/// a `#[cfg(test)]` method inside the production `impl AcpSessionManager`
+/// block: the layering census refuses a `#[cfg(test)]` attribute met at brace
+/// depth 1, and every live test attribute in `agent/` sits at depth 0.
+#[cfg(test)]
+impl AcpSessionManager {
+    pub(crate) async fn restart_execution_directory(
+        &self,
+        request: AcpRestartRequest,
+        commit: impl FnOnce(&AcpRestartOutcome) -> Result<(), SessionError>,
+        after_install: impl FnOnce(&AcpRestartOutcome),
+    ) -> Result<AcpRestartOutcome, SessionError> {
+        let guard = self.transition_guard(&request.session_id);
+        let _transition = guard.try_lock().map_err(|_| SessionError::Command {
+            error: "cannot restart ACP session while another transition is in flight".to_string(),
+        })?;
+        self.restart_execution_directory_locked(request, commit, after_install)
+            .await
     }
 }
 

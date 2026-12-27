@@ -32,7 +32,10 @@ pub mod registry;
 pub mod subagent_flow;
 
 #[cfg(test)]
-mod tests;
+#[path = "tests/support.rs"]
+mod support;
+#[cfg(test)]
+pub(super) mod tests;
 
 pub use subagent_flow::SubagentCapture;
 

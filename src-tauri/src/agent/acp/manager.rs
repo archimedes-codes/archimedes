@@ -645,4 +645,4 @@ pub(crate) fn acp_err_to_session(err: AcpError) -> SessionError {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -1,3 +1,4 @@
+use super::super::manager::tests::CaptureSink;
 use super::*;
 use std::collections::HashMap;
 
@@ -79,15 +80,6 @@ fn fake_acp_child() {
         )
         .expect("ACP response");
         stdout.flush().expect("ACP flush");
-    }
-}
-
-#[derive(Default)]
-struct CaptureSink(StdMutex<Vec<(String, serde_json::Value)>>);
-
-impl EventSink for CaptureSink {
-    fn emit(&self, event: &str, payload: serde_json::Value) {
-        self.0.lock().unwrap().push((event.to_string(), payload));
     }
 }
 

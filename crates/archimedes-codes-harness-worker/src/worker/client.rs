@@ -993,11 +993,6 @@ impl WorkerHandle {
     /// The process exit (crash detection — the read task set it on
     /// the stdout EOF; a missing code — the read task died without
     /// publishing — is `None`).
-    /// Whether the process exit watch has been set, without waiting for exit.
-    pub fn has_exited(&self) -> bool {
-        self.exited.borrow().is_some()
-    }
-
     pub async fn exited(&self) -> Option<i32> {
         let mut rx = self.exited.subscribe();
         // The code (copied out of the `Ref` — the `Ref` borrows `rx`

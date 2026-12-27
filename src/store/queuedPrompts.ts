@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { releaseAttachment, type ChatComposerAttachment } from "../lib/chatAttachments";
 import type { MarkerSpan } from "../lib/draftMarkerLedger";
+import { retireAcceptedExecutionDirectories } from "./executionDirectoryCleanup";
 
 /**
  * One entry of the **Prompt queue** (ADR 0069): a prompt the user sent while
@@ -316,6 +317,11 @@ export const useQueuedPrompts = create<QueuedPromptsState>((set, get) => ({
     for (const prompt of get().bySession[sessionId] ?? []) {
       for (const attachment of prompt.attachments) releaseAttachment(attachment);
     }
+    // A DELETE has no `onSessionClosed` to fan out through, so the accepted
+    // execution directory is retired here too: the Session is unreachable, its
+    // rows never render, and the accepted-directory entry would be held by
+    // nothing but released by nothing for the process lifetime.
+    retireAcceptedExecutionDirectories([sessionId]);
     set((state) => {
       if (!state.bySession[sessionId]) return state;
       const bySession = { ...state.bySession };

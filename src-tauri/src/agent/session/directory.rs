@@ -41,10 +41,8 @@ use crate::agent::events::EventSink;
 use crate::agent::worker::client::WorkerHandle;
 use crate::agent::worker::protocol::{StartEnv, StartMode};
 
-use super::{
-    LiveWorkerSession, NativeConfigState, SessionDirectoryContext, SessionManager,
-    SessionStartOverrides,
-};
+use super::directory_context::SessionDirectoryContext;
+use super::{LiveWorkerSession, NativeConfigState, SessionManager, SessionStartOverrides};
 
 /// Bounded wait for the old Worker's process exit during a restart.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(3);

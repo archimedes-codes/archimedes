@@ -13,10 +13,11 @@ use crate::config::load_settings;
 use crate::storage::Db;
 use crate::types::SessionInfo;
 
+use super::super::directory_context::SessionDirectoryContext;
 use super::super::{
     native_capabilities, resolve_composed_model, synthesize_catalog_config_options,
-    user_message_payload, validate_images, ImagePayload, NativeConfigState,
-    SessionDirectoryContext, SessionManager, StopReason,
+    user_message_payload, validate_images, ImagePayload, NativeConfigState, SessionManager,
+    StopReason,
 };
 use super::{set_pending_handoff_flag, spawn_spec_from, with_image_capability};
 

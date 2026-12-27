@@ -61,6 +61,7 @@ use crate::types::{ContextUsage, SessionInfo};
 // (`driver.db`, `sink`, the `sessions` per-session map) with no widening.
 mod builder;
 mod directory;
+mod directory_context;
 mod idle_reaper;
 mod images;
 
@@ -199,19 +200,7 @@ pub(crate) struct NativeConfigState {
     pub(crate) thinking_level: Option<String>,
 }
 
-/// The session's identity and execution directories, retained across a
-/// native Worker restart. Space identity (`identity_cwd`) is the canonical
-/// `sessions.cwd` value used for Space membership, tenant isolation and
-/// persistence; the execution directory (`execution_cwd`) is where the
-/// Worker actually runs. They start equal and diverge only through
-/// [`SessionManager::change_execution_directory`]. Retained on
-/// [`SessionState`] next to `start_overrides` so a rewind / resume /
-/// restart rebuilds the envelope with both values.
-#[derive(Clone)]
-pub(crate) struct SessionDirectoryContext {
-    pub(crate) identity_cwd: PathBuf,
-    pub(crate) execution_cwd: PathBuf,
-}
+pub(crate) use directory_context::SessionDirectoryContext;
 
 /// The Supervisor-side stalled-session bookkeeping (ADR 0025 Task 4 — a
 /// Worker crash marks the session STALLED; the frontend reads the state
@@ -321,23 +310,6 @@ struct LiveWorkerSession {
     /// `TurnDisposition` for why the enum is the load-bearing half.
     disposition: Arc<StdMutex<Option<TurnDisposition>>>,
     pending_modal_ids: StdMutex<HashSet<String>>,
-}
-
-impl LiveWorkerSession {
-    /// A fresh coordinator state for a (re)started Worker: no close
-    /// kind, no in-flight turn, no cancel, no disposition, no modals.
-    /// Used by the native restart to install a clean live row for the
-    /// replacement incarnation.
-    pub(crate) fn fresh(cwd: PathBuf) -> Self {
-        Self {
-            cwd,
-            close_kind: Arc::new(StdMutex::new(None)),
-            pending_turn: Arc::new(StdMutex::new(None)),
-            cancel_requested: Arc::new(StdMutex::new(false)),
-            disposition: Arc::new(StdMutex::new(None)),
-            pending_modal_ids: StdMutex::new(HashSet::new()),
-        }
-    }
 }
 
 /// The shared session-driver state. `SessionManager` (main sessions)
@@ -962,11 +934,6 @@ impl SessionManager {
     fn with_session_entry<R>(&self, session_id: &str, f: impl FnOnce(&mut SessionState) -> R) -> R {
         let mut sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
         f(sessions.entry(session_id.to_string()).or_default())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn acp_is_live_for_test(&self, session_id: &str) -> bool {
-        self.acp_manager.is_live(session_id)
     }
 
     /// The per-session transition mutex, shared by `send_prompt` /
@@ -3398,6 +3365,18 @@ fn remembered_thinking_level(levels: &HashMap<String, String>, model: &Model) ->
         .get(&ModelKey::from(model).to_string())
         .filter(|l| model.supports_thinking_level(l))
         .cloned()
+}
+
+/// The test-only ACP liveness probe, kept in the `#[cfg(test)] mod tests`
+/// child (declared at the bottom of this file, at brace depth 0) rather than as
+/// a `#[cfg(test)]` method inside the production `impl SessionManager` block:
+/// the layering census refuses a `#[cfg(test)]` attribute met at brace depth 1,
+/// and every live test attribute in `agent/` sits at depth 0.
+#[cfg(test)]
+impl SessionManager {
+    pub(crate) fn acp_is_live_for_test(&self, session_id: &str) -> bool {
+        self.acp_manager.is_live(session_id)
+    }
 }
 
 #[cfg(test)]
