@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
-use crate::worker_types::StartEnv;
+use crate::harness::{build_main_prompt, PromptContext};
+use crate::worker_types::{StartEnv, StartMode};
 
 /// Resolve the directory used for native tool execution.
 ///
@@ -8,6 +9,33 @@ use crate::worker_types::StartEnv;
 /// tenants; a present execution directory never changes that identity value.
 pub(crate) fn execution_root(env: &StartEnv) -> PathBuf {
     PathBuf::from(env.execution_cwd.as_deref().unwrap_or(&env.cwd))
+}
+
+/// Load a resumed provider transcript and, for a main-session resume whose
+/// execution directory differs from its identity, rebuild the directory-dependent
+/// prompt. Explicit prompts and same-directory resumes remain untouched.
+pub(crate) fn resume_transcript(env: &StartEnv, loop_: &mut crate::harness::AgentLoop) {
+    loop_.load_transcript(env.transcript.clone().unwrap_or_default());
+    if env.mode != StartMode::Resume
+        || env.system_prompt.is_some()
+        || env.execution_cwd.is_none()
+        || env.execution_cwd.as_deref() == Some(env.cwd.as_str())
+    {
+        return;
+    }
+    let execution_cwd = execution_root(env);
+    let agent_dir = archimedes_codes_harness_coding::skills::home_dir()
+        .map(|home| home.join(".pi/agent"))
+        .unwrap_or_default();
+    let skills = archimedes_codes_harness_coding::skills::discover_skills(Some(&execution_cwd));
+    let specs = loop_.advertised_specs();
+    let prompt = build_main_prompt(&PromptContext {
+        cwd: &execution_cwd,
+        agent_dir: &agent_dir,
+        tools: &specs,
+        skills: &skills,
+    });
+    loop_.replace_system_prompt(prompt);
 }
 
 #[cfg(test)]
@@ -64,6 +92,56 @@ mod tests {
         let env = env.with_execution_cwd(Some("/execution".to_string()));
         assert_eq!(execution_root(&env), PathBuf::from("/execution"));
         assert_eq!(env.cwd, "/identity");
+    }
+
+    #[tokio::test]
+    async fn resume_preserves_explicit_prompt_same_directory_and_child_transcripts() {
+        let transcript = vec![crate::harness::ChatMessage {
+            role: crate::harness::ChatRole::System,
+            content: crate::harness::MessageContent::Text("existing prompt".to_string()),
+            tool_call_id: None,
+            tool_calls: None,
+        }];
+        for (mode, execution_cwd, system_prompt) in [
+            (StartMode::Resume, Some("/identity"), None),
+            (
+                StartMode::Resume,
+                Some("/execution"),
+                Some("explicit prompt"),
+            ),
+            (StartMode::FreshChild, Some("/execution"), None),
+        ] {
+            let env = StartEnv::from_parts(
+                "s1".to_string(),
+                "/identity".to_string(),
+                mode,
+                Some(transcript.clone()),
+                model(),
+                ModelCatalog {
+                    models: vec![model()],
+                    ..Default::default()
+                },
+                None,
+                true,
+                None,
+                "/config".to_string(),
+                true,
+                system_prompt.map(str::to_string),
+                None,
+            )
+            .with_execution_cwd(execution_cwd.map(str::to_string));
+
+            let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel();
+            let (mut core, _in_tx) = WorkerCore::new(out_tx, Arc::new(NoOpenRequester));
+            core.handle(Inbound::from(&env)).await;
+
+            while let Ok(frame) = out_rx.try_recv() {
+                assert!(
+                    !matches!(frame, Outbound::TranscriptInsert { .. }),
+                    "an unchanged resume must not rewrite its persisted transcript"
+                );
+            }
+        }
     }
 
     #[tokio::test]

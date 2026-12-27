@@ -485,8 +485,7 @@ pub fn default_build_loop(
                 // envelope instead of the DB (`load_transcript` restores
                 // it BEFORE the first model call; the `Compactor` is
                 // re-estimated on the loaded context).
-                let messages = env.transcript.clone().unwrap_or_default();
-                loop_.load_transcript(messages);
+                crate::worker::execution::resume_transcript(env, &mut loop_);
                 // (Fulcrum T2) The cost seed, next to the transcript seed:
                 // `cost_update` frames carry the session's CUMULATIVE total and
                 // `Db::record_session_cost` OVERWRITES with it, so a resumed
@@ -1166,8 +1165,7 @@ mod tests {
         // stub-based tests could not tell the two arms apart).
         match (&env.mode, &env.system_prompt) {
             (StartMode::Resume, _) => {
-                let messages = env.transcript.clone().unwrap_or_default();
-                loop_.load_transcript(messages);
+                crate::worker::execution::resume_transcript(env, &mut loop_);
                 // (Fulcrum T2) The SAME line the production `default_build_loop`
                 // applies — this stub's whole contract is that its four arms
                 // mirror production's one-for-one, so an arm that grows there

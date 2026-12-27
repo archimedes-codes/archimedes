@@ -3,8 +3,9 @@
 //! The three commands in this module are the only directory-change IPC surface.
 //! Local changes delegate to [`SessionManager::change_execution_directory`],
 //! which remains the sole owner of persistence and the accepted event. Remote
-//! changes build a portable reference from the controller's local session row;
-//! C5 supplies the actual proxy transport and target routes separately.
+//! changes carry a target-relative path. The controller never reads a local
+//! session row or interprets that path as a controller filesystem path; the
+//! Target derives the session's Space sync key and resolves it locally.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use tauri::State;
 
 use crate::agent::{EventSink, SessionError, SessionManager};
 use crate::commands::remote_execution::{
-    proxy_change_execution_directory, proxy_get_execution_directory, RemoteDirectoryRef,
+    proxy_change_execution_directory, proxy_get_execution_directory, validate_remote_relative_path,
     RemoteExecutionDirectory, RemoteExecutionError,
 };
 use crate::lever::remote::controller::{ActiveTargetState, RemoteController};
@@ -41,6 +42,10 @@ impl From<RemoteExecutionDirectory> for SessionExecutionDirectoryResult {
     }
 }
 
+fn db_io(error: impl std::fmt::Display) -> SessionError {
+    SessionError::Io(error.to_string())
+}
+
 /// Canonicalize and stat-check a directory. A missing path or a non-directory
 /// is an explicit `FolderMissing`, never a silent identity fallback.
 fn canonical_directory(path: &Path) -> Result<PathBuf, SessionError> {
@@ -53,10 +58,6 @@ fn canonical_directory(path: &Path) -> Result<PathBuf, SessionError> {
         });
     }
     Ok(canonical)
-}
-
-fn db_io(error: impl std::fmt::Display) -> SessionError {
-    SessionError::Io(error.to_string())
 }
 
 /// Validate the requested and identity directories without changing state.
@@ -101,50 +102,24 @@ async fn change_local(
     })
 }
 
-/// Build the C5 reference for a remote change. Only identity or a descendant
-/// can be mapped; an outside path is refused before any network operation.
-fn remote_reference(
-    db: &Db,
-    session_id: &str,
-    cwd: &str,
-) -> Result<RemoteDirectoryRef, SessionError> {
-    let (requested, identity, outside) = change_paths(db, session_id, cwd)?;
-    if outside {
-        return Err(SessionError::Command {
-            error: "remote execution directory is outside the session identity; an explicit target-local mapping is required"
-                .to_string(),
-        });
-    }
-    let identity_text = identity.to_string_lossy().into_owned();
-    let space_sync_key = db
-        .space_sync_key_for(&identity_text)
-        .map_err(db_io)?
-        .ok_or_else(|| SessionError::Command {
-            error: "remote execution directory has no Space sync-key mapping".to_string(),
-        })?;
-    let relative = requested
-        .strip_prefix(&identity)
-        .map_err(|_| SessionError::Command {
-            error: "remote execution directory could not be made relative to identity".to_string(),
-        })?;
-    Ok(RemoteDirectoryRef {
-        space_sync_key,
-        relative_path: relative.to_string_lossy().into_owned(),
-    })
+/// Validate a target-relative directory without interpreting it as a
+/// controller filesystem path. The Target derives the Space sync key from its
+/// own session row and resolves the path against that target-local Space.
+fn validate_remote_relative(relative_path: &str) -> Result<(), SessionError> {
+    validate_remote_relative_path(relative_path).map_err(|error| SessionError::Command { error })
 }
 
 async fn change_remote(
     controller: &RemoteController,
-    db: &Db,
+    relative_path: String,
     session_id: &str,
-    cwd: &str,
     approved_outside_space: bool,
 ) -> Result<SessionExecutionDirectoryResult, SessionError> {
-    let reference = remote_reference(db, session_id, cwd)?;
+    validate_remote_relative(&relative_path)?;
     let accepted = proxy_change_execution_directory(
         controller,
         session_id,
-        &reference,
+        &relative_path,
         approved_outside_space,
     )
     .await
@@ -187,6 +162,7 @@ async fn get_remote(
     Ok(Some(accepted.into()))
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn change_session_execution_directory(
     sink: State<'_, Arc<dyn EventSink>>,
@@ -194,19 +170,26 @@ pub async fn change_session_execution_directory(
     active: State<'_, Arc<ActiveTargetState>>,
     db: State<'_, Arc<Db>>,
     session_id: String,
-    cwd: String,
+    cwd: Option<String>,
+    relative_path: Option<String>,
     approved_outside_space: bool,
 ) -> Result<SessionExecutionDirectoryResult, SessionError> {
     if let Some(controller) = active.controller() {
+        let relative_path = relative_path.ok_or_else(|| SessionError::Command {
+            error: "a remote execution-directory change requires a target-relative path"
+                .to_string(),
+        })?;
         change_remote(
             &controller,
-            db.inner(),
+            relative_path,
             &session_id,
-            &cwd,
             approved_outside_space,
         )
         .await
     } else {
+        let cwd = cwd.ok_or_else(|| SessionError::Command {
+            error: "a local execution-directory change requires cwd".to_string(),
+        })?;
         change_local(
             state.inner(),
             sink.inner(),
@@ -336,35 +319,20 @@ mod tests {
     }
 
     #[test]
-    fn remote_reference_maps_only_identity_or_a_descendant() {
-        let (dir, db) = fresh();
-        let identity = dir.join("identity");
-        let nested = identity.join("nested");
-        let outside = dir.join("outside");
-        std::fs::create_dir_all(&nested).expect("nested");
-        std::fs::create_dir(&outside).expect("outside");
-        record(&db, "s1", &identity);
-        db.set_space_sync_key(&identity.to_string_lossy(), "git:example.test/repo")
-            .expect("sync key");
+    fn portable_remote_reference_is_validated_without_a_controller_session_row() {
+        validate_remote_relative_path("nested/work").expect("valid target-relative path");
 
-        let reference =
-            remote_reference(&db, "s1", nested.to_str().unwrap()).expect("descendant reference");
-        assert_eq!(reference.space_sync_key, "git:example.test/repo");
-        assert_eq!(reference.relative_path, "nested");
-
-        let error = remote_reference(&db, "s1", outside.to_str().unwrap())
-            .expect_err("outside identity must not be proxied");
-        assert!(error.to_string().contains("mapping is required"));
-    }
-
-    #[test]
-    fn remote_reference_requires_a_sync_key() {
-        let (dir, db) = fresh();
-        let identity = dir.join("identity");
-        std::fs::create_dir(&identity).expect("identity");
-        record(&db, "s1", &identity);
-        let error =
-            remote_reference(&db, "s1", identity.to_str().unwrap()).expect_err("unmapped identity");
-        assert!(error.to_string().contains("sync-key mapping"));
+        for relative_path in [
+            "/controller/absolute",
+            "../outside",
+            "nested/../../outside",
+            r"C:\controller\absolute",
+            "C:controller-relative-with-drive",
+            r"\\server\share\outside",
+        ] {
+            let error = validate_remote_relative_path(relative_path)
+                .expect_err("unsafe references must not reach the Target");
+            assert!(error.to_string().contains("relative"));
+        }
     }
 }

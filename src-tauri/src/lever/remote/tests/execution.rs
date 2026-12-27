@@ -44,13 +44,60 @@ fn a_mapped_relative_reference_resolves_inside_the_target_space() {
     db.set_space_sync_key(&space.to_string_lossy(), "git:example.test/repo")
         .expect("sync-key mapping");
 
-    let resolved =
-        resolve_directory_reference(&db, &reference("git:example.test/repo", "nested/work"))
-            .expect("portable reference resolves");
+    let resolved = resolve_directory_reference(
+        &db,
+        "target-only-session",
+        "nested/work",
+        Some("git:example.test/repo"),
+    )
+    .expect("portable reference resolves");
     assert_eq!(
         resolved,
         nested.canonicalize().expect("canonical target path")
     );
+
+    let space_root = resolve_directory_reference(
+        &db,
+        "target-only-session",
+        "",
+        Some("git:example.test/repo"),
+    )
+    .expect("an empty relative path means the Space root");
+    assert_eq!(space_root, space.canonicalize().expect("canonical Space"));
+}
+
+#[test]
+fn a_target_only_session_derives_its_space_mapping_without_a_controller_row() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let db = Db::open(&directory.path().join("test.db")).expect("db");
+    let identity = directory.path().join("target-identity");
+    let nested = identity.join("nested/work");
+    std::fs::create_dir_all(&nested).expect("target directories");
+    let id = format!("arch_{}", uuid::Uuid::new_v4());
+    record_session(&db, &id, &identity);
+    db.set_space_sync_key(&identity.to_string_lossy(), "git:example.test/repo")
+        .expect("sync-key mapping");
+
+    let resolved = resolve_directory_reference(&db, &id, "nested/work", None)
+        .expect("the Target derives the mapping from its own session row");
+    assert_eq!(
+        resolved,
+        nested.canonicalize().expect("canonical target path")
+    );
+}
+
+#[test]
+fn a_target_only_session_without_a_mapping_keeps_the_explicit_mapping_error() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let db = Db::open(&directory.path().join("test.db")).expect("db");
+    let identity = directory.path().join("target-identity");
+    std::fs::create_dir(&identity).expect("target identity");
+    let id = format!("arch_{}", uuid::Uuid::new_v4());
+    record_session(&db, &id, &identity);
+
+    let error = resolve_directory_reference(&db, &id, "nested", None)
+        .expect_err("an unmapped target Space requires an explicit mapping");
+    assert!(error.message.contains("mapping is required"));
 }
 
 #[test]
@@ -66,13 +113,26 @@ fn absolute_parent_and_unmapped_references_are_rejected() {
         "/tmp/controller-absolute",
         "../outside",
         "nested/../../outside",
+        r"C:\controller\absolute",
+        "C:controller-relative-with-drive",
+        r"\\server\share\outside",
     ] {
-        let error = resolve_directory_reference(&db, &reference("git:example.test/repo", relative))
-            .expect_err("unsafe reference must be rejected");
+        let error = resolve_directory_reference(
+            &db,
+            "target-only-session",
+            relative,
+            Some("git:example.test/repo"),
+        )
+        .expect_err("unsafe reference must be rejected");
         assert!(error.message.contains("relative"), "{relative}: {error:?}");
     }
-    let error = resolve_directory_reference(&db, &reference("git:example.test/unmapped", "nested"))
-        .expect_err("unmapped keys cannot be interpreted as paths");
+    let error = resolve_directory_reference(
+        &db,
+        "target-only-session",
+        "nested",
+        Some("git:example.test/unmapped"),
+    )
+    .expect_err("unmapped keys cannot be interpreted as paths");
     assert!(error.message.contains("mapping is required"));
 }
 
@@ -96,7 +156,8 @@ async fn get_and_git_validate_ids_and_report_unknown_or_missing_directories() {
         &state,
         &unknown_id,
         ChangeExecutionDirectoryBody {
-            reference: reference("git:example.test/repo", "nested"),
+            reference: Some(reference("git:example.test/repo", "nested")),
+            relative_path: None,
             approved_outside_space: false,
         },
     )
@@ -207,10 +268,11 @@ async fn change_rejects_a_controller_absolute_path_without_touching_the_target()
     let controller_absolute = directory.path().join("controller-absolute");
     std::fs::create_dir(&controller_absolute).expect("controller-only directory exists");
     let body = ChangeExecutionDirectoryBody {
-        reference: reference(
+        reference: Some(reference(
             "git:example.test/repo",
             controller_absolute.to_str().expect("absolute test path"),
-        ),
+        )),
+        relative_path: None,
         approved_outside_space: false,
     };
     let error = change_execution_directory(&state, &id, body)

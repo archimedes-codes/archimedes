@@ -81,6 +81,19 @@ describe("session execution-directory IPC wrappers", () => {
     );
   });
 
+  it("invokes a remote directory change with only a target-relative path", async () => {
+    const result = { sessionId: "s1", cwd: "/target/work", outsideSpace: false };
+    mockedInvoke.mockResolvedValue(result);
+    await expect(
+      changeSessionExecutionDirectory("s1", null, false, "nested/work"),
+    ).resolves.toEqual(result);
+    expect(mockedInvoke).toHaveBeenCalledWith("change_session_execution_directory", {
+      sessionId: "s1",
+      approvedOutsideSpace: false,
+      relativePath: "nested/work",
+    });
+  });
+
   it("invokes get_session_execution_directory with sessionId", async () => {
     mockedInvoke.mockResolvedValue(null);
     await expect(getSessionExecutionDirectory("s1")).resolves.toBeNull();

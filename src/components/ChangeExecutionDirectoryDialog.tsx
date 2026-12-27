@@ -6,6 +6,7 @@ import {
 } from "../lib/tauri";
 import { useAsyncAction } from "../hooks/useAsyncAction";
 import { useAcceptedExecutionDirectory, isOutsideIdentity } from "../store/executionDirectory";
+import { useRemoteTarget } from "../store/remoteTarget";
 import { useSessions } from "../store/sessions";
 import { sessionFieldOf } from "../lib/sessionLookup";
 import {
@@ -19,6 +20,7 @@ import {
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { IpcErrorLine } from "./IpcErrorLine";
+import { describeIpcError } from "../lib/ipcError";
 
 export interface ChangeExecutionDirectoryDialogProps {
   sessionId: string;
@@ -42,16 +44,25 @@ export default function ChangeExecutionDirectoryDialog({
       : sessionFieldOf(s, sessionId, "cwd") ?? null,
   );
   const [cwd, setCwd] = useState(accepted?.cwd ?? identityCwd ?? "");
+  const [relativePath, setRelativePath] = useState("");
   const [approvedOutsideSpace, setApprovedOutsideSpace] = useState(false);
-  const { busy, error, run } = useAsyncAction({ guard: true });
-  const outside = isOutsideIdentity(identityCwd, cwd);
+  const [approvalRequired, setApprovalRequired] = useState(false);
+  const { busy, error, run, clearError } = useAsyncAction({ guard: true });
+  const isRemote = useRemoteTarget((s) => s.activeTarget.kind === "remote");
+  const outside = isRemote
+    ? approvalRequired
+    : approvalRequired || isOutsideIdentity(identityCwd, cwd);
+  const remoteReference = isRemote ? relativePath.trim() : null;
 
   const pickDirectory = async () => {
+    if (isRemote) return;
     try {
       const selected = await open({ directory: true, multiple: false });
       if (typeof selected === "string") {
         setCwd(selected);
         setApprovedOutsideSpace(false);
+        setApprovalRequired(false);
+        clearError();
       }
     } catch {
       // The picker is unavailable in jsdom/plain browser; typed paths work.
@@ -59,16 +70,42 @@ export default function ChangeExecutionDirectoryDialog({
   };
 
   const submit = () => {
-    if (!cwd.trim()) return Promise.resolve();
+    if ((!isRemote && !cwd.trim()) || (isRemote && remoteReference === null)) {
+      return Promise.resolve();
+    }
+    let approvalRefusal = false;
     return run(async () => {
-      const result = await changeSessionExecutionDirectory(
-        sessionId,
-        cwd,
-        approvedOutsideSpace,
-      );
-      onAccepted?.(result);
-      onClose();
+      try {
+        const result = isRemote
+          ? await changeSessionExecutionDirectory(
+              sessionId,
+              null,
+              approvedOutsideSpace,
+              remoteReference,
+            )
+          : await changeSessionExecutionDirectory(
+              sessionId,
+              cwd,
+              approvedOutsideSpace,
+            );
+        onAccepted?.(result);
+        onClose();
+      } catch (error) {
+        approvalRefusal = /outside the session Space/i.test(describeIpcError(error));
+        throw error;
+      }
+    }).then(() => {
+      // Only an outside-Space refusal exposes approval. Other failures keep
+      // the dialog open without offering an irrelevant approval action.
+      if (approvalRefusal) setApprovalRequired(true);
     });
+  };
+
+  const updatePath = (value: string) => {
+    setCwd(value);
+    setApprovedOutsideSpace(false);
+    setApprovalRequired(false);
+    clearError();
   };
 
   return (
@@ -77,26 +114,41 @@ export default function ChangeExecutionDirectoryDialog({
         <DialogHeader>
           <DialogTitle>Change execution directory</DialogTitle>
           <DialogDescription>
-            The session stays in its Space. Only its accepted execution directory changes.
+            {isRemote
+              ? "Choose a target-local directory relative to the session's Space. The target validates and resolves the path."
+              : "The session stays in its Space. Only its accepted execution directory changes."}
           </DialogDescription>
         </DialogHeader>
-        <label className="flex flex-col gap-1 text-ui-base">
-          Directory
-          <div className="flex gap-2">
-            <Input
-              value={cwd}
-              onChange={(event) => {
-                setCwd(event.target.value);
-                setApprovedOutsideSpace(false);
-              }}
-              placeholder="/path/to/project"
-              className="flex-1"
-            />
-            <Button type="button" variant="outline" size="sm" onClick={() => void pickDirectory()}>
-              Browse…
-            </Button>
-          </div>
-        </label>
+        {isRemote ? (
+            <label className="flex flex-col gap-1 text-ui-base">
+              Relative directory
+              <Input
+                value={relativePath}
+                onChange={(event) => {
+                  setRelativePath(event.target.value);
+                  setApprovedOutsideSpace(false);
+                  setApprovalRequired(false);
+                  clearError();
+                }}
+                placeholder="nested/work"
+              />
+            </label>
+          ) : (
+          <label className="flex flex-col gap-1 text-ui-base">
+            Directory
+            <div className="flex gap-2">
+              <Input
+                value={cwd}
+                onChange={(event) => updatePath(event.target.value)}
+                placeholder="/path/to/project"
+                className="flex-1"
+              />
+              <Button type="button" variant="outline" size="sm" onClick={() => void pickDirectory()}>
+                Browse…
+              </Button>
+            </div>
+          </label>
+        )}
         {outside && (
           <label className="flex items-start gap-2 text-ui-sm">
             <input
@@ -112,7 +164,15 @@ export default function ChangeExecutionDirectoryDialog({
           <Button variant="outline" onClick={onClose} disabled={busy}>
             Cancel
           </Button>
-          <Button onClick={() => void submit()} disabled={busy || !cwd.trim() || (outside && !approvedOutsideSpace)}>
+          <Button
+            onClick={() => void submit()}
+            disabled={
+              busy ||
+              (!isRemote && !cwd.trim()) ||
+              (isRemote && remoteReference === null) ||
+              (outside && !approvedOutsideSpace)
+            }
+          >
             {busy ? "Changing…" : "Change directory"}
           </Button>
         </DialogFooter>

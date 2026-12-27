@@ -346,7 +346,11 @@ async fn resume_and_rewind_retain_the_accepted_execution_directory() {
         .await
         .unwrap();
     assert_eq!(resumed.cwd, identity);
-    wait_for_start(&mut rx, &execution).await;
+    let resumed_start = wait_for_start(&mut rx, &execution).await;
+    assert_eq!(
+        resumed_start["systemPrompt"], Value::Null,
+        "the fake worker echoes the envelope; the real Worker rebuild test lives in worker/execution.rs"
+    );
     drain(&mut rx);
 
     sm.rewind_session(&info.session_id, 1, &sink).await.unwrap();

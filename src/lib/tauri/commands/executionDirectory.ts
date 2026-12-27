@@ -3,12 +3,19 @@ import type { SessionExecutionDirectoryResult } from "../types";
 
 export async function changeSessionExecutionDirectory(
   sessionId: string,
-  cwd: string,
+  cwd: string | null,
   approvedOutsideSpace: boolean,
+  relativePath?: string | null,
 ): Promise<SessionExecutionDirectoryResult> {
+  const args: Record<string, unknown> = {
+    sessionId,
+    approvedOutsideSpace,
+  };
+  if (cwd !== null) args.cwd = cwd;
+  if (relativePath != null) args.relativePath = relativePath;
   return invoke<SessionExecutionDirectoryResult>(
     "change_session_execution_directory",
-    { sessionId, cwd, approvedOutsideSpace },
+    args,
   );
 }
 

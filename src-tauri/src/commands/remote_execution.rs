@@ -4,6 +4,8 @@
 //! is never a target filesystem path. Directory reads/changes have a finite
 //! bound. Git inspection retains the controller's long-running request path.
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use crate::agent::SessionError;
@@ -58,6 +60,42 @@ pub struct RemoteDirectoryRef {
     pub relative_path: String,
 }
 
+/// Validate the portable reference without interpreting it as a controller
+/// filesystem path. Both controller and Target use this so absolute paths and
+/// parent traversal are rejected consistently, including Windows spellings
+/// when validation runs on POSIX.
+pub(crate) fn validate_remote_relative_path(relative: &str) -> Result<(), String> {
+    let windows_absolute =
+        (relative.len() >= 2 && relative.as_bytes()[1] == b':') || relative.starts_with("\\\\");
+    let windows_parent = relative.split(['/', '\\']).any(|part| part == "..");
+    let path = Path::new(relative);
+    if path.is_absolute()
+        || windows_absolute
+        || path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+        || windows_parent
+    {
+        return Err(
+            "remote directory reference must be relative and cannot contain parent traversal"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_remote_directory_ref(reference: &RemoteDirectoryRef) -> Result<(), String> {
+    if reference.space_sync_key.trim().is_empty() {
+        return Err("the remote Space sync key is required".to_string());
+    }
+    validate_remote_relative_path(&reference.relative_path)
+}
+
 /// The target's execution-directory response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,13 +139,12 @@ pub(crate) fn git_summary_path(session_id: &str) -> Result<String, String> {
     Ok(format!("/remote/v1/sessions/{session_id}/git-summary"))
 }
 
-/// Build the change body exclusively from the portable reference.
-pub(crate) fn change_body(
-    reference: &RemoteDirectoryRef,
-    approved_outside_space: bool,
-) -> serde_json::Value {
+/// Build the change body exclusively from a target-relative path. The Target
+/// derives the session's Space sync key; no controller path or local session
+/// lookup participates in this request.
+pub(crate) fn change_body(relative_path: &str, approved_outside_space: bool) -> serde_json::Value {
     serde_json::json!({
-        "reference": reference,
+        "relativePath": relative_path,
         "approvedOutsideSpace": approved_outside_space,
     })
 }
@@ -167,12 +204,14 @@ pub(crate) async fn proxy_get_execution_directory(
 pub(crate) async fn proxy_change_execution_directory(
     controller: &RemoteController,
     session_id: &str,
-    reference: &RemoteDirectoryRef,
+    relative_path: &str,
     approved_outside_space: bool,
 ) -> Result<RemoteExecutionDirectory, RemoteExecutionError> {
+    validate_remote_relative_path(relative_path)
+        .map_err(|message| RemoteExecutionError::Command { message })?;
     let path = execution_directory_path(session_id)
         .map_err(|message| RemoteExecutionError::Command { message })?;
-    let body = change_body(reference, approved_outside_space);
+    let body = change_body(relative_path, approved_outside_space);
     let response = controller
         .execution_request(reqwest::Method::POST, &path, Some(&body))
         .await?;
@@ -219,25 +258,19 @@ mod tests {
     }
 
     #[test]
-    fn change_body_contains_only_the_portable_reference() {
-        let reference = RemoteDirectoryRef {
-            space_sync_key: "git:example.test/repo".to_string(),
-            relative_path: "nested/work".to_string(),
-        };
+    fn change_body_contains_only_a_target_relative_path() {
         let controller_absolute = "/home/controller/private/work";
-        let body = change_body(&reference, true);
+        let body = change_body("nested/work", true);
         assert_eq!(
             body,
             serde_json::json!({
-                "reference": {
-                    "spaceSyncKey": "git:example.test/repo",
-                    "relativePath": "nested/work",
-                },
+                "relativePath": "nested/work",
                 "approvedOutsideSpace": true,
             })
         );
         assert!(!body.to_string().contains(controller_absolute));
         assert!(!body.to_string().contains("cwd"));
+        assert!(!body.to_string().contains("spaceSyncKey"));
     }
 
     #[test]

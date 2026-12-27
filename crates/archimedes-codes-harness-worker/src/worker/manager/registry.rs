@@ -232,8 +232,40 @@ impl ManagerState {
     }
 
     pub(crate) fn detach_worker(&self, session_id: &str) -> Option<WorkerHandle> {
-        let mut map = self.workers.lock().unwrap_or_else(|p| p.into_inner());
-        let entry = map.remove(session_id)?;
+        let entry = {
+            let mut map = self.workers.lock().unwrap_or_else(|p| p.into_inner());
+            map.remove(session_id)?
+        };
+        self.finish_detach(entry)
+    }
+
+    /// Detach an idle Worker only if its captured generation still matches.
+    /// Returns `true` for the historical no-op when no Worker or attach exists.
+    pub(crate) fn detach_worker_idle(&self, session_id: &str, generation: Option<u64>) -> bool {
+        let entry = {
+            let mut workers = self.workers.lock().unwrap_or_else(|p| p.into_inner());
+            let attaching = self
+                .attaching_workers
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if attaching.contains(session_id) {
+                return false;
+            }
+            match (workers.get(session_id), generation) {
+                (Some(entry), Some(expected))
+                    if entry.pump_generation == expected && !entry.reaping => {}
+                (None, None) => return true,
+                _ => return false,
+            }
+            match workers.remove(session_id) {
+                Some(entry) => entry,
+                None => return false,
+            }
+        };
+        self.finish_detach(entry).is_some()
+    }
+
+    fn finish_detach(&self, entry: WorkerEntry) -> Option<WorkerHandle> {
         // Ordinary detach is not restart retirement: the expected `Exited`
         // must still reach the router. Discard the pump task handle without
         // awaiting it, exactly as the background reap did before.

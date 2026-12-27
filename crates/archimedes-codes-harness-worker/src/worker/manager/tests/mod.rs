@@ -3566,6 +3566,62 @@ async fn take_worker_retires_trailing_frames_after_replacement_attach() {
     let _ = handle2.kill().await;
 }
 
+/// A stale idle generation must not detach a replacement Worker. The current
+/// generation succeeds; the previous generation is refused without removing
+/// the replacement from the registry.
+#[tokio::test]
+async fn detach_if_generation_refuses_a_replacement_incarnation() {
+    let (manager, _crashes, _events, _sinks) = make_manager(None);
+    let env = test_env("idle-generation", None);
+    manager
+        .attach("idle-generation", &env)
+        .await
+        .expect("first attach");
+    let stale = manager
+        .pump_generation_for("idle-generation")
+        .expect("first generation");
+
+    let mut replacement = env.clone();
+    replacement.mode = StartMode::Resume;
+    manager
+        .attach("idle-generation", &replacement)
+        .await
+        .expect("replacement attach");
+    let current = manager
+        .pump_generation_for("idle-generation")
+        .expect("replacement generation");
+    assert_ne!(stale, current);
+
+    assert!(
+        !manager.detach_idle("idle-generation", Some(stale)),
+        "the stale generation cannot detach the replacement"
+    );
+    assert!(manager.test_is_attached("idle-generation"));
+    assert_eq!(
+        manager.pump_generation_for("idle-generation"),
+        Some(current)
+    );
+    assert!(manager.handle_for("idle-generation").is_some());
+
+    assert!(manager.detach_idle("idle-generation", Some(current)));
+    assert!(!manager.test_is_attached("idle-generation"));
+    assert!(
+        manager.detach_idle("idle-generation", None),
+        "an absent Worker remains the historical no-op"
+    );
+
+    manager
+        .attach("idle-generation", &env)
+        .await
+        .expect("worker attached after the stale capture");
+    assert!(
+        !manager.detach_idle("idle-generation", None),
+        "a worker attached after capture must not be detached"
+    );
+    assert!(manager.test_is_attached("idle-generation"));
+    manager.detach("idle-generation");
+}
+
 /// A duplicate attach must not replace the live entry and orphan its pump.
 #[tokio::test]
 async fn duplicate_attach_preserves_the_existing_worker() {

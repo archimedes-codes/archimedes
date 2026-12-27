@@ -6,7 +6,7 @@
 //! actual restart, persistence, and accepted-event emission to the one session
 //! facade.
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
@@ -16,7 +16,8 @@ use serde::Deserialize;
 
 use crate::commands::git::git_summary_in;
 use crate::commands::remote_execution::{
-    validate_session_id, RemoteDirectoryRef, RemoteExecutionDirectory, RemoteSessionGitSummary,
+    validate_remote_directory_ref, validate_remote_relative_path, validate_session_id,
+    RemoteDirectoryRef, RemoteExecutionDirectory, RemoteSessionGitSummary,
 };
 use crate::lever::remote::server::{self, ServerState};
 use crate::storage::Db;
@@ -25,7 +26,10 @@ use crate::storage::Db;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ChangeExecutionDirectoryBody {
-    pub reference: RemoteDirectoryRef,
+    #[serde(default)]
+    pub reference: Option<RemoteDirectoryRef>,
+    #[serde(default)]
+    pub relative_path: Option<String>,
     pub approved_outside_space: bool,
 }
 
@@ -120,32 +124,34 @@ pub(crate) async fn get_execution_directory(
     })
 }
 
-/// Resolve a portable reference without ever treating its raw text as a path.
-///
-/// The sync key must name a Space linked on this Target. The relative path must
-/// contain no absolute/root/prefix component and no parent traversal. Both the
-/// Space and final directory are canonicalized and stat-checked, and the final
-/// canonical path must remain inside the canonical Target Space.
+/// Resolve a target-local directory for a session. A caller-supplied sync key
+/// is optional: when absent, the Target derives it from the session's own
+/// identity cwd and Space mapping. The relative path is never interpreted as
+/// a controller filesystem path.
 pub(crate) fn resolve_directory_reference(
     db: &Db,
-    reference: &RemoteDirectoryRef,
+    session_id: &str,
+    relative_path: &str,
+    space_sync_key: Option<&str>,
 ) -> Result<PathBuf, ExecutionRouteError> {
-    let relative = Path::new(&reference.relative_path);
-    if relative.is_absolute()
-        || relative.components().any(|component| {
-            matches!(
-                component,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
-    {
-        return Err(ExecutionRouteError::bad_request(
-            "remote directory reference must be relative and cannot contain parent traversal",
-        ));
-    }
-
+    validate_remote_relative_path(relative_path).map_err(ExecutionRouteError::bad_request)?;
+    let relative = Path::new(relative_path);
+    let space_sync_key = match space_sync_key {
+        Some(key) if !key.trim().is_empty() => key.to_string(),
+        _ => {
+            let identity = session_identity(db, session_id)?;
+            let identity_text = identity.to_string_lossy().into_owned();
+            db.space_sync_key_for(&identity_text)
+                .map_err(|error| ExecutionRouteError::internal(error.to_string()))?
+                .ok_or_else(|| {
+                    ExecutionRouteError::bad_request(
+                        "remote execution directory has no target-local Space mapping; an explicit mapping is required",
+                    )
+                })?
+        }
+    };
     let space = db
-        .local_space_path_for_sync_key(&reference.space_sync_key)
+        .local_space_path_for_sync_key(&space_sync_key)
         .map_err(|error| ExecutionRouteError::internal(error.to_string()))?
         .ok_or_else(|| {
             ExecutionRouteError::bad_request(
@@ -180,7 +186,20 @@ pub(crate) async fn change_execution_directory(
 ) -> Result<RemoteExecutionDirectory, ExecutionRouteError> {
     validate_session_id(id).map_err(|_| invalid_session_id(id))?;
     session_row(&state.db, id)?;
-    let requested = resolve_directory_reference(&state.db, &body.reference)?;
+    let (relative_path, space_sync_key) = match (body.relative_path, body.reference) {
+        (Some(relative_path), None) => (relative_path, None),
+        (None, Some(reference)) => {
+            validate_remote_directory_ref(&reference).map_err(ExecutionRouteError::bad_request)?;
+            (reference.relative_path, Some(reference.space_sync_key))
+        }
+        _ => {
+            return Err(ExecutionRouteError::bad_request(
+                "a remote execution-directory change requires one target-relative path",
+            ));
+        }
+    };
+    let requested =
+        resolve_directory_reference(&state.db, id, &relative_path, space_sync_key.as_deref())?;
     let identity = session_identity(&state.db, id)?;
     let accepted = state
         .sessions

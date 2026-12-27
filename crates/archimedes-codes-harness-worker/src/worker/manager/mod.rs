@@ -505,6 +505,12 @@ impl WorkerManager {
         self.state.detach_worker(session_id)
     }
 
+    /// Detach an idle Worker only if its captured generation still matches.
+    /// Returns `true` for the historical no-op when no Worker or attach exists.
+    pub fn detach_idle(&self, session_id: &str, generation: Option<u64>) -> bool {
+        self.state.detach_worker_idle(session_id, generation)
+    }
+
     /// Retire a main-session Worker for an incarnation restart. The registry
     /// entry and its pump tombstone are installed atomically, and the returned
     /// pump task lets the caller stop delivery before the process exits.

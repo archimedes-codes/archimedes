@@ -162,18 +162,31 @@ impl SessionManager {
         let candidates = self.idle_worker_ids(idle_ttl, Instant::now());
         let mut reaped = Vec::new();
         for id in candidates {
+            // The transition guard is shared with native resume, directory
+            // restart, rewind, close and prompt setup. Hold it while claiming
+            // and detaching so the idle incarnation cannot be replaced between
+            // those operations.
+            let guard = self.transition_guard(&id);
+            let _transition = guard.lock().await;
+            let generation = wm.pump_generation_for(&id);
             let active_drive_parents = wm.active_drive_parent_ids();
             if !self.try_claim_idle_close(&id, &active_drive_parents, idle_ttl, Instant::now()) {
                 continue;
             }
-            // Serialize the reap against the transition guard: a directory
-            // change holding it will finish (or the reap will wait) before
-            // either detaches the Worker.
-            let guard = self.transition_guard(&id);
-            let _transition = guard.lock().await;
+            let claimed_generation = generation;
             // Last-chance titling before detach (same ordering as `close_session`).
             self.maybe_name_session(&id);
-            let _ = wm.detach(&id);
+            if !wm.detach_idle(&id, claimed_generation) {
+                self.with_session(&id, |row| {
+                    if let Some(live) = row.live.as_ref() {
+                        let mut kind = live.close_kind.lock().unwrap_or_else(|p| p.into_inner());
+                        if *kind == Some(CloseKind::User) {
+                            *kind = None;
+                        }
+                    }
+                });
+                continue;
+            }
             reaped.push(id);
         }
         reaped
@@ -191,10 +204,12 @@ mod tests {
 
     use super::*;
     use crate::agent::errors::SessionError;
+    use crate::agent::harness::{Model, ModelCatalog};
     use crate::agent::session::overrides::SessionStartOverrides;
     use crate::agent::session::{CloseKind, LiveWorkerSession};
     use crate::agent::worker::client::{WorkerError, WorkerErrorKind, WorkerHandle};
     use crate::agent::worker::manager::WorkerFactory;
+    use crate::agent::worker::protocol::{StartEnv, StartMode};
     use crate::agent::{EventSink, SessionManagerBuilder, StopReason, TranscriptPersister};
     use crate::storage::Db;
     use archimedes_codes_harness::seams::FulcrumPersistence;
@@ -211,6 +226,48 @@ mod tests {
                 kind: WorkerErrorKind::SpawnFailed,
             })
         }
+    }
+
+    struct FixtureFactory;
+    impl WorkerFactory for FixtureFactory {
+        fn spawn(&self) -> Result<WorkerHandle, WorkerError> {
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .expect("repo root")
+                .join("target/debug/fake_worker");
+            WorkerHandle::spawn(&path)
+        }
+    }
+
+    fn resume_env(session_id: &str) -> StartEnv {
+        let model = Model {
+            id: "m1".to_string(),
+            provider: "fake".to_string(),
+            base_url: "http://fake/v1".to_string(),
+            api_key: "k".to_string(),
+            context_window: 100_000,
+            supports_tools: true,
+            api: Some("openai-completions".to_string()),
+            ..Default::default()
+        };
+        StartEnv::from_parts(
+            session_id.to_string(),
+            "/tmp/space".to_string(),
+            StartMode::Resume,
+            Some(Vec::new()),
+            model.clone(),
+            ModelCatalog {
+                models: vec![model],
+                ..Default::default()
+            },
+            None,
+            true,
+            None,
+            "/tmp/config".to_string(),
+            true,
+            None,
+            None,
+        )
     }
 
     fn seed_live_session(
@@ -354,6 +411,66 @@ mod tests {
         assert_eq!(close_kind_of("s-fresh"), None);
         assert_eq!(close_kind_of("s-busy"), None);
         assert_eq!(close_kind_of("s-tenant"), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn idle_reap_waits_for_a_guarded_replacement() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Arc::new(Db::open(&dir.path().join("t.db")).expect("db opens"));
+        let persister = Arc::new(TranscriptPersister::new(
+            db.clone() as Arc<dyn FulcrumPersistence>
+        ));
+        let sink: Arc<dyn EventSink> = Arc::new(DiscardingSink);
+        let (mgr, wm) = SessionManagerBuilder::new(dir.path().to_path_buf(), db, sink, persister)
+            .with_worker_factory(Arc::new(FixtureFactory))
+            .build();
+
+        let id = "s-idle-replacement";
+        seed_live_session(
+            &mgr,
+            id,
+            Instant::now() - Duration::from_secs(40 * 60),
+            false,
+            None,
+        );
+        wm.attach(id, &resume_env(id))
+            .await
+            .expect("initial worker");
+
+        // Hold the same guard used by native resume. The reaper must wait
+        // before claiming; the replacement below models the guarded attach and
+        // its fresh live/activity state.
+        let guard = mgr.transition_guard(id);
+        let _held = guard.lock().await;
+        let reaping = {
+            let mgr = mgr.clone();
+            tokio::spawn(async move { mgr.reap_idle_workers(Duration::from_secs(30 * 60)).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        wm.attach(id, &resume_env(id))
+            .await
+            .expect("guarded replacement worker");
+        mgr.with_session_entry(id, |row| {
+            row.live = Some(LiveWorkerSession::fresh(PathBuf::from("/tmp")));
+            row.last_activity = Some(Instant::now());
+        });
+
+        drop(_held);
+        let reaped = reaping.await.expect("reaper task");
+        assert!(reaped.is_empty(), "the replacement must not be reaped");
+        assert!(wm.test_is_attached(id));
+        assert!(mgr
+            .with_session(id, |row| {
+                row.live.as_ref().is_some_and(|live| {
+                    live.close_kind
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .is_none()
+                })
+            })
+            .unwrap());
+        let _ = wm.detach(id);
     }
 
     #[tokio::test]

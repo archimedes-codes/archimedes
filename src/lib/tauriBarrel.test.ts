@@ -1912,12 +1912,14 @@ describe("the scanner actually reads the tree", () => {
     // the mount-time discovery refresh replaces an expired cached target.
     // And 108 -> 109 for B5's new execution-directory dialog test, which
     // mocks the barrel with `vi.importActual` to drive the change wrapper.
-    expect(mockers).toHaveLength(109);
+    // And 109 -> 110 for the execution-directory lifecycle test, which also
+    // drives a real store deletion through the mocked command boundary.
+    expect(mockers).toHaveLength(110);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(105);
+    ).toBe(106);
   });
 });
 

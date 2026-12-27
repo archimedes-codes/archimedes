@@ -1019,6 +1019,7 @@ mod tests {
             .test_env_for(&info.session_id)
             .expect("resumed chat worker env");
         assert_eq!(resume_env.mode, StartMode::Resume);
+        assert_eq!(resume_env.execution_cwd, None);
         assert!(
             resume_env.system_prompt.is_none(),
             "the transcript carries the prompt; a resume re-sending it would double it"

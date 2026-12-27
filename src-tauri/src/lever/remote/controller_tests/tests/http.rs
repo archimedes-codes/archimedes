@@ -8,7 +8,6 @@ use super::super::ActiveTargetState;
 use super::{dummy_credential, loopback_target, spawn_test_target, StdRecorder};
 use crate::commands::remote_execution::{
     proxy_change_execution_directory, proxy_get_execution_directory, proxy_get_session_git_summary,
-    RemoteDirectoryRef,
 };
 use crate::lever::remote::events::{RemoteEventBus, TeeEventSink};
 
@@ -210,11 +209,7 @@ async fn loopback_execution_proxies_send_portable_references_and_empty_git_bodie
         .await
         .expect("GET execution directory");
     assert_eq!(directory.cwd, "/target/accepted");
-    let reference = RemoteDirectoryRef {
-        space_sync_key: "git:example.test/repo".to_string(),
-        relative_path: "nested".to_string(),
-    };
-    let changed = proxy_change_execution_directory(&controller, &session_id, &reference, false)
+    let changed = proxy_change_execution_directory(&controller, &session_id, "nested", false)
         .await
         .expect("POST change");
     assert_eq!(changed.session_id, session_id);
@@ -228,10 +223,7 @@ async fn loopback_execution_proxies_send_portable_references_and_empty_git_bodie
     assert_eq!(
         bodies[0],
         json!({
-            "reference": {
-                "spaceSyncKey": "git:example.test/repo",
-                "relativePath": "nested"
-            },
+            "relativePath": "nested",
             "approvedOutsideSpace": false
         })
     );
