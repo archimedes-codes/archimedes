@@ -3,6 +3,8 @@ import type { ReactElement } from "react";
 import { Link2, Copy } from "lucide-react";
 
 import { leverListSpaceLinks, leverSetSpaceSyncKey, type SpaceSyncLink } from "@/lib/tauri";
+import { describeIpcError } from "@/lib/ipcError";
+import { useRemoteTarget } from "@/store/remoteTarget";
 import { useCopyButton } from "@/hooks/useCopyButton";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,6 +30,7 @@ function SyncKeyRow({ link }: { link: SpaceSyncLink }): ReactElement {
 }
 
 export default function SpaceSyncLinksCard(): ReactElement | null {
+  const isRemote = useRemoteTarget((s) => s.activeTarget.kind === "remote");
   const [links, setLinks] = useState<SpaceSyncLink[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -38,13 +41,14 @@ export default function SpaceSyncLinksCard(): ReactElement | null {
       setLinks(await leverListSpaceLinks());
       setError(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(describeIpcError(cause));
     }
   }, []);
 
   useEffect(() => {
+    if (isRemote) return;
     void refresh();
-  }, [refresh]);
+  }, [isRemote, refresh]);
 
   const save = async (link: SpaceSyncLink) => {
     try {
@@ -52,11 +56,11 @@ export default function SpaceSyncLinksCard(): ReactElement | null {
       setEditing(null);
       await refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      setError(describeIpcError(cause));
     }
   };
 
-  if (links.length === 0 && !error) return null;
+  if (isRemote || (links.length === 0 && !error)) return null;
 
   return (
     <SettingsGroupCard>

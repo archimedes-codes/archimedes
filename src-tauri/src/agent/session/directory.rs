@@ -99,8 +99,8 @@ impl SessionManager {
         let identity = canonical_directory(Path::new(&row.cwd))?;
         let outside = !requested.starts_with(&identity);
         if outside && !approved_outside_space {
-            return Err(SessionError::Command {
-                error: "execution directory is outside the session Space; approval is required"
+            return Err(SessionError::ApprovalRequired {
+                reason: "execution directory is outside the session Space; approval is required"
                     .to_string(),
             });
         }
@@ -739,4 +739,54 @@ fn canonical_directory(path: &Path) -> Result<PathBuf, SessionError> {
         });
     }
     Ok(canonical)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::Db;
+    use crate::test_support::ScratchDir;
+    use crate::types::SessionInfo;
+
+    struct NoopSink;
+    impl EventSink for NoopSink {
+        fn emit(&self, _event: &str, _payload: serde_json::Value) {}
+    }
+
+    #[tokio::test]
+    async fn outside_space_without_approval_returns_approval_required_error() {
+        let dir = ScratchDir::in_env_temp("exec-dir-", "approval-required");
+        let db = Arc::new(Db::open(&dir.join("test.db")).expect("db opens"));
+        let identity = dir.join("space");
+        let outside = dir.join("outside");
+        std::fs::create_dir(&identity).expect("space dir");
+        std::fs::create_dir(&outside).expect("outside dir");
+
+        db.record_session(&SessionInfo {
+            session_id: "ses_outside".to_string(),
+            cwd: identity.clone(),
+            capabilities: json!({ "loadSession": true }),
+            config_options: None,
+            archived: false,
+            title: None,
+            context_usage: None,
+            cost_usd: None,
+            is_subagent: false,
+        })
+        .expect("record session");
+
+        let mut manager = SessionManager::new(dir.path().to_path_buf());
+        manager.attach_db(db);
+        let sink: Arc<dyn EventSink> = Arc::new(NoopSink);
+        let err = manager
+            .change_execution_directory("ses_outside", &outside, false, &sink)
+            .await
+            .expect_err("unapproved outside-Space directory must fail");
+
+        assert!(
+            matches!(err, SessionError::ApprovalRequired { .. }),
+            "expected ApprovalRequired, got {err:?}"
+        );
+        assert_eq!(err.kind(), "approval_required");
+    }
 }

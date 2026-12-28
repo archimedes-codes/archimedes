@@ -129,14 +129,17 @@ const LOCAL_DATA_COMMANDS: &[&str] = &[
     "install_skill_remote",
     "update_skill_remote",
     "remove_skill_remote",
-    // Lever administration writes this installation's credential and sync
-    // state. Target discovery/connect read the credential internally and do
-    // not need these renderer commands while Remote.
+    // Lever administration reads and writes this installation's credential,
+    // vault, and sync state — all 9 `lever_*` commands are uniformly local-only.
+    // Target discovery/connect read the credential internally in Rust and do
+    // not call renderer `lever_*` commands while Remote.
     "lever_pair",
     "lever_enrol",
     "lever_notify",
     "lever_sync_now",
     "lever_replace_corpus",
+    "lever_status",
+    "lever_unlock",
     // Local filesystem, repository, clipboard, and path-based OS actions.
     "read_file_bytes",
     "list_space_listing",
@@ -335,6 +338,8 @@ mod tests {
             "lever_notify",
             "lever_sync_now",
             "lever_replace_corpus",
+            "lever_status",
+            "lever_unlock",
             "list_models",
         ] {
             assert!(is_local_data_command(command), "{command}");
@@ -375,6 +380,25 @@ mod tests {
             "get_settings",
         ] {
             assert!(!is_local_data_command(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn all_nine_lever_commands_are_refused_on_remote() {
+        let lever_commands = [
+            "lever_pair",
+            "lever_enrol",
+            "lever_notify",
+            "lever_sync_now",
+            "lever_replace_corpus",
+            "lever_status",
+            "lever_unlock",
+            "lever_list_space_links",
+            "lever_set_space_sync_key",
+        ];
+        assert_eq!(lever_commands.len(), 9);
+        for command in lever_commands {
+            assert!(is_local_data_command(command), "{command}");
         }
     }
 

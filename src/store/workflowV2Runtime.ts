@@ -9,6 +9,7 @@ import {
 } from "../lib/tauri";
 import type { TaskLaunchDestination } from "../lib/taskPrompt";
 import type { TaskLaunchOutcome } from "./taskLaunch";
+import { describeIpcError } from "../lib/ipcError";
 import { ARCHIVE_STAGE_SLUG } from "../lib/archiveStage";
 import { LOOP_STOP_REASON_STOPPED } from "../lib/loopStopReason";
 import { liveSessionsInSpace, useSessions } from "./sessions";
@@ -267,7 +268,7 @@ export async function runFollowUpPullNext(params: {
     }
   } catch (err) {
     if (!isCurrentTargetGeneration(generation)) return;
-    const msg = err instanceof Error ? err.message : String(err);
+    const msg = describeIpcError(err);
     useSessions
       .getState()
       .addSystemLine(originSessionId, `Ralph loop could not pull next Task: ${msg}`);

@@ -138,14 +138,9 @@ describe("McpSection (the MCP rows, ADR 0019)", () => {
     ).toBeNull();
   });
 
-  it("the CURRENT needs-auth contract: the marker inside the sentence shows the badge + Sign-in", async () => {
-    // Today's truth, pinned: the 401-on-OAuth test rejects with the envelope
-    // whose message is "MCP server test failed: needs-auth" (the thiserror
-    // sentence around the raw marker `manager::test_server` propagates), and
-    // McpSection decides on `error.includes("needs-auth")`. The badge reads
-    // "needs auth" and the Sign-in button is offered.
+  it("the needs-auth contract: kind mcp_needs_auth shows the badge + Sign-in", async () => {
     mockedTest.mockRejectedValue({
-      kind: "mcp_test_failed",
+      kind: "mcp_needs_auth",
       message: "MCP server test failed: needs-auth",
     });
     renderSection();
@@ -156,31 +151,9 @@ describe("McpSection (the MCP rows, ADR 0019)", () => {
     ).toBeTruthy();
   });
 
-  // blocked-on-task14/14c: SettingsError needs an auth kind (candidate
-  // "needs_auth"); the wire today produces only "mcp_test_failed".
-  //
-  // This case was OBSERVED RED before it was parked (run first, no component
-  // change): `TestingLibraryElementError: Unable to find an element with the
-  // text: needs auth` — the badge reads "error", not "needs auth", because the
-  // component discriminates on the SENTENCE (`includes("needs-auth")`) and
-  // `kind` is
-  // always `mcp_test_failed` — the envelope carries no machine discriminator
-  // to switch on (the exhaustive-switch design is spec'd in the task14b plan;
-  // it cannot be green until the Rust side adds the kind). A reword of the
-  // Rust sentence therefore breaks this badge silently while the envelope
-  // stays valid. Unblocking: task14/14c adds the SettingsError auth kind
-  // (produced in commands/settings.rs by matching test_server's raw
-  // "needs-auth" marker before the McpTestFailed wrap); then McpSection
-  // branches on `kind` (the parked design), the McpTestErrorKind spellings gain
-  // the frozen spelling in src-tauri/src/agent/errors.rs (the old TS-side mirror
-  // src/lib/errors.ts was deleted — there is no union to extend here), and this
-  // case un-skips green.
-  it.skip("a reworded needs-auth sentence still shows the badge (the envelope-contract red-first)", async () => {
-    // The ensure_connected-style reworded sentence (the agent path's wording)
-    // inside a VALID envelope with a STABLE kind: the decision must ride the
-    // machine discriminator, never the sentence.
+  it("a reworded needs-auth sentence still shows the badge via kind mcp_needs_auth", async () => {
     mockedTest.mockRejectedValue({
-      kind: "mcp_test_failed",
+      kind: "mcp_needs_auth",
       message:
         "MCP server test failed: the server requires authentication (use the `auth` action)",
     });
@@ -190,6 +163,20 @@ describe("McpSection (the MCP rows, ADR 0019)", () => {
     expect(
       screen.getByRole("button", { name: "Authenticate MCP server oauth_srv" }),
     ).toBeTruthy();
+  });
+
+  it("does NOT show needs auth when prose contains needs-auth under kind mcp_test_failed", async () => {
+    mockedTest.mockRejectedValue({
+      kind: "mcp_test_failed",
+      message: "MCP server test failed: needs-auth",
+    });
+    renderSection();
+    await clickTest("plain");
+    expect(await screen.findByText("error")).toBeTruthy();
+    expect(screen.queryByText("needs auth")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Authenticate MCP server plain" }),
+    ).toBeNull();
   });
 });
 

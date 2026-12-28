@@ -135,9 +135,10 @@ describe("ChangeExecutionDirectoryDialog", () => {
   });
 
   it("exposes approval after an outside-Space refusal keeps the dialog open", async () => {
-    vi.mocked(tauri.changeSessionExecutionDirectory).mockRejectedValueOnce(
-      "execution directory is outside the session Space; approval is required",
-    );
+    vi.mocked(tauri.changeSessionExecutionDirectory).mockRejectedValueOnce({
+      kind: "approval_required",
+      message: "execution directory is outside the session Space; approval is required",
+    });
     const onClose = vi.fn();
     render(
       <ChangeExecutionDirectoryDialog
@@ -156,6 +157,52 @@ describe("ChangeExecutionDirectoryDialog", () => {
     fireEvent.click(approval);
     const change = screen.getByRole("button", { name: "Change directory" }) as HTMLButtonElement;
     expect(change.disabled).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("exposes approval on kind approval_required even when the backend message is reworded", async () => {
+    vi.mocked(tauri.changeSessionExecutionDirectory).mockRejectedValueOnce({
+      kind: "approval_required",
+      message: "target directory requires explicit operator confirmation",
+    });
+    const onClose = vi.fn();
+    render(
+      <ChangeExecutionDirectoryDialog
+        sessionId="s1"
+        identityCwd="/tmp/identity"
+        onClose={onClose}
+      />,
+    );
+    fireEvent.change(screen.getByPlaceholderText("/path/to/project"), {
+      target: { value: "/tmp/identity/symlink-out" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Change directory" }));
+    expect(
+      await screen.findByText("target directory requires explicit operator confirmation"),
+    ).toBeTruthy();
+    expect(screen.getByRole("checkbox")).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("does NOT expose approval when prose mentions outside the session Space with kind command", async () => {
+    vi.mocked(tauri.changeSessionExecutionDirectory).mockRejectedValueOnce({
+      kind: "command",
+      message: "execution directory is outside the session Space; approval is required",
+    });
+    const onClose = vi.fn();
+    render(
+      <ChangeExecutionDirectoryDialog
+        sessionId="s1"
+        identityCwd="/tmp/identity"
+        onClose={onClose}
+      />,
+    );
+    fireEvent.change(screen.getByPlaceholderText("/path/to/project"), {
+      target: { value: "/tmp/identity/nested" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Change directory" }));
+    expect(await screen.findByText(/outside the session Space/)).toBeTruthy();
+    expect(screen.queryByRole("checkbox")).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
   });
 

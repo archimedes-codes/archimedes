@@ -38,6 +38,7 @@ pub(crate) struct ChangeExecutionDirectoryBody {
 #[derive(Debug)]
 pub(crate) struct ExecutionRouteError {
     pub(crate) status: StatusCode,
+    pub(crate) kind: Option<&'static str>,
     pub(crate) message: String,
 }
 
@@ -45,6 +46,15 @@ impl ExecutionRouteError {
     fn bad_request(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
+            kind: None,
+            message: message.into(),
+        }
+    }
+
+    fn with_kind(status: StatusCode, kind: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            kind: Some(kind),
             message: message.into(),
         }
     }
@@ -52,6 +62,7 @@ impl ExecutionRouteError {
     fn not_found(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::NOT_FOUND,
+            kind: None,
             message: message.into(),
         }
     }
@@ -59,12 +70,16 @@ impl ExecutionRouteError {
     fn internal(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
+            kind: None,
             message: message.into(),
         }
     }
 
     fn into_response(self) -> Response {
-        let body = serde_json::json!({ "error": self.message });
+        let mut body = serde_json::json!({ "error": self.message });
+        if let Some(kind) = self.kind {
+            body["kind"] = serde_json::Value::String(kind.to_string());
+        }
         (self.status, Json(body)).into_response()
     }
 }
@@ -209,6 +224,11 @@ pub(crate) async fn change_execution_directory(
             crate::agent::SessionError::UnknownSession { .. } => {
                 ExecutionRouteError::not_found(error.to_string())
             }
+            crate::agent::SessionError::ApprovalRequired { .. } => ExecutionRouteError::with_kind(
+                StatusCode::BAD_REQUEST,
+                error.kind(),
+                error.to_string(),
+            ),
             _ => ExecutionRouteError::bad_request(error.to_string()),
         })?;
     Ok(RemoteExecutionDirectory {

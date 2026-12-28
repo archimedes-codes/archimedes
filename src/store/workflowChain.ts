@@ -1,4 +1,5 @@
 import { costUsdOf } from "../lib/sessionCost";
+import { describeIpcError } from "../lib/ipcError";
 import type { SessionLookupSource } from "../lib/sessionLookup";
 import { workflowAdvanceAdvice, workflowRunClose } from "../lib/tauri";
 import type { AdvanceAdvice, SessionHandoffMode, StopReason, TaskRow } from "../lib/tauri";
@@ -766,7 +767,7 @@ async function finishLink(
       return;
     }
   } catch (err) {
-    await refused(err instanceof Error ? err.message : String(err));
+    await refused(describeIpcError(err));
     return;
   }
   // The success arm's close. Silent when the gate is shut, and that is the honest half

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import {
   leverEnrol,
+  leverListSpaceLinks,
   leverPair,
   leverReplaceCorpus,
   leverStatus,
@@ -9,6 +10,7 @@ import {
   leverUnlock,
   type AppSettings,
 } from "@/lib/tauri";
+import { useRemoteTarget } from "@/store/remoteTarget";
 import { makeSettings } from "@/test/fixtures/settings";
 import SyncSection from "./SyncSection";
 
@@ -39,6 +41,7 @@ vi.mock("@/lib/tauri", async () => {
     leverPair: vi.fn(),
     leverReplaceCorpus: vi.fn(),
     leverEnrol: vi.fn(),
+    leverListSpaceLinks: vi.fn(),
     leverStatus: vi.fn(),
     leverUnlock: vi.fn(),
     leverSyncNow: vi.fn(),
@@ -48,6 +51,7 @@ vi.mock("@/lib/tauri", async () => {
 const mockedPair = vi.mocked(leverPair);
 const mockedReplace = vi.mocked(leverReplaceCorpus);
 const mockedEnrol = vi.mocked(leverEnrol);
+const mockedListLinks = vi.mocked(leverListSpaceLinks);
 const mockedStatus = vi.mocked(leverStatus);
 const mockedUnlock = vi.mocked(leverUnlock);
 const mockedSync = vi.mocked(leverSyncNow);
@@ -78,6 +82,7 @@ function refusal(kind: string, message: string) {
 
 afterEach(() => {
   cleanup();
+  useRemoteTarget.setState(useRemoteTarget.getInitialState(), true);
   vi.clearAllMocks();
   mockedStatus.mockReset();
   mockedStatus.mockResolvedValue({
@@ -86,6 +91,8 @@ afterEach(() => {
     enrolled: null,
     unlocked: false,
   });
+  mockedListLinks.mockReset();
+  mockedListLinks.mockResolvedValue([]);
 });
 
 // ---------------------------------------------------------------------------
@@ -961,5 +968,43 @@ describe("the Replace confirmation", () => {
     expect(done.textContent).toContain("7 applied");
     expect(done.textContent).toContain("2 deleted");
     expect(done.textContent).not.toMatch(/restored everything/i);
+  });
+});
+
+describe("SyncSection — Remote-mode policy", () => {
+  it("renders the Remote-mode notice without calling leverStatus or leverListSpaceLinks, and restores normal cards on Local", async () => {
+    useRemoteTarget.setState((state) => ({
+      ...state,
+      activeTarget: { kind: "remote", deviceId: "dev-remote", name: "Workstation" },
+    }));
+    const onSave = vi.fn();
+    const { rerender } = render(<SyncSection settings={settingsWith()} onSave={onSave} />);
+
+    const notice = screen.getByTestId("sync-remote-notice");
+    expect(notice.textContent).toContain("Workstation");
+    expect(notice.textContent).toContain("This PC");
+    expect(mockedStatus).not.toHaveBeenCalled();
+    expect(mockedListLinks).not.toHaveBeenCalled();
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("sync-enable-card")).toBeNull();
+    expect(screen.queryByTestId("sync-control-card")).toBeNull();
+    expect(screen.queryByTestId("sync-pairing-card")).toBeNull();
+    expect(screen.queryByTestId("sync-enrolment-card")).toBeNull();
+    expect(screen.queryByTestId("sync-unlock-card")).toBeNull();
+    expect(screen.queryByTestId("sync-now-card")).toBeNull();
+    expect(screen.queryByTestId("space-sync-links-card")).toBeNull();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+
+    useRemoteTarget.setState((state) => ({
+      ...state,
+      activeTarget: { kind: "local" },
+    }));
+    rerender(<SyncSection settings={settingsWith()} onSave={onSave} />);
+
+    expect(await screen.findByTestId("sync-enable-card")).toBeTruthy();
+    expect(screen.getByTestId("sync-pairing-card")).toBeTruthy();
+    expect(screen.queryByTestId("sync-remote-notice")).toBeNull();
+    await waitFor(() => expect(mockedStatus).toHaveBeenCalledTimes(1));
   });
 });

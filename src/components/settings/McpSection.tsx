@@ -7,7 +7,7 @@ import {
   type AppSettings,
   type McpServerEntry,
 } from "@/lib/tauri";
-import { describeIpcError } from "@/lib/ipcError";
+import { describeIpcError, ipcErrorKind } from "@/lib/ipcError";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -72,7 +72,7 @@ function McpRow({
   const [testing, setTesting] = useState(false);
   const [authenticating, setAuthenticating] = useState(false);
   const [result, setResult] = useState<
-    { count: number } | { error: string } | null
+    { count: number } | { error: string; needsAuth: boolean } | null
   >(null);
   const isHttp = entry.url !== undefined;
   const isOAuth = entry.auth !== undefined;
@@ -90,7 +90,10 @@ function McpRow({
       const count = await testMcpServer(entry, name);
       setResult({ count });
     } catch (e) {
-      setResult({ error: describeIpcError(e) });
+      setResult({
+        error: describeIpcError(e),
+        needsAuth: ipcErrorKind(e) === "mcp_needs_auth",
+      });
     } finally {
       setTesting(false);
     }
@@ -105,14 +108,17 @@ function McpRow({
       const count = await testMcpServer(entry, name);
       setResult({ count });
     } catch (e) {
-      setResult({ error: describeIpcError(e) });
+      setResult({
+        error: describeIpcError(e),
+        needsAuth: ipcErrorKind(e) === "mcp_needs_auth",
+      });
     } finally {
       setAuthenticating(false);
     }
   };
 
   const needsAuth =
-    result !== null && "error" in result && result.error.includes("needs-auth");
+    result !== null && "error" in result && result.needsAuth;
 
   return (
     <SettingsDataRow>

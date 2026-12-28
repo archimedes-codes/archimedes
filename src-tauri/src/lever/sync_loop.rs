@@ -83,6 +83,15 @@
 //! mid-session, and `Outcome`-shaped reporting (see [`super::settings`]) is how it
 //! reaches a caller who asks. `three_failures_engage_backoff_and_nothing_is_raised`
 //! pins that the threshold engages and that nothing user-facing is produced.
+//!
+//! # REMOTE-MODE DURABILITY POLICY
+//!
+//! This background device `SyncLoop` intentionally **keeps running while the desktop is
+//! connected to a Remote target**, so this machine's local corpus and settings stay
+//! durable without waiting for a disconnect. Webview `lever-sync-applied` delivery is
+//! suppressed while Remote inside [`crate::lever::sync::events::TauriSyncEventSink`]
+//! (via `crate::lever::remote::events::with_local`) and guarded on the frontend in
+//! `useTaskBoardAutoRefresh`, so local durability sync never disturbs a Remote view.
 
 use std::sync::Arc;
 use std::time::Duration;

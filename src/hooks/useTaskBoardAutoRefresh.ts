@@ -3,6 +3,7 @@ import { boardWriteTick, subscribeBoardWrite } from "../store/boardWriteSignal";
 import { type SessionsState, useSessions } from "../store/sessions";
 import { useTasks } from "../store/tasks";
 import { useWorkflowGraph } from "../store/workflowGraph";
+import { useRemoteTarget } from "../store/remoteTarget";
 import { listenLeverSyncApplied } from "../lib/tauri";
 
 /**
@@ -131,6 +132,7 @@ const selectInTurnCount = (state: SessionsState): number => {
 /** A board surface re-reads its Space's board when a board write lands in it or when a
  *  burst of turns settles — whichever news arrives first, once per beat either way. */
 export function useTaskBoardAutoRefresh(spacePath: string | null): void {
+  const isRemoteTarget = useRemoteTarget((s) => s.activeTarget.kind === "remote");
   // TRIGGER 1 — the mid-turn tick. `useSyncExternalStore` over the module-scope signal
   // in `store/boardWriteSignal` (the in-house shape is
   // `settings/UpdateSection.tsx`, three such reads over one module signal). The
@@ -274,11 +276,11 @@ export function useTaskBoardAutoRefresh(spacePath: string | null): void {
   }, [spacePath]);
 
   useEffect(() => {
-    if (spacePath === null) return;
+    if (spacePath === null || isRemoteTarget) return;
     let disposed = false;
     let unlisten: (() => void) | undefined;
     const subscription = listenLeverSyncApplied((payload) => {
-      if (disposed) return;
+      if (disposed || useRemoteTarget.getState().activeTarget.kind === "remote") return;
       if (payload.spacePaths.length > 0 && !payload.spacePaths.includes(spacePath)) return;
       if (payload.tasks || payload.workflows) {
         void useTasks.getState().refresh(spacePath).catch(() => undefined);
@@ -298,7 +300,7 @@ export function useTaskBoardAutoRefresh(spacePath: string | null): void {
       disposed = true;
       unlisten?.();
     };
-  }, [spacePath]);
+  }, [spacePath, isRemoteTarget]);
 
   // Unmount: no read for a surface nobody is looking at. This is the line that keeps
   // the feature from becoming background polling — an app whose board is closed fires
