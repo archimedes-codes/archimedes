@@ -1,7 +1,6 @@
 import { getSettings, type AppSettings, type FontSettings } from "./tauri";
 import { applySettingsTheme, applyThemeToDocument } from "./theme";
 import { DEFAULT_PALETTE_ID } from "./palettes";
-import { useSettings } from "../store/settings";
 
 /** The font-size clamp bounds (the settings UI's slider range). */
 export const MIN_FONT_PX = 12;
@@ -53,13 +52,13 @@ export function applySettingsToDocument(settings: AppSettings): () => void {
  * swallows the write-defaults IO error) → log + the concrete dark theme
  * (the first-frame state stands).
  */
-export async function loadAndApplySettings(): Promise<AppSettings | null> {
+export async function loadAndApplySettings(
+  onLoaded?: (settings: AppSettings) => void,
+): Promise<AppSettings | null> {
   try {
     const settings = await getSettings();
     applySettingsToDocument(settings);
-    // Seed the app-wide settings store (the working-indicator spinner style
-    // and friends read it at runtime; the Settings page re-fetches on mount).
-    useSettings.getState().setSettings(settings);
+    onLoaded?.(settings);
     return settings;
   } catch (error) {
     console.error(

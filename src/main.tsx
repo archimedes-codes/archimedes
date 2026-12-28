@@ -5,6 +5,7 @@ import { loadAndApplySettings } from "./lib/settings";
 import { applyThemeToDocument } from "./lib/theme";
 import { DEFAULT_PALETTE_ID } from "./lib/palettes";
 import { useOnboarding } from "./store/onboarding";
+import { useSettings } from "./store/settings";
 import "./index.css";
 
 // The app is dark by default (no flash — the CSS default is dark); the
@@ -15,7 +16,9 @@ import "./index.css";
 // collapsed `"default-dark"` app-theme string.
 applyThemeToDocument(DEFAULT_PALETTE_ID, "dark");
 useOnboarding.getState().armAutoOpen();
-void loadAndApplySettings();
+void loadAndApplySettings((settings) => {
+  useSettings.getState().setSettings(settings);
+});
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

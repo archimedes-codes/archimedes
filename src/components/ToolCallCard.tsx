@@ -11,7 +11,7 @@ import FileChip from "./FileChip";
 import DiffCount from "./DiffCount";
 import DiffBlock from "./DiffBlock";
 import { ToolCallCardHeader } from "./ToolCallCardHeader";
-import { linkifyText } from "../lib/linkify";
+import { linkifyText } from "./linkify";
 import { useSpaceCwd } from "./SpaceCwd";
 import { cn } from "./lib/utils";
 import { externalOpen } from "../lib/tauri";

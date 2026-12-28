@@ -12,6 +12,7 @@ import AgentsSection from "./AgentsSection";
 const mockUseAgentCatalog = vi.fn<() => AgentDefinitionReportDto[]>(() => []);
 const mockClearAgentCatalogCache = vi.fn();
 const mockPatchAgentOverrides = vi.fn(() => Promise.resolve());
+let mockRolledBackWrites = 0;
 
 vi.mock("@/hooks/useAgentCatalog", () => ({
   useAgentCatalog: () => mockUseAgentCatalog(),
@@ -21,7 +22,7 @@ vi.mock("@/hooks/useAgentCatalog", () => ({
 vi.mock("@/hooks/useAgentOverridesWrites", () => ({
   useAgentOverridesWrites: () => ({
     settings: null,
-    rolledBackWrites: 0,
+    rolledBackWrites: mockRolledBackWrites,
     patchAgentOverrides: mockPatchAgentOverrides,
   }),
 }));
@@ -84,6 +85,7 @@ const MODELS: ModelDto[] = [
 beforeEach(() => {
   mockUseAgentCatalog.mockReset();
   mockPatchAgentOverrides.mockReset();
+  mockRolledBackWrites = 0;
   useSessions.setState({ activeSpacePath: "/repo" });
 });
 
@@ -330,5 +332,245 @@ describe("AgentsSection", () => {
       "Unsupported matcher: futureReasonClass",
       "Unknown permission action: maybe",
     ]);
+  });
+
+  it("displays last-fetch resolved values and source labels for Model, Thinking, and Tools", () => {
+    mockUseAgentCatalog.mockReturnValue([
+      agentRow({
+        name: "explore",
+        override: {
+          model: "anthropic/claude-sonnet-4",
+          thinking: null,
+          tools: null,
+          permission: null,
+        },
+        file: {
+          model: "openai/gpt-5",
+          thinking: "low",
+          tools: null,
+          permission: null,
+        },
+        effective: {
+          model: "anthropic/claude-sonnet-4",
+          thinking: "low",
+          tools: null,
+          permission: null,
+        },
+        source: {
+          model: "override",
+          thinking: "file",
+          tools: "parent",
+          permission: "parent",
+        },
+      }),
+    ]);
+
+    render(
+      <AgentsSection
+        settings={settingsWith({
+          agentOverrides: { explore: { model: "anthropic/claude-sonnet-4" } },
+        })}
+        models={MODELS}
+        tools={["read", "grep"]}
+        thinkingLevelUnion={["none", "low", "medium", "high"]}
+      />,
+    );
+
+    const card = document.querySelector(
+      '[data-agent-card="explore"]',
+    ) as HTMLElement;
+    const modelResolved = card.querySelector(
+      '[data-field-resolved="model"]',
+    ) as HTMLElement;
+    expect(modelResolved.textContent).toContain(
+      "runs anthropic/claude-sonnet-4",
+    );
+    expect(within(modelResolved).getByText("override")).toBeTruthy();
+
+    const thinkingResolved = card.querySelector(
+      '[data-field-resolved="thinking"]',
+    ) as HTMLElement;
+    expect(thinkingResolved.textContent).toContain("runs low");
+    expect(within(thinkingResolved).getByText("file")).toBeTruthy();
+
+    const toolsResolved = card.querySelector(
+      '[data-field-resolved="tools"]',
+    ) as HTMLElement;
+    expect(toolsResolved.textContent).toContain("runs —");
+    expect(within(toolsResolved).getByText("Inherits parent tools")).toBeTruthy();
+  });
+
+  it("preserves toolsRefusedLabel ahead of runs when every named tool is disabled in Settings", () => {
+    mockUseAgentCatalog.mockReturnValue([
+      agentRow({
+        name: "explore",
+        file: { model: null, thinking: null, tools: ["grep"], permission: null },
+        effective: { model: null, thinking: null, tools: [], permission: null },
+        source: {
+          model: "parent",
+          thinking: "parent",
+          tools: "file",
+          permission: "parent",
+        },
+        toolsRefused: ["grep"],
+      }),
+    ]);
+
+    render(
+      <AgentsSection
+        settings={settingsWith({ enabledTools: ["read"] })}
+        models={MODELS}
+        tools={["read", "grep"]}
+        thinkingLevelUnion={["none", "low"]}
+      />,
+    );
+
+    const card = document.querySelector(
+      '[data-agent-card="explore"]',
+    ) as HTMLElement;
+    expect(
+      within(card).getByText(
+        "runs nothing — every tool it named is disabled in Settings: grep",
+      ),
+    ).toBeTruthy();
+    expect(card.querySelector('[data-field-resolved="tools"]')).toBeNull();
+  });
+
+  it("discloses stored-pin mismatch, suppresses it after a local edit, and re-surfaces it when rolledBackWrites bumps", () => {
+    const mismatchRow = agentRow({
+      name: "explore",
+      override: {
+        model: "openai/gpt-5",
+        thinking: null,
+        tools: ["read"],
+        permission: null,
+      },
+      effective: {
+        model: "openai/gpt-5",
+        thinking: null,
+        tools: ["read"],
+        permission: null,
+      },
+      source: {
+        model: "override",
+        thinking: "parent",
+        tools: "override",
+        permission: "parent",
+      },
+    });
+    mockUseAgentCatalog.mockReturnValue([mismatchRow]);
+
+    const { rerender } = render(
+      <AgentsSection
+        settings={settingsWith({
+          agentOverrides: {
+            explore: { model: "anthropic/claude-sonnet-4", tools: ["read"] },
+          },
+        })}
+        models={MODELS}
+        tools={["read", "grep"]}
+        thinkingLevelUnion={["none", "low", "medium", "high"]}
+      />,
+    );
+
+    const cue = screen.getByTestId("agent-stored-pin-diff");
+    expect(cue.textContent).toBe(
+      "stored pin the last fetch saw differs — model openai/gpt-5",
+    );
+    expect(cue.closest("button")).toBeNull();
+    expect(cue.closest('[role="button"]')).toBeNull();
+
+    // Edit tools locally; tools now differs from last-fetch row.override.tools
+    // ("read" vs "read, grep") but is suppressed because this mount caused it.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Customize tools for explore" }),
+    );
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Override tool grep for explore" }),
+    );
+    rerender(
+      <AgentsSection
+        settings={settingsWith({
+          agentOverrides: {
+            explore: {
+              model: "anthropic/claude-sonnet-4",
+              tools: ["read", "grep"],
+            },
+          },
+        })}
+        models={MODELS}
+        tools={["read", "grep"]}
+        thinkingLevelUnion={["none", "low", "medium", "high"]}
+      />,
+    );
+
+    // Model still differs (unexplained), tools is suppressed (local edit).
+    expect(screen.getByTestId("agent-stored-pin-diff").textContent).toBe(
+      "stored pin the last fetch saw differs — model openai/gpt-5",
+    );
+
+    // A failed save bumps rolledBackWrites, clearing suppression so tools
+    // re-surfaces alongside model.
+    mockRolledBackWrites = 1;
+    rerender(
+      <AgentsSection
+        settings={settingsWith({
+          agentOverrides: {
+            explore: {
+              model: "anthropic/claude-sonnet-4",
+              tools: ["read", "grep"],
+            },
+          },
+        })}
+        models={MODELS}
+        tools={["read", "grep"]}
+        thinkingLevelUnion={["none", "low", "medium", "high"]}
+      />,
+    );
+
+    expect(screen.getByTestId("agent-stored-pin-diff").textContent).toBe(
+      "stored pin the last fetch saw differs — model openai/gpt-5, tools read",
+    );
+  });
+
+  it("shows no stored-pin mismatch cue when row.override agrees with stored settings", () => {
+    mockUseAgentCatalog.mockReturnValue([
+      agentRow({
+        name: "explore",
+        override: {
+          model: "anthropic/claude-sonnet-4",
+          thinking: "high",
+          tools: null,
+          permission: null,
+        },
+        effective: {
+          model: "anthropic/claude-sonnet-4",
+          thinking: "high",
+          tools: ["read", "grep"],
+          permission: null,
+        },
+        source: {
+          model: "override",
+          thinking: "override",
+          tools: "file",
+          permission: "parent",
+        },
+      }),
+    ]);
+
+    render(
+      <AgentsSection
+        settings={settingsWith({
+          agentOverrides: {
+            explore: { model: "anthropic/claude-sonnet-4", thinking: "high" },
+          },
+        })}
+        models={MODELS}
+        tools={["read", "grep"]}
+        thinkingLevelUnion={["none", "low", "medium", "high"]}
+      />,
+    );
+
+    expect(screen.queryByTestId("agent-stored-pin-diff")).toBeNull();
   });
 });

@@ -10,7 +10,7 @@ import { cn } from "@/components/lib/utils";
 import { TRANSCRIPT_ROW } from "@/components/lib/transcriptRow";
 import { BrainIcon, ChevronRightIcon } from "lucide-react";
 import { QueuedSummaryContent } from "./QueuedSummaryContent";
-import { linkifyText } from "../lib/linkify";
+import { linkifyText } from "./linkify";
 import type { ComponentProps, CSSProperties, ReactNode } from "react";
 import {
   EMPTY_SCROLL_MASK_STATE,
