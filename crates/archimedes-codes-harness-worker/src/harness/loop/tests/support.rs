@@ -437,7 +437,7 @@ pub(super) fn build_loop_with_sink(
     settle_tx: watch::Sender<u64>,
     retry: RetryPolicy,
     models: Vec<Model>,
-    config_dir: Option<&std::path::Path>,
+    _config_dir: Option<&std::path::Path>,
     sink: Arc<dyn EventSink>,
 ) -> (ScratchDir, AgentLoop, Arc<MemoryStore>) {
     let space = archimedes_codes_harness_core::test_support::ScratchDir::in_env_temp(
@@ -464,40 +464,31 @@ pub(super) fn build_loop_with_sink(
     };
     let (prompt_tx, prompt_rx) = mpsc::channel(8);
     let sink: Arc<dyn EventSink> = sink;
-    let loop_ = AgentLoop::new(
-        "s1".to_string(),
+    let loop_ = AgentLoop::new(LoopParams {
+        session_id: "s1".to_string(),
         // The loop gets a COPY of the path and never owns the dir (#96).
-        space.to_path_buf(),
+        space_cwd: space.to_path_buf(),
         model,
         provider,
         catalog,
-        db.clone(),
+        store: db.clone(),
         events,
-        CancellationToken::new(),
+        cancel: CancellationToken::new(),
         turn_cancel,
         settle_tx,
         prompt_tx,
-        prompt_rx,
-        Arc::new(TokioMutex::new(HashMap::new())),
-        Arc::new(TokioMutex::new(HashMap::new())),
-        None,
+        prompt_queue: prompt_rx,
+        pending_permissions: Arc::new(TokioMutex::new(HashMap::new())),
+        pending_bridge: Arc::new(TokioMutex::new(HashMap::new())),
+        trust: None,
         sink,
-        Arc::new(archimedes_codes_harness_core::todo::TodoStore::new()),
-        None,
-        SudoDeps::default(),
+        todo_store: Arc::new(archimedes_codes_harness_core::todo::TodoStore::new()),
+        subagent: None,
+        sudo: SudoDeps::default(),
         retry,
-        config_dir.map(|p| p.to_path_buf()),
-        "t".to_string(),
-        // (T5/S5a, SEAM 2) The opener is now a REQUIRED argument (the loop
-        // takes it instead of calling `crate::open` itself, which it cannot do
-        // once `harness` moves). A fixture injects the NO-OP opener: a unit
-        // test must never launch a real browser, and none of these tests drives
-        // the MCP `auth` action — the seam's own consumption is pinned inside
-        // the crate (`mcp::manager::tests::
-        // the_auth_action_opens_the_browser_through_the_seam`) and the
-        // desktop's wiring is pinned by `open.rs`'s two source lints.
-        Arc::new(archimedes_codes_harness_mcp::NoOpenRequester),
-    );
+        incarnation: "t".to_string(),
+        open_requester: Arc::new(archimedes_codes_harness_mcp::NoOpenRequester),
+    });
     (space, loop_, db)
 }
 
@@ -795,35 +786,31 @@ pub(super) fn build_loop_with_dispatcher(
         compaction: CompactionConfig::default(),
     };
     let (prompt_tx, prompt_rx) = mpsc::channel(8);
-    let mut loop_ = AgentLoop::new(
-        "s1".to_string(),
+    let mut loop_ = AgentLoop::new(LoopParams {
+        session_id: "s1".to_string(),
         // A copy of the path — the guard below owns the dir (#96).
-        space.to_path_buf(),
-        models[0].clone(),
+        space_cwd: space.to_path_buf(),
+        model: models[0].clone(),
         provider,
         catalog,
-        db,
+        store: db,
         events,
-        CancellationToken::new(),
+        cancel: CancellationToken::new(),
         turn_cancel,
         settle_tx,
         prompt_tx,
-        prompt_rx,
-        Arc::new(TokioMutex::new(HashMap::new())),
-        Arc::new(TokioMutex::new(HashMap::new())),
-        None,
+        prompt_queue: prompt_rx,
+        pending_permissions: Arc::new(TokioMutex::new(HashMap::new())),
+        pending_bridge: Arc::new(TokioMutex::new(HashMap::new())),
+        trust: None,
         sink,
-        Arc::new(archimedes_codes_harness_core::todo::TodoStore::new()),
+        todo_store: Arc::new(archimedes_codes_harness_core::todo::TodoStore::new()),
         subagent,
-        SudoDeps::default(),
+        sudo: SudoDeps::default(),
         retry,
-        // (Fulcrum T3) No settings dir: the override layer arrives packaged.
-        None,
-        "t".to_string(),
-        // (T5/S5a, SEAM 2) The no-op opener — see the note in
-        // `build_loop_with_sink` for why a fixture injects `NoOpenRequester`.
-        Arc::new(archimedes_codes_harness_mcp::NoOpenRequester),
-    );
+        incarnation: "t".to_string(),
+        open_requester: Arc::new(archimedes_codes_harness_mcp::NoOpenRequester),
+    });
     // The PACKAGED ADR 0066 layer the parent loop hands to `resolve_launch` on
     // every dispatch (`loop/tools.rs` reads
     // `self.packaged_agent_overrides`). `None` = the layer that cannot speak,

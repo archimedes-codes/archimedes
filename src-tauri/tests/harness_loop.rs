@@ -202,40 +202,33 @@ async fn build_harness_with_settings(
     let turn_cancel: Arc<Mutex<CancellationToken>> = Arc::new(Mutex::new(CancellationToken::new()));
     let (settle_tx, _settle_rx) = watch::channel(0u64);
     let loop_ = archimedes_lib::agent::harness::AgentLoop::new(
-        "ns1".to_string(),
-        cwd.to_path_buf(),
-        model,
-        Box::new(provider),
-        ModelCatalog {
-            compaction,
-            ..Default::default()
+        archimedes_lib::agent::harness::LoopParams {
+            session_id: "ns1".to_string(),
+            space_cwd: cwd.to_path_buf(),
+            model,
+            provider: Box::new(provider),
+            catalog: ModelCatalog {
+                compaction,
+                ..Default::default()
+            },
+            store: Arc::new(store.clone()),
+            events: events_tx,
+            cancel,
+            turn_cancel,
+            settle_tx,
+            prompt_tx: prompt_tx.clone(),
+            prompt_queue: prompt_rx,
+            pending_permissions: pending.clone(),
+            pending_bridge,
+            trust: None, // trust (untrusted → the gate prompts)
+            sink,
+            todo_store: Arc::new(TodoStore::new()),
+            subagent: None, // subagent (not exercised)
+            sudo: SudoDeps::default(),
+            retry,
+            incarnation: "t".to_string(),
+            open_requester: Arc::new(archimedes_lib::agent::mcp::NoOpenRequester),
         },
-        Arc::new(store.clone()),
-        events_tx,
-        cancel,
-        turn_cancel,
-        settle_tx,
-        prompt_tx.clone(),
-        prompt_rx,
-        pending.clone(),
-        pending_bridge,
-        None, // trust (untrusted → the gate prompts)
-        sink,
-        Arc::new(TodoStore::new()),
-        None, // subagent (not exercised)
-        SudoDeps::default(),
-        retry,
-        // (Fulcrum T3) No settings dir: the loop reads no `settings.json`, so
-        // the policy arrives packaged below (the same seam the Worker's
-        // `default_build_loop` uses).
-        None,
-        "t".to_string(),
-        // (T5/S5a, SEAM 2) The opener is a REQUIRED argument now — the loop
-        // takes it instead of calling `crate::open::desktop_open_requester()`
-        // itself, because `harness` moves into `fulcrum-core` and `open.rs` is
-        // `tauri`. This fixture injects the NO-OP opener: no test here drives
-        // the MCP `auth` action and a test must never launch a real browser.
-        Arc::new(archimedes_lib::agent::mcp::NoOpenRequester),
     );
     // Only package when the test asked for a policy: `None` must leave the loop
     // on its inert packaged state (the layer that cannot speak), so the two

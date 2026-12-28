@@ -28,7 +28,7 @@ pub use provider::{
     MessageContent, ModelOptions, ModelRequest, OpenAiCompatibleProvider, OpenAiResponsesProvider,
     Provider, ProviderError, ProviderEvent, ToolCall, ToolCallDelta, ToolSpec, Usage,
 };
-pub use r#loop::{AgentLoop, ControlCmd, Prompt, PromptTurn, SudoDeps};
+pub use r#loop::{AgentLoop, ControlCmd, LoopParams, Prompt, PromptTurn, SudoDeps};
 pub use retry::RetryPolicy;
 pub use store::{DisplayRow, NoopStore, Store};
 pub use tool_specs::tool_specs;

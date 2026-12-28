@@ -163,35 +163,34 @@ async fn build_harness(
     let (settle_tx, _settle_rx) = watch::channel(0u64);
     let model = parent_model();
     let loop_ = archimedes_lib::agent::harness::AgentLoop::new(
-        "ns1".to_string(),
-        dir.to_path_buf(),
-        model,
-        Box::new(provider),
-        Default::default(),
-        Arc::new(store.clone()),
-        events_tx,
-        cancel,
-        turn_cancel,
-        settle_tx,
-        prompt_tx.clone(),
-        prompt_rx,
-        pending,
-        pending_bridge,
-        None,
-        sink,
-        Arc::new(TodoStore::new()),
-        subagent_manager.as_ref().map(|m| {
-            Arc::new(archimedes_lib::agent::harness::InProcessDispatcher::new(
-                m.clone(),
-            )) as Arc<dyn archimedes_lib::agent::harness::SubagentDispatcher>
-        }),
-        SudoDeps::default(),
-        RetryPolicy::default(),
-        None, // config_dir (no desktop MCP layer in the test)
-        "t".to_string(),
-        // (T5/S5a, SEAM 2) The no-op opener — see the same note in
-        // `harness_loop.rs` for why a fixture injects `NoOpenRequester`.
-        Arc::new(archimedes_lib::agent::mcp::NoOpenRequester),
+        archimedes_lib::agent::harness::LoopParams {
+            session_id: "ns1".to_string(),
+            space_cwd: dir.to_path_buf(),
+            model,
+            provider: Box::new(provider),
+            catalog: Default::default(),
+            store: Arc::new(store.clone()),
+            events: events_tx,
+            cancel,
+            turn_cancel,
+            settle_tx,
+            prompt_tx: prompt_tx.clone(),
+            prompt_queue: prompt_rx,
+            pending_permissions: pending,
+            pending_bridge,
+            trust: None,
+            sink,
+            todo_store: Arc::new(TodoStore::new()),
+            subagent: subagent_manager.as_ref().map(|m| {
+                Arc::new(archimedes_lib::agent::harness::InProcessDispatcher::new(
+                    m.clone(),
+                )) as Arc<dyn archimedes_lib::agent::harness::SubagentDispatcher>
+            }),
+            sudo: SudoDeps::default(),
+            retry: RetryPolicy::default(),
+            incarnation: "t".to_string(),
+            open_requester: Arc::new(archimedes_lib::agent::mcp::NoOpenRequester),
+        },
     );
     let task = tokio::spawn(loop_.run());
     // Reap the task on drop (the tests don't await it — the `events`

@@ -323,7 +323,7 @@ mod tests {
         let store = Arc::new(NoopStore);
 
         // THE PRODUCTION POPULATION CHAIN — no hand-built handle:
-        let mut permissions = PermissionContext::new(None, cwd);
+        let mut permissions = PermissionContext::new(cwd);
         permissions.attach_tool_event_sink(
             "s1".to_string(),
             sink.clone(),

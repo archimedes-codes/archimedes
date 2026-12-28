@@ -541,12 +541,14 @@ fn the_crate_threads_the_opener_into_its_production_loop() {
     let ctor = ctor_lines[0];
     let ctor_end = code
         .iter()
-        .find(|(n, l)| *n > ctor && l.trim() == ");")
+        .find(|(n, l)| *n > ctor && l.trim() == "});")
         .map(|(n, _)| *n)
-        .unwrap_or_else(|| panic!("no closing `);` found for AgentLoop::new at {ctor}"));
+        .unwrap_or_else(|| panic!("no closing `}});` found for AgentLoop::new at {ctor}"));
     let passed: Vec<usize> = code
         .iter()
-        .filter(|(n, l)| *n > ctor && *n < ctor_end && l.trim() == "open_requester.clone(),")
+        .filter(|(n, l)| {
+            *n > ctor && *n < ctor_end && l.trim() == "open_requester: open_requester.clone(),"
+        })
         .map(|(n, _)| *n)
         .collect();
     assert_eq!(
@@ -619,15 +621,41 @@ fn the_harness_takes_the_opener_instead_of_constructing_it() {
          parameter and the `open_requester` field.",
         offender.unwrap_or_default()
     );
-    // (b) The PRESENCE: the constructor TAKES it, and the rebuild reads it back
-    // off the field (the swap that S3's pin exists to catch).
+    // (b) The PRESENCE: `AgentLoop::new` takes `LoopParams`, `LoopParams` carries a
+    // required (non-`Option`) `open_requester: Arc<dyn OpenRequester>` with NO
+    // `Default` impl or derive, and the rebuild reads it back off the field.
     assert!(
         code.iter()
-            .any(|(_, l)| l.contains("open_requester: Arc<dyn OpenRequester>")),
-        "`AgentLoop::new` no longer takes the OpenRequester as a parameter — the seam \
-         was wired from the desktop side and correcting it put the parameter here; \
-         reverting to construction inside the loop is the boundary crossing this pin \
-         exists to catch",
+            .any(|(_, l)| l.contains("pub fn new(params: LoopParams)")),
+        "`AgentLoop::new` no longer takes `LoopParams` — update this lint alongside \
+         any signature change so the opener seam stays policed",
+    );
+    let params_code = code_lines(&crate_src("harness/loop/params.rs"));
+    let params_joined = params_code
+        .iter()
+        .map(|(_, l)| l.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        params_code
+            .iter()
+            .any(|(_, l)| l.trim() == "pub open_requester: Arc<dyn OpenRequester>,"),
+        "`LoopParams` in harness/loop/params.rs no longer declares required \
+         `pub open_requester: Arc<dyn OpenRequester>,` (must not be `Option<...>`) — \
+         making the opener optional would allow a production caller to omit it silently",
+    );
+    assert!(
+        !params_joined.contains("Option<Arc<dyn OpenRequester>>"),
+        "`LoopParams::open_requester` must not be `Option<...>`",
+    );
+    assert!(
+        !params_code.iter().any(|(_, l)| {
+            let t = l.trim();
+            (t.starts_with("#[derive(") && t.contains("Default"))
+                || t.contains("impl Default for LoopParams")
+        }),
+        "`LoopParams` must not derive or implement `Default` — a default would permit \
+         constructing an `AgentLoop` without explicitly threading the host's opener",
     );
     assert!(
         joined.contains(".with_open_requester(self.open_requester.clone())"),

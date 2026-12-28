@@ -24,6 +24,7 @@ fn desktop_umbrella_reexports_full_historical_surface() {
     let specs = archimedes_codes_harness::harness::tool_specs();
     assert!(!specs.is_empty(), "desktop tool_specs must be non-empty");
     let _: Option<archimedes_codes_harness::harness::AgentLoop> = None;
+    let _: Option<archimedes_codes_harness::harness::LoopParams> = None;
     let _: Option<archimedes_codes_harness::harness::CoreAgentLoop> = None;
     let _: Option<archimedes_codes_harness::harness::ControlCmd> = None;
     let _: Option<archimedes_codes_harness::harness::CoreControlCmd> = None;

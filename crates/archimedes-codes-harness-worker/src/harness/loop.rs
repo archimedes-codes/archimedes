@@ -258,12 +258,7 @@ impl PermissionContext {
     /// discovery — reading it per tool call is what this binding replaced),
     /// and init the per-turn half to the same inert values the flat fields
     /// carried before the first prompt.
-    fn new(config_dir: Option<&Path>, space_cwd: &Path) -> Self {
-        // The construction NEVER reads `settings.json` (the per-turn half
-        // starts inert, exactly as the flat fields did) — `config_dir` is the
-        // settings root only `refresh` consumes, carried here so the bundle's
-        // two entry points share one shape.
-        let _ = config_dir;
+    fn new(space_cwd: &Path) -> Self {
         // (ADR 0030) The boundary is computed ONCE here, not per tool call
         // (it is frozen for the session, and `read_roots` walks the tree +
         // canonicalizes). Reading `$HOME` is legitimate HERE — the Worker
@@ -640,18 +635,6 @@ pub struct AgentLoop {
     pub model: Model,
     pub provider: Box<dyn Provider>,
     pub catalog: ModelCatalog,
-    /// The settings dir. HISTORICALLY this was the `settings.json` home the
-    /// loop read on every turn and every dispatch; (Fulcrum T3) it reads
-    /// NOTHING there any more — the five desktop-config fields ride the
-    /// `StartEnv` and the `config-update` push.
-    ///
-    /// The field and the `new` parameter are RETAINED for signature stability
-    /// (two integration fixtures outside this task's owned file set call
-    /// `AgentLoop::new` positionally and pass it), and NOTHING reads it — hence
-    /// the `_`-prefixed accessor below. The follow-up that widens that set
-    /// should delete the parameter outright.
-    #[allow(dead_code)]
-    config_dir: Option<PathBuf>,
     // ── (Fulcrum T3) The PACKAGED desktop config ──
     // The five fields `settings.json` used to supply. `Option` rather than a
     // bare value because `None` is a real state with a pinned meaning: it is
@@ -868,67 +851,33 @@ impl AgentLoop {
         self.identity_cwd = identity;
     }
 
-    // 23 args (22 through T3, +1 for S5a's injected `open_requester`) — kept;
-    // > default threshold 7 (no clippy.toml). A LoopParams
-    // collapse is out of F6's scope (the commit is the type pair, not the lint
-    // allow). The permission cluster is computed INSIDE this constructor from
-    // `space_cwd` + `config_dir`, never passed in, so extracting it into
-    // [`PermissionContext`] removed field-lines, not parameters.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(
-        session_id: String,
-        space_cwd: PathBuf,
-        model: Model,
-        provider: Box<dyn Provider>,
-        catalog: ModelCatalog,
-        store: Arc<dyn Store>,
-        events: mpsc::UnboundedSender<RpcEvent>,
-        cancel: CancellationToken,
-        turn_cancel: Arc<StdMutex<CancellationToken>>,
-        settle_tx: watch::Sender<u64>,
-        prompt_tx: mpsc::Sender<PromptTurn>,
-        prompt_queue: mpsc::Receiver<PromptTurn>,
-        pending_permissions: PendingPermissions,
-        pending_bridge: PendingInteractive,
-        trust: Option<Arc<dyn TrustSource>>,
-        sink: Arc<dyn EventSink>,
-        todo_store: Arc<TodoStore>,
-        subagent: Option<Arc<dyn SubagentDispatcher>>,
-        sudo: SudoDeps,
-        retry: RetryPolicy,
-        // The settings dir (the `settings.json` home — ADR 0019: the MCP
-        // manager's desktop layer; `None` = no desktop layer).
-        config_dir: Option<PathBuf>,
-        // The stamp for this Worker's life (ADR 0049): EVERY id the harness
-        // mints is prefixed with it, so a Resume's new loop — whose counters
-        // restart at 0 — cannot mint an id its predecessor already used.
-        incarnation: String,
-        // (T5/S5a, SEAM 2) The opener BOTH MCP managers this constructor and
-        // [`AgentLoop::set_desktop_config`] build are wired with. TAKEN, not
-        // constructed — see the field's docs for why `crate::open` cannot be
-        // named from here once `harness` moves (S5b).
-        open_requester: Arc<dyn OpenRequester>,
-    ) -> Self {
+    pub fn new(params: LoopParams) -> Self {
+        let LoopParams {
+            session_id,
+            space_cwd,
+            model,
+            provider,
+            catalog,
+            store,
+            events,
+            cancel,
+            turn_cancel,
+            settle_tx,
+            prompt_tx,
+            prompt_queue,
+            pending_permissions,
+            pending_bridge,
+            trust,
+            sink,
+            todo_store,
+            subagent,
+            sudo,
+            retry,
+            incarnation,
+            open_requester,
+        } = params;
         let compactor = Compactor::new(catalog.compaction, model.context_window);
         let (control_tx, control_queue) = mpsc::channel(8);
-        // The MCP manager (ADR 0018 — the `mcp` tool's machinery): the
-        // global `~/.pi/agent/mcp.json` + the desktop `mcpServers` layer
-        // (ADR 0019) + the project `<space_cwd>/.pi/mcp.json`.
-        //
-        // (Fulcrum T3) NO desktop layer is read HERE any more — `config_dir`
-        // is not consulted (the `settings.json` read that used to sit inside
-        // `McpManager::new` is gone). The desktop layer arrives through
-        // [`AgentLoop::set_desktop_config`] with the PACKAGED map, which is
-        // why the manager is rebuilt there: the envelope's values cannot be
-        // constructor arguments (`set_desktop_config`'s own docs explain why the
-        // five packaged fields are a setter). NOTE: the "signature is frozen"
-        // claim this comment used to rest on is NO LONGER TRUE — S5a added the
-        // `open_requester` parameter, which is a wiring dependency rather than an
-        // envelope value, and it propagated to exactly one production caller
-        // plus the fixtures (Step A.3; reported as a DEVIATION). `core.rs` calls the setter BEFORE `tokio::spawn(run())`,
-        // so no server is ever connected through the interim manager and the
-        // rebuild drops nothing (the same swap the loop's own tests perform on
-        // the `pub` field).
         let mcp = Arc::new(
             McpManager::new(
                 dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")),
@@ -936,22 +885,12 @@ impl AgentLoop {
                 None,
             )
             // (T5/S3, E6 / T5/S5a, SEAM 2) The opener comes from the CALLER now
-            // (`AgentLoop::new`'s last argument), not from `crate::open` — this
-            // module moves into the crate in S5b and `open.rs` cannot follow it.
+            // (`LoopParams::open_requester`), not from `crate::open` — this
+            // module lives in the crate and `open.rs` cannot follow it.
             // One of the two sites that build the manager.
             .with_open_requester(open_requester.clone()),
         );
-        // (ADR 0030 / finding 6) The permission cluster — the frozen half
-        // (boundary + guard list + default rules + `~`-expansion home, all from
-        // the ONE `$HOME` read) and the inert per-turn values — is built by the
-        // bundle itself; see [`PermissionContext`].
-        let mut permissions = PermissionContext::new(config_dir.as_deref(), &space_cwd);
-        // (B1) The MINIMAL deviation from the "edit only `to_tool_ctx`" note,
-        // and the reason lives HERE: `PermissionContext::new` builds the bundle
-        // BEFORE `sink` / `store` / `events` exist as anything but these
-        // constructor parameters, so the sink must be attached immediately
-        // after construction — `to_tool_ctx` is what COPIES the field into the
-        // `ToolCtx`, it cannot invent the sink.
+        let mut permissions = PermissionContext::new(&space_cwd);
         permissions.attach_tool_event_sink(
             session_id.clone(),
             sink.clone(),
@@ -965,7 +904,6 @@ impl AgentLoop {
             model,
             provider,
             catalog,
-            config_dir,
             packaged_file_policy: None,
             packaged_web: None,
             packaged_agent_overrides: None,
@@ -2268,10 +2206,12 @@ pub use super::tool_specs::tool_specs;
 mod codemode;
 mod emit;
 mod gate;
+mod params;
 mod tools;
 mod turn;
 
 use emit::TurnAccumulator;
+pub use params::LoopParams;
 
 #[cfg(test)]
 mod tests;
