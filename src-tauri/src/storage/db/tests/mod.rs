@@ -135,8 +135,10 @@ mod lever_replace;
 // isolated in `lever_replace_support` so each subject child stays below the test
 // file-size gate without duplicating fixture code.
 mod lever_replace_guards;
+mod lever_replace_paths;
 mod lever_replace_reconcile;
 mod lever_replace_review2;
+mod lever_replace_review3;
 mod lever_replace_scope;
 mod lever_replace_support;
 mod lever_sync;

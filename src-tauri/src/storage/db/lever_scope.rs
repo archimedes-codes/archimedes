@@ -275,14 +275,17 @@ fn stored_remote_space_path(
             let Some(slug) = slug else {
                 return Ok(None);
             };
-            let stored: Option<String> = conn
-                .query_row(
-                    "SELECT space_path FROM stages WHERE slug = ?1",
-                    [slug],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            Ok(stored.filter(|stored| super::seams::space_paths_match(stored, path)))
+            match resolve_stage_space_path(conn, path, slug)? {
+                StageSpaceLookup::Exact(stored) | StageSpaceLookup::Equivalent(stored) => {
+                    Ok(Some(stored))
+                }
+                StageSpaceLookup::Missing => Ok(None),
+                StageSpaceLookup::Ambiguous => {
+                    Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                        std::io::Error::other("multiple equivalent Stage identities are ambiguous"),
+                    )))
+                }
+            }
         }
         RecordKind::SpaceConfig => {
             // Prefer the row's actual stored spelling. A linked canonical path may
@@ -296,13 +299,34 @@ fn stored_remote_space_path(
             if exact.is_some() {
                 return Ok(exact);
             }
+            let canonical = super::seams::space_key(path);
+            if let Some(canonical) = canonical.as_deref().filter(|candidate| *candidate != path) {
+                let linked: Option<String> = conn
+                    .query_row(
+                        "SELECT path FROM spaces WHERE path = ?1",
+                        [canonical],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if linked.is_some() {
+                    return Ok(linked);
+                }
+            }
             let mut stmt = conn.prepare("SELECT path FROM spaces")?;
             let paths = stmt
                 .query_map([], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(paths
+            drop(stmt);
+            let mut matches = paths
                 .into_iter()
-                .find(|stored| super::seams::space_paths_match(stored, path)))
+                .filter(|stored| super::seams::space_paths_match(stored, path));
+            let first = matches.next();
+            if matches.next().is_some() {
+                return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                    std::io::Error::other("multiple equivalent Space rows are ambiguous"),
+                )));
+            }
+            Ok(first)
         }
         RecordKind::WorkflowAction | RecordKind::WorkflowEdge => {
             // Workflow ids are globally unique, but their `space_path` is still a
@@ -378,6 +402,49 @@ fn resolve_portable_scope(
     Ok(ScopeResolution::Unresolved)
 }
 
+/// Resolve a Stage's stored Space using the full `(space_path, slug)` key. Exact
+/// matches win; otherwise exactly one path-equivalent row may remain.
+pub(super) fn resolve_stage_space_path(
+    conn: &Connection,
+    space_path: &str,
+    slug: &str,
+) -> Result<StageSpaceLookup, rusqlite::Error> {
+    let exact: Option<String> = conn
+        .query_row(
+            "SELECT space_path FROM stages WHERE space_path = ?1 AND slug = ?2",
+            params![space_path, slug],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if exact.is_some() {
+        return Ok(StageSpaceLookup::Exact(space_path.to_string()));
+    }
+    let mut stmt = conn.prepare("SELECT space_path FROM stages WHERE slug = ?1")?;
+    let paths = stmt
+        .query_map([slug], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    let matches: Vec<String> = paths
+        .into_iter()
+        .filter(|stored| stored_space_paths_match(stored, space_path))
+        .collect();
+    match matches.len() {
+        0 => Ok(StageSpaceLookup::Missing),
+        1 => Ok(StageSpaceLookup::Equivalent(
+            matches.into_iter().next().unwrap(),
+        )),
+        _ => Ok(StageSpaceLookup::Ambiguous),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum StageSpaceLookup {
+    Exact(String),
+    Equivalent(String),
+    Missing,
+    Ambiguous,
+}
+
 /// Whether a local path is a linked (in-scope) Space.
 pub(super) fn is_linked_space(conn: &Connection, path: &str) -> Result<bool, rusqlite::Error> {
     Ok(linked_space_path(conn, path)?.is_some())
@@ -431,9 +498,17 @@ pub(super) fn linked_space_path(
     let paths = stmt
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(paths
+    drop(stmt);
+    let mut matches = paths
         .into_iter()
-        .find(|candidate| super::seams::space_paths_match(candidate, path)))
+        .filter(|candidate| super::seams::space_paths_match(candidate, path));
+    let first = matches.next();
+    if matches.next().is_some() {
+        return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+            std::io::Error::other("multiple equivalent Space links are ambiguous"),
+        )));
+    }
+    Ok(first)
 }
 
 /// Remap a `space_path` cell (and add one when absent) to the local path.
@@ -482,252 +557,4 @@ pub(super) fn identity_of(
     cells: &[(String, serde_json::Value)],
 ) -> Option<String> {
     local_identity(kind, cells)
-}
-
-/// Convert a bare storage identity into the full ADR 0147 record id stored by the
-/// dirty/parked writers.
-pub(super) fn local_record_id_for_identity(kind: RecordKind, identity: &str) -> Option<String> {
-    let d = ids::RECORD_ID_DELIMITER;
-    let parts: Vec<&str> = identity.split(d).collect();
-    match kind {
-        RecordKind::Task if parts.len() == 2 => ids::record_id(kind, &[parts[0], parts[1]]).ok(),
-        RecordKind::Stage if parts.len() == 2 => {
-            ids::record_id(kind, &["", parts[0], parts[1]]).ok()
-        }
-        RecordKind::SpaceConfig if parts.len() == 1 => ids::record_id(kind, &["", parts[0]]).ok(),
-        RecordKind::WorkflowAction | RecordKind::WorkflowEdge if parts.len() == 1 => {
-            ids::record_id(kind, &["", parts[0]]).ok()
-        }
-        RecordKind::TaskArtifact if parts.len() == 2 => {
-            ids::record_id(kind, &["", parts[0], parts[1]]).ok()
-        }
-        RecordKind::RemoteTaskSession if parts.len() == 3 => {
-            ids::record_id(kind, &["", parts[0], parts[1], parts[2]]).ok()
-        }
-        _ => None,
-    }
-}
-
-/// Full local and portable spellings for a local row that is about to be deleted.
-pub(super) fn identity_marker_spellings(
-    conn: &Connection,
-    kind: RecordKind,
-    identity: &str,
-    space_path: &str,
-) -> Vec<String> {
-    let Some(local_id) = local_record_id_for_identity(kind, identity) else {
-        return Vec::new();
-    };
-    let mut spellings = vec![local_id.clone()];
-    if let Some(sync_key) = sync_key_for_space(conn, space_path) {
-        if let Some(portable_id) = portable_id_from_local_id(kind, &local_id, &sync_key) {
-            spellings.push(portable_id);
-        }
-    }
-    spellings
-}
-
-/// Every spelling a dirty/parked marker may carry for one resolved remote record.
-pub(super) fn marker_spellings(
-    conn: &Connection,
-    kind: RecordKind,
-    record_id: &str,
-    cells: &[(String, serde_json::Value)],
-    scope: Option<&str>,
-) -> Vec<String> {
-    let mut spellings = vec![record_id.to_string()];
-    let identity = identity_of(kind, cells)
-        .or_else(|| identity_from_record_id(conn, kind, record_id, cells, scope));
-    if let Some(identity) = identity
-        .as_deref()
-        .and_then(|identity| local_record_id_for_identity(kind, identity))
-    {
-        spellings.push(identity);
-    }
-    if let Some(sync_key) = portable_scope(conn, kind, record_id, cells, scope) {
-        if let Some(portable_id) = portable_record_id(kind, &sync_key, cells, record_id) {
-            spellings.push(portable_id);
-        }
-    }
-    spellings
-}
-
-fn identity_from_record_id(
-    conn: &Connection,
-    kind: RecordKind,
-    record_id: &str,
-    cells: &[(String, serde_json::Value)],
-    scope: Option<&str>,
-) -> Option<String> {
-    let parts = ids::split_record_id(record_id).ok()?;
-    let d = ids::RECORD_ID_DELIMITER.to_string();
-    let path = scope.map(str::to_string).or_else(|| {
-        record_id_scope(kind, record_id).and_then(|scope| local_path_for_scope(conn, &scope))
-    });
-    match kind {
-        RecordKind::Task => {
-            let id = cell_text(cells, "id")
-                .map(str::to_string)
-                .or_else(|| parts.components.first().cloned())?;
-            Some(format!("{}{d}{id}", path?))
-        }
-        RecordKind::Stage => {
-            let slug = cell_text(cells, "slug")
-                .map(str::to_string)
-                .or_else(|| parts.components.get(1).cloned())?;
-            Some(format!("{}{d}{slug}", path?))
-        }
-        RecordKind::SpaceConfig => path,
-        RecordKind::WorkflowAction | RecordKind::WorkflowEdge => parts.components.first().cloned(),
-        RecordKind::TaskArtifact => {
-            let task_id = cell_text(cells, "task_id")
-                .map(str::to_string)
-                .or_else(|| parts.components.first().cloned())?;
-            let key = cell_text(cells, "key")
-                .map(str::to_string)
-                .or_else(|| parts.components.get(1).cloned())?;
-            Some(format!("{task_id}{d}{key}"))
-        }
-        RecordKind::RemoteTaskSession => {
-            let task_id = cell_text(cells, "task_id")
-                .map(str::to_string)
-                .or_else(|| parts.components.first().cloned())?;
-            let device_id = cell_text(cells, "device_id")
-                .map(str::to_string)
-                .or_else(|| parts.components.get(1).cloned())?;
-            let session_id = cell_text(cells, "session_id")
-                .map(str::to_string)
-                .or_else(|| parts.components.get(2).cloned())?;
-            Some(format!("{task_id}{d}{device_id}{d}{session_id}"))
-        }
-        _ => None,
-    }
-}
-
-fn local_path_for_scope(conn: &Connection, scope: &str) -> Option<String> {
-    if looks_like_local_path(scope) {
-        return Some(scope.to_string());
-    }
-    conn.query_row(
-        "SELECT space_path FROM space_sync_links WHERE sync_key = ?1",
-        params![scope],
-        |row| row.get(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
-}
-
-fn sync_key_for_space(conn: &Connection, space_path: &str) -> Option<String> {
-    conn.query_row(
-        "SELECT sync_key FROM space_sync_links WHERE space_path = ?1",
-        params![space_path],
-        |row| row.get(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
-}
-
-fn portable_scope(
-    conn: &Connection,
-    kind: RecordKind,
-    record_id: &str,
-    cells: &[(String, serde_json::Value)],
-    scope: Option<&str>,
-) -> Option<String> {
-    if let Some(key) = cell_text(cells, "space_sync_key") {
-        return Some(key.to_string());
-    }
-    if let Some(scope) = scope {
-        return if looks_like_local_path(scope) {
-            sync_key_for_space(conn, scope)
-        } else {
-            Some(scope.to_string())
-        };
-    }
-    if let Some(scope) = record_id_scope(kind, record_id) {
-        return if looks_like_local_path(&scope) {
-            sync_key_for_space(conn, &scope)
-        } else {
-            Some(scope)
-        };
-    }
-    if matches!(
-        kind,
-        RecordKind::TaskArtifact | RecordKind::RemoteTaskSession
-    ) {
-        let task_id = cell_text(cells, "task_id")?;
-        let space_path: String = conn
-            .query_row(
-                "SELECT space_path FROM tasks WHERE id = ?1",
-                params![task_id],
-                |row| row.get(0),
-            )
-            .optional()
-            .ok()
-            .flatten()?;
-        return sync_key_for_space(conn, &space_path);
-    }
-    None
-}
-
-fn portable_id_from_local_id(kind: RecordKind, local_id: &str, sync_key: &str) -> Option<String> {
-    let parts = ids::split_record_id(local_id).ok()?;
-    match kind {
-        RecordKind::Task => {
-            let id = parts.components.first()?;
-            ids::record_id(kind, &[sync_key, id]).ok()
-        }
-        RecordKind::Stage => {
-            let slug = parts.components.get(1)?;
-            ids::record_id(kind, &["", sync_key, slug]).ok()
-        }
-        RecordKind::SpaceConfig => ids::record_id(kind, &["", sync_key]).ok(),
-        _ => Some(local_id.to_string()),
-    }
-}
-
-fn portable_record_id(
-    kind: RecordKind,
-    scope: &str,
-    cells: &[(String, serde_json::Value)],
-    record_id: &str,
-) -> Option<String> {
-    let parts = ids::split_record_id(record_id).ok()?;
-    match kind {
-        RecordKind::Task => {
-            let id =
-                cell_text(cells, "id").or_else(|| parts.components.first().map(String::as_str))?;
-            ids::record_id(kind, &[scope, id]).ok()
-        }
-        RecordKind::Stage => {
-            let slug =
-                cell_text(cells, "slug").or_else(|| parts.components.get(1).map(String::as_str))?;
-            ids::record_id(kind, &["", scope, slug]).ok()
-        }
-        RecordKind::SpaceConfig => ids::record_id(kind, &["", scope]).ok(),
-        RecordKind::WorkflowAction | RecordKind::WorkflowEdge => {
-            let id =
-                cell_text(cells, "id").or_else(|| parts.components.first().map(String::as_str))?;
-            ids::record_id(kind, &["", id]).ok()
-        }
-        RecordKind::TaskArtifact => {
-            let task_id = cell_text(cells, "task_id")
-                .or_else(|| parts.components.first().map(String::as_str))?;
-            let key =
-                cell_text(cells, "key").or_else(|| parts.components.get(1).map(String::as_str))?;
-            ids::record_id(kind, &["", task_id, key]).ok()
-        }
-        RecordKind::RemoteTaskSession => {
-            let task_id = cell_text(cells, "task_id")
-                .or_else(|| parts.components.first().map(String::as_str))?;
-            let device_id = cell_text(cells, "device_id")
-                .or_else(|| parts.components.get(1).map(String::as_str))?;
-            let session_id = cell_text(cells, "session_id")
-                .or_else(|| parts.components.get(2).map(String::as_str))?;
-            ids::record_id(kind, &["", task_id, device_id, session_id]).ok()
-        }
-        _ => None,
-    }
 }

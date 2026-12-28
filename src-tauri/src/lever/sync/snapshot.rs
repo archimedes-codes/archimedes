@@ -58,7 +58,7 @@ use crate::lever::client::types::{LeverError, SnapshotCreate, SnapshotPage, Snap
 use crate::lever::crypto::VAULT_KEY_SIZE;
 use crate::lever::schema::RecordKind;
 use crate::lever::sync::seal::open_payload;
-use crate::storage::Db;
+use crate::storage::{Db, ReplaceRecord};
 
 /// The payload-byte limit the client asks for on each page — lever's documented 8 MiB
 /// bound (`maxSyncSnapshotPageBytes = 8 << 20` in `store_sync_snapshots.go`). The server
@@ -305,13 +305,29 @@ pub async fn fetch_and_stage_snapshot(
             hasher.update((ts.len() as u32).to_be_bytes());
             hasher.update(ts);
 
-            // Collect any portable `space_sync_key` for the unresolved-key pre-flight.
-            // The key itself stays on disk with the sealed payload; only the COUNT is
-            // ever reported in the error below.
+            // Collect portable keys only for supported synced kinds. Legacy records are
+            // skipped during validation and must not make an otherwise valid snapshot
+            // fail because an old payload carried an unresolved portable key.
             if let Some(key) =
                 opened_space_sync_key(&payload, &record.record_id, vault_key, user_id)
             {
-                space_sync_keys.insert(key);
+                let kind = open_payload(user_id, &record.record_id, vault_key, &payload)
+                    .map(|opened| opened.kind)
+                    .ok();
+                if kind.is_some_and(|kind| {
+                    matches!(
+                        kind,
+                        RecordKind::Stage
+                            | RecordKind::WorkflowAction
+                            | RecordKind::WorkflowEdge
+                            | RecordKind::Task
+                            | RecordKind::TaskArtifact
+                            | RecordKind::SpaceConfig
+                            | RecordKind::RemoteTaskSession
+                    )
+                }) {
+                    space_sync_keys.insert(key);
+                }
             }
 
             staged.push(StagedRecord {
@@ -495,6 +511,27 @@ fn validate_staged_records(
             ));
         }
 
+        let cells: Vec<(String, serde_json::Value)> = opened
+            .row
+            .as_object()
+            .ok_or_else(|| SnapshotError::Invalid("the envelope's `row` is not an object".into()))?
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        let deleted = cells
+            .iter()
+            .find(|(name, _)| name == "deleted")
+            .and_then(|(_, value)| value.as_bool())
+            .unwrap_or(false);
+        let replace_record = ReplaceRecord {
+            record_id: record.record_id.clone(),
+            kind: opened.kind,
+            cells: cells.clone(),
+            deleted,
+        };
+        db.validate_replace_record(&replace_record)
+            .map_err(|error| SnapshotError::Invalid(error.to_string()))?;
+
         let parts = crate::lever::ids::split_record_id(&record.record_id)
             .map_err(|_| SnapshotError::Invalid("a record id is malformed".into()))?;
         if parts.kind != opened.kind || !valid_record_id_shape(opened.kind, &parts.components) {
@@ -503,20 +540,6 @@ fn validate_staged_records(
             ));
         }
 
-        let cells: Vec<(String, serde_json::Value)> = opened
-            .row
-            .as_object()
-            .map(|row| {
-                row.iter()
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let deleted = cells
-            .iter()
-            .find(|(name, _)| name == "deleted")
-            .and_then(|(_, value)| value.as_bool())
-            .unwrap_or(false);
         let payload_key = cell_text(&cells, "space_sync_key");
 
         match opened.kind {

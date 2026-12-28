@@ -1456,6 +1456,8 @@ mod lever_apply;
 mod lever_dirty;
 mod lever_replace;
 mod lever_replace_delete;
+mod lever_replace_identity;
+mod lever_replace_markers;
 mod lever_replace_upsert;
 mod lever_replace_workflow;
 mod lever_scope;

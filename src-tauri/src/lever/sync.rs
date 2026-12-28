@@ -151,6 +151,10 @@ mod sync_trigger_tests;
 #[path = "sync/tests/snapshot.rs"]
 mod snapshot_tests;
 
+#[cfg(test)]
+#[path = "sync/tests/snapshot_review3.rs"]
+mod snapshot_review3_tests;
+
 // THE REPLACE ORCHESTRATION'S TESTS (Task 4) LIVE IN `sync/tests/replace.rs`, attached
 // by the `#[path]` below — the same shape the snapshot tests use. The subject is the
 // one this file decides: fetch → stage → validate → replace, with NO push and NO local

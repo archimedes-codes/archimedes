@@ -36,7 +36,7 @@ use crate::lever::ids;
 use crate::lever::schema::RecordKind;
 
 use super::lever_replace::{LocalRowToDelete, ReplaceConflict, ReplaceRecord};
-use super::lever_scope::{identity_of, ScopeResolution};
+use super::lever_scope::{identity_of, stored_space_paths_match, ScopeResolution};
 use super::DbError;
 
 /// Delete one local row, GUARDED by every dependent reference.
@@ -54,25 +54,16 @@ pub(super) fn delete_guarded(
             // that would orphan any of them aborts the whole transaction.
             guard_dependent(tx, "task_sessions", "task_id = ?1", &[task_id])?;
             guard_dependent(tx, "workflow_runs", "task_id = ?1", &[task_id])?;
-            guard_dependent(
-                tx,
-                "workflow_runs",
-                "space_path = ?1",
-                &[row.space_path.as_str()],
-            )?;
+            guard_dependent_space(tx, "workflow_runs", row.space_path.as_str(), "", &[])?;
             guard_dependent(tx, "workflow_loop_task_picks", "task_id = ?1", &[task_id])?;
-            guard_dependent(
+            guard_dependent_space(
                 tx,
                 "task_assistant_sessions",
-                "space_path = ?1",
-                &[row.space_path.as_str()],
+                row.space_path.as_str(),
+                "",
+                &[],
             )?;
-            guard_dependent(
-                tx,
-                "scratchpad_sessions",
-                "space_path = ?1",
-                &[row.space_path.as_str()],
-            )?;
+            guard_dependent_space(tx, "scratchpad_sessions", row.space_path.as_str(), "", &[])?;
             // The synced children are deleted in dependency order with the parent.
             tx.execute(
                 "DELETE FROM remote_task_sessions WHERE task_id = ?1",
@@ -84,22 +75,23 @@ pub(super) fn delete_guarded(
             )?;
             // A loop run in this Space is a non-synced dependent even when its
             // action_id does not name this Task directly.
-            guard_dependent(
-                tx,
-                "workflow_loop_runs",
-                "space_path = ?1",
-                &[row.space_path.as_str()],
-            )?;
+            guard_dependent_space(tx, "workflow_loop_runs", row.space_path.as_str(), "", &[])?;
         }
         RecordKind::Stage => {
             // A Stage delete would orphan the cards' `stage_slug` column reference.
             let space_path = row.identity.split(d).next().unwrap_or("");
             let slug = row.identity.split(d).nth(1).unwrap_or("");
-            let cards: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM tasks WHERE space_path = ?1 AND stage_slug = ?2",
-                params![space_path, slug],
-                |row| row.get(0),
-            )?;
+            let cards: i64 = {
+                let mut stmt = tx.prepare("SELECT space_path FROM tasks WHERE stage_slug = ?1")?;
+                let paths = stmt
+                    .query_map([slug], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                drop(stmt);
+                paths
+                    .into_iter()
+                    .filter(|stored| stored_space_paths_match(stored, space_path))
+                    .count() as i64
+            };
             if cards > 0 {
                 return Err(ReplaceConflict::Dependent {
                     table: "tasks",
@@ -110,13 +102,21 @@ pub(super) fn delete_guarded(
             // Stage would be orphaned. Synced edges are replaced in their own pass, but
             // an edge that is remotely PRESENT and still references this Stage is a real
             // conflict.
-            let edges: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM workflow_edges WHERE space_path = ?1 AND \
-                 ((source_kind = 'stage' AND source_id = ?2) OR \
-                  (target_kind = 'stage' AND target_id = ?2))",
-                params![space_path, slug],
-                |row| row.get(0),
-            )?;
+            let edges: i64 = {
+                let mut stmt = tx.prepare(
+                    "SELECT space_path FROM workflow_edges WHERE \
+                     ((source_kind = 'stage' AND source_id = ?1) OR \
+                      (target_kind = 'stage' AND target_id = ?1))",
+                )?;
+                let paths = stmt
+                    .query_map([slug], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                drop(stmt);
+                paths
+                    .into_iter()
+                    .filter(|stored| stored_space_paths_match(stored, space_path))
+                    .count() as i64
+            };
             if edges > 0 {
                 return Err(ReplaceConflict::Dependent {
                     table: "workflow_edges",
@@ -127,20 +127,26 @@ pub(super) fn delete_guarded(
             // as normal Stage deletion so malformed legacy cells remain unconfigured.
             let referrers: Vec<String> = {
                 let mut stmt = tx.prepare(
-                    "SELECT slug, next_slugs FROM stages \
-                     WHERE space_path = ?1 AND slug != ?2 AND next_slugs IS NOT NULL",
+                    "SELECT space_path, slug, next_slugs FROM stages \
+                     WHERE slug != ?1 AND next_slugs IS NOT NULL",
                 )?;
                 let rows = stmt
-                    .query_map(params![space_path, slug], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                    .query_map(params![slug], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                        ))
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
+                drop(stmt);
                 rows.into_iter()
-                    .filter(|(_, raw)| {
-                        super::stages::lenient_next_slugs(raw.clone())
-                            .is_some_and(|next| next.iter().any(|next_slug| next_slug == slug))
+                    .filter(|(stored, _, raw)| {
+                        stored_space_paths_match(stored, space_path)
+                            && super::stages::lenient_next_slugs(raw.clone())
+                                .is_some_and(|next| next.iter().any(|next_slug| next_slug == slug))
                     })
-                    .map(|(source, _)| source)
+                    .map(|(_, source, _)| source)
                     .collect()
             };
             if !referrers.is_empty() {
@@ -151,8 +157,8 @@ pub(super) fn delete_guarded(
             }
             // Workflow runs and loop runs also retain the Space scope; a Stage delete
             // must not leave either non-synced table pointing at a vanished Space stage.
-            guard_dependent(tx, "workflow_runs", "space_path = ?1", &[space_path])?;
-            guard_dependent(tx, "workflow_loop_runs", "space_path = ?1", &[space_path])?;
+            guard_dependent_space(tx, "workflow_runs", space_path, "", &[])?;
+            guard_dependent_space(tx, "workflow_loop_runs", space_path, "", &[])?;
         }
         RecordKind::SpaceConfig => {
             // `spaces` rows are NEVER deleted by Replace — a SpaceConfig record updates
@@ -176,12 +182,7 @@ pub(super) fn delete_guarded(
                   (target_kind = 'action' AND target_id = ?1))",
                 &[action_id],
             )?;
-            guard_dependent(
-                tx,
-                "workflow_loop_runs",
-                "space_path = ?1",
-                &[row.space_path.as_str()],
-            )?;
+            guard_dependent_space(tx, "workflow_loop_runs", row.space_path.as_str(), "", &[])?;
         }
         RecordKind::WorkflowEdge | RecordKind::TaskArtifact | RecordKind::RemoteTaskSession => {
             // No non-synced dependents: the stage mirrors are recomputed after the
@@ -213,6 +214,43 @@ fn guard_dependent(
         .map(|value| value as &dyn rusqlite::ToSql)
         .collect();
     let count: i64 = tx.query_row(&sql, bound.as_slice(), |row| row.get(0))?;
+    if count > 0 {
+        return Err(ReplaceConflict::Dependent { table, count });
+    }
+    Ok(())
+}
+
+/// Count Space-scoped dependents without assuming two path spellings are the same
+/// stored key. The actual DELETE predicate remains exact; only this guard is aware of
+/// legacy raw and canonical spellings.
+fn guard_dependent_space(
+    tx: &Transaction<'_>,
+    table: &'static str,
+    space_path: &str,
+    extra_sql: &str,
+    values: &[&str],
+) -> Result<(), ReplaceConflict> {
+    let sql = if extra_sql.is_empty() {
+        format!("SELECT space_path FROM {table}")
+    } else {
+        format!("SELECT space_path FROM {table} WHERE {extra_sql}")
+    };
+    let bound: Vec<&dyn rusqlite::ToSql> = values
+        .iter()
+        .map(|value| value as &dyn rusqlite::ToSql)
+        .collect();
+    let paths: Vec<String> = {
+        let mut stmt = tx.prepare(&sql)?;
+        let rows = stmt
+            .query_map(bound.as_slice(), |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        rows
+    };
+    let count = paths
+        .into_iter()
+        .filter(|stored| stored_space_paths_match(stored, space_path))
+        .count() as i64;
     if count > 0 {
         return Err(ReplaceConflict::Dependent { table, count });
     }

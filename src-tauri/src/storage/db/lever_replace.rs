@@ -45,10 +45,13 @@ use crate::lever::ids;
 use crate::lever::schema::RecordKind;
 
 use super::lever_replace_delete::{delete_guarded, delete_predicate, delete_tombstoned};
+use super::lever_replace_identity::validate_replace_record_identity;
+use super::lever_replace_markers::{
+    identity_marker_spellings, local_record_id_for_identity, marker_spellings,
+};
 use super::lever_replace_upsert::{upsert_remote_wins, Upsert};
 use super::lever_scope::{
-    identity_marker_spellings, identity_of, is_linked_space, local_record_id_for_identity,
-    marker_spellings, resolve_scope, stored_space_paths_match, ScopeResolution,
+    identity_of, is_linked_space, resolve_scope, stored_space_paths_match, ScopeResolution,
 };
 use super::{Db, DbError};
 
@@ -148,6 +151,16 @@ pub struct ReplaceOutcome {
 }
 
 impl Db {
+    /// Validate one opened record against its record id before snapshot mutation.
+    /// The connection is held only for the read-only validation; no corpus write occurs.
+    pub(crate) fn validate_replace_record(
+        &self,
+        record: &ReplaceRecord,
+    ) -> Result<(), ReplaceConflict> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        super::lever_replace_identity::validate_replace_record_identity(&guard, record)
+    }
+
     /// Replace the in-scope synced corpus from validated remote records, in ONE
     /// transaction.
     ///
@@ -236,6 +249,7 @@ fn replace_corpus_tx(
         std::collections::HashMap::new();
     let mut pending_children: Vec<usize> = Vec::new();
     for (index, record) in records.iter().enumerate() {
+        validate_replace_record_identity(tx, record)?;
         if matches!(
             record.kind,
             RecordKind::TaskArtifact | RecordKind::RemoteTaskSession
@@ -593,16 +607,18 @@ fn stored_remote_identity(
             let (Some(slug), Some(path)) = (text("slug"), text("space_path")) else {
                 return Ok(None);
             };
-            let stored: Option<String> = tx
-                .query_row(
-                    "SELECT space_path FROM stages WHERE slug = ?1",
-                    [slug],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            Ok(stored
-                .filter(|stored| stored_space_paths_match(stored, path))
-                .map(|stored| format!("{stored}{d}{slug}")))
+            match super::lever_scope::resolve_stage_space_path(tx, path, slug)? {
+                super::lever_scope::StageSpaceLookup::Exact(stored)
+                | super::lever_scope::StageSpaceLookup::Equivalent(stored) => {
+                    Ok(Some(format!("{stored}{d}{slug}")))
+                }
+                super::lever_scope::StageSpaceLookup::Missing => Ok(None),
+                super::lever_scope::StageSpaceLookup::Ambiguous => {
+                    Err(rusqlite::Error::ToSqlConversionFailure(Box::new(
+                        std::io::Error::other("multiple equivalent Stage identities are ambiguous"),
+                    )))?
+                }
+            }
         }
         _ => Ok(identity_of(kind, cells)),
     }

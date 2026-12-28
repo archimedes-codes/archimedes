@@ -29,39 +29,33 @@ pub(super) fn validate_workflow_records(
     let mut actions = local_actions(tx, &deleted)?;
     let mut incoming_action_ids: HashSet<(String, String)> = HashSet::new();
     let mut edges = local_edges(tx, &deleted)?;
-    retain_linked_spaces(tx, &mut stages)?;
-    retain_linked_spaces(tx, &mut actions)?;
-    retain_linked_spaces(tx, &mut edges)?;
 
     for record in resolved.iter().filter(|record| !record.record.deleted) {
         match record.record.kind {
             RecordKind::Stage => {
-                let path = required(record, "space_path", "stages")?;
+                let path = graph_space_key(required(record, "space_path", "stages")?);
                 let slug = required(record, "slug", "stages")?;
                 if slug.trim().is_empty() {
                     return Err(invalid("stages"));
                 }
-                stages
-                    .entry(path.to_string())
-                    .or_default()
-                    .insert(slug.to_string());
+                stages.entry(path).or_default().insert(slug.to_string());
             }
             RecordKind::WorkflowAction => {
-                let path = required(record, "space_path", "workflow_actions")?;
+                let path = graph_space_key(required(record, "space_path", "workflow_actions")?);
                 let id = required(record, "id", "workflow_actions")?;
                 let kind = required(record, "kind", "workflow_actions")?;
                 validate_action_kind(kind).map_err(|_| invalid("workflow_actions"))?;
                 if id.trim().is_empty() {
                     return Err(invalid("workflow_actions"));
                 }
-                if !incoming_action_ids.insert((path.to_string(), id.to_string())) {
+                if !incoming_action_ids.insert((path.clone(), id.to_string())) {
                     return Err(invalid("workflow_actions"));
                 }
-                let by_id = actions.entry(path.to_string()).or_default();
+                let by_id = actions.entry(path).or_default();
                 by_id.insert(id.to_string(), kind.to_string());
             }
             RecordKind::WorkflowEdge => {
-                let edge = WorkflowEdge::from_cells(&record.cells)?;
+                let mut edge = WorkflowEdge::from_cells(&record.cells)?;
                 validate_endpoint_kind(&edge.source_kind)
                     .and_then(|_| validate_endpoint_kind(&edge.target_kind))
                     .and_then(|_| validate_session_mode(&edge.session_mode))
@@ -69,6 +63,7 @@ pub(super) fn validate_workflow_records(
                 if edge.source_kind == edge.target_kind && edge.source_id == edge.target_id {
                     return Err(invalid("workflow_edges"));
                 }
+                edge.space_path = graph_space_key(&edge.space_path);
                 let path_edges = edges.entry(edge.space_path.clone()).or_default();
                 if let Some(existing) = path_edges.iter_mut().find(|other| other.id == edge.id) {
                     *existing = edge;
@@ -107,19 +102,6 @@ pub(super) fn validate_workflow_records(
     validate_stage_transitions(tx, resolved, &stages, &deleted)
 }
 
-fn retain_linked_spaces<T>(
-    tx: &Transaction<'_>,
-    values: &mut HashMap<String, T>,
-) -> Result<(), ReplaceConflict> {
-    let paths: Vec<String> = values.keys().cloned().collect();
-    for path in paths {
-        if !is_linked_space(tx, &path)? {
-            values.remove(&path);
-        }
-    }
-    Ok(())
-}
-
 fn deleted_graph_identities(
     tx: &Transaction<'_>,
     remote_identities: &HashSet<(RecordKind, String)>,
@@ -147,8 +129,13 @@ fn local_stages(
         .collect::<Result<_, _>>()?;
     let mut stages: HashMap<String, HashSet<String>> = HashMap::new();
     for (path, slug) in rows {
-        if !deleted.contains(&(RecordKind::Stage, identity(&path, &slug))) {
-            stages.entry(path).or_default().insert(slug);
+        if !deleted.contains(&(RecordKind::Stage, identity(&path, &slug)))
+            && is_linked_space(tx, &path)?
+        {
+            stages
+                .entry(graph_space_key(&path))
+                .or_default()
+                .insert(slug);
         }
     }
     Ok(stages)
@@ -164,8 +151,13 @@ fn local_actions(
         .collect::<Result<_, _>>()?;
     let mut actions: HashMap<String, HashMap<String, String>> = HashMap::new();
     for (path, id, kind) in rows {
-        if !deleted.contains(&(RecordKind::WorkflowAction, id.clone())) {
-            actions.entry(path).or_default().insert(id, kind);
+        if !deleted.contains(&(RecordKind::WorkflowAction, id.clone()))
+            && is_linked_space(tx, &path)?
+        {
+            actions
+                .entry(graph_space_key(&path))
+                .or_default()
+                .insert(id, kind);
         }
     }
     Ok(actions)
@@ -193,8 +185,11 @@ fn local_edges(
         })?
         .collect::<Result<_, _>>()?;
     let mut edges: HashMap<String, Vec<WorkflowEdge>> = HashMap::new();
-    for edge in rows {
-        if !deleted.contains(&(RecordKind::WorkflowEdge, edge.id.clone())) {
+    for mut edge in rows {
+        if !deleted.contains(&(RecordKind::WorkflowEdge, edge.id.clone()))
+            && is_linked_space(tx, &edge.space_path)?
+        {
+            edge.space_path = graph_space_key(&edge.space_path);
             edges.entry(edge.space_path.clone()).or_default().push(edge);
         }
     }
@@ -355,7 +350,7 @@ fn validate_stage_transitions(
         .iter()
         .filter(|record| record.record.kind == RecordKind::Stage && !record.record.deleted)
     {
-        let path = required(record, "space_path", "stages")?;
+        let path = graph_space_key(required(record, "space_path", "stages")?);
         let slug = required(record, "slug", "stages")?;
         let next_slugs = raw_cell(&record.cells, "next_slugs");
         let malformed_next_slugs = next_slugs.is_some();
@@ -369,13 +364,16 @@ fn validate_stage_transitions(
             if outcomes.is_some_and(|outcomes| outcomes.len() != next.len()) {
                 return Err(invalid("stages"));
             }
-            let stage_slugs = stages.get(path).cloned().unwrap_or_default();
+            let stage_slugs = stages
+                .get(&graph_space_key(&path))
+                .cloned()
+                .unwrap_or_default();
             for destination in next {
                 if destination == slug {
                     return Err(invalid("stages"));
                 }
                 if !stage_slugs.contains(&destination) {
-                    if local_stage_exists(tx, path, &destination)? {
+                    if local_stage_exists(tx, &path, &destination)? {
                         return Err(ReplaceConflict::Dependent {
                             table: "stages",
                             count: 1,
@@ -428,6 +426,10 @@ fn local_stage_exists(
     Ok(stored
         .iter()
         .any(|stored| stored_space_paths_match(stored, path)))
+}
+
+fn graph_space_key(path: &str) -> String {
+    super::seams::space_key(path).unwrap_or_else(|| path.to_string())
 }
 
 fn required<'a>(
