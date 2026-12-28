@@ -385,10 +385,16 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
         set({ error: `Remote target ${deviceId} is not online.` });
         return false;
       }
+      const preSwitchGeneration = currentTargetGeneration();
       try {
         await get().switchToRemote(target);
       } catch (error) {
-        set({ error: describeIpcError(error) });
+        if (currentTargetGeneration() <= preSwitchGeneration + 1) {
+          set({ error: describeIpcError(error) });
+        }
+        return false;
+      }
+      if (currentTargetGeneration() > preSwitchGeneration + 1) {
         return false;
       }
       const afterSwitch = get().activeTarget;

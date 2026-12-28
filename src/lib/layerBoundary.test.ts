@@ -147,8 +147,13 @@ const NODE_FS_MODULE = (await import(NODE_FS)) as unknown as {
   writeFileSync: (path: string, data: string) => void;
   rmSync: (path: string, options?: { force?: boolean; recursive?: boolean }) => void;
   mkdirSync: (path: string, options?: { recursive?: boolean }) => void;
+  mkdtempSync: (prefix: string) => string;
 };
 const fs = NODE_FS_MODULE;
+const NODE_PATH = "node:" + "path";
+const path = (await import(NODE_PATH)) as unknown as {
+  join: (...parts: string[]) => string;
+};
 
 /** Normalise a `readdirSync` result to `/`-spelled repo-relative paths. On
  *  Windows `readdirSync` returns BACKSLASH paths, which would break every
@@ -455,29 +460,32 @@ describe("the lib layer boundary (FE2 census)", () => {
     expect(testImporters).toContain("src/lib/transcriptRewind.test.ts");
     expect(testImporters).toContain("src/lib/paletteCompleteness.test.ts");
 
-    const probeDir = ".tmp/layerBlindnessProbe";
+    const tmpRoot = ".tmp";
+    fs.mkdirSync(tmpRoot, { recursive: true });
+    const probeDir = fs
+      .mkdtempSync(path.join(tmpRoot, "layerBlindnessProbe-"))
+      .replace(/\\/g, "/");
     const storeProbe = `${probeDir}/storeEdge.ts`;
     const componentProbe = `${probeDir}/componentEdge.ts`;
     const mixedProbe = `${probeDir}/mixedClause.ts`;
     const typeOnlyProbe = `${probeDir}/typeOnlyEdge.ts`;
-    fs.mkdirSync(probeDir, { recursive: true });
-    fs.writeFileSync(
-      storeProbe,
-      'import { useSettings } from "../../src/store/settings";\n',
-    );
-    fs.writeFileSync(
-      componentProbe,
-      'import OpenAnchor from "../../src/components/OpenAnchor";\n',
-    );
-    fs.writeFileSync(
-      mixedProbe,
-      'import { type SettingsState, useSettings } from "../../src/store/settings";\n',
-    );
-    fs.writeFileSync(
-      typeOnlyProbe,
-      'import type { SettingsState } from "../../src/store/settings";\n',
-    );
     try {
+      fs.writeFileSync(
+        storeProbe,
+        'import { useSettings } from "../../src/store/settings";\n',
+      );
+      fs.writeFileSync(
+        componentProbe,
+        'import OpenAnchor from "../../src/components/OpenAnchor";\n',
+      );
+      fs.writeFileSync(
+        mixedProbe,
+        'import { type SettingsState, useSettings } from "../../src/store/settings";\n',
+      );
+      fs.writeFileSync(
+        typeOnlyProbe,
+        'import type { SettingsState } from "../../src/store/settings";\n',
+      );
       const probes = [storeProbe, componentProbe, mixedProbe, typeOnlyProbe];
       expect(runtimeUpwardImporters(probes)).toEqual(
         [storeProbe, componentProbe, mixedProbe].sort(),

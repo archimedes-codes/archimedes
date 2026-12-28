@@ -812,7 +812,7 @@ export async function launchTaskSession(
     }
     const movedTask = slug !== null ? { ...task, stageSlug: slug } : task;
     if (options?.target) {
-      return await dispatchRemoteLaunch(spacePath, movedTask, destination, catalogs, options.target);
+      return { ...(await dispatchRemoteLaunch(spacePath, movedTask, destination, catalogs, options.target)), note };
     }
     let effectiveMode: SessionHandoffMode = options?.sessionMode ?? "new";
     if (options?.sessionMode === undefined) {
@@ -1456,11 +1456,11 @@ export async function createTaskFromDraft(
     if (!isCurrentTargetGeneration(generation)) return { task, ...NOTHING };
     if (destination.launches === false) return { task, ...NOTHING };
     options?.onCreated?.(task);
+    const note = !hasWanted ? missingColumnNote(task, wanted) : null;
     if (options?.target) {
       const launched = await dispatchRemoteLaunch(spacePath, task, destination, catalogs, options.target);
-      return { task, ...launched };
+      return { task, ...launched, note };
     }
-    const note = !hasWanted ? missingColumnNote(task, wanted) : null;
     const launched = await startAndSendLinked(spacePath, task, destination, catalogs, () => {}, undefined, generation);
     return { task, sessionId: launched.sessionId, note };
   } finally {

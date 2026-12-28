@@ -311,4 +311,33 @@ describe("switchToRemoteAndSelectSession", () => {
     expect(taskNumbers).not.toHaveBeenCalled();
     expect(listModels).not.toHaveBeenCalled();
   });
+
+  it("does not leak a fallback error onto a superseding target when switchToRemoteAndSelectSession is superseded mid-flight", async () => {
+    let resolveConnect!: () => void;
+    vi.mocked(remoteConnect).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveConnect = resolve;
+        }),
+    );
+    useRemoteTarget.setState({ targets: [target] });
+
+    const pending = useRemoteTarget
+      .getState()
+      .switchToRemoteAndSelectSession("device-b", "arch_remote");
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Supersede the in-flight remote switch with a forced switch back to Local.
+    await useRemoteTarget.getState().switchToLocal(true);
+    expect(useRemoteTarget.getState().activeTarget).toEqual({ kind: "local" });
+    expect(useRemoteTarget.getState().error).toBeNull();
+
+    // Now let the superseded remoteConnect resolve.
+    resolveConnect();
+    await expect(pending).resolves.toBe(false);
+
+    // The superseding target must remain clean with error === null.
+    expect(useRemoteTarget.getState().activeTarget).toEqual({ kind: "local" });
+    expect(useRemoteTarget.getState().error).toBeNull();
+  });
 });

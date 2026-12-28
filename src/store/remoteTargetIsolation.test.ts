@@ -6,6 +6,8 @@ vi.mock("../lib/tauri", async () => {
   return {
     ...actual,
     chatListSessions: vi.fn(),
+    createStage: vi.fn(),
+    deleteStage: vi.fn(),
     getBoard: vi.fn(),
     getWorkflowGraph: vi.fn(),
     listModels: vi.fn(),
@@ -18,9 +20,21 @@ vi.mock("../lib/tauri", async () => {
     remoteDisconnect: vi.fn(),
     remoteGetActiveTarget: vi.fn(),
     remoteListTargets: vi.fn(),
+    renameStage: vi.fn(),
+    reorderSessions: vi.fn(),
+    reorderSpaces: vi.fn(),
+    reorderStages: vi.fn(),
+    replaceWorkflowGraph: vi.fn(),
     sendPrompt: vi.fn(),
     sessionRecency: vi.fn(),
+    setAutoGuards: vi.fn(),
+    setBoardStrict: vi.fn(),
+    setSpaceTrusted: vi.fn(),
+    setStageAuto: vi.fn(),
+    setStageNext: vi.fn(),
     setStagePosition: vi.fn(),
+    setStagePromptPrefix: vi.fn(),
+    setStageSkill: vi.fn(),
     startSession: vi.fn(),
     startTaskSession: vi.fn(),
     taskNumbers: vi.fn(),
@@ -31,6 +45,8 @@ vi.mock("../lib/tauri", async () => {
 
 import {
   chatListSessions,
+  createStage,
+  deleteStage,
   getBoard,
   getWorkflowGraph,
   listModels,
@@ -43,9 +59,21 @@ import {
   remoteDisconnect,
   remoteGetActiveTarget,
   remoteListTargets,
+  renameStage,
+  reorderSessions as reorderSessionsCommand,
+  reorderSpaces as reorderSpacesCommand,
+  reorderStages,
+  replaceWorkflowGraph,
   sendPrompt,
   sessionRecency,
+  setAutoGuards,
+  setBoardStrict,
+  setSpaceTrusted as setSpaceTrustedCommand,
+  setStageAuto,
+  setStageNext,
   setStagePosition,
+  setStagePromptPrefix,
+  setStageSkill,
   startSession,
   startTaskSession,
   taskNumbers,
@@ -62,6 +90,8 @@ import {
   type TaskRow,
   type WorkflowGraphDto,
 } from "../lib/tauri";
+import type { WorkflowDocument } from "../lib/workflowFile";
+import { applyWorkflowToSpace } from "./workflows";
 import { resetStores } from "../test/resetStores";
 import { resetChatAsyncState, useChat } from "./chat";
 import { resetModelCatalogAsyncState, useModelCatalog } from "./modelCatalog";
@@ -645,5 +675,127 @@ describe("remote-target async isolation — useChat, useWorkflowGraph, useSessio
     } finally {
       unmount();
     }
+  });
+});
+
+describe("remote-target async isolation — queued session writes & applyWorkflowToSpace", () => {
+  it("never invokes a queued setSpaceTrusted, reorderSessions, or reorderSpaces IPC after a target switch", async () => {
+    const trustDef = deferred<void>();
+    const reorderSessDef = deferred<void>();
+    const reorderSpaceDef = deferred<void>();
+    vi.mocked(setSpaceTrustedCommand).mockReturnValueOnce(trustDef.promise);
+    vi.mocked(reorderSessionsCommand).mockReturnValueOnce(reorderSessDef.promise);
+    vi.mocked(reorderSpacesCommand).mockReturnValueOnce(reorderSpaceDef.promise);
+
+    useSessions.setState({
+      spaces: [
+        { path: "/w/alpha", trusted: false, createdAt: 1, lastOpenedAt: 1 },
+        { path: "/w/beta", trusted: false, createdAt: 2, lastOpenedAt: 2 },
+      ],
+      sessions: [makeSession("s1"), makeSession("s2")],
+    });
+
+    // Queue two writes of each kind on Target A.
+    useSessions.getState().setSpaceTrusted("/w/alpha", true);
+    useSessions.getState().setSpaceTrusted("/w/alpha", false);
+
+    const reorderSess1 = useSessions.getState().reorderSessions(["s2", "s1"]);
+    const reorderSess2 = useSessions.getState().reorderSessions(["s1", "s2"]);
+
+    const reorderSpace1 = useSessions.getState().reorderSpaces(["/w/beta", "/w/alpha"]);
+    const reorderSpace2 = useSessions.getState().reorderSpaces(["/w/alpha", "/w/beta"]);
+
+    // Let microtasks launch the first queued reorder IPCs.
+    await flushMicrotasks();
+    expect(setSpaceTrustedCommand).toHaveBeenCalledTimes(1);
+    expect(reorderSessionsCommand).toHaveBeenCalledTimes(1);
+    expect(reorderSpacesCommand).toHaveBeenCalledTimes(1);
+
+    // Switch to Target B while the first writes are still in flight.
+    nextTargetGeneration();
+    resetSessionAsyncState();
+
+    // Settle the first writes from Target A.
+    trustDef.resolve(undefined);
+    reorderSessDef.resolve(undefined);
+    reorderSpaceDef.resolve(undefined);
+    await Promise.all([reorderSess1, reorderSess2, reorderSpace1, reorderSpace2]);
+    await flushMicrotasks();
+
+    // The second queued writes must NEVER fire against Target B.
+    expect(setSpaceTrustedCommand).toHaveBeenCalledTimes(1);
+    expect(reorderSessionsCommand).toHaveBeenCalledTimes(1);
+    expect(reorderSpacesCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts applyWorkflowToSpace cleanly when the target switches during getBoard or an intermediate stage write", async () => {
+    const doc: WorkflowDocument = {
+      format: "archimedes.workflow",
+      version: 2,
+      name: "Test Workflow",
+      settings: { strict: true, autoMaxSteps: 10, autoCeilingUsd: 5 },
+      nodes: [
+        {
+          id: "plan",
+          label: "Plan",
+          skill: "specify",
+          auto: true,
+          promptPrefix: "Plan it",
+          position: { x: 10, y: 20 },
+          transitions: "explicit",
+        },
+      ],
+      edges: [],
+      actions: [],
+    };
+
+    // Case 1: target switches while getBoard is in flight.
+    const boardDef = deferred<StageWithTasks[]>();
+    vi.mocked(getBoard).mockReturnValueOnce(boardDef.promise);
+
+    const applyingAfterBoard = applyWorkflowToSpace(SPACE, doc);
+    nextTargetGeneration();
+    boardDef.resolve([{ stage: makeStage("old-stage"), tasks: [] }]);
+    await applyingAfterBoard;
+
+    expect(createStage).not.toHaveBeenCalled();
+    expect(renameStage).not.toHaveBeenCalled();
+    expect(setStageSkill).not.toHaveBeenCalled();
+    expect(setStageAuto).not.toHaveBeenCalled();
+    expect(setStagePromptPrefix).not.toHaveBeenCalled();
+    expect(setStagePosition).not.toHaveBeenCalled();
+    expect(setStageNext).not.toHaveBeenCalled();
+    expect(deleteStage).not.toHaveBeenCalled();
+    expect(reorderStages).not.toHaveBeenCalled();
+    expect(replaceWorkflowGraph).not.toHaveBeenCalled();
+    expect(setBoardStrict).not.toHaveBeenCalled();
+    expect(setAutoGuards).not.toHaveBeenCalled();
+
+    // Case 2: target switches while createStage is in flight.
+    vi.mocked(getBoard).mockResolvedValueOnce([
+      { stage: makeStage("old-stage"), tasks: [] },
+    ]);
+    const createDef = deferred<StageDto>();
+    vi.mocked(createStage).mockReturnValueOnce(createDef.promise);
+
+    const applyingMidLoop = applyWorkflowToSpace(SPACE, doc);
+    await flushMicrotasks();
+    expect(createStage).toHaveBeenCalledTimes(1);
+
+    nextTargetGeneration();
+    createDef.resolve(makeStage("plan", { label: "plan" }));
+    await applyingMidLoop;
+
+    // No subsequent mutating IPCs may run after the target switch.
+    expect(renameStage).not.toHaveBeenCalled();
+    expect(setStageAuto).not.toHaveBeenCalled();
+    expect(setStagePromptPrefix).not.toHaveBeenCalled();
+    expect(setStagePosition).not.toHaveBeenCalled();
+    expect(setStageNext).not.toHaveBeenCalled();
+    expect(deleteStage).not.toHaveBeenCalled();
+    expect(reorderStages).not.toHaveBeenCalled();
+    expect(replaceWorkflowGraph).not.toHaveBeenCalled();
+    expect(setBoardStrict).not.toHaveBeenCalled();
+    expect(setAutoGuards).not.toHaveBeenCalled();
   });
 });

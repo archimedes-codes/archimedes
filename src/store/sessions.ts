@@ -1679,7 +1679,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
     const run = () =>
       inFlightToggles
         .get(path)
-        ?.then(() => setSpaceTrustedCommand(path, trusted))
+        ?.then(() => (isCurrentTargetGeneration(generation) ? setSpaceTrustedCommand(path, trusted) : undefined))
         ?? setSpaceTrustedCommand(path, trusted);
     const done = run().then(
       () => {
@@ -1725,7 +1725,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
     const link = () =>
       reorderChain.sessions
         .catch(() => {})
-        .then(() => reorderSessionsCommand(ids))
+        .then(() => (isCurrentTargetGeneration(generation) ? reorderSessionsCommand(ids) : undefined))
         .then(() => {
           if (!isCurrentTargetGeneration(generation)) return;
           committedReorder.sessions = appliedSessionOrder(
@@ -1770,7 +1770,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
     const link = () =>
       reorderChain.spaces
         .catch(() => {})
-        .then(() => reorderSpacesCommand(paths))
+        .then(() => (isCurrentTargetGeneration(generation) ? reorderSpacesCommand(paths) : undefined))
         .then(() => {
           if (!isCurrentTargetGeneration(generation)) return;
           committedReorder.spaces = appliedSpaceOrder(
