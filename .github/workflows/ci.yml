@@ -78,8 +78,7 @@ concurrency:
 jobs:
   lint-test-build:
     name: Lint, test, and build (${{ matrix.os }})
-    # Ordinary PRs retain their existing non-macOS matrix legs. The separate
-    # macOS job below runs on PR opened and approved reviews, but skips
+    # The separate macOS job below runs on PR opened and approved reviews, but skips
     # synchronize before allocating a runner. Non-macOS matrix legs use
     # GitHub-hosted runners; macOS and the scripts job use Blacksmith.
     # `release.yml` independently builds all shipping platforms on release tags.
@@ -87,29 +86,12 @@ jobs:
     if: github.event_name != 'pull_request_review'
     runs-on: ${{ matrix.os }}
     strategy:
-      # One platform's red must not cancel the other two: a Windows-only
-      # compile error hiding a macOS-only one costs a second full round-trip
-      # to discover, which is the slowest possible way to read the list.
+      # One platform's red must not cancel the other: a Windows-only compile
+      # error hiding an Ubuntu-only one costs a second full round-trip to
+      # discover, which is the slowest possible way to read the list.
       fail-fast: false
       matrix:
-        os: >-
-          ${{
-            (
-              github.event_name == 'push'
-              || (
-                github.event_name == 'pull_request'
-                && (
-                  startsWith(github.head_ref, 'release/')
-                  || startsWith(github.head_ref, 'release-')
-                  || contains(github.event.pull_request.labels.*.name, 'release')
-                  || startsWith(github.event.pull_request.title, 'chore: bump version')
-                  || startsWith(github.event.pull_request.title, 'release:')
-                )
-              )
-            )
-            && fromJSON('["ubuntu-latest","windows-latest"]')
-            || fromJSON('["ubuntu-latest"]')
-          }}
+        os: [ubuntu-latest, windows-latest]
 
     steps: &lint-test-build-steps
       - name: Checkout
