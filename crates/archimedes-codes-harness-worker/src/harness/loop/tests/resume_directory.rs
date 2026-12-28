@@ -92,7 +92,8 @@ async fn resume_rebuilds_the_directory_prompt_without_losing_transcript_context(
         MessageContent::Text(text) => text,
         other => panic!("expected text prompt: {other:?}"),
     };
-    assert!(prompt.contains(&format!("<cwd>\n{}\n</cwd>", execution.path().display())));
+    let execution_cwd = execution.path().to_string_lossy().replace('\\', "/");
+    assert!(prompt.contains(&format!("<cwd>\n{execution_cwd}\n</cwd>")));
     assert!(prompt.contains("new execution instructions"));
     assert!(!prompt.contains("old identity prompt"));
     assert!(!prompt.contains("old identity instructions"));

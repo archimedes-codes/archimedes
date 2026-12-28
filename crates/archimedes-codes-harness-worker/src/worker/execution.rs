@@ -192,12 +192,14 @@ mod tests {
         };
         let prompt: serde_json::Value = serde_json::from_str(&prompt).expect("transcript JSON");
         let prompt = prompt["content"].as_str().expect("system text content");
+        let execution_cwd = execution.path().to_string_lossy().replace('\\', "/");
+        let identity_cwd = identity.path().to_string_lossy().replace('\\', "/");
         assert!(
-            prompt.contains(&format!("<cwd>\n{}\n</cwd>", execution.path().display())),
+            prompt.contains(&format!("<cwd>\n{execution_cwd}\n</cwd>")),
             "the real default_build_loop prompt uses execution cwd: {prompt}"
         );
         assert!(
-            !prompt.contains(&format!("<cwd>\n{}\n</cwd>", identity.path().display())),
+            !prompt.contains(&format!("<cwd>\n{identity_cwd}\n</cwd>")),
             "identity cwd does not replace execution cwd in the prompt: {prompt}"
         );
     }
