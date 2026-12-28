@@ -13,6 +13,20 @@ import { ARCHIVE_STAGE_SLUG } from "../lib/archiveStage";
 import { LOOP_STOP_REASON_STOPPED } from "../lib/loopStopReason";
 import { liveSessionsInSpace, useSessions } from "./sessions";
 import { useWorkflowGraph } from "./workflowGraph";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+} from "./targetGeneration";
+
+export type PulledTaskLauncher = (
+  spacePath: string,
+  task: TaskRow,
+  destination: TaskLaunchDestination,
+  catalogs: {
+    skills: Awaited<ReturnType<typeof listSkills>>;
+    agents: Awaited<ReturnType<typeof listAgentDefinitionsForSpace>>;
+  },
+) => Promise<TaskLaunchOutcome>;
 
 export function handoffInstructionsFor(fromStage: string, toStage: string): string {
   return (
@@ -112,6 +126,7 @@ export async function reportLoopFailureIfActive(params: {
   originTaskId?: string | null;
 }): Promise<void> {
   const { spacePath, actionId = null, originTaskId = null } = params;
+  const generation = currentTargetGeneration();
   try {
     const active = useWorkflowGraph.getState().graphBySpace[spacePath]?.activeLoop;
     await recordWorkflowLoopFailure(
@@ -120,7 +135,9 @@ export async function reportLoopFailureIfActive(params: {
       actionId ?? active?.actionId ?? null,
       originTaskId,
     );
-    void useWorkflowGraph.getState().load(spacePath);
+    if (isCurrentTargetGeneration(generation)) {
+      void useWorkflowGraph.getState().load(spacePath);
+    }
   } catch {
     // Best-effort: never disrupt turn settle reporting.
   }
@@ -134,15 +151,7 @@ export async function runFollowUpPullNext(params: {
    *  ceiling is judged against. `null` when the caller has no card. */
   originTaskId?: string | null;
   costDeltaUsd?: number | null;
-  launchPulledTask: (
-    spacePath: string,
-    task: TaskRow,
-    destination: TaskLaunchDestination,
-    catalogs: {
-      skills: Awaited<ReturnType<typeof listSkills>>;
-      agents: Awaited<ReturnType<typeof listAgentDefinitionsForSpace>>;
-    },
-  ) => Promise<TaskLaunchOutcome>;
+  launchPulledTask: PulledTaskLauncher;
 }): Promise<void> {
   const {
     spacePath,
@@ -152,6 +161,7 @@ export async function runFollowUpPullNext(params: {
     costDeltaUsd,
     launchPulledTask,
   } = params;
+  const generation = currentTargetGeneration();
   try {
     // EVERY LIVE SESSION IN THE SPACE, and not only the ones with a turn in progress.
     // The queue policy already excludes a Task that has ANY live Session, and this list is
@@ -173,6 +183,7 @@ export async function runFollowUpPullNext(params: {
       costDeltaUsd: costDeltaUsd ?? null,
       runningSessionIds,
     });
+    if (!isCurrentTargetGeneration(generation)) return;
 
     void useWorkflowGraph.getState().load(spacePath);
     // THE RUN IS RE-CHECKED BEFORE THE LAUNCH, and the window is the two catalog reads
@@ -212,6 +223,7 @@ export async function runFollowUpPullNext(params: {
       listSkills(spacePath),
       listAgentDefinitionsForSpace(spacePath),
     ]);
+    if (!isCurrentTargetGeneration(generation)) return;
     const target: StageDto = verdict.targetStage;
     const destination: TaskLaunchDestination = {
       slug: target.slug,
@@ -232,6 +244,7 @@ export async function runFollowUpPullNext(params: {
       skills,
       agents,
     });
+    if (!isCurrentTargetGeneration(generation)) return;
     // THE RESERVATION IS RELEASED WHEN THE LAUNCH STARTED NOTHING.
     //
     // `launchTaskSession` RESOLVES with `{ sessionId: null }` when another launch holds
@@ -253,6 +266,7 @@ export async function runFollowUpPullNext(params: {
         );
     }
   } catch (err) {
+    if (!isCurrentTargetGeneration(generation)) return;
     const msg = err instanceof Error ? err.message : String(err);
     useSessions
       .getState()

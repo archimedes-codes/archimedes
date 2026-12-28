@@ -35,6 +35,10 @@ import {
 } from "../lib/workflowFile";
 import { useTasks } from "./tasks";
 import { useWorkflowGraph } from "./workflowGraph";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+} from "./targetGeneration";
 
 export interface DiscoveredWorkflowFile {
   slug: string;
@@ -156,11 +160,13 @@ export const useWorkflows = create<WorkflowsState>((set, get) => ({
   },
 
   loadFileWorkflows: async (spacePath) => {
+    const generation = currentTargetGeneration();
     set((s) => ({
       loadingFilesBySpace: { ...s.loadingFilesBySpace, [spacePath]: true },
     }));
     try {
       const entries = await listWorkflowFiles(spacePath);
+      if (!isCurrentTargetGeneration(generation)) return [];
       const discovered: DiscoveredWorkflowFile[] = [];
       for (const entry of entries) {
         const parsed = parseWorkflowDocument(entry.content);
@@ -179,6 +185,7 @@ export const useWorkflows = create<WorkflowsState>((set, get) => ({
       }));
       return discovered;
     } catch {
+      if (!isCurrentTargetGeneration(generation)) return [];
       set((s) => ({
         loadingFilesBySpace: { ...s.loadingFilesBySpace, [spacePath]: false },
       }));
@@ -187,6 +194,7 @@ export const useWorkflows = create<WorkflowsState>((set, get) => ({
   },
 
   saveWorkflowToDisk: async ({ spacePath, scope, name, document }) => {
+    const generation = currentTargetGeneration();
     const trimmed = name.trim() || document.name || "Untitled Workflow";
     const slug = normalizeWorkflowSlug(trimmed) || "workflow";
     const normalizedDoc: WorkflowDocument = { ...document, name: trimmed };
@@ -202,6 +210,7 @@ export const useWorkflows = create<WorkflowsState>((set, get) => ({
       path: saved.path,
       document: normalizedDoc,
     };
+    if (!isCurrentTargetGeneration(generation)) return discovered;
     set((s) => {
       const existing = s.fileWorkflowsBySpace[spacePath] ?? [];
       const filtered = existing.filter(
@@ -219,7 +228,9 @@ export const useWorkflows = create<WorkflowsState>((set, get) => ({
   },
 
   deleteWorkflowFromDisk: async ({ spacePath, scope, slug }) => {
+    const generation = currentTargetGeneration();
     await deleteWorkflowFile({ spacePath, scope, slug });
+    if (!isCurrentTargetGeneration(generation)) return;
     set((s) => {
       const existing = s.fileWorkflowsBySpace[spacePath] ?? [];
       return {
@@ -298,6 +309,7 @@ export async function applyWorkflowToSpace(
   if (document.nodes.length === 0) {
     throw new Error("Cannot apply an empty workflow.");
   }
+  const generation = currentTargetGeneration();
 
   const currentColumns: StageWithTasks[] = await getBoard(spacePath);
   const existingBySlug = new Map(
@@ -509,9 +521,13 @@ export async function applyWorkflowToSpace(
     document.settings.autoMaxSteps,
     document.settings.autoCeilingUsd,
   );
-  await useTasks.getState().load(spacePath);
-  await useWorkflowGraph.getState().load(spacePath).catch(() => null);
-  useWorkflows.getState().bumpAppliedVersion();
+  if (isCurrentTargetGeneration(generation)) {
+    await useTasks.getState().load(spacePath);
+    await useWorkflowGraph.getState().load(spacePath).catch(() => null);
+    if (isCurrentTargetGeneration(generation)) {
+      useWorkflows.getState().bumpAppliedVersion();
+    }
+  }
 
   return {
     createdCount,

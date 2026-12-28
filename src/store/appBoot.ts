@@ -6,6 +6,10 @@ import {
 } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
 import { useSessions } from "./sessions";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+} from "./targetGeneration";
 
 // A boot read can outlive the target it was started for. The generation is
 // module-scoped deliberately: resetting the Zustand store cannot reach it, and
@@ -90,6 +94,7 @@ export const useAppBoot = create<AppBootState>((set) => ({
 
   retryBoot: async () => {
     const generation = ++bootGeneration;
+    const targetGeneration = currentTargetGeneration();
     // Cleared at the TOP of every run, not only on success, and that is the
     // reason this is not `set({ error: null })` in the success path alone: a
     // second failure with the SAME message would otherwise leave the store
@@ -110,7 +115,12 @@ export const useAppBoot = create<AppBootState>((set) => ({
       ]);
       // A switch may have reset the stores while these reads were in flight.
       // Do not let that older target's response reseed the new target.
-      if (generation !== bootGeneration) return null;
+      if (
+        generation !== bootGeneration ||
+        !isCurrentTargetGeneration(targetGeneration)
+      ) {
+        return null;
+      }
       // BEFORE setSpaces: setSpaces runs autoSelectActive, which decides the
       // Landing Session from these maps (ADR 0075). The three calls above have
       // already settled, so this ordering costs nothing and is the whole
@@ -127,7 +137,12 @@ export const useAppBoot = create<AppBootState>((set) => ({
     } catch (err) {
       // A superseded read has no business publishing an error for the new
       // target either; its caller may already have replaced that target.
-      if (generation !== bootGeneration) return null;
+      if (
+        generation !== bootGeneration ||
+        !isCurrentTargetGeneration(targetGeneration)
+      ) {
+        return null;
+      }
       // Captured, never rethrown — the `sessions.ts` command-failure pattern and
       // `tasks.ts`'s board read both do this: an action that throws out of a mount
       // `useEffect` produces an unhandled rejection instead of an error line. The

@@ -16,14 +16,19 @@ import { resetTaskLaunchInFlight } from "./taskLaunch";
 import { useInteractive } from "./interactive";
 import { useSessions } from "./sessions";
 import { useTasks } from "./tasks";
+import { useWorkflowGraph } from "./workflowGraph";
 import { resetStores } from "../test/resetStores";
 import {
   getTask,
+  getWorkflowGraph,
   listAgentDefinitionsForSpace,
   listSkills,
   moveTask,
+  recordWorkflowLoopFailure,
+  releaseWorkflowLoopPick,
   sendPrompt,
   startTaskSession,
+  stepWorkflowLoop,
   taskNumbers,
   workflowAdvanceAdvice,
   workflowRunClose,
@@ -123,6 +128,10 @@ vi.mock("../lib/tauri", async () => {
     // read as "this path still steps".
     workflowAdvanceAdvice: vi.fn(),
     workflowRunClose: vi.fn().mockResolvedValue(undefined),
+    getWorkflowGraph: vi.fn().mockResolvedValue({ actions: [], edges: [], activeLoop: null }),
+    stepWorkflowLoop: vi.fn(),
+    releaseWorkflowLoopPick: vi.fn().mockResolvedValue(undefined),
+    recordWorkflowLoopFailure: vi.fn().mockResolvedValue(undefined),
   };
 });
 
@@ -264,6 +273,11 @@ function settle(over: Partial<WorkflowSettle> = {}): WorkflowSettle {
     launchedSlug: "research",
     costBeforeTurnUsd: null,
     launch: realLaunch(taskRow()),
+    launchPulledTask: (sp, pulledTask, dest, cats) =>
+      launchTaskSession(sp, pulledTask, dest, cats, {
+        select: false,
+        sessionMode: "new",
+      }),
   };
   return { ...base, ...over };
 }
@@ -378,6 +392,7 @@ beforeEach(() => {
   sessionsAsked = new Set<string>();
   resetStores();
   useTasks.getState().reset();
+  useWorkflowGraph.setState(useWorkflowGraph.getInitialState(), true);
   resetTaskLaunchInFlight();
   vi.clearAllMocks();
   useSessions.setState({ sessions: [], historySessions: [], archivedSessions: [] });
@@ -1601,5 +1616,78 @@ describe("the auto-advance chain — the settle door refuses an advice it cannot
     } finally {
       consoleError.mockRestore();
     }
+  });
+});
+
+describe("workflowChain — acyclic pull-next injection", () => {
+  it("keeps zero runtime imports from ./taskLaunch", async () => {
+    const NODE_FS = "node:" + "fs";
+    const { readFileSync } = (await import(NODE_FS)) as {
+      readFileSync: (path: string, encoding: string) => string;
+    };
+    const src = readFileSync("src/store/workflowChain.ts", "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .split("\n")
+      .filter((line) => !/^\s*\/\//.test(line))
+      .join("\n");
+    const runtimeTaskLaunchImports = [
+      ...src.matchAll(/^\s*import\b([^;'"]*?)\bfrom\s*["']\.\/taskLaunch["']/gm),
+    ].filter((m) => !m[1]!.trim().startsWith("type "));
+    expect(runtimeTaskLaunchImports).toEqual([]);
+  });
+
+  it("invokes settle.launchPulledTask on a direct action-only followUpActionId settle", async () => {
+    const pulled = taskRow({ id: "tsk_2", number: 4, title: "Next card", stageSlug: "backlog" });
+    const targetStage = stage("implement", { label: "Implement", skill: "implement" });
+    const activeLoop = {
+      id: "run_1",
+      spacePath: SPACE,
+      actionId: "act_pull",
+      startedAt: 1,
+      finishedAt: null,
+      tasksCompleted: 1,
+      consecutiveFailures: 0,
+      totalSteps: 1,
+      totalCostUsd: null,
+      stopReason: null,
+    };
+    const graph = { actions: [], edges: [], activeLoop };
+    useWorkflowGraph.setState({ graphBySpace: { [SPACE]: graph } });
+    vi.mocked(getWorkflowGraph).mockResolvedValue(graph);
+    vi.mocked(stepWorkflowLoop).mockResolvedValue({
+      pull: true,
+      task: pulled,
+      targetStage,
+      loopRun: activeLoop,
+      stopReason: null,
+    });
+    vi.mocked(listSkills).mockResolvedValue([skill("implement")]);
+    vi.mocked(listAgentDefinitionsForSpace).mockResolvedValue([]);
+    answerWith(advice({ destination: null, followUpActionId: "act_pull" }));
+    const launchPulledTask = vi.fn(async () => ({ sessionId: "sess_pulled", note: null }));
+
+    await advanceWorkflowChainOnSettle(settle({ launchPulledTask }));
+    await vi.waitFor(() => expect(launchPulledTask).toHaveBeenCalledTimes(1));
+    expect(launchPulledTask).toHaveBeenCalledWith(
+      SPACE,
+      pulled,
+      expect.objectContaining({ slug: "implement", onEnterSkill: "implement" }),
+      { skills: [skill("implement")], agents: [] },
+    );
+    expect(workflowRunClose).toHaveBeenCalledWith("tsk_1", "manual");
+  });
+
+  it("forwards followUpActionId into settle.launch when destination and follow-up are both set", async () => {
+    answerWith(advice({ followUpActionId: "act_pull" }));
+    const launch = vi.fn(async () => ({ sessionId: "sess_next", note: null }));
+
+    await advanceWorkflowChainOnSettle(settle({ launch }));
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(1));
+    expect(launch).toHaveBeenCalledWith(
+      expect.objectContaining({ slug: "implement" }),
+      expect.objectContaining({ followUpActionId: "act_pull" }),
+    );
+    expect(recordWorkflowLoopFailure).not.toHaveBeenCalled();
+    expect(releaseWorkflowLoopPick).not.toHaveBeenCalled();
   });
 });

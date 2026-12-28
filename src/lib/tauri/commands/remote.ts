@@ -104,16 +104,10 @@ export async function remoteGetActiveTarget(): Promise<ActiveTargetInfo> {
  *  The Rust command looks the target up in the discovery results, dials its
  *  LAN addresses in preference order, and flips the ActiveTarget state to
  *  Remote on success; every proxied command then forwards to the target.
- *  `lanAddr` is the preferred candidate the caller picked (the first reachable
- *  entry of the summary's `lanAddrs`), and Rust re-resolves the full ordered
- *  candidate list itself — the arg is the caller's intent, not a dial override.
  *  A rejection is the `RemoteError` envelope (`{kind: "remote", message}`), so
  *  the caller catches it and surfaces `describeIpcError(err)`. */
-export async function remoteConnect(
-  deviceId: string,
-  lanAddr: string,
-): Promise<void> {
-  return invoke("remote_connect", { deviceId, lanAddr });
+export async function remoteConnect(deviceId: string): Promise<void> {
+  return invoke("remote_connect", { deviceId });
 }
 
 

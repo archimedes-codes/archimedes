@@ -3,7 +3,11 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 import { invoke } from "@tauri-apps/api/core";
-import { listRemoteTaskSessions, type RemoteTaskSession } from "../tauri";
+import {
+  listRemoteTaskSessions,
+  remoteConnect,
+  type RemoteTaskSession,
+} from "../tauri";
 
 const mockedInvoke = vi.mocked(invoke);
 
@@ -23,6 +27,17 @@ describe("remote Task session list wrapper", () => {
     await expect(listRemoteTaskSessions("/w/alpha")).resolves.toEqual([session]);
     expect(mockedInvoke).toHaveBeenCalledWith("list_remote_task_sessions", {
       spacePath: "/w/alpha",
+    });
+  });
+});
+
+describe("remoteConnect wrapper", () => {
+  it("invokes remote_connect with only deviceId and no lanAddr", async () => {
+    mockedInvoke.mockClear();
+    mockedInvoke.mockResolvedValueOnce(undefined);
+    await expect(remoteConnect("dev-1")).resolves.toBeUndefined();
+    expect(mockedInvoke).toHaveBeenCalledWith("remote_connect", {
+      deviceId: "dev-1",
     });
   });
 });

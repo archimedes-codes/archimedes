@@ -118,4 +118,35 @@ describe("target-scoped session IPC", () => {
       loadHistoryForTarget("s1", undefined, generation),
     ).resolves.toEqual(page);
   });
+
+  it("does not clear a new target's loadingMore when a resumed history reload resolves late", async () => {
+    const historyDef = deferred<typeof page>();
+    vi.mocked(resumeSession).mockResolvedValue(session);
+    vi.mocked(loadHistory).mockReturnValue(historyDef.promise);
+    useSessions.setState({
+      sessions: [],
+      historySessions: [session],
+      archivedSessions: [],
+      activeSessionId: "s1",
+    });
+
+    await useSessions.getState().resumeSession("s1");
+    nextTargetGeneration();
+    useSessions.setState({
+      activeSessionId: "s1",
+      history: {
+        s1: {
+          oldestRowId: null,
+          hasMore: false,
+          loadingMore: true,
+          generation: 1,
+          epoch: 1,
+        },
+      },
+    });
+
+    historyDef.resolve(page);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(useSessions.getState().history["s1"]?.loadingMore).toBe(true);
+  });
 });

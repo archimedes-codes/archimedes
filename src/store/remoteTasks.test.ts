@@ -6,6 +6,10 @@ vi.mock("../lib/tauri", () => ({
 
 import { dispatchTaskToRemote } from "../lib/tauri";
 import { resetRemoteTasks, useRemoteTasks } from "./remoteTasks";
+import {
+  nextTargetGeneration,
+  resetTargetGenerationForTests,
+} from "./targetGeneration";
 import { useTasks } from "./tasks";
 
 const row = {
@@ -29,6 +33,7 @@ const target = {
 
 describe("remote task dispatch store", () => {
   beforeEach(() => {
+    resetTargetGenerationForTests();
     resetRemoteTasks();
     useTasks.setState(useTasks.getInitialState(), true);
     vi.mocked(dispatchTaskToRemote).mockReset();
@@ -112,7 +117,7 @@ describe("remote task dispatch store", () => {
     ).toEqual(["arch_second"]);
   });
 
-  it("adopts a returned row after a target switch bumps the UI epoch", async () => {
+  it("resolves for its caller while writing nothing to stores after a target switch", async () => {
     let finishDispatch!: (value: typeof row) => void;
     vi.mocked(dispatchTaskToRemote).mockReturnValueOnce(
       new Promise<typeof row>((resolve) => {
@@ -123,13 +128,49 @@ describe("remote task dispatch store", () => {
     const pending = useRemoteTasks
       .getState()
       .dispatch("/w/alpha", "tsk_1", target, "research", "prompt");
+    nextTargetGeneration();
     resetRemoteTasks();
     useTasks.setState({ remoteSessionsBySpace: {}, remoteSessionOverridesBySpace: {} });
     finishDispatch(row);
 
     await expect(pending).resolves.toEqual(row);
-    expect(useTasks.getState().remoteSessionsBySpace["/w/alpha"]).toEqual([row]);
-    expect(useTasks.getState().remoteSessionOverridesBySpace["/w/alpha"]).toEqual([row]);
+    expect(useTasks.getState().remoteSessionsBySpace).toEqual({});
+    expect(useTasks.getState().remoteSessionOverridesBySpace).toEqual({});
+    expect(useRemoteTasks.getState().error).toBeNull();
+    expect(useRemoteTasks.getState().dispatchingTaskId).toBeNull();
+  });
+
+  it("still rejects with structured failure for its caller while writing no store error after a target switch", async () => {
+    let failDispatch!: (reason: unknown) => void;
+    vi.mocked(dispatchTaskToRemote).mockReturnValueOnce(
+      new Promise<typeof row>((_resolve, reject) => {
+        failDispatch = reject;
+      }),
+    );
+
+    const pending = useRemoteTasks
+      .getState()
+      .dispatch("/w/alpha", "tsk_1", target, "research", "prompt");
+    nextTargetGeneration();
+    resetRemoteTasks();
+    failDispatch({
+      kind: "remote_space_unmapped",
+      message: "This Space is not linked on the target machine.",
+    });
+
+    const rejection = await pending.then(
+      () => {
+        throw new Error("expected dispatch to reject");
+      },
+      (error: unknown) => error,
+    );
+
+    expect(rejection).toBeInstanceOf(Error);
+    expect(rejection).toMatchObject({
+      kind: "remote_space_unmapped",
+      deviceId: "device-b",
+      deviceName: "PC B",
+    });
     expect(useRemoteTasks.getState().error).toBeNull();
     expect(useRemoteTasks.getState().dispatchingTaskId).toBeNull();
   });

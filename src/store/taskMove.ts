@@ -7,6 +7,10 @@ import {
 import { describeIpcError } from "../lib/ipcError";
 import { useInteractive } from "./interactive";
 import { useSessions } from "./sessions";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+} from "./targetGeneration";
 
 /**
  * The **cross-column move** — the one verb that changes which column a card lives in.
@@ -200,14 +204,17 @@ let archivedRefreshEpoch = 0;
  *
  * `true` is load-bearing: `list_sessions` WITHOUT it omits archived rows entirely and
  * the section this exists to fill would be repainted EMPTY. */
-function refreshArchivedRows(): void {
+function refreshArchivedRows(generation = currentTargetGeneration()): void {
   archivedRefreshEpoch += 1;
   const ticket = archivedRefreshEpoch;
   void listSessions(true)
     .then((rows) => {
-      // A newer refresh has been dispatched since: its snapshot is at least as new as
-      // this one, so THIS reply is the stale half and it never reaches the store.
-      if (ticket !== archivedRefreshEpoch) return;
+      if (
+        ticket !== archivedRefreshEpoch ||
+        !isCurrentTargetGeneration(generation)
+      ) {
+        return;
+      }
       useSessions.getState().mergeArchivedRows(rows);
     })
     .catch((err) => {
@@ -321,50 +328,30 @@ export async function moveTaskVerb(
     error: null,
   }));
 
+  const generation = currentTargetGeneration();
   try {
     const outcome = await moveTaskCommand(spacePath, taskId, toStageSlug);
-    // `boostNote` is a WARNING, not a failure — the card moved. Rendering it is
-    // spec §5's caveat 2 made visible: a `compact` column with no live Session
-    // compacts NOTHING, and a drag that looked perfect while quietly skipping
-    // its side effect is this repo's documented silent-green shape.
+    if (!isCurrentTargetGeneration(generation)) return null;
     if (outcome.boostNote) {
       set((state) => ({
         boostNotes: { ...state.boostNotes, [spacePath]: outcome.boostNote! },
       }));
     }
-    // `boostError` is the boost's FAILURE and the move's SUCCESS at once: the card
-    // moved, the side effect the column promised could not be requested. Held in its
-    // OWN map so the component gives it the failure ink and role rather than the
-    // advice band's — the two fields answer different questions and must not arrive in
-    // one sentence. Captured, never thrown: a failed boost must not revert a paint the
-    // database agrees with, and must not answer `null` (the chain reads that as
-    // `launch_refused` on a move that happened).
     if (outcome.boostError) {
       set((state) => ({
         boostErrors: { ...state.boostErrors, [spacePath]: outcome.boostError! },
       }));
     }
-    // The cascade's other half: the DB flagged the card's Sessions and closed the live
-    // ones, and only this read tells the sidebar. See `refreshArchivedRows` for why it
-    // is safe here and why it is not awaited.
-    if (outcome.archived) refreshArchivedRows();
-    // Moving a card to a new stage invalidates any `mark_done` bell earned on
-    // the stage it just left (matching `Db::get_board`'s stage-scoped fold).
+    if (outcome.archived) refreshArchivedRows(generation);
     useInteractive.getState().clearCardReady(spacePath, taskId);
     return toStageSlug;
   } catch (err) {
-    // Restore the slice this action replaced — do NOT refetch. `get_board` seeds
-    // stage rows on read, so a refetch is a WIDER mutation than the one being
-    // undone, and the rejected command wrote nothing (one transaction).
+    console.error(`Failed to move task ${taskId} to ${toStageSlug}:`, err);
+    if (!isCurrentTargetGeneration(generation)) return null;
     set((state) => ({
       boardsBySpace: { ...state.boardsBySpace, [spacePath]: previous },
       error: describeIpcError(err),
     }));
-    console.error(`Failed to move task ${taskId} to ${toStageSlug}:`, err);
-    // THE SWALLOWED REFUSAL, RETURNED. The paint is back to `previous`, so the honest
-    // answer is the column the card is in AFTER the revert — read from the restored
-    // slice rather than asserted from `from.stage.slug`, so the answer and the state a
-    // caller can observe cannot diverge.
     const reverted = get().boardsBySpace[spacePath];
     const landedIn = reverted?.find((c) => c.tasks.some((t) => t.task.id === taskId));
     return landedIn?.stage.slug ?? null;
@@ -401,15 +388,11 @@ async function moveWithoutBoard(
   taskId: string,
   toStageSlug: string,
 ): Promise<string | null> {
+  const generation = currentTargetGeneration();
   try {
     const outcome = await moveTaskCommand(spacePath, taskId, toStageSlug);
-    // The cascade's other half, on the arm a chain into the Archive runs on. A
-    // refresh bolted to the loaded arm alone would leave every CHAINED archive with a
-    // stale sidebar — the half of the feature a person is most likely to notice — so
-    // both arms call the one helper. See `refreshArchivedRows` for the safety argument.
-    if (outcome.archived) refreshArchivedRows();
-    // Moving a card to a new stage invalidates any `mark_done` bell earned on
-    // the stage it just left (matching `Db::get_board`'s stage-scoped fold).
+    if (!isCurrentTargetGeneration(generation)) return null;
+    if (outcome.archived) refreshArchivedRows(generation);
     useInteractive.getState().clearCardReady(spacePath, taskId);
     return toStageSlug;
   } catch (err) {

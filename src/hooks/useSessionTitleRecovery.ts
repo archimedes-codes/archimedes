@@ -1,6 +1,10 @@
 import { useEffect } from "react";
 import { listSessions } from "../lib/tauri";
 import { useSessions } from "../store/sessions";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+} from "../store/targetGeneration";
 
 /**
  * Title recovery (#143) — the pull that backstops the push.
@@ -56,15 +60,19 @@ import { useSessions } from "../store/sessions";
  * issue two overlapping reads. Reset in a `finally` so a rejection cannot stick
  * it for the rest of the app run.
  */
-let inFlight = false;
+let inFlightGeneration: number | null = null;
 
 export function useSessionTitleRecovery(): void {
   useEffect(() => {
     const refresh = (): void => {
-      if (inFlight) return;
-      inFlight = true;
+      const generation = currentTargetGeneration();
+      if (inFlightGeneration === generation) return;
+      inFlightGeneration = generation;
       listSessions(true)
-        .then((rows) => useSessions.getState().mergeRefreshedSessionRows(rows))
+        .then((rows) => {
+          if (!isCurrentTargetGeneration(generation)) return;
+          useSessions.getState().mergeRefreshedSessionRows(rows);
+        })
         .catch((err) =>
           // A failed recovery is invisible: the label simply stays as it was.
           // Log it (a silent catch would hide a broken IPC from a supporter's
@@ -72,7 +80,9 @@ export function useSessionTitleRecovery(): void {
           console.error("session title recovery failed:", err),
         )
         .finally(() => {
-          inFlight = false;
+          if (inFlightGeneration === generation) {
+            inFlightGeneration = null;
+          }
         });
     };
 

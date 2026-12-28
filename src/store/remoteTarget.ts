@@ -8,7 +8,7 @@ import {
   type RemoteTargetSummary,
 } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
-import { useSessions } from "./sessions";
+import { resetSessionAsyncState, useSessions } from "./sessions";
 import { usePermissions } from "./permissions";
 import { useInteractive, raiseReadyFence } from "./interactive";
 import { useSubagents } from "./subagents";
@@ -18,12 +18,12 @@ import { useUnseenFinished } from "./unseenFinished";
 import { useDrafts } from "./drafts";
 import { useTasks } from "./tasks";
 import { useWorkflows } from "./workflows";
-import { useWorkflowGraph } from "./workflowGraph";
+import { resetWorkflowGraphAsyncState, useWorkflowGraph } from "./workflowGraph";
 import { useTaskAssistant } from "./taskAssistant";
-import { useChat } from "./chat";
+import { resetChatAsyncState, useChat } from "./chat";
 import { useChatMemories } from "./chatMemories";
-import { useScratchpad } from "./scratchpad";
-import { useModelCatalog } from "./modelCatalog";
+import { resetScratchpadAsyncState, useScratchpad } from "./scratchpad";
+import { resetModelCatalogAsyncState, useModelCatalog } from "./modelCatalog";
 import { useAppBoot, invalidateAppBoot } from "./appBoot";
 import { resetRemoteTasks, useRemoteTasks } from "./remoteTasks";
 import { resetTaskLaunchInFlight } from "./taskLaunch";
@@ -178,16 +178,34 @@ const TARGET_SCOPED_STORES: readonly StoreApi<unknown>[] = [
  *     are refused by the backend, so the stores stay reset instead of issuing
  *     knowingly invalid reads.
  */
-async function resetTargetScopedStores(): Promise<boolean | null> {
+/** Clear every target-scoped Zustand store AND every module-level async
+ *  registry/epoch so pre-switch continuations cannot leak into the new target. */
+function clearTargetScopedState(): void {
   invalidateAppBoot();
   resetTaskLaunchInFlight();
   resetRemoteTasks();
+  resetSessionAsyncState();
+  resetModelCatalogAsyncState();
+  resetWorkflowGraphAsyncState();
+  resetChatAsyncState();
+  resetScratchpadAsyncState();
   raiseReadyFence();
+  useTasks.getState().reset();
   for (const store of TARGET_SCOPED_STORES) {
     store.setState(store.getInitialState(), true);
   }
+}
+
+async function resetTargetScopedStores(
+  generation: number,
+): Promise<boolean | null> {
+  clearTargetScopedState();
   const booted = await useAppBoot.getState().retryBoot();
-  if (useRemoteTarget.getState().activeTarget.kind === "local") {
+  if (
+    booted !== null &&
+    isCurrentTargetGeneration(generation) &&
+    useRemoteTarget.getState().activeTarget.kind === "local"
+  ) {
     void useSessions.getState().refreshTaskNumbers();
     void useModelCatalog.getState().loadModels();
   }
@@ -279,13 +297,7 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
     // target-scoped stores here so the old target's rows cannot paint while
     // that fetch is in flight; do not persist Rust's state ourselves.
     if (activeTarget.kind === "remote" || changed) {
-      invalidateAppBoot();
-      resetTaskLaunchInFlight();
-      resetRemoteTasks();
-      raiseReadyFence();
-      for (const store of TARGET_SCOPED_STORES) {
-        store.setState(store.getInitialState(), true);
-      }
+      clearTargetScopedState();
     }
     return generation;
   },
@@ -316,11 +328,7 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
       error: null,
     });
     try {
-      // The preferred LAN candidate: the first address the summary carries.
-      // Rust re-resolves the full ordered candidate list itself, so an empty
-      // `lanAddrs` is passed as an empty string and the dial still runs.
-      const lanAddr = target.lanAddrs[0] ?? "";
-      await remoteConnect(target.deviceId, lanAddr);
+      await remoteConnect(target.deviceId);
       if (!isCurrentTargetGeneration(generation)) return;
       set({
         activeTarget: {
@@ -329,7 +337,7 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
           name: target.name,
         },
       });
-      const booted = await resetTargetScopedStores();
+      const booted = await resetTargetScopedStores(generation);
       if (!isCurrentTargetGeneration(generation) || booted === null) return;
       if (!booted) {
         throw new Error(useAppBoot.getState().error ?? "failed to load target data");
@@ -394,6 +402,7 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
         return false;
       }
     }
+    const postSwitchGeneration = currentTargetGeneration();
     const sessions = useSessions.getState();
     const known = [
       ...sessions.sessions,
@@ -401,15 +410,10 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
       ...sessions.archivedSessions,
     ];
     if (!known.some((session) => session.sessionId === sessionId)) {
-      // Capture the target generation and active device BEFORE the async
-      // read. A disconnect or a replacement target selection during the
-      // fetch must NOT let the late result write into the new target's
-      // session store or open a session in the wrong target.
-      const generation = currentTargetGeneration();
       try {
         const rows = await listSessionsCommand(true);
         if (
-          !isCurrentTargetGeneration(generation) ||
+          !isCurrentTargetGeneration(postSwitchGeneration) ||
           targetDeviceId(get().activeTarget) !== deviceId
         ) {
           return false;
@@ -417,7 +421,7 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
         useSessions.getState().setHistorySessions(rows);
       } catch (error) {
         if (
-          !isCurrentTargetGeneration(generation) ||
+          !isCurrentTargetGeneration(postSwitchGeneration) ||
           targetDeviceId(get().activeTarget) !== deviceId
         ) {
           return false;
@@ -426,9 +430,10 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
         return false;
       }
     }
-    // Guard the openSession too: a switch between the fetch and this call
-    // must not open a session in the wrong target.
-    if (targetDeviceId(get().activeTarget) !== deviceId) {
+    if (
+      !isCurrentTargetGeneration(postSwitchGeneration) ||
+      targetDeviceId(get().activeTarget) !== deviceId
+    ) {
       return false;
     }
     useSessions.getState().openSession(sessionId);
@@ -459,7 +464,7 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
       }
       if (!isCurrentTargetGeneration(generation)) return;
       set({ activeTarget: { kind: "local" } });
-      const booted = await resetTargetScopedStores();
+      const booted = await resetTargetScopedStores(generation);
       if (!isCurrentTargetGeneration(generation) || booted === null) return;
       if (!booted) {
         throw new Error(useAppBoot.getState().error ?? "failed to load target data");

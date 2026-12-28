@@ -7,6 +7,10 @@ import {
 } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
 import type { RemoteDispatchFailure } from "../lib/remoteTaskSessions";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+} from "./targetGeneration";
 import { useTasks } from "./tasks";
 
 /** Remote Task dispatch state. The links themselves live in `useTasks`, beside the
@@ -32,6 +36,7 @@ export const useRemoteTasks = create<RemoteTasksState>((set) => ({
   error: null,
 
   dispatch: async (spacePath, taskId, device, stageSlug, prompt) => {
+    const generation = currentTargetGeneration();
     const epoch = ++dispatchEpoch;
     const operation = ++dispatchOperation;
     const selected =
@@ -46,7 +51,10 @@ export const useRemoteTasks = create<RemoteTasksState>((set) => ({
         stageSlug,
         prompt,
       );
-      if (operation === dispatchOperation) {
+      if (
+        operation === dispatchOperation &&
+        isCurrentTargetGeneration(generation)
+      ) {
         useTasks.setState((state) => {
           const current = state.remoteSessionsBySpace[spacePath] ?? [];
           const overrides = state.remoteSessionOverridesBySpace[spacePath] ?? [];
@@ -73,7 +81,7 @@ export const useRemoteTasks = create<RemoteTasksState>((set) => ({
           };
         });
       }
-      if (epoch === dispatchEpoch) {
+      if (epoch === dispatchEpoch && isCurrentTargetGeneration(generation)) {
         set({ dispatchingTaskId: null, error: null });
       }
       return row;
@@ -90,7 +98,7 @@ export const useRemoteTasks = create<RemoteTasksState>((set) => ({
         taskId,
         spacePath,
       });
-      if (epoch === dispatchEpoch) {
+      if (epoch === dispatchEpoch && isCurrentTargetGeneration(generation)) {
         set({ dispatchingTaskId: null, error: rejection });
       }
       throw rejection;
@@ -98,8 +106,9 @@ export const useRemoteTasks = create<RemoteTasksState>((set) => ({
   },
 }));
 
-/** Clear the request epoch when a target switch or test reset replaces this data. */
+/** Clear the request epoch and operation counter when a target switch or test reset replaces this data. */
 export function resetRemoteTasks(): void {
   dispatchEpoch += 1;
+  dispatchOperation += 1;
   useRemoteTasks.setState(useRemoteTasks.getInitialState(), true);
 }
