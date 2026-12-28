@@ -81,7 +81,7 @@ jobs:
     # the full 3-OS suite on standard GitHub-hosted runners (`ubuntu-latest`,
     # `windows-latest`, `macos-latest`). `release.yml` independently builds all
     # shipping platforms on release tags.
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'macos-latest' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
     strategy:
       # One platform's red must not cancel the other two: a Windows-only
       # compile error hiding a macOS-only one costs a second full round-trip
