@@ -138,6 +138,10 @@ async fn preparation_failure_keeps_the_original_incarnation_and_writes_nothing()
         .unwrap();
     db.set_session_execution_dir("session", original.to_str().unwrap())
         .unwrap();
+    let original_stored = db
+        .session_execution_dir("session")
+        .unwrap()
+        .expect("original execution directory stored");
     let original_caps = db.session("session").unwrap().unwrap().capabilities_json;
     let sink: Arc<dyn EventSink> = Arc::new(CaptureSink::default());
     manager
@@ -180,7 +184,7 @@ async fn preparation_failure_keeps_the_original_incarnation_and_writes_nothing()
         db: db.clone(),
         original_capabilities_json: original_caps.clone(),
         original_external_id: Some("original-external".to_string()),
-        original_execution_dir: Some(original.to_string_lossy().to_string()),
+        original_execution_dir: Some(original_stored.clone()),
     };
 
     let error = manager
@@ -202,7 +206,7 @@ async fn preparation_failure_keeps_the_original_incarnation_and_writes_nothing()
     // No cosmetic persistence: the side-table values are the ORIGINAL ones.
     assert_eq!(
         db.session_execution_dir("session").unwrap(),
-        Some(original.to_string_lossy().to_string())
+        Some(original_stored)
     );
     assert_eq!(
         db.session("session").unwrap().unwrap().capabilities_json,
@@ -237,6 +241,10 @@ async fn external_reload_failure_keeps_the_original_incarnation() {
         .unwrap();
     db.set_session_execution_dir("session", original.to_str().unwrap())
         .unwrap();
+    let original_stored = db
+        .session_execution_dir("session")
+        .unwrap()
+        .expect("original execution directory stored");
     let original_caps = db.session("session").unwrap().unwrap().capabilities_json;
     let sink: Arc<dyn EventSink> = Arc::new(CaptureSink::default());
     // Start the original session WITHOUT a resume id so it creates a fresh
@@ -294,7 +302,7 @@ async fn external_reload_failure_keeps_the_original_incarnation() {
         db: db.clone(),
         original_capabilities_json: original_caps.clone(),
         original_external_id: Some(live.external_session_id.clone()),
-        original_execution_dir: Some(original.to_string_lossy().to_string()),
+        original_execution_dir: Some(original_stored.clone()),
     };
 
     let error = manager
@@ -310,7 +318,7 @@ async fn external_reload_failure_keeps_the_original_incarnation() {
     assert_eq!(after.execution_cwd, original);
     assert_eq!(
         db.session_execution_dir("session").unwrap(),
-        Some(original.to_string_lossy().to_string())
+        Some(original_stored)
     );
     manager.close("session").await;
 }
@@ -341,6 +349,10 @@ async fn commit_failure_restores_persisted_and_live_acp_state() {
         .unwrap();
     db.set_session_execution_dir("session", original.to_str().unwrap())
         .unwrap();
+    let original_stored = db
+        .session_execution_dir("session")
+        .unwrap()
+        .expect("original execution directory stored");
     let original_caps = db.session("session").unwrap().unwrap().capabilities_json;
     let sink: Arc<dyn EventSink> = Arc::new(CaptureSink::default());
     manager
@@ -372,7 +384,7 @@ async fn commit_failure_restores_persisted_and_live_acp_state() {
         db: db.clone(),
         original_capabilities_json: original_caps.clone(),
         original_external_id: Some("original-external".to_string()),
-        original_execution_dir: Some(original.to_string_lossy().to_string()),
+        original_execution_dir: Some(original_stored.clone()),
     };
 
     let error = manager
@@ -390,7 +402,7 @@ async fn commit_failure_restores_persisted_and_live_acp_state() {
     assert!(error.to_string().contains("injected commit failure"));
     assert_eq!(
         db.session_execution_dir("session").unwrap(),
-        Some(original.to_string_lossy().to_string())
+        Some(original_stored)
     );
     assert_eq!(
         db.session("session").unwrap().unwrap().capabilities_json,

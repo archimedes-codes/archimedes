@@ -66,7 +66,11 @@ async fn a_mapped_change_returns_the_accepted_target_directory_and_emits_once() 
     assert_eq!(stored, accepted.cwd);
     assert_eq!(
         db.session(&session_id).expect("session").expect("row").cwd,
-        directory.path().to_string_lossy()
+        directory
+            .path()
+            .canonicalize()
+            .expect("canonical ACP directory")
+            .to_string_lossy()
     );
     assert_eq!(
         db.take_dirty_snapshot().expect("dirty set"),
