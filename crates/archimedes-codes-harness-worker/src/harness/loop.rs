@@ -56,7 +56,8 @@ use archimedes_codes_harness_core::todo::TodoStore;
 use archimedes_codes_harness_mcp::{McpManager, OpenRequester};
 
 pub(crate) use crate::harness::turn_primitives::{
-    CompactionRan, CompactionTrigger, TurnControl, MAX_IDENTICAL_REFUSAL_RUNS,
+    next_refusal_run_count, plan_compaction_end, replace_leading_system_message, CompactionRan,
+    CompactionTrigger, TurnControl, MAX_IDENTICAL_REFUSAL_RUNS,
 };
 pub use crate::harness::turn_primitives::{Prompt, PromptTurn};
 
@@ -1324,28 +1325,8 @@ impl AgentLoop {
         // clobber it, so the method treats such a head as "no replaceable
         // system prompt": unchanged (the early return below) AND unreplaceable
         // (the replace arm's guard), making it a no-op for a summary.
-        let replaceable_head = matches!(self.messages.first(), Some(m)
-            if matches!(m.role, ChatRole::System) && !compact::is_compaction_summary(m));
-        let unchanged = match self.messages.first() {
-            Some(ChatMessage {
-                role: ChatRole::System,
-                content: MessageContent::Text(existing),
-                ..
-            }) if replaceable_head => existing == &text,
-            _ => false,
-        };
-        if unchanged {
+        if !replace_leading_system_message(&mut self.messages, text) {
             return;
-        }
-        match self.messages.first_mut() {
-            Some(m) if matches!(m.role, ChatRole::System) && !compact::is_compaction_summary(m) => {
-                m.content = MessageContent::Text(text);
-            }
-            // No replaceable leading system prompt: an empty transcript, a
-            // session that never had one, or a compaction summary at index 0
-            // (conversation state — the pushed prompt must not clobber it).
-            // Nothing is replaced and nothing is created.
-            _ => return,
         }
         self.compactor.reestimate(&self.messages);
         self.last_context_tokens = self.compactor.context_tokens();
@@ -2014,12 +1995,11 @@ impl AgentLoop {
             // alternates between two bad calls is never counted by this one at
             // all — and nothing else in the engine bounds it.
             let signature = turn::batch_signature(&tool_calls, &refused);
-            state.identical_refusal_runs = if signature.is_some() && signature == previous_signature
-            {
-                state.identical_refusal_runs + 1
-            } else {
-                0
-            };
+            state.identical_refusal_runs = next_refusal_run_count(
+                previous_signature.as_deref(),
+                signature.as_deref(),
+                state.identical_refusal_runs,
+            );
             previous_signature = signature;
             state.turn_tool_results.extend(batch_results);
             state.message_started = false;
@@ -2071,16 +2051,6 @@ impl AgentLoop {
         turn: &CancellationToken,
     ) -> CompactionRan {
         self.emit(RpcEvent::compaction_start { reason });
-        let mut aborted = false;
-        let mut error_message: Option<String> = None;
-        // The compaction's own output (pi's `CompactionResult` shape), shown on
-        // the transcript card. `None` unless the summary was actually produced.
-        let mut result: Option<Value> = None;
-        // The overflow recovery's outcome needs a DIFFERENT message from the
-        // transient ones (below): only the user can act on a window too small.
-        let overflow = reason == CompactionReason::Overflow;
-        // What actually happened (the return value — see above).
-        let mut ran = CompactionRan::Skipped;
         // The keep-recent budget comes from the COMPACTOR (its config copy +
         // THIS model's window), not from `catalog.compaction` directly: the
         // catalog budget is catalog-wide while the window is per-model, and an
@@ -2098,83 +2068,15 @@ impl AgentLoop {
             instructions,
             compactor: &mut self.compactor,
         };
-        match compact::run_compaction(&mut ctx, &mut self.messages, turn).await {
-            compact::CompactionOutcome::Skipped => {
-                // (ADR 0045) An overflow that found NOTHING old enough to
-                // summarize is a dead end the user can act on (only a bigger
-                // window fixes it), so the ONE `compaction_end` carries that
-                // sentence instead of leaving the caller to invent a second
-                // event. `aborted` stays `false` — a `Skipped` compaction is
-                // not an abort, nothing failed.
-                if overflow {
-                    error_message = Some(
-                        "Context overflow: not enough older context to compact — try a larger-context model."
-                            .to_string(),
-                    );
-                }
-            }
-            compact::CompactionOutcome::Compacted {
-                context_tokens,
-                summary,
-                cost,
-            } => {
-                ran = CompactionRan::Compacted;
-                // The summary is the compaction's OUTPUT — the one thing worth
-                // reading and, until issue #90, visible only to the model. It
-                // rides `result` (pi's `CompactionResult` carries a `summary`
-                // field for the same reason) so `normalize` can render it as the
-                // card's body.
-                result = Some(json!({ "summary": summary }));
-                // The re-estimate is the post-compaction BASELINE (the
-                // `context_usage_update` frame — the percentage drops
-                // after the compaction instead of staying at the
-                // pre-compaction value).
-                self.last_context_tokens = context_tokens;
-                self.emit_context_usage();
-                // Issue #106: the summary call's own provider figure reaches
-                // the cost channel through the SAME emitter the turn's `Usage`
-                // arm uses — one frame, keyed to `self.session_id` by the
-                // emitter. Since Fulcrum T2 the emitter ADDS this figure to the
-                // session accumulator and frames the new TOTAL, so the
-                // summariser's money joins the turn figures it followed instead
-                // of standing alone. A `None` cost adds nothing and emits nothing
-                // (the emitter's own gate), never a phantom `$0.00`. Emitted
-                // HERE, inside the arm, so no other outcome can carry it and no
-                // early exit can skip it.
-                self.emit_cost_update(cost);
-            }
-            compact::CompactionOutcome::Failed { error } => {
-                ran = CompactionRan::Failed;
-                aborted = true;
-                // An overflow's failure says what it cost — the transcript was
-                // left AS-IS — without claiming the turn is over: the caller
-                // re-issues the request (issue #90), because a failed SUMMARY
-                // says nothing about whether the turn's own request fits.
-                error_message = Some(if overflow {
-                    format!(
-                        "Context overflow: the summary call failed ({error}) — the transcript was left unchanged."
-                    )
-                } else {
-                    error
-                });
-            }
+        let outcome = compact::run_compaction(&mut ctx, &mut self.messages, turn).await;
+        let plan = plan_compaction_end(reason, will_retry, outcome);
+        if let Some(context_tokens) = plan.context_tokens {
+            self.last_context_tokens = context_tokens;
+            self.emit_context_usage();
+            self.emit_cost_update(plan.cost);
         }
-        // `will_retry` is the promise that the turn continues on the other side
-        // of this compaction, so it is RECONCILED with what the caller is about
-        // to do rather than echoed from the trigger: the one overflow outcome
-        // that settles the turn is `Skipped` (the kept tail alone is over the
-        // window, so a second request cannot succeed — ADR 0045's "no doomed
-        // second request"). Pre-fix this line carried the trigger's `true`
-        // straight through to a dead turn.
-        let will_retry = will_retry && !(overflow && ran == CompactionRan::Skipped);
-        self.emit(RpcEvent::compaction_end {
-            reason,
-            result,
-            aborted,
-            will_retry,
-            error_message,
-        });
-        ran
+        self.emit(plan.event);
+        plan.ran
     }
 
     /// The model request (the `messages` vec + the tool specs + the

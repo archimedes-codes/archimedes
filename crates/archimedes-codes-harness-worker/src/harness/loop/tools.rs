@@ -19,18 +19,6 @@ pub(super) fn cancelled_tool_result() -> ToolResult {
     }
 }
 
-pub(super) fn abandoned_tool_result() -> ToolResult {
-    ToolResult {
-        content: vec![ContentBlock::Text {
-            text: "discarded — the model call that asked for this tool was \
-                   abandoned before it ran"
-                .to_string(),
-        }],
-        details: None,
-        is_error: true,
-    }
-}
-
 pub(super) fn sudo_cancelled_result() -> ToolResult {
     ToolResult {
         content: vec![ContentBlock::Text {
@@ -44,10 +32,6 @@ pub(super) fn sudo_cancelled_result() -> ToolResult {
 impl AgentLoop {
     pub(super) fn cancelled_tool_result() -> ToolResult {
         cancelled_tool_result()
-    }
-
-    pub(super) fn abandoned_tool_result() -> ToolResult {
-        abandoned_tool_result()
     }
 
     pub(super) fn sudo_cancelled_result() -> ToolResult {
