@@ -170,38 +170,6 @@ const isDuplicateEdge = (
       (outcome === null ? label === null : label === outcome),
   );
 
-/** The nine edge names `mark_done` offers a model, in picker order.
- *
- *  **This list is a MIRROR and it is allowed to drift, so read where it comes from before
- *  changing it:** `src-tauri/src/agent/host_tools/specs.rs`, the `mark_done` `ToolSpec`'s
- *  `parameters.properties.outcome.enum`. Nothing pins the two together on purpose —
- *  `src/lib/ipc/events.test.ts` records at length why a `readFileSync("src-tauri/…")`
- *  source-text grep from a frontend test is a landmine with no detection value, and this
- *  is a frontend file.
- *
- *  Drift here is HARMLESS BY CONSTRUCTION, which is what makes mirroring acceptable:
- *  these are SUGGESTIONS in a picker, not a validator. `next_outcomes` has no `CHECK` and
- *  `set_stage_next` does not validate a label against any list, so a name outside this
- *  array still writes and still routes; and a model that sends a name no edge carries is
- *  not refused either — `advise.rs` falls back to the head and says so, because an
- *  unlabelled board is the ordinary case and an invented name must not stall a chain. So
- *  the worst a stale mirror does is omit a suggestion, never refuse a valid one.
- *
- *  `ready` and `review` are NOT here and both absences are measured, not taste: the
- *  host-tool name ban forbids any name containing `read`, and `review` contains it
- *  (`r-e-v-i-e-w`). `specs.rs` carries the same note for the same reason. */
-export const EDGE_OUTCOME_SUGGESTIONS = [
-  "done",
-  "failed",
-  "error",
-  "success",
-  "blocked",
-  "partial",
-  "finished",
-  "complete",
-  "handoff",
-] as const;
-
 /** This column's edge labels, POSITIONAL to `nextSlugs`, padded to its length.
  *
  *  The ONE owner of the positional read, spelled once for the same reason the rest of

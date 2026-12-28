@@ -17,7 +17,7 @@
  * NO REACT HERE, and no Node: this is in the shipped graph.
  */
 
-import { DEFAULT_PALETTE_ID, PALETTES } from "./palettes";
+import { PALETTES } from "./palettes";
 
 /** The picker's options, in registry order. */
 export const PALETTE_OPTIONS = PALETTES.map((palette) => ({
@@ -27,14 +27,3 @@ export const PALETTE_OPTIONS = PALETTES.map((palette) => ({
 
 /** The values the picker offers, i.e. the vocabulary its membership check uses. */
 export const PALETTE_PICKER_VALUES: string[] = PALETTE_OPTIONS.map((option) => option.value);
-
-/**
- * The trigger's sentinel for "the Default palette".
- *
- * The picker SAVES `null` for the Default palette (so a default install leaves
- * `settings.json` minimal — ADR 0027) but must still RENDER a label for it, and
- * Radix renders nothing for `""`. The sentinel is therefore the Default palette's
- * id, taken from the registry so the sentinel and `paletteFor`'s fallback id
- * cannot drift apart.
- */
-export const PALETTE_SENTINEL = DEFAULT_PALETTE_ID;

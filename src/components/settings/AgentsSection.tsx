@@ -7,6 +7,7 @@ import type {
   ModelDto,
 } from "@/lib/tauri";
 import { foldAscii, orphanedOverrides, withOverride } from "@/lib/agentOverrides";
+import { editedKey, NO_KEYS } from "@/components/agents/agentLabels";
 import { clearAgentCatalogCache, useAgentCatalog } from "@/hooks/useAgentCatalog";
 import { useAgentOverridesWrites } from "@/hooks/useAgentOverridesWrites";
 import { useSessions } from "@/store/sessions";
@@ -45,8 +46,13 @@ function AgentsCatalogBody({
   activeSpacePath,
 }: AgentsCatalogBodyProps): ReactElement {
   const rows = useAgentCatalog(activeSpacePath);
-  const { patchAgentOverrides } = useAgentOverridesWrites();
+  const { rolledBackWrites, patchAgentOverrides } = useAgentOverridesWrites();
   const [query, setQuery] = useState("");
+  const [edits, setEdits] = useState<{ rolls: number; keys: Set<string> }>(
+    () => ({ rolls: 0, keys: new Set() }),
+  );
+  const edited: ReadonlySet<string> =
+    edits.rolls === rolledBackWrites ? edits.keys : NO_KEYS;
 
   const noSpaceOpen = activeSpacePath === null;
   const needle = query.trim().toLowerCase();
@@ -72,12 +78,28 @@ function AgentsCatalogBody({
     field: keyof AgentOverride,
     value: string | string[] | undefined,
   ) => {
+    const key = editedKey(name, field);
+    setEdits((prev) => ({
+      rolls: rolledBackWrites,
+      keys: new Set(prev.rolls === rolledBackWrites ? prev.keys : NO_KEYS).add(
+        key,
+      ),
+    }));
     void patchAgentOverrides(
       withOverride(settings.agentOverrides, name, field, value),
     );
   };
 
   const handleReset = (name: string) => {
+    setEdits((prev) => {
+      const keys = new Set(
+        prev.rolls === rolledBackWrites ? prev.keys : NO_KEYS,
+      );
+      keys.add(editedKey(name, "model"));
+      keys.add(editedKey(name, "thinking"));
+      keys.add(editedKey(name, "tools"));
+      return { rolls: rolledBackWrites, keys };
+    });
     const folded = foldAscii(name);
     const next: AgentOverrides = {};
     for (const [key, entry] of Object.entries(settings.agentOverrides)) {
@@ -170,6 +192,7 @@ function AgentsCatalogBody({
                 thinkingLevelUnion={thinkingLevelUnion}
                 tools={tools}
                 enabledTools={enabledTools}
+                edited={edited}
                 onPatch={handlePatch}
                 onReset={handleReset}
               />

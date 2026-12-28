@@ -246,6 +246,41 @@ describe("loadAndApplySettings", () => {
     expect(classes.contains("theme-dracula-dark")).toBe(false);
     expect(classes.contains("dark")).toBe(false);
   });
+
+  it("invokes onLoaded synchronously after applying settings on success", async () => {
+    const fixture = settingsFixture({
+      theme: "light",
+      palette: "dracula",
+      font: { sizePx: 18, uiFamily: null, codeFamily: null },
+    });
+    vi.mocked(getSettings).mockResolvedValue(fixture);
+    stubMatchMedia(false);
+
+    let themeAppliedWhenCalled = false;
+    let fontSizeWhenCalled = "";
+    const onLoaded = vi.fn((loaded: AppSettings) => {
+      expect(loaded).toBe(fixture);
+      themeAppliedWhenCalled =
+        document.documentElement.classList.contains("theme-dracula-dark");
+      fontSizeWhenCalled = style().getPropertyValue("--ui-font-size");
+    });
+
+    const result = await loadAndApplySettings(onLoaded);
+    expect(result).toBe(fixture);
+    expect(onLoaded).toHaveBeenCalledTimes(1);
+    expect(onLoaded).toHaveBeenCalledWith(fixture);
+    expect(themeAppliedWhenCalled).toBe(true);
+    expect(fontSizeWhenCalled).toBe("18px");
+  });
+
+  it("does not invoke onLoaded when getSettings rejects", async () => {
+    vi.mocked(getSettings).mockRejectedValue(new Error("boom"));
+    const onLoaded = vi.fn();
+
+    const result = await loadAndApplySettings(onLoaded);
+    expect(result).toBeNull();
+    expect(onLoaded).not.toHaveBeenCalled();
+  });
 });
 
 describe("applySettingsToDocument — the palette → <html> wiring (ADR 0027)", () => {

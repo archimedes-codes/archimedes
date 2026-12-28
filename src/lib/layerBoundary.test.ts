@@ -300,38 +300,14 @@ const typeOnlyUpwardImporters = (files: readonly string[]): string[] =>
     .sort();
 
 /**
- * The pinned allowlist: the two `lib` modules allowed a runtime edge upward,
- * each with the reason. A literal, because a list recomputed from the tree
- * documents nothing (`tauriBoundary.test.ts`'s `PARALLEL_IPC_MODULES` is the
- * precedent).
- *
- * - `src/lib/settings.ts` — a DOM-application module (`applySettingsFont`,
- *   `applySettingsToDocument`, `loadAndApplySettings`: font and CSS custom
- *   properties on `document.documentElement`). Its ONE store import is a
- *   READ-ONLY `useSettings` (line 3) — it reads settings to paint the document,
- *   it does not drive store state, so the "misfiled store module" criterion that
- *   convicted `sessionLifecycle.ts` does not fit it. And `src/store/settings.ts`
- *   ALREADY EXISTS, so a move would need an invented name and a split of a
- *   module whose reason to live is `document`.
- *
- * - `src/lib/linkify.tsx` — renders `OpenAnchor` (line 2,
- *   `../components/OpenAnchor`) to turn autolink literals into openable anchors.
- *   An upward COMPONENT edge, deliberate and pinned: the component is a leaf
- *   render primitive, and inlining it into `lib` would duplicate the external
- *   link affordance (confirm-before-open) in two places.
+ * The pinned allowlist: ZERO `lib` modules are allowed a runtime edge upward.
+ * Both former entries are resolved:
+ * - `src/lib/settings.ts` accepts an optional `onLoaded` callback from
+ *   `src/main.tsx` instead of importing `useSettings` from `../store/settings`.
+ * - `src/lib/linkify.tsx` moved to `src/components/linkify.tsx` beside
+ *   `OpenAnchor`.
  */
-const ALLOWED: { file: string; reason: string }[] = [
-  {
-    file: "src/lib/settings.ts",
-    reason:
-      "DOM-application module; one READ-ONLY useSettings read (a legitimate lib resident, and src/store/settings.ts already exists)",
-  },
-  {
-    file: "src/lib/linkify.tsx",
-    reason:
-      "renders OpenAnchor from ../components/OpenAnchor — a pinned render dependency on a leaf primitive",
-  },
-];
+const ALLOWED: { file: string; reason: string }[] = [];
 
 const ALLOWED_FILES = ALLOWED.map((a) => a.file).sort();
 
@@ -418,14 +394,20 @@ describe("the lib layer boundary (FE2 census)", () => {
     // guard below, which is the one that matters).
     expect(SOURCES.length).toBeGreaterThan(100);
     expect(SOURCES).toContain("src/lib/settings.ts");
-    expect(SOURCES).toContain("src/lib/linkify.tsx");
+    expect(SOURCES).not.toContain("src/lib/linkify.tsx");
+    const componentSources = readdirSync("src/components", {
+      recursive: true,
+      encoding: "utf8",
+    }).map((p) => relPath("src/components", p));
+    expect(componentSources).toContain("src/components/linkify.tsx");
     // Tests are walked (and exempted by name, not hidden).
     expect(SOURCES.some((f) => f.endsWith(".test.ts"))).toBe(true);
     expect(LIB_PRODUCTION.length).toBeLessThan(SOURCES.length);
     expect(LIB_PRODUCTION.length).toBeGreaterThan(50);
-    // And the predicate finds SOMETHING in the tree before any allowlist is
-    // consulted: if this is 0, the resolver or the layer prefix is broken and
-    // every assertion below is green for the wrong reason.
+    // And the predicate finds SOMETHING in the tree (exempt test files in
+    // `SOURCES` import `store/` and `components/`): if this is 0, the resolver
+    // or the layer prefix is broken and every assertion below is green for the
+    // wrong reason.
     expect(runtimeUpwardImporters(SOURCES).length).toBeGreaterThan(0);
   });
 
@@ -445,7 +427,7 @@ describe("the lib layer boundary (FE2 census)", () => {
     // full set both ways, and pin the count.
     const offenders = runtimeUpwardImporters(LIB_PRODUCTION);
     expect(offenders).toEqual(ALLOWED_FILES);
-    expect(offenders.length).toBe(2);
+    expect(offenders.length).toBe(0);
   });
 
   it("the allowlist has no stale entries (a moved module must be removed from the list)", () => {
@@ -458,16 +440,52 @@ describe("the lib layer boundary (FE2 census)", () => {
     ).toEqual([]);
   });
 
-  it("the predicate is NOT BLIND: it finds the allowlisted offenders itself", () => {
-    // THE guard this file exists for. The SAME `runtimeUpwardImporters` instance
-    // used above, run over the ALLOWED files. If it finds nothing, it matches
-    // nothing anywhere, and the "no offenders" test is green because it is blind.
-    const found = runtimeUpwardImporters(ALLOWED_FILES);
+  it("the predicate is NOT BLIND: it convicts upward edges in exempt test files and synthetic probes", () => {
+    // THE guard this file exists for. With `ALLOWED` shrunk to `[]`, running the
+    // predicate over `ALLOWED_FILES` would be vacuous. Instead prove the SAME
+    // `runtimeUpwardImporters` instance detects:
+    // 1. real upward runtime edges in exempt test files inside `SOURCES`, and
+    // 2. synthetic probes covering `store/`, `components/`, and mixed clauses
+    //    (while keeping pure `import type` out of runtime offenders).
+    const testImporters = runtimeUpwardImporters(SOURCES);
     expect(
-      found.length,
-      "the predicate matches nothing — it is blind, not satisfied",
+      testImporters.length,
+      "the predicate matches nothing in SOURCES — it is blind, not satisfied",
     ).toBeGreaterThan(0);
-    expect(found).toEqual(ALLOWED_FILES);
+    expect(testImporters).toContain("src/lib/transcriptRewind.test.ts");
+    expect(testImporters).toContain("src/lib/paletteCompleteness.test.ts");
+
+    const probeDir = ".tmp/layerBlindnessProbe";
+    const storeProbe = `${probeDir}/storeEdge.ts`;
+    const componentProbe = `${probeDir}/componentEdge.ts`;
+    const mixedProbe = `${probeDir}/mixedClause.ts`;
+    const typeOnlyProbe = `${probeDir}/typeOnlyEdge.ts`;
+    fs.mkdirSync(probeDir, { recursive: true });
+    fs.writeFileSync(
+      storeProbe,
+      'import { useSettings } from "../../src/store/settings";\n',
+    );
+    fs.writeFileSync(
+      componentProbe,
+      'import OpenAnchor from "../../src/components/OpenAnchor";\n',
+    );
+    fs.writeFileSync(
+      mixedProbe,
+      'import { type SettingsState, useSettings } from "../../src/store/settings";\n',
+    );
+    fs.writeFileSync(
+      typeOnlyProbe,
+      'import type { SettingsState } from "../../src/store/settings";\n',
+    );
+    try {
+      const probes = [storeProbe, componentProbe, mixedProbe, typeOnlyProbe];
+      expect(runtimeUpwardImporters(probes)).toEqual(
+        [storeProbe, componentProbe, mixedProbe].sort(),
+      );
+      expect(typeOnlyUpwardImporters(probes)).toEqual([typeOnlyProbe]);
+    } finally {
+      fs.rmSync(probeDir, { force: true, recursive: true });
+    }
   });
 
   it("the module FE2 moved lives under store/ and is gone from lib/", () => {

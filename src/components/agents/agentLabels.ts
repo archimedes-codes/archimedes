@@ -23,38 +23,11 @@ export function sourceLabel(source: OverrideSource, field: string): string {
 }
 
 /**
- * The tools row's inherit copy (ADR 0067: the tools control's empty state must
- * be LABELLED, not silent — "an empty picker that implies no tools would be a
- * lie users act on"). With no `tools` key written, the child falls to the next
- * layer, and the wording names it.
- *
- * Anything that is not `file` reads the parent rung, which is ADR 0067's literal
- * copy: the only layers Rust can report beneath an ABSENT override are `file` and
- * `parent`, so a stale `override` (a row fetched before the key was cleared) is
- * the just-cleared state, and "Inherits parent tools" is what the user needs to
- * read there.
+ * The clause naming why a tool verb is inert in a dispatch: the user unchecked
+ * it in **Settings** (the app-wide `enabledTools` filter). Shared internally so
+ * `toolsRefusedLabel` states the exact cause.
  */
-export function toolsInheritLabel(source: OverrideSource): string {
-  return source === "file" ? "Inherits the file's tools" : "Inherits parent tools";
-}
-
-/**
- * The mark on a tool checkbox whose verb the user has UNCHECKED in **Settings**
- * (the app-wide `enabledTools` filter).
- *
- * The catalog the checkboxes are built from is `listTools()` — the FULL composed
- * list, deliberately never narrowed (ADR 0102: a verb is never hidden from the
- * control that would disable it) — so a name the user switched off still appears
- * here, and under the engine's gate it is inert in a dispatch. This is the
- * visible reason, so the surprise is not silent.
- *
- * NO ARGUMENT ON PURPOSE. The verb's own name is the label text sitting one
- * character to the left, so a sentence that repeated it would be the interpolated
- * string ADR 0067's tools-line comment rejects ("two spans, not one sentence":
- * each fact has to stay findable as its own text). It takes no name for the same
- * reason `toolsInheritLabel` takes no tool list.
- */
-export function toolsNotEnabledLabel(): string {
+function toolsNotEnabledLabel(): string {
   return "disabled in Settings";
 }
 
@@ -64,43 +37,14 @@ export function toolsNotEnabledLabel(): string {
  *
  * `file` stays verbatim (ADR 0068: the gate removes a tool from the DISPATCH,
  * never from the record of what the file said) and `effective` becomes `[]`, so
- * the ordinary caption renders `runs: —` / `Inherits the file's tools`. Both
+ * the ordinary caption renders `runs —` / `Inherits parent tools`. Both
  * readings promise a launch that will not happen: the `subagent` dispatch
  * REFUSES the call before the worker exists. This is the row saying so first.
- *
- * The clause naming the CAUSE is `toolsNotEnabledLabel()` and NOT a second copy
- * of it — the checkbox mark and this sentence explain one fact at two scales (a
- * verb the user unchecked, and a list that emptied because of it), so they share
- * the wording and one edit keeps them from ever contradicting each other. What
- * they do NOT share is the argument: the mark takes none, because the verb's
- * name is the label one character to its left, while this one is read far from
- * any checkbox and must name the verbs itself.
- *
- * The engine's own refusal (`dispatch.rs`) says the same thing at dispatch time
- * and names WHICH rung spoke; the row does not, because the fix it points at —
- * tick the verb back on in Settings — is the same either way.
  */
 export function toolsRefusedLabel(refused: string[]): string {
   return `runs nothing — every tool it named is ${toolsNotEnabledLabel()}: ${refused.join(
     ", ",
   )}`;
-}
-
-/**
- * The shadowing report's heading for one row (ADR 0065: disclosed, never listed).
- *
- * The clause names the WINNER's scope (the CAUSE), never the excluded entry's —
- * the rule `SkillsDialog`'s `shadowGroups` comment earns and this inherits:
- * `space_roots()` contributes two roots per level (`.agents/agents`, then
- * `.pi/agents`) and `user_roots()` returns two User roots, so a `user` entry can
- * be excluded by a `user` winner, and a clause keyed on the loser is FALSE in
- * shipped configurations. Here the winner is the row itself, so its scope is
- * already in hand.
- */
-export function shadowHeading(winnerScope: "space" | "user", count: number): string {
-  return `${count} ${count === 1 ? "agent is" : "agents are"} shadowed by a ${
-    winnerScope === "space" ? "space" : "global"
-  } agent with the same name`;
 }
 
 /** The `edited` set's key for one row-field (see `patch`). Folded, because a row

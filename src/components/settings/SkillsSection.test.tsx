@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { resetStores } from "@/test/resetStores";
-import SkillsSection from "./SkillsSection";
+import SkillsSection, { UNMENTIONABLE_ROW_REASON } from "./SkillsSection";
 import GitRemotesCard from "./GitRemotesCard";
-import type { SkillInfo, SkillRemoteDto } from "@/lib/tauri";
+import type { ShadowedSkill, SkillInfo, SkillRemoteDto } from "@/lib/tauri";
 
 vi.mock("@/lib/tauri", async () => {
   const actual = await vi.importActual<Record<string, unknown>>("@/lib/tauri");
@@ -451,5 +451,151 @@ describe("SkillsSection", () => {
       .getByTestId("skill-remote-acme-empty")
       .textContent;
     expect(emptyRow).toContain("0 items");
+  });
+
+  it("renders unmentionable skill names bare without $ and shows the visible $-free reason", async () => {
+    const unmentionable: SkillInfo = {
+      ...discoveredResearch,
+      name: "has space",
+      description: "Contains a space",
+      path: "/home/u/.agents/skills/has space/SKILL.md",
+      dir: "/home/u/.agents/skills/has space",
+    };
+    vi.mocked(listSkills).mockResolvedValue([discoveredResearch, unmentionable]);
+
+    render(<SkillsSection />);
+    await waitFor(() => expect(screen.getByText("$research")).toBeTruthy());
+
+    expect(screen.getByText("has space")).toBeTruthy();
+    expect(screen.queryByText("$has space")).toBeNull();
+    const reason = screen.getByText(UNMENTIONABLE_ROW_REASON);
+    expect(reason.textContent).not.toMatch(/\$/);
+    expect(reason.getAttribute("title")).toBe(UNMENTIONABLE_ROW_REASON);
+    expect(reason.getAttribute("title")).not.toMatch(/\$/);
+  });
+
+  it("discloses model-hidden skills with a manual only badge and honest tooltips", async () => {
+    const hiddenMentionable: SkillInfo = {
+      ...discoveredResearch,
+      name: "Omega",
+      path: "/p/.agents/skills/Omega/SKILL.md",
+      dir: "/p/.agents/skills/Omega",
+      scope: "space",
+      disableModelInvocation: true,
+    };
+    const hiddenUnmentionable: SkillInfo = {
+      ...discoveredResearch,
+      name: "has space",
+      path: "/p/.agents/skills/has space/SKILL.md",
+      dir: "/p/.agents/skills/has space",
+      scope: "space",
+      disableModelInvocation: true,
+    };
+    vi.mocked(listSkills).mockResolvedValue([
+      discoveredResearch,
+      hiddenMentionable,
+      hiddenUnmentionable,
+    ]);
+
+    render(<SkillsSection />);
+    await waitFor(() => expect(screen.getByText("$Omega")).toBeTruthy());
+
+    const badges = screen.getAllByText("manual only");
+    expect(badges).toHaveLength(2);
+    expect(badges[0]!.getAttribute("title")).toBe(
+      "Hidden from the Agent — the prompt listing updates on new sessions; " +
+        "read_skill refuses it now. Send it yourself with $omega",
+    );
+    expect(badges[1]!.getAttribute("title")).toBe(
+      "Hidden from the Agent — the prompt listing updates on new sessions; " +
+        "read_skill refuses it now. This name can't be typed as a mention",
+    );
+    expect(badges[1]!.getAttribute("title")).not.toMatch(/\$/);
+  });
+
+  it("renders a non-interactive shadowing report grouped by winner scope and filtered by search", async () => {
+    const spaceLoser: ShadowedSkill = {
+      name: "alpha",
+      path: "/p/.pi/skills/alpha/SKILL.md",
+      scope: "space",
+    };
+    const userLoserForSpaceWinner: ShadowedSkill = {
+      name: "alpha",
+      path: "/u/.pi/agent/skills/alpha/SKILL.md",
+      scope: "user",
+    };
+    const userLoserForUserWinner: ShadowedSkill = {
+      name: "beta",
+      path: "/u/.pi/agent/skills/beta/SKILL.md",
+      scope: "user",
+    };
+
+    vi.mocked(listSkills).mockResolvedValue([
+      {
+        ...discoveredResearch,
+        name: "alpha",
+        scope: "space",
+        path: "/p/.agents/skills/alpha/SKILL.md",
+        dir: "/p/.agents/skills/alpha",
+        shadowed: [spaceLoser, userLoserForSpaceWinner],
+      },
+      {
+        ...discoveredResearch,
+        name: "beta",
+        scope: "user",
+        path: "/u/.agents/skills/beta/SKILL.md",
+        dir: "/u/.agents/skills/beta",
+        shadowed: [userLoserForUserWinner],
+      },
+    ]);
+
+    render(<SkillsSection />);
+    await waitFor(() =>
+      expect(screen.getByTestId("skills-shadow-report")).toBeTruthy(),
+    );
+
+    const report = screen.getByTestId("skills-shadow-report");
+    expect(
+      screen.getByText(
+        "2 skills are shadowed by a space skill with the same name",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "1 skill is shadowed by a global skill with the same name",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("/p/.pi/skills/alpha/SKILL.md")).toBeTruthy();
+    expect(screen.getByText("/u/.pi/agent/skills/alpha/SKILL.md")).toBeTruthy();
+    expect(screen.getByText("/u/.pi/agent/skills/beta/SKILL.md")).toBeTruthy();
+
+    // Non-interactive disclosure (no buttons or focusable rows inside report).
+    expect(report.querySelector("button")).toBeNull();
+    expect(report.querySelector('[role="button"]')).toBeNull();
+
+    // Filtering by search narrows the shadow report to matching losers.
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search skills" }), {
+      target: { value: "beta" },
+    });
+    expect(screen.queryByText("/p/.pi/skills/alpha/SKILL.md")).toBeNull();
+    expect(screen.getByText("/u/.pi/agent/skills/beta/SKILL.md")).toBeTruthy();
+    expect(
+      screen.queryByText(/shadowed by a space skill/),
+    ).toBeNull();
+
+    // No matches hides the shadow report entirely.
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search skills" }), {
+      target: { value: "zzz" },
+    });
+    expect(screen.queryByTestId("skills-shadow-report")).toBeNull();
+  });
+
+  it("omits the shadowing report when no skills are shadowed", async () => {
+    vi.mocked(listSkills).mockResolvedValue([discoveredResearch]);
+
+    render(<SkillsSection />);
+    await waitFor(() => expect(screen.getByText("$research")).toBeTruthy());
+
+    expect(screen.queryByTestId("skills-shadow-report")).toBeNull();
   });
 });

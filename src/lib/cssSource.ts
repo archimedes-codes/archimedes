@@ -67,10 +67,3 @@ const inlineImports = (relPath: string): string => {
  * working directory, the repo root, which is how every test here runs.
  */
 export const readResolvedIndexCss = (): string => inlineImports("src/index.css");
-
-/** Remove every CSS comment. Tests that match SELECTORS or VALUES do this
- *  before parsing, because a rule's selector can be named in PROSE (`.dark`
- *  and `@theme` are both discussed in comments long before any block opens)
- *  and a commented-out declaration would still match a declaration regex. */
-export const stripCssComments = (css: string): string =>
-  css.replace(/\/\*[\s\S]*?\*\//g, "");
