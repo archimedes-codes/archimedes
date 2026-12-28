@@ -390,6 +390,15 @@ fn replace_corpus_tx(
         &resolved,
         &validation_identities,
     )?;
+    // A Task's stage_slug is not a database foreign key: without this check a card
+    // can be restored into a custom Stage that the final snapshot does not contain,
+    // advance the cursor, and then disappear from get_board. Validate against the
+    // same final graph that workflow endpoints use before any mutation.
+    super::lever_replace_workflow::validate_task_stage_references(
+        tx,
+        &resolved,
+        &validation_identities,
+    )?;
     for kind in REPLACE_KIND_ORDER {
         for resolved_record in resolved
             .iter()
@@ -439,6 +448,18 @@ fn replace_corpus_tx(
         }
     }
 
+    // Build the complete deletion plan BEFORE either delete pass. Explicit
+    // tombstones are absent from `remote_identities`, so `absent_in_scope_rows`
+    // includes them too; keeping one plan makes references from rows removed by the
+    // same snapshot non-blocking while references from surviving rows still refuse.
+    let mut deletion_plan: std::collections::HashSet<(RecordKind, String)> =
+        std::collections::HashSet::new();
+    for kind in REPLACE_KIND_ORDER {
+        for row in absent_in_scope_rows(tx, kind, &remote_identities)? {
+            deletion_plan.insert((kind, row.identity));
+        }
+    }
+
     // (4) DELETE EXPLICIT TOMBSTONES, THEN IN-SCOPE LOCAL ROWS ABSENT REMOTELY.
     // Both passes use reverse dependency order (children before parents). The
     // tombstone pass must not be interleaved with parent-first upserts: a Stage's
@@ -454,7 +475,7 @@ fn replace_corpus_tx(
                 path: resolved_record.scope.clone().unwrap_or_default(),
                 cells: resolved_record.cells.clone(),
             };
-            if delete_tombstoned(tx, record, &resolution)? {
+            if delete_tombstoned(tx, record, &resolution, &deletion_plan)? {
                 outcome.applied += 1;
                 outcome.deleted += 1;
                 deleted_spellings.insert(record.record_id.clone());
@@ -495,7 +516,7 @@ fn replace_corpus_tx(
     for kind in REPLACE_KIND_ORDER.iter().rev() {
         let absent = absent_in_scope_rows(tx, *kind, &remote_identities)?;
         for row in absent {
-            delete_guarded(tx, *kind, &row)?;
+            delete_guarded(tx, *kind, &row, &deletion_plan)?;
             outcome.deleted += 1;
             note_space(&mut outcome, &Some(row.space_path.clone()));
             if matches!(

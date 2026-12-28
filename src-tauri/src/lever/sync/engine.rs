@@ -438,7 +438,7 @@ impl<'a> SyncEngine<'a> {
         // `pull_pages` for why the records leave there and not in a summary.
         let summary = self
             .pull_pages(DEFAULT_PULL_LIMIT_BYTES, |page| {
-                self.apply_page_into_cycle(&mut cycle, page, &pull_queue_snapshot)
+                self.apply_page_into_cycle(&mut cycle, page, &pull_queue_snapshot, false)
             })
             .await?;
         cycle.cursor = summary.cursor;

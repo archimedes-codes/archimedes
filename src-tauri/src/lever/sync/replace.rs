@@ -169,6 +169,7 @@ pub async fn replace_corpus(
     // coding-session records are skipped; an unresolved portable key has already
     // failed in the staging layer's validation pass.
     let mut records: Vec<ReplaceRecord> = Vec::with_capacity(staged.records.len());
+    let mut legacy_skipped = 0;
     for staged_record in &staged.records {
         let blob = std::fs::read(&staged_record.staged_path)
             .map_err(|e| ReplaceError::Transport(format!("could not read a staged record: {e}")))?;
@@ -179,6 +180,7 @@ pub async fn replace_corpus(
             opened.kind,
             RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage
         ) {
+            legacy_skipped += 1;
             continue;
         }
         let deleted = opened
@@ -223,7 +225,7 @@ pub async fn replace_corpus(
     Ok(ReplaceOutcome {
         applied: storage_outcome.applied,
         deleted: storage_outcome.deleted,
-        skipped: storage_outcome.skipped,
+        skipped: storage_outcome.skipped + legacy_skipped,
         cursor: storage_outcome.cursor,
         pages: staged.pages,
         applied_event,

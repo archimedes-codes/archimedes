@@ -460,6 +460,52 @@ async fn an_unresolved_portable_key_fails_with_lever_snapshot_invalid() {
 
 // ── dependent refusal ─────────────────────────────────────────────────────────
 
+#[tokio::test]
+async fn legacy_session_records_are_counted_as_skipped() {
+    let server = MockServer::start().await;
+    let key = test_key();
+    let (_dir, db) = fresh();
+    let session = crate::types::SessionInfo {
+        session_id: "replace-legacy-session".to_string(),
+        cwd: std::path::PathBuf::from("/home/tester/Coding/legacy-replace"),
+        capabilities: serde_json::json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    };
+    db.record_session(&session)
+        .expect("the local session writes");
+    let record_id =
+        crate::storage::session_record_id(&session.session_id).expect("the legacy record id");
+    let row = CorpusRow::of(
+        RecordKind::Session,
+        vec![session.session_id.clone()],
+        vec![("id".to_string(), serde_json::json!(session.session_id))],
+    );
+    let payload = row
+        .seal_under(USER, &key, &record_id)
+        .expect("the legacy row seals");
+    let payload = base64::engine::general_purpose::STANDARD.encode(payload);
+    mount_snapshot(&server, &[(record_id, payload, 1)], 100).await;
+
+    let outcome = replace_corpus(&db, &client(&server), USER, key)
+        .await
+        .expect("the legacy-only snapshot replaces successfully");
+    assert_eq!(
+        outcome.skipped, 1,
+        "the legacy record is counted exactly once"
+    );
+    assert!(db
+        .session(&session.session_id)
+        .expect("the session reads")
+        .is_some());
+}
+
+// ── dependent refusal ─────────────────────────────────────────────────────────
+
 /// A `task_sessions` dependent refuses the replace with `lever_replace_conflict` and
 /// the whole transaction rolls back.
 #[tokio::test]

@@ -30,7 +30,7 @@
 //! updates/tombstones through the normal apply path, preserves local-only rows and the
 //! existing conflict rules, and does not overwrite every local edit.
 
-use super::apply::apply_pulled_version_checked;
+use super::apply::{apply_pulled_version_checked, apply_pulled_version_checked_protected};
 use super::cursor::{Page, DEFAULT_PULL_LIMIT_BYTES};
 use super::engine::{SyncCycle, SyncEngine};
 use super::SyncError;
@@ -61,7 +61,7 @@ impl<'a> SyncEngine<'a> {
         // `pull_pages` guarantees.
         let summary = self
             .pull_pages(DEFAULT_PULL_LIMIT_BYTES, |page| {
-                self.apply_page_into_cycle(&mut cycle, page, &pull_queue_snapshot)
+                self.apply_page_into_cycle(&mut cycle, page, &pull_queue_snapshot, true)
             })
             .await?;
         cycle.cursor = summary.cursor;
@@ -77,14 +77,25 @@ impl<'a> SyncEngine<'a> {
         cycle: &mut SyncCycle,
         page: Page<'_>,
         pull_queue_snapshot: &[crate::storage::LeverDirtyEntry],
+        protect_pending: bool,
     ) -> Result<usize, SyncError> {
-        let outcome = apply_pulled_version_checked(
-            self.db,
-            self.user_id,
-            &self.vault_key,
-            page.records,
-            pull_queue_snapshot,
-        )?;
+        let outcome = if protect_pending {
+            apply_pulled_version_checked_protected(
+                self.db,
+                self.user_id,
+                &self.vault_key,
+                page.records,
+                pull_queue_snapshot,
+            )?
+        } else {
+            apply_pulled_version_checked(
+                self.db,
+                self.user_id,
+                &self.vault_key,
+                page.records,
+                pull_queue_snapshot,
+            )?
+        };
         cycle.applied += outcome.applied;
         cycle.deleted += outcome.deleted;
         cycle.skipped += outcome.skipped;

@@ -30,6 +30,8 @@
 //! ⚠ **THE CONNECTION MUTEX IS NOT REENTRANT.** Every function takes the
 //! `&Transaction` the caller's guard already holds; none takes `self.conn`.
 
+use std::collections::HashSet;
+
 use rusqlite::{params, OptionalExtension, Transaction};
 
 use crate::lever::ids;
@@ -44,6 +46,7 @@ pub(super) fn delete_guarded(
     tx: &Transaction<'_>,
     kind: RecordKind,
     row: &LocalRowToDelete,
+    deleting: &HashSet<(RecordKind, String)>,
 ) -> Result<(), ReplaceConflict> {
     let d = ids::RECORD_ID_DELIMITER;
     match kind {
@@ -82,14 +85,20 @@ pub(super) fn delete_guarded(
             let space_path = row.identity.split(d).next().unwrap_or("");
             let slug = row.identity.split(d).nth(1).unwrap_or("");
             let cards: i64 = {
-                let mut stmt = tx.prepare("SELECT space_path FROM tasks WHERE stage_slug = ?1")?;
-                let paths = stmt
-                    .query_map([slug], |row| row.get::<_, String>(0))?
+                let mut stmt =
+                    tx.prepare("SELECT space_path, id FROM tasks WHERE stage_slug = ?1")?;
+                let cards = stmt
+                    .query_map([slug], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?
                     .collect::<Result<Vec<_>, _>>()?;
                 drop(stmt);
-                paths
+                cards
                     .into_iter()
-                    .filter(|stored| stored_space_paths_match(stored, space_path))
+                    .filter(|(stored, id)| {
+                        stored_space_paths_match(stored, space_path)
+                            && !deleting.contains(&(RecordKind::Task, format!("{stored}{d}{id}")))
+                    })
                     .count() as i64
             };
             if cards > 0 {
@@ -104,17 +113,22 @@ pub(super) fn delete_guarded(
             // conflict.
             let edges: i64 = {
                 let mut stmt = tx.prepare(
-                    "SELECT space_path FROM workflow_edges WHERE \
+                    "SELECT space_path, id FROM workflow_edges WHERE \
                      ((source_kind = 'stage' AND source_id = ?1) OR \
                       (target_kind = 'stage' AND target_id = ?1))",
                 )?;
-                let paths = stmt
-                    .query_map([slug], |row| row.get::<_, String>(0))?
+                let edges = stmt
+                    .query_map([slug], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })?
                     .collect::<Result<Vec<_>, _>>()?;
                 drop(stmt);
-                paths
+                edges
                     .into_iter()
-                    .filter(|stored| stored_space_paths_match(stored, space_path))
+                    .filter(|(stored, id)| {
+                        stored_space_paths_match(stored, space_path)
+                            && !deleting.contains(&(RecordKind::WorkflowEdge, id.clone()))
+                    })
                     .count() as i64
             };
             if edges > 0 {
@@ -141,8 +155,10 @@ pub(super) fn delete_guarded(
                     .collect::<Result<Vec<_>, _>>()?;
                 drop(stmt);
                 rows.into_iter()
-                    .filter(|(stored, _, raw)| {
+                    .filter(|(stored, source, raw)| {
                         stored_space_paths_match(stored, space_path)
+                            && !deleting
+                                .contains(&(RecordKind::Stage, format!("{stored}{d}{source}")))
                             && super::stages::lenient_next_slugs(raw.clone())
                                 .is_some_and(|next| next.iter().any(|next_slug| next_slug == slug))
                     })
@@ -175,13 +191,26 @@ pub(super) fn delete_guarded(
         RecordKind::WorkflowAction => {
             let action_id = row.identity.as_str();
             guard_dependent(tx, "workflow_loop_runs", "action_id = ?1", &[action_id])?;
-            guard_dependent(
-                tx,
-                "workflow_edges",
-                "((source_kind = 'action' AND source_id = ?1) OR \
-                  (target_kind = 'action' AND target_id = ?1))",
-                &[action_id],
-            )?;
+            let edges: i64 = {
+                let mut stmt = tx.prepare(
+                    "SELECT id FROM workflow_edges WHERE \
+                     ((source_kind = 'action' AND source_id = ?1) OR \
+                      (target_kind = 'action' AND target_id = ?1))",
+                )?;
+                let ids = stmt
+                    .query_map([action_id], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                drop(stmt);
+                ids.into_iter()
+                    .filter(|id| !deleting.contains(&(RecordKind::WorkflowEdge, id.clone())))
+                    .count() as i64
+            };
+            if edges > 0 {
+                return Err(ReplaceConflict::Dependent {
+                    table: "workflow_edges",
+                    count: edges,
+                });
+            }
             guard_dependent_space(tx, "workflow_loop_runs", row.space_path.as_str(), "", &[])?;
         }
         RecordKind::WorkflowEdge | RecordKind::TaskArtifact | RecordKind::RemoteTaskSession => {
@@ -263,6 +292,7 @@ pub(super) fn delete_tombstoned(
     tx: &Transaction<'_>,
     record: &ReplaceRecord,
     resolution: &ScopeResolution,
+    deleting: &HashSet<(RecordKind, String)>,
 ) -> Result<bool, ReplaceConflict> {
     let parts = match ids::split_record_id(&record.record_id) {
         Ok(parts) => parts,
@@ -375,7 +405,7 @@ pub(super) fn delete_tombstoned(
         where_sql,
         values,
     };
-    delete_guarded(tx, record.kind, &row)?;
+    delete_guarded(tx, record.kind, &row, deleting)?;
     Ok(true)
 }
 

@@ -99,7 +99,7 @@ pub(super) fn validate_workflow_records(
         validate_sequence_rules(&action_kinds, path_edges)?;
     }
 
-    validate_stage_transitions(tx, resolved, &stages, &deleted)
+    validate_stage_transitions(tx, resolved, &stages, &deleted, remote_identities)
 }
 
 fn deleted_graph_identities(
@@ -340,11 +340,55 @@ fn validate_sequence_rules(
     Ok(())
 }
 
+pub(super) fn validate_task_stage_references(
+    tx: &Transaction<'_>,
+    resolved: &[ResolvedRecord],
+    remote_identities: &HashSet<(RecordKind, String)>,
+) -> Result<(), ReplaceConflict> {
+    let deleted = deleted_graph_identities(tx, remote_identities)?;
+    let mut stages = local_stages(tx, &deleted)?;
+    for record in resolved
+        .iter()
+        .filter(|record| record.record.kind == RecordKind::Stage && !record.record.deleted)
+    {
+        let path = graph_space_key(required(record, "space_path", "stages")?);
+        let slug = required(record, "slug", "stages")?;
+        stages.entry(path).or_default().insert(slug.to_string());
+    }
+    for record in resolved
+        .iter()
+        .filter(|record| record.record.kind == RecordKind::Task && !record.record.deleted)
+    {
+        let stored_path = required(record, "space_path", "tasks")?;
+        // Replace deliberately preserves unlinked machine-local rows. The final-snapshot
+        // invariant applies to the synced corpus, not to those preserved rows.
+        if !is_linked_space(tx, stored_path)? {
+            continue;
+        }
+        let path = graph_space_key(stored_path);
+        let slug = required(record, "stage_slug", "tasks")?;
+        if !stages.get(&path).is_some_and(|slugs| slugs.contains(slug)) {
+            // A linked local Stage that is itself absent from the snapshot is a
+            // dependent-reference conflict, not a malformed Task. Keep the established
+            // refusal shape while still rejecting a Stage that does not exist at all.
+            if local_stage_exists(tx, stored_path, slug)? {
+                return Err(ReplaceConflict::Dependent {
+                    table: "tasks",
+                    count: 1,
+                });
+            }
+            return Err(invalid("tasks"));
+        }
+    }
+    Ok(())
+}
+
 fn validate_stage_transitions(
     tx: &Transaction<'_>,
     resolved: &[ResolvedRecord],
     stages: &HashMap<String, HashSet<String>>,
     deleted: &HashSet<(RecordKind, String)>,
+    remote_identities: &HashSet<(RecordKind, String)>,
 ) -> Result<(), ReplaceConflict> {
     for record in resolved
         .iter()
@@ -385,15 +429,17 @@ fn validate_stage_transitions(
         }
     }
 
-    // Existing local transitions are read with the same lenient parser as the
-    // ordinary Stage writer. A destination in the deletion plan is still a
-    // dependent refusal; unrelated malformed legacy cells remain unconfigured.
+    // Existing local transitions matter only for rows the snapshot does not replace.
+    // A surviving row may not point at a destination the replacement removes; an
+    // overwritten row's old edge has already been superseded by the snapshot.
     let rows: Vec<(String, String, Option<String>)> = tx
         .prepare("SELECT space_path, slug, next_slugs FROM stages")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
         .collect::<Result<_, _>>()?;
     for (path, slug, next_slugs) in rows {
-        if deleted.contains(&(RecordKind::Stage, identity(&path, &slug))) {
+        if deleted.contains(&(RecordKind::Stage, identity(&path, &slug)))
+            || remote_identities.contains(&(RecordKind::Stage, identity(&path, &slug)))
+        {
             continue;
         }
         let Some(next) = super::stages::lenient_next_slugs(next_slugs) else {
