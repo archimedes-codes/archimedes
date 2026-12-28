@@ -8,6 +8,11 @@ repository = "https://github.com/archimedes-codes/archimedes"
 keywords = ["ai", "agent", "harness", "sandbox", "tools"]
 categories = ["artificial-intelligence", "asynchronous", "command-line-utilities"]
 
+[features]
+default = []
+# Exposes `hostenv::fixtures` for downstream workspace crates' `[dev-dependencies]`.
+test-support = []
+
 [dependencies]
 archimedes-codes-harness-core = { version = "0.12.12", path = "../archimedes-codes-harness-core" }
 archimedes-codes-harness-web = { version = "0.12.12", path = "../archimedes-codes-harness-web" }

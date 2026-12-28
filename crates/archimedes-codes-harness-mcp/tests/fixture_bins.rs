@@ -30,7 +30,9 @@ fn mcp_fixture_bin_is_built_where_the_crate_resolves_it() {
     let path = bin_path(MCP_BIN);
     assert!(
         path.is_file(),
-        "`{MCP_BIN}{EXE_SUFFIX}` is not at {} — MCP stdio tests would fail with ENOENT",
+        "`{MCP_BIN}{EXE_SUFFIX}` is not at {} — MCP stdio tests would fail with ENOENT. \
+         `{MCP_BIN}` is gated behind `required-features = [\"test-doubles\"]`; run with \
+         `cargo test -p archimedes-codes-harness-mcp --features test-doubles` (or workspace `cargo test`).",
         path.display()
     );
 }

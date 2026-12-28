@@ -22,6 +22,18 @@ repository = "https://github.com/archimedes-codes/archimedes"
 keywords = ["ai", "agent", "harness", "llm", "mcp"]
 categories = ["artificial-intelligence", "asynchronous", "network-programming", "api-bindings"]
 
+[features]
+default = []
+test-support = [
+    "archimedes-codes-harness-core/test-support",
+    "archimedes-codes-harness-coding/test-support",
+    "archimedes-codes-harness-worker/test-support",
+]
+test-doubles = [
+    "archimedes-codes-harness-mcp/test-doubles",
+    "archimedes-codes-harness-worker/test-doubles",
+]
+
 [dependencies]
 archimedes-codes-harness-core = { version = "0.12.12", path = "../archimedes-codes-harness-core" }
 archimedes-codes-harness-web = { version = "0.12.12", path = "../archimedes-codes-harness-web" }
@@ -39,4 +51,6 @@ reqwest = { version = "0.12", default-features = false, features = [
 
 [dev-dependencies]
 archimedes-codes-harness-core = { version = "0.12.12", path = "../archimedes-codes-harness-core", features = ["test-support"] }
+archimedes-codes-harness-mcp = { version = "0.12.12", path = "../archimedes-codes-harness-mcp", features = ["test-doubles"] }
+archimedes-codes-harness-worker = { version = "0.12.12", path = "../archimedes-codes-harness-worker", features = ["test-doubles"] }
 tokio = { version = "1", features = ["macros", "rt"] }

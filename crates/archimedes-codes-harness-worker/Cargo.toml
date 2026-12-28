@@ -8,9 +8,17 @@ repository = "https://github.com/archimedes-codes/archimedes"
 keywords = ["ai", "agent", "harness", "worker", "subagent"]
 categories = ["artificial-intelligence", "asynchronous"]
 
+[features]
+default = []
+# Exposes `harness::MockDispatcher` for downstream workspace crates' `[dev-dependencies]`.
+test-support = []
+# Builds the `fake_worker_core` test-double binary and exposes `pub mod fixtures`.
+test-doubles = []
+
 [[bin]]
 name = "fake_worker_core"
 path = "src/bin/fake_worker_core.rs"
+required-features = ["test-doubles"]
 
 [dependencies]
 archimedes-codes-harness-core = { version = "0.12.12", path = "../archimedes-codes-harness-core" }
@@ -42,6 +50,7 @@ libc = "0.2"
 
 [dev-dependencies]
 archimedes-codes-harness-core = { version = "0.12.12", path = "../archimedes-codes-harness-core", features = ["test-support"] }
+archimedes-codes-harness-coding = { version = "0.12.12", path = "../archimedes-codes-harness-coding", features = ["test-support"] }
 tempfile = "3"
 wiremock = "0.6"
 tokio = { version = "1", features = [

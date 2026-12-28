@@ -38,6 +38,7 @@ pub mod provider_auth;
 
 /// Combined process-fixture bodies for Archimedes Desktop's `fake_worker` and
 /// `fake_mcp_stdio` test binaries.
+#[cfg(any(test, feature = "test-doubles"))]
 #[doc(hidden)]
 pub mod fixtures {
     #[doc(hidden)]

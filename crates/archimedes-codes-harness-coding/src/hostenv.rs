@@ -1260,7 +1260,11 @@ mod tests {
 /// items in a MOVING file that a STAYING file consumes cannot survive the package
 /// boundary verbatim. See the crate's `test_support` for the same correction on
 /// the desktop's test helpers.
-#[cfg(target_os = "linux")]
+/// Gated behind `all(target_os = "linux", any(test, feature = "test-support"))`
+/// so downstream workspace crates opt in via `[dev-dependencies]` (`features =
+/// ["test-support"]`) while default production builds never compile or export
+/// these fabricated host strings.
+#[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
 pub mod fixtures {
     use super::*;
 

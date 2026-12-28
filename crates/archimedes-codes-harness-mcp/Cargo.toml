@@ -8,9 +8,15 @@ repository = "https://github.com/archimedes-codes/archimedes"
 keywords = ["ai", "agent", "harness", "mcp", "oauth"]
 categories = ["artificial-intelligence", "asynchronous", "network-programming"]
 
+[features]
+default = []
+# Builds the `fake_mcp_stdio_core` test-double binary and exposes `pub mod fixtures`.
+test-doubles = []
+
 [[bin]]
 name = "fake_mcp_stdio_core"
 path = "src/bin/fake_mcp_stdio_core.rs"
+required-features = ["test-doubles"]
 
 [dependencies]
 archimedes-codes-harness-core = { version = "0.12.12", path = "../archimedes-codes-harness-core" }
@@ -43,6 +49,7 @@ sha2 = "0.10"
 
 [dev-dependencies]
 archimedes-codes-harness-core = { version = "0.12.12", path = "../archimedes-codes-harness-core", features = ["test-support"] }
+archimedes-codes-harness-coding = { version = "0.12.12", path = "../archimedes-codes-harness-coding", features = ["test-support"] }
 tempfile = "3"
 wiremock = "0.6"
 tokio = { version = "1", features = [

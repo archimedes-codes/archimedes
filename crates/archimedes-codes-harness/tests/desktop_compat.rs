@@ -65,6 +65,9 @@ fn desktop_umbrella_reexports_full_historical_surface() {
     let _ = Path::new(".");
 
     // Fixture bodies for Archimedes Desktop's unsuffixed `fake_worker` / `fake_mcp_stdio`
-    let _ = archimedes_codes_harness::fixtures::worker::worker_main;
-    let _ = archimedes_codes_harness::fixtures::mcp_stdio::mcp_stdio_main;
+    #[cfg(feature = "test-doubles")]
+    {
+        let _ = archimedes_codes_harness::fixtures::worker::worker_main;
+        let _ = archimedes_codes_harness::fixtures::mcp_stdio::mcp_stdio_main;
+    }
 }

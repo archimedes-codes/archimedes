@@ -11,6 +11,8 @@ pub use archimedes_codes_harness_core::{model_key, wire};
 pub mod dispatch;
 pub mod launch;
 pub mod r#loop;
+#[cfg(any(test, feature = "test-support"))]
+mod mock_dispatcher;
 
 pub use agent_loop::{AgentLoopBuilder, AgentLoopHandles, CoreAgentLoop, CoreControlCmd};
 pub use catalog::{
@@ -18,7 +20,9 @@ pub use catalog::{
     ProviderDiscovery, DEFAULT_CONTEXT_WINDOW,
 };
 pub use compact::{split_for_compaction, Compactor};
-pub use dispatch::{InProcessDispatcher, MockDispatcher, SubagentDispatcher};
+#[cfg(any(test, feature = "test-support"))]
+pub use dispatch::MockDispatcher;
+pub use dispatch::{InProcessDispatcher, SubagentDispatcher};
 pub use model_key::{ModelKey, ModelRef};
 pub use prompt::{
     build_child_system_message, build_main_prompt, load_project_context, PromptContext,

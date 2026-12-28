@@ -5,6 +5,7 @@
 
 pub use archimedes_codes_harness_core::oauth_callback as callback;
 pub mod config;
+#[cfg(any(test, feature = "test-doubles"))]
 #[doc(hidden)]
 pub mod fixtures;
 pub mod http;

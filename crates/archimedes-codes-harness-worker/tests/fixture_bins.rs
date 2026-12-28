@@ -131,7 +131,9 @@ fn worker_fixture_bin_is_built_where_the_crate_resolves_it() {
         path.is_file(),
         "`{WORKER_BIN}{EXE_SUFFIX}` is not at {} — the crate's path-resolving \
          worker fixture tests would fail with ENOENT. `target/debug/` for this \
-         run is {dir:?}. Cargo only materialises a package's bins at the top \
+         run is {dir:?}. `{WORKER_BIN}` is gated behind `required-features = [\"test-doubles\"]`; \
+         run with `cargo test -p archimedes-codes-harness-worker --features test-doubles` \
+         (or workspace `cargo test`). Cargo also only materialises a package's bins at the top \
          of `target/debug/` when the package HAS an integration-test target.",
         path.display(),
     );
