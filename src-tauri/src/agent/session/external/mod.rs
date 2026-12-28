@@ -54,6 +54,34 @@ fn set_pending_handoff_flag(caps: &mut Value, pending: bool) {
     }
 }
 
+pub(super) fn parse_external_capabilities(
+    session_id: &str,
+    raw: &str,
+) -> Result<serde_json::Map<String, Value>, SessionError> {
+    match serde_json::from_str::<Value>(raw) {
+        Ok(Value::Object(map)) => Ok(map),
+        Ok(other) => {
+            let kind = match other {
+                Value::Null => "null",
+                Value::Bool(_) => "boolean",
+                Value::Number(_) => "number",
+                Value::String(_) => "string",
+                Value::Array(_) => "array",
+                Value::Object(_) => unreachable!(),
+            };
+            let msg =
+                format!("session '{session_id}' has non-object capabilities_json (got {kind})");
+            crate::agent::debuglog::log(&format!("external capabilities: {msg}"));
+            Err(SessionError::Io(msg))
+        }
+        Err(err) => {
+            let msg = format!("session '{session_id}' has malformed capabilities_json: {err}");
+            crate::agent::debuglog::log(&format!("external capabilities: {msg}"));
+            Err(SessionError::Io(msg))
+        }
+    }
+}
+
 impl SessionManager {
     fn find_external_harness(&self, harness_id: &str) -> Option<ExternalHarnessConfig> {
         let settings = load_settings(&self.config_dir);
@@ -104,10 +132,12 @@ impl SessionManager {
             .insert(session_id.to_string());
         if let Some(db) = &self.driver.db {
             if let Ok(Some(row)) = db.session(session_id) {
-                let mut caps: Value =
-                    serde_json::from_str(&row.capabilities_json).unwrap_or_else(|_| json!({}));
-                set_pending_handoff_flag(&mut caps, true);
-                let _ = db.update_session_capabilities(session_id, &caps.to_string());
+                if let Ok(mut map) = parse_external_capabilities(session_id, &row.capabilities_json)
+                {
+                    map.insert("pendingHandoff".to_string(), Value::Bool(true));
+                    let _ =
+                        db.update_session_capabilities(session_id, &Value::Object(map).to_string());
+                }
             }
         }
     }
@@ -121,16 +151,20 @@ impl SessionManager {
         let mut had_persisted = false;
         if let Some(db) = &self.driver.db {
             if let Ok(Some(row)) = db.session(session_id) {
-                let mut caps: Value =
-                    serde_json::from_str(&row.capabilities_json).unwrap_or(Value::Null);
-                if caps
-                    .get("pendingHandoff")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false)
+                if let Ok(mut map) = parse_external_capabilities(session_id, &row.capabilities_json)
                 {
-                    had_persisted = true;
-                    set_pending_handoff_flag(&mut caps, false);
-                    let _ = db.update_session_capabilities(session_id, &caps.to_string());
+                    if map
+                        .get("pendingHandoff")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        had_persisted = true;
+                        map.remove("pendingHandoff");
+                        let _ = db.update_session_capabilities(
+                            session_id,
+                            &Value::Object(map).to_string(),
+                        );
+                    }
                 }
             }
         }

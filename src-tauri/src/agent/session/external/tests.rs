@@ -392,3 +392,455 @@ async fn try_send_prompt_external_clears_ready_on_accepted_prompt_only() {
         "cleared ready mark must read as unclaimed"
     );
 }
+
+#[test]
+fn parse_external_capabilities_accepts_objects_and_rejects_malformed_or_non_object() {
+    let parsed = parse_external_capabilities("s-ok", r#"{"model":"test-acp/m1"}"#).unwrap();
+    assert_eq!(
+        parsed.get("model").and_then(Value::as_str),
+        Some("test-acp/m1")
+    );
+
+    let syntax_err = parse_external_capabilities("s-syntax", "{not-json").unwrap_err();
+    assert!(
+        matches!(syntax_err, SessionError::Io(ref msg) if msg.contains("s-syntax")),
+        "{syntax_err:?}"
+    );
+
+    for raw in ["null", "[]", "42", "\"text\"", "true"] {
+        let err = parse_external_capabilities("s-nonobj", raw).unwrap_err();
+        assert!(
+            matches!(err, SessionError::Io(ref msg) if msg.contains("s-nonobj")),
+            "raw={raw} -> {err:?}"
+        );
+    }
+}
+
+fn acp_model(provider: &str, id: &str) -> Model {
+    Model {
+        id: id.to_string(),
+        provider: provider.to_string(),
+        base_url: format!("acp://{provider}"),
+        api_key: String::new(),
+        context_window: DEFAULT_CONTEXT_WINDOW,
+        max_output_tokens: None,
+        cost_per_mtok_in: 0.0,
+        cost_per_mtok_out: 0.0,
+        supports_tools: true,
+        supports_thinking: true,
+        thinking_levels: vec!["low".to_string(), "high".to_string()],
+        api: Some("openai-completions".to_string()),
+    }
+}
+
+fn fake_acp_settings_json(harness_id: &str, command: &str, args: Vec<&str>) -> String {
+    serde_json::to_string(&json!({
+        "defaultModel": format!("{harness_id}/m1"),
+        "sessionNamingEnabled": false,
+        "externalHarnesses": [{
+            "id": harness_id,
+            "name": "Test ACP",
+            "command": command,
+            "args": args,
+            "env": { "ARCHIMEDES_FAKE_ACP": "1" },
+            "enabled": true,
+            "models": ["m1"]
+        }]
+    }))
+    .unwrap()
+}
+
+struct RecordingSink {
+    events: std::sync::Mutex<Vec<(String, Value)>>,
+}
+
+impl RecordingSink {
+    fn new() -> Self {
+        Self {
+            events: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn clear(&self) {
+        self.events.lock().unwrap().clear();
+    }
+
+    fn snapshot(&self) -> Vec<(String, Value)> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+impl EventSink for RecordingSink {
+    fn emit(&self, event: &str, payload: Value) {
+        self.events
+            .lock()
+            .unwrap()
+            .push((event.to_string(), payload));
+    }
+}
+
+fn record_test_session(db: &Db, id: &str, cwd: &Path, capabilities: Value) {
+    db.record_session(&SessionInfo {
+        session_id: id.to_string(),
+        cwd: cwd.to_path_buf(),
+        capabilities,
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .unwrap();
+}
+
+struct LiveAcpEnv {
+    dir: TempDir,
+    space: PathBuf,
+    requested: PathBuf,
+    db: Arc<Db>,
+    mgr: SessionManager,
+    sink_rec: Arc<RecordingSink>,
+    sink: Arc<dyn EventSink>,
+}
+
+fn setup_live_acp_env() -> LiveAcpEnv {
+    let dir = TempDir::new().unwrap();
+    let space = dir.path().join("space");
+    let requested = dir.path().join("requested");
+    std::fs::create_dir_all(&space).unwrap();
+    std::fs::create_dir_all(&requested).unwrap();
+    let space = std::fs::canonicalize(space).unwrap();
+    let requested = std::fs::canonicalize(requested).unwrap();
+
+    let exe = std::env::current_exe().unwrap().display().to_string();
+    std::fs::write(
+        dir.path().join("settings.json"),
+        fake_acp_settings_json(
+            "test-acp",
+            &exe,
+            vec![
+                "--exact",
+                "agent::acp::restart::tests::fake_acp_child",
+                "--nocapture",
+            ],
+        ),
+    )
+    .unwrap();
+
+    let db = Arc::new(Db::open(&dir.path().join("db.sqlite")).unwrap());
+    let mut catalog = crate::agent::harness::ModelCatalog::default();
+    catalog.models.push(acp_model("test-acp", "m1"));
+    catalog.default_model = Some("test-acp/m1".to_string());
+
+    let sink_rec = Arc::new(RecordingSink::new());
+    let sink: Arc<dyn EventSink> = sink_rec.clone();
+    let mut mgr = SessionManager::new(dir.path().to_path_buf());
+    mgr.attach_db(Arc::clone(&db));
+    mgr.set_catalog(catalog);
+    mgr.set_sink(Arc::clone(&sink));
+    LiveAcpEnv {
+        dir,
+        space,
+        requested,
+        db,
+        mgr,
+        sink_rec,
+        sink,
+    }
+}
+
+#[tokio::test]
+async fn external_capabilities_errors_fail_closed_across_resume_restart_and_config() {
+    let dir = TempDir::new().unwrap();
+    let space = dir.path().join("space");
+    let requested = dir.path().join("requested");
+    std::fs::create_dir_all(&space).unwrap();
+    std::fs::create_dir_all(&requested).unwrap();
+
+    let db = Arc::new(Db::open(&dir.path().join("db.sqlite")).unwrap());
+    let mut catalog = crate::agent::harness::ModelCatalog::default();
+    catalog.models.push(acp_model("test-acp", "m1"));
+    std::fs::write(
+        dir.path().join("settings.json"),
+        fake_acp_settings_json("test-acp", "/nonexistent/acp/harness", vec![]),
+    )
+    .unwrap();
+
+    let mut mgr = SessionManager::new(dir.path().to_path_buf());
+    mgr.attach_db(Arc::clone(&db));
+    mgr.set_catalog(catalog);
+    let sink = sink_for_test();
+
+    for (session_id, bad_json) in [("bad-syntax", "{broken"), ("bad-array", "[]")] {
+        record_test_session(&db, session_id, &space, json!({}));
+        db.set_session_harness(session_id, Some("test-acp"), Some("ext-1"))
+            .unwrap();
+        db.update_session_capabilities(session_id, bad_json)
+            .unwrap();
+
+        let resume_err = mgr
+            .try_resume_external_session_locked(session_id, &sink)
+            .await
+            .unwrap_err();
+        assert!(matches!(resume_err, SessionError::Io(_)), "{resume_err:?}");
+
+        let restart_err = mgr
+            .restart_external_execution_directory(session_id, &requested, &space)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(restart_err, SessionError::Io(_)),
+            "{restart_err:?}"
+        );
+
+        let model_err = mgr
+            .try_set_config_option_external(session_id, "model", "test-acp/m1", &sink)
+            .await
+            .unwrap_err();
+        assert!(matches!(model_err, SessionError::Io(_)), "{model_err:?}");
+
+        let thought_err = mgr
+            .try_set_config_option_external(session_id, "thought_level", "high", &sink)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(thought_err, SessionError::Io(_)),
+            "{thought_err:?}"
+        );
+    }
+}
+
+#[test]
+fn mark_and_clear_pending_handoff_preserve_malformed_capabilities_column() {
+    let dir = TempDir::new().unwrap();
+    let db = Arc::new(Db::open(&dir.path().join("db.sqlite")).unwrap());
+    let mut mgr = SessionManager::new(dir.path().to_path_buf());
+    mgr.attach_db(Arc::clone(&db));
+
+    let bad_id = "bad-caps-handoff";
+    record_test_session(&db, bad_id, dir.path(), json!({}));
+    db.update_session_capabilities(bad_id, "{corrupt").unwrap();
+
+    mgr.mark_pending_handoff(bad_id);
+    assert!(mgr.pending_handoffs.lock().unwrap().contains(bad_id));
+    assert_eq!(
+        db.session(bad_id).unwrap().unwrap().capabilities_json,
+        "{corrupt"
+    );
+
+    assert!(mgr.clear_pending_handoff(bad_id));
+    assert!(!mgr.pending_handoffs.lock().unwrap().contains(bad_id));
+    assert_eq!(
+        db.session(bad_id).unwrap().unwrap().capabilities_json,
+        "{corrupt"
+    );
+
+    let good_id = "good-caps-handoff";
+    record_test_session(&db, good_id, dir.path(), json!({ "model": "test-acp/m1" }));
+    mgr.mark_pending_handoff(good_id);
+    let marked: Value =
+        serde_json::from_str(&db.session(good_id).unwrap().unwrap().capabilities_json).unwrap();
+    assert_eq!(marked["pendingHandoff"], json!(true));
+    assert_eq!(marked["model"], json!("test-acp/m1"));
+
+    assert!(mgr.clear_pending_handoff(good_id));
+    let cleared: Value =
+        serde_json::from_str(&db.session(good_id).unwrap().unwrap().capabilities_json).unwrap();
+    assert!(cleared.get("pendingHandoff").is_none());
+    assert_eq!(cleared["model"], json!("test-acp/m1"));
+}
+
+#[tokio::test]
+async fn native_pending_handoffs_parity_and_prepare_native_after_handoff() {
+    let dir = TempDir::new().unwrap();
+    let db = Arc::new(Db::open(&dir.path().join("db.sqlite")).unwrap());
+    let mut mgr = SessionManager::new(dir.path().to_path_buf());
+    mgr.attach_db(Arc::clone(&db));
+
+    let sid = "native-handoff-parity";
+    record_test_session(&db, sid, dir.path(), json!({ "model": "p1/m1" }));
+    db.record_message(sid, "user", None, r#"{"text":"Check build"}"#)
+        .unwrap();
+    db.record_message(sid, "agent-text", Some("m1"), r#"{"text":"Build green"}"#)
+        .unwrap();
+
+    // 1. In-memory + persisted pendingHandoff consumed once by prepare_native_after_handoff.
+    mgr.mark_pending_handoff(sid);
+    assert!(mgr.pending_handoffs.lock().unwrap().contains(sid));
+    let preamble = mgr
+        .prepare_native_after_handoff(sid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(preamble.contains("User: Check build"));
+    assert!(preamble.contains("Assistant: Build green"));
+    assert!(!mgr.pending_handoffs.lock().unwrap().contains(sid));
+    let after_caps: Value =
+        serde_json::from_str(&db.session(sid).unwrap().unwrap().capabilities_json).unwrap();
+    assert!(after_caps.get("pendingHandoff").is_none());
+    assert!(mgr
+        .prepare_native_after_handoff(sid)
+        .await
+        .unwrap()
+        .is_none());
+
+    // 2. Persisted-only pendingHandoff (empty in-memory set, e.g. after reload).
+    db.update_session_capabilities(
+        sid,
+        &json!({ "model": "p1/m1", "pendingHandoff": true }).to_string(),
+    )
+    .unwrap();
+    assert!(!mgr.pending_handoffs.lock().unwrap().contains(sid));
+    let preamble = mgr
+        .prepare_native_after_handoff(sid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(preamble.contains("User: Check build"));
+    let cleared_caps: Value =
+        serde_json::from_str(&db.session(sid).unwrap().unwrap().capabilities_json).unwrap();
+    assert!(cleared_caps.get("pendingHandoff").is_none());
+
+    // 3. In-memory-only pendingHandoff with malformed DB column still emits
+    // preamble without clobbering the malformed DB column.
+    db.update_session_capabilities(sid, "not-json").unwrap();
+    mgr.mark_pending_handoff(sid);
+    let preamble = mgr
+        .prepare_native_after_handoff(sid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(preamble.contains("Assistant: Build green"));
+    assert!(!mgr.pending_handoffs.lock().unwrap().contains(sid));
+    assert_eq!(
+        db.session(sid).unwrap().unwrap().capabilities_json,
+        "not-json"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_acp_change_execution_directory_succeeds_and_updates_state() {
+    let LiveAcpEnv {
+        dir: _dir,
+        space,
+        requested,
+        db,
+        mgr,
+        sink_rec,
+        sink,
+    } = setup_live_acp_env();
+
+    let info = mgr.start_session(space.clone(), &sink).await.unwrap();
+    let old_instance = mgr.acp_manager.instance_id(&info.session_id).unwrap();
+    sink_rec.clear();
+
+    let accepted = mgr
+        .change_execution_directory(&info.session_id, &requested, true, &sink)
+        .await
+        .expect("live ACP directory change succeeds");
+    assert_eq!(accepted, requested);
+
+    let live = mgr.acp_manager.snapshot(&info.session_id).unwrap();
+    assert_ne!(live.instance_id, old_instance);
+    assert_eq!(live.execution_cwd, requested);
+    assert_eq!(live.identity_cwd, space);
+
+    assert_eq!(
+        db.session_execution_dir(&info.session_id).unwrap(),
+        Some(requested.to_string_lossy().to_string())
+    );
+    assert_eq!(
+        db.session(&info.session_id).unwrap().unwrap().cwd,
+        space.to_string_lossy().to_string()
+    );
+    let dir_ctx = mgr
+        .with_session(&info.session_id, |s| s.directory.clone())
+        .flatten()
+        .unwrap();
+    assert_eq!(dir_ctx.identity_cwd, space);
+    assert_eq!(dir_ctx.execution_cwd, requested);
+
+    let dir_events: Vec<_> = sink_rec
+        .snapshot()
+        .into_iter()
+        .filter(|(ev, _)| ev == "session-execution-directory")
+        .collect();
+    assert_eq!(dir_events.len(), 1);
+    assert_eq!(
+        dir_events[0].1,
+        json!({
+            "sessionId": info.session_id,
+            "cwd": requested.to_string_lossy().to_string(),
+            "outsideSpace": true,
+        })
+    );
+
+    mgr.close_session(&info.session_id).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_acp_change_execution_directory_failure_rolls_back_state() {
+    let LiveAcpEnv {
+        dir,
+        space,
+        requested,
+        db,
+        mgr,
+        sink_rec,
+        sink,
+    } = setup_live_acp_env();
+
+    let info = mgr.start_session(space.clone(), &sink).await.unwrap();
+    let old_snapshot = mgr.acp_manager.snapshot(&info.session_id).unwrap();
+    mgr.mark_pending_handoff(&info.session_id);
+    let old_caps = db
+        .session(&info.session_id)
+        .unwrap()
+        .unwrap()
+        .capabilities_json;
+
+    std::fs::write(
+        dir.path().join("settings.json"),
+        fake_acp_settings_json("test-acp", "/nonexistent/acp/harness", vec![]),
+    )
+    .unwrap();
+    sink_rec.clear();
+
+    let err = mgr
+        .change_execution_directory(&info.session_id, &requested, true, &sink)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("replacement failed"), "{err}");
+
+    let after = mgr.acp_manager.snapshot(&info.session_id).unwrap();
+    assert_eq!(after.instance_id, old_snapshot.instance_id);
+    assert_eq!(after.external_session_id, old_snapshot.external_session_id);
+    assert_eq!(after.execution_cwd, space);
+
+    assert_eq!(db.session_execution_dir(&info.session_id).unwrap(), None);
+    assert_eq!(
+        db.session(&info.session_id)
+            .unwrap()
+            .unwrap()
+            .capabilities_json,
+        old_caps
+    );
+    assert!(mgr
+        .pending_handoffs
+        .lock()
+        .unwrap()
+        .contains(&info.session_id));
+    let dir_ctx = mgr
+        .with_session(&info.session_id, |s| s.directory.clone())
+        .flatten()
+        .unwrap();
+    assert_eq!(dir_ctx.identity_cwd, space);
+    assert_eq!(dir_ctx.execution_cwd, space);
+    assert!(sink_rec
+        .snapshot()
+        .iter()
+        .all(|(ev, _)| ev != "session-execution-directory"));
+
+    mgr.close_session(&info.session_id).await.unwrap();
+}

@@ -15,7 +15,7 @@ use super::super::{
     native_capabilities, remembered_thinking_level, resolve_composed_model,
     synthesize_catalog_config_options, NativeConfigState, SessionManager,
 };
-use super::{set_pending_handoff_flag, with_image_capability};
+use super::{parse_external_capabilities, set_pending_handoff_flag, with_image_capability};
 
 impl SessionManager {
     /// Handle `set_config_option` when either the current session or the target
@@ -81,8 +81,7 @@ impl SessionManager {
                         .await?;
                 }
 
-                let stored_caps: Value =
-                    serde_json::from_str(&row.capabilities_json).unwrap_or(Value::Null);
+                let stored_caps = parse_external_capabilities(session_id, &row.capabilities_json)?;
                 let mut current_level = self
                     .with_session(session_id, |s| {
                         s.config_state
@@ -198,14 +197,13 @@ impl SessionManager {
                         error: "a thinking level must be non-empty".to_string(),
                     });
                 }
+                let stored_caps = parse_external_capabilities(session_id, &row.capabilities_json)?;
                 if current_live_acp.is_some() {
                     self.acp_manager
                         .set_config_option_locked(session_id, "thought_level", value)
                         .await?;
                 }
 
-                let stored_caps: Value =
-                    serde_json::from_str(&row.capabilities_json).unwrap_or(Value::Null);
                 let model = self
                     .with_session(session_id, |s| {
                         s.config_state.as_ref().map(|c| c.model.clone())

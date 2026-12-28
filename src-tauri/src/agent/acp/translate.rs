@@ -93,11 +93,15 @@ impl AcpTurnAccumulator {
                 self.active_thought_buf.clear();
 
                 let text = extract_text_delta(obj);
-                let msg_id = obj
-                    .get("messageId")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| {
+                let msg_id = match obj.get("messageId").and_then(Value::as_str) {
+                    Some(explicit_id) => {
+                        if self.active_text_id.as_deref() != Some(explicit_id) {
+                            self.active_text_id = Some(explicit_id.to_string());
+                            self.active_text_buf.clear();
+                        }
+                        explicit_id.to_string()
+                    }
+                    None => {
                         if let Some(existing) = &self.active_text_id {
                             existing.clone()
                         } else {
@@ -109,38 +113,49 @@ impl AcpTurnAccumulator {
                             self.active_text_id = Some(id.clone());
                             id
                         }
-                    });
+                    }
+                };
 
                 self.active_text_buf.push_str(&text);
 
                 let mut ui_update = obj.clone();
                 ui_update.insert("messageId".to_string(), Value::String(msg_id.clone()));
 
-                let persisted = json!({
-                    "sessionUpdate": "agent_message_chunk",
-                    "messageId": msg_id,
-                    "content": { "type": "text", "text": self.active_text_buf },
-                });
+                let db_row = if self.active_text_buf.is_empty() {
+                    None
+                } else {
+                    Some(PersistedAcpMessage {
+                        kind: "agent-text".to_string(),
+                        message_key: msg_id,
+                        payload_json: json!({ "text": self.active_text_buf }).to_string(),
+                    })
+                };
 
                 Some(TranslatedUpdate {
                     ui_payload: json!({
                         "sessionId": archimedes_session_id,
                         "update": Value::Object(ui_update),
                     }),
-                    db_row: Some(PersistedAcpMessage {
-                        kind: "agent-text".to_string(),
-                        message_key: msg_id,
-                        payload_json: persisted.to_string(),
-                    }),
+                    db_row,
                 })
             }
             "agent_thought_chunk" => {
+                // Closing any open visible text block when thought begins so
+                // post-thought text starts a fresh bubble rather than merging
+                // back into pre-thought text.
+                self.active_text_id = None;
+                self.active_text_buf.clear();
+
                 let text = extract_text_delta(obj);
-                let msg_id = obj
-                    .get("messageId")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| {
+                let msg_id = match obj.get("messageId").and_then(Value::as_str) {
+                    Some(explicit_id) => {
+                        if self.active_thought_id.as_deref() != Some(explicit_id) {
+                            self.active_thought_id = Some(explicit_id.to_string());
+                            self.active_thought_buf.clear();
+                        }
+                        explicit_id.to_string()
+                    }
+                    None => {
                         if let Some(existing) = &self.active_thought_id {
                             existing.clone()
                         } else {
@@ -152,29 +167,30 @@ impl AcpTurnAccumulator {
                             self.active_thought_id = Some(id.clone());
                             id
                         }
-                    });
+                    }
+                };
 
                 self.active_thought_buf.push_str(&text);
 
                 let mut ui_update = obj.clone();
                 ui_update.insert("messageId".to_string(), Value::String(msg_id.clone()));
 
-                let persisted = json!({
-                    "sessionUpdate": "agent_thought_chunk",
-                    "messageId": msg_id,
-                    "content": { "type": "text", "text": self.active_thought_buf },
-                });
+                let db_row = if self.active_thought_buf.is_empty() {
+                    None
+                } else {
+                    Some(PersistedAcpMessage {
+                        kind: "agent-thought".to_string(),
+                        message_key: msg_id,
+                        payload_json: json!({ "text": self.active_thought_buf }).to_string(),
+                    })
+                };
 
                 Some(TranslatedUpdate {
                     ui_payload: json!({
                         "sessionId": archimedes_session_id,
                         "update": Value::Object(ui_update),
                     }),
-                    db_row: Some(PersistedAcpMessage {
-                        kind: "agent-thought".to_string(),
-                        message_key: msg_id,
-                        payload_json: persisted.to_string(),
-                    }),
+                    db_row,
                 })
             }
             "tool_call" | "tool_call_update" => {
@@ -349,8 +365,22 @@ mod tests {
         let r1 = u1.db_row.unwrap();
         let r2 = u2.db_row.unwrap();
         assert_eq!(r1.message_key, r2.message_key);
+        assert_eq!(r2.kind, "agent-text");
         let persisted: Value = serde_json::from_str(&r2.payload_json).unwrap();
-        assert_eq!(persisted["content"]["text"], "Hello world!");
+        assert_eq!(persisted, json!({ "text": "Hello world!" }));
+        // Live UI transport stays on the raw ACP wire shape with delta text.
+        assert_eq!(
+            u1.ui_payload["update"]["sessionUpdate"],
+            "agent_message_chunk"
+        );
+        assert_eq!(u1.ui_payload["update"]["content"]["text"], "Hello ");
+        assert_eq!(u1.ui_payload["update"]["messageId"], r1.message_key);
+        assert_eq!(
+            u2.ui_payload["update"]["sessionUpdate"],
+            "agent_message_chunk"
+        );
+        assert_eq!(u2.ui_payload["update"]["content"]["text"], "world!");
+        assert_eq!(u2.ui_payload["update"]["messageId"], r2.message_key);
 
         // Tool call breaks text grouping.
         let tc = acc
@@ -411,6 +441,180 @@ mod tests {
         assert_eq!(payload["request"]["sessionId"], "arch-1");
         assert_eq!(payload["request"]["toolCall"]["title"], "run_command");
         assert_eq!(payload["request"]["options"][0]["optionId"], "allow-once");
+    }
+
+    #[test]
+    fn thought_chunks_persist_flat_text_keep_raw_ui_payload_and_split_text_blocks() {
+        let mut acc = AcpTurnAccumulator::default();
+        acc.begin_turn();
+
+        let pre = acc
+            .translate_update(
+                "s1",
+                &json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "Before" }
+                }),
+            )
+            .unwrap();
+        let pre_row = pre.db_row.unwrap();
+
+        let th1 = acc
+            .translate_update(
+                "s1",
+                &json!({
+                    "sessionUpdate": "agent_thought_chunk",
+                    "content": { "type": "text", "text": "Plan " }
+                }),
+            )
+            .unwrap();
+        let th2 = acc
+            .translate_update(
+                "s1",
+                &json!({
+                    "sessionUpdate": "agent_thought_chunk",
+                    "content": { "type": "text", "text": "step 1" }
+                }),
+            )
+            .unwrap();
+
+        let tr1 = th1.db_row.unwrap();
+        let tr2 = th2.db_row.unwrap();
+        assert_eq!(tr1.kind, "agent-thought");
+        assert_eq!(tr1.message_key, tr2.message_key);
+        let persisted_thought: Value = serde_json::from_str(&tr2.payload_json).unwrap();
+        assert_eq!(persisted_thought, json!({ "text": "Plan step 1" }));
+        assert_eq!(
+            th1.ui_payload["update"]["sessionUpdate"],
+            "agent_thought_chunk"
+        );
+        assert_eq!(th1.ui_payload["update"]["content"]["text"], "Plan ");
+        assert_eq!(
+            th2.ui_payload["update"]["sessionUpdate"],
+            "agent_thought_chunk"
+        );
+        assert_eq!(th2.ui_payload["update"]["content"]["text"], "step 1");
+        assert_eq!(th2.ui_payload["update"]["messageId"], tr2.message_key);
+
+        // Text arriving after a thought block must start a fresh message key
+        // and buffer rather than merging back into pre-thought text.
+        let post = acc
+            .translate_update(
+                "s1",
+                &json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "After" }
+                }),
+            )
+            .unwrap();
+        let post_row = post.db_row.unwrap();
+        assert_ne!(post_row.message_key, pre_row.message_key);
+        let persisted_post: Value = serde_json::from_str(&post_row.payload_json).unwrap();
+        assert_eq!(persisted_post, json!({ "text": "After" }));
+    }
+
+    #[test]
+    fn explicit_message_id_change_resets_accumulated_buffer() {
+        let mut acc = AcpTurnAccumulator::default();
+        acc.begin_turn();
+
+        let m1 = acc
+            .translate_update(
+                "s1",
+                &json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "msg-a",
+                    "content": { "type": "text", "text": "First" }
+                }),
+            )
+            .unwrap();
+        let m2 = acc
+            .translate_update(
+                "s1",
+                &json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "msg-b",
+                    "content": { "type": "text", "text": "Second" }
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&m1.db_row.unwrap().payload_json).unwrap(),
+            json!({ "text": "First" })
+        );
+        let m2_row = m2.db_row.unwrap();
+        assert_eq!(m2_row.message_key, "msg-b");
+        assert_eq!(
+            serde_json::from_str::<Value>(&m2_row.payload_json).unwrap(),
+            json!({ "text": "Second" })
+        );
+
+        let th1 = acc
+            .translate_update(
+                "s1",
+                &json!({
+                    "sessionUpdate": "agent_thought_chunk",
+                    "messageId": "th-a",
+                    "content": { "type": "text", "text": "Thought one" }
+                }),
+            )
+            .unwrap();
+        let th2 = acc
+            .translate_update(
+                "s1",
+                &json!({
+                    "sessionUpdate": "agent_thought_chunk",
+                    "messageId": "th-b",
+                    "content": { "type": "text", "text": "Thought two" }
+                }),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&th1.db_row.unwrap().payload_json).unwrap(),
+            json!({ "text": "Thought one" })
+        );
+        let th2_row = th2.db_row.unwrap();
+        assert_eq!(th2_row.message_key, "th-b");
+        assert_eq!(
+            serde_json::from_str::<Value>(&th2_row.payload_json).unwrap(),
+            json!({ "text": "Thought two" })
+        );
+    }
+
+    #[test]
+    fn empty_text_and_thought_chunks_do_not_persist_db_rows() {
+        let mut acc = AcpTurnAccumulator::default();
+        acc.begin_turn();
+
+        let empty_text = acc
+            .translate_update(
+                "s1",
+                &json!({
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": { "type": "text", "text": "" }
+                }),
+            )
+            .unwrap();
+        assert!(empty_text.db_row.is_none());
+        assert_eq!(
+            empty_text.ui_payload["update"]["sessionUpdate"],
+            "agent_message_chunk"
+        );
+
+        let empty_thought = acc
+            .translate_update(
+                "s1",
+                &json!({
+                    "sessionUpdate": "agent_thought_chunk",
+                    "content": { "type": "text", "text": "" }
+                }),
+            )
+            .unwrap();
+        assert!(empty_thought.db_row.is_none());
+        assert_eq!(
+            empty_thought.ui_payload["update"]["sessionUpdate"],
+            "agent_thought_chunk"
+        );
     }
 
     #[test]

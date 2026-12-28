@@ -506,11 +506,47 @@ describe("src/lib/transcript", () => {
       };
       const result = rowToMessages(row);
       expect(result).toHaveLength(1);
-      expect(result[0]).toEqual({
-        kind: "user",
-        text: "Hello agent",
-        at: 1000,
+      expect(result).toEqual([
+        {
+          kind: "user",
+          text: "Hello agent",
+          at: 1000,
+        },
+      ]);
+    });
+
+    it("round-trips ACP-keyed agent-text and agent-thought rows carrying flat text", () => {
+      const textRow = msgRowBase({
+        id: 11,
+        kind: "agent-text",
+        messageKey: "acp:1700000000-1:t1:m1",
+        payloadJson: JSON.stringify({ text: "Hello from ACP" }),
+        createdAt: 2000,
       });
+      const thoughtRow = msgRowBase({
+        id: 12,
+        kind: "agent-thought",
+        messageKey: "acp:1700000000-1:t1:th1",
+        payloadJson: JSON.stringify({ text: "Considering options" }),
+        createdAt: 2001,
+      });
+
+      expect(rowToMessages(textRow)).toEqual([
+        {
+          kind: "agent-text",
+          messageId: "acp:1700000000-1:t1:m1",
+          text: "Hello from ACP",
+          at: 2000,
+        },
+      ]);
+      expect(rowToMessages(thoughtRow)).toEqual([
+        {
+          kind: "agent-thought",
+          messageId: "acp:1700000000-1:t1:th1",
+          text: "Considering options",
+          at: 2001,
+        },
+      ]);
     });
 
     // THE HYDRATION TRAP (#155). A row that comes off disk with an UNRESOLVED

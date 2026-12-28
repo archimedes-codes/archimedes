@@ -40,7 +40,6 @@ use crate::agent::errors::SessionError;
 use crate::agent::events::EventSink;
 use crate::agent::worker::client::WorkerHandle;
 use crate::agent::worker::protocol::{StartEnv, StartMode};
-use crate::types::ContextUsage;
 
 use super::config_options::resolve_native_model;
 use super::directory_context::SessionDirectoryContext;
@@ -67,7 +66,9 @@ struct RetainedSession {
     live: Option<LiveWorkerSession>,
     overrides: Option<SessionStartOverrides>,
     config: Option<NativeConfigState>,
+    enabled_tools: Option<Vec<String>>,
     directories: SessionDirectoryContext,
+    pending_handoff: bool,
 }
 
 impl SessionManager {
@@ -103,9 +104,12 @@ impl SessionManager {
                     .to_string(),
             });
         }
-        // Narrowed tenants (Chat, Task Assistant, Scratchpad) keep
+        // Narrowed tenants (Chat, Task Assistant, Scratchpad, Mail) keep
         // execution == identity and are refused BEFORE any restart.
-        if self.is_narrowed_tenant(session_id, &db).await? {
+        if self
+            .is_narrowed_tenant(session_id, &identity, &row.cwd, &db)
+            .await?
+        {
             return Err(SessionError::Command {
                 error: "narrowed tenants keep their identity execution directory".to_string(),
             });
@@ -220,7 +224,12 @@ impl SessionManager {
         };
 
         let old_env = old_worker.env.clone();
-        let mut retained = self.retained_session(session_id, &identity, &original_execution_dir);
+        let mut retained = self.retained_session(
+            session_id,
+            &identity,
+            &original_execution_dir,
+            &row.capabilities_json,
+        );
         let result = async {
             self.replace_native_worker(
                 session_id,
@@ -275,8 +284,20 @@ impl SessionManager {
                     row.live = retained.live.take();
                     row.start_overrides = retained.overrides.clone();
                     row.config_state = retained.config.clone();
+                    row.enabled_tools = retained.enabled_tools.clone();
                     row.directory = Some(retained.directories.clone());
                 });
+                if retained.pending_handoff {
+                    self.pending_handoffs
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .insert(session_id.to_string());
+                } else {
+                    self.pending_handoffs
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .remove(session_id);
+                }
                 if let Some(original) = original_execution_dir.as_deref() {
                     if let Err(error) = db.set_session_execution_dir(session_id, original) {
                         errors.push(format!("execution-directory rollback failed: {error}"));
@@ -359,14 +380,15 @@ impl SessionManager {
             .get("thinkingLevel")
             .and_then(serde_json::Value::as_str)
             .map(str::to_string);
-        let context_usage = row
-            .context_usage_json
-            .as_deref()
-            .and_then(|s| serde_json::from_str::<ContextUsage>(s).ok());
         let pending_handoff = caps
             .get("pendingHandoff")
             .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || self
+                .pending_handoffs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains(session_id);
         let overrides = retained
             .overrides
             .clone()
@@ -376,12 +398,9 @@ impl SessionManager {
             session_id,
             &identity,
             requested,
-            &row,
             model,
             stored_level,
-            context_usage,
             row.cost_usd,
-            pending_handoff,
             &catalog,
             &settings,
             &overrides,
@@ -392,12 +411,27 @@ impl SessionManager {
             .map_err(|e| SessionError::Command {
                 error: format!("restart native Worker: {e}"),
             })?;
+        if pending_handoff {
+            self.pending_handoffs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(session_id.to_string());
+        } else {
+            self.pending_handoffs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(session_id);
+        }
         self.with_session_entry(session_id, |row| {
             row.live = Some(LiveWorkerSession::fresh(
                 retained.directories.identity_cwd.clone(),
             ));
             row.start_overrides = retained.overrides.clone();
-            row.config_state = retained.config.clone();
+            row.config_state = Some(NativeConfigState {
+                model: env.model.clone(),
+                thinking_level: env.thinking.clone(),
+            });
+            row.enabled_tools = env.enabled_tools.clone();
             row.directory = Some(SessionDirectoryContext {
                 identity_cwd: retained.directories.identity_cwd.clone(),
                 execution_cwd: requested.to_path_buf(),
@@ -414,20 +448,20 @@ impl SessionManager {
     /// overrides come from a fresh `load_settings`, trust from the Space
     /// lookup, and the transcript is the re-read `native_messages`. The
     /// identity cwd and the REQUESTED execution directory ride the envelope
-    /// explicitly. This is the ONE place the restart envelope is built, so
-    /// no mutable field can go stale versus current persisted state.
+    /// explicitly. Context usage is intentionally not carried on `StartEnv`:
+    /// the Worker derives context usage from the resumed transcript and next
+    /// model turn on `StartMode::Resume`. This is the ONE place the restart
+    /// envelope is built, so no mutable field can go stale versus current
+    /// persisted state.
     #[allow(clippy::too_many_arguments)]
     fn build_resume_envelope(
         &self,
         session_id: &str,
         identity: &Path,
         requested_execution: &Path,
-        _row: &crate::storage::SessionRow,
         model: crate::agent::harness::Model,
         stored_level: Option<String>,
-        _context_usage: Option<crate::types::ContextUsage>,
         cost_usd: Option<f64>,
-        _pending_handoff: bool,
         catalog: &crate::agent::harness::ModelCatalog,
         settings: &crate::config::Settings,
         overrides: &SessionStartOverrides,
@@ -544,6 +578,7 @@ impl SessionManager {
         session_id: &str,
         identity: &Path,
         original_execution_dir: &Option<String>,
+        capabilities_json: &str,
     ) -> RetainedSession {
         let fallback = || SessionDirectoryContext {
             identity_cwd: identity.to_path_buf(),
@@ -552,7 +587,7 @@ impl SessionManager {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| identity.to_path_buf()),
         };
-        let (live, overrides, config, directories) = self
+        let (live, overrides, config, enabled_tools, directories) = self
             .with_session_mut(session_id, |row| {
                 let live = row.live.take();
                 let directories = row.directory.clone().unwrap_or_else(fallback);
@@ -560,15 +595,32 @@ impl SessionManager {
                     live,
                     row.start_overrides.clone(),
                     row.config_state.clone(),
+                    row.enabled_tools.clone(),
                     directories,
                 )
             })
-            .unwrap_or_else(|| (None, None, None, fallback()));
+            .unwrap_or_else(|| (None, None, None, None, fallback()));
+        let persisted_pending_handoff =
+            serde_json::from_str::<serde_json::Value>(capabilities_json)
+                .ok()
+                .and_then(|caps| {
+                    caps.get("pendingHandoff")
+                        .and_then(serde_json::Value::as_bool)
+                })
+                .unwrap_or(false);
+        let pending_handoff = persisted_pending_handoff
+            || self
+                .pending_handoffs
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .contains(session_id);
         RetainedSession {
             live,
             overrides,
             config,
+            enabled_tools,
             directories,
+            pending_handoff,
         }
     }
 
@@ -621,26 +673,55 @@ impl SessionManager {
     }
 
     /// Whether the session belongs to a narrowed tenant (Chat, Task
-    /// Assistant, or Scratchpad). Those keep execution == identity.
+    /// Assistant, Scratchpad, or retired Mail workspace). Those keep
+    /// execution == identity.
+    ///
+    /// Marker-read errors propagate as `SessionError::Io` so a broken
+    /// database fails CLOSED instead of allowing a narrowed tenant to
+    /// bypass the guard. When `chat_app_data_dir` is configured, the
+    /// session's identity `cwd` is also checked against
+    /// `chat_workspace_cwd_keys` and `mail_workspace_cwd_keys` to close
+    /// the crash-window bypass where a Chat/Mail row exists without a
+    /// marker row.
     async fn is_narrowed_tenant(
         &self,
         session_id: &str,
+        identity: &Path,
+        raw_cwd: &str,
         db: &Arc<crate::storage::Db>,
     ) -> Result<bool, SessionError> {
         let id = session_id.to_string();
+        let identity = identity.to_path_buf();
+        let raw_cwd = raw_cwd.to_string();
+        let app_data = self.chat_app_data_dir();
         let db = (*db).clone();
         let narrowed = tauri::async_runtime::spawn_blocking(move || {
-            db.chat_session_ids().unwrap_or_default().contains(&id)
-                || db
-                    .scratchpad_session_ids()
-                    .unwrap_or_default()
-                    .contains(&id)
-                || db
-                    .task_assistant_session_ids()
-                    .unwrap_or_default()
-                    .contains(&id)
+            let is_marked = db.chat_session_ids()?.contains(&id)
+                || db.scratchpad_session_ids()?.contains(&id)
+                || db.task_assistant_session_ids()?.contains(&id);
+            if is_marked {
+                return Ok::<bool, crate::storage::DbError>(true);
+            }
+            if let Some(app_data) = app_data.as_deref() {
+                let raw_path = Path::new(&raw_cwd);
+                let matches_keys = |keys: Vec<String>| {
+                    keys.iter().any(|key| {
+                        let key_path = Path::new(key);
+                        key_path == identity.as_path() || key_path == raw_path
+                    })
+                };
+                if super::chat_workspace::chat_workspace_cwd_keys(app_data)
+                    .is_some_and(matches_keys)
+                    || super::mail_workspace::mail_workspace_cwd_keys(app_data)
+                        .is_some_and(matches_keys)
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         })
         .await
+        .map_err(|e| SessionError::Io(e.to_string()))?
         .map_err(|e| SessionError::Io(e.to_string()))?;
         Ok(narrowed)
     }
