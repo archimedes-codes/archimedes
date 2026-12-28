@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import {
   leverEnrol,
   leverPair,
+  leverReplaceCorpus,
   leverStatus,
   leverSyncNow,
   leverUnlock,
@@ -36,6 +37,7 @@ vi.mock("@/lib/tauri", async () => {
     // un-mocked export resolves to the REAL wrapper, calls `invoke`, and REJECTS in
     // jsdom — which would print an unhandled rejection into every case in this file.
     leverPair: vi.fn(),
+    leverReplaceCorpus: vi.fn(),
     leverEnrol: vi.fn(),
     leverStatus: vi.fn(),
     leverUnlock: vi.fn(),
@@ -44,6 +46,7 @@ vi.mock("@/lib/tauri", async () => {
 });
 
 const mockedPair = vi.mocked(leverPair);
+const mockedReplace = vi.mocked(leverReplaceCorpus);
 const mockedEnrol = vi.mocked(leverEnrol);
 const mockedStatus = vi.mocked(leverStatus);
 const mockedUnlock = vi.mocked(leverUnlock);
@@ -736,24 +739,31 @@ describe("SyncSection — the shape the page wires it into", () => {
     expect(ids).toEqual(["sync-enable-card", "sync-pairing-card", "sync-enrolment-card"]);
   });
 
-  it("is INLINE — no dialog, because it has exactly one caller", () => {
+  it("keeps Pairing, Enrolment, and Unlock inline — no dialog in those flows", async () => {
+    // A fresh install shows Pairing and Enrolment. Once paired and enrolled, the
+    // enrolment form is intentionally hidden and Unlock appears instead.
     renderSection();
-    // ⚠ A dialog for one caller is a second place to look for the same button, so the
-    // form is a row of the same `SettingsGroupCard` the other sections use. Pinned as an
-    // ABSENCE: no `role="dialog"` anywhere in the tree, and BOTH submit buttons sit
-    // inside the section's own document rather than in a portal.
-    //
-    // ⚠ `getAllByRole` AND NOT `getByRole`: there are MORE THAN ONE submit button ("Pair
-    // this device", "Enrol password", and since the trigger landed "Seed this device" /
-    // "Run a cycle") and a singular query would throw on the match count — measured — which
-    // would make this case fail for a reason that has nothing to do with dialogs.
-    // ⚠ **THE COUNT IS THE FORMS' TWO PLUS THE TRIGGER CARD'S TWO**, and the reason the
-    // number moved rather than the assertion being loosened is that the trigger added a
-    // fourth row to the section: pinning `2` would have been pinning a section that no
-    // longer exists.
+    expect(screen.getByTestId("sync-enrolment-card")).toBeTruthy();
+    expect(
+      screen.getAllByRole("button", { name: /pair this device|enrol password/i }),
+    ).toHaveLength(2);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    const buttons = screen.getAllByRole("button", { name: /pair|enrol|seed|cycle/i });
-    expect(buttons).toHaveLength(4);
+
+    cleanup();
+    mockedStatus.mockResolvedValue({
+      paired: true,
+      baseUrl: "https://lever.example",
+      enrolled: true,
+      unlocked: false,
+    });
+    renderSection();
+    await screen.findByTestId("sync-unlock-card");
+    expect(screen.queryByTestId("sync-enrolment-card")).toBeNull();
+    const buttons = screen.getAllByRole("button", {
+      name: /pair this device|unlock vault/i,
+    });
+    expect(buttons).toHaveLength(2);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     for (const button of buttons) {
       expect(button.closest("[role='dialog']")).toBeNull();
       expect(document.body.contains(button)).toBe(true);
@@ -861,5 +871,95 @@ describe("the trigger card", () => {
     expect(card.querySelector("input")).toBeNull();
     expect(card.querySelector("textarea")).toBeNull();
     expect(card.querySelector('[type="password"]')).toBeNull();
+  });
+
+  it("offers a Pull now button that asks for `pull`, distinct from Cycle", async () => {
+    mockedSync.mockResolvedValue({
+      mode: "pull",
+      pushed: 0,
+      cursor: 9,
+      pages: 2,
+      applied: 5,
+    });
+    renderSection();
+
+    const pullButton = screen.getByRole("button", { name: /pull now/i });
+    fireEvent.click(pullButton);
+    await waitFor(() => expect(mockedSync).toHaveBeenCalledWith("pull"));
+    // ⚠ THE RESULT TEXT DISTINGUISHES PULL FROM CYCLE: "0 pushed; N applied over M
+    // page(s)." — and it never claims a full restore.
+    const done = screen.getByTestId("sync-now-done");
+    expect(done.textContent).toContain("0 pushed");
+    expect(done.textContent).toContain("5 applied");
+    expect(done.textContent).toContain("2 page(s)");
+    expect(done.textContent).not.toMatch(/restored everything/i);
+  });
+
+  it("describes Pull as incremental, not a full restore, in the card caption", () => {
+    renderSection();
+    const card = screen.getByTestId("sync-now-card");
+    const caption = card.textContent ?? "";
+    // ⚠ THE CAPTION MUST SAY WHAT PULL IS AND IS NOT: incremental, may retain
+    // local-only rows/conflicts, does not overwrite every local edit.
+    expect(caption).toMatch(/incremental/i);
+    expect(caption).toMatch(/local-only|local only/i);
+    // The caption explicitly says "It is not a full restore", so only assert
+    // that it never promises a restore (e.g. "restores everything").
+    expect(caption).not.toMatch(/restores? everything|restore all/i);
+  });
+
+  it("does not display unsupported deleted/parked/conflict counts for Pull", async () => {
+    mockedSync.mockResolvedValue({
+      mode: "pull",
+      pushed: 0,
+      cursor: 9,
+      pages: 1,
+      applied: 3,
+    });
+    renderSection();
+    fireEvent.click(screen.getByRole("button", { name: /pull now/i }));
+    await waitFor(() => expect(mockedSync).toHaveBeenCalledWith("pull"));
+    const done = screen.getByTestId("sync-now-done");
+    // ⚠ THE PUBLIC OUTCOME HAS FIVE KEYS; the panel must not invent counts the
+    // outcome does not carry.
+    expect(done.textContent).not.toMatch(/deleted|parked|conflict|skipped|refused/i);
+  });
+
+  it("keeps Seed, Cycle, Pull, and Replace actions distinct", () => {
+    renderSection();
+    expect(screen.getByRole("button", { name: /seed this device/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /run a cycle/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /pull now/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /replace local corpus/i })).toBeTruthy();
+  });
+});
+
+describe("the Replace confirmation", () => {
+  it("opens the dialog without invoking IPC", () => {
+    renderSection();
+    fireEvent.click(screen.getByRole("button", { name: /replace local corpus/i }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(mockedReplace).not.toHaveBeenCalled();
+    expect(mockedSync).not.toHaveBeenCalled();
+  });
+
+  it("confirms through leverReplaceCorpus once and shows Replace-specific result text", async () => {
+    mockedReplace.mockResolvedValue({
+      applied: 7,
+      deleted: 2,
+      skipped: 1,
+      cursor: 42,
+      pages: 3,
+    });
+    renderSection();
+    fireEvent.click(screen.getByRole("button", { name: /replace local corpus/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Replace corpus" }));
+    await waitFor(() => expect(mockedReplace).toHaveBeenCalledTimes(1));
+    expect(mockedSync).not.toHaveBeenCalled();
+    const done = await screen.findByTestId("sync-replace-done");
+    expect(done.textContent).toContain("Replaced");
+    expect(done.textContent).toContain("7 applied");
+    expect(done.textContent).toContain("2 deleted");
+    expect(done.textContent).not.toMatch(/restored everything/i);
   });
 });

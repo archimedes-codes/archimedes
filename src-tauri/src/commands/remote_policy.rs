@@ -136,6 +136,7 @@ const LOCAL_DATA_COMMANDS: &[&str] = &[
     "lever_enrol",
     "lever_notify",
     "lever_sync_now",
+    "lever_replace_corpus",
     // Local filesystem, repository, clipboard, and path-based OS actions.
     "read_file_bytes",
     "list_space_listing",
@@ -333,6 +334,7 @@ mod tests {
             "lever_enrol",
             "lever_notify",
             "lever_sync_now",
+            "lever_replace_corpus",
             "list_models",
         ] {
             assert!(is_local_data_command(command), "{command}");

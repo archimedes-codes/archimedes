@@ -53,8 +53,7 @@ use crate::agent::{
 use crate::commands::key_focus::{
     focus_probe_trace, grab_webview_key_focus, key_focus_grab_needed, KeyFocusTrigger,
 };
-use crate::lever::notify;
-use crate::storage::Db;
+use crate::{lever::notify, storage::Db};
 
 /// The provider-credential refresher's start seam: a factory turns the deps
 /// into a live [`SupervisorRefresher`], or into `None` (no loop). A FUNCTION
@@ -898,6 +897,7 @@ pub fn run() {
             // and a `pub use` does not carry either. `commands/lever.rs` re-exports the
             // command for CALLERS; this line has to name the declaring module.
             commands::lever::sync::lever_sync_now,
+            commands::lever::replace::lever_replace_corpus,
             // The remote-switcher controller commands.
             commands::remote::remote_list_targets,
             commands::remote::remote_get_active_target,

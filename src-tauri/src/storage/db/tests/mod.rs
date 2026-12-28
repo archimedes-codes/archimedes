@@ -128,6 +128,20 @@ mod execution_dirs;
 // rule names the file, not the verb.
 mod lever_apply;
 mod lever_dirty;
+mod lever_replace;
+// Replace's review fixes are split by subject rather than accumulated in one test
+// file. `lever_replace` owns the core transaction; the scope, reconciliation, and
+// dependent-guard siblings own their respective review findings. Shared fixtures are
+// isolated in `lever_replace_support` so each subject child stays below the test
+// file-size gate without duplicating fixture code.
+mod lever_replace_guards;
+mod lever_replace_paths;
+mod lever_replace_reconcile;
+mod lever_replace_review2;
+mod lever_replace_review3;
+mod lever_replace_review4;
+mod lever_replace_scope;
+mod lever_replace_support;
 mod lever_sync;
 mod messages;
 mod migrations;

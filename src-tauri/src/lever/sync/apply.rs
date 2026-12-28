@@ -179,6 +179,53 @@ pub fn apply_pulled_version_checked(
     records: &[PulledRecord],
     queue_snapshot: &[LeverDirtyEntry],
 ) -> Result<ApplyOutcome, SyncError> {
+    apply_pulled_version_checked_impl(db, user_id, vault_key, records, queue_snapshot, false)
+}
+
+/// The explicit Pull-only pass protects queue entries that existed before the pass.
+/// The ordinary sync cycle retains its established push-then-pull acknowledgement
+/// behavior; this guard is deliberately opt-in at the Pull call site.
+pub(super) fn apply_pulled_version_checked_protected(
+    db: &Db,
+    user_id: &str,
+    vault_key: &[u8; VAULT_KEY_SIZE],
+    records: &[PulledRecord],
+    queue_snapshot: &[LeverDirtyEntry],
+) -> Result<ApplyOutcome, SyncError> {
+    apply_pulled_version_checked_impl(db, user_id, vault_key, records, queue_snapshot, true)
+}
+
+/// The queue identities that represent unsent local versions at the start of an
+/// explicit Pull-only pass. Both wire and resolved local spellings are included so
+/// portable records cannot bypass the guard through a path remap.
+pub(super) fn pending_record_ids(
+    db: &Db,
+    queue_snapshot: &[LeverDirtyEntry],
+) -> std::collections::HashSet<String> {
+    let mut pending = std::collections::HashSet::new();
+    for entry in queue_snapshot {
+        pending.insert(entry.record_id.clone());
+        let cells = entry
+            .space_path
+            .as_ref()
+            .map(|space_path| vec![("space_path".to_string(), serde_json::json!(space_path))]);
+        if let Ok(Some(local_id)) =
+            db.local_tombstone_id_with_cells(entry.kind, &entry.record_id, cells.as_deref())
+        {
+            pending.insert(local_id);
+        }
+    }
+    pending
+}
+
+fn apply_pulled_version_checked_impl(
+    db: &Db,
+    user_id: &str,
+    vault_key: &[u8; VAULT_KEY_SIZE],
+    records: &[PulledRecord],
+    queue_snapshot: &[LeverDirtyEntry],
+    protect_pending: bool,
+) -> Result<ApplyOutcome, SyncError> {
     let mut opened: Vec<OpenedRecord> = Vec::with_capacity(records.len());
     let mut parked_ids: Vec<String> = Vec::new();
     // ⚠ THE ACKNOWLEDGED SET IS BUILT POSITIVELY, and the reason is this function's
@@ -199,6 +246,16 @@ pub fn apply_pulled_version_checked(
     // one) survives to a later cycle.
     let mut acknowledged: Vec<String> = Vec::new();
     let mut acknowledged_local: Vec<String> = Vec::new();
+    // A queue entry captured BEFORE this call represents a local edit or delete that
+    // has not been pushed. Protect that entry from both a pulled live row and a pulled
+    // tombstone: applying either would destroy the very version the next push must
+    // carry. The revision-checked acknowledgement below still protects edits that
+    // arrive WHILE the pull is running.
+    let pending: std::collections::HashSet<String> = if protect_pending {
+        pending_record_ids(db, queue_snapshot)
+    } else {
+        std::collections::HashSet::new()
+    };
     let mut outcome = ApplyOutcome::default();
     // THE SPACES WHOSE WORKFLOWS v2 ROWS LANDED OR WERE DELETED, collected so the
     // stage mirrors can be re-synced ONCE PER SPACE after the kind loop — not per
@@ -219,6 +276,19 @@ pub fn apply_pulled_version_checked(
                     acknowledged.push(row.record_id.clone());
                     continue;
                 }
+                if protect_pending {
+                    let local_id = db.local_tombstone_id_with_cells(
+                        row.kind,
+                        &row.record_id,
+                        Some(&row.cells),
+                    )?;
+                    if pending.contains(row.record_id.as_str())
+                        || local_id.as_deref().is_some_and(|id| pending.contains(id))
+                    {
+                        outcome.skipped += 1;
+                        continue;
+                    }
+                }
                 opened.push(*row);
             }
             Ok(Opened::Tombstone(kind, cells)) => {
@@ -229,6 +299,19 @@ pub fn apply_pulled_version_checked(
                     outcome.skipped += 1;
                     acknowledged.push(record.record_id.clone());
                     continue;
+                }
+                if protect_pending {
+                    let local_id = db.local_tombstone_id_with_cells(
+                        kind,
+                        &record.record_id,
+                        cells.as_deref(),
+                    )?;
+                    if pending.contains(record.record_id.as_str())
+                        || local_id.as_deref().is_some_and(|id| pending.contains(id))
+                    {
+                        outcome.skipped += 1;
+                        continue;
+                    }
                 }
                 match db.apply_tombstone_with_cells(&record.record_id, cells.as_deref()) {
                     Ok(ApplyWrite::Deleted {
@@ -1019,6 +1102,10 @@ fn seal_reason(error: SealError) -> String {
 #[cfg(test)]
 #[path = "tests/apply.rs"]
 mod apply_tests;
+
+#[cfg(test)]
+#[path = "tests/apply_pending.rs"]
+mod apply_pending_tests;
 
 // The applied-event payload has its own subject and fixtures, keeping the write-back
 // test file below the test-class gate while preserving the same apply_pulled coverage.

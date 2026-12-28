@@ -543,6 +543,15 @@ export type { LeverEnrolOutcome, LeverEnrolErrorKind } from "./tauri/commands/le
 // as that command's consumer.
 export { leverSyncNow } from "./tauri/commands/lever";
 export type { LeverSyncOutcome, LeverSyncErrorKind } from "./tauri/commands/lever";
+// (total sync — the destructive Replace command) The runtime wrapper and its
+// Replace-specific outcome/error types. Replace is deliberately NOT a mode of
+// `leverSyncNow`; its confirmation and error advice live in the Replace dialog.
+export { leverReplaceCorpus } from "./tauri/commands/lever";
+export type {
+  LeverReplaceOutcome,
+  LeverReplaceError,
+  LeverReplaceErrorKind,
+} from "./tauri/commands/lever";
 // (total sync — persisted status and password-based vault unlock) Runtime wrappers
 // enter both pinned lists; their types enter `TAURI_PUBLIC_API` alone.
 export { leverStatus, leverUnlock } from "./tauri/commands/lever";

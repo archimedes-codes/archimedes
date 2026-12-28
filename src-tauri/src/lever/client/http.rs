@@ -47,8 +47,8 @@ use url::Url;
 
 use super::types::{
     CurrentDevice, LeverError, Manifest, NotificationKind, NotificationOutcome, PullPage,
-    PushRecord, PushResult, SettingsRead, SettingsWrite, VaultKeyRead, VaultPut, VaultRead,
-    PAIRING_CODE_LEN, PAIRING_CODE_PREFIX, REQUEST_TIMEOUT,
+    PushRecord, PushResult, SettingsRead, SettingsWrite, SnapshotCreate, SnapshotPage,
+    VaultKeyRead, VaultPut, VaultRead, PAIRING_CODE_LEN, PAIRING_CODE_PREFIX, REQUEST_TIMEOUT,
 };
 
 // ── the pairing code's shape check ────────────────────────────────────────────
@@ -93,6 +93,13 @@ pub(super) const PATH_SYNC_RECORDS: &str = "/v1/sync/records";
 pub(super) const PATH_SYNC_MANIFEST: &str = "/v1/sync/manifest";
 pub(super) const PATH_SYNC_VAULT: &str = "/v1/sync/vault";
 pub(super) const PATH_SYNC_VAULT_KEY: &str = "/v1/sync/vault/key";
+/// The snapshot creation route, `POST /v1/sync/snapshots`. FLAT, no trailing slash —
+/// the same 503-to-a-valid-credential rule applies as every route above.
+pub(super) const PATH_SYNC_SNAPSHOTS: &str = "/v1/sync/snapshots";
+/// The snapshot page route's path TEMPLATE, `GET /v1/sync/snapshots/{id}/records`.
+/// The `{id}` placeholder is substituted with the snapshot id at request build time —
+/// the literal placeholder must never reach the wire.
+pub(super) const PATH_SYNC_SNAPSHOT_RECORDS: &str = "/v1/sync/snapshots/{id}/records";
 pub(super) const PATH_NOTIFICATIONS: &str = "/v1/notifications";
 
 // ── the control-plane routes ──────────────────────────────────────────────────
@@ -426,6 +433,106 @@ impl LeverClient {
             StatusCode::BAD_REQUEST => Err(LeverError::BadRequest { body: message }),
             StatusCode::UNAUTHORIZED => Err(LeverError::Unauthenticated { body: message }),
             StatusCode::FORBIDDEN => Err(LeverError::Forbidden { body: message }),
+            StatusCode::INTERNAL_SERVER_ERROR => Err(LeverError::Internal { body: message }),
+            StatusCode::SERVICE_UNAVAILABLE => Err(LeverError::Unavailable { body: message }),
+            other => Err(unexpected(other, message)),
+        }
+    }
+
+    // ── the atomic corpus snapshot ────────────────────────────────────────────
+
+    /// Create (or replace) the authenticated owner's atomic corpus snapshot — **200**.
+    ///
+    /// The route takes NO input: the owner comes from the credential and nowhere else, and
+    /// a body sent with the request is ignored. Creation copies one consistent
+    /// `REPEATABLE READ` view of the owner's whole visible corpus into snapshot storage and
+    /// commits before the response is written, so a client-side cursor-0 replay is never
+    /// needed — this route pair is lever's answer to it.
+    ///
+    /// ⚠ **A 404 HERE MEANS THE DEPLOYMENT LACKS THE ENDPOINT**, not that a snapshot is
+    /// missing. chi answers 404 for an unregistered pattern, so a deployment built before
+    /// the snapshot API landed is indistinguishable from one where the route was removed.
+    /// The client maps it to [`LeverError::SnapshotUnsupported`] so Replace can fail with
+    /// actionable upgrade guidance — and NEVER fall back to a live pull.
+    ///
+    /// The taxonomy: **200** [`SnapshotCreate`] · **401** [`LeverError::Unauthenticated`] ·
+    /// **403** [`LeverError::Forbidden`] · **404** [`LeverError::SnapshotUnsupported`] ·
+    /// **500** [`LeverError::Internal`] · **503** [`LeverError::Unavailable`].
+    pub async fn create_snapshot(&self) -> Result<SnapshotCreate, LeverError> {
+        let response = self
+            .post(PATH_SYNC_SNAPSHOTS)
+            .send()
+            .await
+            .map_err(LeverError::Transport)?;
+        let status = response.status();
+        let body = read_body(response).await?;
+        let message = error_message(&body);
+
+        match status {
+            StatusCode::OK => {
+                serde_json::from_slice(&body).map_err(|e| malformed("snapshot create", e))
+            }
+            StatusCode::UNAUTHORIZED => Err(LeverError::Unauthenticated { body: message }),
+            StatusCode::FORBIDDEN => Err(LeverError::Forbidden { body: message }),
+            StatusCode::NOT_FOUND => Err(LeverError::SnapshotUnsupported { body: message }),
+            StatusCode::INTERNAL_SERVER_ERROR => Err(LeverError::Internal { body: message }),
+            StatusCode::SERVICE_UNAVAILABLE => Err(LeverError::Unavailable { body: message }),
+            other => Err(unexpected(other, message)),
+        }
+    }
+
+    /// Read one bounded keyset page of a snapshot — **200**.
+    ///
+    /// `after_ordinal` is sent EXACTLY AS GIVEN: it is the last ordinal actually returned
+    /// by the previous page, used as the next page's exclusive cursor. The initial cursor
+    /// is 0. lever filters strictly `ordinal > after_ordinal`, ordered by ordinal, and a
+    /// terminal empty page returns the input cursor with `has_more=false`.
+    ///
+    /// `limit_bytes` is the payload-byte bound the caller asks for. lever bounds each page
+    /// by 256 rows AND 8 MiB of payload with one row of over-fetch; a single record larger
+    /// than the byte limit is still returned so progress is guaranteed. The client does not
+    /// second-guess the server's bound — it passes the value through and validates the
+    /// page's metadata on receipt.
+    ///
+    /// ⚠ **A 404 IS ONE ANSWER FOR UNKNOWN, FOREIGN AND REPLACED** — the store's owner
+    /// predicate makes the three indistinguishable. The client maps it to
+    /// [`LeverError::SnapshotNotFound`], which the staging layer treats as a replaced
+    /// snapshot: discard staging, create a fresh snapshot, and never fall back to a live
+    /// pull.
+    ///
+    /// The taxonomy: **200** [`SnapshotPage`] · **400** [`LeverError::BadRequest`] (a
+    /// non-integer or negative cursor; the value is never echoed) · **401**
+    /// [`LeverError::Unauthenticated`] · **403** [`LeverError::Forbidden`] · **404**
+    /// [`LeverError::SnapshotNotFound`] · **500** [`LeverError::Internal`] · **503**
+    /// [`LeverError::Unavailable`].
+    pub async fn snapshot_page(
+        &self,
+        snapshot_id: &str,
+        after_ordinal: i64,
+        limit_bytes: i64,
+    ) -> Result<SnapshotPage, LeverError> {
+        let path = PATH_SYNC_SNAPSHOT_RECORDS.replace("{id}", snapshot_id);
+        let response = self
+            .get(&path)
+            .query(&[
+                ("after_ordinal", after_ordinal),
+                ("limit_bytes", limit_bytes),
+            ])
+            .send()
+            .await
+            .map_err(LeverError::Transport)?;
+        let status = response.status();
+        let body = read_body(response).await?;
+        let message = error_message(&body);
+
+        match status {
+            StatusCode::OK => {
+                serde_json::from_slice(&body).map_err(|e| malformed("snapshot page", e))
+            }
+            StatusCode::BAD_REQUEST => Err(LeverError::BadRequest { body: message }),
+            StatusCode::UNAUTHORIZED => Err(LeverError::Unauthenticated { body: message }),
+            StatusCode::FORBIDDEN => Err(LeverError::Forbidden { body: message }),
+            StatusCode::NOT_FOUND => Err(LeverError::SnapshotNotFound { body: message }),
             StatusCode::INTERNAL_SERVER_ERROR => Err(LeverError::Internal { body: message }),
             StatusCode::SERVICE_UNAVAILABLE => Err(LeverError::Unavailable { body: message }),
             other => Err(unexpected(other, message)),

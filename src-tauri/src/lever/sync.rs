@@ -53,12 +53,19 @@ pub mod cursor;
 pub mod dirty_cells;
 pub mod engine;
 pub mod events;
+// THE PULL-ONLY PASS (Task 2's remediation): `SyncEngine::pull_once` and the per-page
+// apply-into-cycle callback it shares with the cycle's pull half live in this sibling,
+// not in `engine.rs` — a subject of its own on ADR 0113's rule, and the reason
+// `engine.rs` fits its baseline with its inline tests counted in.
+pub mod pull;
 // THE TRIGGER (Task 5): which pass runs, in what order, and with which key. A sibling
 // rather than more lines in this barrel, on the size rule this file's own header states
 // for the other six subjects.
 pub mod push;
+pub mod replace;
 pub mod run;
 pub mod seal;
+pub mod snapshot;
 pub mod walk;
 
 use crate::lever::client::types::{LeverError, PushRecord};
@@ -79,6 +86,7 @@ pub use events::{
 // THE TRIGGER'S OWN FACE, re-exported so a caller names `lever::sync::run_once` and not
 // the path that happens to declare it — the rule this barrel already states for its six
 // subjects.
+pub use replace::{replace_corpus, ReplaceError, ReplaceOutcome};
 pub use run::{client_for, run_once, SyncOutcome, Trigger};
 pub use seal::{
     fresh_nonce, iterations_of, open_payload, vault_inputs, vault_put_request, vault_unwrap,
@@ -133,3 +141,28 @@ pub(super) fn now_millis() -> i64 {
 #[cfg(test)]
 #[path = "sync_trigger_tests.rs"]
 mod sync_trigger_tests;
+
+// THE SNAPSHOT CLIENT AND STAGING LAYER'S TESTS (Task 3) LIVE IN `sync/tests/snapshot.rs`,
+// attached by the `#[path]` below — the same shape `seal.rs` and `engine.rs` use for
+// subjects that crossed the file-size gate. The subject is the one this file decides: a
+// complete, authentic, valid snapshot staged to temporary files, with every error path
+// leaving local state untouched.
+#[cfg(test)]
+#[path = "sync/tests/snapshot.rs"]
+mod snapshot_tests;
+
+#[cfg(test)]
+#[path = "sync/tests/snapshot_review3.rs"]
+mod snapshot_review3_tests;
+
+// THE REPLACE ORCHESTRATION'S TESTS (Task 4) LIVE IN `sync/tests/replace.rs`, attached
+// by the `#[path]` below — the same shape the snapshot tests use. The subject is the
+// one this file decides: fetch → stage → validate → replace, with NO push and NO local
+// write before the snapshot validates.
+#[cfg(test)]
+#[path = "sync/tests/replace.rs"]
+mod replace_tests;
+
+#[cfg(test)]
+#[path = "sync/tests/replace_review2.rs"]
+mod replace_review2_tests;

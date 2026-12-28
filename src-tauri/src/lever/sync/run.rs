@@ -10,7 +10,9 @@
 //! ⚠ **AND THE TWO PASSES ARE NOT MERGED, on [`super::engine`]'s stated ground.** A seed
 //! is the FIRST pass — the whole corpus, pushed, and it does NOT touch the cursor,
 //! because the cursor is the PULL's position and a device that has pushed and never
-//! pulled has no position to speak of. A cycle is everything after.
+//! pulled has no position to speak of. A cycle is everything after. A PULL is the
+//! third pass — the park and every page applied, with NOTHING pushed — for a device
+//! that wants to recover synced data without first uploading its local corpus.
 //!
 //! ⚠ **THE VAULT KEY IS AN ARGUMENT HERE AND NOWHERE IS IT STORED.** A key lives in this
 //! process's memory and never on disk (ADR 0149; `SyncEngine::new`'s doc says why a key
@@ -31,12 +33,12 @@ use crate::storage::Db;
 use super::engine::SyncEngine;
 use super::SyncError;
 
-/// Which of the two passes a caller asked for.
+/// Which of the three passes a caller asked for.
 ///
 /// TWO AND NOT ONE, because they are not the same operation and merging them is the
 /// defect [`SyncEngine::seed`]'s own doc names.
 ///
-/// The spelling is the wire's (`"seed"` / `"cycle"`), because the renderer sends it and
+/// The spelling is the wire's (`"seed"` / `"cycle"` / `"pull"`), because the renderer sends it and
 /// `commands/lever::sync`'s `LeverSyncMode` is the vocabulary that parses out of a
 /// `String` argument — two enums for one vocabulary would be a mapping to keep in step
 /// for no gain.
@@ -49,6 +51,9 @@ pub enum Trigger {
     Seed,
     /// One cycle: the park, the dirty set, then every page.
     Cycle,
+    /// One pull: the park, then every page APPLIED — and NOTHING pushed. Incremental,
+    /// never remote-wins, and it leaves pre-existing dirty rows on the queue.
+    Pull,
 }
 
 /// What ONE pass did — the counts a caller reports and the renderer shows.
@@ -89,14 +94,17 @@ pub struct SyncOutcome {
 ///
 /// ⚠ THE KEY IS AN ARGUMENT — see this file's header for why nothing here looks for one.
 ///
-/// THE TWO ARMS ARE THE ENGINE'S OWN TWO METHODS AND NOTHING IS COMPOSED AROUND THEM:
+/// THE THREE ARMS ARE THE ENGINE'S OWN METHODS AND NOTHING IS COMPOSED AROUND THEM:
 /// [`SyncEngine::seed`] for [`Trigger::Seed`], [`SyncEngine::sync_once`] for
-/// [`Trigger::Cycle`]. ⚠ **`sync_once` READS THE DIRTY SET ITSELF** (Task 3's shape), so
+/// [`Trigger::Cycle`], and [`SyncEngine::pull_once`] for [`Trigger::Pull`]. ⚠
+/// **`sync_once` READS THE DIRTY SET ITSELF** (Task 3's shape), so
 /// a caller does NOT pass a dirty list and does NOT call `take_dirty` beside it: a
 /// second path would push a row twice on lever's `(user_id, record_id)` primary key, or
-/// worse acknowledge a queue it never drained. The pinned claims are in
+/// worse acknowledge a queue it never drained. `pull_once` reads the dirty set only as a
+/// SNAPSHOT for acknowledgement and never pushes. The pinned claims are in
 /// `sync_trigger_tests` (`a_seed_pushes_the_corpus_and_leaves_the_cursor_alone`,
-/// `a_cycle_pushes_the_dirty_set_and_applies_a_pulled_page`).
+/// `a_cycle_pushes_the_dirty_set_and_applies_a_pulled_page`,
+/// `a_pull_sends_zero_posts_and_leaves_dirty_rows_unpushed`).
 pub async fn run_once(
     db: &Db,
     client: &LeverClient,
@@ -104,6 +112,14 @@ pub async fn run_once(
     vault_key: [u8; VAULT_KEY_SIZE],
     mode: Trigger,
 ) -> Result<SyncOutcome, SyncError> {
+    // ⚠ **THE SYNC-PASS GATE IS ACQUIRED HERE AND HELD FOR THE COMPLETE PASS.** Seed,
+    // Cycle and Pull all run through this one gate on the shared managed `Arc<Db>`, and
+    // Replace's separate command (Task 4) acquires the same gate before its complete
+    // fetch/stage/apply sequence — so no two corpus passes can overlap through any
+    // production caller. The guard is a `tokio::sync::MutexGuard` (which IS `Send`), so
+    // it is safe to hold across the pass's network awaits; the SQLite connection mutex
+    // is NEVER held across an await.
+    let _pass_guard = db.sync_pass_gate().lock().await;
     let engine = SyncEngine::new(db, client, user_id, vault_key);
     // ⚠ `mode` IS SET EXPLICITLY RATHER THAN THROUGH `SyncOutcome::default()`: the
     // default's `Trigger` would be an arbitrary arm, and the whole point of the field is
@@ -143,6 +159,32 @@ pub async fn run_once(
                 || cycle.parked_drained > 0
                 || cycle.tasks_changed
                 || cycle.workflows_changed;
+            outcome.applied_event = changed.then_some(event);
+        }
+        // THE PULL: the park first, then every page APPLIED — and NOTHING pushed. The
+        // engine's `pull_once` captures a dirty snapshot before any writes (so pull
+        // acknowledgement cannot clear a local edit that arrived after the pass began),
+        // drains the park through `drain_park_tracked`, then pulls every page through
+        // `apply_pulled_version_checked`. It contains no `take_dirty_entries`, no
+        // seal/push and no `push_records` path: `pushed` stays 0 and the pre-existing
+        // dirty queue is left untouched.
+        Trigger::Pull => {
+            let pull = engine.pull_once().await?;
+            outcome.pushed = 0;
+            outcome.cursor = pull.cursor;
+            outcome.pages = pull.pages;
+            outcome.applied = pull.applied;
+            outcome.deleted = pull.deleted;
+            let event = LeverSyncApplied {
+                space_paths: pull.affected_spaces,
+                tasks: pull.tasks_changed,
+                workflows: pull.workflows_changed,
+            };
+            let changed = outcome.applied > 0
+                || outcome.deleted > 0
+                || pull.parked_drained > 0
+                || pull.tasks_changed
+                || pull.workflows_changed;
             outcome.applied_event = changed.then_some(event);
         }
     }

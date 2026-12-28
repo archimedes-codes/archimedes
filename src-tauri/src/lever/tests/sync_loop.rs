@@ -942,3 +942,37 @@ fn the_corpus_arm_is_counts_and_a_cursor_and_carries_no_secret() {
         }
     );
 }
+
+/// ⚠ **THE LOOP'S CORPUS CYCLE GOES THROUGH THE SHARED GATE.** `corpus_cycle` hands the
+/// one `Arc<Db>` the process manages to `run_once`, which acquires `db.sync_pass_gate()`
+/// for the complete pass. This test proves the loop passes THAT handle — not a reopened
+/// database with an independent gate — so the loop's Cycle cannot overlap a Pull or a
+/// Replace running through another production caller.
+#[test]
+fn the_loop_passes_the_same_managed_db_handle_to_the_gated_pass() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let handed = test_db(dir.path());
+
+    let sync_loop = SyncLoop::new(dir.path().to_path_buf(), Arc::clone(&handed));
+
+    assert!(
+        Arc::ptr_eq(&sync_loop.db, &handed),
+        "the loop holds the SAME `Arc<Db>` it was handed — the one whose `sync_pass_gate` \
+         every production caller shares"
+    );
+    // The gate is a property of the Db, not of the loop: a fresh `Db::open` of the same
+    // path would be a DIFFERENT gate, and the loop must never open one.
+    let gate_ptr = {
+        let guard = handed.sync_pass_gate();
+        guard as *const _
+    };
+    let loop_gate_ptr = {
+        let guard = sync_loop.db.sync_pass_gate();
+        guard as *const _
+    };
+    assert_eq!(
+        gate_ptr, loop_gate_ptr,
+        "the loop's gate IS the managed handle's gate — one shared critical section for \
+         Seed/Cycle/Pull/Replace"
+    );
+}

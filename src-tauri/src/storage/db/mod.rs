@@ -17,7 +17,8 @@
 //! (its `gate` calls ARE the migration surface, and the gate-count pin
 //! `each_cluster_schema_omits_exactly_one_gated_column`, counting through
 //! `gated_columns_in_open_source`, reads them from this file's text), `gate`,
-//! `set_journal_pragmas`, `LAST_ACTIVITY` and `SCHEMA`.
+//! `LAST_ACTIVITY` and `SCHEMA`. The durability pragmas live in the [`journal`]
+//! sibling; the sync-pass gate lives in [`sync_pass`].
 //! Every subject lives in the sibling that names it — [`sessions`], [`messages`],
 //! [`spaces`], [`board`], [`tasks`], [`stages`], [`artifacts`], [`seams`],
 //! [`rows`], [`migrations`], [`auto_guards`], [`workflow_runs`] — and `tests/`
@@ -37,6 +38,8 @@ use std::sync::Mutex as StdMutex;
 
 use rusqlite::{params, Connection, Transaction};
 
+use sync_pass::SyncPassGate;
+
 // T5/S4 (plan Step B-bis): the ROW TYPES moved to `fulcrum-core`, because the
 // crate's `FulcrumPersistence` trait returns them and a crate cannot name a type
 // that lives in `archimedes_lib`. They are pure serde data (8 and 6 `pub` fields,
@@ -48,29 +51,12 @@ pub use archimedes_codes_harness::store_rows::{MessageRow, SessionRow};
 
 use archimedes_codes_harness::clock::now_ms;
 
+use journal::set_journal_pragmas;
+
 /// Run `add` inside ONE transaction iff `table.column` is absent (probed via
-/// `pragma_table_info`).
-///
-/// `gate` is a TRANSACTION FACTORY: it opens the `unchecked_transaction`,
-/// passes it to `add`, and commits ONLY after `add` returns Ok — so an ALTER
-/// paired with a data step (backfill/seed) is atomic, and a crash
-/// mid-backfill leaves the ALTER NOT committed, so the next open re-probes
-/// and re-runs the whole gate. It is NOT a wrap-the-call helper: the
-/// transaction is opened HERE (before the closure runs) and committed HERE
-/// (only after it returns Ok), which is what makes the ALTER+backfill pair one
-/// atomic unit. A single-statement gate just does its one ALTER inside the
-/// same tx (a single DDL is atomic in SQLite anyway).
-///
-/// The crash-state this changes: before the factory existed, the gates that
-/// paired an ALTER with a data step committed the ALTER and rolled back only
-/// the data step on a mid-gate crash, so the next open re-ran the seed against
-/// an already-migrated column — which for `sort_order` could DUPLICATE the
-/// ADR 0075 numbers. Under the factory a crash rolls the ALTER back too, the
-/// `pragma_table_info` probe still finds the column missing, and the WHOLE gate
-/// runs cleanly on the next open.
-///
-/// Table and column are compile-time literals at every call site; they are
-/// bound as parameters to the probe (both spellings are safe here).
+/// `pragma_table_info`). `gate` is a TRANSACTION FACTORY, not a wrap-the-call
+/// helper: the transaction is opened and committed here so the ALTER+backfill
+/// pair is one atomic unit. See ADR 0075 for the crash-state this changes.
 fn gate(
     conn: &mut Connection,
     table: &str,
@@ -92,89 +78,6 @@ fn gate(
     Ok(())
 }
 
-/// (#155) The durability pragmas `Db::open` runs, factored out of `Db::open`
-/// so the DEGRADE branch is unit-testable.
-///
-/// Returns `None` when the connection ended up in WAL, or the REASON it did
-/// not — and it NEVER returns `Err`. A database that refuses WAL (a network
-/// mount without shared-memory support; an in-memory database) is a database
-/// the user still has to be able to open, so the whole function degrades to a
-/// log line rather than bricking startup.
-///
-/// WHY the readback instead of `pragma_update_and_check`'s `?`: `journal_mode`
-/// **refuses silently** on some filesystems — `pragma_update` returns `Ok` and
-/// the mode stays `delete`. That silent refusal is the entire risk here, and a
-/// `?` cannot see it. So the mode is read back and compared case-insensitively
-/// (SQLite spells it lowercase; a readback that is merely differently cased is
-/// not a refusal). The `:memory:` case reproduces the refusal exactly, which is
-/// what makes the branch testable in this repo — a criterion like "a
-/// filesystem that refuses WAL still starts the app" is unverifiable here.
-///
-/// WHY the three pragmas, in one place:
-/// - `journal_mode = WAL` — the measured fix. Rollback journal + `FULL` costs
-///   3 `fdatasync`s per commit (14–17 ms measured at 400–700 MB); WAL+`FULL` is
-///   1.1–1.6 ms and WAL+`NORMAL` ~0.12 ms. Database SIZE is not the issue.
-/// - `synchronous = NORMAL` — safe under WAL: SQLite's own guidance is that
-///   `NORMAL` costs at most a transaction's worth of work after an OS crash,
-///   never a corrupt database, because WAL commits are append-only into the
-///   `-wal` file.
-/// - `busy_timeout = 5000` — WAL is the first mode where a reader can meet a
-///   writer at all, and without a timeout that meeting is an immediate
-///   `SQLITE_BUSY` error. Every connection this app opens goes through
-///   `Db::open`, so the timeout reaches all of them; a `SQLITE_BUSY` anywhere
-///   after this means it did NOT reach that connection, which is a bug and not
-///   a flake.
-///
-/// Deliberately NOT here: `wal_autocheckpoint`. The 81 ms
-/// `wal_checkpoint(TRUNCATE)` observed at 703 MB is a cost WAL *introduces*, and
-/// tuning the autocheckpoint blind against it would trade one stall for another
-/// with no measurement to say which is cheaper. Follow-up, not part of #155.
-fn set_journal_pragmas(conn: &mut Connection) -> Option<String> {
-    // `pragma_update` builds `PRAGMA name = value` and runs it through
-    // `execute_batch`, which tolerates a row-returning pragma — so `journal_mode`
-    // (which SELECTs its result) is settable this way with the existing idiom.
-    // Each one is `if let Err`, not `?`: a hard failure on one pragma must not
-    // skip the others, and must not fail the open.
-    let mut failures: Vec<String> = Vec::new();
-    let mut note = |name: &str, result: rusqlite::Result<()>| {
-        if let Err(e) = result {
-            failures.push(format!("`PRAGMA {name}` failed: {e}"));
-        }
-    };
-    note(
-        "journal_mode",
-        conn.pragma_update(None, "journal_mode", "WAL"),
-    );
-    note(
-        "synchronous",
-        conn.pragma_update(None, "synchronous", "NORMAL"),
-    );
-    note(
-        "busy_timeout",
-        conn.pragma_update(None, "busy_timeout", 5_000_i64),
-    );
-    // The readback is the authority, not the calls above.
-    let degraded = match conn.query_row("PRAGMA journal_mode", [], |row| row.get::<_, String>(0)) {
-        Ok(mode) if mode.eq_ignore_ascii_case("wal") => None,
-        Ok(mode) => Some(format!(
-            "`PRAGMA journal_mode = WAL` was refused — the database reports \
-             `{mode}`, so writes stay on the rollback journal (slower commits)"
-        )),
-        Err(e) => Some(format!(
-            "the `PRAGMA journal_mode` readback failed: {e} — the journal mode \
-             is unknown, so writes may still be on the rollback journal"
-        )),
-    };
-    if failures.is_empty() {
-        return degraded;
-    }
-    let detail = failures.join("; ");
-    Some(match degraded {
-        Some(reason) => format!("{reason}; {detail}"),
-        None => detail,
-    })
-}
-
 /// The app's SQLite database.
 ///
 /// The connection is wrapped in a `std::sync::Mutex` (a raw
@@ -184,8 +87,10 @@ pub struct Db {
     conn: StdMutex<Connection>,
     /// The file `open` was given, kept so [`Self::path`] can answer it.
     path: PathBuf,
+    /// The per-`Db` sync-pass gate. Its type and WHYs live in the [`sync_pass`]
+    /// sibling; this field just owns one instance per `Db`.
+    sync_pass_gate: SyncPassGate,
 }
-
 impl Db {
     /// The file this `Db` holds, as `Db::open` was given it.
     ///
@@ -196,6 +101,12 @@ impl Db {
     /// `kind` cell through a second connection and asserts `take_dirty` refuses it.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The sync-pass gate, shared by every production caller of this `Db` — its type
+    /// and WHYs live in the [`sync_pass`] sibling.
+    pub fn sync_pass_gate(&self) -> &SyncPassGate {
+        &self.sync_pass_gate
     }
 
     /// Open (creating if needed) the database at `path`, migrating the
@@ -935,6 +846,7 @@ impl Db {
         Ok(Self {
             conn: StdMutex::new(conn),
             path: path.to_path_buf(),
+            sync_pass_gate: SyncPassGate::new(),
         })
     }
 }
@@ -1539,8 +1451,16 @@ mod external_harness;
 // plus the record-id helpers the NINE local writers mark with; `lever_apply` owns the
 // six per-kind writers a pulled record lands in and the never-write column list that
 // keeps a pull from moving a local board.
+mod journal;
 mod lever_apply;
 mod lever_dirty;
+mod lever_replace;
+mod lever_replace_delete;
+mod lever_replace_identity;
+mod lever_replace_markers;
+mod lever_replace_upsert;
+mod lever_replace_workflow;
+mod lever_scope;
 mod lever_sync;
 mod messages;
 mod migrations;
@@ -1549,12 +1469,9 @@ pub(crate) mod remote_task_sessions;
 pub(super) mod retention;
 mod rows;
 mod seams;
-// The API key of a desktop-owned Search provider (ADR 0121) is its own subject: it
-// is the only table in this unit that stores a credential, its read is deliberately
-// blind to the environment the eventual consumer resolves first, and its projection
-// cannot carry the secret it backs.
 mod search_providers;
 mod space_sync;
+mod sync_pass;
 // The session→card read (D16) is its own subject: it answers a question no other
 // sibling asks (which card does THIS Session own, and what does that card sit on),
 // and its only caller is the decider above — which is why its read lives on
@@ -1602,6 +1519,7 @@ pub use lever_dirty::{
     session_record_id, stage_record_id, task_record_id, workflow_action_record_id,
     workflow_edge_record_id, LeverDirtyEntry, LeverMarker, LeverRow, RecordKindError,
 };
+pub use lever_replace::{ReplaceConflict, ReplaceOutcome, ReplaceRecord};
 pub use task_assistant::TaskAssistantSessionRecord;
 
 // The Chat tenant's PUBLIC surface: the record its list read returns. The TWO-HOP

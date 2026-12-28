@@ -441,32 +441,38 @@ describe("the command is reached only through the barrel", () => {
     // one that reached for `./tauri/commands/lever` instead. What is pinned here is
     // the property that makes the scan meaningful for THIS command: the name is
     // reachable THROUGH the barrel, and the lever-shaped RUNTIME names on it are a
-    // CLOSED list — `leverNotify`, plus the total-sync pair (`leverPair` from Task 1,
-    // `leverEnrol` from Task 4) — so a third one still reddens.
+    // CLOSED list — the notification, pairing, enrolment, status, unlock,
+    // total-sync trigger, space-link, sync-key, and confirmed Replace wrappers,
+    // plus the sync-applied listener — so an unintentional one still reddens.
     //
-    // ⚠ THE LIST MOVED 2 -> 3 IN THE COMMIT THAT LANDED THE VAULT ENROLMENT COMMAND,
-    // and the reason it is written out rather than left to the diff: this pin is the
-    // ONLY place a lever-shaped runtime name is enumerated OUTSIDE the barrel's own
-    // two lists, so it is the second half of the "a name may only enter on purpose, in
-    // a commit that says so" rule. Both facts move together or neither is true.
+    // ⚠ THE LIST HAS GROWN ON PURPOSE: IT MOVED 2 -> 3 IN THE COMMIT THAT LANDED
+    // THE VAULT ENROLMENT COMMAND, AND GREW AGAIN WHEN THE REPLACE COMMAND ADDED
+    // `leverReplaceCorpus`. The reason it is written out rather than left to the diff:
+    // this pin is the ONLY place a lever-shaped runtime name is enumerated OUTSIDE the
+    // barrel's own two lists, so it is the second half of the "a name may only enter
+    // on purpose, in a commit that says so" rule. Both facts move together or neither
+    // is true.
     //
     // The type-only names have no runtime key and so enter neither side of this
     // assertion: `LeverNotifyKind`/`LeverNotifyOutcome` for the notifier,
     // `LeverPairOutcome`/`LeverPairErrorKind` for pairing, and
-    // `LeverEnrolOutcome`/`LeverEnrolErrorKind` for enrolment (which is why none of
-    // them enter `TAURI_RUNTIME_API`).
+    // `LeverEnrolOutcome`/`LeverEnrolErrorKind` for enrolment, and
+    // `LeverReplaceOutcome`/`LeverReplaceErrorKind`/`LeverReplaceError` for Replace
+    // (which is why none of them enter `TAURI_RUNTIME_API`).
     const barrel = await import("./tauri");
     expect(typeof barrel.leverNotify).toBe("function");
     // ⚠ THE LIST IS SORTED, and the sort is `.sort()` AND NOT "the order they appear
     // in `tauri.ts`": `Object.keys` is in insertion order, so a later export in that
     // file would otherwise make this assertion order-dependent. The list is CLOSED: it
-    // holds the pairing, enrolment, status, unlock, notification, trigger wrappers,
-    // and the sync-applied event listener, and nothing beyond them.
+    // holds the pairing, enrolment, status, unlock, notification, trigger, Replace,
+    // space-link, and sync-key wrappers, plus the sync-applied event listener, and
+    // nothing beyond them.
     expect(Object.keys(barrel).filter((k) => /lever/i.test(k)).sort()).toEqual([
       "leverEnrol",
       "leverListSpaceLinks",
       "leverNotify",
       "leverPair",
+      "leverReplaceCorpus",
       "leverSetSpaceSyncKey",
       "leverStatus",
       "leverSyncNow",

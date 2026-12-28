@@ -213,16 +213,11 @@ const domainModules = (): string[] =>
  * expectation from the file under test makes the guard green on any change. A
  * name may only enter or leave this list on purpose, in a commit that says so.
  *
- * It measures **232** names, re-measured by COUNTING the array below at this commit
- * — 229 at the previous stamp plus THREE that the total-sync TRIGGER adds: `leverSyncNow`
- * (the runtime wrapper) and the two TYPE names `LeverSyncOutcome` and
- * `LeverSyncErrorKind`. It is a RE-MEASURE and not "229 plus three", which is what
- * this comment has asked of every commit that moves either list: the figures "are not
- * maintained, and the next commit that moves either list should re-measure rather than
- * increment". The re-measure was run against `src/lib/tauri.ts`'s own export set as
- * well as the array — 232 on both sides, with no name pinned that the barrel does not
- * export and none exported that is not pinned. (The previous stamp's own three were the
- * vault enrolment's; the three before that were the pairing entry point's.)
+ * It measures **298** names, re-measured by COUNTING the array below at this commit
+ * — 294 at the previous stamp plus FOUR that the confirmed Replace command adds:
+ * `leverReplaceCorpus` (the runtime wrapper), `LeverReplaceOutcome`,
+ * `LeverReplaceErrorKind`, and `LeverReplaceError`. The figures are re-measured,
+ * not incremented, because prose counts go stale; the array is the expectation.
  *
  * It was re-measured by RUNNING the sweep at the email strip, before that: 215 then,
  * once the mail half left — 36 wire types and 42 `mail*`/`listenMail*` wrappers left
@@ -534,6 +529,11 @@ const TAURI_PUBLIC_API = [
   // zero-headroom deviation the two above record.
   "LeverSyncErrorKind",
   "LeverSyncOutcome",
+  // (total sync — the destructive Replace command) Replace has its own outcome and
+  // error vocabulary; it does not reuse Pull's five-key `leverSyncNow` contract.
+  "LeverReplaceError",
+  "LeverReplaceErrorKind",
+  "LeverReplaceOutcome",
   "LeverNotifyKind",
   "LeverNotifyOutcome",
   // (total sync — the vault enrolment) The TWO type names `leverEnrol` traffics in.
@@ -602,6 +602,7 @@ const TAURI_PUBLIC_API = [
   // `invoke("lever_sync_now")` inside it is what `scripts/check-commands.sh` counts as that
   // command's consumer.
   "leverSyncNow",
+  "leverReplaceCorpus",
   "leverListSpaceLinks",
   "leverSetSpaceSyncKey",
   "SpaceSyncLink",
@@ -861,20 +862,10 @@ const TAURI_PUBLIC_API = [
 
 /** The RUNTIME values of the surface above (the rest are type-only and vanish
  *  at runtime — `Object.keys` of the real module equals this list). It measures
- *  **118** names, re-measured by COUNTING this array at this commit: 117 at the
- *  previous stamp plus ONE, `leverSyncNow`, the total-sync TRIGGER's runtime wrapper.
- *  Its two type names (`LeverSyncOutcome`, `LeverSyncErrorKind`) never enter here — a
- *  TYPE is not a runtime value — so the public list grew by three and this one by one. ⚠ **AND THE PAIR'S OWN TYPE NAMES ARE THE REASON THE TWO FIGURES
- *  MOVED BY DIFFERENT AMOUNTS LAST COMMIT TOO** (116 then, from the pairing entry
- *  point's `leverPair`): a wrapper enters BOTH lists and each type it traffics in
- *  enters the public one ALONE, so a feature that adds one wrapper and two types moves
- *  the public list by three and this one by one. (ADR 0148's four `chat*Memor*`
- *  wrappers were two features back; the fifth name that feature adds, `ChatMemoryRow`,
- *  is a TYPE and never enters here either.) NO STANDING COUNT IS CARRIED HERE, on
- *  purpose, per this file's own header: the numbers this comment used to carry ("pinned
- *  49", then "58 as of issue #126/#127/#132", then "66 today") were all prose no
- *  assertion read, and the last was already wrong at the commit that wrote it.
- *  The array IS the expectation.
+ *  **154** names, re-measured by COUNTING this array at this commit: 153 at the
+ *  previous stamp plus ONE, `leverReplaceCorpus`, the confirmed Replace command's
+ *  runtime wrapper. Its type names (`LeverReplaceOutcome`, `LeverReplaceErrorKind`,
+ *  and `LeverReplaceError`) never enter here — a TYPE is not a runtime value.
  *
  *  The 114 -> 115 is NOT a new wrapper: `closeSession` has been a runtime export of
  *  the barrel all along and `TAURI_PUBLIC_API` has always pinned it. This list simply
@@ -983,6 +974,7 @@ const TAURI_RUNTIME_API = [
   // list AND `TAURI_PUBLIC_API`. No type name enters this list with it: `LeverSyncOutcome`
   // and `LeverSyncErrorKind` are TYPE-ONLY and live in `TAURI_PUBLIC_API` alone.
   "leverSyncNow",
+  "leverReplaceCorpus",
   "leverListSpaceLinks",
   "leverSetSpaceSyncKey",
   "linkSession",
@@ -1914,12 +1906,14 @@ describe("the scanner actually reads the tree", () => {
     // mocks the barrel with `vi.importActual` to drive the change wrapper.
     // And 109 -> 110 for the execution-directory lifecycle test, which also
     // drives a real store deletion through the mocked command boundary.
-    expect(mockers).toHaveLength(110);
+    // And 110 -> 111 for the Replace confirmation dialog suite, which mocks the
+    // barrel with `vi.importActual` and drives `leverReplaceCorpus` as a spy.
+    expect(mockers).toHaveLength(111);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(106);
+    ).toBe(107);
   });
 });
 

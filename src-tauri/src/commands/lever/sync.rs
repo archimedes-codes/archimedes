@@ -52,11 +52,11 @@ use crate::lever::store;
 use crate::lever::sync::{run, run_once, NoopSyncEventSink, SyncError, SyncEventSink, Trigger};
 use crate::storage::Db;
 
-/// Which pass the user asked for — the two words `lever_sync_now`'s `mode` argument
+/// Which pass the user asked for — the three words `lever_sync_now`'s `mode` argument
 /// accepts.
 ///
 /// A PARSE AND NOT A `str` ON THE WIRE, because the renderer sends a `String` and a
-/// third word has to be refused HERE with a sentence rather than spent as a request.
+/// fourth word has to be refused HERE with a sentence rather than spent as a request.
 /// The wire spelling is the lowercase one [`Trigger`] serialises to, so the two cannot
 /// drift without a compile error at the `From` impls below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,10 +65,12 @@ pub enum LeverSyncMode {
     Seed,
     /// One cycle: the park, the dirty set, then every page.
     Cycle,
+    /// One pull: the park, then every page applied — and NOTHING pushed.
+    Pull,
 }
 
 impl LeverSyncMode {
-    /// Parse the wire's two words, refusing anything else.
+    /// Parse the wire's three words, refusing anything else.
     ///
     /// ⚠ CASE-SENSITIVE AND NOT TRIMMED, on the ground `lever_pair`'s code shape and
     /// `lever_enrol`'s rune count both record: a caller that normalised would turn a
@@ -77,9 +79,11 @@ impl LeverSyncMode {
         match raw {
             "seed" => Ok(Self::Seed),
             "cycle" => Ok(Self::Cycle),
+            "pull" => Ok(Self::Pull),
             other => {
                 debuglog::log(&format!(
-                    "lever sync: REFUSED — `{other}` is not a mode (the two are `seed` and `cycle`)"
+                    "lever sync: REFUSED — `{other}` is not a mode (the three are `seed`, `cycle` \
+                     and `pull`)"
                 ));
                 Err(LeverSyncError::UnknownMode(other.to_string()))
             }
@@ -91,6 +95,7 @@ impl LeverSyncMode {
         match self {
             Self::Seed => "seed",
             Self::Cycle => "cycle",
+            Self::Pull => "pull",
         }
     }
 }
@@ -100,6 +105,7 @@ impl From<LeverSyncMode> for Trigger {
         match mode {
             LeverSyncMode::Seed => Trigger::Seed,
             LeverSyncMode::Cycle => Trigger::Cycle,
+            LeverSyncMode::Pull => Trigger::Pull,
         }
     }
 }
@@ -204,8 +210,8 @@ pub enum LeverSyncError {
     #[error("lever sync: the stored vault row is not one this build can read: {0}")]
     Seal(#[from] crate::lever::sync::seal::SealError),
 
-    /// `mode` was neither `seed` nor `cycle`.
-    #[error("lever sync: `{0}` is not a mode — the two are `seed` and `cycle`")]
+    /// `mode` was neither `seed`, `cycle` nor `pull`.
+    #[error("lever sync: `{0}` is not a mode — the three are `seed`, `cycle` and `pull`")]
     UnknownMode(String),
 }
 
@@ -425,7 +431,8 @@ impl SyncDriver for HttpDriver {
 // ── the command ──────────────────────────────────────────────────────────────
 
 /// Run ONE sync pass now: `"seed"` pushes the whole corpus, `"cycle"` drains the park,
-/// pushes the dirty set and applies every page that comes back.
+/// pushes the dirty set and applies every page that comes back, and `"pull"` drains the
+/// park and applies every page WITHOUT pushing anything.
 ///
 /// ⚠ **THE UNWRAPPED KEY IS IN THIS PROCESS'S MEMORY AND NOWHERE ELSE, so a restart
 /// locks the vault.** [`lever_enrol`] holds the key it sealed for the life of the process;
@@ -446,7 +453,7 @@ impl SyncDriver for HttpDriver {
 ///
 /// **THE FLOW, and every step's refusal is named on the wire:**
 ///
-/// 1. `mode` is `seed` or `cycle` → else [`LeverSyncError::UnknownMode`].
+/// 1. `mode` is `seed`, `cycle` or `pull` → else [`LeverSyncError::UnknownMode`].
 /// 2. The credential is read from the managed dir → else
 ///    [`LeverSyncError::NotPaired`]; its `owner_hint` is non-empty → else
 ///    [`LeverSyncError::Ownerless`].
