@@ -519,7 +519,10 @@ not legal there is ignored, not guessed.
 tracker-mirror: skip
 after-tasks: review-loop
 approval: auto-approve
+pending-reviewers: wait
 ```
+
+pending-reviewers: wait was recorded on 2026-12-28 after the owner chose to wait for required CI and merge only when green; pending required checks still block merging, and this key covers only pending human review requests.
 
 Recorded 2026-12-09 from the `tool-call-duration` run (card #97): "review first then pr" — run
 `review` to completion, then open a PR, never merge to `main` unasked. The `open-pr` **delivery**
