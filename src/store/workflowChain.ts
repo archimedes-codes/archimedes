@@ -3,7 +3,11 @@ import type { SessionLookupSource } from "../lib/sessionLookup";
 import { workflowAdvanceAdvice, workflowRunClose } from "../lib/tauri";
 import type { AdvanceAdvice, SessionHandoffMode, StopReason, TaskRow } from "../lib/tauri";
 import type { TaskLaunchDestination } from "../lib/taskPrompt";
-import { reportLoopFailureIfActive, runFollowUpPullNext } from "./workflowV2Runtime";
+import {
+  reportLoopFailureIfActive,
+  runFollowUpPullNext,
+  type PulledTaskLauncher,
+} from "./workflowV2Runtime";
 import {
   destinationOf,
   isAdvanceAdvice,
@@ -13,7 +17,11 @@ import {
 import type { CostUpdatePayload } from "./interactive";
 import { useInteractive } from "./interactive";
 import { useSessions } from "./sessions";
-import { launchTaskSession, type TaskLaunchOutcome } from "./taskLaunch";
+import type { TaskLaunchOutcome } from "./taskLaunch";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+} from "./targetGeneration";
 
 /**
  * The **auto-advance chain** — the runtime a `stages.auto` column is the switch for.
@@ -205,6 +213,10 @@ export interface WorkflowSettle {
       costDeltaUsd?: number | null;
     },
   ) => Promise<TaskLaunchOutcome>;
+  /** Launch a Task pulled by a follow-up `Pull next` action without importing
+   *  `taskLaunch.ts` at runtime (keeps the `taskLaunch` → `workflowChain` edge
+   *  strictly one-way). */
+  launchPulledTask: PulledTaskLauncher;
 }
 
 /** What ONE turn spent, from the figure on each side of it.
@@ -332,8 +344,11 @@ async function stopChain(
   reason: string,
   sentence: string,
 ): Promise<void> {
+  const generation = currentTargetGeneration();
   await closeRun(runOwner(settle, advice), reason);
-  tellWhyStopped(settle.sessionId, sentence);
+  if (isCurrentTargetGeneration(generation)) {
+    tellWhyStopped(settle.sessionId, sentence);
+  }
 }
 
 /** The sentence for a reason this build does not know.
@@ -404,6 +419,7 @@ async function askAdvanceAdvice(
 export async function advanceWorkflowChainOnSettle(
   settle: WorkflowSettle,
 ): Promise<void> {
+  const generation = currentTargetGeneration();
   // The delta is computed once, before any branch, because BOTH arms hand it over: the
   // whitelist arm needs it to keep the ceiling reachable on a cut-off turn, and the
   // ordinary arm is where the ceiling is actually evaluated (D18). No `?? 0` and no
@@ -456,8 +472,10 @@ export async function advanceWorkflowChainOnSettle(
         err,
       );
     }
+    if (!isCurrentTargetGeneration(generation)) return;
     if (!alreadyLaunched) {
       await closeRun(runOwner(settle, advice), settle.reason);
+      if (!isCurrentTargetGeneration(generation)) return;
       void reportLoopFailureIfActive({
         spacePath: settle.spacePath,
         originTaskId: settle.task.id,
@@ -486,6 +504,7 @@ export async function advanceWorkflowChainOnSettle(
   // is a generic and not a check, and a payload missing `startsNothing` would otherwise
   // be read as `launches: true` — a Session inside the Archive.
   const advice = await askAdvanceAdvice(settle.sessionId, costDeltaUsd);
+  if (!isCurrentTargetGeneration(generation)) return;
 
   // ── 3. The instruction. `destinationOf` is the ONLY reading of `advance`: `advance` is
   // the authority and a row is never a proxy for it. It returns null for every
@@ -498,12 +517,13 @@ export async function advanceWorkflowChainOnSettle(
   const destination = destinationOf(advice);
   if (destination !== null) {
     const chainEndsHere = !(advice.destination?.auto ?? false);
-    void finishLink(settle, advice, destination, chainEndsHere, costDeltaUsd);
+    void finishLink(settle, advice, destination, chainEndsHere, costDeltaUsd, generation);
     return;
   }
 
   if (advice.advance && advice.followUpActionId) {
     await closeRun(runOwner(settle, advice), "manual");
+    if (!isCurrentTargetGeneration(generation)) return;
     void runFollowUpPullNext({
       spacePath: settle.spacePath,
       actionId: advice.followUpActionId,
@@ -515,18 +535,9 @@ export async function advanceWorkflowChainOnSettle(
       // cumulative ceiling having recorded almost nothing.
       originTaskId: settle.task.id,
       costDeltaUsd,
-      // THE PULLED TASK, and not `settle`. This used to ignore both the task
-      // `stepWorkflowLoop` returned and the catalogs it was handed, and close over
-      // `settle.launch(dest)` — a callback that acts on the task that just FINISHED. A
-      // direct Stage → Pull next connection therefore moved or relaunched the old task
-      // and left the selected backlog task untouched, while the transcript claimed a pull.
-      //
-      // `launchTaskSession(sp, pulledTask, dest, cats, { select: false })` is the call the
-      // launch path already makes for the same handoff (`taskLaunch.ts`, the
-      // `supplied.launches === false` arm): the PULLED card moves and starts, and the
-      // settling card is not disturbed.
-      launchPulledTask: (sp, pulledTask, dest, cats) =>
-        launchTaskSession(sp, pulledTask, dest, cats, { select: false }),
+      // Injected through `WorkflowSettle` so this module keeps zero runtime imports
+      // from `taskLaunch.ts` while still launching the pulled backlog Task cleanly.
+      launchPulledTask: settle.launchPulledTask,
     });
     return;
   }
@@ -619,6 +630,7 @@ async function finishLink(
   next: TaskLaunchDestination,
   chainEndsHere: boolean,
   costDeltaUsd: number | null = null,
+  generation = currentTargetGeneration(),
 ): Promise<void> {
   // THE SAME GATE AS ARM 5, and it binds here too. `alreadyLaunched` is the mechanical
   // test for "the run this link stepped is still live", and a close from inside the link
@@ -636,6 +648,7 @@ async function finishLink(
   /** Record a stop, or say it without recording it. A refusal on a launched link is still
    *  TRUE and still worth a transcript line — it is only the CLOSE that is withheld. */
   const stopOrSay = async (reason: string, sentence: string): Promise<void> => {
+    if (!isCurrentTargetGeneration(generation)) return;
     if (mayClose) {
       await stopChain(settle, advice, reason, sentence);
       return;
@@ -661,6 +674,7 @@ async function finishLink(
       followUpActionId: advice.followUpActionId ?? null,
       costDeltaUsd,
     });
+    if (!isCurrentTargetGeneration(generation)) return;
     // THE ACTION-ONLY SETTLE, AND IT IS THE HALF OF #49 THAT IS NOT A PRIMITIVE.
     //
     // `advise.rs` can answer `advance: true` with `destination: None` and a
@@ -680,17 +694,14 @@ async function finishLink(
       advice.followUpActionId
     ) {
       await closeRun(runOwner(settle, advice), "manual");
+      if (!isCurrentTargetGeneration(generation)) return;
       void runFollowUpPullNext({
         spacePath: settle.spacePath,
         actionId: advice.followUpActionId,
         originSessionId: settle.sessionId,
         originTaskId: settle.task.id,
         costDeltaUsd,
-        launchPulledTask: (sp, pulledTask, dest, cats) =>
-          launchTaskSession(sp, pulledTask, dest, cats, {
-            select: false,
-            sessionMode: "new",
-          }),
+        launchPulledTask: settle.launchPulledTask,
       });
       return;
     }

@@ -7,6 +7,10 @@ import {
   type ChatMemoryRow,
 } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+} from "./targetGeneration";
 
 /**
  * THE CHAT TENANT'S MEMORY LIST (ADR 0148) — the store behind Settings → Chat's
@@ -123,36 +127,23 @@ export const useChatMemories = create<ChatMemoriesState>((set, get) => ({
   error: null,
 
   load: async () => {
-    // `error: null` on the way IN, because this is the loud read: nothing is on
-    // screen yet and a stale failure line beside a successful re-read is a lie.
+    const generation = currentTargetGeneration();
     set({ loading: true, error: null });
     let rows: ChatMemoryRow[];
     try {
       rows = await chatListMemoriesCommand();
     } catch (err) {
-      // CAPTURED and not rethrown, unlike the three writes below: `load` runs from a
-      // mount `useEffect(() => { void load(); }, [load])`, and an action that throws
-      // out of one produces an unhandled rejection instead of an error line
-      // (`tasks.ts::load`'s non-refresh arm states the same rule for the same
-      // reason). The rows stay as they were — `[]` on a cold mount, which the panel
-      // renders as the empty state, with the reason underneath it.
+      if (!isCurrentTargetGeneration(generation)) return;
       set({ loading: false, error: describeIpcError(err) });
       console.error("Failed to load Chat memories:", err);
       return;
     }
-    // Painted AFTER the await, for the reason `tasks.ts::editTask` gives: a
-    // concurrent write may have landed while the read was in flight, and this store
-    // has no epoch to arbitrate two readers with. Newest first is the verb's own
-    // order, so no re-sort happens here and the panel cannot drift from the digest.
+    if (!isCurrentTargetGeneration(generation)) return;
     set({ memories: rows, loading: false });
   },
 
   update: async (id, body) => {
-    // THE OPTIMISTIC PAINT, and its justification is in the header: a row the user
-    // is typing into must show what they typed the moment they commit it. `body` goes
-    // through UNTOUCHED — no trim, no collapse, no length check here; storage owns all
-    // three. A refusal does NOT keep that text (the catch below re-reads), because a
-    // panel showing a body the table rejected is a panel lying about what is stored.
+    const generation = currentTargetGeneration();
     const previous = get().memories;
     set({
       memories: previous.map((row) => (row.id === id ? { ...row, body } : row)),
@@ -162,26 +153,16 @@ export const useChatMemories = create<ChatMemoriesState>((set, get) => ({
     try {
       row = await chatUpdateMemoryCommand(id, body);
     } catch (err) {
-      // THE ROW RE-SYNCS, and this is the half the header used to get wrong: the
-      // panel re-reads ONLY on mount and `SettingsPage` has no save button and no
-      // dirty state, so nothing else would ever remount it — a 300-byte body refused
-      // for exceeding the 256-byte cap would sit on screen as if saved, while the
-      // prompt carries the stored one. `error` is what explains the refusal, so the
-      // user is not left guessing which of the two they are looking at.
-      //
-      // THE ORDER OF THE TWO SETS IS LOAD-BEARING: `load` sets `error: null` on the
-      // way in, so the re-read goes FIRST and the refusal's sentence goes after it —
-      // the other way round leaves the panel with a re-synced row and no explanation.
-      await get().load();
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        await get().load();
+        if (isCurrentTargetGeneration(generation)) {
+          set({ error: describeIpcError(err) });
+        }
+      }
       console.error(`Failed to update chat memory ${id}:`, err);
-      // Rethrown for the `setTaskTags` reason: the caller keeps its editor open and
-      // needs to know the write did not land.
       throw err;
     }
-    // The ANSWERED ROW wins, and only if the row is still on the list: a `remove`
-    // that landed while this write was in flight means there is nothing left to
-    // correct, and re-inserting it would resurrect a deleted memory.
+    if (!isCurrentTargetGeneration(generation)) return;
     set((state) => ({
       memories: state.memories.map((current) =>
         current.id === id ? row : current,
@@ -190,41 +171,37 @@ export const useChatMemories = create<ChatMemoriesState>((set, get) => ({
   },
 
   remove: async (id) => {
+    const generation = currentTargetGeneration();
     try {
-      // `false` is an answer, not a failure: the Rust side cannot distinguish "never
-      // existed" from "belongs to another scope" on purpose. Either way the row is
-      // gone from this list — the second case means it was never ours to keep, and
-      // the first means somebody else already removed it. Painting red for either
-      // would be a failure the user cannot act on.
       await chatDeleteMemoryCommand(id);
     } catch (err) {
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        set({ error: describeIpcError(err) });
+      }
       console.error(`Failed to delete chat memory ${id}:`, err);
       throw err;
     }
-    // Dropped from the list the store already holds rather than re-read: one delete
-    // is one row, and a re-read would repaint every other row from a snapshot the
-    // user may be editing.
+    if (!isCurrentTargetGeneration(generation)) return;
     set((state) => ({
       memories: state.memories.filter((row) => row.id !== id),
     }));
   },
 
   clearAll: async () => {
+    const generation = currentTargetGeneration();
     let removed: number;
     try {
       removed = await chatClearMemoriesCommand();
     } catch (err) {
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        set({ error: describeIpcError(err) });
+      }
       console.error("Failed to clear Chat memories:", err);
       throw err;
     }
-    // Emptied unconditionally rather than on `removed > 0`: the count is the verb's
-    // ROWS REMOVED, and a zero either means the table was already empty or means a
-    // concurrent clear got there first — both of which leave this list empty. The
-    // count is returned so a caller can say what it just deleted, not so it can
-    // decide whether the table is empty.
-    set({ memories: [] });
+    if (isCurrentTargetGeneration(generation)) {
+      set({ memories: [] });
+    }
     return removed;
   },
 

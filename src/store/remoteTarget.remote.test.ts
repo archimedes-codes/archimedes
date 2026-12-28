@@ -82,7 +82,7 @@ describe("switchToRemoteAndSelectSession", () => {
         .switchToRemoteAndSelectSession("device-b", "arch_remote"),
     ).resolves.toBe(true);
 
-    expect(remoteConnect).toHaveBeenCalledWith("device-b", "192.168.1.2:1234");
+    expect(remoteConnect).toHaveBeenCalledWith("device-b");
     expect(useSessions.getState().activeSessionId).toBe("arch_remote");
   });
 
@@ -282,5 +282,33 @@ describe("switchToRemoteAndSelectSession", () => {
     await expect(pending).resolves.toBe(false);
     // The late result must NOT have opened a session in the new target.
     expect(useSessions.getState().activeSessionId).toBeNull();
+  });
+
+  it("does not run Local post-boot taskNumbers or loadModels when switchToLocal is superseded", async () => {
+    let resolveSpaces!: (value: Awaited<ReturnType<typeof listSpaces>>) => void;
+    vi.mocked(listSpaces).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSpaces = resolve;
+        }),
+    );
+    useRemoteTarget.setState({
+      activeTarget: {
+        kind: "remote",
+        deviceId: target.deviceId,
+        name: target.name,
+      },
+      targets: [target],
+    });
+
+    const switching = useRemoteTarget.getState().switchToLocal();
+    await new Promise((r) => setTimeout(r, 0));
+    const { nextTargetGeneration } = await import("./targetGeneration");
+    nextTargetGeneration();
+    resolveSpaces([]);
+    await switching;
+
+    expect(taskNumbers).not.toHaveBeenCalled();
+    expect(listModels).not.toHaveBeenCalled();
   });
 });

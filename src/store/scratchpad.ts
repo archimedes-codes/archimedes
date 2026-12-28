@@ -17,6 +17,10 @@ import type { Message } from "../lib/sessionTypes";
 import { mergeTranscript } from "./transcriptMerge";
 import { registerLiveTranscriptIdProvider } from "./transcriptPins";
 import { useSessions } from "./sessions";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+} from "./targetGeneration";
 
 /** The Scratchpad's own name for the tenant-wide transcript merge (ADR 0138).
  *
@@ -122,49 +126,39 @@ export interface ScratchpadStore {
   clearError: () => void;
 }
 
-export const useScratchpad = create<ScratchpadStore>((set, get) => {
-  const inFlightStarts = new Map<string, Promise<SessionInfo | null>>();
+let inFlightStarts = new Map<
+  string,
+  { generation: number; promise: Promise<SessionInfo | null> }
+>();
 
+/** Replace the in-flight start map on target switch so stale starts cannot dedupe or delete post-reset entries. */
+export function resetScratchpadAsyncState(): void {
+  inFlightStarts = new Map();
+}
+
+export const useScratchpad = create<ScratchpadStore>((set, get) => {
   const readResumedHistory = async (
     sessionId: string,
     opts?: { held?: Promise<void> },
+    generation = currentTargetGeneration(),
   ): Promise<{ ok: boolean; messages: Message[] }> => {
     const wasTrackedBefore = Object.values(get().sessionsBySpace).some(
       (s) => s.sessionId === sessionId,
     );
-    // CLAIM THE FLAG ONLY IF NOBODY HOLDS IT. A bare `set` here would STEAL it:
-    // session A's read is still in flight and owns the flag, session B's read
-    // starts, overwrites the flag with B, and when A's `finally` compares it no
-    // longer matches — so A clears nothing and B's own `finally` clears the flag
-    // while B is the only reader left. The flag then names nobody while a read is
-    // still running, which is the app-wide boolean's failure reached from the
-    // other side. First claimant wins; the `finally` releases exactly one
-    // ownership and leaves a later holder standing.
     set((state) =>
       state.loadingHistoryFor === null
         ? { loadingHistoryFor: sessionId }
         : {},
     );
     try {
-      // THE TEST SEAM, and it is deliberately INSIDE the `try` so a rejected hold
-      // takes the same path a rejected read takes (flag released, `error` set).
       if (opts?.held) await opts.held;
       const page = await loadHistory(sessionId);
+      if (!isCurrentTargetGeneration(generation)) {
+        return { ok: false, messages: [] };
+      }
       const hydrated = page.rows.flatMap((row) => rowToMessages(row));
-      // THE COMMITTED-BEFORE-READ RECONCILIATION, mirroring
-      // `useSessions.openSession`'s pass with the two sides swapped: there the
-      // reloaded rows are written and the LIVE additions are filtered, here the
-      // reloaded rows are the ones being written, so they filter THEMSELVES.
-      // Same rule, one pass, deliberately not a third reconciliation.
-      //
-      // The live window is read OUTSIDE the updater on purpose — `useSessions` is
-      // another store, and a cross-store read inside a `set` callback makes the
-      // updater depend on when zustand runs it (`sessions.ts` states the same
-      // rule for its own cross-store reads).
       const live = useSessions.getState().messages[sessionId] ?? [];
       set((state) => {
-        // Do not resurrect a transcript that Clear or Promote removed while this
-        // read was in flight.
         if (
           wasTrackedBefore &&
           !Object.values(state.sessionsBySpace).some(
@@ -178,8 +172,6 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
         for (const m of live) {
           const key = mergeDedupeKey(m);
           if (m.kind === "user") {
-            // Several live rows can share a content key (the prompt was sent
-            // twice): the NEWEST is the one a commit could match.
             liveUserAt.set(key, Math.max(liveUserAt.get(key) ?? 0, m.at));
           } else {
             liveKeys.add(key);
@@ -188,16 +180,9 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
         const kept = hydrated.filter((m) => {
           const key = mergeDedupeKey(m);
           if (m.kind === "user") {
-            // Drop when the LIVE window already holds this message at an
-            // EQUAL-OR-NEWER timestamp — `openSession`'s rule, and the safe
-            // direction there too ("Equal timestamps dedup"). An OLDER live row
-            // is a genuinely earlier message, so it stays.
             const liveAt = liveUserAt.get(key);
             return liveAt === undefined || liveAt < m.at;
           }
-          // A reloaded agent / tool / diff row has a stable identity on both
-          // sides and no timestamp to arbitrate with: the live window wins, so
-          // the stored copy is dropped rather than merged in twice.
           return !liveKeys.has(key);
         });
         return {
@@ -206,14 +191,18 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
       });
       return { ok: true, messages: get().resumedHistory[sessionId] ?? [] };
     } catch (err) {
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        set({ error: describeIpcError(err) });
+      }
       return { ok: false, messages: [] };
     } finally {
-      set((state) =>
-        state.loadingHistoryFor === sessionId
-          ? { loadingHistoryFor: null }
-          : {},
-      );
+      if (isCurrentTargetGeneration(generation)) {
+        set((state) =>
+          state.loadingHistoryFor === sessionId
+            ? { loadingHistoryFor: null }
+            : {},
+        );
+      }
     }
   };
 
@@ -227,38 +216,31 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
     clearing: false,
     error: null,
 
-    /** Re-read one session's stored transcript.
-     *
-     *  `loadingHistoryFor` gets a real setter and a `try/finally` because a flag
-     *  that is only ever SET to `true` ships permanently set after the first
-     *  rejection — and the component threads it into `MessageList`'s
-     *  `isLoadingHistory`, where a stuck flag renders a spinner in place of a
-     *  transcript forever. The `finally` compares before it clears: the flag names
-     *  a SESSION, and a second session's read finishing must not un-spin the first
-     *  one. */
     loadResumedHistory: async (sessionId, opts) => {
       const { messages } = await readResumedHistory(sessionId, opts);
       return messages;
     },
 
     ensureSession: async (spacePath) => {
+      const generation = currentTargetGeneration();
       const existing = get().sessionsBySpace[spacePath];
       const existingStalled = Boolean(
         existing &&
           useSessions.getState().stalled[existing.sessionId] !== undefined,
       );
       if (existing && !existingStalled) {
-        // Already attached AND its stored transcript was already read this run
-        // (and its live messages are pinned against `releaseUnseenTranscripts`).
-        // Return immediately so `sendPrompt` / `setConfigOption` do not incur a
-        // redundant `loadHistory` round trip on every prompt.
         if (get().resumedForSpace[spacePath] === existing.sessionId) {
           return existing;
         }
-        // Attached without a completed history read (e.g., seeded state or a
-        // prior read error): read its stored rows now and stamp on success.
-        const { ok } = await readResumedHistory(existing.sessionId);
-        if (get().sessionsBySpace[spacePath]?.sessionId !== existing.sessionId) {
+        const { ok } = await readResumedHistory(
+          existing.sessionId,
+          undefined,
+          generation,
+        );
+        if (
+          !isCurrentTargetGeneration(generation) ||
+          get().sessionsBySpace[spacePath]?.sessionId !== existing.sessionId
+        ) {
           return null;
         }
         if (ok) {
@@ -271,8 +253,9 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
         }
         return existing;
       }
-      const pending = inFlightStarts.get(spacePath);
-      if (pending) return pending;
+      const startsMap = inFlightStarts;
+      const pending = startsMap.get(spacePath);
+      if (pending && pending.generation === generation) return pending.promise;
 
       const start = (async () => {
         set((state) => ({
@@ -281,6 +264,7 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
         }));
         try {
           const info = await scratchpadEnsureSession(spacePath);
+          if (!isCurrentTargetGeneration(generation)) return null;
           if (useSessions.getState().stalled[info.sessionId] !== undefined) {
             useSessions.getState().clearStalled(info.sessionId);
           }
@@ -290,25 +274,21 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
             return {
               sessionsBySpace: { ...state.sessionsBySpace, [spacePath]: info },
               startingBySpace: nextStarting,
-              // Claim `loadingHistoryFor` synchronously alongside `sessionsBySpace`
-              // so `ScratchpadWorkspace` does not flash the blank empty-state card
-              // between `scratchpadEnsureSession` resolving and `loadHistory` starting.
               loadingHistoryFor:
                 state.loadingHistoryFor === null
                   ? info.sessionId
                   : state.loadingHistoryFor,
             };
           });
-          // `scratchpad_ensure_session` RESUMES an existing persisted Scratchpad
-          // session on cold boot / restart (ADR 0138) and returns a plain
-          // `SessionInfo` with no fresh-vs-resumed flag. Read its stored rows
-          // here so a persisted session never renders blank and new after a
-          // restart, and stamp `resumedForSpace` only once the read succeeds.
-          const { ok } = await readResumedHistory(info.sessionId);
-          // If Clear or Promote removed this session while history was loading,
-          // do not stamp `resumedForSpace` and return `null` so any queued
-          // `sendPrompt` / `setConfigOption` does not target the deleted id.
-          if (get().sessionsBySpace[spacePath]?.sessionId !== info.sessionId) {
+          const { ok } = await readResumedHistory(
+            info.sessionId,
+            undefined,
+            generation,
+          );
+          if (
+            !isCurrentTargetGeneration(generation) ||
+            get().sessionsBySpace[spacePath]?.sessionId !== info.sessionId
+          ) {
             return null;
           }
           if (ok) {
@@ -321,42 +301,32 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
           }
           return info;
         } catch (err) {
-          set((state) => {
-            const nextStarting = { ...state.startingBySpace };
-            delete nextStarting[spacePath];
-            return {
-              startingBySpace: nextStarting,
-              error: describeIpcError(err),
-            };
-          });
+          if (isCurrentTargetGeneration(generation)) {
+            set((state) => {
+              const nextStarting = { ...state.startingBySpace };
+              delete nextStarting[spacePath];
+              return {
+                startingBySpace: nextStarting,
+                error: describeIpcError(err),
+              };
+            });
+          }
           return null;
         }
       })();
 
-      inFlightStarts.set(spacePath, start);
-      // THE DEDUPE'S RETURN, and the `.then` on it is NOT decoration.
-      //
-      // `sendPrompt` awaits `ensureSession`, so a send that races a cold start
-      // queues its continuation on THIS promise — and this function's own
-      // `await start` queues first. Without the `.then` the `finally` below would
-      // run BEFORE `sendPrompt`'s continuation re-enters `ensureSession`, the map
-      // entry would already be gone, the dedupe would MISS and the send would start
-      // a SECOND session for the Space that the Rust cap then evicts from under the
-      // first. Chaining onto `start` puts the second caller's continuation behind
-      // the `finally`'s, so it still finds the pending entry.
-      //
-      // Measured, not reasoned: with this line removed, sending during a cold
-      // entry called the start verb twice for one Space.
+      const entry = { generation, promise: start };
+      startsMap.set(spacePath, entry);
       try {
         return await start.then((info) => {
-          if (inFlightStarts.get(spacePath) === start) {
-            inFlightStarts.delete(spacePath);
+          if (startsMap.get(spacePath) === entry) {
+            startsMap.delete(spacePath);
           }
           return info;
         });
       } finally {
-        if (inFlightStarts.get(spacePath) === start) {
-          inFlightStarts.delete(spacePath);
+        if (startsMap.get(spacePath) === entry) {
+          startsMap.delete(spacePath);
         }
       }
     },
@@ -365,9 +335,10 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
       const trimmed = text.trim();
       const hasImages = Boolean(images && images.length > 0);
       if (!trimmed && !hasImages) return;
+      const generation = currentTargetGeneration();
       set({ error: null });
       const info = await get().ensureSession(spacePath);
-      if (!info) return;
+      if (!info || !isCurrentTargetGeneration(generation)) return;
       const sessionId = info.sessionId;
       const sessions = useSessions.getState();
       const imageRefs = hasImages ? images : undefined;
@@ -382,22 +353,26 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
         : ipcSendPrompt(sessionId, trimmed);
       void call
         .then((stopReason) => {
+          if (!isCurrentTargetGeneration(generation)) return;
           useSessions.getState().turnCompleted(sessionId, stopReason);
         })
         .catch((err) => {
+          if (!isCurrentTargetGeneration(generation)) return;
           useSessions.getState().turnCompleted(sessionId, "error");
           set({ error: describeIpcError(err) });
         });
     },
 
     setConfigOption: async (spacePath, optionId, value) => {
+      const generation = currentTargetGeneration();
       const info = await get().ensureSession(spacePath);
-      if (!info) return;
+      if (!info || !isCurrentTargetGeneration(generation)) return;
       const options = await setSessionConfigOption(
         info.sessionId,
         optionId,
         value,
       );
+      if (!isCurrentTargetGeneration(generation)) return;
       set((state) => {
         const current = state.sessionsBySpace[spacePath];
         if (!current || current.sessionId !== info.sessionId) return {};
@@ -412,36 +387,31 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
     },
 
     cancelTurn: async (spacePath) => {
+      const generation = currentTargetGeneration();
       const existing = get().sessionsBySpace[spacePath];
       if (!existing) return;
       try {
         await cancelSession(existing.sessionId);
       } catch (err) {
-        set({ error: describeIpcError(err) });
+        if (isCurrentTargetGeneration(generation)) {
+          set({ error: describeIpcError(err) });
+        }
       }
     },
 
     clearSpace: async (spacePath) => {
+      const generation = currentTargetGeneration();
       const existing = get().sessionsBySpace[spacePath];
       if (!existing) return;
       set({ clearing: true, error: null });
       try {
         await scratchpadClearSession(existing.sessionId);
+        if (!isCurrentTargetGeneration(generation)) return;
         set((state) => {
           const next = { ...state.sessionsBySpace };
           delete next[spacePath];
-          // THE MERGE IS KEYED ON THE SESSION ID, and the id is gone after Clear —
-          // so the entry is unreachable by construction. Delete it anyway:
-          // "correct by coincidence" is not correct, a reused id would resurrect
-          // a destroyed transcript, and a stale `loadingHistoryFor` would render a
-          // later blank pane as a spinner. This is the one place a destructive
-          // verb can be silently undone by a persistence feature.
           const nextHistory = { ...state.resumedHistory };
           delete nextHistory[existing.sessionId];
-          // …and the ENTRY MARKER goes with it. Without this the Space stays
-          // "already re-read" for the rest of the app run, so clicking back into
-          // it after a Clear would neither re-attach nor start a fresh session —
-          // the pane would sit blank with a dead composer until a send forced one.
           const nextResumed = { ...state.resumedForSpace };
           delete nextResumed[spacePath];
           return {
@@ -463,26 +433,24 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
           return { messages: nextMessages, inTurn: nextInTurn };
         });
       } catch (err) {
-        set({ clearing: false, error: describeIpcError(err) });
+        if (isCurrentTargetGeneration(generation)) {
+          set({ clearing: false, error: describeIpcError(err) });
+        }
       }
     },
 
     promoteSpace: async (spacePath) => {
+      const generation = currentTargetGeneration();
       const existing = get().sessionsBySpace[spacePath];
       if (!existing) return null;
       set({ promoting: true, error: null });
       try {
         await scratchpadPromoteSession(existing.sessionId);
+        if (!isCurrentTargetGeneration(generation)) return null;
         const prevResumed = get().resumedHistory[existing.sessionId];
         set((state) => {
           const next = { ...state.sessionsBySpace };
           delete next[spacePath];
-          // Same rule as `clearSpace`: promoted, the transcript now lives in
-          // `useSessions` (the id joins `sessions` just below) and is read from
-          // there, so the scratchpad-side copy must not linger. The entry marker
-          // goes too, for the same reason it does there — and here it matters
-          // MORE, because promotion also moves the id into `useSessions.sessions`,
-          // and the promoted session's own `openSession` is what reads it back.
           const nextHistory = { ...state.resumedHistory };
           delete nextHistory[existing.sessionId];
           const nextResumed = { ...state.resumedForSpace };
@@ -522,7 +490,9 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
         });
         return existing.sessionId;
       } catch (err) {
-        set({ promoting: false, error: describeIpcError(err) });
+        if (isCurrentTargetGeneration(generation)) {
+          set({ promoting: false, error: describeIpcError(err) });
+        }
         return null;
       }
     },

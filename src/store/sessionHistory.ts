@@ -1,0 +1,166 @@
+import type { StoreApi } from "zustand";
+import {
+  dispositionFromRows,
+  rowToMessages,
+} from "../lib/transcript/reducer";
+import type { SessionsState } from "./sessions";
+import { useInteractive, type ChecklistItem } from "./interactive";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+  loadHistoryForTarget,
+} from "./resumeIpc";
+
+export const INITIAL_HISTORY_PAGE = 400;
+export const OLDER_HISTORY_PAGE = 300;
+
+type SessionsStore = Pick<StoreApi<SessionsState>, "setState" | "getState">;
+
+/**
+ * Load the initial tail window for a stored session opened via `openSession`.
+ * Guarded by target generation via `loadHistoryForTarget` so a pre-switch read
+ * never populates todos, stop reasons, messages, or history cursors on a new
+ * target.
+ */
+export async function loadInitialSessionHistory(
+  store: SessionsStore,
+  sessionId: string,
+): Promise<void> {
+  const generation = currentTargetGeneration();
+  try {
+    const page = await loadHistoryForTarget(
+      sessionId,
+      { limit: INITIAL_HISTORY_PAGE },
+      generation,
+    );
+    if (
+      page === null ||
+      !isCurrentTargetGeneration(generation) ||
+      store.getState().activeSessionId !== sessionId
+    ) {
+      return;
+    }
+    if (
+      Array.isArray(page.todos) &&
+      page.todos.length > 0 &&
+      !(sessionId in useInteractive.getState().todos)
+    ) {
+      useInteractive
+        .getState()
+        .applyTodoUpdate(sessionId, { todos: page.todos as ChecklistItem[] });
+    }
+    const disposition = dispositionFromRows(page.rows);
+    if (disposition) {
+      store.setState((state) => ({
+        stopReasons: { ...state.stopReasons, [sessionId]: disposition },
+      }));
+    }
+    const messages = page.rows.flatMap(rowToMessages);
+    const prevHist = store.getState().history[sessionId];
+    const prevGen = prevHist?.generation ?? 0;
+    const prevEpoch = prevHist?.epoch ?? 0;
+    store.setState((state) => ({
+      messages: { ...state.messages, [sessionId]: messages },
+      history: {
+        ...state.history,
+        [sessionId]: {
+          oldestRowId: page.rows[0]?.id ?? null,
+          hasMore: page.hasMore,
+          loadingMore: false,
+          generation: prevGen + 1,
+          epoch: prevEpoch,
+        },
+      },
+    }));
+  } catch (err) {
+    console.error(`failed to load history for ${sessionId}`, err);
+  }
+}
+
+/**
+ * Load an older history page and prepend it into the session's transcript.
+ * Guarded by target generation, window generation/epoch, and cursor `beforeId`
+ * so neither a target switch nor a transcript eviction/resume can splice rows
+ * or clear `loadingMore` on the wrong window.
+ */
+export async function loadOlderSessionHistory(
+  store: SessionsStore,
+  sessionId: string,
+): Promise<void> {
+  const sessionHistory = store.getState().history[sessionId];
+  if (
+    !sessionHistory ||
+    !sessionHistory.hasMore ||
+    sessionHistory.loadingMore ||
+    sessionHistory.oldestRowId === null
+  ) {
+    return;
+  }
+  const targetGeneration = currentTargetGeneration();
+  const gen = sessionHistory.generation;
+  const ep = sessionHistory.epoch;
+  const beforeId = sessionHistory.oldestRowId;
+  store.setState((state) => ({
+    history: {
+      ...state.history,
+      [sessionId]: { ...state.history[sessionId]!, loadingMore: true },
+    },
+  }));
+  try {
+    const page = await loadHistoryForTarget(
+      sessionId,
+      { limit: OLDER_HISTORY_PAGE, beforeId },
+      targetGeneration,
+    );
+    if (page === null || !isCurrentTargetGeneration(targetGeneration)) return;
+    store.setState((state) => {
+      const current = state.history[sessionId];
+      if (
+        !current ||
+        current.generation !== gen ||
+        current.epoch !== ep ||
+        current.oldestRowId !== beforeId
+      ) {
+        return state;
+      }
+      const currentMessages = state.messages[sessionId] ?? [];
+      const prepended = page.rows.flatMap(rowToMessages);
+      return {
+        messages: {
+          ...state.messages,
+          [sessionId]: [...prepended, ...currentMessages],
+        },
+        history: {
+          ...state.history,
+          [sessionId]: {
+            oldestRowId: page.rows[0]?.id ?? sessionHistory.oldestRowId,
+            hasMore: page.hasMore,
+            loadingMore: false,
+            generation: gen,
+            epoch: ep,
+          },
+        },
+      };
+    });
+  } catch (err) {
+    console.error(`failed to load older history for ${sessionId}`, err);
+    if (!isCurrentTargetGeneration(targetGeneration)) return;
+    store.setState((state) => {
+      const current = state.history[sessionId];
+      if (
+        !current ||
+        current.generation !== gen ||
+        current.epoch !== ep ||
+        current.oldestRowId !== beforeId
+      ) {
+        return state;
+      }
+      return {
+        history: {
+          ...state.history,
+          [sessionId]: { ...current, loadingMore: false },
+        },
+      };
+    });
+  }
+}

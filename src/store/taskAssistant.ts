@@ -14,6 +14,10 @@ import { rowToMessages } from "../lib/transcript/reducer";
 import { mergeTranscript } from "./transcriptMerge";
 import { registerLiveTranscriptIdProvider } from "./transcriptPins";
 import { useSessions } from "./sessions";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+} from "./targetGeneration";
 
 export const mergeTaskAssistantTranscript = mergeTranscript;
 
@@ -69,22 +73,27 @@ export const useTaskAssistant = create<TaskAssistantState>((set, get) => {
     toggleSidecar: () => set((state) => ({ sidecarOpen: !state.sidecarOpen })),
 
     loadSessions: async (spacePath) => {
+      const generation = currentTargetGeneration();
       try {
         const list = await taskAssistantListSessions(spacePath);
+        if (!isCurrentTargetGeneration(generation)) return;
         set((state) => ({
           sessionsBySpace: { ...state.sessionsBySpace, [spacePath]: list },
           errorBySpace: { ...state.errorBySpace, [spacePath]: null },
         }));
       } catch (err) {
+        if (!isCurrentTargetGeneration(generation)) return;
         setError(spacePath, describeIpcError(err));
       }
     },
 
     startSession: async (spacePath) => {
+      const generation = currentTargetGeneration();
       setError(spacePath, null);
       setLoading(spacePath, true);
       try {
         const info = await taskAssistantStartSession(spacePath);
+        if (!isCurrentTargetGeneration(generation)) return null;
         set((state) => ({
           activeSessionBySpace: {
             ...state.activeSessionBySpace,
@@ -94,24 +103,32 @@ export const useTaskAssistant = create<TaskAssistantState>((set, get) => {
         const list = await taskAssistantListSessions(spacePath).catch(
           () => get().sessionsBySpace[spacePath] ?? [],
         );
+        if (!isCurrentTargetGeneration(generation)) return info.sessionId;
         set((state) => ({
           sessionsBySpace: { ...state.sessionsBySpace, [spacePath]: list },
         }));
         return info.sessionId;
       } catch (err) {
-        setError(spacePath, describeIpcError(err));
+        if (isCurrentTargetGeneration(generation)) {
+          setError(spacePath, describeIpcError(err));
+        }
         return null;
       } finally {
-        setLoading(spacePath, false);
+        if (isCurrentTargetGeneration(generation)) {
+          setLoading(spacePath, false);
+        }
       }
     },
 
     resumeSession: async (spacePath, sessionId) => {
+      const generation = currentTargetGeneration();
       setError(spacePath, null);
       setLoading(spacePath, true);
       try {
         await taskAssistantResumeSession(sessionId);
+        if (!isCurrentTargetGeneration(generation)) return;
         const page = await loadHistory(sessionId);
+        if (!isCurrentTargetGeneration(generation)) return;
         const hydrated = page.rows.flatMap((row) => rowToMessages(row));
         set((state) => ({
           activeSessionBySpace: {
@@ -124,9 +141,13 @@ export const useTaskAssistant = create<TaskAssistantState>((set, get) => {
           },
         }));
       } catch (err) {
-        setError(spacePath, describeIpcError(err));
+        if (isCurrentTargetGeneration(generation)) {
+          setError(spacePath, describeIpcError(err));
+        }
       } finally {
-        setLoading(spacePath, false);
+        if (isCurrentTargetGeneration(generation)) {
+          setLoading(spacePath, false);
+        }
       }
     },
 
@@ -134,39 +155,30 @@ export const useTaskAssistant = create<TaskAssistantState>((set, get) => {
       const trimmed = text.trim();
       const images = options?.images;
       if (!trimmed && (!images || images.length === 0)) return;
+      const generation = currentTargetGeneration();
       setError(spacePath, null);
 
       let sessionId = get().activeSessionBySpace[spacePath] ?? null;
       if (!sessionId) {
         sessionId = await get().startSession(spacePath);
-        if (!sessionId) return;
+        if (!sessionId || !isCurrentTargetGeneration(generation)) return;
       }
 
       const sessions = useSessions.getState();
-      // THE SENT TEXT IS THE MESSAGE'S IDENTITY, and `displayText` is a rendering
-      // preference. ADR 0031's dedupe key is CONTENT-based, so a bubble and a wire text
-      // that diverge re-import the turn on the next resume and `mergeTranscript` keeps
-      // BOTH rows — a duplicated user message every time the Session is reopened. For a
-      // recognized Mention the two genuinely differ (the caller hands over the raw text
-      // to display and the expanded text to send), and Rust persists the EXPANDED one,
-      // so the optimistic row had to hold that too. `taskLaunch.ts`'s
-      // `sendLaunchMessage` states the same contract for the launch path.
       sessions.addUserMessage(sessionId, trimmed, images);
       sessions.beginTurn(sessionId);
 
-      // Unawaited: Rust `send_prompt` resolves only when the turn settles, and
-      // does not echo a `user_message_chunk` back to the frontend. Settling
-      // calls `turnCompleted`, whose falling in-turn-count edge also triggers
-      // `useTaskBoardAutoRefresh` so newly created/edited cards paint on the board.
       const sendPromise =
         images && images.length > 0
           ? sendPrompt(sessionId, trimmed, images)
           : sendPrompt(sessionId, trimmed);
       void sendPromise
         .then((stopReason) => {
+          if (!isCurrentTargetGeneration(generation)) return;
           useSessions.getState().turnCompleted(sessionId, stopReason);
         })
         .catch((err: unknown) => {
+          if (!isCurrentTargetGeneration(generation)) return;
           useSessions.getState().turnCompleted(sessionId, "end_turn");
           setError(spacePath, describeIpcError(err));
         });

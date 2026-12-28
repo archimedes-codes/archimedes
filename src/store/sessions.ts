@@ -5,7 +5,6 @@ import {
   closeSession as closeSessionCommand,
   deleteSession as deleteSessionCommand,
   deleteSpace as deleteSpaceCommand,
-  loadHistory,
   reorderSessions as reorderSessionsCommand,
   reorderSpaces as reorderSpacesCommand,
   setSessionArchived as setSessionArchivedCommand,
@@ -43,19 +42,26 @@ import { isStaleCompactionStart } from "../lib/transcript/identity";
 import {
   applySessionUpdate,
   applySessionUpdateBatch,
-  dispositionFromRows,
   finalizeSessionMessages,
-  rowToMessages,
 } from "../lib/transcript/reducer";
 import { useSubagents } from "./subagents";
 import { retireAcceptedExecutionDirectories } from "./executionDirectoryCleanup";
-import { useInteractive, type ChecklistItem } from "./interactive";
+import { useInteractive } from "./interactive";
 import { useQueuedPrompts } from "./queuedPrompts";
 import { collectLiveTranscriptIds } from "./transcriptPins";
 import { resumeSessionForStore } from "./resumeSession";
+import {
+  INITIAL_HISTORY_PAGE,
+  OLDER_HISTORY_PAGE,
+  loadInitialSessionHistory,
+  loadOlderSessionHistory,
+} from "./sessionHistory";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+} from "./targetGeneration";
 
-export const INITIAL_HISTORY_PAGE = 400;
-export const OLDER_HISTORY_PAGE = 300;
+export { INITIAL_HISTORY_PAGE, OLDER_HISTORY_PAGE };
 
 // The transcript types are DEFINED in `lib/sessionTypes.ts` (finding 13b) and
 // re-exported here only so the component layer keeps one import site. `lib/`
@@ -1371,38 +1377,33 @@ function appliedSpaceOrder(
   return [...moved, ...current.filter((s) => !named.has(s.path))];
 }
 
-// One new-session command at a time. APP-GLOBAL, not per-Space: there is one
-// selected Space and one new-session flow, and the thing it suppresses is two
-// entry points (the button and the `⌘N` chord, or a double-click) firing in the
-// same tick — a key per Space would let both through.
 let newSessionInFlight = false;
+let newSessionRunToken = 0;
 
-// The `messageId` for a Client-authored transcript line (see `addSystemLine`).
-// A MODULE-LOCAL counter, not a timestamp: two lines appended in the same
-// millisecond must still differ, or `agent_message_chunk`'s same-id append
-// welds them into one bubble. It is not persisted either — a reloaded
-// transcript comes from the harness's own rows, and a Client line is by
-// definition not one of them.
 let clientMessageSeq = 0;
 function clientSystemMessageId(): string {
   return `client:${++clientMessageSeq}`;
 }
 
-// The **Task badge** map's publish epoch — the same shape `store/tasks.ts`'s
-// `loadEpoch` uses, for the same reason. `taskNumbers()` is a SNAPSHOT read and
-// `setTaskNumbers` replaces the WHOLE map, so with two reads in flight (boot's,
-// and a Task launch's refetch — two independent call sites that never see each
-// other) whichever reply arrives LAST would own the map. Arrival order is
-// precisely what the bug is made of, so it cannot also be the tie-breaker: the
-// ticket is taken at DISPATCH, and a reply is applied only while it is still the
-// newest thing dispatched. An older read that lands late is dropped, and the
-// newer badges it knows nothing about survive.
-//
-// A module `let`, not store state — so `resetStores()` cannot reach it, exactly
-// as the four above. That is safe here rather than merely tolerated: every
-// refresh takes a NEW, higher ticket, so a refresh left in flight by one test is
-// discarded the moment the next one starts.
 let taskNumbersEpoch = 0;
+
+/** Clear module-level async registries and bump in-flight epochs on target switch.
+ *  Preserves monotonic `clientMessageSeq` so client system line IDs stay unique. */
+export function resetSessionAsyncState(): void {
+  taskNumbersEpoch += 1;
+  inFlightToggles.clear();
+  committedTrusted.clear();
+  reorderChain.sessions = Promise.resolve();
+  reorderChain.spaces = Promise.resolve();
+  reorderEpoch.sessions += 1;
+  reorderEpoch.spaces += 1;
+  committedReorder.sessions = {};
+  committedReorder.spaces = [];
+  uncommittedReorder.sessions = null;
+  uncommittedReorder.spaces = null;
+  newSessionRunToken += 1;
+  newSessionInFlight = false;
+}
 
 export const useSessions = create<SessionsState>((set, get) => ({
   sessions: [],
@@ -1590,15 +1591,11 @@ export const useSessions = create<SessionsState>((set, get) => ({
   },
 
   removeSpace: async (path) => {
+    const generation = currentTargetGeneration();
     await deleteSpaceCommand(path);
-    // Prune the per-path state: a re-added space must not inherit a
-    // stale rollback target (or a stale in-flight queue entry) from a
-    // removed one.
+    if (!isCurrentTargetGeneration(generation)) return null;
     inFlightToggles.delete(path);
     committedTrusted.delete(path);
-    // The fallback is decided from the SAME `set` updater that removes the row
-    // (so the two can never disagree) and handed back to the caller, which is
-    // the only thing that knows what the view should show next.
     let fallback: string | null = null;
     const before = get().spaces;
     let written = before;
@@ -1609,24 +1606,16 @@ export const useSessions = create<SessionsState>((set, get) => ({
       written = remaining;
       return {
         spaces: remaining,
-        // The removed space was the selected one: fall back to the LEFTMOST
-        // remaining tab — since ADR 0075 the first row is the user's left-most
-        // tab, which is what a neighbour tab means — or `null`.
         ...(wasSelected ? { activeSpacePath: fallback } : {}),
       };
     });
-    // The `deleteSpaceCommand` above has LANDED, so the row is gone from the
-    // database too: the baseline loses it and nothing else moves (`sort_order` is
-    // untouched by a delete). See `recordSpacesWrite`.
     recordSpacesWrite(before, written, (row) => row);
     return fallback;
   },
 
   closeSpace: async (path, stopSessionIds = []) => {
+    const generation = currentTargetGeneration();
     const wasSelected = get().activeSpacePath === path;
-    // All settled together: every named Session's Worker is detached (or fails
-    // to be) BEFORE the Space row goes, so a rejection cannot be mistaken for
-    // "the Space was never asked to close".
     const settled = await Promise.allSettled(
       stopSessionIds.map((id) => closeSessionCommand(id)),
     );
@@ -1635,60 +1624,45 @@ export const useSessions = create<SessionsState>((set, get) => ({
         console.error(`failed to stop a session of ${path}:`, result.reason);
       }
     }
+    if (!isCurrentTargetGeneration(generation)) return;
     const landing = await get().removeSpace(path);
-    if (!wasSelected) return;
-    // This close removed the Space the user was looking at, so the view has to
-    // be moved by hand. A landing Space goes through `selectSpace`, which does
-    // what a click on that tab would do — including loading the transcript it
-    // lands on. With NO landing (the last tab) the honest surface is the chat's
-    // empty state ("No active session — open a Space from the tabs above"), so
-    // the session is dropped here: `removeSpace` deliberately leaves
-    // `activeSessionId` alone, and leaving it pointed at a Session whose Space
-    // row is gone would show a transcript the sidebar can no longer reach —
-    // a transcript with no tab is not a view.
+    if (!isCurrentTargetGeneration(generation) || !wasSelected) return;
     if (landing) get().selectSpace(landing);
     else set({ activeSessionId: null });
   },
 
   startSessionInActiveSpace: async () => {
     const { activeSpacePath, spaces } = get();
-    // No Space selected, or the selected path is a legacy cwd that is no
-    // longer a Space row → route the request to the Open Space dialog.
-    // Equivalent to the old `activeView === undefined` (`spaceViewFor`
-    // returns `path` verbatim, so `views.find(…)` was undefined iff no row
-    // carried the path). The `=== null` clause is for tsc NARROWING only — a
-    // `SpaceView.path` can never be null — so do not "simplify" it away: the
-    // build breaks.
     if (
       activeSpacePath === null ||
       !spaces.some((s) => s.path === activeSpacePath)
     ) {
-      // BEFORE the in-flight guard: opening a dialog is not an in-flight
-      // command, and a second press must still open it.
       openNewSpaceDialog();
       return;
     }
     if (newSessionInFlight) return;
+    const generation = currentTargetGeneration();
+    const runToken = ++newSessionRunToken;
     newSessionInFlight = true;
     set({ newSessionError: null });
     try {
       const info = await startSessionCommand(activeSpacePath);
-      // `addSession` selects the new session (it sets `activeSessionId`);
-      // `addSpace` refreshes `lastOpenedAt` and sets `activeSpacePath`.
+      if (!isCurrentTargetGeneration(generation)) return;
       get().addSession(info);
       get().addSpace(info.cwd);
     } catch (err) {
-      set({ newSessionError: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        set({ newSessionError: describeIpcError(err) });
+      }
     } finally {
-      newSessionInFlight = false;
+      if (runToken === newSessionRunToken) {
+        newSessionInFlight = false;
+      }
     }
   },
 
   setSpaceTrusted: (path, trusted) => {
-    // Optimistic: flip the flag now, roll back if the command fails (the
-    // spaces store has no live refresh — the flag must not wait for a
-    // round-trip). The rollback target is the last COMMITTED value, not
-    // the UI value at click time (see `committedTrusted` above).
+    const generation = currentTargetGeneration();
     const previous =
       committedTrusted.get(path) ??
       get().spaces.find((s) => s.path === path)?.trusted ??
@@ -1701,15 +1675,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
       );
       return { spaces: toggled };
     });
-    // This flag is OPTIMISTIC — the command has not landed — so the baseline is NOT
-    // told about it, exactly as an optimistic reorder publish is not: a rollback must
-    // never restore a flag the database refused. The marker still has to follow the
-    // new object, or a drag in flight would look committed to the resolver.
     carrySpacesOrder(beforeToggle, toggled);
-    // Chain this command after the previous one for the path (the
-    // per-path queue above) so the DB commits in click order. The stored
-    // `done` promise never rejects (its errors are handled below), so a
-    // failed toggle cannot break the chain for later ones.
     const run = () =>
       inFlightToggles
         .get(path)
@@ -1717,19 +1683,9 @@ export const useSessions = create<SessionsState>((set, get) => ({
         ?? setSpaceTrustedCommand(path, trusted);
     const done = run().then(
       () => {
-        // Gate on the path still being present in the store: a success
-        // that lands AFTER a `removeSpace` (its prune) must not
-        // re-insert a baseline entry — a re-added space would then keep
-        // the stale value over its fresh `trusted: false` DB row. (The
-        // rejection handler below only maps `state.spaces` — a no-op for
-        // a removed path — and never writes `committedTrusted`.)
+        if (!isCurrentTargetGeneration(generation)) return;
         if (get().spaces.some((s) => s.path === path)) {
           committedTrusted.set(path, trusted);
-          // The flag is DB truth now, so the baseline takes THE FLAG and nothing
-          // else: the order it holds stays the order it had, because another drag may
-          // have published on top of the store since and those numbers are not
-          // committed just because this command landed. Without this a tab drag that
-          // lands after the toggle would roll back to a row whose flag is stale.
           recordSpacesWrite(toggled, get().spaces, (row) =>
             row.path === path ? { ...row, trusted } : row,
           );
@@ -1737,6 +1693,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
       },
       (err) => {
         console.error(`Failed to set trusted for ${path}:`, err);
+        if (!isCurrentTargetGeneration(generation)) return;
         const beforeRollback = get().spaces;
         let restored = beforeRollback;
         set((state) => {
@@ -1745,9 +1702,6 @@ export const useSessions = create<SessionsState>((set, get) => ({
           );
           return { spaces: restored };
         });
-        // The flag rolled back to the COMMITTED value, so the baseline's row must
-        // carry it too — it may still be holding the flag this command just refused.
-        // Same rule as the success arm: the edit only, never the store's order.
         recordSpacesWrite(beforeRollback, restored, (row) =>
           row.path === path ? { ...row, trusted: previous } : row,
         );
@@ -1757,38 +1711,23 @@ export const useSessions = create<SessionsState>((set, get) => ({
   },
 
   reorderSessions: (ids) => {
-    // The store cannot see a visible slice (that is the render layer's answer), so
-    // it guards only the one degenerate case it CAN see. The "nothing moved" case
-    // is `useDragReorder`'s to refuse, where the list is visible.
     if (ids.length === 0) return Promise.resolve();
-    // Record the COMMITTED map BEFORE the optimistic publish below overwrites it —
-    // once the write has landed the store can no longer say which of its numbers the
-    // database holds. See `committedReorder`.
+    const generation = currentTargetGeneration();
     committedSessionsOrder(get().sessionOrder);
     reorderEpoch.sessions += 1;
     const epoch = reorderEpoch.sessions;
-    // Optimistic, and the write is the MAP. Slice index = the new number, which is
-    // exactly what `Db::reorder_sessions` will store, so the two agree without a
-    // round trip. Ids outside the slice keep their entries — the command updates
-    // only the ids it is given, and a wholesale map would sink every other
-    // Space's rows to the bottom.
     let published: Record<string, number> = {};
     set((state) => {
       published = appliedSessionOrder(state.sessionOrder, ids);
       return { sessionOrder: published };
     });
-    // THIS map is the outstanding, not-yet-agreed-to order — the one value the next
-    // drag must not mistake for the database.
     uncommittedReorder.sessions = published;
     const link = () =>
       reorderChain.sessions
         .catch(() => {})
         .then(() => reorderSessionsCommand(ids))
         .then(() => {
-          // The command committed exactly THIS slice, so the baseline advances by
-          // exactly this slice. APPLIED, not copied out of the store: the store may
-          // be holding a newer drag's uncommitted numbers for the ids this command
-          // never named, and those are not truth whoever published them.
+          if (!isCurrentTargetGeneration(generation)) return;
           committedReorder.sessions = appliedSessionOrder(
             committedReorder.sessions,
             ids,
@@ -1799,14 +1738,12 @@ export const useSessions = create<SessionsState>((set, get) => ({
         })
         .catch((err) => {
           console.error("Failed to reorder sessions:", err);
-          if (reorderEpoch.sessions !== epoch) return; // a newer drag owns the store
-          // Restore, do NOT refetch: `setSessionRecency` replaces the recency map
-          // too, so a refetch would be a WIDER mutation than the one being undone —
-          // and the command is one transaction, so the committed order IS the state
-          // to go back to. Resolved NOW, not captured at publish, so a DB-backed
-          // write that landed while this command was in flight is part of what comes
-          // back instead of being erased by it. Read BEFORE the marker moves, which
-          // is what tells the resolver the store is not committed truth yet.
+          if (
+            reorderEpoch.sessions !== epoch ||
+            !isCurrentTargetGeneration(generation)
+          ) {
+            return;
+          }
           const restore = committedSessionsOrder(get().sessionOrder);
           if (uncommittedReorder.sessions === published) {
             uncommittedReorder.sessions = null;
@@ -1820,18 +1757,10 @@ export const useSessions = create<SessionsState>((set, get) => ({
 
   reorderSpaces: (paths) => {
     if (paths.length === 0) return Promise.resolve();
-    // Record the COMMITTED strip BEFORE the publish destroys the evidence — see
-    // `committedReorder`, and the sessions half above for the whole argument.
+    const generation = currentTargetGeneration();
     committedSpacesArray(get().spaces);
     reorderEpoch.spaces += 1;
     const epoch = reorderEpoch.spaces;
-    // Optimistic, and the write is the ARRAY — for Spaces that IS the order (ADR
-    // 0075; `views = spaces.map(spaceViewFor)` inherits it, so the tab strip and
-    // the sidebar's group order cannot disagree). A path the store has no row for
-    // is skipped (it cannot be rendered, so inserting it would put `undefined` in
-    // the strip); a row the slice does not name goes to the BOTTOM (the approved
-    // new-row rule, and the reason a tab opened mid-drag survives the write rather
-    // than vanishing with it).
     let published: SpaceRow[] = [];
     set((state) => {
       published = appliedSpaceOrder(state.spaces, paths);
@@ -1843,9 +1772,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
         .catch(() => {})
         .then(() => reorderSpacesCommand(paths))
         .then(() => {
-          // The sessions half's rule: the baseline advances by this slice, applied
-          // to the committed strip rather than copied from a store that may be
-          // showing a newer drag's uncommitted order.
+          if (!isCurrentTargetGeneration(generation)) return;
           committedReorder.spaces = appliedSpaceOrder(
             committedReorder.spaces,
             paths,
@@ -1856,13 +1783,12 @@ export const useSessions = create<SessionsState>((set, get) => ({
         })
         .catch((err) => {
           console.error("Failed to reorder spaces:", err);
-          if (reorderEpoch.spaces !== epoch) return; // a newer drag owns the store
-          // Restore, do NOT refetch: `setSpaces` is a BOOT action — it re-seeds
-          // `committedTrusted` and, with nothing selected, runs `autoSelectActive`
-          // and `openSession`, so a mid-error refetch could move the selected tab
-          // and fire a transcript load. And the command is one transaction, so the
-          // committed strip IS the state to go back to — resolved at commit, for the
-          // sessions half's reason, and read before the marker moves.
+          if (
+            reorderEpoch.spaces !== epoch ||
+            !isCurrentTargetGeneration(generation)
+          ) {
+            return;
+          }
           const restore = committedSpacesArray(get().spaces);
           if (uncommittedReorder.spaces === published) {
             uncommittedReorder.spaces = null;
@@ -1989,61 +1915,34 @@ export const useSessions = create<SessionsState>((set, get) => ({
   },
 
   refreshTaskNumbers: async () => {
-    // The ticket is taken BEFORE the await: it records dispatch order, and
-    // dispatch order is the only order that means anything here (see
-    // `taskNumbersEpoch`).
+    const generation = currentTargetGeneration();
     taskNumbersEpoch += 1;
     const ticket = taskNumbersEpoch;
     try {
       const rows = await taskNumbersCommand();
-      // A newer refresh has been dispatched since: its snapshot describes a world
-      // at least as new as this one, so THIS reply is the stale half and it is
-      // dropped rather than allowed to replace the map.
-      if (ticket !== taskNumbersEpoch) return;
+      if (
+        ticket !== taskNumbersEpoch ||
+        !isCurrentTargetGeneration(generation)
+      ) {
+        return;
+      }
       get().setTaskNumbers(rows);
     } catch (err) {
-      // Logged, never rethrown — the caller's own work (boot, or a launch that has
-      // genuinely succeeded) must not fail because a cosmetic map would not refresh.
       console.error("the task badge map did not refresh", err);
     }
   },
 
   archiveSession: async (sessionId) => {
-    // No-op when the id is in NONE of the lists — a Session this app run has
-    // never heard of gets no flag and no close. A LIVE id IS accepted (the
-    // sidebar offers Archive on a live row too): the stored row is what
-    // `historySessions` holds, but the live row is the same Session, and the
-    // backend flag does not care which list the id came from. (Re-checked
-    // inside `set` below as well — the entry may have been deleted or moved
-    // mid-await, and a double click may have landed the move already.)
+    const generation = currentTargetGeneration();
     const before = get();
     const entry =
       before.historySessions.find((s) => s.sessionId === sessionId) ??
       before.sessions.find((s) => s.sessionId === sessionId);
     if (!entry) return;
-    // Captured BEFORE the `await`, deliberately: this is the question "was the
-    // row I clicked on live at CLICK time?", and the sticky-live race below
-    // turns on the answer. A resume that wins the mid-await race makes the id
-    // live by the time the `set` runs, but the user clicked a STORED row — that
-    // Session stays live and archived, and nobody asked to close it.
     const wasLive = before.sessions.some((s) => s.sessionId === sessionId);
     await setSessionArchivedCommand(sessionId, true);
+    if (!isCurrentTargetGeneration(generation)) return;
     set((state) => {
-      // Re-validate against the CURRENT state: a concurrent delete (or a
-      // prior move of the same id) must leave no ghost row, and the
-      // dedupe below keeps the id in `archivedSessions` exactly once.
-      // Distinguish "gone" (in NEITHER list — deleted) from "live" (in
-      // `sessions` — a resume landed mid-await and removed the id from
-      // `historySessions`): the DB flag is now `true`, so a live id must
-      // land in `archivedSessions` (the sticky semantics) — not no-op. The row
-      // appended is `entry` — a snapshot taken at CLICK time, from whichever
-      // list held the id then (the LIVE `SessionInfo`, or the click-time STORED
-      // copy) — so its `.archived` is only how that row last came to be:
-      // `false` on a fresh start, the STORED flag on a resume (the Rust
-      // `ResumeCtx` carries it), the boot-time read on a stored row. It is in
-      // general NOT a trustworthy copy of what this action just committed:
-      // these lists are read by MEMBERSHIP, which is the source of truth, and
-      // the `.archived` field on a moved row must not be read off them.
       const inHistory = state.historySessions.some(
         (s) => s.sessionId === sessionId,
       );
@@ -2052,14 +1951,9 @@ export const useSessions = create<SessionsState>((set, get) => ({
       );
       if (!inHistory && !isLive) return state;
       return {
-        // Only remove from `historySessions` when it is still there (a
-        // resume already removed it — the "move" is then just "ensure it
-        // is in `archivedSessions`").
         historySessions: inHistory
           ? state.historySessions.filter((s) => s.sessionId !== sessionId)
           : state.historySessions,
-        // Append, preserving order (deduped — a concurrent move of the
-        // same id already landed it here).
         archivedSessions: [
           ...state.archivedSessions.filter((s) => s.sessionId !== sessionId),
           entry,
@@ -2067,20 +1961,6 @@ export const useSessions = create<SessionsState>((set, get) => ({
       };
     });
     if (wasLive) {
-      // Archive means "put this away", and a live Session is not away while its
-      // Worker runs. The order is the whole design: the flag is committed and the
-      // lists moved FIRST, so when `session-closed` lands, `handleSessionClosed`'s
-      // sticky guard (it refuses to file a closing archived Session under
-      // `historySessions`) is what lands the row in `archivedSessions` alone.
-      // Close-first would race the async event against the store move and flicker
-      // the row through the Space group.
-      // Best-effort like `closeSpace`: a mid-await delete makes this
-      // `UnknownSession`, and the DB flag has already done Archive's one durable
-      // job — hiding it from the next boot — so a failure is logged, not thrown,
-      // and the flag is NOT rolled back. A STALLED Session's close no-ops the same
-      // way `stopSession`'s does — silently and successfully, no Worker and no
-      // `session-closed` — so the flag lands while the row stays visible in its Space
-      // group until the next boot.
       await closeSessionCommand(sessionId).catch((err) => {
         console.error(`failed to close the archived session ${sessionId}:`, err);
       });
@@ -2088,25 +1968,14 @@ export const useSessions = create<SessionsState>((set, get) => ({
   },
 
   unarchiveSession: async (sessionId) => {
-    // The mirror of `archiveSession`: no-op when the entry is not in the
-    // archived list. (Re-checked inside `set` below as well — the entry
-    // may have been deleted or moved mid-await, and a double click may
-    // have landed the move already.)
+    const generation = currentTargetGeneration();
     const entry = get().archivedSessions.find(
       (s) => s.sessionId === sessionId,
     );
     if (!entry) return;
     await setSessionArchivedCommand(sessionId, false);
+    if (!isCurrentTargetGeneration(generation)) return;
     set((state) => {
-      // Re-validate against the CURRENT state: a concurrent delete (or a
-      // prior move of the same id) must leave no ghost row, and the
-      // dedupe below keeps the id in `historySessions` exactly once.
-      // Distinguish "gone" (in NEITHER list — deleted) from "live" (in
-      // `sessions` — a resume landed mid-await): a live id must NOT be
-      // appended to `historySessions` (it would be in BOTH lists at once
-      // — a duplicate sidebar row) — `handleSessionClosed` lands it in
-      // `historySessions` on close (and only when not archived, which it
-      // no longer is).
       const inArchived = state.archivedSessions.some(
         (s) => s.sessionId === sessionId,
       );
@@ -2118,9 +1987,6 @@ export const useSessions = create<SessionsState>((set, get) => ({
         archivedSessions: state.archivedSessions.filter(
           (s) => s.sessionId !== sessionId,
         ),
-        // Append, preserving order (deduped — a concurrent move of the
-        // same id already landed it here). Skipped while live — see
-        // above.
         historySessions: isLive
           ? state.historySessions
           : [
@@ -2237,75 +2103,14 @@ export const useSessions = create<SessionsState>((set, get) => ({
     ) {
       return; // already loaded
     }
-    void (async () => {
-      try {
-        const page = await loadHistory(sessionId, { limit: INITIAL_HISTORY_PAGE });
-        // The user may have switched away while the fetch was in flight.
-        if (get().activeSessionId !== sessionId) return;
-        // Seed the board FIRST, then write the transcript (ADR 0042 no-pop rule)
-        if (
-          Array.isArray(page.todos) &&
-          page.todos.length > 0 &&
-          !(sessionId in useInteractive.getState().todos)
-        ) {
-          useInteractive
-            .getState()
-            .applyTodoUpdate(sessionId, { todos: page.todos as ChecklistItem[] });
-        }
-        // Seed the disposition FIRST, then write the transcript (ADR 0042's no-pop
-        // ordering, same as the `todos` block above). ADR 0108: the truncated-turn
-        // footer reads `stopReasons`, which is an in-memory map with no `persist`
-        // and a member of `SESSION_KEYED_FIELDS`, so a restart leaves it `{}` and
-        // the line vanishes for every session — the row is the durable record and
-        // this is the read that restores it.
-        //
-        // Seeded UNCONDITIONALLY when one is found — a DELIBERATE deviation from
-        // the `todos` / `seedCostFromRow` rule above, which seeds only when no
-        // entry exists so a live value is never clobbered. After a crash or a
-        // restart the ROW is fresher than whatever the map survived with, so
-        // overwriting is the right direction here; harmonising this back to
-        // `!(sessionId in …)` restores the bug this exists to fix. And NEVER
-        // writing `undefined`/`"end_turn"` for "no row": that would clobber the
-        // value the "keeps the previous stop reason" pin protects and resurrect a
-        // reason for a turn that never reported one.
-        const disposition = dispositionFromRows(page.rows);
-        if (disposition) {
-          set((state) => ({
-            stopReasons: { ...state.stopReasons, [sessionId]: disposition },
-          }));
-        }
-        const messages = page.rows.flatMap(rowToMessages);
-        const prevHist = get().history[sessionId];
-        const prevGen = prevHist?.generation ?? 0;
-        const prevEpoch = prevHist?.epoch ?? 0;
-        set((state) => ({
-          messages: { ...state.messages, [sessionId]: messages },
-          history: {
-            ...state.history,
-            [sessionId]: {
-              oldestRowId: page.rows[0]?.id ?? null,
-              hasMore: page.hasMore,
-              loadingMore: false,
-              generation: prevGen + 1,
-              epoch: prevEpoch,
-            },
-          },
-        }));
-      } catch (err) {
-        console.error(`failed to load history for ${sessionId}`, err);
-      }
-    })();
+    void loadInitialSessionHistory({ setState: set, getState: get }, sessionId);
   },
 
   deleteSession: async (sessionId) => {
+    const generation = currentTargetGeneration();
     await deleteSessionCommand(sessionId);
+    if (!isCurrentTargetGeneration(generation)) return;
     useInteractive.getState().applyTodoClear(sessionId);
-    // A DELETE has no `onSessionClosed` to fan out through, so the queue is
-    // dropped here: the Session is unreachable, its rows never render, `forget`
-    // never runs, and without this its queued attachments' object URLs are held
-    // by nothing but released by nothing for the process lifetime (ADR 0069).
-    // `clearSession` clears only the queue; confirmed deletion is also the
-    // point at which the accepted execution directory is retired.
     useQueuedPrompts.getState().clearSession(sessionId);
     retireAcceptedExecutionDirectories([sessionId]);
     set(
@@ -2323,96 +2128,8 @@ export const useSessions = create<SessionsState>((set, get) => ({
       sessionId,
     ),
 
-  loadOlderHistory: async (sessionId: string) => {
-    const sessionHistory = get().history[sessionId];
-    if (
-      !sessionHistory ||
-      !sessionHistory.hasMore ||
-      sessionHistory.loadingMore ||
-      sessionHistory.oldestRowId === null
-    ) {
-      return;
-    }
-    const gen = sessionHistory.generation;
-    const ep = sessionHistory.epoch;
-    // The cursor THIS request is paginating from, captured for the commit check
-    // below. `generation`/`epoch` catch a resume and a delete, but NOT a release:
-    // `releaseUnseenTranscripts` deletes `history[sessionId]` outright, so a
-    // re-opened window restarts its counters at the very values an in-flight
-    // request captured, and its stale page then passes both guards. `beforeId` is
-    // the one identity of the request that a release cannot reset, because the
-    // released window's cursor is gone with it — a fresh tail window points at a
-    // different oldest row, so the reply is refused on the DATA rather than on a
-    // counter that has to outlive the window (adding a 13th session-keyed map for
-    // that is forbidden by the `SESSION_KEYED_FIELDS` pin).
-    const beforeId = sessionHistory.oldestRowId;
-    set((state) => ({
-      history: {
-        ...state.history,
-        [sessionId]: { ...state.history[sessionId]!, loadingMore: true },
-      },
-    }));
-    try {
-      const page = await loadHistory(sessionId, {
-        limit: OLDER_HISTORY_PAGE,
-        beforeId: sessionHistory.oldestRowId,
-      });
-      set((state) => {
-        // Bail if session resumed (generation or epoch bumped) or deleted in the
-        // interim, or if the window has since been RELEASED and re-opened (its
-        // cursor no longer points at the row this page was requested before — see
-        // `beforeId` above). Prepending into that window would splice rows from a
-        // conversation the current window is not connected to, and would replace
-        // the fresh cursor with the stale one.
-        const current = state.history[sessionId];
-        if (
-          !current ||
-          current.generation !== gen ||
-          current.epoch !== ep ||
-          current.oldestRowId !== beforeId
-        ) {
-          return state;
-        }
-        const currentMessages = state.messages[sessionId] ?? [];
-        const prepended = page.rows.flatMap(rowToMessages);
-        return {
-          messages: {
-            ...state.messages,
-            [sessionId]: [...prepended, ...currentMessages],
-          },
-          history: {
-            ...state.history,
-            [sessionId]: {
-              oldestRowId: page.rows[0]?.id ?? sessionHistory.oldestRowId,
-              hasMore: page.hasMore,
-              loadingMore: false,
-              generation: gen,
-              epoch: ep,
-            },
-          },
-        };
-      });
-    } catch (err) {
-      console.error(`failed to load older history for ${sessionId}`, err);
-      set((state) => {
-        const current = state.history[sessionId];
-        if (
-          !current ||
-          current.generation !== gen ||
-          current.epoch !== ep ||
-          current.oldestRowId !== beforeId
-        ) {
-          return state;
-        }
-        return {
-          history: {
-            ...state.history,
-            [sessionId]: { ...current, loadingMore: false },
-          },
-        };
-      });
-    }
-  },
+  loadOlderHistory: (sessionId: string) =>
+    loadOlderSessionHistory({ setState: set, getState: get }, sessionId),
 
   addUserMessage: (sessionId, text, images) =>
     set((state) => ({

@@ -1,6 +1,10 @@
 import { create } from "zustand";
 
 import { listModels, type ModelDto } from "../lib/tauri";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+} from "./targetGeneration";
 
 /**
  * The effective model catalog, for the surfaces that need a model's METADATA
@@ -65,7 +69,12 @@ interface ModelCatalogState {
  * component renders, and putting a `Promise` in the store would make every
  * subscriber re-render when it is created and cleared.
  */
-let inFlight: Promise<ModelDto[]> | null = null;
+let inFlight: { generation: number; promise: Promise<ModelDto[]> } | null = null;
+
+/** Clear the shared in-flight fetch on target switch so a new target fetches fresh models. */
+export function resetModelCatalogAsyncState(): void {
+  inFlight = null;
+}
 
 /**
  * The catalog filtered to the CONFIGURED providers (`settings.providers[id]`).
@@ -105,20 +114,25 @@ export const useModelCatalog = create<ModelCatalogState>()((set, get) => ({
   loadModels: async (forceRefresh) => {
     // A cached catalog answers a plain read; a refresh always goes out.
     if (get().loadedOk && forceRefresh === undefined) return;
-    if (!inFlight) {
-      inFlight = listModels(forceRefresh);
+    const generation = currentTargetGeneration();
+    let entry = inFlight;
+    if (!entry || entry.generation !== generation) {
+      entry = { generation, promise: listModels(forceRefresh) };
+      inFlight = entry;
     }
     try {
-      const models = await inFlight;
+      const models = await entry.promise;
+      if (!isCurrentTargetGeneration(generation)) return;
       set({ models, loadStarted: true, loadedOk: true });
     } catch (error) {
+      if (!isCurrentTargetGeneration(generation)) return;
       // Keep the previous catalog (see the interface note) but record that an
       // attempt finished — and allow the next call to retry (`loadedOk` is
       // untouched on failure, so a refresh retries and a boot read retries).
       console.error("Failed to load the model catalog", error);
       set({ loadStarted: true });
     } finally {
-      inFlight = null;
+      if (inFlight === entry) inFlight = null;
     }
   },
 }));
