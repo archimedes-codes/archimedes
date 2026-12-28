@@ -14,9 +14,11 @@ jobs:
     runs-on: blacksmith-6vcpu-macos-26
     # Run on main-branch pushes, when a PR is first opened, and when a reviewer
     # submits a PR review as Comment with the exact body /run-macos for the
-    # current PR head in the same repository. Ordinary conversation comments,
-    # other PR lifecycle actions, non-comment reviews, old-head reviews, outside
-    # contributors, and fork PRs do not run this job.
+    # current PR head in the same repository. OWNER, MEMBER, and COLLABORATOR
+    # reviewers are trusted, as is danielcherubini only with a CONTRIBUTOR
+    # association. Ordinary conversation comments, other PR lifecycle actions,
+    # non-comment reviews, old-head reviews, all other contributors, and fork
+    # PRs do not run this job.
     if: >-
       ${{
         github.event_name == 'push'
@@ -34,6 +36,10 @@ jobs:
             github.event.review.author_association == 'OWNER'
             || github.event.review.author_association == 'MEMBER'
             || github.event.review.author_association == 'COLLABORATOR'
+            || (
+              github.event.review.author_association == 'CONTRIBUTOR'
+              && github.event.review.user.login == 'danielcherubini'
+            )
           )
           && github.event.pull_request.head.repo.full_name == github.repository
         )
