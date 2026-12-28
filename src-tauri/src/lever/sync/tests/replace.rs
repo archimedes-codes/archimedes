@@ -278,7 +278,7 @@ async fn a_complete_snapshot_replaces_the_corpus_and_sends_zero_pushes() {
     let (task_id, task_payload) = sealed_record(
         &key,
         RecordKind::Task,
-        vec![space.clone(), card.id.clone()],
+        vec![card.id.clone()],
         task_cells(&card.id, &space, "Remote title"),
     );
     let (stage_id, stage_payload) = sealed_record(
@@ -375,7 +375,7 @@ async fn a_stored_cursor_ahead_refuses_with_lever_cursor_ahead() {
     let (task_id, task_payload) = sealed_record(
         &key,
         RecordKind::Task,
-        vec![space.clone(), card.id.clone()],
+        vec![card.id.clone()],
         task_cells(&card.id, &space, "Remote title"),
     );
     let (stage_id, stage_payload) = sealed_record(
@@ -429,7 +429,7 @@ async fn an_unresolved_portable_key_fails_with_lever_snapshot_invalid() {
     let (task_id, task_payload) = sealed_record(
         &key,
         RecordKind::Task,
-        vec![SYNC_KEY.to_string(), "tsk_unresolved".to_string()],
+        vec!["tsk_unresolved".to_string()],
         vec![
             ("id".to_string(), serde_json::json!("tsk_unresolved")),
             ("space_sync_key".to_string(), serde_json::json!(SYNC_KEY)),

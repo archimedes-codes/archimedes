@@ -48,7 +48,7 @@ use super::lever_replace_delete::{delete_guarded, delete_predicate, delete_tombs
 use super::lever_replace_upsert::{upsert_remote_wins, Upsert};
 use super::lever_scope::{
     identity_marker_spellings, identity_of, is_linked_space, local_record_id_for_identity,
-    marker_spellings, resolve_scope, ScopeResolution,
+    marker_spellings, resolve_scope, stored_space_paths_match, ScopeResolution,
 };
 use super::{Db, DbError};
 
@@ -105,6 +105,11 @@ pub enum ReplaceConflict {
         /// How many rows referenced the row being deleted.
         count: i64,
     },
+
+    /// A remote record violates the storage layer's validation rules. The whole
+    /// transaction aborts before any corpus mutation.
+    #[error("a remote record violates the replacement's validation rules")]
+    Invalid { table: &'static str, count: i64 },
 
     /// A remote record's portable Space identity could not be resolved to a linked
     /// local Space. The whole operation aborts; no Space is fabricated.
@@ -227,8 +232,52 @@ fn replace_corpus_tx(
     let mut unresolved: usize = 0;
     let mut skipped_legacy: usize = 0;
     let mut resolved: Vec<ResolvedRecord> = Vec::with_capacity(records.len());
-    for record in &records {
-        match resolve_record_scope(tx, record)? {
+    let mut snapshot_task_scopes: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut pending_children: Vec<usize> = Vec::new();
+    for (index, record) in records.iter().enumerate() {
+        if matches!(
+            record.kind,
+            RecordKind::TaskArtifact | RecordKind::RemoteTaskSession
+        ) {
+            pending_children.push(index);
+            continue;
+        }
+        match resolve_record_scope(tx, record, None)? {
+            ScopeResolution::InScope { path, cells } => {
+                let task_scope = (record.kind == RecordKind::Task && !record.deleted)
+                    .then(|| {
+                        super::lever_scope::cell_text(&cells, "id")
+                            .map(|id| (id.to_string(), path.clone()))
+                    })
+                    .flatten();
+                if let Some((task_id, scope)) = task_scope {
+                    snapshot_task_scopes.insert(task_id, scope);
+                }
+                resolved.push(ResolvedRecord {
+                    record: record.clone(),
+                    cells,
+                    scope: Some(path),
+                });
+            }
+            ScopeResolution::MachineLocal => continue,
+            ScopeResolution::Unresolved => unresolved += 1,
+            ScopeResolution::LegacySkipped => skipped_legacy += 1,
+        }
+    }
+    for index in pending_children {
+        let record = &records[index];
+        let task_id = super::lever_scope::cell_text(&record.cells, "task_id")
+            .map(str::to_string)
+            .or_else(|| {
+                ids::split_record_id(&record.record_id)
+                    .ok()
+                    .and_then(|parts| parts.components.first().cloned())
+            });
+        let parent_scope = task_id
+            .as_deref()
+            .and_then(|id| snapshot_task_scopes.get(id).map(String::as_str));
+        match resolve_record_scope(tx, record, parent_scope)? {
             ScopeResolution::InScope { path, cells } => {
                 resolved.push(ResolvedRecord {
                     record: record.clone(),
@@ -245,8 +294,38 @@ fn replace_corpus_tx(
         return Err(ReplaceConflict::UnresolvedSpace { count: unresolved });
     }
 
-    // (3) UPSERT EVERY REMOTE RECORD IN KIND ORDER, WITH REMOTE-WINS. Supported
-    // tombstones are deletions, handled through the same dependent guards.
+    // A live child needs its parent in THIS snapshot. The local parent may exist only
+    // because it is about to be replaced; resolving scope from it is not enough.
+    let remote_task_ids: std::collections::HashSet<String> = resolved
+        .iter()
+        .filter(|record| record.record.kind == RecordKind::Task && !record.record.deleted)
+        .filter_map(|record| super::lever_scope::cell_text(&record.cells, "id").map(str::to_string))
+        .collect();
+    for record in &resolved {
+        if matches!(
+            record.record.kind,
+            RecordKind::TaskArtifact | RecordKind::RemoteTaskSession
+        ) && !record.record.deleted
+        {
+            let task_id = super::lever_scope::cell_text(&record.cells, "task_id");
+            if task_id.is_none_or(|id| !remote_task_ids.contains(id)) {
+                return Err(ReplaceConflict::Dependent {
+                    table: match record.record.kind {
+                        RecordKind::TaskArtifact => "task_artifacts",
+                        RecordKind::RemoteTaskSession => "remote_task_sessions",
+                        _ => unreachable!(),
+                    },
+                    count: 1,
+                });
+            }
+        }
+    }
+
+    // (3) UPSERT EVERY LIVE REMOTE RECORD IN KIND ORDER, WITH REMOTE-WINS.
+    // Explicit tombstones are deletions too, but they run after all live upserts in
+    // reverse dependency order below: a snapshot may remove both a parent and its
+    // synced dependents, and deleting the parent first would trip the guards on rows
+    // that are themselves being removed.
     let mut outcome = ReplaceOutcome {
         skipped: skipped_legacy,
         ..Default::default()
@@ -270,6 +349,33 @@ fn replace_corpus_tx(
             ));
         }
     }
+    // Validate the graph and Stage transitions before the first mutation. Remote
+    // identities are collected here without writing so deletion ordering can be
+    // validated against the same corpus the caller supplied.
+    let validation_identities = resolved
+        .iter()
+        .filter(|record| !record.record.deleted)
+        .filter_map(|record| {
+            identity_of(record.record.kind, &record.cells)
+                .map(|identity| (record.record.kind, identity))
+        })
+        .chain(
+            resolved
+                .iter()
+                .filter(|record| !record.record.deleted)
+                .filter_map(|record| {
+                    stored_remote_identity(tx, record.record.kind, &record.cells)
+                        .ok()
+                        .flatten()
+                        .map(|identity| (record.record.kind, identity))
+                }),
+        )
+        .collect();
+    super::lever_replace_workflow::validate_workflow_records(
+        tx,
+        &resolved,
+        &validation_identities,
+    )?;
     for kind in REPLACE_KIND_ORDER {
         for resolved_record in resolved
             .iter()
@@ -277,6 +383,9 @@ fn replace_corpus_tx(
         {
             let cells = &resolved_record.cells;
             if let Some(identity) = identity_of(kind, cells) {
+                remote_identities.insert((kind, identity));
+            }
+            if let Some(identity) = stored_remote_identity(tx, kind, cells)? {
                 remote_identities.insert((kind, identity));
             }
             let write = upsert_remote_wins(tx, kind, cells)?;
@@ -314,17 +423,51 @@ fn replace_corpus_tx(
                 }
             }
         }
+    }
+
+    // (4) DELETE EXPLICIT TOMBSTONES, THEN IN-SCOPE LOCAL ROWS ABSENT REMOTELY.
+    // Both passes use reverse dependency order (children before parents). The
+    // tombstone pass must not be interleaved with parent-first upserts: a Stage's
+    // Task may carry a tombstone while the Stage itself is also tombstoned, and a
+    // workflow action may be removed together with its referencing edges.
+    for kind in REPLACE_KIND_ORDER.iter().rev() {
         for resolved_record in resolved
             .iter()
-            .filter(|r| r.record.kind == kind && r.record.deleted)
+            .filter(|r| r.record.kind == *kind && r.record.deleted)
         {
             let record = &resolved_record.record;
-            if delete_tombstoned(tx, record)? {
+            let resolution = ScopeResolution::InScope {
+                path: resolved_record.scope.clone().unwrap_or_default(),
+                cells: resolved_record.cells.clone(),
+            };
+            if delete_tombstoned(tx, record, &resolution)? {
                 outcome.applied += 1;
                 outcome.deleted += 1;
                 deleted_spellings.insert(record.record_id.clone());
                 if let Some(space) = &resolved_record.scope {
                     note_space(&mut outcome, &Some(space.clone()));
+                }
+                if matches!(
+                    kind,
+                    RecordKind::Task
+                        | RecordKind::TaskArtifact
+                        | RecordKind::Stage
+                        | RecordKind::SpaceConfig
+                ) {
+                    outcome.tasks_changed = true;
+                }
+                if matches!(
+                    kind,
+                    RecordKind::Stage | RecordKind::WorkflowAction | RecordKind::WorkflowEdge
+                ) {
+                    outcome.workflows_changed = true;
+                }
+                if matches!(kind, RecordKind::WorkflowAction | RecordKind::WorkflowEdge) {
+                    if let Some(space) = &resolved_record.scope {
+                        if !workflow_spaces.contains(space) {
+                            workflow_spaces.push(space.clone());
+                        }
+                    }
                 }
             }
         }
@@ -387,12 +530,12 @@ fn replace_corpus_tx(
 
 /// One record after its Space scope has been resolved to a local path.
 pub(super) struct ResolvedRecord {
-    record: ReplaceRecord,
+    pub(super) record: ReplaceRecord,
     /// The cells with `space_path` remapped to the local path and `space_sync_key`
     /// removed — the shape the local writers consume.
-    cells: Vec<(String, serde_json::Value)>,
+    pub(super) cells: Vec<(String, serde_json::Value)>,
     /// The record's Space scope (the local path), when the kind carries one.
-    scope: Option<String>,
+    pub(super) scope: Option<String>,
 }
 
 /// Resolve one remote record's Space scope against the local links.
@@ -404,6 +547,7 @@ pub(super) struct ResolvedRecord {
 fn resolve_record_scope(
     tx: &Transaction<'_>,
     record: &ReplaceRecord,
+    snapshot_parent_scope: Option<&str>,
 ) -> Result<ScopeResolution, ReplaceConflict> {
     match resolve_scope(
         tx,
@@ -411,11 +555,56 @@ fn resolve_record_scope(
         &record.record_id,
         &record.cells,
         record.deleted,
+        snapshot_parent_scope,
     )? {
         ScopeResolution::InScope { path, cells } => Ok(ScopeResolution::InScope { path, cells }),
         ScopeResolution::MachineLocal => Ok(ScopeResolution::MachineLocal),
         ScopeResolution::Unresolved => Ok(ScopeResolution::Unresolved),
         ScopeResolution::LegacySkipped => Ok(ScopeResolution::LegacySkipped),
+    }
+}
+
+/// Return the storage spelling of a remote identity when an equivalent local row
+/// already exists. Task and Stage keys contain `space_path`; workflow ids do not.
+/// The incoming cells are already remapped to the linked Space where possible, so
+/// this primarily handles legacy rows whose stored path is the raw spelling.
+fn stored_remote_identity(
+    tx: &Transaction<'_>,
+    kind: RecordKind,
+    cells: &[(String, serde_json::Value)],
+) -> Result<Option<String>, ReplaceConflict> {
+    let text = |name: &str| super::lever_scope::cell_text(cells, name);
+    let d = ids::RECORD_ID_DELIMITER;
+    match kind {
+        RecordKind::Task => {
+            let (Some(id), Some(path)) = (text("id"), text("space_path")) else {
+                return Ok(None);
+            };
+            let stored: Option<String> = tx
+                .query_row("SELECT space_path FROM tasks WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            Ok(stored
+                .filter(|stored| stored_space_paths_match(stored, path))
+                .map(|stored| format!("{stored}{d}{id}")))
+        }
+        RecordKind::Stage => {
+            let (Some(slug), Some(path)) = (text("slug"), text("space_path")) else {
+                return Ok(None);
+            };
+            let stored: Option<String> = tx
+                .query_row(
+                    "SELECT space_path FROM stages WHERE slug = ?1",
+                    [slug],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(stored
+                .filter(|stored| stored_space_paths_match(stored, path))
+                .map(|stored| format!("{stored}{d}{slug}")))
+        }
+        _ => Ok(identity_of(kind, cells)),
     }
 }
 
@@ -434,7 +623,7 @@ pub(super) struct LocalRowToDelete {
 }
 
 /// The in-scope local rows of one kind whose identities are ABSENT remotely.
-fn absent_in_scope_rows(
+pub(super) fn absent_in_scope_rows(
     tx: &Transaction<'_>,
     kind: RecordKind,
     remote_identities: &std::collections::HashSet<(RecordKind, String)>,

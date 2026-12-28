@@ -249,6 +249,12 @@ impl From<ReplaceError> for LeverReplaceError {
                 ));
                 LeverReplaceError::Unreachable(String::new())
             }
+            ReplaceError::Transport(reason) => {
+                debuglog::log(&format!(
+                    "lever replace: transport failure (internal detail redacted): {reason}"
+                ));
+                LeverReplaceError::Unreachable(String::new())
+            }
             ReplaceError::Server(LeverError::Unauthenticated { .. }) => {
                 LeverReplaceError::Unauthenticated
             }

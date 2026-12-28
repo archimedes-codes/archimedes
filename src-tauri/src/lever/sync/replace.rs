@@ -103,6 +103,10 @@ pub enum ReplaceError {
     #[error("the replacement transaction failed: {0}")]
     Storage(#[from] crate::storage::DbError),
 
+    /// A transport or local staging failure that is not a torn snapshot.
+    #[error("the replacement could not complete: {0}")]
+    Transport(String),
+
     /// Every other engine error (server transport, seal, board).
     #[error("lever refused or failed the request: {0}")]
     Server(#[from] crate::lever::client::types::LeverError),
@@ -114,9 +118,7 @@ impl From<SnapshotError> for ReplaceError {
             SnapshotError::Unsupported(_) => ReplaceError::SnapshotUnsupported,
             SnapshotError::Incomplete(reason) => ReplaceError::SnapshotIncomplete(reason),
             SnapshotError::Invalid(reason) => ReplaceError::SnapshotInvalid(reason),
-            SnapshotError::Transport(reason) => {
-                ReplaceError::SnapshotIncomplete(format!("transport: {reason}"))
-            }
+            SnapshotError::Transport(reason) => ReplaceError::Transport(reason),
         }
     }
 }
@@ -127,6 +129,9 @@ impl From<ReplaceConflict> for ReplaceError {
             ReplaceConflict::CursorAhead { .. } => ReplaceError::CursorAhead,
             ReplaceConflict::Dependent { table, .. } => {
                 ReplaceError::ReplaceConflict(format!("dependent table `{table}`"))
+            }
+            ReplaceConflict::Invalid { table, .. } => {
+                ReplaceError::SnapshotInvalid(format!("invalid {table} record"))
             }
             ReplaceConflict::UnresolvedSpace { count } => ReplaceError::SnapshotInvalid(format!(
                 "{count} portable Space sync key(s) could not be resolved to a local Space"
@@ -165,9 +170,8 @@ pub async fn replace_corpus(
     // failed in the staging layer's validation pass.
     let mut records: Vec<ReplaceRecord> = Vec::with_capacity(staged.records.len());
     for staged_record in &staged.records {
-        let blob = std::fs::read(&staged_record.staged_path).map_err(|e| {
-            ReplaceError::SnapshotIncomplete(format!("could not read a staged record: {e}"))
-        })?;
+        let blob = std::fs::read(&staged_record.staged_path)
+            .map_err(|e| ReplaceError::Transport(format!("could not read a staged record: {e}")))?;
         let opened = open_payload(user_id, &staged_record.record_id, &vault_key, &blob)
             .map_err(|e| ReplaceError::SnapshotInvalid(e.to_string()))?;
         // Legacy coding-session records are skipped and their local rows preserved.

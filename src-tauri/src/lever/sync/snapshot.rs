@@ -462,26 +462,24 @@ fn validate_staged_records(
     user_id: &str,
     space_sync_keys: &HashSet<String>,
 ) -> Result<(), SnapshotError> {
+    let mut portable_scopes = space_sync_keys.clone();
+
     for record in staged {
         let blob = std::fs::read(&record.staged_path).map_err(|e| {
             SnapshotError::Transport(format!("could not read a staged record: {e}"))
         })?;
-
         let opened = open_payload(user_id, &record.record_id, vault_key, &blob).map_err(|e| {
             SnapshotError::Invalid(format!(
                 "a sealed record could not be opened under the current vault key: {e}"
             ))
         })?;
 
-        // Legacy session/message/native records are skipped and their local rows preserved.
         if matches!(
             opened.kind,
             RecordKind::Session | RecordKind::Message | RecordKind::NativeMessage
         ) {
             continue;
         }
-
-        // The seven supported kinds.
         if !matches!(
             opened.kind,
             RecordKind::Stage
@@ -496,27 +494,137 @@ fn validate_staged_records(
                 "a record has an unsupported kind".into(),
             ));
         }
+
+        let parts = crate::lever::ids::split_record_id(&record.record_id)
+            .map_err(|_| SnapshotError::Invalid("a record id is malformed".into()))?;
+        if parts.kind != opened.kind || !valid_record_id_shape(opened.kind, &parts.components) {
+            return Err(SnapshotError::Invalid(
+                "a record id does not match its kind and key shape".into(),
+            ));
+        }
+
+        let cells: Vec<(String, serde_json::Value)> = opened
+            .row
+            .as_object()
+            .map(|row| {
+                row.iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let deleted = cells
+            .iter()
+            .find(|(name, _)| name == "deleted")
+            .and_then(|(_, value)| value.as_bool())
+            .unwrap_or(false);
+        let payload_key = cell_text(&cells, "space_sync_key");
+
+        match opened.kind {
+            RecordKind::Task => {
+                let scope = payload_key
+                    .map(str::to_string)
+                    .or_else(|| (!parts.subject.is_empty()).then(|| parts.subject.clone()));
+                let Some(scope) = scope else {
+                    return Err(SnapshotError::Invalid(
+                        "a Task record has no Space scope".into(),
+                    ));
+                };
+                if payload_key.is_none() && !looks_like_legacy_path(&scope) {
+                    portable_scopes.insert(scope);
+                }
+            }
+            RecordKind::Stage | RecordKind::SpaceConfig => {
+                let scope = payload_key.map(str::to_string).or_else(|| {
+                    parts
+                        .components
+                        .first()
+                        .filter(|scope| !scope.is_empty())
+                        .cloned()
+                });
+                let Some(scope) = scope else {
+                    return Err(SnapshotError::Invalid(
+                        "a scoped record has no Space scope".into(),
+                    ));
+                };
+                if payload_key.is_none() && !looks_like_legacy_path(&scope) {
+                    portable_scopes.insert(scope);
+                }
+            }
+            RecordKind::WorkflowAction | RecordKind::WorkflowEdge => {
+                if let Some(key) = payload_key {
+                    portable_scopes.insert(key.to_string());
+                } else if !deleted {
+                    let path = cell_text(&cells, "space_path").ok_or_else(|| {
+                        SnapshotError::Invalid("a workflow record has no Space scope".into())
+                    })?;
+                    if !looks_like_legacy_path(path) {
+                        portable_scopes.insert(path.to_string());
+                    }
+                }
+            }
+            RecordKind::TaskArtifact | RecordKind::RemoteTaskSession => {
+                let task_id = cell_text(&cells, "task_id")
+                    .map(str::to_string)
+                    .or_else(|| parts.components.first().cloned());
+                if task_id.as_deref().is_none_or(str::is_empty) {
+                    return Err(SnapshotError::Invalid(
+                        "a child record has no parent Task".into(),
+                    ));
+                }
+                if let Some(key) = payload_key {
+                    portable_scopes.insert(key.to_string());
+                }
+            }
+            _ => unreachable!(),
+        }
     }
 
-    // A portable `space_sync_key` is unresolved ONLY when it has no local
-    // `space_sync_links` mapping. A valid linked portable Space resolves and stages
-    // normally. Only the unresolved COUNT is reported — never a key itself.
-    let mut unresolved: usize = 0;
-    for key in space_sync_keys {
+    let mut unresolved = 0usize;
+    for scope in portable_scopes {
         let linked = db
-            .local_space_path_for_sync_key(key)
-            .map_err(|e| SnapshotError::Transport(format!("could not resolve a key: {e}")))?;
+            .local_space_path_for_sync_key(&scope)
+            .map_err(|e| SnapshotError::Transport(format!("could not resolve a scope: {e}")))?;
         if linked.is_none() {
             unresolved += 1;
         }
     }
     if unresolved > 0 {
         return Err(SnapshotError::Invalid(format!(
-            "{} portable space_sync_key(s) could not be resolved to a local Space; link the \
+            "{} portable Space scope(s) could not be resolved to a local Space; link the \
              required Spaces before Replace",
             unresolved
         )));
     }
 
     Ok(())
+}
+
+fn valid_record_id_shape(kind: RecordKind, components: &[String]) -> bool {
+    match kind {
+        RecordKind::Task
+        | RecordKind::SpaceConfig
+        | RecordKind::WorkflowAction
+        | RecordKind::WorkflowEdge => components.len() == 1 && !components[0].is_empty(),
+        RecordKind::Stage => {
+            components.len() == 2 && !components[0].is_empty() && !components[1].is_empty()
+        }
+        RecordKind::TaskArtifact => {
+            components.len() == 2 && components.iter().all(|part| !part.is_empty())
+        }
+        RecordKind::RemoteTaskSession => {
+            components.len() == 3 && components.iter().all(|part| !part.is_empty())
+        }
+        _ => false,
+    }
+}
+
+fn cell_text<'a>(cells: &'a [(String, serde_json::Value)], name: &str) -> Option<&'a str> {
+    cells
+        .iter()
+        .find(|(column, _)| column == name)
+        .and_then(|(_, value)| value.as_str())
+}
+
+fn looks_like_legacy_path(scope: &str) -> bool {
+    scope.starts_with('/') || scope.starts_with("\\\\") || scope.contains(":\\") || scope == "C:"
 }

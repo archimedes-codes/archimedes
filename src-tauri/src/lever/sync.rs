@@ -158,3 +158,7 @@ mod snapshot_tests;
 #[cfg(test)]
 #[path = "sync/tests/replace.rs"]
 mod replace_tests;
+
+#[cfg(test)]
+#[path = "sync/tests/replace_review2.rs"]
+mod replace_review2_tests;

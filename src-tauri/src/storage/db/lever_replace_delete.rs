@@ -36,6 +36,7 @@ use crate::lever::ids;
 use crate::lever::schema::RecordKind;
 
 use super::lever_replace::{LocalRowToDelete, ReplaceConflict, ReplaceRecord};
+use super::lever_scope::{identity_of, ScopeResolution};
 use super::DbError;
 
 /// Delete one local row, GUARDED by every dependent reference.
@@ -60,6 +61,18 @@ pub(super) fn delete_guarded(
                 &[row.space_path.as_str()],
             )?;
             guard_dependent(tx, "workflow_loop_task_picks", "task_id = ?1", &[task_id])?;
+            guard_dependent(
+                tx,
+                "task_assistant_sessions",
+                "space_path = ?1",
+                &[row.space_path.as_str()],
+            )?;
+            guard_dependent(
+                tx,
+                "scratchpad_sessions",
+                "space_path = ?1",
+                &[row.space_path.as_str()],
+            )?;
             // The synced children are deleted in dependency order with the parent.
             tx.execute(
                 "DELETE FROM remote_task_sessions WHERE task_id = ?1",
@@ -110,6 +123,32 @@ pub(super) fn delete_guarded(
                     count: edges,
                 });
             }
+            // Legacy Stage transitions are dependents too. Use the same lenient parser
+            // as normal Stage deletion so malformed legacy cells remain unconfigured.
+            let referrers: Vec<String> = {
+                let mut stmt = tx.prepare(
+                    "SELECT slug, next_slugs FROM stages \
+                     WHERE space_path = ?1 AND slug != ?2 AND next_slugs IS NOT NULL",
+                )?;
+                let rows = stmt
+                    .query_map(params![space_path, slug], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                rows.into_iter()
+                    .filter(|(_, raw)| {
+                        super::stages::lenient_next_slugs(raw.clone())
+                            .is_some_and(|next| next.iter().any(|next_slug| next_slug == slug))
+                    })
+                    .map(|(source, _)| source)
+                    .collect()
+            };
+            if !referrers.is_empty() {
+                return Err(ReplaceConflict::Dependent {
+                    table: "stages",
+                    count: referrers.len() as i64,
+                });
+            }
             // Workflow runs and loop runs also retain the Space scope; a Stage delete
             // must not leave either non-synced table pointing at a vanished Space stage.
             guard_dependent(tx, "workflow_runs", "space_path = ?1", &[space_path])?;
@@ -130,6 +169,13 @@ pub(super) fn delete_guarded(
         RecordKind::WorkflowAction => {
             let action_id = row.identity.as_str();
             guard_dependent(tx, "workflow_loop_runs", "action_id = ?1", &[action_id])?;
+            guard_dependent(
+                tx,
+                "workflow_edges",
+                "((source_kind = 'action' AND source_id = ?1) OR \
+                  (target_kind = 'action' AND target_id = ?1))",
+                &[action_id],
+            )?;
             guard_dependent(
                 tx,
                 "workflow_loop_runs",
@@ -178,40 +224,42 @@ fn guard_dependent(
 pub(super) fn delete_tombstoned(
     tx: &Transaction<'_>,
     record: &ReplaceRecord,
+    resolution: &ScopeResolution,
 ) -> Result<bool, ReplaceConflict> {
     let parts = match ids::split_record_id(&record.record_id) {
         Ok(parts) => parts,
-        Err(_) => return Ok(false),
+        Err(_) => {
+            return Err(ReplaceConflict::Storage(DbError::Sqlite(
+                rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(
+                    "a tombstone record id is malformed",
+                ))),
+            )))
+        }
     };
-    // Resolve the record id's scope to the local path (the same grammar the upsert
-    // path uses).
-    let scope = match record.kind {
-        RecordKind::Task => Some(parts.subject.clone()),
-        RecordKind::Stage | RecordKind::SpaceConfig => parts.components.first().cloned(),
-        _ => None,
-    };
-    let local_path = match scope {
-        Some(scope) => {
-            let linked: Option<String> = tx
-                .query_row(
-                    "SELECT space_path FROM space_sync_links WHERE sync_key = ?1",
-                    params![scope],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            match linked {
-                Some(path) => path,
-                None if looks_like_local_path(&scope) => scope,
-                // Unresolved — the pre-flight already refused the operation.
-                None => return Ok(false),
+    if parts.kind != record.kind {
+        return Err(ReplaceConflict::Storage(DbError::Sqlite(
+            rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(
+                "a tombstone record id does not match its declared kind",
+            ))),
+        )));
+    }
+    let (local_path, identity) = match resolution {
+        ScopeResolution::InScope { path, cells } => {
+            let identity = identity_of(record.kind, cells)
+                .or_else(|| tombstone_identity(record.kind, &parts, path).ok());
+            match identity {
+                Some(identity) => (path.clone(), identity),
+                None => {
+                    return Err(ReplaceConflict::Storage(DbError::Sqlite(
+                        rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(
+                            "a tombstone record id does not name a local row",
+                        ))),
+                    )))
+                }
             }
         }
-        None => String::new(),
-    };
-    // Build the local identity key the tombstone's record id names.
-    let identity = match tombstone_identity(record.kind, &parts, &local_path) {
-        Ok(identity) => identity,
-        Err(_) => return Ok(false),
+        ScopeResolution::MachineLocal => return Ok(false),
+        ScopeResolution::Unresolved | ScopeResolution::LegacySkipped => return Ok(false),
     };
     let (where_sql, values) = match delete_predicate(record.kind, &identity) {
         Ok(predicate) => predicate,
@@ -379,9 +427,4 @@ pub(super) fn delete_predicate(
         }
     };
     Ok((where_sql, values))
-}
-
-/// Whether a scope string looks like a legacy local path (absolute or Windows).
-fn looks_like_local_path(scope: &str) -> bool {
-    scope.starts_with('/') || scope.starts_with("\\\\") || scope.contains(":\\") || scope == "C:"
 }

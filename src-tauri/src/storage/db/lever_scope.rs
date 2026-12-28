@@ -51,6 +51,12 @@ pub(super) enum ScopeResolution {
 
 /// Resolve one remote record's Space scope against the local links.
 ///
+/// `snapshot_parent_scope` is the local Space resolved from a live parent Task in
+/// THIS snapshot. It takes precedence over a local parent row: a parent that is
+/// about to be replaced must not leave a child scoped to a stale path. With no
+/// incoming parent, the existing local-parent behavior is retained so children of
+/// machine-local parents remain preserved.
+///
 /// Live child records use their parent Task's Space. Tombstones can have no row
 /// cells, so their parent id and scope come from the record id and the resolved
 /// scope. An explicit portable key is authoritative: an unresolved key is never
@@ -61,6 +67,20 @@ pub(super) fn resolve_scope(
     record_id: &str,
     cells: &[(String, serde_json::Value)],
     deleted: bool,
+    snapshot_parent_scope: Option<&str>,
+) -> Result<ScopeResolution, rusqlite::Error> {
+    let resolution =
+        resolve_scope_inner(conn, kind, record_id, cells, deleted, snapshot_parent_scope)?;
+    normalize_stored_space(conn, kind, record_id, resolution)
+}
+
+fn resolve_scope_inner(
+    conn: &Connection,
+    kind: RecordKind,
+    record_id: &str,
+    cells: &[(String, serde_json::Value)],
+    deleted: bool,
+    snapshot_parent_scope: Option<&str>,
 ) -> Result<ScopeResolution, rusqlite::Error> {
     if matches!(
         kind,
@@ -73,9 +93,6 @@ pub(super) fn resolve_scope(
         kind,
         RecordKind::TaskArtifact | RecordKind::RemoteTaskSession
     ) {
-        if let Some(key) = cell_text(cells, "space_sync_key") {
-            return resolve_portable_scope(conn, key, true, cells);
-        }
         let task_id = cell_text(cells, "task_id").map(str::to_string).or_else(|| {
             ids::split_record_id(record_id)
                 .ok()
@@ -88,13 +105,16 @@ pub(super) fn resolve_scope(
                 ScopeResolution::Unresolved
             });
         };
-        let parent_path: Option<String> = conn
+        let local_parent_path: Option<String> = conn
             .query_row(
                 "SELECT space_path FROM tasks WHERE id = ?1",
                 params![task_id],
                 |row| row.get(0),
             )
             .optional()?;
+        let parent_path = snapshot_parent_scope
+            .map(str::to_string)
+            .or(local_parent_path);
         let Some(space_path) = parent_path else {
             // A stale tombstone for an orphaned child is a no-op. A live child with
             // no parent is inconsistent and must not be written into the corpus.
@@ -104,12 +124,27 @@ pub(super) fn resolve_scope(
                 ScopeResolution::Unresolved
             });
         };
-        return if is_linked_space(conn, &space_path)? {
+        if let Some(key) = cell_text(cells, "space_sync_key") {
+            let linked: Option<String> = conn
+                .query_row(
+                    "SELECT space_path FROM space_sync_links WHERE sync_key = ?1",
+                    params![key],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(linked_path) = linked else {
+                return Ok(ScopeResolution::Unresolved);
+            };
+            if !super::seams::space_paths_match(&linked_path, &space_path) {
+                return Ok(ScopeResolution::Unresolved);
+            }
+        }
+        return if let Some(local_path) = linked_space_path(conn, &space_path)? {
             let mut remapped = cells.to_vec();
-            remap_space_path(&mut remapped, &space_path);
+            remap_space_path(&mut remapped, &local_path);
             remapped.retain(|(name, _)| name != "space_sync_key");
             Ok(ScopeResolution::InScope {
-                path: space_path,
+                path: local_path,
                 cells: remapped,
             })
         } else {
@@ -118,6 +153,10 @@ pub(super) fn resolve_scope(
     }
 
     let payload_key = cell_text(cells, "space_sync_key");
+    let parsed = ids::split_record_id(record_id);
+    if parsed.is_err() || parsed.as_ref().is_ok_and(|parts| parts.kind != kind) {
+        return Ok(ScopeResolution::Unresolved);
+    }
     let id_scope = record_id_scope(kind, record_id);
     let sync_key = payload_key.map(str::to_string).or(id_scope);
     if let Some(sync_key) = sync_key {
@@ -126,11 +165,18 @@ pub(super) fn resolve_scope(
 
     let raw_path = cell_text(cells, "space_path").map(str::to_string);
     match raw_path {
-        Some(path) if is_linked_space(conn, &path)? => Ok(ScopeResolution::InScope {
-            path,
-            cells: cells.to_vec(),
-        }),
-        Some(_) => Ok(ScopeResolution::MachineLocal),
+        Some(path) => {
+            if let Some(local_path) = linked_space_path(conn, &path)? {
+                let mut remapped = cells.to_vec();
+                remap_space_path(&mut remapped, &local_path);
+                Ok(ScopeResolution::InScope {
+                    path: local_path,
+                    cells: remapped,
+                })
+            } else {
+                Ok(ScopeResolution::MachineLocal)
+            }
+        }
         None if deleted => {
             // Workflow tombstones have no scope in their id. Find the row before
             // deleting it; an already-absent row is simply a no-op.
@@ -153,10 +199,18 @@ pub(super) fn resolve_scope(
                 )
                 .optional()?;
             match path {
-                Some(path) if is_linked_space(conn, &path)? => Ok(ScopeResolution::InScope {
-                    path,
-                    cells: cells.to_vec(),
-                }),
+                Some(path) => {
+                    if let Some(local_path) = linked_space_path(conn, &path)? {
+                        let mut remapped = cells.to_vec();
+                        remap_space_path(&mut remapped, &local_path);
+                        Ok(ScopeResolution::InScope {
+                            path: local_path,
+                            cells: remapped,
+                        })
+                    } else {
+                        Ok(ScopeResolution::MachineLocal)
+                    }
+                }
                 _ => Ok(ScopeResolution::MachineLocal),
             }
         }
@@ -164,6 +218,119 @@ pub(super) fn resolve_scope(
             path: String::new(),
             cells: cells.to_vec(),
         }),
+    }
+}
+
+fn normalize_stored_space(
+    conn: &Connection,
+    kind: RecordKind,
+    record_id: &str,
+    resolution: ScopeResolution,
+) -> Result<ScopeResolution, rusqlite::Error> {
+    let ScopeResolution::InScope { path, mut cells } = resolution else {
+        return Ok(resolution);
+    };
+    let Some(stored_path) = stored_remote_space_path(conn, kind, record_id, &cells, &path)? else {
+        return Ok(ScopeResolution::InScope { path, cells });
+    };
+    remap_space_path(&mut cells, &stored_path);
+    Ok(ScopeResolution::InScope {
+        path: stored_path,
+        cells,
+    })
+}
+
+fn stored_remote_space_path(
+    conn: &Connection,
+    kind: RecordKind,
+    record_id: &str,
+    cells: &[(String, serde_json::Value)],
+    path: &str,
+) -> Result<Option<String>, rusqlite::Error> {
+    let key = |name: &str| cell_text(cells, name);
+    let parts = ids::split_record_id(record_id).ok();
+    match kind {
+        RecordKind::Task => {
+            let id = key("id").or_else(|| {
+                parts
+                    .as_ref()
+                    .and_then(|parts| parts.components.first().map(String::as_str))
+            });
+            let Some(id) = id else {
+                return Ok(None);
+            };
+            let stored: Option<String> = conn
+                .query_row("SELECT space_path FROM tasks WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            Ok(stored.filter(|stored| super::seams::space_paths_match(stored, path)))
+        }
+        RecordKind::Stage => {
+            let slug = key("slug").or_else(|| {
+                parts
+                    .as_ref()
+                    .and_then(|parts| parts.components.get(1).map(String::as_str))
+            });
+            let Some(slug) = slug else {
+                return Ok(None);
+            };
+            let stored: Option<String> = conn
+                .query_row(
+                    "SELECT space_path FROM stages WHERE slug = ?1",
+                    [slug],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(stored.filter(|stored| super::seams::space_paths_match(stored, path)))
+        }
+        RecordKind::SpaceConfig => {
+            // Prefer the row's actual stored spelling. A linked canonical path may
+            // name a legacy raw-spelled `spaces` row; returning the link spelling
+            // here would make the policy UPDATE miss that row.
+            let exact: Option<String> = conn
+                .query_row("SELECT path FROM spaces WHERE path = ?1", [path], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            if exact.is_some() {
+                return Ok(exact);
+            }
+            let mut stmt = conn.prepare("SELECT path FROM spaces")?;
+            let paths = stmt
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(paths
+                .into_iter()
+                .find(|stored| super::seams::space_paths_match(stored, path)))
+        }
+        RecordKind::WorkflowAction | RecordKind::WorkflowEdge => {
+            // Workflow ids are globally unique, but their `space_path` is still a
+            // stored key spelling. Resolve an existing row before remapping so a
+            // canonical link updates a legacy raw-spelled action or edge in place.
+            let id = key("id").or_else(|| {
+                parts
+                    .as_ref()
+                    .and_then(|parts| parts.components.first().map(String::as_str))
+            });
+            let Some(id) = id else {
+                return Ok(None);
+            };
+            let table = match kind {
+                RecordKind::WorkflowAction => "workflow_actions",
+                RecordKind::WorkflowEdge => "workflow_edges",
+                _ => unreachable!(),
+            };
+            let stored: Option<String> = conn
+                .query_row(
+                    &format!("SELECT space_path FROM {table} WHERE id = ?1"),
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(stored.filter(|stored| super::seams::space_paths_match(stored, path)))
+        }
+        _ => Ok(None),
     }
 }
 
@@ -189,9 +356,18 @@ fn resolve_portable_scope(
             cells: remapped,
         });
     }
-    // Only the legacy record-id grammar may fall back to a raw local path. An
-    // explicit portable key with no link is unresolved, even for a tombstone.
+    // A legacy record id may carry a raw path even when the link was stored under
+    // its canonical spelling. Resolve that spelling before treating an unlinked
+    // path as machine-local.
     if !explicit_payload_key && looks_like_local_path(sync_key) {
+        if let Some(local_path) = linked_space_path(conn, sync_key)? {
+            let mut remapped = cells.to_vec();
+            remap_space_path(&mut remapped, &local_path);
+            return Ok(ScopeResolution::InScope {
+                path: local_path,
+                cells: remapped,
+            });
+        }
         let mut remapped = cells.to_vec();
         remap_space_path(&mut remapped, sync_key);
         return Ok(ScopeResolution::InScope {
@@ -204,6 +380,27 @@ fn resolve_portable_scope(
 
 /// Whether a local path is a linked (in-scope) Space.
 pub(super) fn is_linked_space(conn: &Connection, path: &str) -> Result<bool, rusqlite::Error> {
+    Ok(linked_space_path(conn, path)?.is_some())
+}
+
+/// Whether two stored Space paths identify the same local folder.
+///
+/// Exact equality is the legacy raw-path contract. A filesystem comparison is used
+/// only when both spellings can be canonicalized, so a missing folder never becomes
+/// equivalent to a different path by accident.
+pub(super) fn stored_space_paths_match(left: &str, right: &str) -> bool {
+    super::seams::space_paths_match(left, right)
+}
+
+/// Resolve a raw or canonical spelling to the stored path of a linked Space.
+///
+/// Exact link rows win. The filesystem comparison is the fallback for legacy rows
+/// whose path was stored before canonicalization; it never treats an unlinked
+/// machine-local Space as synced.
+pub(super) fn linked_space_path(
+    conn: &Connection,
+    path: &str,
+) -> Result<Option<String>, rusqlite::Error> {
     let linked: Option<String> = conn
         .query_row(
             "SELECT space_path FROM space_sync_links WHERE space_path = ?1",
@@ -211,7 +408,32 @@ pub(super) fn is_linked_space(conn: &Connection, path: &str) -> Result<bool, rus
             |row| row.get(0),
         )
         .optional()?;
-    Ok(linked.is_some())
+    if linked.is_some() {
+        return Ok(linked);
+    }
+    let canonical = super::seams::space_key(path);
+    if canonical
+        .as_deref()
+        .is_some_and(|candidate| candidate != path)
+    {
+        let linked: Option<String> = conn
+            .query_row(
+                "SELECT space_path FROM space_sync_links WHERE space_path = ?1",
+                params![canonical],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if linked.is_some() {
+            return Ok(linked);
+        }
+    }
+    let mut stmt = conn.prepare("SELECT space_path FROM space_sync_links")?;
+    let paths = stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(paths
+        .into_iter()
+        .find(|candidate| super::seams::space_paths_match(candidate, path)))
 }
 
 /// Remap a `space_path` cell (and add one when absent) to the local path.

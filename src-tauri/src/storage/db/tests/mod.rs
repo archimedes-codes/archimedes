@@ -136,6 +136,7 @@ mod lever_replace;
 // file-size gate without duplicating fixture code.
 mod lever_replace_guards;
 mod lever_replace_reconcile;
+mod lever_replace_review2;
 mod lever_replace_scope;
 mod lever_replace_support;
 mod lever_sync;
