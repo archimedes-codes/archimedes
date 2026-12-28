@@ -559,13 +559,20 @@ async fn restart_succeeds_replaces_incarnation_and_persists_requested_directory(
     assert_eq!(live.identity_cwd, identity);
     assert_eq!(live.external_session_id, "original-external");
 
+    let stored_execution = db.session_execution_dir("session").unwrap();
     assert_eq!(
-        db.session_execution_dir("session").unwrap(),
-        Some(requested.to_string_lossy().to_string())
+        stored_execution
+            .as_deref()
+            .map(std::fs::canonicalize)
+            .transpose()
+            .unwrap(),
+        Some(requested.canonicalize().unwrap())
     );
     assert_eq!(
-        db.session("session").unwrap().unwrap().cwd,
-        identity.to_string_lossy().to_string()
+        Path::new(&db.session("session").unwrap().unwrap().cwd)
+            .canonicalize()
+            .unwrap(),
+        identity.canonicalize().unwrap()
     );
     manager.close("session").await;
 }

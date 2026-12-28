@@ -6,16 +6,20 @@ vi.mock("../lib/tauri", async () => {
   return {
     ...actual,
     chatListSessions: vi.fn(),
+    chatStartSession: vi.fn(),
     createStage: vi.fn(),
     deleteStage: vi.fn(),
     getBoard: vi.fn(),
     getWorkflowGraph: vi.fn(),
     listModels: vi.fn(),
+    listAgentDefinitionsForSpace: vi.fn(),
+    listSkills: vi.fn(),
     listRemoteTaskSessions: vi.fn(),
     listSessions: vi.fn(),
     listSpaces: vi.fn(),
     loadHistory: vi.fn(),
     moveTask: vi.fn(),
+    releaseWorkflowLoopPick: vi.fn(),
     remoteConnect: vi.fn(),
     remoteDisconnect: vi.fn(),
     remoteGetActiveTarget: vi.fn(),
@@ -37,6 +41,7 @@ vi.mock("../lib/tauri", async () => {
     setStageSkill: vi.fn(),
     startSession: vi.fn(),
     startTaskSession: vi.fn(),
+    stepWorkflowLoop: vi.fn(),
     taskNumbers: vi.fn(),
     workflowAdvanceAdvice: vi.fn(),
     workflowRunClose: vi.fn(),
@@ -45,16 +50,20 @@ vi.mock("../lib/tauri", async () => {
 
 import {
   chatListSessions,
+  chatStartSession,
   createStage,
   deleteStage,
   getBoard,
   getWorkflowGraph,
+  listAgentDefinitionsForSpace,
   listModels,
+  listSkills,
   listRemoteTaskSessions,
   listSessions,
   listSpaces,
   loadHistory,
   moveTask,
+  releaseWorkflowLoopPick,
   remoteConnect,
   remoteDisconnect,
   remoteGetActiveTarget,
@@ -76,6 +85,7 @@ import {
   setStageSkill,
   startSession,
   startTaskSession,
+  stepWorkflowLoop,
   taskNumbers,
   workflowAdvanceAdvice,
   workflowRunClose,
@@ -89,6 +99,7 @@ import {
   type StageWithTasks,
   type TaskRow,
   type WorkflowGraphDto,
+  type WorkflowLoopRunDto,
 } from "../lib/tauri";
 import type { WorkflowDocument } from "../lib/workflowFile";
 import { applyWorkflowToSpace } from "./workflows";
@@ -109,6 +120,10 @@ import {
 import { useTasks } from "./tasks";
 import { resetWorkflowGraphAsyncState, useWorkflowGraph } from "./workflowGraph";
 import { useSessionTitleRecovery } from "../hooks/useSessionTitleRecovery";
+import {
+  resetWorkflowV2RuntimeForTests,
+  runFollowUpPullNext,
+} from "./workflowV2Runtime";
 
 const SPACE = "/w/alpha";
 
@@ -210,17 +225,22 @@ beforeEach(() => {
   resetWorkflowGraphAsyncState();
   resetChatAsyncState();
   resetScratchpadAsyncState();
+  resetWorkflowV2RuntimeForTests();
   resetTaskLaunchInFlight();
   useModelCatalog.setState(useModelCatalog.getInitialState(), true);
   useWorkflowGraph.setState(useWorkflowGraph.getInitialState(), true);
   useRemoteTarget.setState(useRemoteTarget.getInitialState(), true);
   vi.clearAllMocks();
   vi.mocked(listRemoteTaskSessions).mockResolvedValue([]);
+  vi.mocked(chatListSessions).mockResolvedValue([]);
   vi.mocked(listSessions).mockResolvedValue([]);
   vi.mocked(listSpaces).mockResolvedValue([]);
   vi.mocked(sessionRecency).mockResolvedValue([]);
   vi.mocked(taskNumbers).mockResolvedValue([]);
   vi.mocked(listModels).mockResolvedValue([]);
+  vi.mocked(listSkills).mockResolvedValue([]);
+  vi.mocked(listAgentDefinitionsForSpace).mockResolvedValue([]);
+  vi.mocked(releaseWorkflowLoopPick).mockResolvedValue(undefined);
   vi.mocked(remoteConnect).mockResolvedValue(undefined);
   vi.mocked(remoteDisconnect).mockResolvedValue(undefined);
   vi.mocked(remoteGetActiveTarget).mockResolvedValue({
@@ -797,5 +817,139 @@ describe("remote-target async isolation — queued session writes & applyWorkflo
     expect(replaceWorkflowGraph).not.toHaveBeenCalled();
     expect(setBoardStrict).not.toHaveBeenCalled();
     expect(setAutoGuards).not.toHaveBeenCalled();
+  });
+});
+
+describe("remote-target async isolation — failed switches and owned cleanup", () => {
+  it("keeps a pending Local chat start alive when a remote connect fails", async () => {
+    const start = deferred<SessionInfo>();
+    vi.mocked(chatStartSession).mockReturnValueOnce(start.promise);
+    vi.mocked(remoteConnect).mockRejectedValueOnce(new Error("connect failed"));
+
+    const starting = useChat.getState().startSession();
+    expect(useChat.getState().loading).toBe(true);
+
+    await useRemoteTarget.getState().switchToRemote(REMOTE_TARGET);
+    expect(useRemoteTarget.getState().activeTarget).toEqual({ kind: "local" });
+    expect(useChat.getState().loading).toBe(true);
+
+    start.resolve(makeSession("chat_local"));
+    await expect(starting).resolves.toBe("chat_local");
+    expect(useChat.getState().loading).toBe(false);
+    expect(useChat.getState().activeSessionId).toBe("chat_local");
+  });
+
+  it("defers a saved pick release until its owning target is active again", async () => {
+    const step = deferred<{
+      pull: true;
+      task: TaskRow;
+      targetStage: StageDto;
+      loopRun: WorkflowLoopRunDto;
+      stopReason: null;
+    }>();
+    vi.mocked(stepWorkflowLoop).mockReturnValueOnce(step.promise);
+    const launch = vi.fn();
+
+    const pulling = runFollowUpPullNext({
+      spacePath: SPACE,
+      actionId: "act_pull",
+      originSessionId: "ses_origin",
+      originTaskId: "tsk_origin",
+      launchPulledTask: launch,
+    });
+
+    await useRemoteTarget.getState().switchToRemote(REMOTE_TARGET);
+    const run: WorkflowLoopRunDto = {
+      id: "run_local",
+      spacePath: SPACE,
+      actionId: "act_pull",
+      startedAt: 1,
+      finishedAt: null,
+      tasksCompleted: 0,
+      consecutiveFailures: 0,
+      totalSteps: 1,
+      totalCostUsd: null,
+      stopReason: null,
+    };
+    step.resolve({
+      pull: true,
+      task: makeTask({ id: "tsk_pick" }),
+      targetStage: makeStage("implement"),
+      loopRun: run,
+      stopReason: null,
+    });
+    await pulling;
+
+    expect(launch).not.toHaveBeenCalled();
+    expect(releaseWorkflowLoopPick).not.toHaveBeenCalled();
+
+    await useRemoteTarget.getState().switchToLocal();
+    await vi.waitFor(() =>
+      expect(releaseWorkflowLoopPick).toHaveBeenCalledWith("run_local", "tsk_pick"),
+    );
+  });
+
+  it("releases a saved pick when a target switch interrupts catalog reads", async () => {
+    vi.mocked(stepWorkflowLoop).mockResolvedValueOnce({
+      pull: true,
+      task: makeTask({ id: "tsk_pick" }),
+      targetStage: makeStage("implement"),
+      loopRun: {
+        id: "run_local",
+        spacePath: SPACE,
+        actionId: "act_pull",
+        startedAt: 1,
+        finishedAt: null,
+        tasksCompleted: 0,
+        consecutiveFailures: 0,
+        totalSteps: 1,
+        totalCostUsd: null,
+        stopReason: null,
+      },
+      stopReason: null,
+    });
+    useWorkflowGraph.setState({
+      graphBySpace: {
+        [SPACE]: {
+          actions: [],
+          edges: [],
+          activeLoop: {
+            id: "run_local",
+            spacePath: SPACE,
+            actionId: "act_pull",
+            startedAt: 1,
+            finishedAt: null,
+            tasksCompleted: 0,
+            consecutiveFailures: 0,
+            totalSteps: 1,
+            totalCostUsd: null,
+            stopReason: null,
+          },
+        },
+      },
+    });
+    const catalog = deferred<never[]>();
+    vi.mocked(listSkills).mockReturnValueOnce(catalog.promise);
+    const launch = vi.fn();
+
+    const pulling = runFollowUpPullNext({
+      spacePath: SPACE,
+      actionId: "act_pull",
+      originSessionId: "ses_origin",
+      originTaskId: "tsk_origin",
+      launchPulledTask: launch,
+    });
+    await flushMicrotasks();
+    await useRemoteTarget.getState().switchToRemote(REMOTE_TARGET);
+    catalog.resolve([]);
+    await pulling;
+
+    expect(launch).not.toHaveBeenCalled();
+    expect(releaseWorkflowLoopPick).not.toHaveBeenCalled();
+
+    await useRemoteTarget.getState().switchToLocal();
+    await vi.waitFor(() =>
+      expect(releaseWorkflowLoopPick).toHaveBeenCalledWith("run_local", "tsk_pick"),
+    );
   });
 });
