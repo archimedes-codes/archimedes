@@ -432,7 +432,9 @@ pub(crate) async fn session_recency_core(
     )
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+/// Unfiltered recency read used as the unit-test oracle against
+/// [`session_recency_rows_filtered`].
+#[cfg(test)]
 pub(crate) fn session_recency_rows(db: &Db) -> Result<Vec<SessionRecency>, DbError> {
     db.session_recency()
 }

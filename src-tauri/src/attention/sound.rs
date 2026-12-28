@@ -27,6 +27,11 @@ const CHIME_MP3: &[u8] = include_bytes!("../../../public/sounds/chime.mp3");
 const MENTION_MP3: &[u8] = include_bytes!("../../../public/sounds/mention.mp3");
 const ALERT_MP3: &[u8] = include_bytes!("../../../public/sounds/alert.mp3");
 
+// ── Linux-only fallback sound cache & player helpers ─────────────────────────
+// The 9 items below carry `#[cfg_attr(not(target_os = "linux"), allow(dead_code))]`
+// because their only production callers are Linux-only (`play_native` /
+// `sound_cache_dir`), while cross-platform unit tests exercise them on every OS.
+
 /// Process-private fallback cache directory used only when neither
 /// `dirs::runtime_dir()` nor `dirs::cache_dir()` is available. Held in a
 /// `OnceLock` so the randomly-named `0o700` `TempDir` lives for the process

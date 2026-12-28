@@ -216,13 +216,10 @@ pub(crate) mod reason {
     /// The constant stays because it is this file's published vocabulary and the
     /// renderer's `LeverNotifyOutcome` doc names all three words.
     ///
-    /// ⚠ THE `allow` IS THE RECORD, not a silencer: this word has no production writer
-    /// and the crate's gate is `-D warnings`, so without it the file cannot compile.
-    /// `#[cfg(test)]` was tried instead and reddens `cargo clippy --all-targets`,
-    /// because clippy builds this module for the LIB target (no `cfg(test)`) and the
-    /// test module above reaches it by path — a configured-out item is
-    /// "found an item that was configured out". So the allowance stays and the reason
-    /// is written here rather than left for the next reader to rediscover.
+    /// ⚠ THE `allow` IS THE RECORD, not a silencer: this word has no production
+    /// or test caller today and the crate's gate is `-D warnings`, so without it
+    /// the file cannot compile. The constant is retained on purpose as part of
+    /// the published wire vocabulary beside [`QUEUED`] and [`NOT_QUEUED`].
     #[allow(dead_code)]
     pub const FAILED: &str = "failed";
 }
