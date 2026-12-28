@@ -245,7 +245,7 @@ async fn facade_validates_session_directory_and_approval_without_writes_or_event
         .unwrap_err();
     assert!(matches!(
         err,
-        archimedes_lib::agent::SessionError::Command { .. }
+        archimedes_lib::agent::SessionError::ApprovalRequired { .. }
     ));
     assert_eq!(db.session_execution_dir(&info.session_id).unwrap(), None);
     assert!(
