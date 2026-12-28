@@ -510,14 +510,26 @@ fn an_incoming_parent_can_scope_a_new_child() {
 fn a_raw_and_canonical_task_path_resolve_without_creating_a_duplicate() {
     let (_dir, db) = fresh();
     let dir = tempfile::tempdir().expect("a real path");
-    let raw = dir.path().join("space").to_string_lossy().to_string();
-    std::fs::create_dir(&raw).expect("the raw folder exists");
-    let canonical = std::fs::canonicalize(&raw)
+    let space_dir = dir.path().join("space");
+    std::fs::create_dir(&space_dir).expect("the raw folder exists");
+    let raw = format!("{}/./", space_dir.display());
+    let canonical = std::fs::canonicalize(&space_dir)
         .expect("a canonical path")
         .to_string_lossy()
         .to_string();
-    db.upsert_space(&raw, false).expect("a space writes");
-    db.set_space_sync_key(&raw, KEY_A).expect("the link writes");
+    assert_ne!(raw, canonical);
+    let conn = rusqlite::Connection::open(db.path()).expect("a connection");
+    conn.execute(
+        "INSERT INTO spaces (path, created_at, last_opened_at, trusted, sort_order) VALUES (?1, 1, 1, 0, 0)",
+        [&raw],
+    )
+    .expect("the legacy raw space writes");
+    conn.execute(
+        "INSERT INTO space_sync_links (space_path, sync_key, updated_at) VALUES (?1, ?2, 1)",
+        rusqlite::params![canonical, KEY_A],
+    )
+    .expect("the canonical link writes");
+    drop(conn);
     let stored = db
         .find_space(&raw)
         .expect("the space reads")
