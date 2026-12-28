@@ -23,6 +23,9 @@ on:
     # Omitting `edited` and `labeled` ensures routine PR description updates or
     # unrelated labels never cancel and restart an in-flight CI run.
     types: [opened, synchronize, reopened]
+  pull_request_review:
+    # A maintainer's approval is the manual request for the macOS leg.
+    types: [submitted]
 
 # WHAT THIS BLOCK WAS BUILT FOR, AND WHAT IT MEASURED — the duplicate it was
 # blamed with is now closed above, by the trigger filter, not by anything in here.
@@ -75,13 +78,14 @@ concurrency:
 jobs:
   lint-test-build:
     name: Lint, test, and build (${{ matrix.os }})
-    # Regular PRs run Linux only (`ubuntu-latest`) for fast, cheap feedback.
-    # Release PRs (branch `release/*` or `release-*`, `release` label, or title
-    # starting with `chore: bump version` / `release:`) and `main` pushes run
-    # the full 3-OS suite on standard GitHub-hosted runners (`ubuntu-latest`,
-    # `windows-latest`, `macos-latest`). `release.yml` independently builds all
-    # shipping platforms on release tags.
-    runs-on: ${{ matrix.os == 'macos-latest' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
+    # Ordinary PRs retain their existing non-macOS matrix legs. The separate
+    # macOS job below runs on PR opened/reopened and approved reviews, but skips
+    # synchronize before allocating a runner. Non-macOS runners are GitHub-hosted;
+    # macOS uses Blacksmith. `release.yml` independently builds all shipping
+    # platforms on release tags.
+    # Review events must not start a duplicate non-macOS CI run.
+    if: github.event_name != 'pull_request_review'
+    runs-on: ${{ matrix.os }}
     strategy:
       # One platform's red must not cancel the other two: a Windows-only
       # compile error hiding a macOS-only one costs a second full round-trip
@@ -103,11 +107,11 @@ jobs:
                 )
               )
             )
-            && fromJSON('["ubuntu-latest","windows-latest","macos-latest"]')
+            && fromJSON('["ubuntu-latest","windows-latest"]')
             || fromJSON('["ubuntu-latest"]')
           }}
 
-    steps:
+    steps: &lint-test-build-steps
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -500,12 +504,39 @@ jobs:
   # that one step group rather than moved into the matrix job, because the guard
   # is still a shell script whose proof-of-failure is a fixture, and the version
   # steps above keep their original cost. The guard could not go in
-  # `lint-test-build` instead: that job runs on three OSes, and a dependency-graph
-  # fact is the same on all three, so it would pay three cold compiles to learn
-  # one answer.
+  # `lint-test-build` instead: the non-macOS job and the separate macOS job share
+  # the same steps, and a dependency-graph fact is the same on all three, so it
+  # would pay three cold compiles to learn one answer.
+  # macOS has its own single-row job so a disallowed event can skip it before a
+  # runner is allocated. Its static name preserves the required-check name; the
+  # shared steps keep the build logic and artifact names identical.
+  lint-test-build-macos:
+    name: Lint, test, and build (macos-latest)
+    if: >-
+      ${{
+        github.event_name == 'push'
+        || (
+          github.event_name == 'pull_request'
+          && (github.event.action == 'opened' || github.event.action == 'reopened')
+        )
+        || (
+          github.event_name == 'pull_request_review'
+          && github.event.action == 'submitted'
+          && github.event.review.state == 'approved'
+        )
+      }}
+    runs-on: blacksmith-6vcpu-macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+    steps: *lint-test-build-steps
+
   scripts:
     name: Shell scripts
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    # Review events start only the approved macOS leg, not a duplicate scripts run.
+    if: github.event_name != 'pull_request_review'
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -516,14 +547,15 @@ jobs:
       # every PR forever on a name that never appears, and nothing looks broken.
       # A red build gets fixed; a name that never appears gets noticed by nobody.
       #
-      # WHAT IT IS: an assertion on the SHAPE of the emitted name — the job-name
-      # template `lint-test-build` carries, which expands to the macOS leg's
-      # required-check name. It is NOT the per-OS static-name guard. GitHub has no
-      # per-matrix-entry job `name`, so truly static names need three explicit
-      # jobs sharing a composite action — a refactor of a 370-line step list. That
-      # refactor was DECLINED, not escalated, and this is the shape it was declined
-      # in favour of: race-free, needs no token, no `permissions:` grant and no
-      # `needs:`.
+      # WHAT IT IS: an assertion on the SHAPE of the emitted name — the non-macOS
+      # job-name template `lint-test-build` carries. The separate macOS job has a
+      # static required-check name. GitHub has no per-matrix-entry job `name`, so
+      # truly static names for every OS would need three explicit jobs sharing a
+      # composite action — a refactor of a 370-line step list. That refactor was
+      # DECLINED, not escalated; the macOS job is explicit here because its event
+      # gate must run before runner allocation, and the two jobs share steps via
+      # a YAML anchor. This is race-free and needs no token, no `permissions:`
+      # grant and no `needs:`.
       #
       # Static on purpose. A live `gh run view` / `check-runs` query cannot do this
       # job: after a green matrix the name is trivially present (vacuous), and
@@ -589,11 +621,11 @@ jobs:
       # `docs/features/macos-cfg-known-gaps.md` §7 and are re-run by hand before
       # any change to the assertion.
       #
-      # WHAT IT STILL DOES NOT CATCH: a rename of the MATRIX VALUE moves the
-      # required context string too, and this guard only pins the template. Nor
-      # does it catch a mutation that moves the job name off the four-space
-      # `name:` position, where the anchors cannot see it. It is a shape guard over
-      # one line of one file.
+      # WHAT IT STILL DOES NOT CATCH: a rename of the non-macOS MATRIX VALUE moves
+      # its required context string too, and the separate static macOS name is not
+      # asserted by this template guard. Nor does it catch a mutation that moves
+      # a job name off the four-space `name:` position, where the anchors cannot
+      # see it. It is a shape guard over one line of one file.
       - name: The required status check's name is still emitted
         run: |
           set -euo pipefail
