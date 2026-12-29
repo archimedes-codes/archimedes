@@ -328,15 +328,24 @@ const CLOSER_RE = /<\/attached_file>/gi;
 const ESCAPED_CLOSER_RE = /&lt;\/attached_file>/gi;
 
 function escapeAttachedBody(raw: string): string {
+  // Escape ampersands FIRST so an already-escaped literal such as
+  // `&lt;/attached_file>` cannot be decoded a second time on the read side.
+  // The tag escapes are deliberately narrow: the block grammar only needs to
+  // protect its own opener/closer, while ampersands need a general escape.
   return raw
+    .replace(/&/g, "&amp;")
     .replace(OPENER_RE, "&lt;attached_file")
     .replace(CLOSER_RE, "&lt;/attached_file>");
 }
 
 function unescapeAttachedBody(raw: string): string {
+  // Decode ampersands LAST, after the tag forms have been restored. This is
+  // the exact inverse of escapeAttachedBody: `&amp;lt;` becomes the literal
+  // text `&lt;`, not a real `<`.
   return raw
     .replace(ESCAPED_CLOSER_RE, "</attached_file>")
-    .replace(ESCAPED_OPENER_RE, "<attached_file");
+    .replace(ESCAPED_OPENER_RE, "<attached_file")
+    .replace(/&amp;/g, "&");
 }
 
 function buildTruncatedNotice(att: ChatComposerAttachment): string {

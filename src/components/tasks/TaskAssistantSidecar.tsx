@@ -346,7 +346,7 @@ export default function TaskAssistantSidecar({
 
     const imageAttachments = attachments.filter(isImageAttachment);
     const fileAttachments = attachments.filter(isFileAttachment);
-    let images: ImageRef[] | undefined;
+    let readImages: { id: string; ref: ImageRef }[] = [];
     if (hasImages) {
       const stagedAtStart = attachmentsRef.current.map((a) => a.id).sort();
       try {
@@ -360,15 +360,12 @@ export default function TaskAssistantSidecar({
           })),
         );
         const liveIds = new Set(attachmentsRef.current.map((a) => a.id));
-        const reconciled = read.filter((i) => liveIds.has(i.id));
-        if (reconciled.length > 0) {
-          images = reconciled.map(({ name, mimeType, sizeBytes, data }) => ({
-            name,
-            mimeType,
-            sizeBytes,
-            data,
+        readImages = read
+          .filter((i) => liveIds.has(i.id))
+          .map(({ id, name, mimeType, sizeBytes, data }) => ({
+            id,
+            ref: { name, mimeType, sizeBytes, data },
           }));
-        }
       } catch {
         submittingRef.current = false;
         setAttachmentError("Failed to read an attached image");
@@ -386,7 +383,7 @@ export default function TaskAssistantSidecar({
       liveIdsAfter.has(f.id),
     );
     if (
-      (!images || images.length === 0) &&
+      readImages.length === 0 &&
       reconciledFiles.length === 0 &&
       !trimmed
     ) {
@@ -445,13 +442,23 @@ export default function TaskAssistantSidecar({
       return;
     }
 
-    const finalText = attachFileBlocks(expandedText, reconciledFiles);
+    // `expandDraftMentions` may await a cold task-board read. Reconcile both
+    // attachment kinds from the LIVE ref immediately before building the wire
+    // payload, so a chip removed during that await cannot be sent.
+    const liveIdsAtSend = new Set(attachmentsRef.current.map((a) => a.id));
+    const finalFiles = reconciledFiles.filter((file) =>
+      liveIdsAtSend.has(file.id),
+    );
+    const finalImages = readImages
+      .filter((image) => liveIdsAtSend.has(image.id))
+      .map((image) => image.ref);
+    const finalText = attachFileBlocks(expandedText, finalFiles);
     setDraft("");
     setPicker(null);
     for (const att of attachments) removeAttachment(att.id);
     try {
-      if (images && images.length > 0) {
-        void sendPrompt(targetSpace, finalText, { images });
+      if (finalImages.length > 0) {
+        void sendPrompt(targetSpace, finalText, { images: finalImages });
       } else {
         void sendPrompt(targetSpace, finalText);
       }

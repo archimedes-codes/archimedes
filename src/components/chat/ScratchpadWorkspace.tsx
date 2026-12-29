@@ -391,7 +391,7 @@ export default function ScratchpadWorkspace({
 
       const imageAttachments = attachments.filter(isImageAttachment);
       const fileAttachments = attachments.filter(isFileAttachment);
-      let images: ImageRef[] | undefined;
+      let readImages: { id: string; ref: ImageRef }[] = [];
       if (hasImages) {
         try {
           const read = await Promise.all(
@@ -410,22 +410,12 @@ export default function ScratchpadWorkspace({
             return;
           }
           const liveIds = new Set(attachmentsRef.current.map((a) => a.id));
-          const reconciled = read.filter((i) => liveIds.has(i.id));
-          if (reconciled.length === 0) {
-            if (
-              fileAttachments.length === 0 &&
-              (!trimmed || draftIsMarkerOnly(trimmed))
-            ) {
-              return;
-            }
-          } else {
-            images = reconciled.map(({ name, mimeType, sizeBytes, data }) => ({
-              name,
-              mimeType,
-              sizeBytes,
-              data,
+          readImages = read
+            .filter((i) => liveIds.has(i.id))
+            .map(({ id, name, mimeType, sizeBytes, data }) => ({
+              id,
+              ref: { name, mimeType, sizeBytes, data },
             }));
-          }
         } catch {
           if (activeSpacePathRef.current === targetSpacePath) {
             setAttachmentError("Failed to read an attached image");
@@ -439,7 +429,7 @@ export default function ScratchpadWorkspace({
         liveIdsAfter.has(f.id),
       );
       if (
-        (!images || images.length === 0) &&
+        readImages.length === 0 &&
         reconciledFiles.length === 0 &&
         !trimmed
       ) {
@@ -473,15 +463,24 @@ export default function ScratchpadWorkspace({
         return;
       }
 
-      const finalText = attachFileBlocks(expanded, reconciledFiles);
+      // The mention/catalog read is the last await before the payload is built.
+      // Re-read BOTH attachment kinds here: a thumbnail or file chip can be
+      // removed while that read is pending, and the earlier reconciliation is
+      // then stale by the time `attachFileBlocks` / `sendPrompt` runs.
+      const liveIdsAtSend = new Set(attachmentsRef.current.map((a) => a.id));
+      const finalFiles = fileAttachments.filter((f) => liveIdsAtSend.has(f.id));
+      const finalImages = readImages
+        .filter((image) => liveIdsAtSend.has(image.id))
+        .map((image) => image.ref);
+      const finalText = attachFileBlocks(expanded, finalFiles);
       setAttachmentError(null);
       setDraft("");
       setPicker(null);
-      if ((images && images.length > 0) || reconciledFiles.length > 0) {
+      if (finalImages.length > 0 || finalFiles.length > 0) {
         clearAll();
       }
-      if (images && images.length > 0) {
-        await sendPrompt(targetSpacePath, finalText, images);
+      if (finalImages.length > 0) {
+        await sendPrompt(targetSpacePath, finalText, finalImages);
       } else {
         await sendPrompt(targetSpacePath, finalText);
       }

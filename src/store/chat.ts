@@ -12,7 +12,6 @@ import {
   closeSession,
   deleteSession as deleteSessionCommand,
   loadHistory,
-  scratchpadClearSession,
   sendPrompt,
   setSessionArchived,
   setSessionConfigOption,
@@ -26,6 +25,7 @@ import { mergeTranscript } from "./transcriptMerge";
 import { registerLiveTranscriptIdProvider } from "./transcriptPins";
 import { useSessions } from "./sessions";
 import { retireAcceptedExecutionDirectories } from "./executionDirectoryCleanup";
+import { clearChatScratchpad } from "./chatScratchpadCleanup";
 import {
   currentTargetGeneration,
   isCurrentTargetGeneration,
@@ -665,6 +665,9 @@ export const useChat = create<ChatState>((set, get) => {
           }
           const page = await loadHistory(info.sessionId);
           if (!isCurrentTargetGeneration(generation)) return null;
+          if (get().scratchpadSession?.sessionId !== info.sessionId) {
+            return null;
+          }
           if (
             Array.isArray(page.todos) &&
             page.todos.length > 0 &&
@@ -774,29 +777,15 @@ export const useChat = create<ChatState>((set, get) => {
     },
 
     clearScratchpad: async () => {
-      const generation = currentTargetGeneration();
-      const info = get().scratchpadSession;
-      if (!info) { setError(null); return; }
-      set({ scratchpadClearing: true, error: null });
-      try {
-        await scratchpadClearSession(info.sessionId);
-        if (!isCurrentTargetGeneration(generation)) return;
-        useInteractive.getState().applyTodoClear(info.sessionId);
-        configOptionsBySession.delete(info.sessionId);
-        set((state) => {
-          const { [info.sessionId]: _removed, ...resumedHistory } = state.resumedHistory;
-          return { scratchpadSession: null, scratchpadConfigOptions: null, resumedHistory };
-        });
-        useSessions.setState((st) => {
-          const { [info.sessionId]: _m, ...messages } = st.messages;
-          const { [info.sessionId]: _t, ...inTurn } = st.inTurn;
-          return { messages, inTurn };
-        });
-      } catch (err) {
-        if (isCurrentTargetGeneration(generation)) setError(describeIpcError(err));
-      } finally {
-        if (isCurrentTargetGeneration(generation)) set({ scratchpadClearing: false });
-      }
+      await clearChatScratchpad({
+        generation: currentTargetGeneration(),
+        attached: get().scratchpadSession,
+        pending: get().scratchpadSession ? null : scratchpadEnsureInFlight,
+        getScratchpadSession: () => get().scratchpadSession,
+        set,
+        setError,
+        configOptionsBySession,
+      });
     },
 
     promoteScratchpad: async () => {

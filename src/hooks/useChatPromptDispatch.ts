@@ -319,6 +319,7 @@ export function useChatPromptDispatch(
     images: SendTextImages | undefined,
     onCommitted: (sentIds: Set<string>) => void,
     attachedFiles?: readonly ChatComposerAttachment[],
+    reconcileComposerAttachments?: boolean,
   ): Promise<StopReason | null> => {
     const taskBlockRaw = extractTrailingTaskBlock(rawText);
     const withoutTask =
@@ -383,6 +384,7 @@ export function useChatPromptDispatch(
     // so nothing can be mis-restored — the bounded replacer below just lets the
     // user's byte pass through, and expansion runs normally.
     let proseText: string;
+    let catalogLoaded = false;
     if (marks.length > 0 && proseRaw.includes("\uE000")) {
       proseText = proseRaw;
     } else {
@@ -417,6 +419,7 @@ export function useChatPromptDispatch(
         // at all — and with it, never opens the stale-draft window.
         if (catalogIsCold()) {
           const loaded = await ensureTaskCatalog();
+          catalogLoaded = true;
           if (loaded !== null) tasksForSend = loaded;
         }
       }
@@ -440,19 +443,34 @@ export function useChatPromptDispatch(
     // Re-attach any verbatim `<attached_file>` suffix (Resend), newly staged
     // `<attached_file>` blocks, and verbatim `<task>` block AFTER expansion so
     // code/text inside attached files never triggers mention expansion.
+    // A cold catalog read is an await: composer-owned files/images may have
+    // been removed since `send()` reconciled them, so filter those IDs again
+    // now. Queue/resend payloads are intentionally not reconciled against the
+    // composer (they own their attachments independently).
+    const liveIdsAtSend = new Set(attachmentsRef.current.map((a) => a.id));
+    const composerOwnedAttachments =
+      catalogLoaded && reconcileComposerAttachments && attachedFiles
+        ? attachedFiles.filter((file) => liveIdsAtSend.has(file.id))
+        : attachedFiles;
+    const composerOwnedImages =
+      catalogLoaded && reconcileComposerAttachments && images
+        ? images.filter((image) => liveIdsAtSend.has(image.id))
+        : images;
     const withExistingFiles = attachRawFileBlocks(proseText, rawFilesBlock);
     const withNewFiles =
-      attachedFiles && attachedFiles.length > 0
-        ? attachFileBlocks(withExistingFiles, attachedFiles)
+      composerOwnedAttachments && composerOwnedAttachments.length > 0
+        ? attachFileBlocks(withExistingFiles, composerOwnedAttachments)
         : withExistingFiles;
     const text = attachTaskBlock(withNewFiles, taskBlockRaw);
-    if (images !== undefined && images.length === 0) {
+    if (composerOwnedImages !== undefined && composerOwnedImages.length === 0) {
       if (!text) return null;
-      images = undefined;
+      images = composerOwnedImages.length > 0 ? composerOwnedImages : undefined;
+    } else if (composerOwnedImages) {
+      images = composerOwnedImages;
     }
     const sentIds = new Set<string>([
       ...(images?.map((i) => i.id) ?? []),
-      ...(attachedFiles?.map((f) => f.id) ?? []),
+      ...(composerOwnedAttachments?.map((f) => f.id) ?? []),
     ]);
     // `ImageRef` has no `id` field — built field-by-field rather than by
     // discarding `id` in a destructure, because `noUnusedLocals` is ON and an
@@ -755,6 +773,7 @@ export function useChatPromptDispatch(
           }
         },
         reconciledFiles.length > 0 ? reconciledFiles : undefined,
+        true,
       );
       // NOTHING was dispatched (every attachment removed with no text): bail
       // silently, do NOT settle — no user row exists and `beginTurn` never ran.

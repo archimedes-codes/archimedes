@@ -432,6 +432,30 @@ describe("useScratchpad", () => {
     expect(useScratchpad.getState().resumedHistory["sp-stalled"]).toHaveLength(1);
   });
 
+  it("deletes a session whose cold ensure is still pending and invalidates its late history", async () => {
+    const info = makeSession("sp-delete-cold", "/space-a");
+    const start = deferred<SessionInfo>();
+    const page = deferred<HistoryPage>();
+    mockEnsure.mockReturnValueOnce(start.promise);
+    vi.mocked(loadHistory).mockReturnValueOnce(page.promise);
+    vi.mocked(scratchpadClearSession).mockResolvedValue(undefined);
+
+    const ensuring = useScratchpad.getState().ensureSession("/space-a");
+    const clearing = useScratchpad.getState().clearSpace("/space-a");
+    start.resolve(info);
+    await waitFor(() => {
+      expect(loadHistory).toHaveBeenCalledWith("sp-delete-cold");
+    });
+    page.resolve(historyPage(userRow("sp-delete-cold", 1, "late history")));
+    await Promise.all([ensuring, clearing]);
+
+    expect(scratchpadClearSession).toHaveBeenCalledWith("sp-delete-cold");
+    expect(useScratchpad.getState().sessionsBySpace["/space-a"]).toBeUndefined();
+    expect(useScratchpad.getState().resumedHistory["sp-delete-cold"]).toBeUndefined();
+    expect(useScratchpad.getState().resumedForSpace["/space-a"]).toBeUndefined();
+    expect(useScratchpad.getState().clearing).toBe(false);
+  });
+
   it("does not resurrect resumedHistory or stamp resumedForSpace if clearSpace runs while loadHistory is in flight", async () => {
     const info = makeSession("sp-race-clear", "/space-a");
     mockEnsure.mockResolvedValueOnce(info);

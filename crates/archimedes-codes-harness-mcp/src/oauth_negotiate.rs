@@ -149,7 +149,7 @@ pub(crate) fn apply_token_client_auth(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::oauth::{authenticate, discover, register_client};
+    use crate::oauth::{authenticate, discover, refresh, register_client, StoredAuth};
     use serde_json::json;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
@@ -203,6 +203,69 @@ mod tests {
             scope_from_www_authenticate(header).as_deref(),
             Some("mcp mcp:write")
         );
+    }
+
+    #[tokio::test]
+    async fn refresh_uses_client_secret_post_when_basic_is_not_advertised() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let metadata = json!({
+            "authorization_endpoint": format!("{}/authorize", server.uri()),
+            "token_endpoint": format!("{}/token", server.uri()),
+            "token_endpoint_auth_methods_supported": ["client_secret_post"],
+        });
+        Mock::given(method("GET"))
+            .and(path("/.well-known/oauth-authorization-server"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(metadata))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "refreshed-access-token",
+                "refresh_token": "rotated-refresh",
+                "expires_in": 3600,
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let stored = StoredAuth {
+            client_id: "post-client".into(),
+            client_secret: Some("post-secret".into()),
+            token: "expired-access-token".into(),
+            refresh_token: Some("stale-refresh".into()),
+            expires_at: Some(0),
+            auth_server_url: server.uri(),
+            scope: None,
+        };
+        let refreshed = refresh(&stored, &reqwest::Client::new()).await;
+
+        let requests = server.received_requests().await.expect("requests recorded");
+        let token_request = requests
+            .iter()
+            .find(|request| request.url.path() == "/token")
+            .expect("the refresh request reached the token endpoint");
+        let body = String::from_utf8_lossy(&token_request.body);
+        assert!(
+            body.contains("grant_type=refresh_token")
+                && body.contains("refresh_token=stale-refresh"),
+            "the refresh_token grant must reach the token endpoint: {body}"
+        );
+        assert!(
+            body.contains("client_id=post-client")
+                && body.contains("client_secret=post-secret"),
+            "a client_secret_post-only refresh must send client_id and client_secret form fields: {body}"
+        );
+        assert!(
+            !token_request.headers.contains_key("authorization"),
+            "a client_secret_post-only refresh must not send a Basic Authorization header"
+        );
+        let refreshed = refreshed.expect("the refresh_token grant succeeds");
+        assert_eq!(refreshed.token, "refreshed-access-token");
+        assert_eq!(refreshed.refresh_token.as_deref(), Some("rotated-refresh"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

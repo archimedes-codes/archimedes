@@ -2,6 +2,7 @@ import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
 import type { AppView } from "../lib/appView";
 import { useNavigationMemory } from "../store/navigationMemory";
 import { useSessions } from "../store/sessions";
+import { startNewSession, viewForTarget } from "../store/targetNavigation";
 
 export interface UseNavigationMemorySyncArgs {
   view: AppView;
@@ -41,13 +42,10 @@ export function useNavigationMemorySync({
     ) {
       lastSwitchNonceRef.current = spaceSwitchRequest.nonce;
       if (view !== "settings") {
-        let target = nav.bySpace[spaceSwitchRequest.spacePath]?.view ?? "workspace";
-        if (
-          isRemoteTarget &&
-          (target === "board" || target === "workflows")
-        ) {
-          target = "workspace";
-        }
+        let target = viewForTarget(
+          nav.bySpace[spaceSwitchRequest.spacePath]?.view ?? "workspace",
+          isRemoteTarget,
+        );
         if (target !== view) {
           setView(target);
         }
@@ -66,6 +64,12 @@ export function useNavigationMemorySync({
   useEffect(() => {
     if (openScratchpadNonce === lastScratchpadNonceRef.current) return;
     lastScratchpadNonceRef.current = openScratchpadNonce;
+    if (isRemoteTarget) {
+      startNewSession(() =>
+        setView((current) => (current === "workspace" ? "scratchpad" : current)),
+      );
+      return;
+    }
     setView((current) => (current === "workspace" ? "scratchpad" : current));
-  }, [openScratchpadNonce, setView]);
+  }, [openScratchpadNonce, setView, isRemoteTarget]);
 }

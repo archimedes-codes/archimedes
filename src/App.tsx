@@ -62,7 +62,6 @@ import { useAttentionAlert } from "./hooks/useAttentionAlert";
 import { useModeIndicators } from "./hooks/useModeIndicators";
 import { useAttentionAlertClick } from "./hooks/useAttentionAlertClick";
 import { useNavigationMemorySync } from "./hooks/useNavigationMemory";
-import { useNavigationMemory } from "./store/navigationMemory";
 import { useAttentionAlertSound } from "./hooks/useAttentionAlertSound";
 import { useAppShortcuts } from "./hooks/useAppShortcuts";
 import { Button } from "./components/ui/button";
@@ -98,6 +97,7 @@ import { getSessionExecutionDirectory } from "./lib/tauri";
 import { useSessionTitleRecovery } from "./hooks/useSessionTitleRecovery";
 import { useWindowMaximized } from "./hooks/useWindowMaximized";
 import type { AppView } from "./lib/appView";
+import { viewAfterSettings, viewForTarget } from "./store/targetNavigation";
 
 function App() {
   const [acceptedExecutionDirectories, setAcceptedExecutionDirectories] =
@@ -646,12 +646,10 @@ function App() {
       setRemoteDropNotice((notice) =>
         notice !== null && notice.switchNonce < switchNonce ? null : notice,
       );
-      // Tasks and Workflows read this installation's local database. They are
-      // disabled on Remote, and an already-open local view must not survive a
-      // target switch and paint the previous target's state.
-      setView((current) =>
-        current === "board" || current === "workflows" ? "workspace" : current,
-      );
+      // Tasks, Workflows, and the local Scratchpad read this installation's
+      // local database. They are disabled on Remote, and an already-open local
+      // view must not survive a target switch and paint the previous target's state.
+      setView((current) => viewForTarget(current, isRemoteTarget));
     }
   }, [switchNonce]);
   useEffect(() => {
@@ -912,10 +910,11 @@ function App() {
 
   const spaceCwd = useActiveSpaceCwd();
   useNavigationMemorySync({ view, setView, isRemoteTarget });
+  const restoreViewAfterSettings = () => setView(viewAfterSettings());
   const selectMode = (next: "spaces" | "chat") => {
     setMode(next);
     if (view === "settings") {
-      setView(useNavigationMemory.getState().viewBeforeSettings);
+      restoreViewAfterSettings();
     }
   };
 
@@ -1124,7 +1123,7 @@ function App() {
             onToggleSettings={() =>
               setView((current) =>
                 current === "settings"
-                  ? useNavigationMemory.getState().viewBeforeSettings
+                  ? viewAfterSettings()
                   : "settings",
               )
             }
@@ -1155,9 +1154,7 @@ function App() {
               embedded
               section={settingsSection}
               onSelectSection={setSettingsSection}
-              onReturnToWorkspace={() =>
-                setView(useNavigationMemory.getState().viewBeforeSettings)
-              }
+              onReturnToWorkspace={restoreViewAfterSettings}
             />
           ) : mode === "chat" ? (
             // THE THIRD CLIENT MODE's content arm (ADR 0135). It takes NO props and

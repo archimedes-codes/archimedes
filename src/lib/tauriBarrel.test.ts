@@ -1920,12 +1920,19 @@ describe("the scanner actually reads the tree", () => {
     // barrel to pin creation/relocation and Remote refusal.
     // And 114 -> 115 for `ChatStream.fileAttachments.test.tsx`, which mocks the
     // barrel to test smart all-file attachments end-to-end.
-    expect(mockers).toHaveLength(115);
+    // And 115 -> 119 (spread 111 -> 112) for the four new regression suites:
+    // the sidebar Remote suite plus the Chat delete, Scratchpad attachment-race,
+    // and Task Assistant attachment-race suites. Each mocks the barrel to drive
+    // its target-backed navigation, deletion, or post-await send assertions.
+    // The spread count stays at 112 because these three use the factory's
+    // `importOriginal` callback parameter rather than the literal `vi.importActual`
+    // expression scanned by this assertion.
+    expect(mockers).toHaveLength(119);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(111);
+    ).toBe(112);
   });
 });
 

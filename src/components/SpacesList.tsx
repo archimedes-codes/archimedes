@@ -4,7 +4,6 @@ import {
   PlusIcon,
   WorkflowIcon,
 } from "lucide-react";
-import { openNewSpaceDialog } from "../lib/newSpaceDialogState";
 import { type SessionInfo } from "../lib/tauri";
 import { sessionFieldOf } from "../lib/sessionLookup";
 import { groupSessionsByStage } from "../lib/sessionStageGroups";
@@ -13,6 +12,7 @@ import type { AppView } from "../lib/appView";
 import { useSessions, spaceViewFor } from "../store/sessions";
 import { useAppBoot } from "../store/appBoot";
 import { useRemoteTarget } from "../store/remoteTarget";
+import { startNewSession } from "../store/targetNavigation";
 import { useSubagentSelection } from "../store/subagentSelection";
 import { useTasks } from "../store/tasks";
 import { useDragReorder } from "../hooks/useDragReorder";
@@ -353,12 +353,8 @@ export default function SpacesList({
   // churn. There is no `Open Space` handler here any more: that command left the
   // sidebar, and the store routes the no-Space case to the dialog itself.
   const handleNewSession = useCallback(() => {
-    if (!activeSpacePath) {
-      openNewSpaceDialog();
-      return;
-    }
-    onOpenScratchpad?.();
-  }, [activeSpacePath, onOpenScratchpad]);
+    startNewSession(() => onOpenScratchpad?.());
+  }, [onOpenScratchpad]);
 
   // THE ROW CLICK — open the Session, then leave whatever view is up.
   //

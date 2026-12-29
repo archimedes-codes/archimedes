@@ -42,6 +42,8 @@ export interface ChatComposerProps {
   draft?: string;
   onDraftChange?: (value: string) => void;
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
+  /** Clears and releases this composer's staged attachments. */
+  clearAttachmentsRef?: RefObject<(() => void) | null>;
   /** Restores persisted images on Edit rewind into this composer's staged attachments. */
   restoreImagesRef?: RefObject<
     ((
@@ -66,6 +68,7 @@ export default function ChatComposer({
   onDraftChange,
   textareaRef: externalRef,
   restoreImagesRef,
+  clearAttachmentsRef,
   rewinding = false,
   promptHistory,
   historyScopeKey = null,
@@ -148,6 +151,9 @@ export default function ChatComposer({
   });
   if (restoreImagesRef) {
     restoreImagesRef.current = restorePersistedImages;
+  }
+  if (clearAttachmentsRef) {
+    clearAttachmentsRef.current = clearAll;
   }
   const hasImages = attachments.some(isImageAttachment) && imageCapable;
   const hasFileAttachments = attachments.some(isFileAttachment);

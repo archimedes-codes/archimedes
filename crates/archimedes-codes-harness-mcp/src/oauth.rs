@@ -400,11 +400,11 @@ pub async fn refresh(stored: &StoredAuth, client: &reqwest::Client) -> Option<St
     if let Some(s) = &stored.scope {
         form.push(("scope", s.clone()));
     }
-    let secret = stored.client_secret.as_deref().unwrap_or("");
-    let req = client
-        .post(&metadata.token_endpoint)
-        .form(&form)
-        .basic_auth(&stored.client_id, Some(secret));
+    let creds = Credentials {
+        client_id: stored.client_id.clone(),
+        client_secret: stored.client_secret.clone(),
+    };
+    let req = apply_token_client_auth(&metadata, &creds, &mut form, client);
     let Ok(resp) = req.send().await else {
         return None;
     };
@@ -413,10 +413,6 @@ pub async fn refresh(stored: &StoredAuth, client: &reqwest::Client) -> Option<St
     }
     let Ok(v) = resp.json::<Value>().await else {
         return None;
-    };
-    let creds = Credentials {
-        client_id: stored.client_id.clone(),
-        client_secret: stored.client_secret.clone(),
     };
     parse_token_response(&v, &creds, &stored.auth_server_url, stored.scope.as_deref()).ok()
 }

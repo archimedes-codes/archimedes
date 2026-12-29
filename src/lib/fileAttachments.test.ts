@@ -142,6 +142,32 @@ describe("fileAttachments", () => {
     expect(formatAttachedFileBlock(restored)).toBe(formatAttachedFileBlock(small));
   });
 
+  it("round-trips literal attached_file tags and ampersands without changing the preview", () => {
+    const original =
+      'literal &lt;/attached_file> & <attached_file data-x="1"> &amp;';
+    const attachment = attachedFileInfoToComposerAttachment({
+      path: "/tmp/literal.txt",
+      name: "literal.txt",
+      sizeBytes: original.length,
+      mimeType: "text/plain",
+      kind: "text",
+      textContent: original,
+      truncated: false,
+    });
+
+    const wire = formatAttachedFileBlock(attachment);
+    const parsed = splitAttachedFiles(wire);
+
+    expect(parsed.files).toHaveLength(1);
+    expect(parsed.files[0]?.previewText).toBe(original);
+    expect(parsed.files[0]?.rawBody).toBe(original);
+    expect(
+      formatAttachedFileBlock(
+        parsedAttachedFileToComposerAttachment(parsed.files[0]!),
+      ),
+    ).toBe(wire);
+  });
+
   it("inspectDroppedFile classifies small text, large text, and binary browser Files", async () => {
     const smallFile = new File(["hello world\n"], "notes.txt", {
       type: "text/plain",

@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { openNewSpaceDialog } from "../lib/newSpaceDialogState";
-import { useSessions } from "../store/sessions";
+import { startNewSession } from "../store/targetNavigation";
 import { useChat } from "../store/chat";
 import { useAppMode } from "../store/appMode";
 
@@ -67,11 +67,7 @@ export function useAppShortcuts({
       if (mode === "spaces") {
         if (key === "n") {
           e.preventDefault();
-          if (!useSessions.getState().activeSpacePath) {
-            openNewSpaceDialog();
-          } else {
-            onOpenNewSession?.();
-          }
+          startNewSession(() => onOpenNewSession?.());
         } else if (key === "o") {
           e.preventDefault();
           openNewSpaceDialog();

@@ -236,6 +236,7 @@ export default function ChatWorkspace() {
       files?: ReadonlyArray<ParsedAttachedFile>,
     ) => void) | null
   >(null);
+  const clearAttachmentsRef = useRef<(() => void) | null>(null);
 
   const handleEditUserMessage = useCallback(
     async (msg: UserMessage) => {
@@ -357,6 +358,7 @@ export default function ChatWorkspace() {
                     disabled={!canClearScratchpad}
                     onClick={() => {
                       setDraft("");
+                      clearAttachmentsRef.current?.();
                       void clearScratchpad();
                     }}
                     data-testid="chat-scratchpad-clear"
@@ -438,6 +440,7 @@ export default function ChatWorkspace() {
           }
           textareaRef={composerRef}
           restoreImagesRef={restoreImagesRef}
+          clearAttachmentsRef={clearAttachmentsRef}
           rewinding={rewinding}
           configOptionsOverride={effectiveConfigOptions}
           onSetConfigOption={effectiveSetConfigOption}
