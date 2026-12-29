@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { NotebookPenIcon, PlusIcon } from "lucide-react";
+import { PlusIcon } from "lucide-react";
 import type { ChatSessionRecord } from "../../lib/tauri";
 import { relativeTimeFor } from "../../lib/sessionTime";
 import { useChildGates } from "../../hooks/useChildGates";
@@ -160,7 +160,6 @@ export default function ChatSidebar({
   const setScratchpadOpen = useChat((s) => s.setScratchpadOpen);
   const sessions = useChat((s) => s.sessions);
   const resumeSession = useChat((s) => s.resumeSession);
-  const clearActiveSession = useChat((s) => s.clearActiveSession);
   const deleteSession = useChat((s) => s.deleteSession);
   const [pendingDelete, setPendingDelete] = useState<ChatSessionRecord | null>(
     null,
@@ -172,18 +171,13 @@ export default function ChatSidebar({
     !scratchpadOpen &&
     archivedRows.some((s) => s.sessionId === activeSessionId);
 
-  const newChat = () => {
-    clearActiveSession();
-    onReturnToWorkspace?.();
-  };
-
   const openChat = (sessionId: string) => {
     void resumeSession(sessionId);
     onReturnToWorkspace?.();
   };
 
-  const toggleScratchpad = () => {
-    setScratchpadOpen(!scratchpadOpen);
+  const openNewSession = () => {
+    setScratchpadOpen(true);
     onReturnToWorkspace?.();
   };
 
@@ -198,15 +192,16 @@ export default function ChatSidebar({
           variant="ghost"
           size="default"
           aria-pressed={scratchpadOpen}
-          onClick={toggleScratchpad}
+          title="New Session  ⌘N"
+          onClick={openNewSession}
           className={cn(
             SIDEBAR_COMMAND_BUTTON,
             PANE_COMMAND_ROW,
             scratchpadOpen ? PANE_COMMAND_ACTIVE : PANE_COMMAND_INACTIVE,
           )}
         >
-          <NotebookPenIcon className="size-4" />
-          <span className="flex-1 text-left">Scratchpad</span>
+          <PlusIcon className="size-4" />
+          <span className="flex-1 text-left">New Session</span>
         </Button>
       </div>
 
@@ -214,17 +209,6 @@ export default function ChatSidebar({
         <span className="pl-3 text-ui-sm font-medium text-foreground-subtlest">
           Chats
         </span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label="New chat"
-          title="New chat"
-          onClick={newChat}
-          className="text-foreground-subtle hover:bg-m3-secondary-container/70 hover:text-m3-on-secondary-container"
-        >
-          <PlusIcon className="size-4" />
-        </Button>
       </div>
 
       <nav

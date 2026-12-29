@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import SessionConfigBlock from "./SessionConfigBlock";
 import { useSessions } from "../store/sessions";
 import { useModelCatalog } from "../store/modelCatalog";
@@ -58,15 +58,20 @@ vi.mock("../lib/tauri", async () => {
 
 const CATALOG = "acme";
 
-function catalogModel(id: string, provider = CATALOG): ModelDto {
+function catalogModel(
+  id: string,
+  provider = CATALOG,
+  selectable = true,
+  supportsTools = true,
+): ModelDto {
   return {
     id,
     provider,
     contextWindow: 128_000,
     supportsThinking: false,
     thinkingLevels: [],
-    supportsTools: true,
-    selectable: true,
+    supportsTools,
+    selectable,
   };
 }
 
@@ -158,20 +163,15 @@ beforeEach(() => {
 });
 
 describe("SessionConfigBlock — the default is the global active Session", () => {
-  it("with no sessionId prop, reads the ACTIVE session (SidePane's call site, unchanged)", () => {
+  it("with no sessionId prop, reads the ACTIVE session", () => {
     seedSession("s1", "alpha", 64_000);
     useSessions.setState({ activeSessionId: "s1" });
     render(<SessionConfigBlock />);
-    // The trigger shows the ACTIVE session's model…
     expect(
       (screen.getByRole("button", { name: "Model" }).textContent ?? ""),
     ).toContain("alpha");
-    // …and the context bar is the ACTIVE session's percentage (64000/128000 = 50).
-    expect(
-      screen.getByRole("progressbar", { name: "Context used" }).getAttribute(
-        "aria-valuenow",
-      ),
-    ).toBe("50");
+    expect(screen.getByTestId("context-usage").textContent).toBe("50%");
+    expect(screen.queryByRole("progressbar")).toBeNull();
   });
 
   it("writes the ACTIVE session when no sessionId is passed", async () => {
@@ -202,11 +202,8 @@ describe("SessionConfigBlock — sessionId overrides the global selection", () =
     const trigger = screen.getByRole("button", { name: "Model" });
     expect(trigger.textContent ?? "").toContain("alpha");
     expect(trigger.textContent ?? "").not.toContain("beta");
-    expect(
-      screen.getByRole("progressbar", { name: "Context used" }).getAttribute(
-        "aria-valuenow",
-      ),
-    ).toBe("10");
+    expect(screen.getByTestId("context-usage").textContent).toBe("10%");
+    expect(screen.queryByRole("progressbar")).toBeNull();
   });
 
   it("writes the NAMED session id, never the globally-active one (the half that loses data)", async () => {
@@ -250,11 +247,8 @@ describe("SessionConfigBlock — sessionId overrides the global selection", () =
     const model = screen.getByRole("button", { name: "Model" });
     expect(model.textContent ?? "").not.toContain("beta");
     expect(model.hasAttribute("disabled")).toBe(true);
-    expect(
-      screen.getByRole("progressbar", { name: "Context used" }).getAttribute(
-        "aria-valuenow",
-      ),
-    ).toBe("0");
+    expect(screen.getByTestId("context-usage").textContent).toBe("0%");
+    expect(screen.queryByRole("progressbar")).toBeNull();
   });
 
   it("an unknown sessionId renders the disabled Model stub (no config to write)", () => {
@@ -263,13 +257,8 @@ describe("SessionConfigBlock — sessionId overrides the global selection", () =
     render(<SessionConfigBlock sessionId={"ghost"} />);
     const model = screen.getByRole("button", { name: "Model" });
     expect(model.hasAttribute("disabled")).toBe(true);
-    // The ACTIVE session's context bar does NOT leak in as a substitute — the
-    // whole block keys off ONE id, not one line each.
-    expect(
-      screen.getByRole("progressbar", { name: "Context used" }).getAttribute(
-        "aria-valuenow",
-      ),
-    ).toBe("0");
+    expect(screen.getByTestId("context-usage").textContent).toBe("0%");
+    expect(screen.queryByRole("progressbar")).toBeNull();
   });
 });
 
@@ -380,29 +369,98 @@ const WEEKLY = {
   resetTime: new Date(Date.now() + 9 * 24 * HOUR).toISOString(),
 };
 
-describe("SessionConfigBlock — the whole bar row is the tooltip trigger", () => {
-  it("opens the token counts from the TRACK, not only from the percentage", async () => {
+describe("SessionConfigBlock — compact percentage chips and tooltips", () => {
+  it("opens the token counts from the context percentage button with no progress bar", async () => {
     seedSession("s1", "alpha", 53_760);
     useSessions.setState({ activeSessionId: "s1" });
     render(<SessionConfigBlock />);
 
-    const row = await screen.findByTestId("context-usage-bar");
-    expect(row.tagName).toBe("BUTTON");
-    const track = row.querySelector(
-      '[role="progressbar"][aria-label="Context used"]',
-    ) as HTMLElement;
-    expect(track.parentElement).toBe(row);
-    // The number is still the label's text, and still carries the ramp colour.
+    const chip = await screen.findByTestId("context-usage-bar");
+    expect(chip.tagName).toBe("BUTTON");
+    expect(chip.querySelector('[role="progressbar"]')).toBeNull();
+    expect(chip.getAttribute("aria-label")).toBe(
+      "Context used: 53,760 of 128,000 tokens (42%)",
+    );
     const label = screen.getByTestId("context-usage");
     expect(label.textContent).toBe("42%");
     expect(label.className).toContain("text-success");
 
-    // CLOSED at rest — the counts are not inline.
     expect(document.body.textContent).not.toContain("53,760");
-    // `focus` on the TRACK is the pointer's stand-in: this Radix version opens
-    // the trigger from focus, and focus on a child bubbles to the trigger.
-    fireEvent.focus(track);
+    fireEvent.focus(chip);
     expect(document.body.textContent).toContain("53,760 / 128,000 tokens");
+  });
+
+  it("applies the context ramp colors across caution, warning, and destructive bands", () => {
+    seedSession("s1", "alpha", 78_080); // 61%
+    useSessions.setState({ activeSessionId: "s1" });
+    const { rerender } = render(<SessionConfigBlock />);
+    expect(screen.getByTestId("context-usage").textContent).toBe("61%");
+    expect(screen.getByTestId("context-usage").className).toContain("text-caution");
+
+    useSessions.setState({ contextUsage: { s1: { used: 96_000, window: 128_000 } } });
+    rerender(<SessionConfigBlock />);
+    expect(screen.getByTestId("context-usage").textContent).toBe("75%");
+    expect(screen.getByTestId("context-usage").className).toContain("text-warning");
+
+    useSessions.setState({ contextUsage: { s1: { used: 115_200, window: 128_000 } } });
+    rerender(<SessionConfigBlock />);
+    expect(screen.getByTestId("context-usage").textContent).toBe("90%");
+    expect(screen.getByTestId("context-usage").className).toContain("text-destructive");
+  });
+
+  it("keeps selectors enabled for stored sessions, reacts to live catalog updates, and disables unselectable rows", async () => {
+    useSessions.setState({
+      activeSessionId: "s1",
+      sessions: [],
+      historySessions: [
+        {
+          sessionId: "s1",
+          cwd: "/w/alpha",
+          capabilities: { loadSession: true },
+          archived: false,
+          configOptions: [
+            {
+              id: "model",
+              name: "Model",
+              type: "select",
+              currentValue: `${CATALOG}/alpha`,
+              options: [{ value: `${CATALOG}/alpha`, name: "alpha" }],
+            },
+          ],
+          contextUsage: { used: 53_760, window: 128_000 },
+        },
+      ],
+      configOptions: {},
+      contextUsage: {},
+    });
+    useModelCatalog.setState({
+      models: [catalogModel("alpha"), catalogModel("dead", CATALOG, false, false)],
+      loadStarted: true,
+      loadedOk: true,
+    });
+    render(<SessionConfigBlock />);
+
+    const modelBtn = screen.getByRole("button", { name: "Model" });
+    expect(modelBtn.hasAttribute("disabled")).toBe(false);
+    expect(modelBtn.textContent).toContain("alpha · acme");
+    expect(screen.getByTestId("context-usage").textContent).toBe("42%");
+    expect(screen.queryByRole("combobox", { name: "Thinking" })).toBeNull();
+
+    fireEvent.click(modelBtn);
+    const dialog = within(
+      document.querySelector("[data-slot=dialog-content]") as HTMLElement,
+    );
+    const deadRow = dialog.getByText(/^dead/).closest("[role=button]") as HTMLElement;
+    expect(deadRow.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(deadRow);
+    expect(setSessionConfigOption).not.toHaveBeenCalled();
+
+    act(() => {
+      useModelCatalog.setState({
+        models: [catalogModel("alpha"), catalogModel("new-m2")],
+      });
+    });
+    expect(dialog.getByText("new-m2")).toBeTruthy();
   });
 
   it("the usage-left row is a trigger too, and names WHEN each bucket resets", async () => {
@@ -490,30 +548,21 @@ describe("SessionConfigBlock — the whole bar row is the tooltip trigger", () =
   // row's `flex` (and `p-0` deleted its `px-2 py-1`), which collapsed the bar to
   // a stub and wrapped the percentage onto its own line. Reading the JSX would
   // not have caught it: both strings are correct in isolation.
-  it("the trigger row keeps its own display, gap and inset after the wall merges", () => {
+  it("the compact chip keeps its own display, gap and inset after the wall merges", () => {
     seedSession("s1", "alpha", 53_760);
     useSessions.setState({ activeSessionId: "s1" });
     render(<SessionConfigBlock />);
 
-    const row = screen.getByTestId("context-usage-bar");
-    const tokens = row.className.split(/\s+/);
-    // The row IS a flex container — this is the one that collapsed.
-    expect(tokens).toContain("flex");
+    const chip = screen.getByTestId("context-usage-bar");
+    const tokens = chip.className.split(/\s+/);
+    expect(tokens).toContain("inline-flex");
     expect(tokens).not.toContain("inline-block");
-    // Its gap and its inset survive too: `gap-2` separates icon/track/number and
-    // `px-2` aligns the bar with the Model and Thinking lines above it.
-    expect(tokens).toContain("gap-2");
-    expect(tokens).toContain("px-2");
+    expect(tokens).toContain("gap-1");
+    expect(tokens).toContain("px-1.5");
     expect(tokens).toContain("py-1");
-    expect(tokens).toContain("min-w-0");
     expect(tokens).toContain("items-center");
-    // No padding-collapse token leaked in from the wall.
     expect(tokens).not.toContain("p-0");
-    // And the track is still a flex ITEM that can take `flex-1`.
-    const track = row.querySelector(
-      '[role="progressbar"][aria-label="Context used"]',
-    ) as HTMLElement;
-    expect(track.className).toContain("flex-1");
+    expect(chip.querySelector('[role="progressbar"]')).toBeNull();
   });
 
   // The two layout reports behind this block, pinned as structure rather than as
@@ -565,21 +614,16 @@ describe("SessionConfigBlock — the whole bar row is the tooltip trigger", () =
   // The bar's number is the SAME bucket as the tooltip's first row — the report
   // was that the bar drew the weekly limit while the immediate one was the
   // thing about to run out.
-  it("the bar shows the immediate (shortest-window) bucket, not the emptiest", async () => {
-    // Weekly nearly exhausted (35%), the 5h window healthy (81%).
+  it("the usage chip shows the immediate (shortest-window) bucket with no progress bar", async () => {
     await renderWithUsage([
       { ...WEEKLY, remainingFraction: 0.35 },
       { ...FIVE_H, remainingFraction: 0.81 },
     ]);
 
     expect(screen.getByTestId("usage-left").textContent).toBe("81%");
-    const bar = screen
-      .getByTestId("usage-left-bar")
-      .querySelector('[role="progressbar"][aria-label="Usage left"]') as HTMLElement;
-    expect(bar.getAttribute("aria-valuenow")).toBe("81");
-    expect(bar.getAttribute("aria-valuetext")).toContain(
-      "Five Hour Limit Remaining",
-    );
+    const chip = screen.getByTestId("usage-left-bar");
+    expect(chip.querySelector('[role="progressbar"]')).toBeNull();
+    expect(chip.getAttribute("aria-label")).toContain("81% usage left");
   });
 
   it("a bucket with no reset stamp renders no reset line (never 'undefined')", async () => {

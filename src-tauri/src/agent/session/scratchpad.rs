@@ -349,25 +349,20 @@ impl SessionManager {
 
     /// Close a live Scratchpad session and delete its DB rows.
     ///
-    /// THE ORDER IS THE FIX. `close_session` ends at `let _ = wm.detach(session_id);`,
-    /// and `detach_worker` `tokio::spawn`s the reap WITHOUT `close_session` awaiting
-    /// it — so buffered rows could land AFTER the delete and resurrect the session.
-    /// `rewind.rs` answers the same race by awaiting the handle's `exited()` under a
-    /// timeout, and this does the same; the `flush_batched` before the delete is the
-    /// belt to that brace, and it is what `rewind.rs` does too.
+    /// THE ORDER IS THE FIX: grab the Worker handle first, call `close_session`
+    /// to detach/terminate the live Worker immediately, and THEN await
+    /// `handle.exited()` under `WORKER_EXIT_TIMEOUT` before flushing and
+    /// deleting DB rows. Awaiting `handle.exited()` before `close_session`
+    /// stalled every delete for the full 3-second timeout on a live Worker.
     pub async fn clear_scratchpad_session(&self, session_id: &str) -> Result<(), SessionError> {
-        if let Some(wm) = self.worker_manager.get().cloned() {
-            // The `detach` inside `close_session` has ALREADY removed the registry
-            // entry, so `handle_for` misses here and the await is skipped — which is
-            // exactly why the `flush_batched` below is load-bearing rather than
-            // decorative. The await is spelled out for the shape where a Worker is
-            // still attached (a `close_session` that failed before its `detach`),
-            // and it matches `rewind.rs:84-86` line for line.
-            if let Some(handle) = wm.handle_for(session_id) {
-                let _ = tokio::time::timeout(WORKER_EXIT_TIMEOUT, handle.exited()).await;
-            }
-        }
+        let handle = self
+            .worker_manager
+            .get()
+            .and_then(|wm| wm.handle_for(session_id));
         let _ = self.close_session(session_id).await;
+        if let Some(handle) = handle {
+            let _ = tokio::time::timeout(WORKER_EXIT_TIMEOUT, handle.exited()).await;
+        }
         if let Some(db) = self.driver.db.clone() {
             // THE WHOLE BUFFER, and not `flush_batched(session_id)`. The prune below
             // selects the parent's CLOSED children, and a still-emitting child is not

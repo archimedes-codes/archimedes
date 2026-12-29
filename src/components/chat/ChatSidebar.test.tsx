@@ -96,10 +96,7 @@ describe("ChatSidebar", () => {
     expect(rowOf("Other").className).not.toContain("bg-m3-secondary-container");
   });
 
-  it("New chat clears the active id WITHOUT starting a session", () => {
-    // Starting on click would write an empty `chat_sessions` row for every
-    // mis-click, so the click only returns the surface to the no-session state
-    // and the first prompt is what mints the session.
+  it("New Session opens the scratchpad-backed New Session view WITHOUT starting a regular chat", () => {
     const startSession = vi.fn().mockResolvedValue("chat_should_not_exist");
     useChat.setState({
       activeSessionId: "chat_live",
@@ -108,45 +105,27 @@ describe("ChatSidebar", () => {
     });
 
     render(<ChatSidebar />);
-    fireEvent.click(screen.getByRole("button", { name: /New chat/i }));
+    fireEvent.click(screen.getByRole("button", { name: "New Session" }));
 
-    expect(useChat.getState().activeSessionId).toBeNull();
+    expect(useChat.getState().scratchpadOpen).toBe(true);
     expect(startSession).not.toHaveBeenCalled();
   });
 
-  it("New chat goes through the store's clearActiveSession verb", () => {
-    // THE WIRING, pinned so nobody "simplifies" it back to a bare `setState`.
-    // Clearing `activeSessionId` by hand leaves the resume token alone, and the
-    // token is what a resume still in flight consults before rolling the selection
-    // back — so a hand-written clear lets a resume that fails AFTER this click put
-    // the dismissed chat straight back on screen. Only the store can bump its own
-    // closure token, so the rail must call the verb. `store/chat.test.ts` pins the
-    // consequence; this pins that the rail actually uses it.
-    const clearActiveSession = vi.fn();
+  it("New Session goes through the store's setScratchpadOpen verb", () => {
+    const setScratchpadOpen = vi.fn();
     useChat.setState({
       activeSessionId: "chat_live",
       sessions: [record("chat_live", "Live")],
-      clearActiveSession,
+      setScratchpadOpen,
     });
 
     render(<ChatSidebar />);
-    fireEvent.click(screen.getByRole("button", { name: /New chat/i }));
+    fireEvent.click(screen.getByRole("button", { name: "New Session" }));
 
-    expect(clearActiveSession).toHaveBeenCalledTimes(1);
-    // The spy replaced the verb, so the field it would have cleared is untouched
-    // — the assertion below is what proves the click dispatched the VERB rather
-    // than writing the field itself.
-    expect(useChat.getState().activeSessionId).toBe("chat_live");
+    expect(setScratchpadOpen).toHaveBeenCalledWith(true);
   });
 
-  it("New chat keeps the LEFT chat attached, so clicking back into it issues no resume", () => {
-    // Leaving a chat does not close its Worker — the rail has no close verb and
-    // neither has the store — so the id stays ATTACHED. If the click cleared the
-    // attached set along with the active id, clicking the row again would be the
-    // one path that puts a SECOND Worker onto a live session (the engine's
-    // `attach` has no already-attached check and drops the displaced handle
-    // without `send_close`, whose exit fires `session-stalled`). The store owns
-    // the refusal; the rail's job is to not erase the evidence for it.
+  it("New Session keeps the LEFT chat attached, so clicking back into it issues resume cleanly", () => {
     const resumeSession = vi.fn().mockResolvedValue(undefined);
     useChat.setState({
       activeSessionId: "chat_live",
@@ -156,13 +135,11 @@ describe("ChatSidebar", () => {
     });
 
     render(<ChatSidebar />);
-    fireEvent.click(screen.getByRole("button", { name: /New chat/i }));
+    fireEvent.click(screen.getByRole("button", { name: "New Session" }));
 
-    expect(useChat.getState().activeSessionId).toBeNull();
+    expect(useChat.getState().scratchpadOpen).toBe(true);
     expect(useChat.getState().attachedSessionIds).toContain("chat_live");
 
-    // And back into the same row: the rail dispatches its one store action, and
-    // the store is what turns it into a no-op (pinned in `store/chat.test.ts`).
     fireEvent.click(screen.getByText("Live"));
     expect(resumeSession).toHaveBeenCalledWith("chat_live");
   });
@@ -172,9 +149,7 @@ describe("ChatSidebar", () => {
 
     expect(screen.getByTestId("chat-sidebar")).toBeTruthy();
     expect(screen.getByText(/No chats yet/i)).toBeTruthy();
-    // The button is still there — a first-time person needs the enabled
-    // composer, and the rail must not imply the surface is broken.
-    expect(screen.getByRole("button", { name: /New chat/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New Session" })).toBeTruthy();
   });
 
   it("renders as a flex-fill body div (not a nested fixed-width aside) so it fits LeftSidebarShell", () => {
@@ -186,7 +161,7 @@ describe("ChatSidebar", () => {
     expect(root.className).toContain("flex-1");
   });
 
-  it("calls onReturnToWorkspace when clicking New chat or a session row", () => {
+  it("calls onReturnToWorkspace when clicking New Session or a session row", () => {
     const onReturnToWorkspace = vi.fn();
     const resumeSession = vi.fn().mockResolvedValue(undefined);
     useChat.setState({
@@ -196,7 +171,7 @@ describe("ChatSidebar", () => {
 
     render(<ChatSidebar onReturnToWorkspace={onReturnToWorkspace} />);
 
-    fireEvent.click(screen.getByRole("button", { name: /New chat/i }));
+    fireEvent.click(screen.getByRole("button", { name: "New Session" }));
     expect(onReturnToWorkspace).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByText("Refactor notes"));
@@ -375,7 +350,7 @@ describe("ChatSidebar", () => {
     expect(deleteSession).toHaveBeenCalledWith("chat_a2");
   });
 
-  it("renders a Scratchpad toggle at the top and a + icon button on the Chats header", () => {
+  it("renders New Session at the top with no + icon button on the Chats header", () => {
     const onReturnToWorkspace = vi.fn();
     useChat.setState({
       activeSessionId: "chat_1",
@@ -384,22 +359,25 @@ describe("ChatSidebar", () => {
 
     render(<ChatSidebar onReturnToWorkspace={onReturnToWorkspace} />);
 
-    const scratchpadBtn = screen.getByRole("button", { name: "Scratchpad" });
-    expect(scratchpadBtn.getAttribute("aria-pressed")).toBe("false");
+    const newSessionBtn = screen.getByRole("button", { name: "New Session" });
+    expect(newSessionBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(newSessionBtn.getAttribute("title")).toBe("New Session  ⌘N");
     expect(rowOf("Saved chat").className).toContain("bg-m3-secondary-container");
 
-    // Clicking Scratchpad opens Chat Scratchpad and dims the selected chat row.
-    fireEvent.click(scratchpadBtn);
+    // No + button next to the Chats heading.
+    const chatsHeader = screen.getByText("Chats").parentElement!;
+    expect(chatsHeader.querySelector("button")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Scratchpad" })).toBeNull();
+
+    // Clicking New Session opens the New Session view and dims the selected chat row.
+    fireEvent.click(newSessionBtn);
     expect(useChat.getState().scratchpadOpen).toBe(true);
-    expect(scratchpadBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(newSessionBtn.getAttribute("aria-pressed")).toBe("true");
     expect(rowOf("Saved chat").className).not.toContain("bg-m3-secondary-container");
     expect(onReturnToWorkspace).toHaveBeenCalledTimes(1);
 
-    // Clicking the + New chat icon button exits Scratchpad and clears active chat.
-    const newChatBtn = screen.getByRole("button", { name: "New chat" });
-    expect(newChatBtn.textContent).toBe("");
-    fireEvent.click(newChatBtn);
-    expect(useChat.getState().scratchpadOpen).toBe(false);
-    expect(useChat.getState().activeSessionId).toBeNull();
+    // Clicking New Session again keeps the New Session view open (does not toggle off).
+    fireEvent.click(newSessionBtn);
+    expect(useChat.getState().scratchpadOpen).toBe(true);
   });
 });

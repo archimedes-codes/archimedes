@@ -3,6 +3,7 @@ import { render, fireEvent, screen } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { startSession } from "../lib/tauri";
 import { useSessions } from "../store/sessions";
+import { useChat } from "../store/chat";
 import { useAppMode } from "../store/appMode";
 import {
   getNewSpaceDialogOpen,
@@ -55,9 +56,12 @@ vi.mock("../lib/tauri", async () => {
 
 const mockedStartSession = vi.mocked(startSession);
 
+const onOpenNewSession = vi.fn();
+const onReturnToWorkspace = vi.fn();
+
 /** The hook needs a mounted component; `children` are the key targets. */
 function Host({ children }: { children?: ReactNode }) {
-  useAppShortcuts();
+  useAppShortcuts({ onOpenNewSession, onReturnToWorkspace });
   return createElement("div", { "data-testid": "host" }, children);
 }
 
@@ -89,25 +93,20 @@ beforeEach(() => {
   // would make the next case's `getNewSpaceDialogOpen()` assertion pass for the
   // wrong reason.
   useAppMode.setState(useAppMode.getInitialState(), true);
+  useChat.setState(useChat.getInitialState(), true);
   setNewSpaceDialogOpen(false);
   vi.clearAllMocks();
 });
 
 describe("useAppShortcuts (the ⌘N / ⌘O chord, app-wide)", () => {
-  it("⌘N on a focused textarea starts a Session", async () => {
-    // THE case the old suite never covered: the composer IS a textarea, nothing
-    // ever blurs it, and the old guard treated "caret in a text field" as "not
-    // our key" — so after ONE keystroke both chords were dead for the rest of
-    // the session. A `Cmd`/`Ctrl` chord is an app command, not text editing.
+  it("⌘N on a focused textarea opens the New Session view", () => {
     renderHost(createElement("textarea", { "data-testid": TARGET }));
     const composer = screen.getByTestId(TARGET);
     composer.focus();
     expect(document.activeElement).toBe(composer);
-    // `false` = the handler called `preventDefault`, i.e. the chord WAS taken.
     expect(fireEvent.keyDown(composer, { key: "n", metaKey: true })).toBe(false);
-    await vi.waitFor(() =>
-      expect(mockedStartSession).toHaveBeenCalledWith("/tmp/alpha"),
-    );
+    expect(onOpenNewSession).toHaveBeenCalledTimes(1);
+    expect(mockedStartSession).not.toHaveBeenCalled();
   });
 
   it("⌘O on a focused textarea opens the Open Space dialog", () => {
@@ -216,14 +215,15 @@ describe("useAppShortcuts (the ⌘N / ⌘O chord, app-wide)", () => {
     expect(getNewSpaceDialogOpen()).toBe(true);
   });
 
-  it("⌘N and ⌘O are ignored in chat mode", async () => {
+  it("⌘N opens Chat New Session in chat mode while ⌘O is ignored", () => {
     useAppMode.getState().setMode("chat");
     renderHost(createElement("textarea", { "data-testid": TARGET }));
     const target = screen.getByTestId(TARGET);
 
-    expect(fireEvent.keyDown(target, { key: "n", metaKey: true })).toBe(true);
+    expect(fireEvent.keyDown(target, { key: "n", metaKey: true })).toBe(false);
+    expect(useChat.getState().scratchpadOpen).toBe(true);
+    expect(onReturnToWorkspace).toHaveBeenCalledTimes(1);
     expect(fireEvent.keyDown(target, { key: "o", ctrlKey: true })).toBe(true);
-    await vi.waitFor(() => expect(mockedStartSession).not.toHaveBeenCalled());
     expect(getNewSpaceDialogOpen()).toBe(false);
   });
 

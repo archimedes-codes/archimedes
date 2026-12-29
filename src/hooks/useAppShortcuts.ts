@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { openNewSpaceDialog } from "../lib/newSpaceDialogState";
 import { useSessions } from "../store/sessions";
+import { useChat } from "../store/chat";
 import { useAppMode } from "../store/appMode";
 
 /**
@@ -40,24 +41,21 @@ import { useAppMode } from "../store/appMode";
  * taken second, and neither sees the other's decision. (Both also fire for a key
  * this hook ignores, which is correct: typing in a composer IS activity.)
  */
-export function useAppShortcuts(): void {
-  const startSessionInActiveSpace = useSessions(
-    (s) => s.startSessionInActiveSpace,
-  );
+export interface AppShortcutsOptions {
+  /** Open the Spaces New Session (scratchpad) view. */
+  onOpenNewSession?: () => void;
+  /** Return to the workspace view when Chat Mode opens New Session from Settings. */
+  onReturnToWorkspace?: () => void;
+}
 
+export function useAppShortcuts({
+  onOpenNewSession,
+  onReturnToWorkspace,
+}: AppShortcutsOptions = {}): void {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.metaKey && !e.ctrlKey) return;
-      // Auto-repeat fires once per repeat and each sequential repeat starts a
-      // Session (the store's in-flight guard absorbs only CONCURRENT ones);
-      // Shift/Alt combinations are not ours to claim.
       if (e.repeat || e.shiftKey || e.altKey) return;
-      // Stand aside ONLY inside an open modal. Radix moves focus INSIDE the
-      // content, so an `<input>` there still matches via `closest`. BOTH roles
-      // are needed: Radix's AlertDialog renders `role="alertdialog"`, which
-      // does NOT match `[role='dialog']`, and the Settings remove-confirmations
-      // are AlertDialogs — ⌘N under a "Remove provider?" confirm would move
-      // the active Space out from under it.
       if (
         e.target instanceof HTMLElement &&
         e.target.closest("[role='dialog'], [role='alertdialog']")
@@ -69,22 +67,22 @@ export function useAppShortcuts(): void {
       if (mode === "spaces") {
         if (key === "n") {
           e.preventDefault();
-          // The store command owns everything downstream, including the no-Space
-          // routing: with no Space selected it opens the Open Space dialog rather
-          // than starting nothing. That is why the chord needs no `activeView`
-          // equivalent here — and no `stopPropagation`: the chord's owners are
-          // this one listener and the store.
-          void startSessionInActiveSpace();
+          if (!useSessions.getState().activeSpacePath) {
+            openNewSpaceDialog();
+          } else {
+            onOpenNewSession?.();
+          }
         } else if (key === "o") {
           e.preventDefault();
           openNewSpaceDialog();
         }
+      } else if (mode === "chat" && key === "n") {
+        e.preventDefault();
+        useChat.getState().setScratchpadOpen(true);
+        onReturnToWorkspace?.();
       }
-      // NO `else`: Chat claims NO chord here, on purpose. ⌘N would start a CODING
-      // session (the mode's whole point is that it is not one) and ⌘O would open the
-      // Open Space dialog for a mode that owns no **Space**.
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [startSessionInActiveSpace]);
+  }, [onOpenNewSession, onReturnToWorkspace]);
 }

@@ -13,9 +13,8 @@ const CHANGE_TOOLS = new Set(["write", "edit"]);
 /// The tools that stay a `single` unit and END a run.
 ///
 /// Each earns its place, and the reason is structural rather than stylistic:
-/// - `subagent` owns a transcript view (`SubagentTranscript` passes `flat`, the
-///   ONE place in the app that opts out of collapsing), so folding it into the
-///   main chat's group would hide the only place its tool calls are visible.
+/// - `subagent` owns the Delegating card, so folding it into the main chat's
+///   group would hide the card's transcript link and response controls.
 /// - `ask` blocks on a human and renders `AskQuestionCard`, so it has to stay
 ///   addressable in place.
 ///
@@ -50,11 +49,9 @@ function isWorkMessage(m: Message): m is WorkStepMessage {
  * `single`.
  *
  * `flat` folds NOTHING: every work message leaves as its own `single` unit, in
- * source order, and neither collapsing branch runs. `SubagentTranscript` passes
- * it because that view is the ONLY place a subagent's tool calls are visible at
- * all — the router filters `is_subagent` rows out of `list_sessions` — so a
- * collapsed `Worked` / `Changes` row puts them one click away there and nowhere
- * else. The main chat's collapsing stays the default for every other surface.
+ * source order, and neither collapsing branch runs. This remains available for
+ * callers that need ungrouped rows; the subagent flyout uses the same grouped
+ * presentation as the main transcript.
  */
 export function groupConsecutiveFileWrites(
   messages: Message[],

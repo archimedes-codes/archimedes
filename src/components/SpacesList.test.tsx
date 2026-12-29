@@ -366,10 +366,9 @@ describe("SpacesList", () => {
     expect(screen.queryByRole("button", { name: "Skills" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Agents" })).toBeNull();
     expect(screen.getByRole("button", { name: "Tasks" })).toBeTruthy();
-    // …and the `Sessions` header row holds exactly ONE control — the `+`. This is
-    // the "one +" half of the change; a second icon in that row (a re-added menu
-    // trigger, say) is what this count catches.
-    expect(screen.getByText("Sessions").parentElement!.querySelectorAll("button")).toHaveLength(1);
+    // `Sessions` header no longer carries a `+` button — `New Session` lives in
+    // the top command group and opens the New Session (scratchpad) view.
+    expect(screen.getByText("Sessions").parentElement!.querySelectorAll("button")).toHaveLength(0);
   });
 
   it("raises the New Space dialog from the Sessions header + when no space is selected", () => {
@@ -395,11 +394,7 @@ describe("SpacesList", () => {
     expect(screen.queryByText("New space")).toBeNull();
   });
 
-  it("starts a new session in the SELECTED space (not the active session's space)", async () => {
-    // The active session's cwd (`/tmp/gamma`) matches NO space in the
-    // fixture — but the SELECTED space is `/tmp/beta` (the tabs' state
-    // is independent of the active session): the button must start in
-    // the selected space, not the orphan's cwd (and not the dialog).
+  it("opens the New Session view for the SELECTED space (not starting a regular session directly)", () => {
     useSessions.setState({
       sessions: [
         makeSessionRow({ sessionId: "s-orphan", cwd: "/tmp/gamma" }),
@@ -407,11 +402,11 @@ describe("SpacesList", () => {
       activeSessionId: "s-orphan",
       activeSpacePath: "/tmp/beta",
     });
-    render(<SpacesList />);
+    const onOpenScratchpad = vi.fn();
+    render(<SpacesList onOpenScratchpad={onOpenScratchpad} />);
     fireEvent.click(screen.getByRole("button", { name: /New Session/ }));
-    await waitFor(() =>
-      expect(mockedStartSession).toHaveBeenCalledWith("/tmp/beta"),
-    );
+    expect(onOpenScratchpad).toHaveBeenCalledTimes(1);
+    expect(mockedStartSession).not.toHaveBeenCalled();
   });
 
 
@@ -1343,32 +1338,12 @@ describe("SpacesList (archive, ADR 0016)", () => {
     expect(screen.getAllByText(/^Both lists/)).toHaveLength(1);
   });
 
-  it("New Session with an archived session active starts a conversation in that space (not the New Space dialog)", async () => {
-    // WHAT THIS CASE PINS TODAY: the New-Session target is the SELECTED Space path.
-    // `SpacesList`'s `+` calls `handleNewSession`, which is a thin `void` over the
-    // store's `startSessionInActiveSpace()`, and that action reads `activeSpacePath`
-    // and nothing else — no active-Session lookup, no archived walk. So the claim
-    // this case makes is that the route keeps working when the only Session in the
-    // fixture is an archived one: `startSession` is still called with the Selected
-    // Space's path rather than the call being skipped or re-targeted, and the
-    // dialog-escape arm (`activeSpacePath === null`, or a path with no Space row)
-    // is NOT taken.
-    //
-    // It does NOT discriminate the projection-vs-selection bug — nothing here reads
-    // a projection, so a "most recent Session" derivation swapped in or out is
-    // invisible to it. That is `TasksBoard.test.tsx`'s subject. `active: true` stays
-    // because the title says "with an archived session active" and the fixture
-    // should say so; the assertions do not depend on the flag.
+  it("New Session with an archived session active opens the New Session view (not the New Space dialog)", () => {
     seedArchived("a1", { active: true });
-    render(<SpacesList />);
+    const onOpenScratchpad = vi.fn();
+    render(<SpacesList onOpenScratchpad={onOpenScratchpad} />);
     fireEvent.click(screen.getByRole("button", { name: /New Session/ }));
-    // The store's `startSessionInActiveSpace` → a native session in the Selected Space.
-    await waitFor(() =>
-      expect(mockedStartSession).toHaveBeenCalledWith("/tmp/alpha"),
-    );
-    // The negative pin, on the FLAG: "it did not fall back to the dialog" is the
-    // claim, and `queryByText("New space")` could no longer express it — this pane
-    // renders no dialog, so a text query there would pass for every input.
+    expect(onOpenScratchpad).toHaveBeenCalledTimes(1);
     expect(getNewSpaceDialogOpen()).toBe(false);
   });
 
@@ -1442,35 +1417,22 @@ describe("SpacesList (archive, ADR 0016)", () => {
   // -- The `+` in the `Sessions` header (it replaced the `...` menu that used to
   // -- sit there, right-aligned next to the word `Sessions`) --
 
-  it("the `+` in the Sessions header starts a session in the ACTIVE space", async () => {
-    const { startSession } = await import("../lib/tauri");
-    // The seed's active space is `/tmp/alpha`.
-    render(<SpacesList />);
-    // The `+` sits in the `Sessions` header row (right of the label) — scoping the
-    // query to the header pins the PLACEMENT, not just the accessible name, so a
-    // `+` that moved elsewhere in the pane would fail here.
+  it("renders no `+` button in the Sessions header and opens New Session from the top command button", () => {
+    const onOpenScratchpad = vi.fn();
+    render(<SpacesList onOpenScratchpad={onOpenScratchpad} />);
     const header = screen.getByText("Sessions").parentElement!;
-    const plus = header.querySelector('[aria-label="New Session"]');
-    expect(plus).toBeTruthy();
-    // A plain `click` now: this is a `<Button>`, not a Radix menu trigger, so
-    // there is no `pointerDown`-to-open / `Enter`-to-select dance left to perform.
-    fireEvent.click(plus!);
-    await waitFor(() =>
-      expect(vi.mocked(startSession)).toHaveBeenCalledWith("/tmp/alpha"),
-    );
+    expect(header.querySelector("button")).toBeNull();
+    const newSessionBtn = screen.getByRole("button", { name: "New Session" });
+    expect(newSessionBtn.getAttribute("title")).toBe("New Session  ⌘N");
+    fireEvent.click(newSessionBtn);
+    expect(onOpenScratchpad).toHaveBeenCalledTimes(1);
   });
 
-  it("shows the last new-session failure as the + button's title", () => {
-    // The `title` arm this change MOVES: the deleted `···` trigger carried
-    // `newSessionError ?? undefined`, so a dead control said why. The `+` inherits
-    // that, and nothing else in this file read a `title` off it before (the only
-    // other `getAttribute("title")` here is the Stop button), so without this case
-    // the error arm is unguarded.
-    useSessions.setState({ newSessionError: "boom" });
-    render(<SpacesList />);
+  it("marks New Session pressed while on the New Session (scratchpad) view", () => {
+    render(<SpacesList currentView="scratchpad" />);
     expect(
-      screen.getByRole("button", { name: "New Session" }).getAttribute("title"),
-    ).toBe("boom");
+      screen.getByRole("button", { name: "New Session" }).getAttribute("aria-pressed"),
+    ).toBe("true");
   });
 
   it("falls back to the ⌘N hint in the + button's title when nothing failed", () => {
@@ -1498,14 +1460,14 @@ describe("SpacesList (archive, ADR 0016)", () => {
   // -- (a `for` over expanded/collapsed); the collapsed state is retired with the
   // -- pane's collapse flag, so it is pinned once, for the one state the pane has. --
 
-  it("the command row above the list is Scratchpad, Workflows, then Tasks", () => {
+  it("the command row above the list is Workflows, Tasks, then New Session", () => {
     render(<SpacesList />);
     const tasksRow = screen.getByRole("button", { name: "Tasks" }).parentElement!;
     expect(
       [...tasksRow.querySelectorAll("button")].map(
         (b) => b.textContent?.trim() ?? "",
       ),
-    ).toEqual(["Scratchpad", "Workflows", "Tasks"]);
+    ).toEqual(["Workflows", "Tasks", "New Session"]);
   });
 
   it("the Tasks command sits outside the list scroller (D2: the door never scrolls away)", () => {

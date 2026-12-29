@@ -9,6 +9,7 @@ import {
   turnDiffs as deriveTurnDiffs,
 } from "../../lib/chatSessionDerivations";
 import type { ImageRef } from "../../lib/chatAttachments";
+import type { ParsedAttachedFile } from "../../lib/fileAttachments";
 import type { Message } from "../../lib/sessionTypes";
 import { groupConsecutiveFileWrites } from "../../lib/toolGroups";
 import type { UserMessage } from "../../lib/transcriptRewind";
@@ -16,6 +17,8 @@ import { rewindTranscriptToUserMessage } from "../../store/transcriptRewind";
 import { describeIpcError } from "../../lib/ipcError";
 import { useChildGates } from "../../hooks/useChildGates";
 import { sentPromptsOf } from "../../hooks/usePromptHistory";
+import { useSpinQuip } from "../../hooks/useSpinQuip";
+import { useSpinnerStyle } from "../../hooks/useSpinnerStyle";
 import { useScopedDraft } from "../../store/drafts";
 import { mergeChatTranscript, useChat } from "../../store/chat";
 import { isInteractivePause, useInteractive } from "../../store/interactive";
@@ -29,6 +32,7 @@ import { Button } from "../ui/button";
 import AsciiPlasma from "./AsciiPlasma";
 import ChatComposer from "./ChatComposer";
 import MessageList from "./MessageList";
+import { WorkingIndicator } from "./WorkingIndicator";
 
 /** The frozen empty transcript, so the no-session frame returns a stable
  *  reference (the `?? []` fallback would mint a fresh array per render). */
@@ -87,6 +91,9 @@ export default function ChatWorkspace() {
   const emptyStateAnimation = useSettings(
     (s) => s.settings?.emptyStateAnimation ?? null,
   );
+  const configuredSpinnerStyle = useSettings(
+    (s) => s.settings?.spinnerStyle ?? "random",
+  );
   const workspaceDir = useChat((s) => s.workspaceDir);
   const chatLoading = useChat((s) => s.loading);
   const isLoadingHistory = scratchpadOpen
@@ -110,7 +117,7 @@ export default function ChatWorkspace() {
       ? (s.sessions.find((x) => x.sessionId === activeSessionId)?.title ?? null)
       : null,
   );
-  const effectiveTitle = scratchpadOpen ? "Scratchpad" : activeChatTitle;
+  const effectiveTitle = scratchpadOpen ? "New Session" : activeChatTitle;
 
   // MOUNT-TIME READ. The rail lists `chat_list_sessions`, and nothing pushes when
   // a Chat session is created elsewhere, so the surface re-reads on mount (the
@@ -186,6 +193,8 @@ export default function ChatWorkspace() {
     inTurn,
     compacting,
   });
+  const quip = useSpinQuip(workingOrInTurn);
+  const spinnerStyle = useSpinnerStyle(configuredSpinnerStyle, quip);
   const { hasMore, loadingMore, generation } = historyPaginationDerivations({
     history: historyEntry,
     loadOlder,
@@ -222,7 +231,10 @@ export default function ChatWorkspace() {
   const [rewindError, setRewindError] = useState<string | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const restoreImagesRef = useRef<
-    ((images: ReadonlyArray<ImageRef>) => void) | null
+    ((
+      images: ReadonlyArray<ImageRef>,
+      files?: ReadonlyArray<ParsedAttachedFile>,
+    ) => void) | null
   >(null);
 
   const handleEditUserMessage = useCallback(
@@ -241,8 +253,11 @@ export default function ChatWorkspace() {
           : st.activeSessionId;
         if (st.scratchpadOpen !== targetWasScratchpad || currentId !== targetSessionId) return;
         setDraft(res.editableText);
-        if (res.images && res.images.length > 0) {
-          restoreImagesRef.current?.(res.images);
+        if (
+          (res.images && res.images.length > 0) ||
+          (res.attachedFiles && res.attachedFiles.length > 0)
+        ) {
+          restoreImagesRef.current?.(res.images ?? [], res.attachedFiles);
         }
         requestAnimationFrame(() => composerRef.current?.focus());
       } catch (e) {
@@ -285,18 +300,9 @@ export default function ChatWorkspace() {
   );
 
   const canPromoteScratchpad =
-    scratchpadOpen &&
-    displayedSessionId !== null &&
-    messages.length > 0 &&
-    !workingOrInTurn &&
-    !scratchpadPromoting &&
-    !scratchpadClearing;
+    scratchpadOpen && !scratchpadPromoting && !scratchpadClearing;
   const canClearScratchpad =
-    scratchpadOpen &&
-    displayedSessionId !== null &&
-    !workingOrInTurn &&
-    !scratchpadPromoting &&
-    !scratchpadClearing;
+    scratchpadOpen && !scratchpadPromoting && !scratchpadClearing;
 
   return (
     // ADR 0097: the chrome is `bg-frame` and EVERYTHING THAT HAPPENS is an ISLAND,
@@ -324,11 +330,11 @@ export default function ChatWorkspace() {
           {scratchpadOpen && (
             <div
               data-testid="chat-scratchpad-floating-bar"
-              className="pointer-events-none absolute inset-x-3 top-3 z-20 flex justify-center"
+              className="relative z-20 shrink-0 px-3 pb-1 pt-3"
             >
-              <div className="pointer-events-auto flex w-full items-center justify-between gap-3 rounded-full border border-m3-outline-variant/70 bg-popover/85 px-4 py-1.5 shadow-sm backdrop-blur-md">
+              <div className="flex w-full items-center justify-between gap-3 rounded-full border border-m3-outline-variant/70 bg-popover/85 px-4 py-1.5 shadow-sm backdrop-blur-md">
                 <p className="min-w-0 truncate text-ui-sm text-foreground-subtle">
-                  Nothing here is saved to your chat list unless you click Save Chat.
+                  Nothing here is saved to your chat list unless you click Save Session.
                 </p>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <Button
@@ -341,7 +347,7 @@ export default function ChatWorkspace() {
                     data-testid="chat-scratchpad-promote"
                   >
                     <BookmarkPlusIcon className="size-3.5" />
-                    Save Chat
+                    Save Session
                   </Button>
                   <Button
                     type="button"
@@ -349,10 +355,13 @@ export default function ChatWorkspace() {
                     size="icon-sm"
                     className="size-7 text-foreground-subtle hover:bg-surface-hover hover:text-destructive"
                     disabled={!canClearScratchpad}
-                    onClick={() => void clearScratchpad()}
+                    onClick={() => {
+                      setDraft("");
+                      void clearScratchpad();
+                    }}
                     data-testid="chat-scratchpad-clear"
-                    aria-label="Clear scratchpad"
-                    title="Clear scratchpad"
+                    aria-label="Delete session"
+                    title="Delete session"
                   >
                     <Trash2Icon className="size-3.5" />
                   </Button>
@@ -401,33 +410,26 @@ export default function ChatWorkspace() {
                 onEditUserMessage={handleEditUserMessage}
                 userActionsDisabled={workingOrInTurn || isLoadingHistory || rewinding}
                 emptyStateAnimation={emptyStateAnimation}
-                // `emptyStateAnimation` is OMITTED, deliberately: its documented
-                // default is `"off"`, which is what a plain chat transcript wants (no
-                // WebGL film, no scene chunk). `ChatStream` threads the settings value
-                // because a coding session's empty column is the film's home surface;
-                // Chat has no such setting and reading the store here would construct
-                // the real film in every test that renders an empty transcript.
-                //
-                // `focusRequest` is OMITTED too, and omitting is safe: it is the
-                // Attention-alert click-to-scroll signal, `MessageList`'s effect
-                // no-ops on its `null` default, and Chat sessions are not in the
-                // Attention snapshot's vocabulary (the alert navigates through
-                // `openSession`, which belongs to the coding surface).
               />
               {error || rewindError ? (
                 <IpcErrorLine error={error ?? rewindError} className="mb-2 px-3" />
               ) : null}
             </>
           )}
+          <WorkingIndicator
+            agentState={agentState}
+            workingOrInTurn={workingOrInTurn}
+            compacting={compacting}
+            spinnerStyle={spinnerStyle}
+            quip={quip}
+            className="relative z-10 shrink-0 flex-none px-6 pb-4 pt-3"
+          />
         </main>
         <ChatComposer
           sessionId={displayedSessionId}
           loading={isLoadingHistory}
           onSendPrompt={scratchpadOpen ? sendScratchpadPrompt : undefined}
           onCancelTurn={scratchpadOpen ? cancelScratchpadTurn : undefined}
-          agentState={agentState}
-          workingOrInTurn={workingOrInTurn}
-          compacting={compacting}
           draft={draft}
           onDraftChange={setDraft}
           promptHistory={promptHistory}
@@ -437,14 +439,14 @@ export default function ChatWorkspace() {
           textareaRef={composerRef}
           restoreImagesRef={restoreImagesRef}
           rewinding={rewinding}
+          configOptionsOverride={effectiveConfigOptions}
+          onSetConfigOption={effectiveSetConfigOption}
         />
       </div>
       <SidePane
         sessionId={displayedSessionId}
         storedTitleOverride={effectiveTitle}
         messagesOverride={messages}
-        configOptionsOverride={effectiveConfigOptions}
-        onSetConfigOption={effectiveSetConfigOption}
       />
     </SpaceCwdProvider>
   );

@@ -100,7 +100,7 @@ export default function TargetSwitcher() {
   return (
     <div
       data-testid="target-switcher"
-      className="flex shrink-0 items-center px-3 pb-2"
+      className="flex shrink-0 items-center px-3 py-2"
     >
       <DropdownMenu open={open} onOpenChange={setOpen}>
         <DropdownMenuTrigger asChild>
@@ -135,7 +135,7 @@ export default function TargetSwitcher() {
             <ChevronDown className="size-3.5 shrink-0 opacity-60" />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start" className="w-56">
+        <DropdownMenuContent side="top" align="start" className="w-56">
           <DropdownMenuItem
             data-testid="target-switcher-local"
             disabled={switching || !isRemote}

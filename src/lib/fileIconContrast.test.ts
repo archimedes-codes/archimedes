@@ -659,27 +659,22 @@ const DARK_SURFACE_READINGS = [
  *  glyph plane, which Latte's `--color-panel` and Lotus's `--color-chat` and
  *  `--color-panel` all did (see `LIGHT_ROWS`). */
 const LIGHT_SURFACE_READINGS = [
-  ".theme-default-light chat = #f8f8f8",
+  ".theme-default-light chat = #f4f4f6",
   ".theme-default-light panel = #ffffff",
-  ".theme-everforest-light chat = #f4f0d9",
-  ".theme-everforest-light panel = #fdf6e3",
-  // Latte: the slab is `Base` (0 of 25) and the panel was Crust — 19 of 25, and
-  // the code-block header rides it. Both are on the plateau now.
-  ".theme-catppuccin-light chat = #eff1f5",
-  ".theme-catppuccin-light panel = #eff1f5",
-  ".theme-ayu-light chat = #fafafa",
-  ".theme-ayu-light panel = #ebeef0",
+  ".theme-dracula-light chat = #fffbeb",
+  ".theme-dracula-light panel = #fffbeb",
+  ".theme-everforest-light chat = #f5f1dc",
+  ".theme-everforest-light panel = #fdf8ea",
+  ".theme-catppuccin-light chat = #f4f6fa",
+  ".theme-catppuccin-light panel = #f4f6fa",
+  ".theme-ayu-light chat = #f8f9fa",
+  ".theme-ayu-light panel = #f8f9fa",
   ".theme-rose-pine-light chat = #f4ede8",
   ".theme-rose-pine-light panel = #fffaf3",
-  // Lotus: the slab was `lotusWhite0` (19 of 25) and the panel `lotusWhite1`
-  // (20 of 25). Both collapse onto the plateau `lotusWhite3`, which is what its
-  // own `--color-card` already reads.
-  ".theme-kanagawa-light chat = #f2ecbc",
-  ".theme-kanagawa-light panel = #f2ecbc",
-  // Material Expressive light: the M3 light neutral ramp — the near-white chat
-  // (`#fef7ff`) and the surface-tinted panel (`#f3edf8`).
-  ".theme-material-expressive-light chat = #fef7ff",
-  ".theme-material-expressive-light panel = #f3edf8",
+  ".theme-kanagawa-light chat = #fbf9f4",
+  ".theme-kanagawa-light panel = #fbf9f4",
+  ".theme-material-expressive-light chat = #fefaff",
+  ".theme-material-expressive-light panel = #f0eaf7",
 ];
 
 const FORBIDDEN_SURFACE_FAILURES = [
@@ -870,7 +865,7 @@ describe("the file-type descriptor palette", () => {
     //     page moves this ground, and the pin below fails instead of the gate
     //     drifting. The pin is the hex; `THEME_PAGE_HEX` is the derivation, and
     //     equality between them is the whole check.
-    expect(THEME_PAGE_HEX).toBe("#f8f8f8");
+    expect(THEME_PAGE_HEX).toBe("#f4f4f6");
   });
 
   it("covers every light reading the registry offers (the light table cannot shrink)", () => {

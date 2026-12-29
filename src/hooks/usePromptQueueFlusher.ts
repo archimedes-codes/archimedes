@@ -1,6 +1,7 @@
 import type { RefObject } from "react";
 import { describeIpcError } from "../lib/ipcError";
 import { readAttachmentAsBase64, releaseAttachment } from "../lib/chatAttachments";
+import { isFileAttachment, isImageAttachment } from "../lib/fileAttachments";
 import { isDeferredSettleInFlight } from "../lib/deferredSettleState";
 import { useSessions } from "../store/sessions";
 import { useQueuedPrompts } from "../store/queuedPrompts";
@@ -119,10 +120,12 @@ export function usePromptQueueFlusher(args: UsePromptQueueFlusherArgs): void {
       // only because a resume can happen MID-send, and the Flush never resumes
       // anything (a **Queue** entry only ever exists on a session you could
       // already send to).
+      const entryImages = entry.attachments.filter(isImageAttachment);
+      const entryFiles = entry.attachments.filter(isFileAttachment);
       const images: SendTextImages | undefined =
-        entry.attachments.length > 0 && imageCapable
+        entryImages.length > 0 && imageCapable
           ? await Promise.all(
-              entry.attachments.map(async (att) => ({
+              entryImages.map(async (att) => ({
                 id: att.id,
                 name: att.filename,
                 mimeType: att.mimeType,
@@ -131,18 +134,14 @@ export function usePromptQueueFlusher(args: UsePromptQueueFlusherArgs): void {
               })),
             )
           : undefined;
-      // The Flush has NO composer, so `onCommitted` — the hook where `send()`
-      // wipes the draft and moves the held thumbnails out of the strip — is an
-      // empty function: the entry's text and attachments already left the
-      // composer when it was queued. It stays a REQUIRED argument (making it
-      // optional would add a branch to `sendText` for a caller that has nothing
-      // to commit).
-      //
-      // Set IMMEDIATELY before the call: everything above this line can fail
-      // without a turn having been opened, everything below it failed after one
-      // was. See the flag's comment.
       dispatched = true;
-      const stopReason = await sendText(sessionId, entry.text, images, () => {});
+      const stopReason = await sendText(
+        sessionId,
+        entry.text,
+        images,
+        () => {},
+        entryFiles.length > 0 ? entryFiles : undefined,
+      );
       // UNREACHABLE from this caller and deliberately UNTESTED: `sendText` only
       // returns `null` from its images-empty-with-no-text arm, which needs
       // `images === []`, and this caller passes `undefined` or a NON-EMPTY array.

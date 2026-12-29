@@ -5,13 +5,11 @@ import { basenameOfPath } from "../lib/paths";
 import { sessionFieldOf } from "../lib/sessionLookup";
 import type { Message } from "../lib/sessionTypes";
 import { taskBadgeOf } from "../lib/taskNumber";
-import type { SessionConfigOption } from "../lib/tauri";
 import { useSessions } from "../store/sessions";
 import { useAcceptedExecutionDirectory } from "../store/executionDirectory";
 import { useSidePane } from "../store/sidePane";
 import ChecklistPanel from "./ChecklistPanel";
 import { cn } from "./lib/utils";
-import SessionConfigBlock from "./SessionConfigBlock";
 import { SessionStatsCard } from "./SessionStatsCard";
 import { SidePaneGitSection } from "./SidePaneGitSection";
 import { TaskNumberBadge } from "./TaskNumberBadge";
@@ -81,11 +79,6 @@ export interface SidePaneProps {
   /** Optional transcript messages for sessions whose resumed history lives outside
    *  `useSessions.messages` (e.g. Chat's merged transcript). */
   messagesOverride?: Message[];
-  /** Optional config options for sessions kept outside `useSessions`'s three lists
-   *  (e.g. Scratchpad and Chat mode). */
-  configOptionsOverride?: SessionConfigOption[] | null;
-  /** Optional config setter for surfaces that own their own session lifecycle. */
-  onSetConfigOption?: (optionId: string, value: string) => Promise<void>;
   /** Extra controls rendered in the scroll column, after the cost line.
    *  `undefined` (the default) renders no node at all. */
   headerActions?: ReactNode;
@@ -95,8 +88,6 @@ export default function SidePane({
   sessionId,
   storedTitleOverride,
   messagesOverride,
-  configOptionsOverride,
-  onSetConfigOption,
   headerActions,
 }: SidePaneProps = {}) {
   const open = useSidePane((s) => s.open);
@@ -338,19 +329,6 @@ export default function SidePane({
           <ChecklistPanel sessionId={activeSessionId} />
         </div>
       </div>
-      {/* The session's config lines (Model / Reasoning / Context) — the lines
-          that left the composer's bottom row. Mounted AFTER the scroll area:
-          inside the scroller the block would scroll away with a growing todo
-          board, and before the scroller it would sit above the title. The Model
-          line and the context bar are NEVER data-gated (unlike the todo
-          section); the Reasoning line renders only when the session's options
-          carry a `thought_level` select. So with no active session the block is
-          the Model stub and an empty 0% track. */}
-      <SessionConfigBlock
-        sessionId={sessionId === undefined ? undefined : activeSessionId}
-        configOptionsOverride={configOptionsOverride}
-        onSetConfigOption={onSetConfigOption}
-      />
     </div>
   );
 }

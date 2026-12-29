@@ -61,16 +61,10 @@ export default function LeftSidebarShell({
         onSelectChat={onSelectChat}
         onToggleSettings={onToggleSettings}
       />
-      {/* The TargetSwitcher sits DIRECTLY BELOW the ModeSwitcher and ABOVE the
-          sidebar body. `LeftSidebarShell.test.tsx` pins the ModeSwitcher as the
-          FIRST child (directly under the chrome bar's drag region), so this
-          mount goes after it — the switcher's index assertion stays green —
-          and the body is still the last child. The dropdown lives in the
-          sidebar, below the `data-tauri-drag-region="deep"` chrome bar, so it
-          cannot collide with the window drag region; its trigger still carries
-          `data-tauri-drag-region="false"` for the `SpaceTabs` precedent. */}
-      <TargetSwitcher />
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
+      {/* The TargetSwitcher sits pinned at the BOTTOM of the sidebar, below
+          the scrollable body (and outside every mode's `overflow-y-auto`). */}
+      <TargetSwitcher />
     </aside>
   );
 }

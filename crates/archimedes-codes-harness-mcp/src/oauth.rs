@@ -19,6 +19,11 @@ use sha2::Digest;
 use tokio_util::sync::CancellationToken;
 
 use super::callback::CallbackServer;
+pub use super::oauth_negotiate::from_www_authenticate;
+use super::oauth_negotiate::{
+    apply_token_client_auth, dcr_auth_method, extract_auth_fields, parse_auth_methods,
+    scope_from_www_authenticate, AuthFields,
+};
 use super::types::HttpDef;
 
 /// OAuth server metadata (RFC 8414 — the `/.well-known/…` JSON).
@@ -27,6 +32,8 @@ pub struct ServerMetadata {
     pub authorization_endpoint: String,
     pub token_endpoint: String,
     pub registration_endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_endpoint_auth_methods_supported: Option<Vec<String>>,
 }
 
 /// Client credentials (from DCR or a pre-registered config `clientId` /
@@ -170,20 +177,10 @@ pub async fn discover(
                 .get("registration_endpoint")
                 .and_then(Value::as_str)
                 .map(str::to_string),
+            token_endpoint_auth_methods_supported: parse_auth_methods(&v),
         });
     }
     Err("no OAuth metadata found (tried the well-known endpoints)".to_string())
-}
-
-/// Extract the `resource_metadata="url"` value from a `WWW-Authenticate`
-/// header (RFC 9728 — the 401's pointer to the Protected Resource
-/// Metadata).
-pub fn from_www_authenticate(header: &str) -> Option<String> {
-    let marker = "resource_metadata=\"";
-    let start = header.find(marker)? + marker.len();
-    let rest = &header[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
 }
 
 /// Fetch a Protected Resource Metadata document (RFC 9728) and return its
@@ -225,7 +222,7 @@ pub async fn register_client(
         "redirect_uris": [redirect_uri],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
-        "token_endpoint_auth_method": "client_secret_basic",
+        "token_endpoint_auth_method": dcr_auth_method(metadata),
     });
     let resp = client
         .post(reg_endpoint)
@@ -233,8 +230,10 @@ pub async fn register_client(
         .send()
         .await
         .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("the DCR request failed: HTTP {}", resp.status()));
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!("the DCR request failed: HTTP {status} {text}"));
     }
     let v: Value = resp.json().await.map_err(|e| e.to_string())?;
     let client_id = v
@@ -306,16 +305,7 @@ pub async fn exchange_code(
     if let Some(s) = scope {
         form.push(("scope", s.to_string()));
     }
-    let has_secret = creds.client_secret.is_some();
-    if !has_secret {
-        // `client_secret_post`: a `client_id` form field.
-        form.push(("client_id", creds.client_id.clone()));
-    }
-    let mut req = client.post(&metadata.token_endpoint).form(&form);
-    if let Some(secret) = &creds.client_secret {
-        // `client_secret_basic`: a Basic auth header.
-        req = req.basic_auth(&creds.client_id, Some(secret.as_str()));
-    }
+    let req = apply_token_client_auth(metadata, creds, &mut form, &client);
     let resp = req.send().await.map_err(|e| e.to_string())?;
     let status = resp.status();
     if !status.is_success() {
@@ -339,14 +329,7 @@ pub async fn client_credentials_grant(
     if let Some(s) = scope {
         form.push(("scope", s.to_string()));
     }
-    let has_secret = creds.client_secret.is_some();
-    if !has_secret {
-        form.push(("client_id", creds.client_id.clone()));
-    }
-    let mut req = client.post(&metadata.token_endpoint).form(&form);
-    if let Some(secret) = &creds.client_secret {
-        req = req.basic_auth(&creds.client_id, Some(secret.as_str()));
-    }
+    let req = apply_token_client_auth(metadata, creds, &mut form, client);
     let resp = req.send().await.map_err(|e| e.to_string())?;
     let status = resp.status();
     if !status.is_success() {
@@ -442,10 +425,10 @@ async fn resolve_auth_server_url(
     def: &HttpDef,
     auth_server_url: Option<&str>,
     client: &reqwest::Client,
-) -> Result<String, String> {
+) -> Result<(String, Option<String>), String> {
     if let Some(u) = auth_server_url {
         if !u.is_empty() {
-            return Ok(u.to_string());
+            return Ok((u.to_string(), None));
         }
     }
     // Probe def.url to discover the auth server from WWW-Authenticate (RFC 9728).
@@ -465,9 +448,10 @@ async fn resolve_auth_server_url(
 
     if let Some(header) = www_auth {
         if let Some(meta_url) = from_www_authenticate(header) {
+            let discovered_scope = scope_from_www_authenticate(header);
             let servers = resource_metadata(&meta_url, client).await?;
             if let Some(first) = servers.into_iter().next() {
-                return Ok(first);
+                return Ok((first, discovered_scope));
             }
         }
     }
@@ -504,7 +488,8 @@ pub async fn authenticate(
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .expect("the reqwest client builds");
-    let auth_server_url = resolve_auth_server_url(def, auth_server_url, &client).await?;
+    let (auth_server_url, discovered_scope) =
+        resolve_auth_server_url(def, auth_server_url, &client).await?;
     let metadata = discover(&auth_server_url, &client).await?;
     let AuthFields {
         grant_type,
@@ -513,6 +498,7 @@ pub async fn authenticate(
         scope,
         client_name,
     } = extract_auth_fields(def);
+    let scope = scope.or(discovered_scope);
 
     match grant_type.as_deref() {
         Some("client_credentials") => {
@@ -595,45 +581,6 @@ pub async fn authenticate(
             .await?;
             Ok(stored)
         }
-    }
-}
-
-/// The `authenticate`-relevant `AuthSpec::OAuth` fields (a small extracted
-/// struct — the `def.auth` is an `AuthSpec`, and we only need the OAuth
-/// variant's fields).
-struct AuthFields {
-    grant_type: Option<String>,
-    client_id: Option<String>,
-    client_secret: Option<String>,
-    scope: Option<String>,
-    client_name: Option<String>,
-}
-
-fn extract_auth_fields(def: &HttpDef) -> AuthFields {
-    // Only an `OAuth` def has these fields; a non-OAuth def → all `None`
-    // (the caller should only call `authenticate` for an OAuth def).
-    match &def.auth {
-        super::types::AuthSpec::OAuth {
-            grant_type,
-            client_id,
-            client_secret,
-            scope,
-            client_name,
-            ..
-        } => AuthFields {
-            grant_type: grant_type.clone(),
-            client_id: client_id.clone(),
-            client_secret: client_secret.clone(),
-            scope: scope.clone(),
-            client_name: client_name.clone(),
-        },
-        _ => AuthFields {
-            grant_type: None,
-            client_id: None,
-            client_secret: None,
-            scope: None,
-            client_name: None,
-        },
     }
 }
 

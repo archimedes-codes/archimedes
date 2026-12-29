@@ -4,9 +4,11 @@ import type { Message } from "../lib/sessionTypes";
 import {
   loadHistory,
   sendPrompt,
+  setSessionConfigOption,
   taskAssistantListSessions,
   taskAssistantResumeSession,
   taskAssistantStartSession,
+  type SessionConfigOption,
   type TaskAssistantSessionRecord,
 } from "../lib/tauri";
 import type { ImageRef } from "../lib/chatAttachments";
@@ -25,6 +27,7 @@ export interface TaskAssistantState {
   sidecarOpen: boolean;
   activeSessionBySpace: Record<string, string | null>;
   sessionsBySpace: Record<string, TaskAssistantSessionRecord[]>;
+  configOptionsBySession: Record<string, SessionConfigOption[] | null>;
   resumedHistory: Record<string, Message[]>;
   loadingBySpace: Record<string, boolean>;
   errorBySpace: Record<string, string | null>;
@@ -34,6 +37,11 @@ export interface TaskAssistantState {
   loadSessions: (spacePath: string) => Promise<void>;
   startSession: (spacePath: string) => Promise<string | null>;
   resumeSession: (spacePath: string, sessionId: string) => Promise<void>;
+  setConfigOption: (
+    spacePath: string,
+    optionId: string,
+    value: string,
+  ) => Promise<void>;
   sendPrompt: (
     spacePath: string,
     text: string,
@@ -65,6 +73,7 @@ export const useTaskAssistant = create<TaskAssistantState>((set, get) => {
     sidecarOpen: false,
     activeSessionBySpace: {},
     sessionsBySpace: {},
+    configOptionsBySession: {},
     resumedHistory: {},
     loadingBySpace: {},
     errorBySpace: {},
@@ -94,10 +103,22 @@ export const useTaskAssistant = create<TaskAssistantState>((set, get) => {
       try {
         const info = await taskAssistantStartSession(spacePath);
         if (!isCurrentTargetGeneration(generation)) return null;
+        if (info.configOptions) {
+          useSessions.getState().applyConfigOptions(info.sessionId, info.configOptions);
+        }
+        if (info.contextUsage) {
+          useSessions.setState((st) => ({
+            contextUsage: { ...st.contextUsage, [info.sessionId]: info.contextUsage },
+          }));
+        }
         set((state) => ({
           activeSessionBySpace: {
             ...state.activeSessionBySpace,
             [spacePath]: info.sessionId,
+          },
+          configOptionsBySession: {
+            ...state.configOptionsBySession,
+            [info.sessionId]: info.configOptions ?? null,
           },
         }));
         const list = await taskAssistantListSessions(spacePath).catch(
@@ -125,8 +146,16 @@ export const useTaskAssistant = create<TaskAssistantState>((set, get) => {
       setError(spacePath, null);
       setLoading(spacePath, true);
       try {
-        await taskAssistantResumeSession(sessionId);
+        const info = await taskAssistantResumeSession(sessionId);
         if (!isCurrentTargetGeneration(generation)) return;
+        if (info?.configOptions) {
+          useSessions.getState().applyConfigOptions(sessionId, info.configOptions);
+        }
+        if (info?.contextUsage) {
+          useSessions.setState((st) => ({
+            contextUsage: { ...st.contextUsage, [sessionId]: info.contextUsage },
+          }));
+        }
         const page = await loadHistory(sessionId);
         if (!isCurrentTargetGeneration(generation)) return;
         const hydrated = page.rows.flatMap((row) => rowToMessages(row));
@@ -134,6 +163,10 @@ export const useTaskAssistant = create<TaskAssistantState>((set, get) => {
           activeSessionBySpace: {
             ...state.activeSessionBySpace,
             [spacePath]: sessionId,
+          },
+          configOptionsBySession: {
+            ...state.configOptionsBySession,
+            [sessionId]: info?.configOptions ?? state.configOptionsBySession[sessionId] ?? null,
           },
           resumedHistory: {
             ...state.resumedHistory,
@@ -149,6 +182,24 @@ export const useTaskAssistant = create<TaskAssistantState>((set, get) => {
           setLoading(spacePath, false);
         }
       }
+    },
+
+    setConfigOption: async (spacePath, optionId, value) => {
+      const generation = currentTargetGeneration();
+      let sessionId = get().activeSessionBySpace[spacePath] ?? null;
+      if (!sessionId) {
+        sessionId = await get().startSession(spacePath);
+        if (!sessionId || !isCurrentTargetGeneration(generation)) return;
+      }
+      const options = await setSessionConfigOption(sessionId, optionId, value);
+      if (!isCurrentTargetGeneration(generation)) return;
+      set((state) => ({
+        configOptionsBySession: {
+          ...state.configOptionsBySession,
+          [sessionId]: options,
+        },
+      }));
+      useSessions.getState().applyConfigOptions(sessionId, options);
     },
 
     sendPrompt: async (spacePath, text, options) => {

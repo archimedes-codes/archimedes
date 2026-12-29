@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent, RefObject } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { readClipboardImage, readFileBytes } from "../lib/tauri";
+import {
+  inspectAttachedFile,
+  readClipboardImage,
+  readFileBytes,
+} from "../lib/tauri";
 import { basenameOfPath } from "../lib/paths";
 import { describeIpcError } from "../lib/ipcError";
 import {
@@ -10,8 +14,17 @@ import {
   insertAtCaret,
   MAX_CHAT_ATTACHMENTS,
   releaseAttachment,
+  SUPPORTED_IMAGE_TYPES,
   type ChatComposerAttachment,
 } from "../lib/chatAttachments";
+import {
+  attachedFileInfoToComposerAttachment,
+  inspectDroppedFile,
+  isImageAttachment,
+  isVisionImageExtension,
+  parsedAttachedFileToComposerAttachment,
+  type ParsedAttachedFile,
+} from "../lib/fileAttachments";
 import {
   applyMarkerEdits,
   findSingleBoundedMarker,
@@ -173,6 +186,7 @@ export interface UseChatAttachmentsResult {
    */
   restorePersistedImages: (
     images: ReadonlyArray<{ name: string; mimeType: string; sizeBytes: number; data: string }>,
+    files?: ReadonlyArray<ParsedAttachedFile>,
   ) => void;
 }
 
@@ -235,10 +249,8 @@ export function useChatAttachments(
   // --- Image-attachment handlers (plain functions, NOT hooks — their
   // placement is flexible; kept with the other handlers). ---
   const stageFiles = (files: File[]) => {
-    // Read the CURRENT list from the ref — a render closure would be stale
-    // for fast successive events (e.g. pasting 8 files then a 9th in
-    // separate dispatches without a re-render in between).
     const stagedBefore = attachmentsRef.current;
+    const imageCountBefore = stagedBefore.filter(isImageAttachment).length;
     const { attachments: next, rejected } = addImageAttachments(
       stagedBefore,
       files,
@@ -246,55 +258,17 @@ export function useChatAttachments(
     if (next !== stagedBefore) {
       attachmentsRef.current = next;
       setAttachments(next);
-      // ── The `[image-N]` markers, for EVERY staging path ──────────────────
-      // `stageFiles` is the single funnel for all four of them (paste with
-      // file items, the WebKitGTK empty-paste clipboard fallback, drag-and-drop
-      // and the `+` picker), so one insert here covers all four. Doing it in
-      // the callers instead would number a mixed batch `[image-1], [image-3]`
-      // and the number would stop matching the strip.
-      // `N` counts the attachments of THIS message (1-based, in staging
-      // order) — see `imageMarker` for why a session-wide number would be
-      // unresolvable by the model.
-      // The count comes from the RETURNED list, never from `files.length`:
-      // `addImageAttachments` can reject mid-batch (`continue` on a bad MIME
-      // / an oversize file, `break` on the cap), so looping the input would
-      // emit a marker for a rejected file and the numbers would then name the
-      // wrong picture.
-      // ONE string for the WHOLE batch, inserted ONCE (ascending `[image-k]
-      // [image-k+1] …`): inserting one at a time at the same caret would emit
-      // `[image-3] [image-2] [image-1]` and invert the marker→image mapping on
-      // every multi-file paste.
       const markers = next
         .slice(stagedBefore.length)
-        .map((_, i) => imageMarker(stagedBefore.length + 1 + i))
+        .map((_, i) => imageMarker(imageCountBefore + 1 + i))
         .join(" ");
-      // CARET ONLY WHEN THE TEXTAREA ACTUALLY HAS FOCUS. `selectionStart` is
-      // `0` for a textarea that has never been focused, and two of these four
-      // paths (a drop, and the `+` picker — the native dialog holds focus)
-      // routinely run that way, so the naive read would drop every marker at
-      // the START of the user's sentence. This is a deliberate divergence from
-      // the `selectionStart ?? draft.length` idiom in `handleDrop`'s backstop
-      // and `selectMention`, which is safe there only because both are
-      // reachable solely after typing (so the field is focused).
-      // `draftRef` — not the render closure — for the same reason
-      // `attachmentsRef` exists: a 9th paste in a fast sequence would
-      // otherwise revert the draft to a stale value and drop the earlier
-      // markers.
       const el = composerRef.current;
       const len = draftRef.current.length;
       const caret =
         el && document.activeElement === el ? (el.selectionStart ?? len) : len;
       const inserted = insertAtCaret(draftRef.current, caret, markers);
-      // ── Record the batch in the marker ledger ───────────────────────────
-      // Count and first number are the SAME two expressions the `markers` line
-      // above computes: the count comes from the RETURNED list (a rejected file
-      // must not get a span) and the numbering continues from what was staged
-      // before this event.
       const count = next.length - stagedBefore.length;
-      const first = stagedBefore.length + 1;
-      // Use the insertion helper's explicit start rather than searching for
-      // marker text: identical prose may already be in the draft. Both the
-      // trailing separator and the restored caret sit outside the marker spans.
+      const first = imageCountBefore + 1;
       markerSpansRef.current = recordBatch(
         markerSpansRef.current,
         inserted.markerStart,
@@ -302,8 +276,6 @@ export function useChatAttachments(
         count,
       );
       setDraft(inserted.text);
-      // Restore focus + caret after the controlled `setDraft` (which would
-      // otherwise drop both) — the same block `selectMention` uses.
       const pos = inserted.caret;
       requestAnimationFrame(() => {
         const area = composerRef.current;
@@ -312,10 +284,25 @@ export function useChatAttachments(
         area.setSelectionRange(pos, pos);
       });
     }
-    // A successful stage also CLEARS a stale rejection line (null when
-    // nothing was rejected) — otherwise a rejection stays visible after the
-    // user successfully stages a different image.
     setError(rejected.length > 0 ? rejected.join("; ") : null);
+  };
+
+  const stageNonImageFiles = (incoming: ChatComposerAttachment[]) => {
+    if (incoming.length === 0) return;
+    const stagedBefore = attachmentsRef.current;
+    const room = Math.max(0, MAX_CHAT_ATTACHMENTS - stagedBefore.length);
+    const accepted = incoming.slice(0, room);
+    const overflow = incoming.length - accepted.length;
+    if (accepted.length > 0) {
+      const next = [...stagedBefore, ...accepted];
+      attachmentsRef.current = next;
+      setAttachments(next);
+    }
+    setError(
+      overflow > 0
+        ? `at most ${MAX_CHAT_ATTACHMENTS} attachments per message`
+        : null,
+    );
   };
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -389,129 +376,122 @@ export function useChatAttachments(
   // its object URLs) into the queue entry alongside the text — so a dropped file
   // never waits in the composer for the turn to end.
   const handleDrop = (e: DragEvent) => {
-    if (!imageCapable) return;
+    const dropped = Array.from(e.dataTransfer.files);
+    if (dropped.length === 0) return;
+    const visionImages: File[] = [];
+    const generalFiles: File[] = [];
+    for (const file of dropped) {
+      const mime = (file.type || inferAttachmentMimeType(file.name))
+        .split(";", 1)[0]!
+        .trim()
+        .toLowerCase();
+      if (SUPPORTED_IMAGE_TYPES.includes(mime)) {
+        if (imageCapable) visionImages.push(file);
+      } else if (composerEnabled) {
+        generalFiles.push(file);
+      }
+    }
+    if (visionImages.length === 0 && generalFiles.length === 0) return;
     e.preventDefault();
-    stageFiles(Array.from(e.dataTransfer.files));
+    if (visionImages.length > 0) {
+      stageFiles(visionImages);
+    }
+    if (generalFiles.length > 0) {
+      const droppedInSession = activeSessionIdRef.current;
+      void Promise.all(generalFiles.map(inspectDroppedFile))
+        .then((inspected) => {
+          if (activeSessionIdRef.current !== droppedInSession) return;
+          stageNonImageFiles(inspected);
+        })
+        .catch(() => {
+          if (activeSessionIdRef.current !== droppedInSession) return;
+          setError("Failed to read a dropped file");
+        });
+    }
   };
 
-  // The `+` button (the native file picker): the dialog returns PATHS (a
-  // webview `File` is not available for a picked file — no `fs` plugin),
-  // so the bytes are read via `read_file_bytes` (the Rust command — the
-  // image-extension allowlist + the 10 MiB cap re-validated server-side),
-  // rebuilt into `File`s (the MIME inferred from the extension), and
-  // staged through the SAME `stageFiles` path as a paste / drop (the
-  // capability gate + the attachment caps apply identically).
-  //
-  // NO `composerLocked` term, on purpose: the picker stages, it does not
-  // dispatch — see `handleDrop`'s comment for the invariant (staging is allowed
-  // during a turn on all three paths; a locked Enter moves the staged set into
-  // the queue row). `composerEnabled` DOES stay: a session that cannot be sent
-  // to must not accumulate images.
   const handleAttachClick = async () => {
-    if (!composerEnabled || !imageCapable) return;
+    if (!composerEnabled) return;
+    const pickedInSession = activeSessionIdRef.current;
     let raw: string | string[] | null;
     try {
-      raw = await open({
-        multiple: true,
-        // The image allowlist (the SAME set as the backend command — the
-        // dialog filters, the command re-validates, `stageFiles` re-validates
-        // the MIME a third time).
-        filters: [
-          {
-            name: "Images",
-            extensions: ["png", "jpg", "jpeg", "gif", "webp"],
-          },
-        ],
-      });
+      raw = await open({ multiple: true });
     } catch {
       return; // the dialog is unavailable (e.g. a non-Tauri context)
     }
     if (raw == null) return; // cancelled
+    if (activeSessionIdRef.current !== pickedInSession) return;
     const paths = Array.isArray(raw) ? raw : [raw];
-    const files: File[] = [];
+    const imageFiles: File[] = [];
+    const nonImageAttachments: ChatComposerAttachment[] = [];
     let readError: string | null = null;
     for (const path of paths) {
       try {
-        const bytes = await readFileBytes(path);
-        if (!bytes || bytes.length === 0) continue; // not an image (the backend allowlist)
-        files.push(
-          new File([new Uint8Array(bytes)], basenameOfPath(path), {
-            type: inferAttachmentMimeType(path),
-          }),
-        );
+        if (imageCapable && isVisionImageExtension(path)) {
+          const bytes = await readFileBytes(path);
+          if (!bytes || bytes.length === 0) continue;
+          imageFiles.push(
+            new File([new Uint8Array(bytes)], basenameOfPath(path), {
+              type: inferAttachmentMimeType(path),
+            }),
+          );
+        } else {
+          const info = await inspectAttachedFile(path);
+          if (!info) continue;
+          nonImageAttachments.push(attachedFileInfoToComposerAttachment(info));
+        }
       } catch (e) {
-        // A read failure (e.g. the file over the 10 MiB cap — the command
-        // rejects): keep the readable selections staged, surface the error
-        // only when NOTHING was staged.
         readError = describeIpcError(e);
       }
     }
-    if (files.length > 0) {
-      stageFiles(files);
-    } else if (readError) {
+    if (activeSessionIdRef.current !== pickedInSession) return;
+    if (imageFiles.length > 0) {
+      stageFiles(imageFiles);
+    }
+    if (nonImageAttachments.length > 0) {
+      stageNonImageFiles(nonImageAttachments);
+    }
+    if (imageFiles.length === 0 && nonImageAttachments.length === 0 && readError) {
       setError(readError);
     }
   };
 
   const removeAttachment = (id: string) => {
-    // Revoke OUTSIDE the state updater (updaters must be pure — StrictMode
-    // runs them twice; a double revoke is harmless but the wrong pattern).
     const target = attachmentsRef.current.find((a) => a.id === id);
     if (target) releaseAttachment(target);
-    // The 1-based position IN THE LIST BEING SHOWN, computed BEFORE the
-    // filter (after it, the index would be the survivor's). This is the `N`
-    // the draft's marker uses, so removing a thumbnail takes its marker with
-    // it and shifts every marker above it down — the numbers keep naming the
-    // right picture. `draftRef` (not the closure) for the same reason
-    // `attachmentsRef` is read here: the composer is not locked, so a
-    // same-tick draft edit must not be reverted by this rewrite.
-    const position = attachmentsRef.current.findIndex((a) => a.id === id) + 1;
-    // ── Rewrite ONLY the markers the app inserted ─────────────────────────
-    // The old call was `setDraft(renumberImageMarkers(draftRef.current, position))`
-    // — a whole-draft regex keyed on `(text, number)` alone, which under the
-    // delimiter-free spelling deleted or decremented PROSE that says `image-<N>`
-    // too. The ledger says where the writer actually put each marker, so the
-    // rewrite is scoped to those spans and nothing else.
-    //
-    // `reconcile` runs FIRST: it validates every span against the LIVE draft and
-    // drops the ones whose marker text is gone or ambiguous, so the edits below
-    // can only ever name a position that really holds that marker.
-    const before = draftRef.current;
-    const reconciled = reconcile(markerSpansRef.current, before);
-    const doomed = reconciled.find((s) => s.n === position);
-    const survivors = removeMarker(reconciled, position);
-    if (doomed) {
-      const edits = [
-        // The deleted marker's range, extended over its seam (D7) — dropping the
-        // repair would leave the strip and the draft disagreeing.
-        { ...seamAwareRange(before, doomed, survivors), replacement: "" },
-        // Every survivor above the removed one, renumbered. Their ranges are the
-        // MARKER ALONE: seam-extending them would walk into the separator the
-        // doomed span's own extended range claims, the two would overlap, and the
-        // overlap rule would drop the renumber.
-        ...survivors
-          .filter((s) => s.n > position - 1)
+    if (target && isImageAttachment(target)) {
+      const position =
+        attachmentsRef.current
+          .filter(isImageAttachment)
+          .findIndex((a) => a.id === id) + 1;
+      const before = draftRef.current;
+      const reconciled = reconcile(markerSpansRef.current, before);
+      const doomed = reconciled.find((s) => s.n === position);
+      const survivors = removeMarker(reconciled, position);
+      if (doomed) {
+        const edits = [
+          { ...seamAwareRange(before, doomed, survivors), replacement: "" },
+          ...survivors
+            .filter((s) => s.n > position - 1)
+            .map((s) => ({
+              start: s.start,
+              end: s.end,
+              replacement: imageMarker(s.n),
+            })),
+        ];
+        setDraft(applyMarkerEdits(before, edits));
+      } else {
+        const shifted = reconciled
+          .filter((s) => s.n > position)
           .map((s) => ({
             start: s.start,
             end: s.end,
-            replacement: imageMarker(s.n),
-          })),
-      ];
-      setDraft(applyMarkerEdits(before, edits));
-    } else {
-      // The removed marker's text is gone from the draft (the user backspaced
-      // it). Nothing to delete, but the survivors above it still shift — the
-      // draft's numbers must keep naming the right picture.
-      const shifted = reconciled
-        .filter((s) => s.n > position)
-        .map((s) => ({
-          start: s.start,
-          end: s.end,
-          replacement: imageMarker(s.n - 1),
-        }));
-      if (shifted.length > 0) setDraft(applyMarkerEdits(before, shifted));
+            replacement: imageMarker(s.n - 1),
+          }));
+        if (shifted.length > 0) setDraft(applyMarkerEdits(before, shifted));
+      }
+      markerSpansRef.current = survivors;
     }
-    markerSpansRef.current = survivors;
     const next = attachmentsRef.current.filter((a) => a.id !== id);
     attachmentsRef.current = next;
     setAttachments(next);
@@ -591,24 +571,11 @@ export function useChatAttachments(
       // stays editable across the awaits) is the text being rewritten, and
       // the write lands in this SAME synchronous block for the batching
       // reason above.
-      if (back.length > 0) {
-        // ── The draft's marker numbers move WITH the pictures ─────────────
-        // Scoped to the ledger exactly as `removeAttachment` is: `reconcile`
-        // validates every span against the live draft first, then ONE edit per
-        // span whose new number is still a real position, and the rest are
-        // DROPPED rather than clamped to 0. A DECREMENT never touches the seam
-        // (D7 repairs a seam only where text was actually deleted), so every
-        // range here is the MARKER ALONE.
-        //
-        // The `back.length > 0` guard stays: the shift runs ONLY inside this
-        // `held && held.length > 0 && activeSessionIdRef.current === targetSessionId`
-        // block, exactly as in `send()`'s catch. `shiftMarkers`'s own `by === 0`
-        // no-op would make it harmless to hoist, but it is not hoisted.
+      const restoredImageCount = back.filter(isImageAttachment).length;
+      if (restoredImageCount > 0) {
         const before = draftRef.current;
         const reconciled = reconcile(markerSpansRef.current, before);
-        // `shiftMarkers` owns the arithmetic AND the drop-below-1 guard, so the
-        // filter here is not a second opinion about which spans survive.
-        const shifted = shiftMarkers(reconciled, back.length);
+        const shifted = shiftMarkers(reconciled, restoredImageCount);
         if (shifted.length > 0) {
           setDraft(
             applyMarkerEdits(
@@ -687,16 +654,19 @@ export function useChatAttachments(
    */
   function restorePersistedImages(
     images: ReadonlyArray<{ name: string; mimeType: string; sizeBytes: number; data: string }>,
+    files?: ReadonlyArray<ParsedAttachedFile>,
   ): void {
     clearAll();
-    if (images.length === 0) return;
-    const restored: ChatComposerAttachment[] = images.map((img) => {
+    const hasFiles = Boolean(files && files.length > 0);
+    if (images.length === 0 && !hasFiles) return;
+    const restoredImages: ChatComposerAttachment[] = images.map((img) => {
       const binary = atob(img.data);
       const bytes = new Uint8Array(binary.length);
       for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
       const file = new File([bytes], img.name, { type: img.mimeType });
       return {
         id: crypto.randomUUID(),
+        kind: "image",
         file,
         filename: img.name,
         mimeType: img.mimeType,
@@ -704,34 +674,22 @@ export function useChatAttachments(
         objectUrl: URL.createObjectURL(file),
       };
     });
+    const restoredFiles: ChatComposerAttachment[] = (files ?? []).map(
+      parsedAttachedFileToComposerAttachment,
+    );
+    const restored = [...restoredImages, ...restoredFiles];
     attachmentsRef.current = restored;
     setAttachments(restored);
-    // ── Rebuild the marker ledger against the restored draft ──────────────
-    // `recordBatch` cannot serve this: it knows where a batch it is about to
-    // insert landed, and a rewind inserts nothing — the draft is already holding
-    // the sent prompt's own `[image-1] [image-2]`, at offsets this hook has never
-    // seen. So the numbers are LOCATED, one per restored image, under the same
-    // bounded search `reconcile` uses.
-    //
-    // `draftRef` — not a render closure, for the reason `attachmentsRef` exists —
-    // and read AFTER the `images.length === 0` early return, so the no-images
-    // restore leaves the previous ledger alone exactly as it always did. The
-    // ASSIGNMENT (not an append) is right for the same reason `clearAll()` above
-    // is: this restore REPLACES the composer's images, so spans for the images it
-    // replaced are stale by construction.
-    //
-    // A number whose marker is missing or appears twice yields `null` and is
-    // SKIPPED, not clamped and not placed at the nearest occurrence: that marker
-    // then simply has no span, which is the ledger's own degrade (its ✕ rewrites
-    // nothing rather than something wrong).
-    const restoredDraft = draftRef.current;
-    const spans: MarkerSpan[] = [];
-    for (let i = 0; i < restored.length; i++) {
-      const at = findSingleBoundedMarker(restoredDraft, i + 1);
-      if (at === null) continue;
-      spans.push({ n: i + 1, start: at, end: at + imageMarker(i + 1).length });
+    if (restoredImages.length > 0) {
+      const restoredDraft = draftRef.current;
+      const spans: MarkerSpan[] = [];
+      for (let i = 0; i < restoredImages.length; i++) {
+        const at = findSingleBoundedMarker(restoredDraft, i + 1);
+        if (at === null) continue;
+        spans.push({ n: i + 1, start: at, end: at + imageMarker(i + 1).length });
+      }
+      markerSpansRef.current = spans;
     }
-    markerSpansRef.current = spans;
   }
 
 

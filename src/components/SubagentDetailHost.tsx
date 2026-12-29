@@ -97,8 +97,8 @@ function SubagentTranscriptBody({
 
 /**
  * The main-view Subagent workspace — mounted in the center column of `App`
- * in place of `ChatStream` whenever a subagent is selected (via the sidebar's
- * nested subagent rows or a `SubagentDelegatingCard` row).
+ * in place of `ChatStream` whenever a subagent is selected from a
+ * `SubagentDelegatingCard` row or checklist navigation.
  *
  * Matches the main chat layout (`rounded-xl bg-chat` transcript island +
  * `QueueRows` + `rounded-xl bg-composer` composer island) while leaving
@@ -180,9 +180,9 @@ export default function SubagentDetailHost() {
                   </MutedCaption>
                 )}
                 {thinkingLabel && (
-                  <span className="hidden shrink-0 font-mono text-ui-xs text-foreground-subtle sm:inline">
-                    {thinkingLabel}
-                  </span>
+                  <MutedCaption className="hidden shrink-0 font-mono sm:inline">
+                    · {thinkingLabel}
+                  </MutedCaption>
                 )}
               </div>
               <div className="flex shrink-0 items-center gap-1">

@@ -402,7 +402,10 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
     clearSpace: async (spacePath) => {
       const generation = currentTargetGeneration();
       const existing = get().sessionsBySpace[spacePath];
-      if (!existing) return;
+      if (!existing) {
+        set({ error: null });
+        return;
+      }
       set({ clearing: true, error: null });
       try {
         await scratchpadClearSession(existing.sessionId);
@@ -441,10 +444,14 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
 
     promoteSpace: async (spacePath) => {
       const generation = currentTargetGeneration();
-      const existing = get().sessionsBySpace[spacePath];
-      if (!existing) return null;
       set({ promoting: true, error: null });
       try {
+        const existing =
+          get().sessionsBySpace[spacePath] ?? (await get().ensureSession(spacePath));
+        if (!existing || !isCurrentTargetGeneration(generation)) {
+          if (isCurrentTargetGeneration(generation)) set({ promoting: false });
+          return null;
+        }
         await scratchpadPromoteSession(existing.sessionId);
         if (!isCurrentTargetGeneration(generation)) return null;
         const prevResumed = get().resumedHistory[existing.sessionId];

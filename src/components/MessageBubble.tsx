@@ -8,12 +8,14 @@ import {
   WandSparklesIcon,
 } from "lucide-react";
 import type { Message } from "../store/sessions";
+import { splitAttachedFiles } from "../lib/fileAttachments";
 import { splitMentionBlocks, type MentionBlock, type SkillBlock } from "../lib/skills";
 import { splitTaskBlock } from "../lib/taskPrompt";
 import ToolCallCard from "./ToolCallCard";
 import CodemodeCard from "./CodemodeCard";
 import SubagentDelegatingCard from "./SubagentDelegatingCard";
 import { AgentMarkdown, COPY_GLYPH_WALL } from "./AgentMarkdown";
+import { AttachedFileCard } from "./chat/AttachedFileCard";
 import { InlineMentionText } from "./chat/InlineMentionText";
 import { MessageActionFooter } from "./chat/MessageActionFooter";
 import { TaskPromptCard } from "./chat/TaskPromptCard";
@@ -350,7 +352,9 @@ export default memo(
         // thumbnail grid (the transcript is history — NO remove buttons).
         // `data:` URLs are safe here: the transcript is local.
         const { text: withoutTask, task: taskBlock } = splitTaskBlock(message.text);
-        const { text, blocks } = splitMentionBlocks(withoutTask);
+        const { text: withoutFiles, files: attachedFiles } =
+          splitAttachedFiles(withoutTask);
+        const { text, blocks } = splitMentionBlocks(withoutFiles);
         return (
           <div className="my-5 flex flex-col items-end" data-testid="user-message">
             {text === "" ? null : (
@@ -386,6 +390,20 @@ export default memo(
                     <TaskMentionChip key={i} block={block} />
                   ),
                 )}
+              </div>
+            )}
+            {attachedFiles.length > 0 && (
+              <div
+                data-testid="user-attached-files"
+                className={cn(
+                  "flex max-w-[85%] flex-wrap justify-end gap-2",
+                  (text !== "" || taskBlock !== null || blocks.length > 0) &&
+                    "mt-2",
+                )}
+              >
+                {attachedFiles.map((file, i) => (
+                  <AttachedFileCard key={`${file.name}-${i}`} file={file} />
+                ))}
               </div>
             )}
             {message.images && message.images.length > 0 && (

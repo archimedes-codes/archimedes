@@ -22,6 +22,14 @@ import {
   type ChatComposerAttachment,
   type ImageRef,
 } from "../lib/chatAttachments";
+import {
+  attachFileBlocks,
+  attachRawFileBlocks,
+  extractTrailingAttachedFilesBlock,
+  isFileAttachment,
+  isImageAttachment,
+  splitAttachedFiles,
+} from "../lib/fileAttachments";
 import { useSessions } from "../store/sessions";
 import { useQueuedPrompts } from "../store/queuedPrompts";
 import {
@@ -197,6 +205,7 @@ export interface UseChatPromptDispatchResult {
     rawText: string,
     images: SendTextImages | undefined,
     onCommitted: (sentIds: Set<string>) => void,
+    attachedFiles?: readonly ChatComposerAttachment[],
   ) => Promise<StopReason | null>;
   send: () => Promise<void>;
 }
@@ -309,17 +318,14 @@ export function useChatPromptDispatch(
     rawText: string,
     images: SendTextImages | undefined,
     onCommitted: (sentIds: Set<string>) => void,
+    attachedFiles?: readonly ChatComposerAttachment[],
   ): Promise<StopReason | null> => {
-    // THE `<task>` BLOCK IS SPLIT OFF BEFORE EXPANSION, and that is a security
-    // property, not tidiness (see `lib/taskPrompt.ts`'s `buildLaunchMessage`).
-    // A Task title is free text, so a `$token` in it must never expand into a
-    // skill block: `expandMentions` appends its blocks at the END of the text it
-    // is given, which would also put a skill block after the task block. So the
-    // trailing block is lifted out, only the prose is expanded, and the block is
-    // re-attached verbatim below. A message with no trailing block is unaffected.
     const taskBlockRaw = extractTrailingTaskBlock(rawText);
-    const proseRaw =
+    const withoutTask =
       taskBlockRaw === null ? rawText : splitTaskBlock(rawText).text;
+    const rawFilesBlock = extractTrailingAttachedFilesBlock(withoutTask);
+    const proseRaw =
+      rawFilesBlock === null ? withoutTask : splitAttachedFiles(withoutTask).text;
     // EXPANSION: expand `$` / `@` / `#` mentions into their block forms
     // BEFORE both `addUserMessage` and `sendPrompt` (the REFINEMENT — the
     // live bubble, the persisted record, and the agent's input must all
@@ -431,44 +437,23 @@ export function useChatPromptDispatch(
         () => (markIndex < marks.length ? marks[markIndex++] : "\uE000"),
       );
     }
-    // The verbatim task block goes back on AFTER expansion, joined the same way
-    // `buildLaunchMessage` joins a launch (a blank line), so the sent text is the
-    // expanded prose followed by the untouched block.
-    const text = attachTaskBlock(proseText, taskBlockRaw);
-    // Every staged image was removed during the read (the composer isn't
-    // locked until `beginTurn`, so a thumbnail can be removed during the
-    // read): with no text there's nothing meaningful left to send; with
-    // text, normalize to `undefined` so the 2-arg `sendPrompt` path is taken
-    // (an empty `[]` is truthy and would take the 3-arg path, sending an
-    // empty images array).
+    // Re-attach any verbatim `<attached_file>` suffix (Resend), newly staged
+    // `<attached_file>` blocks, and verbatim `<task>` block AFTER expansion so
+    // code/text inside attached files never triggers mention expansion.
+    const withExistingFiles = attachRawFileBlocks(proseText, rawFilesBlock);
+    const withNewFiles =
+      attachedFiles && attachedFiles.length > 0
+        ? attachFileBlocks(withExistingFiles, attachedFiles)
+        : withExistingFiles;
+    const text = attachTaskBlock(withNewFiles, taskBlockRaw);
     if (images !== undefined && images.length === 0) {
-      // THE ONLY ROUTE TO `null` — and it is narrower than it looks. Simply
-      // removing a thumbnail during the read does NOT reach it: `removeAttachment`
-      // renumbers the draft, which drops the `[image #N]` marker text, so the
-      // CALLER's stale-draft guard (`draftRef.current.trim() !== rawText`)
-      // aborts first — the test "an image-only send with the image removed during
-      // the read sends nothing" in `ChatStream.test.tsx` documents exactly that
-      // (its own comment: "the STALE-DRAFT GUARD ... fires before the
-      // images-empty block below, which no longer sees an empty text to
-      // reject"). To land here a send must arrive with the reconcile yielding
-      // `images === []` AND `text === ""`: stage attachments, delete the
-      // `[image #N]` marker text BY HAND so the draft is already empty when the
-      // read lands (the stale-draft guard then passes, because empty == empty),
-      // and remove every thumbnail during the `FileReader` await.
-      //
-      // Returning `null` here — and NOT calling `onCommitted` first — is what
-      // keeps the user's draft intact: nothing was dispatched, no user row
-      // exists, `beginTurn` never ran, so there is no turn to settle and the
-      // composer must not be wiped.
       if (!text) return null;
       images = undefined;
     }
-    // `sentIds` is derived from what was ACTUALLY sent (the reconciled
-    // `images`), not the stale closure list: on success, release/clear ONLY
-    // these. Anything staged after the read — e.g. a drop during the
-    // FileReader `await`, or attachments staged in ANOTHER session while
-    // this turn was running — must survive.
-    const sentIds = new Set(images?.map((i) => i.id) ?? []);
+    const sentIds = new Set<string>([
+      ...(images?.map((i) => i.id) ?? []),
+      ...(attachedFiles?.map((f) => f.id) ?? []),
+    ]);
     // `ImageRef` has no `id` field — built field-by-field rather than by
     // discarding `id` in a destructure, because `noUnusedLocals` is ON and an
     // underscore does NOT exempt a destructured binding from being "unused".
@@ -534,8 +519,11 @@ export function useChatPromptDispatch(
     // can queue; splitting them is what lets the emptiness arm stay silent while
     // the marker arm speaks, and merging them back into one condition would put
     // the silence back.
-    if (!hasImages && rawText === "") return;
-    if (!hasImages && draftIsMarkerOnly(rawText)) {
+    const imageAttachments = attachments.filter(isImageAttachment);
+    const fileAttachments = attachments.filter(isFileAttachment);
+    const hasFileAttachments = fileAttachments.length > 0;
+    if (!hasImages && !hasFileAttachments && rawText === "") return;
+    if (!hasImages && !hasFileAttachments && draftIsMarkerOnly(rawText)) {
       addSystemLine(targetSessionId, markerRefusalLine());
       return;
     }
@@ -681,21 +669,10 @@ export function useChatPromptDispatch(
           .getState()
           .sessions.find((x) => x.sessionId === targetSessionId);
         hasImages =
-          attachments.length > 0 && agentSupportsImages(fresh?.capabilities);
-        // A marker is draft TEXT, so `rawText === ""` alone no longer describes
-        // "the user attached a screenshot and typed nothing" — the draft now
-        // reads `[image #1]`. Without this, a staged image plus a fresh agent
-        // that cannot take images would send the sentence "look at [image #1]"
-        // to a model that receives NO image, which is worse than the empty
-        // prompt this guard exists to block. So "nothing but markers" counts as
-        // no prose: the same fail-closed posture, unchanged for real text.
-        //
-        // AND IT SPEAKS (card #101), same line as the guard above and for the
-        // same reason: this arm runs INSIDE the `try`, so the refusal lands after
-        // `setError(null)` and the `finally` below still releases the
-        // double-send slot. The draft is left alone.
-        if (!hasImages && rawText === "") return;
-        if (!hasImages && draftIsMarkerOnly(rawText)) {
+          imageAttachments.length > 0 &&
+          agentSupportsImages(fresh?.capabilities);
+        if (!hasImages && !hasFileAttachments && rawText === "") return;
+        if (!hasImages && !hasFileAttachments && draftIsMarkerOnly(rawText)) {
           addSystemLine(targetSessionId, markerRefusalLine());
           return;
         }
@@ -704,7 +681,7 @@ export function useChatPromptDispatch(
       if (hasImages) {
         try {
           const read = await Promise.all(
-            attachments.map(async (att) => ({
+            imageAttachments.map(async (att) => ({
               id: att.id,
               name: att.filename,
               mimeType: att.mimeType,
@@ -712,16 +689,25 @@ export function useChatPromptDispatch(
               data: await readAttachmentAsBase64(att),
             })),
           );
-          // Reconcile against the LIVE list: the composer isn't locked until
-          // beginTurn, so a thumbnail removed during the read must not be sent.
           const liveIds = new Set(attachmentsRef.current.map((a) => a.id));
           images = read.filter((i) => liveIds.has(i.id));
         } catch {
           if (activeSessionIdRef.current === targetSessionId) {
             setError("Failed to read an attached image");
           }
-          return; // attachments stay staged; `sendingSessionsRef` resets in `finally`
+          return;
         }
+      }
+      const liveIdsNow = new Set(attachmentsRef.current.map((a) => a.id));
+      const reconciledFiles = fileAttachments.filter((f) =>
+        liveIdsNow.has(f.id),
+      );
+      if (
+        !hasImages &&
+        reconciledFiles.length === 0 &&
+        rawText === ""
+      ) {
+        return;
       }
       // Session switched during the read (the composer isn't locked until
       // beginTurn): the closure's `activeSessionId` is stale — abort without
@@ -764,18 +750,11 @@ export function useChatPromptDispatch(
         (sentIds) => {
           setDraft("");
           if (heldBlock !== null) consumeTaskBlock?.();
-          // The staged `File`/object-URL pair has NO remaining job once the
-          // base64 copies are on the user message: hold exactly the sent
-          // attachments OUT of `attachments` so their thumbnails leave the
-          // composer NOW instead of sitting there for the whole turn. They are
-          // held, not released — the `catch` below puts them back on a failed
-          // send, and the success path releases them when the turn settles.
-          // `activeSessionIdRef` guard: a send whose session was switched away
-          // during the read never touches the (now other session's) composer state.
           if (sentIds.size > 0 && activeSessionIdRef.current === targetSessionId) {
             moveOutForSend(targetSessionId, sentIds);
           }
         },
+        reconciledFiles.length > 0 ? reconciledFiles : undefined,
       );
       // NOTHING was dispatched (every attachment removed with no text): bail
       // silently, do NOT settle — no user row exists and `beginTurn` never ran.

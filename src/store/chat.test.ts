@@ -1292,6 +1292,25 @@ describe("useChat", () => {
     ).toBe(true);
   });
 
+  it("archiveSession on the LAST non-archived chat opens New Session (scratchpadOpen)", async () => {
+    mockSetArchived.mockResolvedValueOnce(true);
+    mockClose.mockResolvedValueOnce(undefined);
+    useChat.setState({
+      activeSessionId: "chat_only",
+      scratchpadOpen: false,
+      attachedSessionIds: ["chat_only"],
+      sessions: [
+        makeRecord("chat_only", "Only Chat"),
+        makeRecord("chat_old", "Old Archived", true),
+      ],
+    });
+
+    await useChat.getState().archiveSession("chat_only");
+
+    expect(useChat.getState().activeSessionId).toBeNull();
+    expect(useChat.getState().scratchpadOpen).toBe(true);
+  });
+
   it("unarchiveSession restores an archived chat back to active list", async () => {
     mockSetArchived.mockResolvedValueOnce(true);
     useChat.setState({

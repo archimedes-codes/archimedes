@@ -202,13 +202,13 @@ describe("AsciiPlasma", () => {
     expect(Math.max(...afterStyles.map((c) => c.a))).toBeGreaterThan(darkMaxA);
   });
 
-  it("respects palette-pinned dark mode (Dracula) and OS light preference under 'system'", () => {
+  it("renders light Alucard plasma for Dracula in light mode and respects OS light preference under 'system'", () => {
     stubMatchMedia({ prefersDark: false });
     useSettings.getState().setSettings(makeSettings({ theme: "light", palette: "dracula" }));
-    const dracula = installRecordingCanvas();
+    const alucard = installRecordingCanvas();
     const { unmount } = render(<AsciiPlasma setting="static" size={240} />);
-    // Dracula pins dark mode even when settings.theme is "light" (dark peak alpha <= 0.25).
-    expect(Math.max(...dracula.styles.map((s) => parseRgba(s).a))).toBeLessThanOrEqual(0.25);
+    // Alucard is a light palette, so peak alpha exceeds dark mode's 0.25 ceiling.
+    expect(Math.max(...alucard.styles.map((s) => parseRgba(s).a))).toBeGreaterThan(0.25);
     unmount();
 
     useSettings.getState().setSettings(makeSettings({ theme: "system", palette: "default" }));

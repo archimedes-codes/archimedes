@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { useCopyButton } from "../../hooks/useCopyButton";
 import { useRelativeTimeTick } from "../../hooks/useRelativeTimeTick";
@@ -15,6 +16,8 @@ export interface MessageActionFooterProps {
   /** Unix ms timestamp when the message was sent (omitted if unavailable). */
   at?: number;
   className?: string;
+  /** Optional trailing inline actions (e.g. `Open full transcript` on subagent replies). */
+  children?: ReactNode;
 }
 
 /**
@@ -28,6 +31,7 @@ export function MessageActionFooter({
   text,
   at,
   className,
+  children,
 }: MessageActionFooterProps) {
   const { copied, copy: handleCopy } = useCopyButton(text);
   const hasTimestamp = typeof at === "number" && Number.isFinite(at) && at > 0;
@@ -57,6 +61,7 @@ export function MessageActionFooter({
         )}
       </Button>
       {hasTimestamp && <RelativeTimestamp at={at} />}
+      {children}
     </div>
   );
 }

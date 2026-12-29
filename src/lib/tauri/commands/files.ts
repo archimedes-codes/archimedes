@@ -21,6 +21,18 @@ export async function readClipboardImage(): Promise<number[] | null> {
 }
 
 
+export type AttachedFileKind = "image" | "text" | "binary";
+
+export interface AttachedFileInfo {
+  path: string;
+  name: string;
+  sizeBytes: number;
+  mimeType: string;
+  kind: AttachedFileKind;
+  textContent: string | null;
+  truncated: boolean;
+}
+
 /**
  * A picked file's bytes (the `+` file picker's read — the webview cannot
  * read an arbitrary local path itself; a dialog selection is a PATH, not
@@ -31,4 +43,15 @@ export async function readClipboardImage(): Promise<number[] | null> {
  */
 export async function readFileBytes(path: string): Promise<number[] | null> {
   return invoke<number[] | null>("read_file_bytes", { path });
+}
+
+/**
+ * Inspect any local file picked via the composer's `+` button: reads exact
+ * metadata and up to 32 KiB for UTF-8 text classification / inline preview
+ * without loading large binaries into memory. `null` for non-regular files.
+ */
+export async function inspectAttachedFile(
+  path: string,
+): Promise<AttachedFileInfo | null> {
+  return invoke<AttachedFileInfo | null>("inspect_attached_file", { path });
 }

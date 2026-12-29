@@ -876,7 +876,7 @@ impl AgentLoop {
             incarnation,
             open_requester,
         } = params;
-        let compactor = Compactor::new(catalog.compaction, model.context_window);
+        let compactor = Compactor::for_model(catalog.compaction, &model);
         let (control_tx, control_queue) = mpsc::channel(8);
         let mcp = Arc::new(
             McpManager::new(
@@ -1156,7 +1156,7 @@ impl AgentLoop {
             self.provider =
                 crate::harness::provider::build_provider_with_headers(&model, headers.as_ref());
         }
-        self.compactor = Compactor::new(self.catalog.compaction, model.context_window);
+        self.compactor = Compactor::for_model(self.catalog.compaction, &model);
         self.model = model;
         self.compactor.reestimate(&self.messages);
         self.last_context_tokens = self.compactor.context_tokens();

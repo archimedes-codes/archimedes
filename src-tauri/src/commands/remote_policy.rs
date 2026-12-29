@@ -142,6 +142,7 @@ const LOCAL_DATA_COMMANDS: &[&str] = &[
     "lever_unlock",
     // Local filesystem, repository, clipboard, and path-based OS actions.
     "read_file_bytes",
+    "inspect_attached_file",
     "list_space_listing",
     "list_completion_entries",
     "get_git_summary",
@@ -327,6 +328,7 @@ mod tests {
             "update_skill_remote",
             "remove_skill_remote",
             "read_file_bytes",
+            "inspect_attached_file",
             "list_space_listing",
             "list_completion_entries",
             "get_git_summary",

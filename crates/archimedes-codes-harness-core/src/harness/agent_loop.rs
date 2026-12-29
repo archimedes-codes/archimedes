@@ -274,7 +274,7 @@ impl AgentLoopBuilder {
             events_tx.clone(),
         ));
 
-        let compactor = Compactor::new(self.catalog.compaction, self.model.context_window);
+        let compactor = Compactor::for_model(self.catalog.compaction, &self.model);
         let mut loop_ = CoreAgentLoop {
             session_id: self.session_id,
             model: self.model,
@@ -407,7 +407,7 @@ impl CoreAgentLoop {
             let headers = headers_for_providers(&self.providers, &model);
             self.provider = build_provider_with_headers(&model, headers.as_ref());
         }
-        self.compactor = Compactor::new(self.catalog.compaction, model.context_window);
+        self.compactor = Compactor::for_model(self.catalog.compaction, &model);
         self.model = model;
         self.compactor.reestimate(&self.messages);
         self.last_context_tokens = self.compactor.context_tokens();

@@ -536,11 +536,13 @@ export const useChat = create<ChatState>((set, get) => {
         );
         if (state.activeSessionId === sessionId) {
           resumeToken += 1;
+          const hasRemainingActive = sessions.some((s) => !s.archived);
           return {
             sessions,
             attachedSessionIds,
             activeSessionId: null,
             activeConfigOptions: null,
+            ...(hasRemainingActive ? {} : { scratchpadOpen: true }),
           };
         }
         return { sessions, attachedSessionIds };
@@ -774,7 +776,7 @@ export const useChat = create<ChatState>((set, get) => {
     clearScratchpad: async () => {
       const generation = currentTargetGeneration();
       const info = get().scratchpadSession;
-      if (!info) return;
+      if (!info) { setError(null); return; }
       set({ scratchpadClearing: true, error: null });
       try {
         await scratchpadClearSession(info.sessionId);
@@ -782,34 +784,27 @@ export const useChat = create<ChatState>((set, get) => {
         useInteractive.getState().applyTodoClear(info.sessionId);
         configOptionsBySession.delete(info.sessionId);
         set((state) => {
-          const { [info.sessionId]: _removed, ...restHistory } = state.resumedHistory;
-          return {
-            scratchpadSession: null,
-            scratchpadConfigOptions: null,
-            resumedHistory: restHistory,
-          };
+          const { [info.sessionId]: _removed, ...resumedHistory } = state.resumedHistory;
+          return { scratchpadSession: null, scratchpadConfigOptions: null, resumedHistory };
         });
         useSessions.setState((st) => {
-          const { [info.sessionId]: _m, ...restMessages } = st.messages;
-          return { messages: restMessages };
+          const { [info.sessionId]: _m, ...messages } = st.messages;
+          const { [info.sessionId]: _t, ...inTurn } = st.inTurn;
+          return { messages, inTurn };
         });
       } catch (err) {
-        if (isCurrentTargetGeneration(generation)) {
-          setError(describeIpcError(err));
-        }
+        if (isCurrentTargetGeneration(generation)) setError(describeIpcError(err));
       } finally {
-        if (isCurrentTargetGeneration(generation)) {
-          set({ scratchpadClearing: false });
-        }
+        if (isCurrentTargetGeneration(generation)) set({ scratchpadClearing: false });
       }
     },
 
     promoteScratchpad: async () => {
       const generation = currentTargetGeneration();
-      const info = get().scratchpadSession;
-      if (!info) return null;
       set({ scratchpadPromoting: true, error: null });
       try {
+        const info = get().scratchpadSession ?? (await get().ensureScratchpadSession());
+        if (!info || !isCurrentTargetGeneration(generation)) return null;
         await chatPromoteScratchpadSession(info.sessionId);
         if (!isCurrentTargetGeneration(generation)) return null;
         resumeToken += 1;
@@ -817,9 +812,7 @@ export const useChat = create<ChatState>((set, get) => {
         set((state) => ({
           activeSessionId: info.sessionId,
           activeConfigOptions:
-            state.scratchpadConfigOptions ??
-            configOptionsBySession.get(info.sessionId) ??
-            null,
+            state.scratchpadConfigOptions ?? configOptionsBySession.get(info.sessionId) ?? null,
           scratchpadOpen: false,
           scratchpadSession: null,
           scratchpadConfigOptions: null,
@@ -829,14 +822,10 @@ export const useChat = create<ChatState>((set, get) => {
         set({ sessions });
         return info.sessionId;
       } catch (err) {
-        if (isCurrentTargetGeneration(generation)) {
-          setError(describeIpcError(err));
-        }
+        if (isCurrentTargetGeneration(generation)) setError(describeIpcError(err));
         return null;
       } finally {
-        if (isCurrentTargetGeneration(generation)) {
-          set({ scratchpadPromoting: false });
-        }
+        if (isCurrentTargetGeneration(generation)) set({ scratchpadPromoting: false });
       }
     },
 

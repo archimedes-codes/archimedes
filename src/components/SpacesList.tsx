@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ListTodoIcon,
-  NotebookPenIcon,
   PlusIcon,
   WorkflowIcon,
 } from "lucide-react";
+import { openNewSpaceDialog } from "../lib/newSpaceDialogState";
 import { type SessionInfo } from "../lib/tauri";
 import { sessionFieldOf } from "../lib/sessionLookup";
 import { groupSessionsByStage } from "../lib/sessionStageGroups";
@@ -13,7 +13,6 @@ import type { AppView } from "../lib/appView";
 import { useSessions, spaceViewFor } from "../store/sessions";
 import { useAppBoot } from "../store/appBoot";
 import { useRemoteTarget } from "../store/remoteTarget";
-import { useSubagents, type SubagentEntry } from "../store/subagents";
 import { useSubagentSelection } from "../store/subagentSelection";
 import { useTasks } from "../store/tasks";
 import { useDragReorder } from "../hooks/useDragReorder";
@@ -27,7 +26,6 @@ import { Button } from "./ui/button";
 // `sessionRowStyles` — see the note there on why those three values have more
 // than one owner and therefore need one.
 import { SessionRow } from "./spaces/SessionRow";
-import { SubagentSessionRow } from "./spaces/SubagentSessionRow";
 import { ArchivedSection } from "./spaces/ArchivedSection";
 import {
   PANE_COMMAND_ACTIVE,
@@ -219,33 +217,11 @@ export default function SpacesList({
   // an inline object literal of six optional view-door callbacks, and adding a
   // seventh would mean every bare `<SpacesList />` render site in its test files
   // (the majority — the pane's own docblock counts them) still compiling only by
-  // accident of optionality. The pane already reads `useSessions` / `useSubagents` /
-  // `useTasks` directly, so a new store field reaches it with no prop change at all.
+  // accident of optionality. The pane already reads `useSessions` and `useTasks`
+  // directly, so a new store field reaches it with no prop change at all.
   const bootError = useAppBoot((s) => s.error);
   const openSession = useSessions((s) => s.openSession);
   const deleteSession = useSessions((s) => s.deleteSession);
-  const subagentEntries = useSubagents((s) => s.entries);
-  const selectedSubagentId = useSubagentSelection((s) => s.selectedSessionId);
-  const hasSelectedSubagent =
-    selectedSubagentId !== null && Boolean(subagentEntries[selectedSubagentId]);
-  const subagentsByParent = useMemo(() => {
-    const map = new Map<string, SubagentEntry[]>();
-    for (const entry of Object.values(subagentEntries)) {
-      if (entry.status !== "running") continue;
-      const list = map.get(entry.parentSessionId);
-      if (list) list.push(entry);
-      else map.set(entry.parentSessionId, [entry]);
-    }
-    return map;
-  }, [subagentEntries]);
-  // THE new-session command (Task 2's store action). This pane no longer decides
-  // what "no Space selected" means — the command does, and it routes that case to
-  // the Open Space dialog itself. That is why every new-session surface
-  // (the `Sessions` header's `+` and the root ⌘N
-  // chord) is now the same one call and cannot drift apart.
-  const startSessionInActiveSpace = useSessions(
-    (s) => s.startSessionInActiveSpace,
-  );
 
   // The `spaces` arrive in the MANUAL order (`list_spaces` reads the stored
   // order column), and `views = spaces.map(spaceViewFor)` INHERITS it — so the
@@ -275,12 +251,6 @@ export default function SpacesList({
   // `undefined` while no Space is selected (no Spaces yet, or the last one was
   // removed) — which is also why the list renders nothing.
   const activeView = views.find((v) => v.path === activeSpacePath);
-  // Why the last new-session attempt failed (`null` when it did not fail) — the
-  // sidebar's `New Session` `+` button's `title`, so a dead control says why. It
-  // replaced the deleted `useStartNewConversation` hook's local `error` state: the
-  // command lives in the store now, so its failure has to be readable from the
-  // store too.
-  const newSessionError = useSessions((s) => s.newSessionError);
   // NO ordering subscription here, on purpose (ADR 0075): the pane used to
   // subscribe to each row's last message stamp — as a primitive key, so
   // streaming would not re-sort it — purely so it could re-rank the rows for
@@ -382,10 +352,13 @@ export default function SpacesList({
   // every render; the listener is gone (it lives at `App` root now) and so is the
   // churn. There is no `Open Space` handler here any more: that command left the
   // sidebar, and the store routes the no-Space case to the dialog itself.
-  const handleNewSession = useCallback(
-    () => void startSessionInActiveSpace(),
-    [startSessionInActiveSpace],
-  );
+  const handleNewSession = useCallback(() => {
+    if (!activeSpacePath) {
+      openNewSpaceDialog();
+      return;
+    }
+    onOpenScratchpad?.();
+  }, [activeSpacePath, onOpenScratchpad]);
 
   // THE ROW CLICK — open the Session, then leave whatever view is up.
   //
@@ -416,18 +389,6 @@ export default function SpacesList({
     [openSession, onReturnToWorkspace],
   );
 
-  const openSubagentAndReturn = useCallback(
-    (entry: SubagentEntry) => {
-      if (activeSessionId !== entry.parentSessionId) {
-        openSession(entry.parentSessionId);
-      }
-      useSubagentSelection.getState().select(entry.sessionId);
-      onReturnToWorkspace?.();
-    },
-    [activeSessionId, openSession, onReturnToWorkspace],
-  );
-
-
   // The ⌘N / ⌘O chord lives in `useAppShortcuts`, mounted at `App` root — NOT
   // here. It sat in this component while, and this pane is inside the
   // `view === "settings"` ternary's else-branch, so the Settings page unmounted
@@ -438,27 +399,6 @@ export default function SpacesList({
     <>
       <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex flex-col gap-1 px-3 pt-2 pb-1">
-        <Button
-          type="button"
-          variant="ghost"
-          size="default"
-          aria-pressed={currentView === "scratchpad"}
-          onClick={() =>
-            currentView === "scratchpad"
-              ? onReturnToWorkspace?.()
-              : onOpenScratchpad?.()
-          }
-          className={cn(
-            SIDEBAR_COMMAND_BUTTON,
-            PANE_COMMAND_ROW,
-            currentView === "scratchpad"
-              ? PANE_COMMAND_ACTIVE
-              : PANE_COMMAND_INACTIVE,
-          )}
-        >
-          <NotebookPenIcon className="size-4" />
-          <span className="flex-1 text-left">Scratchpad</span>
-        </Button>
         {/* The **Workflows** canvas's door, FIRST in the row and therefore ABOVE
             `Tasks` — the owner's placement, and the reason this box now holds two
             doors rather than one. The order is a claim about discovery: the graph is
@@ -539,6 +479,24 @@ export default function SpacesList({
           <ListTodoIcon className="size-4" />
           <span className="flex-1 text-left">Tasks</span>
         </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="default"
+          aria-pressed={currentView === "scratchpad"}
+          title="New Session  ⌘N"
+          onClick={handleNewSession}
+          className={cn(
+            SIDEBAR_COMMAND_BUTTON,
+            PANE_COMMAND_ROW,
+            currentView === "scratchpad"
+              ? PANE_COMMAND_ACTIVE
+              : PANE_COMMAND_INACTIVE,
+          )}
+        >
+          <PlusIcon className="size-4" />
+          <span className="flex-1 text-left">New Session</span>
+        </Button>
       </div>
       {/* The Sessions header: the label + the `New Session` `+` (right-aligned,
           next to the word `Sessions`). This replaces the `...` menu that used to
@@ -550,17 +508,6 @@ export default function SpacesList({
         <span className="pl-3 text-ui-sm font-medium text-foreground-subtlest">
           Sessions
         </span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label="New Session"
-          title={newSessionError ?? "New Session  ⌘N"}
-          onClick={handleNewSession}
-          className="text-foreground-subtle hover:bg-m3-secondary-container/70 hover:text-m3-on-secondary-container"
-        >
-          <PlusIcon className="size-4" />
-        </Button>
       </div>
       {/* The list scroller (inside the content region above — the region is the
           flex column, this is the part that scrolls). */}
@@ -650,49 +597,25 @@ export default function SpacesList({
                     <span className="h-px flex-1 bg-border" aria-hidden />
                   </div>
                 )}
-                {group.sessionIds.map((id) => {
-                  const childSubagents = subagentsByParent.get(id);
-                  return (
-                    <div key={id} className="flex flex-col gap-0.5">
-                      <SessionRow
-                        sessionId={id}
-                        spaceName={
-                          activeView.title !== ""
-                            ? activeView.title
-                            : activeView.path
-                        }
-                        active={
-                          currentView === "workspace" &&
-                          activeSessionId === id &&
-                          !hasSelectedSubagent
-                        }
-                        onOpen={openSessionAndReturn}
-                        drag={drag.dragProps(id)}
-                        dropEdge={drag.overId === id ? drag.overEdge : null}
-                        recencyMap={sessionRecency}
-                        badgeMap={taskNumbers}
-                      />
-                      {childSubagents && childSubagents.length > 0 && (
-                        <div
-                          data-testid={`subagent-children-${id}`}
-                          className="flex flex-col gap-0.5 pl-5 py-0.5"
-                        >
-                          {childSubagents.map((child) => (
-                            <SubagentSessionRow
-                              key={child.sessionId}
-                              entry={child}
-                              active={
-                                currentView === "workspace" &&
-                                selectedSubagentId === child.sessionId
-                              }
-                              onSelect={openSubagentAndReturn}
-                            />
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+                {group.sessionIds.map((id) => (
+                  <SessionRow
+                    key={id}
+                    sessionId={id}
+                    spaceName={
+                      activeView.title !== ""
+                        ? activeView.title
+                        : activeView.path
+                    }
+                    active={
+                      currentView === "workspace" && activeSessionId === id
+                    }
+                    onOpen={openSessionAndReturn}
+                    drag={drag.dragProps(id)}
+                    dropEdge={drag.overId === id ? drag.overEdge : null}
+                    recencyMap={sessionRecency}
+                    badgeMap={taskNumbers}
+                  />
+                ))}
               </div>
             ))}
           </div>

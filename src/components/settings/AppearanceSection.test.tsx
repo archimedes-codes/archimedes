@@ -62,13 +62,11 @@ describe("AppearanceSection — Palette row", () => {
     expect(labels).toEqual(PALETTES.map((palette) => palette.label));
   });
 
-  it("keeps the row label and the byte-identical description", () => {
+  it("keeps the row label and description", () => {
     renderSection();
     expect(screen.getByText("Palette")).toBeTruthy();
     expect(
-      screen.getByText(
-        "Which hues the app wears. Following the Theme setting is each palette's own choice: Dracula is dark-only — it overrides the Theme setting (including System).",
-      ),
+      screen.getByText("Which hues the app wears across Light and Dark themes."),
     ).toBeTruthy();
   });
 
@@ -108,7 +106,7 @@ describe("AppearanceSection — Palette row", () => {
     expect(onSave).not.toHaveBeenCalled();
   });
 
-  it("previews each palette in the Theme's mode, so a dark-only Palette pins dark under light", () => {
+  it("previews each palette in the Theme's mode, including Alucard under light", () => {
     renderSection({ theme: "light" });
     const dracula = paletteGroup().querySelector(
       '[data-palette-preview="dracula"]',
@@ -116,14 +114,14 @@ describe("AppearanceSection — Palette row", () => {
     const everforest = paletteGroup().querySelector(
       '[data-palette-preview="everforest"]',
     );
-    expect(dracula!.getAttribute("data-preview-mode")).toBe("dark");
+    expect(dracula!.getAttribute("data-preview-mode")).toBe("light");
     expect(everforest!.getAttribute("data-preview-mode")).toBe("light");
   });
 
-  it("states the dark-only pin on the Dracula card", () => {
+  it("labels the Dracula card as Alucard under light theme", () => {
     renderSection({ theme: "light" });
-    const dracula = paletteCard("Dracula");
-    expect(within(dracula).getByText("Dark only")).toBeTruthy();
+    const alucard = paletteCard("Alucard");
+    expect(within(alucard).queryByText("Dark only")).toBeNull();
   });
 });
 

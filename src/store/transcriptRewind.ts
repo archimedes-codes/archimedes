@@ -1,4 +1,6 @@
 import type { Message } from "../lib/sessionTypes";
+import { splitAttachedFiles, type ParsedAttachedFile } from "../lib/fileAttachments";
+import { splitTaskBlock } from "../lib/taskPrompt";
 import { rewindSession } from "../lib/tauri";
 import {
   buildResendText,
@@ -23,6 +25,8 @@ export interface RewindResult {
   /** The verbatim `<task>` block, or `null` when the message carried none. */
   taskBlockRaw: string | null;
   images: UserMessage["images"];
+  /** Attached non-image files parsed from `<attached_file>` blocks (for Edit restore). */
+  attachedFiles?: ParsedAttachedFile[];
 }
 
 
@@ -84,11 +88,14 @@ export async function rewindTranscriptToUserMessage(
     };
   });
 
+  const { text: withoutTask } = splitTaskBlock(target.text);
+  const { files: parsedFiles } = splitAttachedFiles(withoutTask);
   return {
     rawText: target.text,
     editableText: extractEditableUserText(target.text),
     resendText: buildResendText(target.text),
     taskBlockRaw: extractTrailingTaskBlock(target.text),
     images: target.images,
+    ...(parsedFiles.length > 0 ? { attachedFiles: parsedFiles } : {}),
   };
 }

@@ -36,6 +36,11 @@ import {
   splitStoredRows,
 } from "../lib/storedSessionRows";
 import { openNewSpaceDialog } from "../lib/newSpaceDialogState";
+import {
+  computeArchiveStateUpdate,
+  pickSpaceLandingSession,
+  useNavigationMemory,
+} from "./navigationMemory";
 import type { SessionUpdateBatchItem } from "../lib/batchSessionUpdates";
 import type { Message } from "../lib/sessionTypes";
 import { isStaleCompactionStart } from "../lib/transcript/identity";
@@ -1549,44 +1554,14 @@ export const useSessions = create<SessionsState>((set, get) => ({
   selectSpace: (path) => {
     const state = get();
     if (!state.spaces.some((s) => s.path === path)) return;
-    // Live first (the most-recently-started one — the one-live-cap-lifted
-    // rule), then the most RECENT stored Session (ADR 0075 — NOT the first row
-    // of the Space's manual order), then the most RECENT ARCHIVED Session
-    // (ADR 0075's `## Amendment (2026-11-12)`: an archived-only Space is not an
-    // empty Space), and only then nothing — which now means a Space with no
-    // row in ANY of the three lists, not merely no live/stored one (→ the
-    // chat's empty state). Both maps go in because this action reads state
-    // imperatively: there is no subscription here, so none of the re-render
-    // cost that keeps `messages` out of the sidebar's call site applies.
-    const live = mostRecentLiveInSpace(state.sessions, path);
-    const evidence: RecencyEvidence = {
-      recency: state.sessionRecency,
-      messages: state.messages,
-    };
-    const stored = mostRecentByRecency(
-      state.historySessions.filter((s) => s.cwd === path).map((s) => s.sessionId),
-      evidence,
-    );
-    // The last resort, AFTER the stored arm (the ordering is the rule — see the
-    // action's doc comment): a Space whose only Sessions are archived still has
-    // one to land on (issue #185).
-    const archived = mostRecentByRecency(
-      state.archivedSessions.filter((s) => s.cwd === path).map((s) => s.sessionId),
-      evidence,
-    );
-    const id = live ?? stored ?? archived;
+    if (state.activeSpacePath && state.activeSpacePath !== path) {
+      useNavigationMemory
+        .getState()
+        .recordSpaceSwitch(state.activeSpacePath, state.activeSessionId, path);
+    }
+    const id = pickSpaceLandingSession(state, path);
     set({ activeSpacePath: path, activeSessionId: id });
-    // A tab click is a NAVIGATION, so it owns the release too (ADR 0073's
-    // amendment, issue #155). It runs HERE and not only inside `openSession`
-    // because of the `id === null` arm: a Space with no Session of its own never
-    // reaches `openSession`, and the chat's empty state is precisely the surface
-    // with NO transcript on screen — leaving the sweep to `openSession` would
-    // keep every transcript the user has left mounted while showing none of
-    // them. It runs AFTER the recency reads above, which are what the sweep's
-    // salvage must not disturb.
     releaseUnseenTranscripts(id);
-    // Load the opened session's transcript (a no-op when already loaded —
-    // `openSession` self-guards a mid-flight switch too).
     if (id) get().openSession(id);
   },
 
@@ -1596,6 +1571,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
     if (!isCurrentTargetGeneration(generation)) return null;
     inFlightToggles.delete(path);
     committedTrusted.delete(path);
+    useNavigationMemory.getState().forgetSpace(path);
     let fallback: string | null = null;
     const before = get().spaces;
     let written = before;
@@ -1942,24 +1918,21 @@ export const useSessions = create<SessionsState>((set, get) => ({
     const wasLive = before.sessions.some((s) => s.sessionId === sessionId);
     await setSessionArchivedCommand(sessionId, true);
     if (!isCurrentTargetGeneration(generation)) return;
+    let nextOpenSessionId: string | null = null;
+    let openedScratchpad = false;
     set((state) => {
-      const inHistory = state.historySessions.some(
-        (s) => s.sessionId === sessionId,
-      );
-      const isLive = state.sessions.some(
-        (s) => s.sessionId === sessionId,
-      );
-      if (!inHistory && !isLive) return state;
-      return {
-        historySessions: inHistory
-          ? state.historySessions.filter((s) => s.sessionId !== sessionId)
-          : state.historySessions,
-        archivedSessions: [
-          ...state.archivedSessions.filter((s) => s.sessionId !== sessionId),
-          entry,
-        ],
-      };
+      const res = computeArchiveStateUpdate(state, sessionId, entry);
+      if (!res.patch) return state;
+      nextOpenSessionId = res.nextOpenSessionId;
+      openedScratchpad = res.openedScratchpad;
+      return res.patch;
     });
+    useNavigationMemory.getState().forgetSession(sessionId);
+    if (nextOpenSessionId) {
+      get().openSession(nextOpenSessionId);
+    } else if (openedScratchpad) {
+      useNavigationMemory.getState().requestOpenScratchpad(entry.cwd);
+    }
     if (wasLive) {
       await closeSessionCommand(sessionId).catch((err) => {
         console.error(`failed to close the archived session ${sessionId}:`, err);

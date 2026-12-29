@@ -45,10 +45,6 @@ function renderComposer({
       composerLocked={false}
       imageCapable={true}
       hasImages={false}
-      agentState="idle"
-      workingOrInTurn={false}
-      spinnerStyle="typing"
-      quip="Working..."
     />,
   );
   return { setDraft, setPicker, composerRef };

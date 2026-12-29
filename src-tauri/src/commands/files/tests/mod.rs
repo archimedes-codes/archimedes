@@ -1,3 +1,4 @@
+mod attach;
 mod completion;
 mod image;
 mod space_walk;

@@ -787,6 +787,7 @@ pub fn run() {
             commands::skill_remotes::remove_skill_remote,
             commands::clipboard::read_clipboard_image,
             commands::files::read_file_bytes,
+            commands::files::inspect_attached_file,
             commands::files::list_space_listing,
             commands::files::list_completion_entries,
             commands::git::get_git_summary,
@@ -929,14 +930,10 @@ pub fn run() {
             // (the app has nowhere to persist state).
             let config_dir = dirs::config_dir()
                 .map(|p| p.join("archimedes"))
-                .ok_or_else(|| -> Box<dyn std::error::Error> {
-                    "could not resolve the platform config dir".into()
-                })?;
-            let app_data_dir = dirs::data_dir().map(|p| p.join("archimedes")).ok_or_else(
-                || -> Box<dyn std::error::Error> {
-                    "could not resolve the platform data dir".into()
-                },
-            )?;
+                .ok_or("could not resolve the platform config dir")?;
+            let app_data_dir = dirs::data_dir()
+                .map(|p| p.join("archimedes"))
+                .ok_or("could not resolve the platform data dir")?;
             // Cloned BEFORE `config_dir` moves into `setup_dirs_with_factory_refresher`
             // below: the settings sync loop and the lever notifier read the SAME
             // directory, and the resolver runs once so the three cannot disagree about

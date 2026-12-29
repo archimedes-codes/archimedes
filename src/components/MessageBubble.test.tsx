@@ -458,7 +458,7 @@ describe("MessageBubble", () => {
     // output." when expanded — toggling here must NOT surface a plain-card
     // body (the nested card's empty state just hides).
     act(() => {
-      fireEvent.click(screen.getByRole("button"));
+      fireEvent.click(screen.getByTestId("tool-call-toggle"));
     });
     expect(screen.queryByText("No subagents yet.")).toBeNull();
     expect(screen.queryByText("No output.")).toBeNull();
@@ -527,10 +527,10 @@ describe("MessageBubble", () => {
     // row's name and never the header's `text-foreground-subtlest` — the scoping
     // `SubagentDelegatingCard.test.tsx` already uses for this identical collision.
     // THE SUBJECT IS UNCHANGED: the row still renders the agent name.
+    expect(screen.getByText("reviewer")).toBeTruthy();
     expect(
-      screen.getByText("reviewer", { selector: "span.text-foreground" }),
+      screen.getByRole("button", { name: "Open reviewer transcript" }),
     ).toBeTruthy();
-    expect(screen.getByText("review the diff")).toBeTruthy();
     expect(screen.queryByText("No subagents yet.")).toBeNull();
   });
 

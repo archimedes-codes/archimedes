@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Brain, Gauge } from "lucide-react";
 import SessionConfigSelect from "./SessionConfigSelect";
 import { cn } from "./lib/utils";
@@ -118,7 +118,7 @@ const PERCENT_TRIGGER_WALL =
  * IMPROVES (5.23 vs 4.33 with the well). The gates are graded against
  * `--color-inspector` at a 1.2 floor that states this explicitly.
  */
-export default function SessionConfigBlock({
+function SessionConfigBlock({
   sessionId,
   configOptionsOverride,
   onSetConfigOption,
@@ -402,66 +402,31 @@ export default function SessionConfigBlock({
   const countsLabel = countsText ? `Context used: ${countsText}` : undefined;
 
   return (
-    // `pb-3` matches the scroller's own inset. It used to be `pb-10`, because
-    // a pane collapse toggle floated at `bottom-2 left-2` and would have sat on
-    // top of the Context line; that toggle is retired with the panes' collapse
-    // flags (ADR 0094), so the block keeps ordinary padding. (Its old comment
-    // said the chrome bar's app-control cluster was "the gear alone" — that
-    // cluster is gone too: ADR 0095 moved the Settings door into the Session
-    // list.)
     <div
       data-testid="session-config-block"
-      className="shrink-0 px-3 pb-3 pt-2"
+      className="min-w-0"
     >
-      <div className="flex flex-col gap-1.5" data-testid="session-config-controls">
-        {/* Model, then Reasoning, then Context: one control per line, each
-            full line-width (`fullWidth` — see `SessionConfigSelect`). REASONING
-            IS THE EXCEPTION: it renders only when the session's options carry a
-            `thought_level` select, so the line order is Model → [Reasoning] →
-            Context. The composer's tight `gap-1` cluster is gone: it existed to
-            knit two side-by-side triggers into one block of session config, and
-            on a stacked line there is nothing to knit. */}
+      <div
+        className="flex flex-wrap items-center gap-1"
+        data-testid="session-config-controls"
+      >
         <div className="min-w-0">
           <SessionConfigSelect
             kind="model"
             option={effectiveModelOption}
             onSet={onSet}
             items={catalogItems}
-            fullWidth
           />
         </div>
-        {/* Reasoning is the ONE gated line: it renders only when the session's
-            options carry a `thought_level` select, so a model advertising no
-            thinking levels shows no thinking control at all (the user asked for
-            exactly that — a dropdown that can never open is a lie about the
-            model). The asymmetry against the Model line above is deliberate: a
-            model selector is meaningful for ANY session (the user can always
-            switch to a model that has levels), a thinking selector is not for a
-            model that has none. The Rust harness already omits the option in
-            that case (`synthesize_catalog_config_options`), and this guard is
-            the frontend honouring it rather than manufacturing a stub back.
-            `findConfigOption` returns `undefined` for every no-level state
-            (option absent / empty options / no config options at all), so the
-            same rule covers "we do not know the config" — one rule, no stub. */}
         {effectiveThinkingOption && (
           <div className="min-w-0">
             <SessionConfigSelect
               kind="thinking"
               option={effectiveThinkingOption}
               onSet={onSet}
-              fullWidth
             />
           </div>
         )}
-        {/* The context bar (the dynamic percentage — the reference UI's
-            `🧠 [====] 61%` look), ALWAYS rendered: a live session's fill appears
-            as the session grows, the label waits for the first frame, and a
-            closed session (the context is dropped on close — re-emitted on
-            resume) shows the empty 0% track. No well, no rounded box — the bar
-            rides the pane's own plane (see the component note for why).
-            The whole ROW is one tooltip trigger (see `PERCENT_TRIGGER_WALL`):
-            the bar is the subject, so hovering the track — not just the narrow
-            percentage text — is what opens the counts. */}
         {contextPercent !== undefined && contextUsage ? (
           <TooltipProvider>
             <Tooltip>
@@ -471,7 +436,7 @@ export default function SessionConfigBlock({
                   data-testid="context-usage-bar"
                   aria-label={countsLabel}
                   className={cn(
-                    "flex min-w-0 cursor-help items-center gap-2 px-2 py-1 text-left",
+                    "inline-flex shrink-0 cursor-help items-center gap-1 rounded-full px-1.5 py-1 text-left",
                     PERCENT_TRIGGER_WALL,
                   )}
                 >
@@ -480,46 +445,6 @@ export default function SessionConfigBlock({
                     aria-hidden
                     data-testid="context-bar-icon"
                   />
-                  {/* The counts ride the progressbar as its TEXT alternative
-                      (`aria-valuetext`) — a bare percentage is what the bar
-                      draws, but the numbers are the useful part and a
-                      progressbar exposes only its value. */}
-                  {/* The track is its OWN token (`--color-context-track`), not
-                      the subtlest-TEXT token it used to borrow. The bar's whole
-                      meaning is the band FILL (green → caution → warning → red)
-                      and the track is the only thing separating that fill from
-                      the unfilled remainder; under Dracula the borrowed Comment
-                      hue measured 3.43 / 4.21 / 2.76 / 1.73 against the four
-                      fills this component emits, so the red band was almost
-                      invisible on the bar it was drawn on. Every palette but
-                      Dracula aliases the new token straight back to
-                      `foreground-subtlest`, so the default palette renders
-                      EXACTLY as it always has. The per-palette ratios (track vs
-                      the pane it rides, and each band vs the track) are pinned
-                      in the context-bar gate in
-                      `paletteCompleteness.test.ts`. */}
-                  <div
-                    role="progressbar"
-                    aria-label="Context used"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={contextPercent ?? 0}
-                    aria-valuetext={countsText}
-                    className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-context-track"
-                  >
-                    <div
-                      className={cn(
-                        "h-full rounded-full transition-[width] duration-500",
-                        contextRamp.fill,
-                      )}
-                      style={{ width: `${contextPercent ?? 0}%` }}
-                    />
-                  </div>
-                  {/* THE RAMP'S COLOUR HALF LIVES HERE, on the number — which
-                      is where it always was, so the palette gates that grade
-                      `caution` / `warning` as TEXT and `SidePane.test.tsx`'s
-                      per-band pins keep reading the node they read. The row
-                      carries only geometry and the cursor. */}
                   <span
                     data-testid="context-usage"
                     className={cn(
@@ -540,7 +465,7 @@ export default function SessionConfigBlock({
           </TooltipProvider>
         ) : (
           <div
-            className="flex min-w-0 items-center gap-2 px-2 py-1"
+            className="inline-flex shrink-0 items-center gap-1 px-1.5 py-1"
             data-testid="context-usage-bar"
           >
             <Brain
@@ -548,23 +473,12 @@ export default function SessionConfigBlock({
               aria-hidden
               data-testid="context-bar-icon"
             />
-            <div
-              role="progressbar"
-              aria-label="Context used"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={contextPercent ?? 0}
-              aria-valuetext={countsText}
-              className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-context-track"
+            <span
+              data-testid="context-usage"
+              className="shrink-0 text-ui-sm tabular-nums text-foreground-subtlest"
             >
-              <div
-                className={cn(
-                  "h-full rounded-full transition-[width] duration-500",
-                  contextRamp.fill,
-                )}
-                style={{ width: `${contextPercent ?? 0}%` }}
-              />
-            </div>
+              0%
+            </span>
           </div>
         )}
         {usageLeft && usageLeftRamp && (
@@ -583,7 +497,7 @@ export default function SessionConfigBlock({
                   aria-label={`${usageLeft.remainingPercent}% usage left — click to refresh`}
                   onClick={() => setUsageRefreshNonce((n) => n + 1)}
                   className={cn(
-                    "flex min-w-0 cursor-pointer items-center gap-2 px-2 py-1 text-left",
+                    "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full px-1.5 py-1 text-left",
                     PERCENT_TRIGGER_WALL,
                   )}
                 >
@@ -592,23 +506,6 @@ export default function SessionConfigBlock({
                     aria-hidden
                     data-testid="usage-left-icon"
                   />
-                  <div
-                    role="progressbar"
-                    aria-label="Usage left"
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={usageLeft.remainingPercent}
-                    aria-valuetext={`${usageLeft.remainingPercent}% remaining (${usageLeft.primaryBucket.name})`}
-                    className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-context-track"
-                  >
-                    <div
-                      className={cn(
-                        "h-full rounded-full transition-[width] duration-500",
-                        usageLeftRamp.fill,
-                      )}
-                      style={{ width: `${usageLeft.remainingPercent}%` }}
-                    />
-                  </div>
                   <span
                     data-testid="usage-left"
                     className={cn(
@@ -620,28 +517,12 @@ export default function SessionConfigBlock({
                   </span>
                 </button>
               </TooltipTrigger>
-              {/* ONE BUCKET PER HORIZONTAL ROW inside a 3-column CSS Grid
-                  (`label | percent | reset`) via `grid-cols-subgrid`, so every
-                  column aligns vertically across all buckets.
-
-                  WHY NOT `w-72` + `flex`? A fixed `w-72` (288px) card paired
-                  with a `whitespace-nowrap` weekly reset string (`resets in 6d
-                  16h on Dec 20, 2026, 9:44 AM`) crushed the `Weekly` label down
-                  to 0px and overlapped `78%` right on top of `resets in`. Letting
-                  the tooltip size to its grid (`w-fit` inherited from
-                  `TooltipContent`, `max-w-md` overriding the primitive's
-                  `max-w-xs`) plus compact local timestamps (omitting the date on
-                  same-day resets and the year on same-year resets) keeps the card
-                  compact (~320px, matching the side pane) with zero collisions. */}
               <TooltipContent
                 side="top"
                 align="end"
                 className="max-w-md flex-col items-stretch gap-1.5 py-2"
               >
                 <div className="font-medium">{usageLeft.groupName}</div>
-                {/* `buckets` arrives SHORTEST-WINDOW FIRST (`pickUsageForModel`
-                    orders it), so the immediate limit is the first row — the bar
-                    above draws that same bucket, and the two now agree. */}
                 <div
                   data-testid="usage-bucket-grid"
                   className="grid grid-cols-[auto_auto_1fr] items-baseline gap-x-3 gap-y-1 text-xs"
@@ -681,3 +562,5 @@ export default function SessionConfigBlock({
     </div>
   );
 }
+
+export default memo(SessionConfigBlock);

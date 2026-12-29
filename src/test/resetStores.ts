@@ -17,6 +17,7 @@ import { useScratchpad } from "../store/scratchpad";
 import { useDrafts } from "../store/drafts";
 import { useSidePane } from "../store/sidePane";
 import { useUnseenFinished } from "../store/unseenFinished";
+import { useNavigationMemory } from "../store/navigationMemory";
 import { resetRemoteTasks, useRemoteTasks } from "../store/remoteTasks";
 import { setNewSpaceDialogOpen } from "../lib/newSpaceDialogState";
 import type { StoreApi } from "zustand";
@@ -109,6 +110,7 @@ const ALL_STORES: readonly StoreApi<unknown>[] = [
   useDrafts,
   useSidePane,
   useUnseenFinished,
+  useNavigationMemory,
   useRemoteTasks,
 ];
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   listenInteractiveEvent,
   listenInteractiveRequest,
@@ -61,6 +61,8 @@ import { cn } from "./components/lib/utils";
 import { useAttentionAlert } from "./hooks/useAttentionAlert";
 import { useModeIndicators } from "./hooks/useModeIndicators";
 import { useAttentionAlertClick } from "./hooks/useAttentionAlertClick";
+import { useNavigationMemorySync } from "./hooks/useNavigationMemory";
+import { useNavigationMemory } from "./store/navigationMemory";
 import { useAttentionAlertSound } from "./hooks/useAttentionAlertSound";
 import { useAppShortcuts } from "./hooks/useAppShortcuts";
 import { Button } from "./components/ui/button";
@@ -90,7 +92,6 @@ import {
   retireAcceptedExecutionDirectories,
   subscribeAcceptedExecutionDirectoryRetirement,
 } from "./store/executionDirectoryCleanup";
-import ChangeExecutionDirectoryDialog from "./components/ChangeExecutionDirectoryDialog";
 import EnterWorktreeDialog from "./components/EnterWorktreeDialog";
 import WorktreeSidePaneAction from "./components/WorktreeSidePaneAction";
 import { getSessionExecutionDirectory } from "./lib/tauri";
@@ -101,8 +102,6 @@ import type { AppView } from "./lib/appView";
 function App() {
   const [acceptedExecutionDirectories, setAcceptedExecutionDirectories] =
     useState<AcceptedExecutionDirectories>({});
-  const [executionDirectorySessionId, setExecutionDirectorySessionId] =
-    useState<string | null>(null);
   const [worktreeSessionId, setWorktreeSessionId] = useState<string | null>(null);
   const activeSessionId = useSessions((s) => s.activeSessionId);
   const acceptedSessionIds = useRef(new Set<string>());
@@ -112,9 +111,6 @@ function App() {
       for (const sessionId of sessionIds) acceptedSessionIds.current.delete(sessionId);
       setAcceptedExecutionDirectories((current) =>
         removeAcceptedExecutionDirectories(current, sessionIds),
-      );
-      setExecutionDirectorySessionId((current) =>
-        current && sessionIds.includes(current) ? null : current,
       );
       setWorktreeSessionId((current) =>
         current && sessionIds.includes(current) ? null : current,
@@ -168,7 +164,12 @@ function App() {
   // command, and it must survive whatever the sidebar does.)
   // See `useAppShortcuts` for what it claims and what it no longer yields
   // to.
-  useAppShortcuts();
+  const openNewSessionView = useCallback(() => setView("scratchpad"), []);
+  const returnToWorkspaceView = useCallback(() => setView("workspace"), []);
+  useAppShortcuts({
+    onOpenNewSession: openNewSessionView,
+    onReturnToWorkspace: returnToWorkspaceView,
+  });
 
   // Title recovery (#143): re-read the stored rows when the window regains
   // focus, so a `session-titled` push that was dropped cannot strand a live
@@ -641,7 +642,6 @@ function App() {
       previousSwitchNonce.current = switchNonce;
       acceptedSessionIds.current.clear();
       setAcceptedExecutionDirectories({});
-      setExecutionDirectorySessionId(null);
       setWorktreeSessionId(null);
       setRemoteDropNotice((notice) =>
         notice !== null && notice.switchNonce < switchNonce ? null : notice,
@@ -911,9 +911,12 @@ function App() {
   }, [returnToWorkspaceNonce]);
 
   const spaceCwd = useActiveSpaceCwd();
+  useNavigationMemorySync({ view, setView, isRemoteTarget });
   const selectMode = (next: "spaces" | "chat") => {
     setMode(next);
-    if (view === "settings") setView("workspace");
+    if (view === "settings") {
+      setView(useNavigationMemory.getState().viewBeforeSettings);
+    }
   };
 
   return (
@@ -1120,7 +1123,9 @@ function App() {
             onSelectChat={() => selectMode("chat")}
             onToggleSettings={() =>
               setView((current) =>
-                current === "settings" ? "workspace" : "settings",
+                current === "settings"
+                  ? useNavigationMemory.getState().viewBeforeSettings
+                  : "settings",
               )
             }
           >
@@ -1150,7 +1155,9 @@ function App() {
               embedded
               section={settingsSection}
               onSelectSection={setSettingsSection}
-              onReturnToWorkspace={() => setView("workspace")}
+              onReturnToWorkspace={() =>
+                setView(useNavigationMemory.getState().viewBeforeSettings)
+              }
             />
           ) : mode === "chat" ? (
             // THE THIRD CLIENT MODE's content arm (ADR 0135). It takes NO props and
@@ -1296,18 +1303,6 @@ function App() {
               layout. */}
           {newSpaceDialogOpen && (
             <NewSpaceDialog onClose={() => setNewSpaceDialogOpen(false)} />
-          )}
-          {executionDirectorySessionId && (
-            <ChangeExecutionDirectoryDialog
-              sessionId={executionDirectorySessionId}
-              onAccepted={(result) => {
-                acceptedSessionIds.current.add(result.sessionId);
-                setAcceptedExecutionDirectories((current) =>
-                  acceptExecutionDirectory(current, result),
-                );
-              }}
-              onClose={() => setExecutionDirectorySessionId(null)}
-            />
           )}
           {worktreeSessionId && (
             <EnterWorktreeDialog

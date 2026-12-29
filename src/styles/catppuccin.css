@@ -566,8 +566,8 @@
    * one of them means something else in this block; the greys are the honest
    * reading. `themeTokens.test.ts` pins this per reading once the Palette is
    * registered (Task 7) — the pin table lives in that gate, not here. */
-  --color-row-icon: var(--color-foreground-subtle);
-  --color-row-verb: var(--color-foreground-subtlest);
+  --color-row-icon: #fab387;
+  --color-row-verb: #89dceb;
   /* The film glyph (ADR 0071) — OPAQUE on purpose: the film's glyph BRIGHTNESS
    * IS THE DATA, so a second multiplicative dimmer flattens the chiaroscuro.
    * Overlay 1 is the flavour's quiet grey and the same value `--color-border`
@@ -658,144 +658,83 @@
    *            control, every card — the plateau, because nothing in the flavour
    *            is lighter, and because the descriptor census puts the glyph on it
    */
-  --color-frame: #ccd0da; /* Surface 0: darker than the page, which is how a light chrome band reads */
-  --color-tab: #ccd0da;
-  --color-menu-hover: #ccd0da;
-  --color-tooltip: #ccd0da;
-  --color-tooltip-foreground: #4c4f69; /* Text on Surface 0: 5.17 */
-  /* THE CODE-BLOCK HEADER'S PLANE — `AgentMarkdown` paints the header band (glyph
-   * and language label) on `bg-panel`, so this token has to sit on a step that
-   * clears all 25 file-type descriptors at 3:1, and Crust does not: it rejects
-   * 19 of 25 (worst `file-svelte` 2.7369). It is therefore ON THE PLATEAU, which
-   * is the shape Everforest's light reading already takes for the same reason and
-   * `default-light` takes because its `--color-panel` IS its `--color-card`. The
-   * recess is given up rather than faked: the header still reads as a band because
-   * `--color-card-border` and the borderless-card convention carry it, and the
-   * census at the foot of this block records what each step costs. The other three
-   * tokens stay on Crust — none of them carries a glyph. */
-  --color-panel: #eff1f5; /* Base: the code-block header's plane — on a 0-of-25 step, as the census requires */
-  --color-popover-header: #dce0e8;
-  --color-background-win-alt: #dce0e8;
-  --color-terminal-bg: #dce0e8;
-  /* THE PAGE PLANE is Mantle, one step below the slab — the island layout wants
-   * the slab to read as the lighter sheet the islands float on, and the flavour
-   * publishes exactly one neutral lighter than its page. */
-  --color-background: #e6e9ef; /* Mantle */
-  --color-composer: #e6e9ef;
-  /* THE SEAM, Latte's half of the property: the per-channel midpoint of the
-   * recessed Crust column (`#dce0e8`) and the Base slab (`#eff1f5`), rounded half
-   * up, is `#e6e9ef` — published as Mantle. The same construction ADR 0096 used
-   * for Dracula's `#21222c`, arriving from a different theme's table (the ties
-   * are spelled out in this file's header). MUST STAY A PUBLISHED HEX — the kit
-   * rejects any hex the flavour does not publish, so this may not be "improved"
-   * into the arithmetically-exact-but-unpublished `#e5e8ee`. */
-  --color-card-border: #e6e9ef;
-  /* THE PLATEAU. Base is the flavour's lightest published value, so the slab,
-   * every float, every form control and every card all wear it, and separation
-   * inside the group is carried by `--color-card-border` (Mantle, 1.08) and by
-   * the float's shadow — never by an invented `#f7f8fa`. ADR 0105: "no light
-   * theme publishes anything lighter than its own Base"; `default-light` answers
-   * the same ceiling with ten `#ffffff` tokens. */
-  --color-chat: #eff1f5; /* Base */
-  --color-inspector: #eff1f5;
-  --color-header: #eff1f5;
-  --color-card: #eff1f5;
-  --color-input: #eff1f5;
+  --color-frame: #c8cdd9;
+  --color-tab: #c8cdd9;
+  --color-menu-hover: #c8cdd9;
+  --color-tooltip: #c8cdd9;
+  --color-tooltip-foreground: #282a3b;
+  --color-panel: #f4f6fa;
+  --color-popover-header: #d8dde7;
+  --color-background-win-alt: #d8dde7;
+  --color-terminal-bg: #d8dde7;
+  --color-background: #e3e7f0;
+  --color-composer: #e3e7f0;
+  --color-card-border: #b8bcc9;
+  --color-chat: #f4f6fa;
+  --color-inspector: #f4f6fa;
+  --color-header: #f4f6fa;
+  --color-card: #f4f6fa;
+  --color-input: #f4f6fa;
   --color-input-focused: var(--color-input);
-  --color-menu: #eff1f5;
-  --color-popover: #eff1f5;
-  --color-tab-active: #eff1f5;
+  --color-menu: #f4f6fa;
+  --color-popover: #f4f6fa;
+  --color-tab-active: #f4f6fa;
   --color-tab-border: var(--color-border);
-  --color-toast: #eff1f5;
+  --color-toast: #f4f6fa;
   --color-popover-foreground: var(--color-foreground);
   --color-popover-border: var(--color-border);
-  /* The selection state PLATEAUS on Base with the card: `at-or-above-card` is
-   * the rule ADR 0105 gives every light reading, and the published Selection
-   * Background (Overlay 2 at 20–30%) is a wash that composites to `#d2d5dd` —
-   * DARKER than the card it would mark, which that rule exists to forbid. The
-   * wash is not lost: it is `--color-selected` below, the token the row
-   * affordances actually paint with. */
-  --color-card-selected: #eff1f5;
-  --color-selected: color-mix(in oklab, #7c7f93 25%, transparent);
-  /* borders + text */
-  /* Overlay 2 — Latte's DARKEST overlay (the flavour's numbering runs the other
-   * way from its luminance). 3.49 on the Base plateau and 3.25 on the Mantle
-   * page, both clearing the 3:1 boundary floor; 2.99 on the Crust panel, 2.56 on
-   * the Surface 0 chrome band and 2.17 on the Surface 1 chip step, all recorded as
-   * the shortfalls they are — the flavour publishes nothing darker that is still a
-   * neutral, and `Text` at 5.17 on that band would read as a hard rule rather than
-   * a seam. Separation on those three planes is carried by the card seam and by a
-   * float's shadow, as in every other reading of this app. */
-  --color-border: #7c7f93; /* Overlay 2 */
+  --color-card-selected: #f4f6fa;
+  --color-selected: color-mix(in oklab, #6c7086 25%, transparent);
+  --color-border: #6c7086;
   --color-border-hover: var(--color-blue);
   --color-input-border: var(--color-border);
   --color-input-border-hover: var(--color-border-hover);
   --color-input-border-focused: var(--color-brand);
-  --color-foreground: #4c4f69; /* Text: 7.06 on Base, 6.57 on the page, 5.17 on the chrome band */
-  --color-foreground-subtle: #5c5f77; /* Subtext 1: 5.53 on Base, 4.05 on the chrome band — recorded */
-  --color-foreground-subtlest: #6c6f85; /* Subtext 0: 4.37 on Base, 3.20 on the chrome band — recorded */
-  --color-foreground-inverse: #eff1f5; /* Base — the flavour's lightest */
-  /* brand / primary — Mauve, the flavour's accent hue and its focus ring. 4.45 on
-   * the page, 4.79 on the Base plateau (Base ink on it reads 4.79), so unlike
-   * `default-dark`'s `#001d3d` (1.07 on that reading's page) this pair carries ink
-   * as well as hue. These numbers grade THIS pair; `--color-accent` a few lines
-   * below is a different hue and is documented on its own declaration. */
+  --color-foreground: #282a3b;
+  --color-foreground-subtle: #42455c;
+  --color-foreground-subtlest: #52566e;
+  --color-foreground-inverse: #f4f6fa;
   --color-brand: #8839ef;
   --color-primary: #8839ef;
-  /* Base ink on a Latte accent too: Base on Mauve is 4.79 and Text on Mauve is
-   * 1.47, so the "On Accent: Base" rule survives the flavour flip. */
-  --color-primary-foreground: #eff1f5;
-  --color-accent: #209fb5; /* Sapphire — a LATTE syntax hue, published, declared by nothing else here. Was Rosewater #dc8a78, which the style guide documents as Cursor/Macros/color17 and whose General Usage table says "On Accent | Base" — a FILL, not an ink. Departure 2 stands unchanged: Lavender belongs to the thinking ramp, not the accent. */
-  /* status — Latte's are DARK by design (it is a light flavour) and the style
-   * guide names exactly one hue for each role, so the walls below are published
-   * values against published values. Every number is the worst reading in its
-   * class, measured with the kit; the floors and their `expiresAt` ratchets live
-   * in `src/lib/palettes/catppuccin.ts`. */
-  --color-success: #40a02b; /* Green: 2.96 on Base, 2.17 on the chrome, 1.84 on a chip */
-  --color-success-foreground: #eff1f5;
-  --color-warning: #df8e1d; /* Yellow: 2.31 on Base, 1.70 on the chrome, 1.44 on a chip — the worst reading in the reading */
-  --color-warning-foreground: #eff1f5;
-  --color-destructive: #d20f39; /* Red: 4.80 on Base, 3.52 on the chrome, 2.99 on a chip */
-  --color-destructive-foreground: #eff1f5;
-  --color-idle-task: #8839ef; /* Mauve */
+  --color-primary-foreground: #f4f6fa;
+  --color-accent: #187a8c;
+  --color-success: #226b15;
+  --color-success-foreground: #f4f6fa;
+  --color-warning: #8f5300;
+  --color-warning-foreground: #f4f6fa;
+  --color-destructive: #b80b30;
+  --color-destructive-foreground: #f4f6fa;
+  --color-idle-task: #8839ef;
   --color-idle-task-surface: color-mix(in oklab, #8839ef 12%, transparent);
-  --color-diff-added: #40a02b;
-  --color-diff-added-foreground: #eff1f5;
-  --color-diff-removed: #d20f39;
-  --color-diff-removed-foreground: #eff1f5;
+  --color-diff-added: #226b15;
+  --color-diff-added-foreground: #f4f6fa;
+  --color-diff-removed: #b80b30;
+  --color-diff-removed-foreground: #f4f6fa;
   --color-interaction-ask-surface: color-mix(
     in oklab,
     #1e66f5 12%,
     transparent
   );
-  --color-interaction-ask-foreground: #1e66f5; /* Blue: 4.34 on Base */
-  --color-interaction-ask-fill: color-mix(in oklab, #40a02b 20%, transparent);
+  --color-interaction-ask-foreground: #1e66f5;
+  --color-interaction-ask-fill: color-mix(in oklab, #226b15 20%, transparent);
   --color-interaction-confirmation-surface: color-mix(
     in oklab,
-    #40a02b 14%,
+    #226b15 14%,
     transparent
   );
-  --color-interaction-confirmation-foreground: #40a02b;
+  --color-interaction-confirmation-foreground: #226b15;
   --color-find-highlight: color-mix(in oklab, #04a5e5 40%, transparent);
-  --color-find-highlight-active: #04a5e5; /* Sky */
+  --color-find-highlight-active: #04a5e5;
   --color-plugin-paid-plan-badge: color-mix(in oklab, #fe640b 16%, transparent);
-  --color-plugin-paid-plan-badge-foreground: #fe640b; /* Peach */
-  --color-row-icon: var(--color-foreground-subtle);
-  --color-row-verb: var(--color-foreground-subtlest);
-  /* The film glyph (ADR 0071) — OPAQUE on purpose (the luminance bands are the
-   * film's only dimmer). Overlay 1 is Latte's mid grey, the flavour's own answer
-   * to `@theme`'s `neutral-500`, and it collides with nothing this block names. */
-  --color-film-glyph: #8c8fa1; /* Overlay 1 */
-  /* The context bar's track stays the ALIAS `.dark` and `@theme` carry, exactly
-   * as `.theme-default-light` leaves it: the track is a role-split text token
-   * (`--color-foreground-subtlest`), the kit's ladder names it an exemption
-   * rather than an elevation step, and Latte publishes no neutral that is both
-   * lighter than the pane it rides and darker than the plateau. */
+  --color-plugin-paid-plan-badge-foreground: #8f5300;
+  --color-row-icon: #8f5300;
+  --color-row-verb: #187a8c;
+  --color-film-glyph: #8c8fa1;
   --color-context-track: var(--color-foreground-subtlest);
-  --color-tooltip-tag: #bcc0cc; /* Surface 1: the recessed chip step — ADR 0105's group inversion */
-  --color-tooltip-tag-foreground: #4c4f69; /* Text on Surface 1: 4.39 */
-  --color-secondary: #bcc0cc;
-  --color-tag: #bcc0cc;
+  --color-tooltip-tag: #b8bcc9;
+  --color-tooltip-tag-foreground: #282a3b;
+  --color-secondary: #b8bcc9;
+  --color-tag: #b8bcc9;
   /* NO RAMP TOKENS HERE, on purpose, and it is the same reason
    * `.theme-default-light` declares none: a light block that stated them would
    * SHADOW `@theme`'s light-safe readings for a classless document. Latte's own

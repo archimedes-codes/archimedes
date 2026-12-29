@@ -282,6 +282,11 @@ export {
 export {
   readClipboardImage,
   readFileBytes,
+  inspectAttachedFile,
+} from "./tauri/commands/files";
+export type {
+  AttachedFileInfo,
+  AttachedFileKind,
 } from "./tauri/commands/files";
 
 export {

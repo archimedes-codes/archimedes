@@ -5,6 +5,7 @@ import {
   sendPrompt,
   resumeSession,
   readFileBytes,
+  inspectAttachedFile,
   cancelSession,
   listSkills,
   type StopReason,
@@ -120,6 +121,7 @@ vi.mock("../lib/tauri", async () => {
     setSessionConfigOption: vi.fn().mockResolvedValue([]),
     readClipboardImage: vi.fn().mockResolvedValue(null),
     readFileBytes: vi.fn().mockResolvedValue(null),
+    inspectAttachedFile: vi.fn().mockResolvedValue(null),
     cancelSession: vi.fn().mockResolvedValue(undefined),
     // The `/compact` Composer command (ADR 0044). MOCKED ON PURPOSE, and not
     // optional: this factory spreads `importActual`, so an un-mocked
@@ -335,59 +337,39 @@ describe("ChatStream — the working indicator in the composer bottom row", () =
   // are gone, and what replaces them is that the indicator shares a line with
   // the actions and cannot push them off.
 
-  it("renders the working indicator in the composer's bottom row, on the buttons' line", () => {
+  it("renders the working indicator at the bottom of the chat stream, outside the scroller and composer", () => {
     seedLiveSession();
     useSessions.getState().addUserMessage("s1", "hi");
     useSessions.getState().beginTurn("s1");
     const { container } = render(<ChatStream />);
-    // EXACTLY ONE indicator. The move relocates the row; it does not leave the
-    // old bar above the composer standing there too (a `querySelector` would
-    // happily read whichever copy came first and never notice the twin).
     const indicators = container.querySelectorAll(
       '[data-testid="working-indicator"]',
     );
     expect(indicators).toHaveLength(1);
     const indicator = indicators[0];
-    // INSIDE the composer box (it used to sit outside it, above).
+    const main = container.querySelector("main") as HTMLElement;
     const island = container.querySelector(
       '[data-testid="composer-island"]',
     ) as HTMLElement;
-    expect(island.contains(indicator)).toBe(true);
-    // SAME LINE as `+` and Send: the indicator and the button wrapper are
-    // SIBLINGS of one flex row, and the indicator is the row's first item
-    // (the buttons stay right-aligned via the wrapper's `ml-auto`).
-    const attach = island.querySelector('[aria-label="Attach files"]')!;
-    const buttonWrapper = attach.parentElement!;
-    expect(indicator!.parentElement!.className).toContain("items-center");
-    expect(indicator!.parentElement).toBe(buttonWrapper.parentElement);
-    expect(indicator!.nextElementSibling).toBe(buttonWrapper);
-    // It is NOT inside the button wrapper: that wrapper is `ml-auto` and holds
-    // the actions only — putting the quip in there would right-align it too.
-    expect(buttonWrapper.contains(indicator)).toBe(false);
-    // The bar's own chrome is gone with the bar: no bottom-border separator, no
-    // dim filler line after the quip, and no `-mb-2` hug (there is no gap left
-    // to close — it is already inside the box).
+    expect(main.contains(indicator)).toBe(true);
+    expect(island.contains(indicator)).toBe(false);
     expect(indicator?.className).not.toContain("border-b");
     expect(indicator?.className).not.toContain("-mb-2");
     expect(indicator?.querySelector(".bg-foreground-subtlest")).toBeNull();
-    // Still OUTSIDE the transcript's scroll region, so a long transcript cannot
-    // scroll the working line away.
     expect(indicator?.closest(".overflow-y-auto")).toBeNull();
   });
 
-  it("puts the 'Waiting for your input…' line in the same row", () => {
+  it("puts the 'Waiting for your input…' line at the bottom of the chat stream", () => {
     seedLiveSession();
     useSessions.getState().addUserMessage("s1", "hi");
     useInteractive.getState().applyState("s1", { state: "blocked" });
     const { container } = render(<ChatStream />);
-    const island = container.querySelector(
-      '[data-testid="composer-island"]',
-    ) as HTMLElement;
+    const main = container.querySelector("main") as HTMLElement;
     const indicator = container.querySelector(
       '[data-testid="working-indicator"]',
     );
     expect(indicator?.textContent).toContain("Waiting for your input…");
-    expect(island.contains(indicator)).toBe(true);
+    expect(main.contains(indicator)).toBe(true);
     expect(indicator!.closest(".overflow-y-auto")).toBeNull();
   });
 
@@ -461,24 +443,16 @@ describe("ChatStream — the working indicator in the composer bottom row", () =
     expect(MIN_INDICATOR_WIDTH_PX).toBeGreaterThanOrEqual(widest);
   });
 
-  it("wraps the composer's bottom row so the floor cannot push Send off the edge", () => {
-    // The floor only helps if the row may break: a `flex-1` item with a
-    // `min-w` floor in a NON-wrapping row simply overflows the other end and
-    // pushes Send out of the island. So the fallback is floor + wrap together,
-    // and a regression on either half re-creates an overlap.
+  it("wraps the composer's bottom toolbar row so controls cannot push Send off the edge", () => {
     seedLiveSession();
     useSessions.getState().addUserMessage("s1", "hi");
     useSessions.getState().beginTurn("s1");
     const { container } = render(<ChatStream />);
-    const indicator = container.querySelector(
-      '[data-testid="working-indicator"]',
+    const attach = container.querySelector(
+      '[aria-label="Attach files"]',
     ) as HTMLElement;
-    const row = indicator.parentElement as HTMLElement;
-    expect(row.className).toContain("flex-wrap");
-    // And the indicator keeps `flex-1` — the wrap only happens once the floor
-    // binds, so on a normal-width row the indicator still absorbs the slack and
-    // the buttons stay right-aligned on the SAME line.
-    expect(indicator.className).toContain("flex-1");
+    const toolbarRow = attach.parentElement!.parentElement as HTMLElement;
+    expect(toolbarRow.className).toContain("flex-wrap");
   });
 
   it("does NOT wrap inside the indicator (the quip truncates beside the spinner, it does not drop under it)", () => {
@@ -1284,11 +1258,7 @@ describe("ChatStream — composer mismatch states (one workingOrInTurn predicate
   // composer's state), which is the perf coupling the move exists to kill. The
   // assertion reads the WHOLE island, so it covers the working indicator's slot
   // too — giving the row a new item must not become a doorway for them.
-  it("the composer island hosts NO config line (they are the side pane's now)", () => {
-    // A FULL session: usage known AND both config options present — the state
-    // in which a re-landed bar/trigger would definitely render. Anything the
-    // composer still renders for these is a regression; the pane is asserted
-    // separately (`SidePane.test.tsx`).
+  it("the composer island hosts the compact model, thinking, and percentage-only context controls", () => {
     seedLiveSession();
     useSessions.setState({
       configOptions: {
@@ -1316,18 +1286,11 @@ describe("ChatStream — composer mismatch states (one workingOrInTurn predicate
       '[data-testid="composer-island"]',
     ) as HTMLElement;
     expect(composer).toBeTruthy();
-    // Neither the context bar nor its track / label / icon.
-    expect(
-      composer.querySelector('[data-testid="context-usage-bar"]'),
-    ).toBeNull();
-    // Neither config trigger — the model trigger is a dialog BUTTON and the
-    // thinking trigger a `combobox`, so check both roles and the raw labels.
-    expect(composer.querySelector('[aria-label="Model"]')).toBeNull();
-    expect(composer.querySelector('[aria-label="Thinking"]')).toBeNull();
-    expect(
-      composer.querySelector('[data-testid="session-config-controls"]'),
-    ).toBeNull();
-    // And nothing in the composer's subtree is a progressbar any more.
+    expect(composer.querySelector('[data-testid="session-config-controls"]')).toBeTruthy();
+    expect(composer.querySelector('[aria-label="Model"]')).toBeTruthy();
+    expect(composer.querySelector('[aria-label="Thinking"]')).toBeTruthy();
+    expect(composer.querySelector('[data-testid="context-usage"]')?.textContent).toBe("42%");
+    expect(composer.querySelector('[role="progressbar"]')).toBeNull();
     expect(composer.querySelector('[role="progressbar"]')).toBeNull();
   });
 
@@ -1366,11 +1329,11 @@ describe("ChatStream — the + attach button (the native file picker)", () => {
     expect(button.hasAttribute("disabled")).toBe(false);
   });
 
-  it("the `+` button is disabled when the agent does not advertise image support (fail-closed)", () => {
+  it("the `+` button stays enabled when the agent does not advertise image support (for non-image files)", () => {
     seedLiveSession(); // capabilities: {} — no `promptCapabilities.image`
     render(<ChatStream />);
     const button = screen.getByRole("button", { name: "Attach files" });
-    expect(button.hasAttribute("disabled")).toBe(true);
+    expect(button.hasAttribute("disabled")).toBe(false);
   });
 
   it("the `+` button STAYS enabled while a turn is in flight (staging is allowed; only Send locks)", () => {
@@ -1422,16 +1385,14 @@ describe("ChatStream — the + attach button (the native file picker)", () => {
     expect(vi.mocked(readFileBytes)).not.toHaveBeenCalled();
   });
 
-  it("a picker selection of a non-image path is skipped (the read returns null)", async () => {
+  it("a picker selection of a non-regular file path is skipped (inspect returns null)", async () => {
     seedLiveSessionWithImages();
-    vi.mocked(openFilePicker).mockResolvedValueOnce([
-      "/home/u/pics/notes.txt",
-    ]);
-    vi.mocked(readFileBytes).mockResolvedValueOnce(null);
+    vi.mocked(openFilePicker).mockResolvedValueOnce(["/home/u/pics/notes.txt"]);
+    vi.mocked(inspectAttachedFile).mockResolvedValueOnce(null);
     render(<ChatStream />);
     fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
-    await waitFor(() => expect(vi.mocked(readFileBytes)).toHaveBeenCalled());
-    expect(screen.queryByRole("button", { name: "Remove image attachment" })).toBeNull();
+    await waitFor(() => expect(vi.mocked(inspectAttachedFile)).toHaveBeenCalled());
+    expect(screen.queryByTestId("staged-file-attachment")).toBeNull();
   });
 
   it("does NOT leak Reasoning state across sessions (per-session key)", () => {
@@ -2447,7 +2408,7 @@ describe("ChatStream — staging attachments is allowed while a turn is in fligh
       ).toBe("");
     });
 
-  it("`!imageCapable` still blocks the drop and the `+` picker mid-turn (fail-closed)",
+  it("`!imageCapable` still blocks vision-image drops mid-turn while `+` stays open for general files",
     async () => {
       seedLiveSession(); // capabilities: {} — NOT image-capable
       render(<ChatStream />);
@@ -2456,9 +2417,7 @@ describe("ChatStream — staging attachments is allowed while a turn is in fligh
       expect(screen.queryByAltText("d.png")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Attach files" }));
       await flush();
-      // The capability gate — not the turn — is what refuses: the dialog never
-      // opened and nothing was staged.
-      expect(vi.mocked(openFilePicker)).not.toHaveBeenCalled();
+      expect(vi.mocked(openFilePicker)).toHaveBeenCalledTimes(1);
       expect(composerThumbs()).toEqual([]);
     });
 });
@@ -2540,7 +2499,7 @@ describe("ChatStream — the empty-state film beside a non-empty prompt queue", 
 });
 
 // THE LEAK GUARD. THE SUBAGENT VIEW IS THE ONE SURFACE THAT DELIBERATELY DOES
-// NOT GROUP: `SubagentTranscript` passes `flat` to `groupConsecutiveFileWrites`
+// NOT GROUP: `SubagentTranscript` uses the normal `groupConsecutiveFileWrites` grouping
 // (Task 1) because it is the only place a child's tool calls are visible at all,
 // and a collapsed `Worked` row would put them one click away there and nowhere
 // else. THIS FILE IS THE NEGATIVE CONTROL that proves that opt-out did not leak

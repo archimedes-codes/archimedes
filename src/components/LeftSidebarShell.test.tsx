@@ -32,15 +32,20 @@ describe("LeftSidebarShell — the mode switcher's position", () => {
     const switcherIndex = kids.findIndex(
       (el) => el.getAttribute("data-testid") === "mode-switcher",
     );
+    const targetIndex = kids.findIndex(
+      (el) => el.getAttribute("data-testid") === "target-switcher",
+    );
     // The body is wrapped in the shell's own flex column, so match the DIRECT
     // child that CONTAINS it rather than the test id itself.
     const bodyIndex = kids.findIndex((el) => el.contains(body));
     expect(switcherIndex).toBeGreaterThanOrEqual(0);
     expect(bodyIndex).toBeGreaterThanOrEqual(0);
-    // The switcher sits directly under the chrome bar (the drag region + app icon
-    // live in `App`, ABOVE this `aside`), so it is the FIRST thing in the sidebar.
+    expect(targetIndex).toBeGreaterThanOrEqual(0);
+    // The mode switcher sits first at the top; the target switcher sits last at the bottom.
     expect(switcherIndex).toBe(0);
     expect(switcherIndex).toBeLessThan(bodyIndex);
+    expect(targetIndex).toBe(kids.length - 1);
+    expect(bodyIndex).toBeLessThan(targetIndex);
   });
 
   it("keeps the switcher OUTSIDE the scroller, so it can never scroll away", () => {

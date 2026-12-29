@@ -26,7 +26,8 @@ use crate::harness::provider::{ChatMessage, ChatRole, MessageContent, Usage};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Compactor {
     config: CompactionConfig,
-    context_window: u32,
+    pub(crate) context_window: u32,
+    pub(crate) max_output_tokens: Option<u32>,
     context_tokens: u64,
     /// The context as the provider last reported it (`input + output`).
     usage_base: u64,
@@ -46,6 +47,7 @@ impl Compactor {
         Self {
             config,
             context_window,
+            max_output_tokens: None,
             context_tokens: 0,
             usage_base: 0,
             usage_watermark: 0,
@@ -118,15 +120,10 @@ impl Compactor {
         self.context_tokens = self.usage_base;
     }
 
-    /// Compaction is due: `context_tokens > context_window -
-    /// reserve_tokens` (a disabled config is never due).
+    /// Compaction is due: `context_tokens > context_window - max(reserve_tokens,
+    /// min(max_output_tokens, context_window) / 2)` (a disabled config is never due).
     pub fn should_compact(&self) -> bool {
-        if !self.config.enabled {
-            return false;
-        }
-        let threshold =
-            u64::from(self.context_window).saturating_sub(u64::from(self.config.reserve_tokens));
-        self.context_tokens > threshold
+        self.should_auto_compact()
     }
 
     /// The keep-recent budget THIS model's window can afford: the configured
@@ -574,9 +571,7 @@ pub async fn run_compaction(
 /// to the Summary input budget gains the extra "this is not the whole story"
 /// line, so `dropped == 0` leaves the prompt byte-identical.
 fn summary_system_prompt(instructions: Option<&str>, dropped: usize) -> String {
-    let base = "Summarize these messages concisely, preserving decisions, \
-                file paths, and open tasks. Respond with the summary only."
-        .to_string();
+    let base = super::compact_policy::SUMMARY_SYSTEM_BASE.to_string();
     let mut prompt = match instructions {
         Some(s) if !s.trim().is_empty() => {
             format!("{base}\nAdditional instructions for this summary: {s}")
@@ -874,7 +869,7 @@ mod tests {
 
     /// The summary system prompt, byte for byte (`/compact <args>` APPENDS a
     /// line to it — the base text must never move).
-    const SUMMARY_SYSTEM: &str = "Summarize these messages concisely, preserving decisions, file paths, and open tasks. Respond with the summary only.";
+    const SUMMARY_SYSTEM: &str = super::super::compact_policy::SUMMARY_SYSTEM_BASE;
 
     /// A `Provider` that records the SYSTEM message of every request (the
     /// observation point for the `/compact` extra instruction line).

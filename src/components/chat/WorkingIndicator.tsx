@@ -107,6 +107,7 @@ export function WorkingIndicator({
   compacting,
   spinnerStyle,
   quip,
+  className,
 }: {
   agentState: "working" | "idle" | "blocked" | undefined;
   workingOrInTurn: boolean;
@@ -114,6 +115,7 @@ export function WorkingIndicator({
   compacting?: string;
   spinnerStyle: BrailleLoaderVariant;
   quip: string;
+  className?: string;
 }) {
   // The render gate. It appears while the agent works or waits for input; the
   // message stream scrolls above it, unchanged by any of this. `blocked` takes
@@ -131,7 +133,11 @@ export function WorkingIndicator({
   }
   return (
     <div
-      className={cn("flex flex-1 items-center gap-2", MIN_INDICATOR_WIDTH_CLASS)}
+      className={cn(
+        "flex flex-1 items-center gap-2",
+        MIN_INDICATOR_WIDTH_CLASS,
+        className,
+      )}
       data-testid="working-indicator"
     >
       {agentState === "blocked" ? (

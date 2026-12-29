@@ -71,8 +71,8 @@ beforeEach(() => {
   });
 });
 
-describe("SpacesList nested subagent rows", () => {
-  it("nests active subagents underneath their parent session, hides finished ones, and selects on click", () => {
+describe("SpacesList subagent rows", () => {
+  it("does not render nested subagent rows beneath parent sessions", () => {
     useSubagents.getState().addSession({
       sessionId: "sub-rev",
       parentSessionId: "main1",
@@ -88,35 +88,12 @@ describe("SpacesList nested subagent rows", () => {
       status: "completed",
     });
 
-    const onReturnToWorkspace = vi.fn();
-    render(<SpacesList onReturnToWorkspace={onReturnToWorkspace} />);
-
-    const childrenBox = screen.getByTestId("subagent-children-main1");
-    expect(childrenBox.textContent).toContain("reviewer");
-    expect(childrenBox.textContent).not.toContain("researcher");
-    expect(childrenBox.className).not.toContain("border-l");
-
-    fireEvent.click(screen.getByRole("button", { name: "reviewer" }));
-    expect(useSubagentSelection.getState().selectedSessionId).toBe("sub-rev");
-    expect(onReturnToWorkspace).toHaveBeenCalled();
-
-    // Clicking the parent session returns to the parent's main chat.
-    fireEvent.click(screen.getByText("Build Feature"));
-    expect(useSubagentSelection.getState().selectedSessionId).toBeNull();
-  });
-
-  it("stops a running subagent from its sidebar hover Stop button", () => {
-    useSubagents.getState().addSession({
-      sessionId: "sub-rev",
-      parentSessionId: "main1",
-      agentName: "reviewer",
-      task: "Review the PR",
-      status: "running",
-    });
-
     render(<SpacesList />);
-    fireEvent.click(screen.getByRole("button", { name: "Stop reviewer" }));
-    expect(cancelSession).toHaveBeenCalledWith("sub-rev");
+
+    expect(screen.queryByTestId("subagent-children-main1")).toBeNull();
+    expect(screen.queryByTestId("subagent-sidebar-row")).toBeNull();
+    expect(screen.queryByRole("button", { name: "reviewer" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "researcher" })).toBeNull();
   });
 });
 

@@ -647,6 +647,9 @@ const TAURI_PUBLIC_API = [
   "providerLoginPasteToken",
   "providerLoginSsoChooseTeam",
   "providerLoginSsoPoll",
+  "AttachedFileInfo",
+  "AttachedFileKind",
+  "inspectAttachedFile",
   "readClipboardImage",
   "readFileBytes",
   // (issue #179) The remaining five Stage/strict wrappers; `createStage`,
@@ -1029,6 +1032,7 @@ const TAURI_RUNTIME_API = [
   "providerLoginSsoChooseTeam",
   "providerLoginSsoPoll",
   "moveTask",
+  "inspectAttachedFile",
   "readClipboardImage",
   "readFileBytes",
   // (issue #179) The remaining five Stage/strict runtime wrappers; `createStage`,
@@ -1914,12 +1918,14 @@ describe("the scanner actually reads the tree", () => {
     // And 111 -> 112 for `src/store/remoteTargetIsolation.test.ts`, which mocks the barrel with `vi.importActual`.
     // And 112 -> 114 for the two new worktree dialog suites, which mock the
     // barrel to pin creation/relocation and Remote refusal.
-    expect(mockers).toHaveLength(114);
+    // And 114 -> 115 for `ChatStream.fileAttachments.test.tsx`, which mocks the
+    // barrel to test smart all-file attachments end-to-end.
+    expect(mockers).toHaveLength(115);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(110);
+    ).toBe(111);
   });
 });
 

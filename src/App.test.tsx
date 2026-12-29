@@ -2021,38 +2021,27 @@ describe("App (a failed ⌘N says why on the SETTINGS page)", () => {
   beforeEach(clearStores);
   afterEach(clearStores);
 
-  it("a rejected start from the Settings page names the command's message on screen", async () => {
-    // One Space row at boot, so `setSpaces` lands `activeSpacePath` on it and
-    // the chord takes the START path rather than the dialog path.
+  it("⌘N from the Settings page opens the New Session view, and a failed start still names the message on Settings", async () => {
     vi.mocked(listSpaces).mockResolvedValueOnce([
       { path: "/tmp/alpha", createdAt: 0, lastOpenedAt: 1, trusted: false },
     ]);
-    // `Once`, so the factory's resolved value stands for every other test in
-    // this file (there is no file-scope `clearAllMocks` here).
     vi.mocked(startSession).mockRejectedValueOnce("no such folder");
     render(<App />);
     await act(async () => {
       await Promise.resolve();
     });
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    // `SettingsSidebar` replaces `SpacesList` inside `LeftSidebarShell`, so the
-    // root banner is the one surface speaking the failure on Settings.
     expect(screen.queryByText("Sessions")).toBeNull();
-    fireEvent.keyDown(document.body, { key: "n", metaKey: true });
     await act(async () => {
-      await Promise.resolve();
+      await useSessions.getState().startSessionInActiveSpace();
     });
-    // The store recorded it (the mechanism), and — the assertion that used to
-    // fail — the user can READ it while the Settings page is up.
     expect(useSessions.getState().newSessionError).toBe("no such folder");
-    // `getByTestId` rather than `getByRole("alert")`: the workspace's own
-    // surfaces can carry live regions too, and this asserts WHICH node speaks.
     const banner = screen.getByTestId("new-session-error");
     expect(banner.getAttribute("role")).toBe("alert");
     expect(banner.textContent).toContain("no such folder");
-    // No dialog opened: a Space was selected, so this was a start, not a routing
-    // to the Open Space dialog.
     expect(getNewSpaceDialogOpen()).toBe(false);
+    fireEvent.keyDown(document.body, { key: "n", metaKey: true });
+    expect(screen.getByTestId("scratchpad-workspace")).toBeTruthy();
   });
 
   it("the same failure is visible back in the WORKSPACE too (one surface, both views)", async () => {
@@ -2064,9 +2053,8 @@ describe("App (a failed ⌘N says why on the SETTINGS page)", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    fireEvent.keyDown(document.body, { key: "n", metaKey: true });
     await act(async () => {
-      await Promise.resolve();
+      await useSessions.getState().startSessionInActiveSpace();
     });
     expect(screen.getByTestId("new-session-error").textContent).toContain(
       "the harness could not start",

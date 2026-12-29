@@ -11,6 +11,7 @@ pub mod fixtures;
 pub mod http;
 pub mod manager;
 pub mod oauth;
+mod oauth_negotiate;
 pub mod rpc;
 pub mod stdio;
 pub mod tool;
