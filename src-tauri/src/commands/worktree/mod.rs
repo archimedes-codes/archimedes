@@ -497,7 +497,9 @@ mod tests {
         assert!(result.outside_space);
         assert_eq!(result.session_id, "s1");
         assert_eq!(result.branch, "feature/one");
-        assert!(cwd.starts_with(data.join("worktrees")));
+        let expected_root =
+            std::fs::canonicalize(data.join("worktrees")).expect("canonical worktree root");
+        assert!(cwd.starts_with(expected_root));
         assert_eq!(
             run_git(&cwd, &["branch", "--show-current"]).unwrap().trim(),
             "feature/one"
