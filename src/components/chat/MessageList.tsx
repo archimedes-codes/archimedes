@@ -107,6 +107,7 @@ export interface MessageListProps {
    * `openSession` is what makes it mount.
    */
   focusRequest?: AttentionFocusRequest | null;
+  compacting?: string;
   onResendUserMessage?: (message: UserMessage) => void;
   onEditUserMessage?: (message: UserMessage) => void;
   userActionsDisabled?: boolean;
@@ -908,6 +909,7 @@ const MessageList = memo(function MessageList({
   onStartReached,
   emptyStateAnimation = "off",
   focusRequest = null,
+  compacting,
   onResendUserMessage,
   onEditUserMessage,
   userActionsDisabled,
@@ -997,7 +999,9 @@ const MessageList = memo(function MessageList({
       activeSessionId={activeSessionId}
       generation={generation}
       inTurn={inTurn}
-      indicatorVisible={workingOrInTurn || agentState === "blocked"}
+      indicatorVisible={
+        workingOrInTurn || agentState === "blocked" || compacting !== undefined
+      }
       askRequests={askRequests}
       prompts={prompts}
       stackedAskRequests={stackedAskRequests}

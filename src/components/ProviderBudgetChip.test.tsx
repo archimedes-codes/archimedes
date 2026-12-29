@@ -54,7 +54,13 @@ describe("ProviderBudgetChip", () => {
     ];
     vi.mocked(getProviderBudget).mockResolvedValue(payload);
 
-    render(<ProviderBudgetChip providerId="litellm" providerName="LiteLLM" />);
+    const { rerender } = render(
+      <ProviderBudgetChip
+        providerId="litellm"
+        providerName="LiteLLM"
+        refreshTrigger={100}
+      />,
+    );
 
     const value = await screen.findByTestId("provider-budget");
     expect(value.textContent).toBe("61%");
@@ -64,6 +70,17 @@ describe("ProviderBudgetChip", () => {
     await waitFor(() =>
       expect(getProviderBudget).toHaveBeenCalledWith("litellm"),
     );
+
+    // Subsequent token updates must go back to cached reads (no sticky force refresh).
+    rerender(
+      <ProviderBudgetChip
+        providerId="litellm"
+        providerName="LiteLLM"
+        refreshTrigger={200}
+      />,
+    );
+    await waitFor(() => expect(getProviderBudget).toHaveBeenCalledTimes(3));
+    expect(vi.mocked(getProviderBudget).mock.calls[2]).toEqual([undefined]);
   });
 
   it("shows dollar spend when maxBudget is unlimited", async () => {

@@ -55,13 +55,16 @@ describe("resolveViewedSessionId", () => {
     ).toBeNull();
   });
 
-  it("returns the active chat or chat-scratchpad session in chat mode", () => {
+  it("returns the active chat or chat-scratchpad session in chat mode, and null when Settings hides it", () => {
     expect(resolveViewedSessionId(baseCtx({ appMode: "chat" }))).toBe("chat-1");
     expect(
       resolveViewedSessionId(
         baseCtx({ appMode: "chat", chatScratchpadOpen: true }),
       ),
     ).toBe("chat-sp");
+    expect(
+      resolveViewedSessionId(baseCtx({ appMode: "chat", view: "settings" })),
+    ).toBeNull();
   });
 });
 

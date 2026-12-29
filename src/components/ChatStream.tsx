@@ -960,6 +960,7 @@ export default function ChatStream() {
         hasPendingRequest={hasPendingRequest}
         workingOrInTurn={workingOrInTurn}
         agentState={agentState}
+        compacting={compacting}
         turnDiffs={turnDiffs}
         stopReason={stopReason}
         hasMore={hasMore}

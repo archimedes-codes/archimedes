@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Gauge } from "lucide-react";
 import {
   getProviderBudget,
@@ -40,6 +40,7 @@ export function ProviderBudgetChip({
     undefined,
   );
   const [forceRefreshNonce, setForceRefreshNonce] = useState(0);
+  const pendingForceRef = useRef(false);
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
@@ -51,11 +52,13 @@ export function ProviderBudgetChip({
 
   useEffect(() => {
     if (!providerId) {
+      pendingForceRef.current = false;
       setRows(undefined);
       return;
     }
     let cancelled = false;
-    const forceArg = forceRefreshNonce > 0 ? providerId : undefined;
+    const forceArg = pendingForceRef.current ? providerId : undefined;
+    pendingForceRef.current = false;
     void getProviderBudget(forceArg)
       .then((all) => {
         if (cancelled) return;
@@ -99,7 +102,10 @@ export function ProviderBudgetChip({
             type="button"
             data-testid="provider-budget-bar"
             aria-label={ariaLabel}
-            onClick={() => setForceRefreshNonce((n) => n + 1)}
+            onClick={() => {
+              pendingForceRef.current = true;
+              setForceRefreshNonce((n) => n + 1);
+            }}
             className={cn(
               "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full px-1.5 py-1 text-left",
               triggerClassName,

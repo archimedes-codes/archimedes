@@ -401,6 +401,7 @@ export default function ChatWorkspace() {
                 hasPendingRequest={hasPendingRequest}
                 workingOrInTurn={workingOrInTurn}
                 agentState={agentState}
+                compacting={compacting}
                 turnDiffs={turnDiffs}
                 stopReason={stopReason}
                 hasMore={hasMore}

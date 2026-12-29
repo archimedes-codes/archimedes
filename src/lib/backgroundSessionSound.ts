@@ -21,7 +21,7 @@ export interface ViewedSessionContext {
 export function resolveViewedSessionId(
   ctx: ViewedSessionContext,
 ): string | null {
-  if (ctx.onboardingOpen) return null;
+  if (ctx.onboardingOpen || ctx.view === "settings") return null;
   if (ctx.appMode === "chat") {
     return ctx.chatScratchpadOpen
       ? ctx.chatScratchpadSessionId

@@ -1927,12 +1927,14 @@ describe("the scanner actually reads the tree", () => {
     // The spread count stays at 112 because these three use the factory's
     // `importOriginal` callback parameter rather than the literal `vi.importActual`
     // expression scanned by this assertion.
-    expect(mockers).toHaveLength(119);
+    // And 119 -> 121 (spread 112 -> 114) for `ProviderBudgetChip.test.tsx` and
+    // `useAttentionAlert.backgroundSound.test.tsx`, both spreading `vi.importActual`.
+    expect(mockers).toHaveLength(121);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(112);
+    ).toBe(114);
   });
 });
 

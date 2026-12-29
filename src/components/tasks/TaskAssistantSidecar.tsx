@@ -64,6 +64,7 @@ import {
 } from "../FloatingAssistantShell";
 import ComposerRow from "../chat/ComposerRow";
 import { WorkingIndicator } from "../chat/WorkingIndicator";
+import { cn } from "../lib/utils";
 import { IpcErrorLine, MARKER_ONLY_REFUSED_NOTHING_STAGED } from "../IpcErrorLine";
 import { TranscriptUnitList } from "../chat/TranscriptUnitList";
 import { MutedCaption } from "../MutedCaption";
@@ -738,11 +739,11 @@ export default function TaskAssistantSidecar({
               </div>
             ) : (
               <div
-                className={
-                  isInTurn || status === "waiting" || status === "running"
-                    ? "flex flex-col gap-3 pb-12"
-                    : "flex flex-col gap-3"
-                }
+                className={cn(
+                  "flex flex-col gap-3",
+                  (isInTurn || status === "waiting" || status === "running") &&
+                    "pb-12",
+                )}
               >
                 <TranscriptUnitList
                   units={units}

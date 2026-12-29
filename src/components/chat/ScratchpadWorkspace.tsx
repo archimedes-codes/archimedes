@@ -613,6 +613,7 @@ export default function ScratchpadWorkspace({
                 hasPendingRequest={hasPendingRequest}
                 workingOrInTurn={workingOrInTurn}
                 agentState={agentState}
+                compacting={compacting}
                 turnDiffs={turnDiffs}
                 stopReason={stopReason}
                 hasMore={false}

@@ -1,4 +1,5 @@
 import PermissionPrompt from "../PermissionPrompt";
+import { cn } from "../lib/utils";
 import AskQuestionCard from "../AskQuestionCard";
 import FileSummaryCard from "../FileSummaryCard";
 import { InlineGateRow } from "../InlineGateRow";
@@ -39,14 +40,13 @@ export function VirtuosoFooterWrapper({
 }) {
   if (!context) return null;
   const isEmpty = transcriptFooterIsEmpty(context);
-  const bottomPad = context.indicatorVisible ? "pb-14" : "pb-4";
   return (
     <div
-      className={
-        isEmpty
-          ? `px-4 ${bottomPad}`
-          : `px-4 ${bottomPad} pt-3 flex flex-col gap-3`
-      }
+      className={cn(
+        "px-4",
+        context.indicatorVisible ? "pb-14" : "pb-4",
+        !isEmpty && "pt-3 flex flex-col gap-3",
+      )}
     >
       <TranscriptFooter
         activeSessionId={context.activeSessionId}
