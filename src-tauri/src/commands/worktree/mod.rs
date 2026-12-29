@@ -3,6 +3,14 @@
 //! This command changes no session row. It answers with a directory; the
 //! renderer must explicitly approve entering it through the existing
 //! execution-directory relocation command.
+//!
+//! The production unit is split by subject: this module owns repository
+//! inspection, validation and the Tauri command; `create.rs` owns creating and
+//! safely reusing a worktree.
+
+mod create;
+
+use create::create_or_reuse;
 
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -27,31 +35,31 @@ pub struct SessionWorktreeResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct WorktreeEntry {
-    path: PathBuf,
-    branch: Option<String>,
-    detached: bool,
+pub(crate) struct WorktreeEntry {
+    pub(crate) path: PathBuf,
+    pub(crate) branch: Option<String>,
+    pub(crate) detached: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Repository {
-    root: PathBuf,
-    common_git_dir: PathBuf,
-    head_branch: Option<String>,
-    worktrees: Vec<WorktreeEntry>,
+pub(crate) struct Repository {
+    pub(crate) root: PathBuf,
+    pub(crate) common_git_dir: PathBuf,
+    pub(crate) head_branch: Option<String>,
+    pub(crate) worktrees: Vec<WorktreeEntry>,
 }
 
-fn command_error(message: impl Into<String>) -> SessionError {
+pub(crate) fn command_error(message: impl Into<String>) -> SessionError {
     SessionError::Command {
         error: message.into(),
     }
 }
 
-fn io_error(error: impl std::fmt::Display) -> SessionError {
+pub(crate) fn io_error(error: impl std::fmt::Display) -> SessionError {
     SessionError::Io(error.to_string())
 }
 
-fn run_git(dir: &Path, args: &[&str]) -> Result<String, SessionError> {
+pub(crate) fn run_git(dir: &Path, args: &[&str]) -> Result<String, SessionError> {
     let output = crate::agent::childproc::command_std("git")
         .args(args)
         .current_dir(dir)
@@ -115,7 +123,7 @@ fn parse_worktrees(output: &str) -> Vec<WorktreeEntry> {
     entries
 }
 
-fn repository_at(identity: &Path) -> Result<Repository, SessionError> {
+pub(crate) fn repository_at(identity: &Path) -> Result<Repository, SessionError> {
     let revision = run_git(
         identity,
         &[
@@ -151,7 +159,7 @@ fn repository_at(identity: &Path) -> Result<Repository, SessionError> {
     })
 }
 
-fn valid_portable_component(value: &str, label: &str) -> Result<String, SessionError> {
+pub(crate) fn valid_portable_component(value: &str, label: &str) -> Result<String, SessionError> {
     if value.is_empty()
         || value == "."
         || value == ".."
@@ -182,7 +190,7 @@ fn valid_portable_component(value: &str, label: &str) -> Result<String, SessionE
     Ok(value.to_string())
 }
 
-fn validate_branch(branch: &str) -> Result<(), SessionError> {
+pub(crate) fn validate_branch(branch: &str) -> Result<(), SessionError> {
     if branch.starts_with('-') || branch == "HEAD" || branch.starts_with("refs/") {
         return Err(command_error("branch must be a short local branch name"));
     }
@@ -225,7 +233,7 @@ fn worktree_root(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("worktrees")
 }
 
-fn ensure_worktree_root(root: &Path) -> Result<PathBuf, SessionError> {
+pub(crate) fn ensure_worktree_root(root: &Path) -> Result<PathBuf, SessionError> {
     std::fs::create_dir_all(root).map_err(io_error)?;
     let canonical = std::fs::canonicalize(root).map_err(io_error)?;
     if !canonical.is_dir() {
@@ -234,7 +242,7 @@ fn ensure_worktree_root(root: &Path) -> Result<PathBuf, SessionError> {
     Ok(canonical)
 }
 
-fn destination_for(
+pub(crate) fn destination_for(
     repository: &Repository,
     root: &Path,
     name: &str,
@@ -265,138 +273,12 @@ fn destination_for(
     Ok(destination)
 }
 
-fn canonical_existing(path: &Path) -> Result<PathBuf, SessionError> {
+pub(crate) fn canonical_existing(path: &Path) -> Result<PathBuf, SessionError> {
     let canonical = std::fs::canonicalize(path).map_err(io_error)?;
     if !canonical.is_dir() {
         return Err(command_error("the worktree path is not a directory"));
     }
     Ok(canonical)
-}
-
-fn create_or_reuse(
-    session_id: &str,
-    identity: &Path,
-    name: &str,
-    branch: &str,
-    app_data_dir: &Path,
-) -> Result<SessionWorktreeResult, SessionError> {
-    let name = valid_portable_component(name, "worktree name")?;
-    validate_branch(branch)?;
-    let identity = canonical_existing(identity)?;
-    let repository = repository_at(&identity)?;
-    if repository.head_branch.is_none() {
-        return Err(command_error(
-            "the identity repository has a detached HEAD; refusing worktree creation or reuse",
-        ));
-    }
-    let root = ensure_worktree_root(&worktree_root(app_data_dir))?;
-    let destination = destination_for(&repository, &root, &name)?;
-    if destination.symlink_metadata().is_ok() {
-        let metadata = destination.symlink_metadata().map_err(io_error)?;
-        if metadata.file_type().is_symlink() {
-            return Err(command_error(
-                "a symlink cannot be reused as a worktree destination",
-            ));
-        }
-        let cwd = canonical_existing(&destination)?;
-        let entry = repository
-            .worktrees
-            .iter()
-            .find(|entry| {
-                std::fs::canonicalize(&entry.path)
-                    .map(|path| path == cwd)
-                    .unwrap_or(false)
-            })
-            .ok_or_else(|| {
-                command_error("a non-worktree path already exists at the requested destination")
-            })?;
-        let reused = repository_at(&cwd)?;
-        if reused.common_git_dir != repository.common_git_dir {
-            return Err(command_error(
-                "the requested worktree belongs to a different repository",
-            ));
-        }
-        if entry.detached || entry.branch.as_deref() != Some(branch) {
-            return Err(command_error(
-                "the requested worktree path is detached or uses a different branch",
-            ));
-        }
-        if reused.head_branch.as_deref() != Some(branch) {
-            return Err(command_error(
-                "the requested worktree is not on the requested branch",
-            ));
-        }
-        let outside_space = !cwd.starts_with(&identity);
-        return Ok(SessionWorktreeResult {
-            session_id: session_id.to_string(),
-            cwd: cwd.to_string_lossy().into_owned(),
-            branch: branch.to_string(),
-            created: false,
-            outside_space,
-        });
-    }
-
-    if let Some(entry) = repository
-        .worktrees
-        .iter()
-        .find(|entry| entry.branch.as_deref() == Some(branch))
-    {
-        return Err(command_error(format!(
-            "branch {branch} is already checked out at {}",
-            entry.path.display()
-        )));
-    }
-    if repository.head_branch.is_none() {
-        return Err(command_error(
-            "the identity repository has a detached HEAD; refusing worktree creation",
-        ));
-    }
-
-    let branch_exists = run_git(
-        &repository.root,
-        &[
-            "show-ref",
-            "--verify",
-            "--quiet",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
-    .is_ok();
-    let mut args = vec!["worktree", "add"];
-    let destination_string = destination.to_string_lossy().into_owned();
-    if branch_exists {
-        args.push(&destination_string);
-        args.push(branch);
-    } else {
-        args.extend(["-b", branch, &destination_string]);
-    }
-    run_git(&repository.root, &args)?;
-
-    let cwd = canonical_existing(&destination)?;
-    if !cwd.starts_with(&root) {
-        return Err(command_error(
-            "Git created the worktree outside the approved root",
-        ));
-    }
-    let actual = repository_at(&cwd)?;
-    if actual.common_git_dir != repository.common_git_dir {
-        return Err(command_error(
-            "the created worktree belongs to a different repository",
-        ));
-    }
-    if actual.head_branch.as_deref() != Some(branch) {
-        return Err(command_error(
-            "the created worktree is not on the requested branch",
-        ));
-    }
-    let outside_space = !cwd.starts_with(&identity);
-    Ok(SessionWorktreeResult {
-        session_id: session_id.to_string(),
-        cwd: cwd.to_string_lossy().into_owned(),
-        branch: branch.to_string(),
-        created: true,
-        outside_space,
-    })
 }
 
 fn ordinary_session(db: &Db, session_id: &str) -> Result<PathBuf, SessionError> {
