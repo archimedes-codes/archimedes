@@ -93,6 +93,46 @@ fn git_path(dir: &Path, raw: &str) -> PathBuf {
     })
 }
 
+/// Spell a canonical path the way Git for Windows expects a CLI pathname.
+///
+/// `std::fs::canonicalize` returns `\\?\C:\...` (or `\\?\UNC\...`) on Windows.
+/// Those verbatim paths are valid to Rust's filesystem APIs but Git for
+/// Windows rejects them with `Invalid argument`. Keep the canonical `PathBuf`
+/// for containment and reuse checks, and simplify only the string handed to
+/// Git. Tauri's pinned `dunce` dependency already implements this conversion,
+/// including its reserved-name and path-length safety checks; on other
+/// platforms it is a no-op.
+pub(crate) fn git_cli_path(path: &Path) -> String {
+    #[cfg(windows)]
+    let simplified = dunce::simplified(path);
+    #[cfg(not(windows))]
+    let simplified = path;
+    #[cfg(all(not(windows), test))]
+    let simplified = verbatim_disk_path(path).unwrap_or(simplified);
+    simplified.to_string_lossy().into_owned()
+}
+
+/// `dunce::simplified` is intentionally a no-op off Windows, including in its
+/// own unit tests. Apply the same verbatim-disk conversion there so the Git
+/// argument contract is testable on every development host. Non-Windows paths
+/// and verbatim UNC paths are returned unchanged.
+#[cfg(all(not(windows), test))]
+fn verbatim_disk_path(path: &Path) -> Option<&Path> {
+    // `Path::components` does not recognize Windows prefixes on a non-Windows
+    // host, so inspect the literal spelling instead of relying on `Prefix`.
+    let raw = path.to_str()?;
+    let rest = raw.strip_prefix(r"\\?\")?;
+    if rest.len() >= 3
+        && rest.as_bytes()[0].is_ascii_alphabetic()
+        && rest.as_bytes()[1] == b':'
+        && rest.as_bytes()[2] == b'\\'
+    {
+        Some(Path::new(rest))
+    } else {
+        None
+    }
+}
+
 fn parse_worktrees(output: &str) -> Vec<WorktreeEntry> {
     let mut entries: Vec<WorktreeEntry> = Vec::new();
     let mut current: Option<WorktreeEntry> = None;
@@ -428,6 +468,23 @@ mod tests {
                 "outsideSpace": true
             })
         );
+    }
+
+    #[test]
+    fn git_cli_path_removes_only_the_windows_verbatim_disk_prefix() {
+        assert_eq!(
+            git_cli_path(Path::new(r"\\?\C:\Users\runner\worktree")),
+            r"C:\Users\runner\worktree"
+        );
+        assert_eq!(
+            git_cli_path(Path::new(r"C:\Users\runner\worktree")),
+            r"C:\Users\runner\worktree"
+        );
+        assert_eq!(
+            git_cli_path(Path::new(r"\\?\UNC\server\share\worktree")),
+            r"\\?\UNC\server\share\worktree"
+        );
+        assert_eq!(git_cli_path(Path::new("/tmp/worktree")), "/tmp/worktree");
     }
 
     #[test]

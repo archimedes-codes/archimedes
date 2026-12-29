@@ -8,8 +8,8 @@ use std::path::Path;
 use crate::agent::SessionError;
 
 use super::{
-    canonical_existing, command_error, destination_for, ensure_worktree_root, io_error,
-    repository_at, run_git, valid_portable_component, validate_branch, worktree_root,
+    canonical_existing, command_error, destination_for, ensure_worktree_root, git_cli_path,
+    io_error, repository_at, run_git, valid_portable_component, validate_branch, worktree_root,
     SessionWorktreeResult,
 };
 
@@ -103,7 +103,12 @@ pub(crate) fn create_or_reuse(
     )
     .is_ok();
     let mut args = vec!["worktree", "add"];
-    let destination_string = destination.to_string_lossy().into_owned();
+    // `destination_for` deliberately returns the canonical path for the
+    // containment and reuse checks below. On Windows that is a verbatim
+    // `\\?\` path, which Git for Windows rejects as a CLI pathname. Pass Git
+    // the ordinary spelling while retaining the canonical path for all local
+    // validation and for the returned `cwd`.
+    let destination_string = git_cli_path(&destination);
     if branch_exists {
         args.push(&destination_string);
         args.push(branch);

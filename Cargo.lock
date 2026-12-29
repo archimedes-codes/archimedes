@@ -217,6 +217,7 @@ dependencies = [
  "ddgs",
  "dirs 6.0.0",
  "dom_query",
+ "dunce",
  "futures-util",
  "gtk",
  "ignore",
