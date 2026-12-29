@@ -621,21 +621,21 @@ fn recorded_permission_responses(directory: &std::path::Path) -> Vec<serde_json:
 use self::router::{remote_route_cases, send_route_case};
 
 #[cfg(test)]
-#[path = "tests/auth.rs"]
+#[path = "auth.rs"]
 mod auth_tests;
 #[cfg(test)]
-#[path = "tests/permission.rs"]
+#[path = "permission.rs"]
 mod permission_tests;
 #[cfg(test)]
-#[path = "tests/router.rs"]
+#[path = "router.rs"]
 mod router;
 
 #[cfg(test)]
-#[path = "tests/acp.rs"]
+#[path = "acp.rs"]
 mod acp_tests;
 #[cfg(test)]
-#[path = "tests/execution_facade.rs"]
+#[path = "execution_facade.rs"]
 mod execution_facade_tests;
 #[cfg(test)]
-#[path = "tests/execution.rs"]
+#[path = "execution.rs"]
 mod execution_tests;

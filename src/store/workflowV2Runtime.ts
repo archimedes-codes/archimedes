@@ -9,10 +9,66 @@ import {
 } from "../lib/tauri";
 import type { TaskLaunchDestination } from "../lib/taskPrompt";
 import type { TaskLaunchOutcome } from "./taskLaunch";
+import { describeIpcError } from "../lib/ipcError";
 import { ARCHIVE_STAGE_SLUG } from "../lib/archiveStage";
 import { LOOP_STOP_REASON_STOPPED } from "../lib/loopStopReason";
 import { liveSessionsInSpace, useSessions } from "./sessions";
 import { useWorkflowGraph } from "./workflowGraph";
+import {
+  currentTargetGeneration,
+  currentTargetIdentity,
+  currentTargetOperation,
+  isCurrentTargetGeneration,
+  isCurrentTargetOperation,
+  subscribeTargetIdentity,
+} from "./targetGeneration";
+
+interface PendingPickRelease {
+  identity: string;
+  runId: string;
+  taskId: string;
+}
+
+const pendingPickReleases = new Map<string, PendingPickRelease>();
+
+function releasePickOnOwningTarget(
+  identity: string,
+  runId: string,
+  taskId: string,
+): void {
+  const key = `${identity}\0${runId}\0${taskId}`;
+  if (identity === currentTargetIdentity()) {
+    void releaseWorkflowLoopPick(runId, taskId).catch(() => {});
+    return;
+  }
+  pendingPickReleases.set(key, { identity, runId, taskId });
+}
+
+/** Release reservations only while the target that owns them is active. */
+function flushPendingPickReleases(identity: string): void {
+  for (const [key, pending] of pendingPickReleases) {
+    if (pending.identity !== identity) continue;
+    pendingPickReleases.delete(key);
+    void releaseWorkflowLoopPick(pending.runId, pending.taskId).catch(() => {});
+  }
+}
+
+subscribeTargetIdentity(flushPendingPickReleases);
+
+/** Test-only reset for the module-level cleanup registry. */
+export function resetWorkflowV2RuntimeForTests(): void {
+  pendingPickReleases.clear();
+}
+
+export type PulledTaskLauncher = (
+  spacePath: string,
+  task: TaskRow,
+  destination: TaskLaunchDestination,
+  catalogs: {
+    skills: Awaited<ReturnType<typeof listSkills>>;
+    agents: Awaited<ReturnType<typeof listAgentDefinitionsForSpace>>;
+  },
+) => Promise<TaskLaunchOutcome>;
 
 export function handoffInstructionsFor(fromStage: string, toStage: string): string {
   return (
@@ -112,6 +168,7 @@ export async function reportLoopFailureIfActive(params: {
   originTaskId?: string | null;
 }): Promise<void> {
   const { spacePath, actionId = null, originTaskId = null } = params;
+  const generation = currentTargetGeneration();
   try {
     const active = useWorkflowGraph.getState().graphBySpace[spacePath]?.activeLoop;
     await recordWorkflowLoopFailure(
@@ -120,7 +177,9 @@ export async function reportLoopFailureIfActive(params: {
       actionId ?? active?.actionId ?? null,
       originTaskId,
     );
-    void useWorkflowGraph.getState().load(spacePath);
+    if (isCurrentTargetGeneration(generation)) {
+      void useWorkflowGraph.getState().load(spacePath);
+    }
   } catch {
     // Best-effort: never disrupt turn settle reporting.
   }
@@ -134,15 +193,7 @@ export async function runFollowUpPullNext(params: {
    *  ceiling is judged against. `null` when the caller has no card. */
   originTaskId?: string | null;
   costDeltaUsd?: number | null;
-  launchPulledTask: (
-    spacePath: string,
-    task: TaskRow,
-    destination: TaskLaunchDestination,
-    catalogs: {
-      skills: Awaited<ReturnType<typeof listSkills>>;
-      agents: Awaited<ReturnType<typeof listAgentDefinitionsForSpace>>;
-    },
-  ) => Promise<TaskLaunchOutcome>;
+  launchPulledTask: PulledTaskLauncher;
 }): Promise<void> {
   const {
     spacePath,
@@ -152,6 +203,11 @@ export async function runFollowUpPullNext(params: {
     costDeltaUsd,
     launchPulledTask,
   } = params;
+  const generation = currentTargetGeneration();
+  const operation = currentTargetOperation();
+  const identity = currentTargetIdentity();
+  let runId: string | null = null;
+  let pickedTaskId: string | null = null;
   try {
     // EVERY LIVE SESSION IN THE SPACE, and not only the ones with a turn in progress.
     // The queue policy already excludes a Task that has ANY live Session, and this list is
@@ -173,6 +229,17 @@ export async function runFollowUpPullNext(params: {
       costDeltaUsd: costDeltaUsd ?? null,
       runningSessionIds,
     });
+    runId = verdict.loopRun?.id ?? null;
+    pickedTaskId = verdict.task?.id ?? null;
+    if (
+      !isCurrentTargetGeneration(generation) ||
+      !isCurrentTargetOperation(operation)
+    ) {
+      if (verdict.pull && runId && pickedTaskId) {
+        releasePickOnOwningTarget(identity, runId, pickedTaskId);
+      }
+      return;
+    }
 
     void useWorkflowGraph.getState().load(spacePath);
     // THE RUN IS RE-CHECKED BEFORE THE LAUNCH, and the window is the two catalog reads
@@ -185,7 +252,6 @@ export async function runFollowUpPullNext(params: {
     // The check is the graph slice the refresh above just wrote, and it is deliberately
     // cheap: one selector read, no IPC. A run that is no longer open, or is no longer THIS
     // action's, releases the Task's reservation and stops.
-    const runId = verdict.loopRun?.id ?? null;
     const stillOpen =
       useWorkflowGraph.getState().graphBySpace[spacePath]?.activeLoop ?? null;
     if (
@@ -193,8 +259,8 @@ export async function runFollowUpPullNext(params: {
       (runId !== null && stillOpen.id !== runId) ||
       stillOpen.actionId !== actionId
     ) {
-      if (runId !== null && verdict.task) {
-        void releaseWorkflowLoopPick(runId, verdict.task.id).catch(() => {});
+      if (runId !== null && pickedTaskId) {
+        releasePickOnOwningTarget(identity, runId, pickedTaskId);
       }
       return;
     }
@@ -212,6 +278,15 @@ export async function runFollowUpPullNext(params: {
       listSkills(spacePath),
       listAgentDefinitionsForSpace(spacePath),
     ]);
+    if (
+      !isCurrentTargetGeneration(generation) ||
+      !isCurrentTargetOperation(operation)
+    ) {
+      if (runId && pickedTaskId) {
+        releasePickOnOwningTarget(identity, runId, pickedTaskId);
+      }
+      return;
+    }
     const target: StageDto = verdict.targetStage;
     const destination: TaskLaunchDestination = {
       slug: target.slug,
@@ -232,8 +307,21 @@ export async function runFollowUpPullNext(params: {
       skills,
       agents,
     });
-    // THE RESERVATION IS RELEASED WHEN THE LAUNCH STARTED NOTHING.
-    //
+    const started =
+      outcome.sessionId !== null ||
+      outcome.remoteSession !== undefined ||
+      outcome.startedNothing === true;
+    if (
+      !isCurrentTargetGeneration(generation) ||
+      !isCurrentTargetOperation(operation)
+    ) {
+      // A dispatch can finish before a stale token is observed. Only a genuine
+      // no-start outcome releases the reservation; dispatched work owns its pick.
+      if (!started && runId && pickedTaskId) {
+        releasePickOnOwningTarget(identity, runId, pickedTaskId);
+      }
+      return;
+    }
     // `launchTaskSession` RESOLVES with `{ sessionId: null }` when another launch holds
     // the card's guard, and this helper used to `await` the call and throw the answer
     // away — typed `Promise<unknown>`, so nothing on this side could even see the
@@ -243,8 +331,8 @@ export async function runFollowUpPullNext(params: {
     // `startedNothing` is deliberately NOT released-and-reported: it is the intentional
     // Archive / `SAVE_ONLY` outcome, the work is over rather than abandoned, and the
     // credit path spends the pick instead.
-    if (outcome.sessionId === null && outcome.startedNothing !== true && runId) {
-      void releaseWorkflowLoopPick(runId, verdict.task.id).catch(() => {});
+    if (!started && runId) {
+      releasePickOnOwningTarget(identity, runId, verdict.task.id);
       useSessions
         .getState()
         .addSystemLine(
@@ -253,7 +341,19 @@ export async function runFollowUpPullNext(params: {
         );
     }
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
+    if (
+      !isCurrentTargetGeneration(generation) ||
+      !isCurrentTargetOperation(operation)
+    ) {
+      if (runId && pickedTaskId) {
+        releasePickOnOwningTarget(identity, runId, pickedTaskId);
+      }
+      return;
+    }
+    if (runId && pickedTaskId) {
+      releasePickOnOwningTarget(identity, runId, pickedTaskId);
+    }
+    const msg = describeIpcError(err);
     useSessions
       .getState()
       .addSystemLine(originSessionId, `Ralph loop could not pull next Task: ${msg}`);

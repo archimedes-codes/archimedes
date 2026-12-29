@@ -139,7 +139,7 @@ pub(super) fn now_millis() -> i64 {
 }
 
 #[cfg(test)]
-#[path = "sync_trigger_tests.rs"]
+#[path = "sync/tests/sync_trigger.rs"]
 mod sync_trigger_tests;
 
 // THE SNAPSHOT CLIENT AND STAGING LAYER'S TESTS (Task 3) LIVE IN `sync/tests/snapshot.rs`,

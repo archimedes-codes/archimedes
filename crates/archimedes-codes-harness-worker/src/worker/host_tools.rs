@@ -362,5 +362,4 @@ impl Drop for HostToolCleanup {
 }
 
 #[cfg(test)]
-#[path = "host_tools_tests.rs"]
 mod tests;

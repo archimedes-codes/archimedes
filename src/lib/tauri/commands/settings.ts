@@ -65,7 +65,7 @@ export async function shellSandboxAvailable(): Promise<boolean> {
 }
 
 
-/** Test ONE MCP server entry (the Settings page's Test action, ADR 0019): a one-shot bounded connect + `tools/list`. Resolves the tool count; rejects with the `SettingsError` envelope (`{kind, message}` — ADR 0063) whose `message` is the sentence: `MCP server test failed: needs-auth` for a 401-on-OAuth server, or the network failure's sentence. `kind` is `mcp_test_failed` for EVERY test failure — the auth case carries no machine discriminator of its own today (the `McpTestErrorKind` spellings are frozen in `src-tauri/src/agent/errors.rs` — the TS-side mirror `src/lib/errors.ts` was deleted, nothing imports it; see the parked red in `McpSection.test.tsx`). */
+/** Test ONE MCP server entry (the Settings page's Test action, ADR 0019): a one-shot bounded connect + `tools/list`. Resolves the tool count; rejects with the `SettingsError` envelope (`{kind, message}` — ADR 0063): `kind: "mcp_needs_auth"` (with message `MCP server test failed: needs-auth`) when the server requires OAuth authentication, or `kind: "mcp_test_failed"` for other test failures. */
 export async function testMcpServer(entry: McpServerEntry, name?: string): Promise<number> {
   return invoke("test_mcp_server", { name: name ?? null, entry });
 }
@@ -138,8 +138,8 @@ export async function providerLoginOidc(
  * means the flow needs a team choice.
  *
  * A REJECTION is the terminal signal — there is no `expired` step variant on
- * the wire. Specifically `"the CLI SSO session has expired or does not exist
- * (HTTP 400) — restart the login"` means the UI must stop polling and offer a
+ * the wire. Terminal session expiry (`HTTP 400`) rejects with
+ * `kind: "sso_session_expired"`, signalling the UI to stop polling and offer a
  * fresh login.
  */
 export async function providerLoginSsoPoll(

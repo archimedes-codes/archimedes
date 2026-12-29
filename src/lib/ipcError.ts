@@ -78,3 +78,15 @@ export function describeIpcError(err: unknown): string {
   // 5. Nothing left to read.
   return stringify(err);
 }
+
+/**
+ * Read the machine-readable `kind` discriminator from a rejected Tauri command.
+ *
+ * Returns `null` for plain strings, JS `Error` instances without a string `kind`,
+ * non-objects, empty/non-string `kind`, or hostile getters — never throws.
+ */
+export function ipcErrorKind(err: unknown): string | null {
+  if (err === null || typeof err !== "object") return null;
+  const kind = readStringProp(err, "kind");
+  return kind !== null && kind.length > 0 ? kind : null;
+}

@@ -1908,12 +1908,13 @@ describe("the scanner actually reads the tree", () => {
     // drives a real store deletion through the mocked command boundary.
     // And 110 -> 111 for the Replace confirmation dialog suite, which mocks the
     // barrel with `vi.importActual` and drives `leverReplaceCorpus` as a spy.
-    expect(mockers).toHaveLength(111);
+    // And 111 -> 112 for `src/store/remoteTargetIsolation.test.ts`, which mocks the barrel with `vi.importActual`.
+    expect(mockers).toHaveLength(112);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(107);
+    ).toBe(108);
   });
 });
 

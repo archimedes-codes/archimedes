@@ -8,17 +8,19 @@ use tokio_util::sync::CancellationToken;
 
 use super::emit::TurnAccumulator;
 use super::AgentLoop;
-use super::CompactionRan;
 use super::CompactionTrigger;
 use crate::harness::provider::openai::content_is_the_sanitise_placeholder;
 use crate::harness::provider::{
-    ChatMessage, ChatRole, FinishReason, MessageContent, ProviderError, ProviderEvent, ToolCall,
+    ChatMessage, ChatRole, MessageContent, ProviderError, ProviderEvent, ToolCall,
 };
 #[cfg(test)]
 pub(super) use crate::harness::turn_primitives::declared_alias_of;
 pub(super) use crate::harness::turn_primitives::{
-    batch_signature, refused_before_the_model_could_act, settled_with_nothing_dispatched, TurnFlow,
-    TurnLoopState,
+    abandoned_settle_events, abandoned_tool_close_events, batch_signature,
+    classify_mid_stream_error, finalize_stream_error, overflow_compaction_skipped,
+    plan_retry_attempt, plan_truncated_turn, refused_before_the_model_could_act,
+    settled_with_nothing_dispatched, tool_call_announced_events, user_turn_message,
+    MidStreamErrorAction, RetryAttemptDecision, TurnFlow, TurnLoopState, EMPTY_TURN_ERROR,
 };
 use archimedes_codes_harness_coding::policy::Decision;
 use archimedes_codes_harness_coding::tools::{ContentBlock, ImageRef, ToolResult};
@@ -42,28 +44,7 @@ impl AgentLoop {
         // `run_compaction` having shrunk nothing — settles as an error without
         // a model call.
         self.turn_control.enter_turn();
-        let content = if images.is_empty() {
-            MessageContent::Text(text.to_string())
-        } else {
-            let mut blocks: Vec<ContentBlock> = Vec::new();
-            if !text.is_empty() {
-                blocks.push(ContentBlock::Text {
-                    text: text.to_string(),
-                });
-            }
-            for image in images {
-                blocks.push(ContentBlock::Image {
-                    image: image.clone(),
-                });
-            }
-            MessageContent::Blocks(blocks)
-        };
-        self.messages.push(ChatMessage {
-            role: ChatRole::User,
-            content,
-            tool_call_id: None,
-            tool_calls: None,
-        });
+        self.messages.push(user_turn_message(text, images));
         self.persist_transcript_message();
         // The turn's own opening event FIRST — the context frame below is
         // session-scoped bookkeeping, so it must not lead the turn it belongs to.
@@ -108,7 +89,7 @@ impl AgentLoop {
             // re-issued. Settling here was the bug: it left the user watching
             // the indicator clear and typing "continue", the symptom ADR 0045
             // exists to end.
-            if t.reason == CompactionReason::Overflow && ran == CompactionRan::Skipped {
+            if overflow_compaction_skipped(t.reason, ran) {
                 // Site 1 of the ten in
                 // `docs/features/abandoned-tool-rows.md` §2: there is NO
                 // `TurnAccumulator` in this function's scope — the compaction
@@ -232,44 +213,14 @@ impl AgentLoop {
                             });
                         }
                         ProviderEvent::ToolCall(tc) => {
-                            let display_tc = self.normalized_for_display(&tc);
                             acc.tool_calls.push(tc.clone());
-                            // The frame's `toolCall` is an EXPLICIT three-key
-                            // whitelist, not `display_tc` serialized whole.
-                            //
-                            // (issue #193) `normalized_for_display` is
-                            // `tc.clone()` for every non-`ask` tool, so a
-                            // `defect` rides that clone, and `ToolCall`'s
-                            // DERIVED `Serialize` emits it — `skip_serializing_if`
-                            // suppresses it only when it is `None`. That put the
-                            // malformed payload's `raw` text (unbounded, and
-                            // model-supplied) on a wire this frame reaches:
-                            // `EmitPipeline::run` sends every `RpcEvent` on the
-                            // events channel to subscribers. Building the object
-                            // from named fields makes
-                            // the display wire flat BY CONSTRUCTION — the same
-                            // discipline `WireToolCall`'s serializer uses on the
-                            // request side — so a field added to `ToolCall` later
-                            // cannot quietly join it. Pinned by
-                            // `the_toolcall_end_frame_carries_only_id_name_and_arguments`.
-                            // `normalize`'s `toolcall_end` arm reads exactly these
-                            // three keys and nothing else.
-                            self.emit(RpcEvent::message_update {
-                                usage: acc.usage_value(),
-                                assistant_message_event: json!({
-                                    "type": "toolcall_end",
-                                    "toolCall": {
-                                        "id": &display_tc.id,
-                                        "name": &display_tc.name,
-                                        "arguments": &display_tc.arguments,
-                                    },
-                                }),
-                            });
-                            self.emit(RpcEvent::tool_execution_start {
-                                tool_call_id: tc.id.clone(),
-                                tool_name: tc.name.clone(),
-                                args: display_tc.arguments.clone(),
-                            });
+                            // (issue #193) `tool_call_announced_events` builds
+                            // `toolcall_end` from an explicit 3-key whitelist
+                            // (`id`, `name`, `arguments`, never `defect`) plus
+                            // `tool_execution_start`.
+                            for ev in tool_call_announced_events(&tc, acc.usage_value()) {
+                                self.emit(ev);
+                            }
                         }
                         ProviderEvent::Usage(u, cost) => {
                             acc.usage = Some(u);
@@ -319,12 +270,7 @@ impl AgentLoop {
         // three wires report mid-stream auth / overflow as a real
         // `ProviderEvent::Error` and this branch only ever sees a stream that
         // genuinely carried no error.
-        if mid_stream_error.is_none() && acc.finish == Some(FinishReason::Error) {
-            mid_stream_error = Some(ProviderError::Retryable(
-                "the model stream ended without a finish_reason".to_string(),
-            ));
-        }
-        mid_stream_error
+        finalize_stream_error(mid_stream_error, acc.finish)
     }
 
     /// Handles a mid-stream error: retry backoff, mid-stream overflow recovery, or settle as error.
@@ -335,40 +281,34 @@ impl AgentLoop {
         state: &mut TurnLoopState,
         acc: &TurnAccumulator,
     ) -> TurnFlow {
-        // A mid-stream `Retryable` error: a bounded re-try (the SAME
-        // attempt budget — `next_retry_delay` shares the counter with
-        // `call_with_retry`, so a turn never makes more than
-        // `max_attempts` model calls).
-        if let ProviderError::Retryable(_) = &err {
-            return self
-                .retry_abandoned_attempt(&err.to_string(), turn, state, acc)
-                .await;
-        }
-
-        // (ADR 0045) A mid-stream overflow:
-        if let ProviderError::ContextOverflow(_) = &err {
-            if !state.overflow_recovered {
+        match classify_mid_stream_error(&err, state.overflow_recovered, acc.has_partial_output()) {
+            MidStreamErrorAction::Retry { error_message } => {
+                self.retry_abandoned_attempt(&error_message, turn, state, acc)
+                    .await
+            }
+            MidStreamErrorAction::RecoverOverflow { retract_message } => {
                 state.overflow_recovered = true;
                 self.close_announced_tool_calls(&acc.tool_calls);
-                if !acc.text.is_empty() || !acc.thinking.is_empty() || !acc.tool_calls.is_empty() {
+                if retract_message {
                     self.emit(RpcEvent::message_retracted);
                 }
                 self.compactor.turn_abandoned(&self.messages);
                 self.turn_control.arm(CompactionReason::Overflow, true);
-                return TurnFlow::Continue;
+                TurnFlow::Continue
+            }
+            MidStreamErrorAction::Fail => {
+                eprintln!("harness: mid-stream model error: {err}");
+                // Site 2 of the ten: `acc` IS in scope — this attempt announced rows
+                // and is about to be abandoned without dispatching them, so its calls
+                // close before the settle.
+                self.emit(RpcEvent::turn_failed);
+                self.settle_error(
+                    std::mem::take(&mut state.turn_tool_results),
+                    &acc.tool_calls,
+                );
+                TurnFlow::Return
             }
         }
-
-        eprintln!("harness: mid-stream model error: {err}");
-        // Site 2 of the ten: `acc` IS in scope — this attempt announced rows
-        // and is about to be abandoned without dispatching them, so its calls
-        // close before the settle.
-        self.emit(RpcEvent::turn_failed);
-        self.settle_error(
-            std::mem::take(&mut state.turn_tool_results),
-            &acc.tool_calls,
-        );
-        TurnFlow::Return
     }
 
     /// (issue #64) The turn ended `Stop` having streamed NEITHER text NOR a
@@ -415,13 +355,8 @@ impl AgentLoop {
              persisted in the DISPLAY table as an `agent-thought` row and never in \
              the transcript, so the display is where the lost call can still be read)"
         );
-        self.retry_abandoned_attempt(
-            "the model returned an empty reply with no tool call",
-            turn,
-            state,
-            acc,
-        )
-        .await
+        self.retry_abandoned_attempt(EMPTY_TURN_ERROR, turn, state, acc)
+            .await
     }
 
     /// (issue #190) The turn's reply was CUT OFF by the provider's output cap
@@ -468,97 +403,18 @@ impl AgentLoop {
             acc.text.chars().count(),
             acc.tool_calls.len(),
         );
-        // (issue #190, the emission order) `RpcEvent::turn_truncated` USED to be
-        // emitted here, ahead of everything below. It now sits AFTER the
-        // retired-report `auto_retry_end`, immediately before the settle — see
-        // the comment there for why the order is load-bearing rather than
-        // cosmetic. What has NOT changed is the half that matters to a peer: the
-        // notice still precedes `turn_end` / `agent_settled`, so a peer stashes
-        // the disposition while it is still listening.
-        if !acc.text.is_empty() {
-            let message_value = self.assistant_message_value(acc);
-            self.emit(RpcEvent::message_end {
-                message: message_value,
-            });
-            self.messages.push(ChatMessage {
-                role: ChatRole::Assistant,
-                content: MessageContent::Text(acc.text.clone()),
-                tool_call_id: None,
-                // NEVER `acc.tool_calls`: a truncated call is an argument list
-                // the cap cut off, and replaying it to the provider as a
-                // request the model finished making would invite the same call
-                // back.
-                tool_calls: None,
-            });
+        // (issue #190, ADR 0108) `plan_truncated_turn` preserves the exact
+        // emission order (`message_end` if text non-empty -> `auto_retry_end
+        // { success: false }` if a retry report was pending -> `turn_truncated`)
+        // and strips `tool_calls` from the persisted assistant row.
+        let plan = plan_truncated_turn(acc, self.retry.retire_pending_report());
+        if let Some(msg) = plan.assistant_message {
+            self.messages.push(msg);
             self.persist_transcript_message();
         }
-        // (issue #190 follow-up, F3) Retire a retry report this turn left
-        // pending, and CLOSE it honestly. `RetryPolicy::reported` is SET by
-        // `note_success()` (the success frame's owner) and by
-        // `retire_pending_report()` below (which retires it WITHOUT reporting
-        // a success), and cleared by `next_retry_delay()` or by
-        // `reset_for_prompt()` at `begin_turn`; this route returns before
-        // `note_success()` is ever reached (deliberately — a truncated attempt
-        // is not a success), so a turn that retried to get here leaves the
-        // report pending. What this retire feeds is the `success: false` CLOSE
-        // FRAME the caller emits below — a peer that opened a retry card on the
-        // `auto_retry_start` must see it close. The NEXT prompt not inheriting
-        // the flag is `begin_turn`'s `reset_for_prompt()` doing that
-        // independently; this close is the remaining half of the contract.
-        //
-        // THE SHAPE CHOSEN: one `auto_retry_end { success: false }` whose
-        // `final_error` names the truncation — the same close
-        // `retry_abandoned_attempt`'s budget-EXHAUSTED arm emits (its
-        // `self.emit(RpcEvent::auto_retry_end { success: false, .. })` immediately
-        // before its `settle_error`), for the same reason: a peer that opened a
-        // retry card on the `auto_retry_start` must see it CLOSE, and `normalize`
-        // renders the close as the "Retry failed" line. The alternative — retiring
-        // the flag silently — would leave that card spinning until some later turn
-        // happened to close it, which is the same class of dangling-row bug this
-        // file's tool-row discipline refuses elsewhere.
-        //
-        // Emitted BEFORE the settle for the same ordering reason as
-        // `turn_truncated` below: nothing a peer still needs arrives after
-        // `agent_settled`. It sits FIRST of the two frames precisely so the
-        // notice is the newest display row — see the comment on the emit below
-        // for the desktop's positional `dispositionFromRows` rule that requires
-        // it.
-        if let Some(attempt) = self.retry.retire_pending_report() {
-            self.emit(RpcEvent::auto_retry_end {
-                success: false,
-                attempt,
-                final_error: Some(
-                    "the retried turn was truncated by the provider's output cap \
-                     (finish_reason `length`) — terminal, not retried"
-                        .to_string(),
-                ),
-            });
+        for ev in plan.events {
+            self.emit(ev);
         }
-        // THE NOTICE IS THE LAST FRAME OF THE TURN THAT WRITES A DISPLAY ROW, and
-        // that is a positional requirement rather than a style choice. The
-        // DESKTOP's `dispositionFromRows` reads the disposition off the page's
-        // LAST row, and it can afford to be positional only while nothing newer
-        // lands after the notice. While the retry one-liners shared the
-        // `{stamp}:system` key that held by accident: a same-`messageId` line is
-        // an UPSERT that never gains a newer `id` (`ON CONFLICT … DO UPDATE`
-        // writes `payload_json` and `created_at`, never `id`). Now that the
-        // retired-report close above renders as a "Retry failed" line on its OWN
-        // `{stamp}:notice:N` id it is an INSERT, so emitting it AFTER this frame
-        // would outrank the notice, the notice would stop being the tail, and the
-        // truncated-turn footer would silently disappear after a restart — on
-        // exactly the sessions most likely to be truncated. Hence the one-liner
-        // first and the notice last
-        // (`a_truncated_turn_emits_the_notice_after_the_retry_close_and_before_the_settle`).
-        // The settle below keeps the position it already had relative to this
-        // frame — this move changes only the order of the notice against the
-        // retry close, nothing else — and `turn_end` / `agent_settled` /
-        // `note_context`'s count emit no `agent_message_chunk`, so no one-liner
-        // can outrank the notice from below either.
-        //
-        // What did NOT move is the half a peer depends on: still BEFORE the
-        // settle, so a peer stashes the disposition while it is still listening
-        // (`RpcEvent::turn_truncated`'s contract).
-        self.emit(RpcEvent::turn_truncated);
         // Site 9 of the ten in `docs/features/abandoned-tool-rows.md` §2:
         // NOT vacuous. `consume_stream` has just run and this route reaches no
         // batch, so `acc.tool_calls` holds every row the cut-off attempt opened
@@ -610,54 +466,48 @@ impl AgentLoop {
         state: &mut TurnLoopState,
         acc: &TurnAccumulator,
     ) -> TurnFlow {
-        if let Some(delay) = self.retry.next_retry_delay() {
-            self.emit(RpcEvent::auto_retry_start {
-                attempt: self.retry.attempt(),
-                max_attempts: self.retry.max_attempts(),
-                delay_ms: delay.as_millis() as u64,
-                error_message: error_message.to_string(),
-            });
-            // The backoff RACES the cancel (finding 8 / the
-            // backoff nit — a cancelled turn must not wait out
-            // the delay, up to 8 s).
-            tokio::select! {
-                _ = turn.cancelled() => {
-                    // Site 3 of the ten — the asymmetry issue #11 is about.
-                    // This arm used to settle and RETURN, skipping the close
-                    // loop a few statements below: the path where the backoff
-                    // COMPLETED closed this same attempt's announced rows and
-                    // the path where it was CANCELLED did not. Same function,
-                    // same abandoned attempt, same `acc`. `acc` is in scope
-                    // here, so the calls are passed for real.
-                    self.settle_cancelled(
-                        std::mem::take(&mut state.turn_tool_results),
-                        &acc.tool_calls,
-                    );
-                    return TurnFlow::Return;
+        match plan_retry_attempt(&mut self.retry, error_message, acc.has_partial_output()) {
+            RetryAttemptDecision::Retry {
+                delay,
+                start_event,
+                retract_message,
+            } => {
+                self.emit(start_event);
+                // The backoff RACES the cancel (finding 8 / the
+                // backoff nit — a cancelled turn must not wait out
+                // the delay, up to 8 s).
+                tokio::select! {
+                    _ = turn.cancelled() => {
+                        // Site 3 of the ten — the asymmetry issue #11 is about.
+                        self.settle_cancelled(
+                            std::mem::take(&mut state.turn_tool_results),
+                            &acc.tool_calls,
+                        );
+                        return TurnFlow::Return;
+                    }
+                    _ = tokio::time::sleep(delay) => {}
                 }
-                _ = tokio::time::sleep(delay) => {}
+                self.close_announced_tool_calls(&acc.tool_calls);
+                if retract_message {
+                    self.emit(RpcEvent::message_retracted);
+                }
+                self.compactor.turn_abandoned(&self.messages);
+                TurnFlow::Continue
             }
-            self.close_announced_tool_calls(&acc.tool_calls);
-            if !acc.text.is_empty() || !acc.thinking.is_empty() || !acc.tool_calls.is_empty() {
-                self.emit(RpcEvent::message_retracted);
+            RetryAttemptDecision::Exhausted { events } => {
+                for ev in events {
+                    self.emit(ev);
+                }
+                // Site 4 of the ten: the budget is spent and this attempt is
+                // abandoned for good — `acc` is in scope and its announced rows
+                // are never dispatched, so they close before the settle.
+                self.settle_error(
+                    std::mem::take(&mut state.turn_tool_results),
+                    &acc.tool_calls,
+                );
+                TurnFlow::Return
             }
-            self.compactor.turn_abandoned(&self.messages);
-            return TurnFlow::Continue;
         }
-        self.emit(RpcEvent::auto_retry_end {
-            success: false,
-            attempt: self.retry.attempt(),
-            final_error: Some(error_message.to_string()),
-        });
-        // Site 4 of the ten: the budget is spent and this attempt is
-        // abandoned for good — `acc` is in scope and its announced rows are
-        // never dispatched, so they close before the settle.
-        self.emit(RpcEvent::turn_failed);
-        self.settle_error(
-            std::mem::take(&mut state.turn_tool_results),
-            &acc.tool_calls,
-        );
-        TurnFlow::Return
     }
 
     /// Dispatch tool calls (concurrent subagents + sequential tools) and append tool messages.
@@ -1112,15 +962,8 @@ impl AgentLoop {
     /// of the invariant: the parent module reaches a close only through the
     /// `pub(super)` settle functions, so it cannot open a close without settling.
     fn close_announced_tool_calls(&self, tool_calls: &[ToolCall]) {
-        for tc in tool_calls {
-            let result = Self::abandoned_tool_result();
-            let result_value = serde_json::to_value(&result).unwrap_or(Value::Null);
-            self.emit(RpcEvent::tool_execution_end {
-                tool_call_id: tc.id.clone(),
-                tool_name: tc.name.clone(),
-                result: result_value,
-                is_error: true,
-            });
+        for ev in abandoned_tool_close_events(tool_calls) {
+            self.emit(ev);
         }
     }
 
@@ -1134,26 +977,20 @@ impl AgentLoop {
     /// `turn_end`, because `normalize` closes a row on `tool_execution_end` and
     /// on nothing that follows it.
     pub(super) fn settle_cancelled(&mut self, tool_results: Vec<Value>, announced: &[ToolCall]) {
-        self.close_announced_tool_calls(announced);
         self.compactor.turn_abandoned(&self.messages);
-        self.emit(RpcEvent::turn_end {
-            message: Value::Null,
-            tool_results,
-        });
-        self.emit(RpcEvent::agent_settled);
+        for ev in abandoned_settle_events(tool_results, announced) {
+            self.emit(ev);
+        }
     }
 
     /// Settle a FAILED turn: close what the abandoned attempt announced, then
     /// `turn_end` followed by `agent_settled`. See [`Self::settle_cancelled`]
     /// for what `announced` is and why the close comes first.
     pub(super) fn settle_error(&mut self, tool_results: Vec<Value>, announced: &[ToolCall]) {
-        self.close_announced_tool_calls(announced);
         self.compactor.turn_abandoned(&self.messages);
-        self.emit(RpcEvent::turn_end {
-            message: Value::Null,
-            tool_results,
-        });
-        self.emit(RpcEvent::agent_settled);
+        for ev in abandoned_settle_events(tool_results, announced) {
+            self.emit(ev);
+        }
     }
 
     /// Settle a TRUNCATED turn (issue #190): close what the cut-off attempt

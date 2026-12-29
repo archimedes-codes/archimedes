@@ -50,6 +50,21 @@ impl WorkerFactory for FailSecondSpawnFactory {
     }
 }
 
+struct FailAfterFirstSpawnFactory {
+    calls: AtomicUsize,
+}
+
+impl WorkerFactory for FailAfterFirstSpawnFactory {
+    fn spawn(&self) -> Result<WorkerHandle, WorkerError> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) >= 1 {
+            return Err(WorkerError {
+                kind: archimedes_lib::agent::worker::client::WorkerErrorKind::SpawnFailed,
+            });
+        }
+        FixtureFactory.spawn()
+    }
+}
+
 struct RecSink {
     tx: mpsc::UnboundedSender<(String, Value)>,
 }
@@ -230,7 +245,7 @@ async fn facade_validates_session_directory_and_approval_without_writes_or_event
         .unwrap_err();
     assert!(matches!(
         err,
-        archimedes_lib::agent::SessionError::Command { .. }
+        archimedes_lib::agent::SessionError::ApprovalRequired { .. }
     ));
     assert_eq!(db.session_execution_dir(&info.session_id).unwrap(), None);
     assert!(
@@ -641,22 +656,386 @@ async fn restart_replacement_envelope_reflects_current_persisted_state() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn narrowed_tenant_directory_change_is_refused_before_restart() {
-    let (_root, identity, execution) = fixture();
-    let (tx, _rx) = mpsc::unbounded_channel();
+    let (root, identity, execution) = fixture();
+    let (tx, mut rx) = mpsc::unbounded_channel();
     let sink: Arc<dyn EventSink> = Arc::new(RecSink { tx });
-    let (sm, _wm, db) = manager(_root.path(), &sink);
+    let (sm, wm, db) = manager(root.path(), &sink);
 
-    let info = sm.start_session(identity.clone(), &sink).await.unwrap();
-    db.record_scratchpad_session(&info.session_id, identity.to_string_lossy().as_ref())
+    // Scratchpad marker refusal
+    let scratchpad = sm.start_session(identity.clone(), &sink).await.unwrap();
+    let first = wait_for_start(&mut rx, &identity).await;
+    let orig_pid = wm.handle_for(&scratchpad.session_id).and_then(|h| h.pid());
+    db.record_scratchpad_session(&scratchpad.session_id, identity.to_string_lossy().as_ref())
         .unwrap();
+    drain(&mut rx);
     let err = sm
-        .change_execution_directory(&info.session_id, &execution, true, &sink)
+        .change_execution_directory(&scratchpad.session_id, &execution, true, &sink)
         .await
         .unwrap_err();
     assert!(matches!(
         err,
         archimedes_lib::agent::SessionError::Command { .. }
     ));
-    assert_eq!(db.session_execution_dir(&info.session_id).unwrap(), None);
+    assert_eq!(
+        db.session_execution_dir(&scratchpad.session_id).unwrap(),
+        None
+    );
+    assert_eq!(
+        wm.handle_for(&scratchpad.session_id).and_then(|h| h.pid()),
+        orig_pid
+    );
+    assert_eq!(
+        wm.test_env_for(&scratchpad.session_id).unwrap().incarnation,
+        first["incarnation"].as_str().unwrap()
+    );
+    assert!(rx.try_recv().is_err());
+    let _ = sm.close_session(&scratchpad.session_id).await;
+    drain(&mut rx);
+
+    // Chat marker refusal
+    let chat = sm.start_session(identity.clone(), &sink).await.unwrap();
+    let first = wait_for_start(&mut rx, &identity).await;
+    let orig_pid = wm.handle_for(&chat.session_id).and_then(|h| h.pid());
+    db.record_chat_session(&chat.session_id).unwrap();
+    drain(&mut rx);
+    let err = sm
+        .change_execution_directory(&chat.session_id, &execution, true, &sink)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        archimedes_lib::agent::SessionError::Command { .. }
+    ));
+    assert_eq!(db.session_execution_dir(&chat.session_id).unwrap(), None);
+    assert_eq!(
+        wm.handle_for(&chat.session_id).and_then(|h| h.pid()),
+        orig_pid
+    );
+    assert_eq!(
+        wm.test_env_for(&chat.session_id).unwrap().incarnation,
+        first["incarnation"].as_str().unwrap()
+    );
+    assert!(rx.try_recv().is_err());
+    let _ = sm.close_session(&chat.session_id).await;
+    drain(&mut rx);
+
+    // Task Assistant marker refusal
+    let ta = sm.start_session(identity.clone(), &sink).await.unwrap();
+    let first = wait_for_start(&mut rx, &identity).await;
+    let orig_pid = wm.handle_for(&ta.session_id).and_then(|h| h.pid());
+    db.record_task_assistant_session(&ta.session_id, identity.to_string_lossy().as_ref())
+        .unwrap();
+    drain(&mut rx);
+    let err = sm
+        .change_execution_directory(&ta.session_id, &execution, true, &sink)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        archimedes_lib::agent::SessionError::Command { .. }
+    ));
+    assert_eq!(db.session_execution_dir(&ta.session_id).unwrap(), None);
+    assert_eq!(
+        wm.handle_for(&ta.session_id).and_then(|h| h.pid()),
+        orig_pid
+    );
+    assert_eq!(
+        wm.test_env_for(&ta.session_id).unwrap().incarnation,
+        first["incarnation"].as_str().unwrap()
+    );
+    assert!(rx.try_recv().is_err());
+    let _ = sm.close_session(&ta.session_id).await;
+    drain(&mut rx);
+
+    // Chat workspace `cwd` backstop refusal (session row exists in
+    // `<app_data>/chat-workspace` WITHOUT any `chat_sessions` marker row).
+    let app_data = root.path().join("app_data");
+    let chat_ws = app_data.join("chat-workspace");
+    std::fs::create_dir_all(&chat_ws).unwrap();
+    let chat_ws = std::fs::canonicalize(chat_ws).unwrap();
+    sm.attach_chat_workspace(app_data);
+
+    let unlabelled_chat = sm.start_session(chat_ws.clone(), &sink).await.unwrap();
+    let first = wait_for_start(&mut rx, &chat_ws).await;
+    let orig_pid = wm
+        .handle_for(&unlabelled_chat.session_id)
+        .and_then(|h| h.pid());
+    assert!(!db
+        .chat_session_ids()
+        .unwrap()
+        .contains(&unlabelled_chat.session_id));
+    drain(&mut rx);
+    let err = sm
+        .change_execution_directory(&unlabelled_chat.session_id, &execution, true, &sink)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        archimedes_lib::agent::SessionError::Command { .. }
+    ));
+    assert_eq!(
+        db.session_execution_dir(&unlabelled_chat.session_id)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        wm.handle_for(&unlabelled_chat.session_id)
+            .and_then(|h| h.pid()),
+        orig_pid
+    );
+    assert_eq!(
+        wm.test_env_for(&unlabelled_chat.session_id)
+            .unwrap()
+            .incarnation,
+        first["incarnation"].as_str().unwrap()
+    );
+    assert!(rx.try_recv().is_err());
+    let _ = sm.close_session(&unlabelled_chat.session_id).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn marker_read_failure_fails_closed_without_restart_write_or_event() {
+    for table in [
+        "chat_sessions",
+        "scratchpad_sessions",
+        "task_assistant_sessions",
+    ] {
+        let (root, identity, execution) = fixture();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let sink: Arc<dyn EventSink> = Arc::new(RecSink { tx });
+        let (sm, wm, db) = manager(root.path(), &sink);
+
+        let info = sm.start_session(identity.clone(), &sink).await.unwrap();
+        let first = wait_for_start(&mut rx, &identity).await;
+        let orig_pid = wm.handle_for(&info.session_id).and_then(|h| h.pid());
+        drain(&mut rx);
+
+        let raw_conn = rusqlite::Connection::open(db.path()).expect("open raw connection");
+        raw_conn
+            .execute_batch(&format!("DROP TABLE {table};"))
+            .expect("drop marker table");
+        drop(raw_conn);
+
+        let err = sm
+            .change_execution_directory(&info.session_id, &execution, true, &sink)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, archimedes_lib::agent::SessionError::Io(_)),
+            "dropping {table} must fail closed with SessionError::Io, got {err:?}"
+        );
+        assert!(wm.test_is_attached(&info.session_id));
+        assert_eq!(
+            wm.handle_for(&info.session_id).and_then(|h| h.pid()),
+            orig_pid,
+            "dropping {table} must leave original Worker untouched"
+        );
+        assert_eq!(
+            wm.test_env_for(&info.session_id).unwrap().incarnation,
+            first["incarnation"].as_str().unwrap()
+        );
+        assert_eq!(
+            db.session_execution_dir(&info.session_id).unwrap(),
+            None,
+            "dropping {table} must not persist session_execution_dirs"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "dropping {table} must emit 0 session-execution-directory events"
+        );
+        let _ = sm.close_session(&info.session_id).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_restart_preserves_pending_handoff_until_next_prompt() {
+    let (root, identity, execution) = fixture();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(RecSink { tx });
+    let (sm, wm, db) = manager(root.path(), &sink);
+
+    let info = sm.start_session(identity.clone(), &sink).await.unwrap();
+    wait_for_start(&mut rx, &identity).await;
+    db.record_message(&info.session_id, "user", None, r#"{"text":"prior ask"}"#)
+        .unwrap();
+    db.record_message(
+        &info.session_id,
+        "agent-text",
+        Some("m1"),
+        r#"{"text":"prior answer"}"#,
+    )
+    .unwrap();
+    db.update_session_capabilities(
+        &info.session_id,
+        &json!({
+            "model": "fake/m1",
+            "loadSession": true,
+            "pendingHandoff": true
+        })
+        .to_string(),
+    )
+    .unwrap();
+    drain(&mut rx);
+
+    let accepted = sm
+        .change_execution_directory(&info.session_id, &execution, true, &sink)
+        .await
+        .unwrap();
+    assert_eq!(accepted, execution);
+    wait_for_start(&mut rx, &execution).await;
+    assert!(wm.test_is_attached(&info.session_id));
+
+    let after_restart: Value = serde_json::from_str(
+        &db.session(&info.session_id)
+            .unwrap()
+            .unwrap()
+            .capabilities_json,
+    )
+    .unwrap();
+    assert_eq!(
+        after_restart["pendingHandoff"],
+        json!(true),
+        "restart must preserve pendingHandoff until the next prompt"
+    );
+
+    sm.send_prompt(&info.session_id, "follow up".to_string())
+        .await
+        .unwrap();
+    let after_prompt: Value = serde_json::from_str(
+        &db.session(&info.session_id)
+            .unwrap()
+            .unwrap()
+            .capabilities_json,
+    )
+    .unwrap();
+    assert!(
+        after_prompt.get("pendingHandoff").is_none(),
+        "next prompt must consume pendingHandoff"
+    );
     let _ = sm.close_session(&info.session_id).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_restart_rollback_preserves_pending_handoff_and_prior_execution_dir() {
+    let (root, identity, execution) = fixture();
+    let prior_dir = root.path().join("prior");
+    std::fs::create_dir_all(&prior_dir).unwrap();
+    let prior_dir = std::fs::canonicalize(prior_dir).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(RecSink { tx });
+    let (sm, wm, db) = manager(root.path(), &sink);
+
+    let info = sm.start_session(identity.clone(), &sink).await.unwrap();
+    wait_for_start(&mut rx, &identity).await;
+
+    // Establish a pre-existing Some(prior_dir) execution directory.
+    sm.change_execution_directory(&info.session_id, &prior_dir, true, &sink)
+        .await
+        .unwrap();
+    wait_for_start(&mut rx, &prior_dir).await;
+    assert_eq!(
+        db.session_execution_dir(&info.session_id).unwrap(),
+        Some(prior_dir.to_string_lossy().to_string())
+    );
+
+    db.record_message(&info.session_id, "user", None, r#"{"text":"prior turn"}"#)
+        .unwrap();
+    db.update_session_capabilities(
+        &info.session_id,
+        &json!({
+            "model": "fake/m1",
+            "loadSession": true,
+            "pendingHandoff": true
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fail_requested_directory_write(&db, &execution);
+    drain(&mut rx);
+
+    let err = sm
+        .change_execution_directory(&info.session_id, &execution, true, &sink)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("injected persistence failure"),
+        "{err}"
+    );
+
+    assert_eq!(
+        db.session_execution_dir(&info.session_id).unwrap(),
+        Some(prior_dir.to_string_lossy().to_string()),
+        "rollback must restore pre-existing Some(prior_dir)"
+    );
+    let restored = wait_for_start(&mut rx, &prior_dir).await;
+    assert_eq!(
+        restored["executionCwd"],
+        json!(prior_dir.to_string_lossy().to_string())
+    );
+    assert_eq!(
+        wm.test_env_for(&info.session_id)
+            .unwrap()
+            .execution_cwd
+            .as_deref(),
+        Some(prior_dir.to_string_lossy().as_ref())
+    );
+    assert!(rx.try_recv().is_err(), "rollback emits no accepted event");
+
+    let after_rollback: Value = serde_json::from_str(
+        &db.session(&info.session_id)
+            .unwrap()
+            .unwrap()
+            .capabilities_json,
+    )
+    .unwrap();
+    assert_eq!(
+        after_rollback["pendingHandoff"],
+        json!(true),
+        "rollback must preserve pendingHandoff"
+    );
+
+    // Next prompt still consumes the preserved pendingHandoff cleanly.
+    sm.send_prompt(&info.session_id, "after rollback".to_string())
+        .await
+        .unwrap();
+    let after_prompt: Value = serde_json::from_str(
+        &db.session(&info.session_id)
+            .unwrap()
+            .unwrap()
+            .capabilities_json,
+    )
+    .unwrap();
+    assert!(after_prompt.get("pendingHandoff").is_none());
+    let _ = sm.close_session(&info.session_id).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn native_restart_reports_combined_error_when_rollback_also_fails() {
+    let (root, identity, execution) = fixture();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(RecSink { tx });
+    let factory = Arc::new(FailAfterFirstSpawnFactory {
+        calls: AtomicUsize::new(0),
+    });
+    let (sm, _wm, db) = manager_with_factory(root.path(), &sink, factory);
+
+    let info = sm.start_session(identity.clone(), &sink).await.unwrap();
+    wait_for_start(&mut rx, &identity).await;
+    drain(&mut rx);
+
+    let err = sm
+        .change_execution_directory(&info.session_id, &execution, true, &sink)
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        matches!(err, archimedes_lib::agent::SessionError::Command { .. }),
+        "{err:?}"
+    );
+    assert!(
+        msg.contains("replacement failed") && msg.contains("rollback failed"),
+        "expected combined replacement + rollback error, got: {msg}"
+    );
+    assert_eq!(db.session_execution_dir(&info.session_id).unwrap(), None);
+    assert!(rx.try_recv().is_err(), "double failure emits no event");
 }

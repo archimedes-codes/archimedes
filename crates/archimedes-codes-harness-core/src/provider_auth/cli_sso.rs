@@ -167,6 +167,74 @@ pub enum PollOutcome {
     },
 }
 
+/// Typed failure from [`poll_once_typed`], distinguishing terminal session
+/// expiry (`HTTP 400`) from other poll failures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PollError {
+    /// The CLI SSO session expired or does not exist (`HTTP 400`).
+    Expired(String),
+    /// Any other poll failure (rejected secret, HTTP error, transport/JSON error).
+    Failed(String),
+}
+
+impl std::fmt::Display for PollError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Expired(msg) | Self::Failed(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for PollError {}
+
+/// Typed variant of [`poll_once`]: separates terminal session expiry
+/// (`HTTP 400` -> [`PollError::Expired`]) from all other failures
+/// ([`PollError::Failed`]) so IPC callers can surface a structured error kind
+/// without inspecting prose.
+pub async fn poll_once_typed(
+    base_url: &str,
+    session: &DeviceSession,
+    team_id: Option<&str>,
+    client: &reqwest::Client,
+) -> Result<PollOutcome, PollError> {
+    let base = base_url.trim_end_matches('/');
+    let mut url = format!("{base}/sso/cli/poll/{}", url_encode(&session.login_id));
+    if let Some(team_id) = team_id {
+        url.push_str(&format!("?team_id={}", url_encode(team_id)));
+    }
+    let resp = client
+        .get(&url)
+        .header(POLL_SECRET_HEADER, &session.poll_secret)
+        .send()
+        .await
+        .map_err(|e| PollError::Failed(format!("the CLI SSO poll request failed: {e}")))?;
+    let status = resp.status();
+    if status.as_u16() == 400 {
+        // The session is gone (expired or never existed): the ONLY recovery is a
+        // fresh start, and the message says so — this is TERMINAL, never a tick
+        // the caller should retry (the bounded-polling rule).
+        return Err(PollError::Expired(
+            "the CLI SSO session has expired or does not exist (HTTP 400) — restart the login"
+                .to_string(),
+        ));
+    }
+    if status.as_u16() == 403 {
+        return Err(PollError::Failed(
+            "the CLI SSO poll secret was rejected (HTTP 403) — restart the login".to_string(),
+        ));
+    }
+    if !status.is_success() {
+        return Err(PollError::Failed(format!(
+            "the CLI SSO poll request failed: HTTP {status}"
+        )));
+    }
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| PollError::Failed(format!("the CLI SSO poll response was not JSON: {e}")))?;
+    parse_poll_body(&body).map_err(PollError::Failed)
+}
+
 /// One poll tick: `GET {base}/sso/cli/poll/{login_id}` with the
 /// [`POLL_SECRET_HEADER`] header. `team_id: Option<&str>` — a SECOND poll
 /// carries `?team_id=<chosen>` (a URL-encoded query param on the SAME endpoint);
@@ -181,40 +249,9 @@ pub async fn poll_once(
     team_id: Option<&str>,
     client: &reqwest::Client,
 ) -> Result<PollOutcome, String> {
-    let base = base_url.trim_end_matches('/');
-    let mut url = format!("{base}/sso/cli/poll/{}", url_encode(&session.login_id));
-    if let Some(team_id) = team_id {
-        url.push_str(&format!("?team_id={}", url_encode(team_id)));
-    }
-    let resp = client
-        .get(&url)
-        .header(POLL_SECRET_HEADER, &session.poll_secret)
-        .send()
+    poll_once_typed(base_url, session, team_id, client)
         .await
-        .map_err(|e| format!("the CLI SSO poll request failed: {e}"))?;
-    let status = resp.status();
-    if status.as_u16() == 400 {
-        // The session is gone (expired or never existed): the ONLY recovery is a
-        // fresh start, and the message says so — this is TERMINAL, never a tick
-        // the caller should retry (the bounded-polling rule).
-        return Err(
-            "the CLI SSO session has expired or does not exist (HTTP 400) — restart the login"
-                .to_string(),
-        );
-    }
-    if status.as_u16() == 403 {
-        return Err(
-            "the CLI SSO poll secret was rejected (HTTP 403) — restart the login".to_string(),
-        );
-    }
-    if !status.is_success() {
-        return Err(format!("the CLI SSO poll request failed: HTTP {status}"));
-    }
-    let body: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("the CLI SSO poll response was not JSON: {e}"))?;
-    parse_poll_body(&body)
+        .map_err(|e| e.to_string())
 }
 
 /// Interpret a poll body (a PURE function so every verified shape is unit-tested
@@ -796,5 +833,55 @@ mod tests {
     fn url_encode_escapes_everything_outside_the_unreserved_set() {
         assert_eq!(url_encode("cli-abc123"), "cli-abc123");
         assert_eq!(url_encode("a b/c?d=e"), "a%20b%2Fc%3Fd%3De");
+    }
+
+    #[tokio::test]
+    async fn poll_once_typed_distinguishes_http_400_expiry_from_other_failures() {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/sso/cli/poll/cli-expired"))
+            .respond_with(wiremock::ResponseTemplate::new(400))
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/sso/cli/poll/cli-denied"))
+            .respond_with(wiremock::ResponseTemplate::new(403))
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/sso/cli/poll/cli-500"))
+            .respond_with(wiremock::ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+
+        let client = poll_client();
+
+        let mut expired_session = session();
+        expired_session.login_id = "cli-expired".to_string();
+        let err = poll_once_typed(&server.uri(), &expired_session, None, &client)
+            .await
+            .expect_err("HTTP 400 is Expired");
+        assert!(matches!(err, PollError::Expired(_)), "got {err:?}");
+        assert!(err.to_string().contains("HTTP 400"));
+
+        // `poll_once` preserves its String API by delegating to `poll_once_typed`.
+        let str_err = poll_once(&server.uri(), &expired_session, None, &client)
+            .await
+            .expect_err("poll_once delegates");
+        assert_eq!(str_err, err.to_string());
+
+        let mut denied_session = session();
+        denied_session.login_id = "cli-denied".to_string();
+        let err = poll_once_typed(&server.uri(), &denied_session, None, &client)
+            .await
+            .expect_err("HTTP 403 is Failed");
+        assert!(matches!(err, PollError::Failed(_)), "got {err:?}");
+
+        let mut boom_session = session();
+        boom_session.login_id = "cli-500".to_string();
+        let err = poll_once_typed(&server.uri(), &boom_session, None, &client)
+            .await
+            .expect_err("HTTP 500 is Failed");
+        assert!(matches!(err, PollError::Failed(_)), "got {err:?}");
     }
 }

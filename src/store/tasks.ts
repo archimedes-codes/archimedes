@@ -52,6 +52,16 @@ import { readyTicket, useInteractive } from "./interactive";
 // fit beside it. One-WAY edge: `taskMove.ts` imports the barrel and `ipcError` only,
 // never this file, so there is no cycle and no initialisation order to get wrong.
 import { moveTaskVerb, type BoardSlice, type MoveTaskMode } from "./taskMove";
+import {
+  inFlightPositionsOf,
+  keepInFlightPositions,
+  resetPositionWrites,
+  withPositionWriteInFlight,
+} from "./taskPositionWrites";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+} from "./targetGeneration";
 
 /**
  * The per-Space **Task board** store (spec §2/§3, ADR 0090).
@@ -476,99 +486,6 @@ interface BoardState extends BoardSlice {
  *  new store test. */
 let loadEpoch = 0;
 
-/** Which **(Space, slug)** pairs have a `set_stage_position` write in flight.
- *
- *  MODULE SCOPE for the same reason `loadEpoch` is: it is bookkeeping about in-flight work,
- *  not state a component renders, and `src/test/resetStores.ts` cannot reach a module `let`
- *  — so `reset()` clears it and both resets are load-bearing in the tests that pin it.
- *
- *  KEYED ON THE PAIR and not on the Space, because the thing being protected is one column's
- *  two coordinates and not the whole board. A Space-wide flag would have `load` discard or
- *  freeze rows it is entitled to refresh, which is the "a view that refuses to re-read shows
- *  whatever the last view left behind" failure `WorkflowsCanvas.tsx` argues about.
- *
- *  ## The hole this closes (F3)
- *
- *  `loadEpoch` answers "which FETCH is current" and says nothing about load-against-a-WRITE.
- *  Both `TasksBoard` and `WorkflowsCanvas` call `load` on mount and the canvas renders
- *  immediately when the slice is already populated, so: board → Workflows → drag before that
- *  mount read lands → the read answers with the PRE-DRAG rows and replaces the slice. The
- *  write succeeded; the paint shows a node that was never moved. That defeats
- *  `workflowGraphLayout.ts`'s claim that its stored-first ordering "IS the anti-snap-back
- *  rule" — the ordering is right and it is simply reading a row a late fetch overwrote.
- *
- *  ## Why a MERGE and not a suppressed or deferred `set`
- *
- *  Suppressing the response would throw away the cards, labels, skills and auto flags the
- *  same read carries — a wider loss than the one being prevented, and one the canvas header
- *  explicitly argues against. Re-issuing `load` once the write settles costs an extra
- *  `get_board` PER DRAG, and `get_board` is not a pure read (ADR 0090's lazy stage seeding),
- *  on top of the two per view-hop this file already pays deliberately. A merge costs neither:
- *  the fresh rows land and only the TWO FIELDS the in-flight write owns are kept, for exactly
- *  the columns it owns. See `useTasks.load does not undo a position write that is in flight`.
- *
- *  A per-Slug COUNT and not a per-Space counter or a plain set of slugs. A Space-wide flag
- *  would have `load` discard or freeze rows it is entitled to refresh, which is the "a view
- *  that refuses to re-read shows whatever the last view left behind" failure
- *  `WorkflowsCanvas.tsx` argues about; a set of slugs would release early when two writes
- *  land on the SAME slug (the first reply to settle would unprotect the one still in flight),
- *  and **Tidy up** makes exactly that shape of overlap likely. */
-const positionWritesInFlight = new Map<string, Map<string, number>>();
-
-/** Run `body` with `(spacePath, slug)` marked as having a position write outstanding. */
-const withPositionWriteInFlight = async <T>(
-  spacePath: string,
-  slug: string,
-  body: () => Promise<T>,
-): Promise<T> => {
-  const slugs =
-    positionWritesInFlight.get(spacePath) ?? new Map<string, number>();
-  positionWritesInFlight.set(spacePath, slugs);
-  slugs.set(slug, (slugs.get(slug) ?? 0) + 1);
-  try {
-    return await body();
-  } finally {
-    const left = (slugs.get(slug) ?? 1) - 1;
-    if (left > 0) slugs.set(slug, left);
-    else {
-      slugs.delete(slug);
-      if (slugs.size === 0) positionWritesInFlight.delete(spacePath);
-    }
-  }
-};
-
-/** The slugs of this Space with a position write outstanding, or `null` for none. */
-const inFlightPositionsOf = (spacePath: string): ReadonlySet<string> | null => {
-  const slugs = positionWritesInFlight.get(spacePath);
-  return slugs === undefined || slugs.size === 0 ? null : new Set(slugs.keys());
-};
-
-/** Keep the in-flight position pair(s) of `fresh` from the slice `load` is about to replace.
- *  Everything else in `fresh` — every other field, every other column — is the newer answer
- *  and is taken verbatim. A column with a write in flight that the fresh read does NOT hold
- *  (deleted in another window) is left as the read reports it: inventing a row back would be
- *  the store disagreeing with the database about the column set, which is not its call. */
-const keepInFlightPositions = (
-  columns: StageWithTasks[],
-  fresh: StageWithTasks[],
-  slugs: ReadonlySet<string>,
-): StageWithTasks[] => {
-  const bySlug = new Map(columns.map((c) => [c.stage.slug, c]));
-  return fresh.map((row) => {
-    if (!slugs.has(row.stage.slug)) return row;
-    const held = bySlug.get(row.stage.slug);
-    if (held === undefined) return row;
-    return {
-      ...row,
-      stage: {
-        ...row.stage,
-        positionX: held.stage.positionX ?? null,
-        positionY: held.stage.positionY ?? null,
-      },
-    };
-  });
-};
-
 /** Publish one Space's re-derived column set, leaving every OTHER Space's slice
  *  standing. The spread of the whole `boardsBySpace` record (and not a mutation of
  *  the nested key) is what makes the update visible to a zustand selector, which
@@ -584,6 +501,27 @@ const paint = (
   set((state) => ({
     boardsBySpace: { ...state.boardsBySpace, [spacePath]: next },
   }));
+
+const captureErrorIfCurrent = (
+  set: (patch: Partial<BoardState>) => void,
+  generation: number,
+  err: unknown,
+): void => {
+  if (isCurrentTargetGeneration(generation)) set({ error: describeIpcError(err) });
+};
+
+const paintStageIfCurrent = (
+  set: (fn: (state: BoardState) => Partial<BoardState>) => void,
+  get: () => BoardState,
+  generation: number,
+  spacePath: string,
+  slug: string,
+  row: StageDto,
+): void => {
+  if (!isCurrentTargetGeneration(generation)) return;
+  const current = get().boardsBySpace[spacePath];
+  if (current) paint(set, spacePath, withStage(current, slug, row));
+};
 
 /** Feed the **ready** slot from a board read — the ONE place a mark is ever set.
  *
@@ -765,14 +703,9 @@ const readBoard = async (
   // that refresh is the `spacePath` cancel effect in `hooks/useTaskBoardAutoRefresh.ts`,
   // which that hook declares load-bearing; the argument lives there and is not
   // restated here.
+  const generation = currentTargetGeneration();
   loadEpoch += 1;
   const epoch = loadEpoch;
-  // The READY FENCE ticket, sampled here and not inside `feedReadyMarks`: it has to
-  // record when the read STARTED, and after the `await` below it always records
-  // "now". A read dispatched before a `beginTurn` must not relight a bell that
-  // `beginTurn` withdrew — `loadEpoch` above cannot see that, because it rejects a
-  // read superseded by ANOTHER read and a turn is not a read. `readyFence` in
-  // `interactive.ts` owns the argument.
   const ticket = readyTicket();
   if (volume === "load") set({ loading: true, error: null });
   try {
@@ -782,7 +715,7 @@ const readBoard = async (
         () => null as RemoteTaskSession[] | null,
       ),
     ]);
-    if (epoch !== loadEpoch) return; // a newer read owns the store
+    if (epoch !== loadEpoch || !isCurrentTargetGeneration(generation)) return;
     // The columns this read PUBLISHES, captured out of the `set` below so the ready
     // feed can read the same value the board painted. A `let` and not a re-derivation
     // after the `set`: re-deriving would mean a second read of
@@ -849,16 +782,11 @@ const readBoard = async (
     // with a board that is no longer on screen.
     feedReadyMarks(spacePath, ticket, published);
   } catch (err) {
+    if (!isCurrentTargetGeneration(generation)) return;
     if (volume === "refresh") {
-      // Logged, and NOTHING else. See the header: the rows on screen are still the
-      // best answer the client has, and the error line belongs to whatever write
-      // actually failed.
       console.error(`Failed to refresh the task board for ${spacePath}:`, err);
       return;
     }
-    // Captured, never rethrown (the `sessions.ts` command-failure pattern): the
-    // board renders this sentence, and an action that throws out of a mount
-    // `useEffect` produces an unhandled rejection instead of an error line.
     const message = describeIpcError(err);
     if (epoch === loadEpoch) set({ loading: false });
     set({ error: message });
@@ -901,10 +829,9 @@ export const useTasks = create<BoardState>((set, get) => ({
     moveTaskVerb(set, get, spacePath, taskId, toStageSlug, mode),
 
   createTask: async (spacePath, title, body, stageSlug) => {
+    const generation = currentTargetGeneration();
     const row = await createTaskCommand(spacePath, title, body, stageSlug);
-    // Land the card in the board the human is looking at, so a created Task is
-    // visible without a reload. A Space whose board is NOT loaded (the modal is a
-    // later task) is left alone — there is no column set here to append into.
+    if (!isCurrentTargetGeneration(generation)) return row;
     const columns = get().boardsBySpace[spacePath];
     if (columns) {
       const at = columns.findIndex((c) => c.stage.slug === row.stageSlug);
@@ -951,10 +878,7 @@ export const useTasks = create<BoardState>((set, get) => ({
   },
 
   editTask: async (spacePath, taskId, patch) => {
-    // The three fields go to the wrapper EXACTLY as the caller wrote them: a key
-    // the patch does not carry reads as `undefined` (= KEEP), `null` stays `null`
-    // (= CLEAR). No `??`, no default, no spread of defaults — any of those turns a
-    // title rename into a blanked body and spec path. `spacePath` stays off the wire.
+    const generation = currentTargetGeneration();
     let row: TaskRow;
     try {
       row = await editTaskCommand(
@@ -964,15 +888,11 @@ export const useTasks = create<BoardState>((set, get) => ({
         patch.specPath,
       );
     } catch (err) {
-      set({ error: describeIpcError(err) });
+      captureErrorIfCurrent(set, generation, err);
       console.error(`Failed to edit task ${taskId}:`, err);
       throw err;
     }
-    // Read the slice NOW, after the await: a load / refresh / moveTask may have
-    // replaced it while the command was in flight, and a copy captured before the
-    // call would write that older board back. An unloaded Space or a card that is
-    // no longer on the board is left alone (the `createTask` precedent) — the write
-    // already happened, only the paint is skipped.
+    if (!isCurrentTargetGeneration(generation)) return row;
     const columns = get().boardsBySpace[spacePath];
     if (columns) {
       const next = withCardText(columns, taskId, {
@@ -987,32 +907,16 @@ export const useTasks = create<BoardState>((set, get) => ({
   },
 
   setTaskTags: async (spacePath, taskId, tags) => {
-    // `tags` goes to the wrapper UNTOUCHED — no trim, no split, no normalise, not
-    // even a `.trim()` on the whole string. ONE normalisation rule and ONE owner,
-    // and the owner is storage: `Db::set_task_tags` splits, trims, drops empties and
-    // then refuses any survivor outside the tag grammar. This action's twin is the
-    // `tag_task` host verb, which forwards the raw string the same way, and the two
-    // are DOORS to ONE cell — a trim here would write `"a, b"` where the other door
-    // writes `"a,b"` for the same intent. `""` is a real write: "this is the set
-    // now, and it is empty".
+    const generation = currentTargetGeneration();
     let row: TaskRow;
     try {
       row = await setTaskTagsCommand(taskId, tags);
     } catch (err) {
-      // The `editTask` pattern: `error` for the surfaces that already read it, and
-      // the REJECTION for the caller that has to keep its draft open and say why.
-      set({ error: describeIpcError(err) });
+      captureErrorIfCurrent(set, generation, err);
       console.error(`Failed to set tags for task ${taskId}:`, err);
       throw err;
     }
-    // The slice read AFTER the await, for the reason `editTask` gives: a load or a
-    // move may have replaced the board while the command was in flight. A card the
-    // slice does not hold is left alone — the write happened, only the paint is
-    // skipped. THE PAINT NAMES TWO FIELDS and not the row: `tags`, the one this
-    // action owns, and the `updated_at` the write stamped (a stale "Updated" beside a
-    // changed tag set is the same lie as a stale tag). The re-read row's `title` /
-    // `body` / `specPath` are deliberately NOT taken — a row this action re-read while
-    // some other write was landing must not paint over it.
+    if (!isCurrentTargetGeneration(generation)) return row;
     const columns = get().boardsBySpace[spacePath];
     if (columns) {
       const next = withCardText(columns, taskId, {
@@ -1072,10 +976,10 @@ export const useTasks = create<BoardState>((set, get) => ({
     // half-succeed, leaving a column renumbered against a card that never moved.
     // `sort_order` is PER-SPACE, not per-stage, hence `ids` is one column's slice
     // and nothing else — the verb does not renumber across stages.
+    const generation = currentTargetGeneration();
     void reorderTasksCommand(spacePath, stageSlug, ids).catch((err) => {
-      // Restore, do NOT refetch: `reorder_tasks` is one transaction that writes
-      // NOTHING on refusal, so the pre-drag slice IS the committed state.
       console.error(`Failed to reorder ${stageSlug}:`, err);
+      if (!isCurrentTargetGeneration(generation)) return;
       set((state) => ({
         boardsBySpace: { ...state.boardsBySpace, [spacePath]: previous },
         error: describeIpcError(err),
@@ -1106,21 +1010,12 @@ export const useTasks = create<BoardState>((set, get) => ({
   // -------------------------------------------------------------------------
 
   createStage: async (spacePath, label, skill) => {
-    // NO optimistic paint, and the slug is the whole reason (see the interface
-    // block): Rust derives it from the label and refuses a collision instead of
-    // suffixing, so there is nothing honest to paint before the answer arrives.
-    // The error is written AND the rejection rethrown — the editor holds the label
-    // the user typed and has to decide whether to keep it on screen.
+    const generation = currentTargetGeneration();
     try {
       const row = await createStageCommand(spacePath, label, skill);
+      if (!isCurrentTargetGeneration(generation)) return row;
       const columns = get().boardsBySpace[spacePath];
       if (columns) {
-        // Place the new column where its stored `sort_order` puts it rather than
-        // always last: `get_board` returns columns in `sort_order`, so a paint that
-        // ignored the number would show the column in one place and reload it into
-        // another. T1 assigns the next `sort_order` for a fresh column, which lands
-        // it last anyway — the placement rule is what makes that true rather than
-        // assumed.
         const at = columns.findIndex((c) => c.stage.sortOrder > row.sortOrder);
         const next = [...columns];
         next.splice(at === -1 ? next.length : at, 0, { stage: row, tasks: [] });
@@ -1128,272 +1023,154 @@ export const useTasks = create<BoardState>((set, get) => ({
       }
       return row;
     } catch (err) {
-      set({ error: describeIpcError(err) });
+      captureErrorIfCurrent(set, generation, err);
       console.error(`Failed to create stage ${label} in ${spacePath}:`, err);
       throw err;
     }
   },
 
   renameStage: async (spacePath, slug, label) => {
+    const generation = currentTargetGeneration();
     const previous = get().boardsBySpace[spacePath];
-    // The guess is the label ALONE — every other field of the row (skill, edges,
-    // `onEnter`) is whatever the last load said, because this verb writes nothing
-    // else. An unloaded Space still gets the WRITE: there is no slice to paint, so
-    // refusing would silently drop a rename the command would have applied.
     if (previous) paint(set, spacePath, withStage(previous, slug, { label }));
     try {
       const row = await renameStageCommand(spacePath, slug, label);
-      if (previous) {
-        // Merge the STORED row back over the guess, so a trimmed or normalised
-        // label shows what the database kept rather than what was typed.
-        paint(
-          set,
-          spacePath,
-          withStage(get().boardsBySpace[spacePath]!, slug, row),
-        );
-      }
+      if (previous) paintStageIfCurrent(set, get, generation, spacePath, slug, row);
       return row;
     } catch (err) {
-      if (previous) paint(set, spacePath, previous);
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        if (previous) paint(set, spacePath, previous);
+        set({ error: describeIpcError(err) });
+      }
       console.error(`Failed to rename stage ${slug}:`, err);
-      // Rethrown, and the reason is the return type: this action answers the
-      // stored `StageDto`, and on a refusal there ISN'T one — handing back the
-      // guessed row would be the confident lie `reorderTasks`' doc warns about in
-      // the other direction. The three `void` Stage writes (`reorderStages`,
-      // `deleteStage`, `setBoardStrict`) do NOT rethrow, matching `moveTask`: they
-      // have nothing to hand back and the reverted slice is the whole report.
       throw err;
     }
   },
 
   setStageSkill: async (spacePath, slug, skill) => {
+    const generation = currentTargetGeneration();
     const previous = get().boardsBySpace[spacePath];
-    // `onEnter` is NOT touched here and that is ADR 0098's point: the Skill is a
-    // SECOND column beside it, so a column can compact AND load a Skill. Merging
-    // the two would print the Skill where the board advertises `compact`.
-    if (previous)
-      paint(
-        set,
-        spacePath,
-        withStage(previous, slug, { onEnterSkill: skill ?? null }),
-      );
+    if (previous) paint(set, spacePath, withStage(previous, slug, { onEnterSkill: skill ?? null }));
     try {
       const row = await setStageSkillCommand(spacePath, slug, skill ?? null);
-      if (previous)
-        paint(
-          set,
-          spacePath,
-          withStage(get().boardsBySpace[spacePath]!, slug, row),
-        );
+      if (previous) paintStageIfCurrent(set, get, generation, spacePath, slug, row);
       return row;
     } catch (err) {
-      if (previous) paint(set, spacePath, previous);
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        if (previous) paint(set, spacePath, previous);
+        set({ error: describeIpcError(err) });
+      }
       console.error(`Failed to set the skill of stage ${slug}:`, err);
-      throw err; // see `renameStage`'s note for why this arm rethrows
+      throw err;
     }
   },
 
   setStageNext: async (spacePath, slug, slugs, outcomes = slugs.map(() => null)) => {
+    const generation = currentTargetGeneration();
     const previous = get().boardsBySpace[spacePath];
-    // The list goes in verbatim — order is the render order AND the card's primary
-    // next step (spec §7.1), so sorting or deduplicating it here is a different
-    // workflow painted as the one the user asked for. `[]` stays `[]`: configured,
-    // leading nowhere, which is NOT the `null` that means unconstrained.
-    //
-    // BOTH columns paint together and BOTH go to the command, from ONE object. They
-    // are positional, so a paint that moved `nextSlugs` while leaving the stored
-    // `nextOutcomes` on screen would show a graph whose labels point at edges that
-    // are no longer there — the exact wrong-claim advance the length check at storage
-    // refuses, reproduced client-side for the length of a round trip.
     const patch = { nextSlugs: slugs, nextOutcomes: outcomes };
     if (previous) paint(set, spacePath, withStage(previous, slug, patch));
     try {
       const row = await setStageNextCommand(spacePath, slug, slugs, outcomes);
-      const painted = withStage(get().boardsBySpace[spacePath]!, slug, row);
-      if (previous) paint(set, spacePath, painted);
+      if (previous) paintStageIfCurrent(set, get, generation, spacePath, slug, row);
       return row;
     } catch (err) {
-      // An unknown slug or a self-loop REFUSES rather than dropping the entry
-      // (spec §4) — a silently-shrunk workflow is the failure that rule exists to
-      // prevent, and the revert is what stops the editor showing the shrunk one.
-      if (previous) paint(set, spacePath, previous);
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        if (previous) paint(set, spacePath, previous);
+        set({ error: describeIpcError(err) });
+      }
       console.error(`Failed to set the destinations of stage ${slug}:`, err);
       throw err;
     }
   },
 
   setStageAuto: async (spacePath, slug, auto) => {
+    const generation = currentTargetGeneration();
     const previous = get().boardsBySpace[spacePath];
-    // The flag alone. `auto` rides on the `StageDto` the row already holds, so the
-    // paint has a stored value to start from and no separate read to wait for —
-    // unlike the Strict Switch, which is seeded from `getBoardStrict` because the
-    // flag is NOT on any row the board read returns.
     if (previous) paint(set, spacePath, withStage(previous, slug, { auto }));
     try {
       const row = await setStageAutoCommand(spacePath, slug, auto);
-      if (previous)
-        paint(
-          set,
-          spacePath,
-          withStage(get().boardsBySpace[spacePath]!, slug, row),
-        );
+      if (previous) paintStageIfCurrent(set, get, generation, spacePath, slug, row);
       return row;
     } catch (err) {
-      // The card a person is looking at does NOT move on this failure — the runtime
-      // that advances it reads the stored flag, and the stored flag did not change.
-      // Leaving the row painted ON over a Space that refused would be the
-      // Switch-showing-Strict-over-a-lenient-board failure one control over.
-      if (previous) paint(set, spacePath, previous);
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        if (previous) paint(set, spacePath, previous);
+        set({ error: describeIpcError(err) });
+      }
       console.error(`Failed to set the auto flag of stage ${slug}:`, err);
-      throw err; // see `renameStage`'s note for why this arm rethrows
+      throw err;
     }
   },
 
   setStagePromptPrefix: async (spacePath, slug, prefix) => {
+    const generation = currentTargetGeneration();
     const previous = get().boardsBySpace[spacePath];
-    // `prefix` verbatim, INCLUDING `""`: an empty string is a stored VALUE and the
-    // paint has to show the value the database will hold, not the `null` the row
-    // held before. Normalizing `""` to `null` here would paint a clear the write did
-    // not perform — and normalizing `null` to `""` would make the field un-clearable.
-    if (previous)
-      paint(
-        set,
-        spacePath,
-        withStage(previous, slug, { promptPrefix: prefix }),
-      );
+    if (previous) paint(set, spacePath, withStage(previous, slug, { promptPrefix: prefix }));
     try {
       const row = await setStagePromptPrefixCommand(spacePath, slug, prefix);
-      if (previous)
-        paint(
-          set,
-          spacePath,
-          withStage(get().boardsBySpace[spacePath]!, slug, row),
-        );
+      if (previous) paintStageIfCurrent(set, get, generation, spacePath, slug, row);
       return row;
     } catch (err) {
-      if (previous) paint(set, spacePath, previous);
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        if (previous) paint(set, spacePath, previous);
+        set({ error: describeIpcError(err) });
+      }
       console.error(`Failed to set the prompt prefix of stage ${slug}:`, err);
       throw err;
     }
   },
 
   setStagePosition: async (spacePath, slug, x, y) =>
-    // F3: the whole action is bracketed by the in-flight marker — BEFORE the optimistic paint
-    // and until the reply lands — so a `load` that resolves anywhere in that window merges
-    // this column's pair instead of painting the pre-drag row over it. Bracketing only the
-    // command call would leave the gap between the paint and the call open, which is the
-    // window a mount-time `get_board` actually lands in. See `positionWritesInFlight`.
     withPositionWriteInFlight(spacePath, slug, async () => {
+      const generation = currentTargetGeneration();
       const previous = get().boardsBySpace[spacePath];
-      // A HALF pair is not painted, because there is nothing honest to paint: a node
-      // at a known X and an unknown Y is the state the command refuses to STORE, and
-      // putting it on screen for one frame would show the user a node at a place the
-      // database will never hold. The command still runs and still refuses, so the
-      // refusal lands in `error` and rethrows like every other Stage write — the
-      // store does not invent a second verdict, it just declines to paint a lie.
       const paired = (x === null) === (y === null);
-      // ONE patch, BOTH fields, so no frame ever holds half a position. `null` is
-      // written as `null` and `0` as `0`: the two are distinct stored states and
-      // normalizing either would silently move or silently free a node.
-      if (previous && paired)
-        paint(
-          set,
-          spacePath,
-          withStage(previous, slug, { positionX: x, positionY: y }),
-        );
+      if (previous && paired) paint(set, spacePath, withStage(previous, slug, { positionX: x, positionY: y }));
       try {
         const row = await setStagePositionCommand(spacePath, slug, x, y);
-        if (previous)
-          paint(
-            set,
-            spacePath,
-            withStage(get().boardsBySpace[spacePath]!, slug, row),
-          );
+        if (previous) paintStageIfCurrent(set, get, generation, spacePath, slug, row);
         return row;
       } catch (err) {
-        // THE COLUMN THIS WRITE OWNS goes back, and NOTHING ELSE does.
-        //
-        // This arm used to read `paint(set, spacePath, previous)` — the whole slice captured at
-        // action entry — and its comment claimed *"The node goes back exactly where it was."*
-        // That sentence was false, and false in the worst direction: with two drags in flight,
-        // the second one's paint is inside the first one's `previous`, so a rejected drag A
-        // repaints a SUCCEEDED drag B back to its pre-drag position while the database holds
-        // B's new pair. The picture then contradicts the store, and the next `get_board`
-        // contradicts the picture. `Tidy up` is the sharpest trigger, because it fires N
-        // writes per click and one mid-list failure re-paints every later success as still
-        // hand-arranged (known-gaps §10d).
-        //
-        // So the revert is `withStage(…, slug, the row this column had)`. Reverting only the
-        // owned column is not a weaker guarantee either: this action's paint touched exactly
-        // one column's two coordinates, so exactly those two fields are what it can undo.
-        //
-        // The revert matters MORE here than on any sibling action: the paint follows a
-        // POINTER, so a node left at the drop point over a Space that refused the write is a
-        // node the user believes they moved until the next fetch teleports it back.
-        if (previous && paired) {
-          const owned = previous.find((c) => c.stage.slug === slug);
-          // A slug the captured slice cannot name was never painted by this action, so there
-          // is nothing to undo — the ghost case, where the whole-slice version used to
-          // "revert" by re-publishing an array nobody had changed.
-          if (owned !== undefined) {
-            // BOTH COORDINATES, spelled out, and `undefined` normalised to `null`. Handing
-            // `withStage` the captured `StageDto` wholesale would NOT work: `withStage`
-            // spreads the patch, and a row read from a database that predates the two columns
-            // — or from a test factory that omits them — has the keys ABSENT rather than
-            // `null`, so the spread leaves the painted numbers in place and the revert silently
-            // does nothing. Measured: the canvas's `puts the box back and says why…` case
-            // failed with `expected { x: 160, y: 110 } to be null` for exactly that reason.
-            // `null` is the wire's only "never arranged", and `storedPositionOf` reads it and
-            // `undefined` identically, so this is the same fact spelled in the form the undo
-            // can carry.
-            paint(
-              set,
-              spacePath,
-              withStage(get().boardsBySpace[spacePath] ?? previous, slug, {
-                positionX: owned.stage.positionX ?? null,
-                positionY: owned.stage.positionY ?? null,
-              }),
-            );
+        if (isCurrentTargetGeneration(generation)) {
+          if (previous && paired) {
+            const owned = previous.find((c) => c.stage.slug === slug);
+            if (owned !== undefined) {
+              paint(
+                set,
+                spacePath,
+                withStage(get().boardsBySpace[spacePath] ?? previous, slug, {
+                  positionX: owned.stage.positionX ?? null,
+                  positionY: owned.stage.positionY ?? null,
+                }),
+              );
+            }
           }
+          set({ error: describeIpcError(err) });
         }
-        set({ error: describeIpcError(err) });
         console.error(`Failed to set the position of stage ${slug}:`, err);
-        throw err; // see `renameStage`'s note for why this arm rethrows
+        throw err;
       }
     }),
 
   reorderStages: async (spacePath, slugs) => {
+    const generation = currentTargetGeneration();
     const previous = get().boardsBySpace[spacePath];
     if (previous) paint(set, spacePath, orderBySlugs(previous, slugs));
     try {
-      // `slugs` verbatim, never `previous.map(c => c.stage.slug)`: this is the
-      // `reorder_spaces` contract (renumber everything the caller shows, an unknown
-      // slug a silent no-op), and the caller owns the order it asked for.
       await reorderStagesCommand(spacePath, slugs);
     } catch (err) {
-      if (previous) paint(set, spacePath, previous);
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        if (previous) paint(set, spacePath, previous);
+        set({ error: describeIpcError(err) });
+      }
       console.error(`Failed to reorder the stages of ${spacePath}:`, err);
     }
   },
 
   deleteStage: async (spacePath, slug, relocateTo) => {
+    const generation = currentTargetGeneration();
     const previous = get().boardsBySpace[spacePath];
     if (previous) {
-      // THE FIVE-COMPACTIONS RULE, and this paint is why it is a paint. The cards
-      // in the deleted column move to the destination HERE, in the client's own
-      // copy of the slice — they do NOT go through `moveTask`. `move_task` reads
-      // the destination's `on_enter` and fires its boost, so relocating five cards
-      // with five calls would attempt FIVE COMPACTIONS as a side effect of deleting
-      // a column (spec §4.1, which asks for the same asymmetry on the Rust side:
-      // ONE bulk `UPDATE … SET stage_slug` inside the delete's transaction). The
-      // pin is `NEVER calls moveTask for the cards the deleted column held` in this
-      // file's tests.
       const doomed = previous.find((c) => c.stage.slug === slug);
       const rest = previous.filter((c) => c.stage.slug !== slug);
       const next =
@@ -1405,9 +1182,6 @@ export const useTasks = create<BoardState>((set, get) => ({
                     ...c,
                     tasks: [
                       ...c.tasks,
-                      // `stageSlug` travels with the card, exactly as `moveTask`'s
-                      // optimistic slice does it: a card still naming the column it
-                      // left makes the NEXT drag read a stage the card is not in.
                       ...doomed.tasks.map((card) => ({
                         ...card,
                         task: { ...card.task, stageSlug: relocateTo },
@@ -1421,116 +1195,80 @@ export const useTasks = create<BoardState>((set, get) => ({
     try {
       await deleteStageCommand(spacePath, slug, relocateTo);
     } catch (err) {
-      if (previous) paint(set, spacePath, previous);
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        if (previous) paint(set, spacePath, previous);
+        set({ error: describeIpcError(err) });
+      }
       console.error(`Failed to delete stage ${slug}:`, err);
     }
   },
 
   setBoardStrict: async (spacePath, strict) => {
-    // No slice read, no paint, no guard on a loaded board — see the interface
-    // block. The flag lives on the `spaces` row and binds DRAGS (`move_task` checks
-    // it), so the board shows the consequence of it on the next refused drop rather
-    // than on this call.
+    const generation = currentTargetGeneration();
     try {
       await setBoardStrictCommand(spacePath, strict);
     } catch (err) {
-      set({ error: describeIpcError(err) });
+      captureErrorIfCurrent(set, generation, err);
       console.error(`Failed to set the strict workflow of ${spacePath}:`, err);
     }
   },
 
   getBoardStrict: async (spacePath) => {
+    const generation = currentTargetGeneration();
     try {
       return await getBoardStrictCommand(spacePath);
     } catch (err) {
-      // Captured for the error line AND rethrown: `false` is a FACT about the
-      // Space and a swallowed failure would hand the editor that fact as its
-      // default, which is the Switch-showing-Strict-over-a-lenient-board failure
-      // this read exists to prevent.
-      set({ error: describeIpcError(err) });
+      captureErrorIfCurrent(set, generation, err);
       console.error(`Failed to read the strict workflow of ${spacePath}:`, err);
       throw err;
     }
   },
 
   setAutoGuards: async (spacePath, maxSteps, ceilingUsd) => {
-    // No slice read, no paint, no guard on a loaded board — the guards live on the
-    // `spaces` row and change no column, exactly as `setBoardStrict` above, and for
-    // the same stated reason. Both values pass through VERBATIM: `null` is a clear
-    // and `0` is a bound, and a `?? 0` or a `|| null` anywhere in this action would
-    // turn one into the other on the one field whose whole meaning is the
-    // difference (ADR 0082's `NULL` ≠ `0.0`).
+    const generation = currentTargetGeneration();
     try {
       await setAutoGuardsCommand(spacePath, maxSteps, ceilingUsd);
     } catch (err) {
-      set({ error: describeIpcError(err) });
-      console.error(
-        `Failed to set the auto-chain guards of ${spacePath}:`,
-        err,
-      );
+      captureErrorIfCurrent(set, generation, err);
+      console.error(`Failed to set the auto-chain guards of ${spacePath}:`, err);
     }
   },
 
   getAutoGuards: async (spacePath) => {
+    const generation = currentTargetGeneration();
     try {
-      // The stored pair, `null`s included — no fallback is substituted here. The
-      // editor renders the fallback as a CAPTION ("unset falls back to
-      // DEFAULT_AUTO_MAX_STEPS"), which is the only way a person can tell a bound
-      // they chose from one they inherited.
       return await getAutoGuardsCommand(spacePath);
     } catch (err) {
-      // Captured AND rethrown, the `getBoardStrict` rule: an all-`null` pair is a
-      // FACT about the Space ("nothing configured, so the shipped bound governs")
-      // and a swallowed failure would hand the editor that fact as its default,
-      // printing a field that claims "unset" over a Space with a real ceiling.
-      set({ error: describeIpcError(err) });
-      console.error(
-        `Failed to read the auto-chain guards of ${spacePath}:`,
-        err,
-      );
+      captureErrorIfCurrent(set, generation, err);
+      console.error(`Failed to read the auto-chain guards of ${spacePath}:`, err);
       throw err;
     }
   },
 
-  // -------------------------------------------------------------------------
-  // The ARTIFACT pair (issue #180 D1). Both are passthroughs — the board carries
-  // `artifactKeys` alone, so no artifact state lives in this store and there is
-  // nothing to paint, revert or re-derive. The `error` cell is written for the
-  // line the surface renders, and the rejection is RETHROWN because both callers
-  // are `await`ed by a component that has to keep its draft (write) or tell "empty"
-  // from "failed" (read).
-  // -------------------------------------------------------------------------
-
   writeArtifact: async (taskId, key, markdown) => {
+    const generation = currentTargetGeneration();
     try {
       return await writeArtifactCommand(taskId, key, markdown);
     } catch (err) {
-      set({ error: describeIpcError(err) });
+      captureErrorIfCurrent(set, generation, err);
       console.error(`Failed to write artifact ${key} on ${taskId}:`, err);
       throw err;
     }
   },
 
   getArtifact: async (taskId, key) => {
+    const generation = currentTargetGeneration();
     try {
-      // `null` passes straight through — the `getTask` shape, where "not there" is
-      // an answer and not a failure. Turning it into an `error` sentence would make
-      // "this card has no spec" unreadable as distinct from a broken read.
       return await getArtifactCommand(taskId, key);
     } catch (err) {
-      set({ error: describeIpcError(err) });
+      captureErrorIfCurrent(set, generation, err);
       console.error(`Failed to read artifact ${key} on ${taskId}:`, err);
       throw err;
     }
   },
 
   reset: () => {
-    // The module counter moves too, so a `load` still in flight when a test resets
-    // cannot land afterwards and repopulate a store the NEXT case believes is
-    // clean. `setState(…, true)` is the no-merge rule `resetStores.ts` states: a
-    // partial reset would leave the rest of the dirty slice standing.
-    positionWritesInFlight.clear();
+    resetPositionWrites();
     loadEpoch += 1;
     set(useTasks.getInitialState(), true);
   },

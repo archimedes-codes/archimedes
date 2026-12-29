@@ -96,15 +96,3 @@ export function attachTaskBlock(prose: string, taskBlockRaw: string | null): str
   if (prose.trim() === "") return taskBlockRaw;
   return `${prose}\n\n${taskBlockRaw}`;
 }
-
-
-/**
- * Slice `messages` to everything strictly BEFORE `target`.
- */
-export function sliceMessagesBeforeUser(
-  messages: Message[],
-  target: UserMessage,
-): Message[] {
-  const idx = findUserMessageIndex(messages, target);
-  return idx === -1 ? messages : messages.slice(0, idx);
-}

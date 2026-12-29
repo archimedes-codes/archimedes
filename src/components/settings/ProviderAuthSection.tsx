@@ -15,7 +15,7 @@ import {
   providerLoginSsoChooseTeam,
   providerLoginSsoPoll,
 } from "@/lib/tauri";
-import { describeIpcError } from "@/lib/ipcError";
+import { describeIpcError, ipcErrorKind } from "@/lib/ipcError";
 import { useCopyButton } from "@/hooks/useCopyButton";
 import { moneyOf } from "../SessionCostLine";
 import { cn } from "@/components/lib/utils";
@@ -68,14 +68,6 @@ const SIGN_IN_MODES: ProviderAuthMode[] = ["oauth", "oidc"];
  * because T5's command is one-shot: the UI drives the loop.
  */
 const SSO_POLL_MS = 2000;
-
-/**
- * The poll's TERMINAL sentence. There is NO `expired` variant on the wire —
- * expiry arrives as the poll's HTTP-400 `SettingsError`, so this message is the
- * only signal that the flow is dead and the UI must stop polling.
- */
-const isExpiredSentence = (message: string): boolean =>
-  message.includes("HTTP 400") || message.toLowerCase().includes("expired");
 
 /** The header map → the editor's `KEY=VALUE` lines.
  *
@@ -231,7 +223,7 @@ export default function ProviderAuthSection({
         if (disposed) return;
         const message = describeIpcError(e);
         setFlow(null);
-        if (isExpiredSentence(message)) setExpired(message);
+        if (ipcErrorKind(e) === "sso_session_expired") setExpired(message);
         else setError(message);
       }
     };

@@ -291,3 +291,45 @@ async fn change_rejects_a_controller_absolute_path_without_touching_the_target()
         "a rejected change does not dirty Lever rows"
     );
 }
+
+#[tokio::test]
+async fn unapproved_outside_space_change_preserves_approval_required_kind_on_wire() {
+    let lever = wiremock::MockServer::start().await;
+    allow_router_requests(&lever).await;
+    let (state, _sink, directory) = router_state(&lever, true).await;
+    let id = format!("arch_{}", uuid::Uuid::new_v4());
+    let identity = directory.path().join("identity-space");
+    let other_space = directory.path().join("other-space");
+    std::fs::create_dir(&identity).expect("identity space");
+    std::fs::create_dir(&other_space).expect("other space");
+    record_session(&state.db, &id, &identity);
+    state
+        .db
+        .set_space_sync_key(&other_space.to_string_lossy(), "git:example.test/other")
+        .expect("other space mapping");
+
+    let (base, client, server) = spawn_router(state).await;
+    let response = client
+        .post(format!(
+            "{base}/remote/v1/sessions/{id}/execution-directory"
+        ))
+        .header("Authorization", "Bearer caller-token")
+        .json(&serde_json::json!({
+            "reference": {
+                "spaceSyncKey": "git:example.test/other",
+                "relativePath": "",
+            },
+            "approvedOutsideSpace": false,
+        }))
+        .send()
+        .await
+        .expect("outside-space change request");
+    assert_eq!(response.status(), reqwest::StatusCode::BAD_REQUEST);
+    let body: serde_json::Value = response.json().await.expect("error json");
+    assert_eq!(body["kind"].as_str(), Some("approval_required"));
+    assert!(
+        body["error"].as_str().is_some_and(|s| !s.is_empty()),
+        "error message must remain present: {body}"
+    );
+    server.abort();
+}

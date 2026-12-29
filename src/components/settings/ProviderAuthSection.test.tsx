@@ -376,11 +376,11 @@ describe("ProviderAuthSection — the device-flow panel + the 2 s poll", () => {
     expect(mockedPoll).toHaveBeenCalledTimes(1);
   });
 
-  it("the poll's HTTP-400 sentence is TERMINAL: the flow-expired badge, no more polling", async () => {
+  it("the poll's sso_session_expired kind is TERMINAL: the flow-expired badge, no more polling", async () => {
     vi.useFakeTimers();
     mockedOauth.mockResolvedValue(pending);
     mockedPoll.mockRejectedValue({
-      kind: "other",
+      kind: "sso_session_expired",
       message: EXPIRED,
     });
     renderSection({ authMode: "oauth" });
@@ -401,6 +401,36 @@ describe("ProviderAuthSection — the device-flow panel + the 2 s poll", () => {
     const calls = mockedPoll.mock.calls.length;
     await advance(10_000);
     expect(mockedPoll).toHaveBeenCalledTimes(calls);
+  });
+
+  it("shows flow expired on kind sso_session_expired even when the message is reworded", async () => {
+    vi.useFakeTimers();
+    mockedOauth.mockResolvedValue(pending);
+    mockedPoll.mockRejectedValue({
+      kind: "sso_session_expired",
+      message: "device login window closed",
+    });
+    renderSection({ authMode: "oauth" });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in Tama" }));
+    await advance(2000);
+    const badge = screen.getByText("flow expired");
+    expect(badge.getAttribute("title")).toBe("device login window closed");
+    expect(screen.queryByText("error")).toBeNull();
+  });
+
+  it("does NOT treat kind other with HTTP 400 expired prose as flow expired", async () => {
+    vi.useFakeTimers();
+    mockedOauth.mockResolvedValue(pending);
+    mockedPoll.mockRejectedValue({
+      kind: "other",
+      message: "HTTP 400 expired",
+    });
+    renderSection({ authMode: "oauth" });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in Tama" }));
+    await advance(2000);
+    const badge = screen.getByText("error");
+    expect(badge.getAttribute("title")).toBe("HTTP 400 expired");
+    expect(screen.queryByText("flow expired")).toBeNull();
   });
 
   it("Cancel stops the poll and closes the panel", async () => {

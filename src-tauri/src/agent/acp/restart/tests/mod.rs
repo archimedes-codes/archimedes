@@ -474,3 +474,105 @@ fn permission_drain_is_instance_scoped_and_uses_close_event() {
         .unwrap()
         .contains_key("request-new"));
 }
+
+#[tokio::test]
+async fn restart_succeeds_replaces_incarnation_and_persists_requested_directory() {
+    let manager = AcpSessionManager::new();
+    let dir = tempfile::TempDir::new().unwrap();
+    let identity = dir.path().join("identity");
+    let original = dir.path().join("original");
+    let requested = dir.path().join("requested");
+    for path in [&identity, &original, &requested] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let db = Arc::new(Db::open(&dir.path().join("db.sqlite")).unwrap());
+    record_session(&db, "session", &identity);
+    db.set_session_harness("session", Some("test"), Some("original-external"))
+        .unwrap();
+    db.set_session_execution_dir("session", original.to_str().unwrap())
+        .unwrap();
+    let original_stored = db
+        .session_execution_dir("session")
+        .unwrap()
+        .expect("original execution directory stored");
+    let original_caps = db.session("session").unwrap().unwrap().capabilities_json;
+    let sink: Arc<dyn EventSink> = Arc::new(CaptureSink::default());
+    manager
+        .start_session_locked(
+            "session",
+            &identity,
+            &original,
+            &fixture_spec(),
+            "model",
+            None,
+            Some("original-external"),
+            &[],
+            sink,
+            Some(db.clone()),
+        )
+        .await
+        .expect("initial ACP session");
+    let old_instance = manager.instance_id("session").unwrap();
+
+    let request = AcpRestartRequest {
+        session_id: "session".to_string(),
+        execution_cwd: requested.clone(),
+        identity_cwd: identity.clone(),
+        expected_instance_id: Some(old_instance),
+        spec: fixture_spec(),
+        initial_model_id: "model".to_string(),
+        initial_thought_level: None,
+        resume_external_id: Some("original-external".to_string()),
+        enabled_tools: vec![],
+        db: db.clone(),
+        original_capabilities_json: original_caps,
+        original_external_id: Some("original-external".to_string()),
+        original_execution_dir: Some(original_stored),
+    };
+
+    let mut commit_called = false;
+    let mut after_install_called = false;
+    let outcome = manager
+        .restart_execution_directory(
+            request,
+            |outcome| {
+                commit_called = true;
+                assert_eq!(outcome.started.external_session_id, "original-external");
+                Ok(())
+            },
+            |outcome| {
+                after_install_called = true;
+                assert_eq!(outcome.started.external_session_id, "original-external");
+            },
+        )
+        .await
+        .expect("happy-path ACP directory restart succeeds");
+
+    assert!(commit_called, "commit hook ran");
+    assert!(after_install_called, "after_install hook ran");
+    assert!(!outcome.recreated);
+    assert!(!outcome.external_id_changed);
+
+    let live = manager.snapshot("session").expect("replacement live");
+    assert_ne!(live.instance_id, old_instance, "incarnation replaced");
+    assert_eq!(live.execution_cwd, requested);
+    assert_eq!(live.identity_cwd, identity);
+    assert_eq!(live.external_session_id, "original-external");
+
+    let stored_execution = db.session_execution_dir("session").unwrap();
+    assert_eq!(
+        stored_execution
+            .as_deref()
+            .map(std::fs::canonicalize)
+            .transpose()
+            .unwrap(),
+        Some(requested.canonicalize().unwrap())
+    );
+    assert_eq!(
+        Path::new(&db.session("session").unwrap().unwrap().cwd)
+            .canonicalize()
+            .unwrap(),
+        identity.canonicalize().unwrap()
+    );
+    manager.close("session").await;
+}

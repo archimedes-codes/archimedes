@@ -120,21 +120,22 @@ macro_rules! family_gate {
 // their own `kind_of` pins (`errors.rs:1526`, `:1577`), which are not duplicated
 // here.
 
-/// `SessionError` — 7 variants (`errors.rs:43`), spellings in declaration order.
+/// `SessionError` — 8 variants (`errors.rs:43`), spellings in declaration order.
 #[test]
 fn session_error_kinds_are_frozen_and_complete() {
     family_gate!(SessionError,
-        SessionError::Io(_)               => ("io",                SessionError::Io("disk went away".into())),
-        SessionError::Command { .. }      => ("command",           SessionError::Command { error: "the command exited 1".into() }),
-        SessionError::UnknownSession { .. } => ("unknown_session", SessionError::UnknownSession { id: "ses_01".into() }),
-        SessionError::NotResumable { .. } => ("not_resumable",     SessionError::NotResumable { id: "ses_02".into() }),
-        SessionError::FolderMissing { .. } => ("folder_missing",   SessionError::FolderMissing { path: "/no/such/dir".into() }),
-        SessionError::InvalidPrompt { .. } => ("invalid_prompt",   SessionError::InvalidPrompt { reason: "image mime type not allowed".into() }),
-        SessionError::SettleTimeout { .. } => ("settle_timeout",   SessionError::SettleTimeout { detail: "no settle within the turn bound".into() }),
+        SessionError::Io(_)                 => ("io",                SessionError::Io("disk went away".into())),
+        SessionError::Command { .. }        => ("command",           SessionError::Command { error: "the command exited 1".into() }),
+        SessionError::UnknownSession { .. } => ("unknown_session",   SessionError::UnknownSession { id: "ses_01".into() }),
+        SessionError::NotResumable { .. }   => ("not_resumable",     SessionError::NotResumable { id: "ses_02".into() }),
+        SessionError::FolderMissing { .. }  => ("folder_missing",    SessionError::FolderMissing { path: "/no/such/dir".into() }),
+        SessionError::InvalidPrompt { .. }  => ("invalid_prompt",    SessionError::InvalidPrompt { reason: "image mime type not allowed".into() }),
+        SessionError::SettleTimeout { .. }  => ("settle_timeout",    SessionError::SettleTimeout { detail: "no settle within the turn bound".into() }),
+        SessionError::ApprovalRequired { .. } => ("approval_required", SessionError::ApprovalRequired { reason: "execution directory is outside the session Space; approval is required".into() }),
     );
 
     let f = frozen();
-    assert_eq!(f.len(), 7, "one macro entry per variant");
+    assert_eq!(f.len(), 8, "one macro entry per variant");
     let spelled: Vec<&'static str> = f.iter().map(|(_, e)| e.kind()).collect();
     assert_eq!(
         spelled,
@@ -146,6 +147,7 @@ fn session_error_kinds_are_frozen_and_complete() {
             "folder_missing",
             "invalid_prompt",
             "settle_timeout",
+            "approval_required",
         ],
         "the SessionError `kind` vocabulary is frozen, in enum declaration order"
     );
@@ -282,7 +284,7 @@ fn clipboard_error_kinds_are_frozen_and_complete() {
     }
 }
 
-/// `SettingsError` — 12 variants (`errors.rs:550`). The family the measured typo
+/// `SettingsError` — 14 variants (`errors.rs:550`). The family the measured typo
 /// escaped in, and the family whose promised pin never landed.
 /// `UnknownSearchProvider` is the only two-field variant.
 #[test]
@@ -291,6 +293,7 @@ fn settings_error_kinds_are_frozen_and_complete() {
         SettingsError::SaveFailed(_)              => ("save_failed",             SettingsError::SaveFailed("read-only store".into())),
         SettingsError::InvalidMcpServer(_)        => ("invalid_mcp_server",      SettingsError::InvalidMcpServer("missing command".into())),
         SettingsError::McpTestFailed(_)           => ("mcp_test_failed",         SettingsError::McpTestFailed("handshake refused".into())),
+        SettingsError::McpNeedsAuth(_)            => ("mcp_needs_auth",          SettingsError::McpNeedsAuth("needs-auth".into())),
         SettingsError::McpAuthFailed(_)           => ("mcp_auth_failed",         SettingsError::McpAuthFailed("token rejected".into())),
         SettingsError::UnknownSearchProvider(_, _) => ("unknown_search_provider", SettingsError::UnknownSearchProvider("brave".into(), "google, bing".into())),
         SettingsError::SearchNotConfigured(_)     => ("search_not_configured",   SettingsError::SearchNotConfigured("google".into())),
@@ -299,11 +302,12 @@ fn settings_error_kinds_are_frozen_and_complete() {
         SettingsError::InvalidOidcConfig(_)       => ("invalid_oidc_config",     SettingsError::InvalidOidcConfig("issuer missing".into())),
         SettingsError::OidcAuthFailed(_)          => ("oidc_auth_failed",        SettingsError::OidcAuthFailed("callback timed out".into())),
         SettingsError::OidcStoreFailed(_)         => ("oidc_store_failed",       SettingsError::OidcStoreFailed("0600 write failed".into())),
+        SettingsError::SsoSessionExpired(_)       => ("sso_session_expired",     SettingsError::SsoSessionExpired("the CLI SSO session has expired or does not exist (HTTP 400) — restart the login".into())),
         SettingsError::Other(_)                   => ("other",                   SettingsError::Other("something else".into())),
     );
 
     let f = frozen();
-    assert_eq!(f.len(), 12, "one macro entry per variant");
+    assert_eq!(f.len(), 14, "one macro entry per variant");
     let spelled: Vec<&'static str> = f.iter().map(|(_, e)| e.kind()).collect();
     assert_eq!(
         spelled,
@@ -311,6 +315,7 @@ fn settings_error_kinds_are_frozen_and_complete() {
             "save_failed",
             "invalid_mcp_server",
             "mcp_test_failed",
+            "mcp_needs_auth",
             "mcp_auth_failed",
             "unknown_search_provider",
             "search_not_configured",
@@ -319,6 +324,7 @@ fn settings_error_kinds_are_frozen_and_complete() {
             "invalid_oidc_config",
             "oidc_auth_failed",
             "oidc_store_failed",
+            "sso_session_expired",
             "other",
         ],
         "the SettingsError `kind` vocabulary is frozen, in enum declaration order"

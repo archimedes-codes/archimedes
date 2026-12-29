@@ -8,7 +8,7 @@ import {
   type RemoteTargetSummary,
 } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
-import { useSessions } from "./sessions";
+import { resetSessionAsyncState, useSessions } from "./sessions";
 import { usePermissions } from "./permissions";
 import { useInteractive, raiseReadyFence } from "./interactive";
 import { useSubagents } from "./subagents";
@@ -18,23 +18,28 @@ import { useUnseenFinished } from "./unseenFinished";
 import { useDrafts } from "./drafts";
 import { useTasks } from "./tasks";
 import { useWorkflows } from "./workflows";
-import { useWorkflowGraph } from "./workflowGraph";
+import { resetWorkflowGraphAsyncState, useWorkflowGraph } from "./workflowGraph";
 import { useTaskAssistant } from "./taskAssistant";
-import { useChat } from "./chat";
+import { resetChatAsyncState, useChat } from "./chat";
 import { useChatMemories } from "./chatMemories";
-import { useScratchpad } from "./scratchpad";
-import { useModelCatalog } from "./modelCatalog";
+import { resetScratchpadAsyncState, useScratchpad } from "./scratchpad";
+import { resetModelCatalogAsyncState, useModelCatalog } from "./modelCatalog";
 import { useAppBoot, invalidateAppBoot } from "./appBoot";
 import { resetRemoteTasks, useRemoteTasks } from "./remoteTasks";
 import { resetTaskLaunchInFlight } from "./taskLaunch";
 import type { StoreApi } from "zustand";
 import {
   currentTargetGeneration,
+  currentTargetIdentity,
+  currentTargetOperation,
+  advanceTargetGeneration,
   isCurrentTargetGeneration,
-  nextTargetGeneration,
+  isCurrentTargetOperation,
+  nextTargetOperation,
+  setTargetIdentity,
 } from "./targetGeneration";
 
-export { currentTargetGeneration };
+export { currentTargetGeneration, currentTargetOperation } from "./targetGeneration";
 
 /**
  * THE ACTIVE TARGET, and the orchestration that moves between Local and a
@@ -178,26 +183,66 @@ const TARGET_SCOPED_STORES: readonly StoreApi<unknown>[] = [
  *     are refused by the backend, so the stores stay reset instead of issuing
  *     knowingly invalid reads.
  */
-async function resetTargetScopedStores(): Promise<boolean | null> {
+/** Clear every target-scoped Zustand store AND every module-level async
+ *  registry/epoch so pre-switch continuations cannot leak into the new target. */
+function clearTargetScopedState(): void {
   invalidateAppBoot();
   resetTaskLaunchInFlight();
   resetRemoteTasks();
+  resetSessionAsyncState();
+  resetModelCatalogAsyncState();
+  resetWorkflowGraphAsyncState();
+  resetChatAsyncState();
+  resetScratchpadAsyncState();
   raiseReadyFence();
+  useTasks.getState().reset();
   for (const store of TARGET_SCOPED_STORES) {
     store.setState(store.getInitialState(), true);
   }
+}
+
+async function resetTargetScopedStores(
+  generation: number,
+): Promise<boolean | null> {
+  clearTargetScopedState();
   const booted = await useAppBoot.getState().retryBoot();
-  if (useRemoteTarget.getState().activeTarget.kind === "local") {
+  if (
+    booted !== null &&
+    isCurrentTargetGeneration(generation) &&
+    useRemoteTarget.getState().activeTarget.kind === "local"
+  ) {
     void useSessions.getState().refreshTaskNumbers();
     void useModelCatalog.getState().loadModels();
   }
   return booted;
 }
 
-/** Read the current target-operation generation for App's stale-boot guard. */
+function targetIdentity(target: ActiveTarget): string {
+  return target.kind === "local"
+    ? "local"
+    : `remote:${target.deviceId}`;
+}
 
 function targetDeviceId(target: ActiveTarget): string | null {
   return target.kind === "remote" ? target.deviceId : null;
+}
+
+/** Install the target that owns subsequent IPC and advance stale-work guards. */
+function installActiveTarget(
+  set: (state: Partial<RemoteTargetState>) => void,
+  target: ActiveTarget,
+  invalidate = true,
+): void {
+  const identity = targetIdentity(target);
+  if (identity !== currentTargetIdentity()) {
+    setTargetIdentity(identity);
+  }
+  // A successful switch resets target-scoped state even when it reconnects to
+  // the same target. Hydration only invalidates when it actually resets stores.
+  if (invalidate) {
+    advanceTargetGeneration();
+  }
+  set({ activeTarget: target });
 }
 
 /** Map the Rust `ActiveTargetInfo` onto the store's discriminated union. */
@@ -233,7 +278,7 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
     // A switch owns the target and its boot re-seed. Starting hydration during
     // one must not invalidate that switch's generation and strand `switching`.
     if (get().switching) return null;
-    const generation = nextTargetGeneration();
+    const operation = nextTargetOperation();
     // The active target and the discoverable list are INDEPENDENT reads.
     // `remoteListTargets()` rejects when the install is unpaired or Lever is
     // unreachable; that must never block the active-target read, or a paired
@@ -245,24 +290,21 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
     try {
       info = await remoteGetActiveTarget();
     } catch (err) {
-      if (isCurrentTargetGeneration(generation)) {
+      if (isCurrentTargetOperation(operation)) {
         set({ error: describeIpcError(err) });
       }
       return null;
     }
-    if (!isCurrentTargetGeneration(generation)) return null;
+    if (!isCurrentTargetOperation(operation)) return null;
     let activeTarget: ActiveTarget;
     try {
       activeTarget = activeTargetFromInfo(info);
     } catch (err) {
-      if (isCurrentTargetGeneration(generation)) {
+      if (isCurrentTargetOperation(operation)) {
         set({ error: describeIpcError(err) });
       }
       return null;
     }
-    const changed =
-      activeTarget.kind !== get().activeTarget.kind ||
-      targetDeviceId(activeTarget) !== targetDeviceId(get().activeTarget);
     if (get().switching) {
       return null;
     }
@@ -273,21 +315,20 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
       // Discovery failed (unpaired or Lever unreachable): keep the cached
       // list. This is a non-fatal degradation, not a hydration failure.
     }
-    if (!isCurrentTargetGeneration(generation)) return null;
-    set({ activeTarget, targets: list.targets, error: null });
+    if (!isCurrentTargetOperation(operation)) return null;
+    const previousIdentity = currentTargetIdentity();
+    const shouldReset =
+      activeTarget.kind === "remote" ||
+      previousIdentity !== targetIdentity(activeTarget);
+    installActiveTarget(set, activeTarget, shouldReset);
+    set({ targets: list.targets, error: null });
     // App re-runs its ordinary boot fetch after hydration. Reset the
     // target-scoped stores here so the old target's rows cannot paint while
     // that fetch is in flight; do not persist Rust's state ourselves.
-    if (activeTarget.kind === "remote" || changed) {
-      invalidateAppBoot();
-      resetTaskLaunchInFlight();
-      resetRemoteTasks();
-      raiseReadyFence();
-      for (const store of TARGET_SCOPED_STORES) {
-        store.setState(store.getInitialState(), true);
-      }
+    if (shouldReset) {
+      clearTargetScopedState();
     }
-    return generation;
+    return currentTargetGeneration();
   },
 
   handleDisconnected: async (deviceId) => {
@@ -306,7 +347,7 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
 
   switchToRemote: async (target) => {
     if (get().switching) return;
-    const generation = nextTargetGeneration();
+    const operation = nextTargetOperation();
     set({
       switching: true,
       switchKind: "remote",
@@ -316,31 +357,26 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
       error: null,
     });
     try {
-      // The preferred LAN candidate: the first address the summary carries.
-      // Rust re-resolves the full ordered candidate list itself, so an empty
-      // `lanAddrs` is passed as an empty string and the dial still runs.
-      const lanAddr = target.lanAddrs[0] ?? "";
-      await remoteConnect(target.deviceId, lanAddr);
-      if (!isCurrentTargetGeneration(generation)) return;
-      set({
-        activeTarget: {
-          kind: "remote",
-          deviceId: target.deviceId,
-          name: target.name,
-        },
+      await remoteConnect(target.deviceId);
+      if (!isCurrentTargetOperation(operation)) return;
+      installActiveTarget(set, {
+        kind: "remote",
+        deviceId: target.deviceId,
+        name: target.name,
       });
-      const booted = await resetTargetScopedStores();
-      if (!isCurrentTargetGeneration(generation) || booted === null) return;
+      const generation = currentTargetGeneration();
+      const booted = await resetTargetScopedStores(generation);
+      if (!isCurrentTargetOperation(operation) || booted === null) return;
       if (!booted) {
         throw new Error(useAppBoot.getState().error ?? "failed to load target data");
       }
       set({ error: null });
     } catch (err) {
-      if (!isCurrentTargetGeneration(generation)) return;
+      if (!isCurrentTargetOperation(operation)) return;
       const message = describeIpcError(err);
       set({ error: message });
     } finally {
-      if (isCurrentTargetGeneration(generation)) {
+      if (isCurrentTargetOperation(operation)) {
         set({
           switching: false,
           switchKind: null,
@@ -377,10 +413,16 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
         set({ error: `Remote target ${deviceId} is not online.` });
         return false;
       }
+      const preSwitchOperation = currentTargetOperation();
       try {
         await get().switchToRemote(target);
       } catch (error) {
-        set({ error: describeIpcError(error) });
+        if (currentTargetOperation() === preSwitchOperation) {
+          set({ error: describeIpcError(error) });
+        }
+        return false;
+      }
+      if (currentTargetOperation() > preSwitchOperation + 1) {
         return false;
       }
       const afterSwitch = get().activeTarget;
@@ -394,6 +436,7 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
         return false;
       }
     }
+    const postSwitchGeneration = currentTargetGeneration();
     const sessions = useSessions.getState();
     const known = [
       ...sessions.sessions,
@@ -401,15 +444,10 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
       ...sessions.archivedSessions,
     ];
     if (!known.some((session) => session.sessionId === sessionId)) {
-      // Capture the target generation and active device BEFORE the async
-      // read. A disconnect or a replacement target selection during the
-      // fetch must NOT let the late result write into the new target's
-      // session store or open a session in the wrong target.
-      const generation = currentTargetGeneration();
       try {
         const rows = await listSessionsCommand(true);
         if (
-          !isCurrentTargetGeneration(generation) ||
+          !isCurrentTargetGeneration(postSwitchGeneration) ||
           targetDeviceId(get().activeTarget) !== deviceId
         ) {
           return false;
@@ -417,7 +455,7 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
         useSessions.getState().setHistorySessions(rows);
       } catch (error) {
         if (
-          !isCurrentTargetGeneration(generation) ||
+          !isCurrentTargetGeneration(postSwitchGeneration) ||
           targetDeviceId(get().activeTarget) !== deviceId
         ) {
           return false;
@@ -426,9 +464,10 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
         return false;
       }
     }
-    // Guard the openSession too: a switch between the fetch and this call
-    // must not open a session in the wrong target.
-    if (targetDeviceId(get().activeTarget) !== deviceId) {
+    if (
+      !isCurrentTargetGeneration(postSwitchGeneration) ||
+      targetDeviceId(get().activeTarget) !== deviceId
+    ) {
       return false;
     }
     useSessions.getState().openSession(sessionId);
@@ -438,7 +477,7 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
   switchToLocal: async (force = false) => {
     const state = get();
     if ((state.switching && !force) || (state.activeTarget.kind === "local" && !state.switching)) return;
-    const generation = nextTargetGeneration();
+    const operation = nextTargetOperation();
     set({
       switching: true,
       switchKind: "local",
@@ -457,21 +496,22 @@ export const useRemoteTarget = create<RemoteTargetState>((set, get) => ({
         if (!force) throw err;
         disconnectError = err;
       }
-      if (!isCurrentTargetGeneration(generation)) return;
-      set({ activeTarget: { kind: "local" } });
-      const booted = await resetTargetScopedStores();
-      if (!isCurrentTargetGeneration(generation) || booted === null) return;
+      if (!isCurrentTargetOperation(operation)) return;
+      installActiveTarget(set, { kind: "local" });
+      const generation = currentTargetGeneration();
+      const booted = await resetTargetScopedStores(generation);
+      if (!isCurrentTargetOperation(operation) || booted === null) return;
       if (!booted) {
         throw new Error(useAppBoot.getState().error ?? "failed to load target data");
       }
       if (disconnectError !== null) throw disconnectError;
       set({ error: null });
     } catch (err) {
-      if (!isCurrentTargetGeneration(generation)) return;
+      if (!isCurrentTargetOperation(operation)) return;
       const message = describeIpcError(err);
       set({ error: message });
     } finally {
-      if (isCurrentTargetGeneration(generation)) {
+      if (isCurrentTargetOperation(operation)) {
         set({
           switching: false,
           switchKind: null,

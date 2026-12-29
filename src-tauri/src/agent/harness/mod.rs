@@ -57,10 +57,11 @@ pub use archimedes_codes_harness::harness::{model_key, wire};
 
 pub use archimedes_codes_harness::harness::{
     build_child_system_message, build_main_prompt, build_provider, discover_models, merge_catalog,
-    AgentLoop, ArgumentDefect, CompactionConfig, InProcessDispatcher, Model, ModelCatalog,
-    ModelKey, ModelOptions, ModelRequest, OpenAiCompatibleProvider, Prompt, PromptContext,
-    PromptTurn, Provider, ProviderDiscovery, ProviderError, ProviderEvent, RetryPolicy,
-    SubagentDispatcher, SudoDeps, ToolCall, ToolCallDelta, ToolSpec, Usage, DEFAULT_CONTEXT_WINDOW,
+    AgentLoop, ArgumentDefect, CompactionConfig, InProcessDispatcher, LoopParams, Model,
+    ModelCatalog, ModelKey, ModelOptions, ModelRequest, OpenAiCompatibleProvider, Prompt,
+    PromptContext, PromptTurn, Provider, ProviderDiscovery, ProviderError, ProviderEvent,
+    RetryPolicy, SubagentDispatcher, SudoDeps, ToolCall, ToolCallDelta, ToolSpec, Usage,
+    DEFAULT_CONTEXT_WINDOW,
 };
 // `ArgumentDefect` (issue #193) joins this block because `ToolCall::defect` is
 // typed by it: a consumer that reads that field cannot name its type without

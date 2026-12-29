@@ -202,11 +202,10 @@ pub fn manage_controller_state<R: tauri::Runtime>(
 // `remote/` unit rather than of any one production sibling. `#[cfg(test)]`
 // keeps it out of every non-test build.
 #[cfg(test)]
-#[path = "task_dispatch_tests.rs"]
+#[path = "tests/task_dispatch.rs"]
 mod task_dispatch_tests;
 
 #[cfg(test)]
-#[path = "tests.rs"]
 mod tests;
 
 #[cfg(test)]

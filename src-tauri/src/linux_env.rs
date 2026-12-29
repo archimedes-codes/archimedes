@@ -35,6 +35,9 @@ pub fn applied_vars() -> &'static [&'static str] {
     APPLIED_VARS.get().map(Vec::as_slice).unwrap_or(&[])
 }
 
+/// Record applied env var names into `slot`; carries the non-(linux|test) allow
+/// because its only production caller is Linux-only while unit tests exercise it
+/// cross-platform.
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 fn record_applied(slot: &OnceLock<Vec<&'static str>>, planned: &[(&'static str, &'static str)]) {
     let names = planned.iter().map(|(name, _)| *name).collect();

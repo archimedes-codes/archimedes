@@ -14,7 +14,7 @@ fn test_ctx() -> WebCtx {
 
 #[test]
 fn test_article_extract_article_fixture() {
-    let html = include_str!("../fixtures/article.html");
+    let html = include_str!("../../fixtures/article.html");
     let doc = article::extract(html, "https://example.com/article", 200);
 
     assert_eq!(doc.title, "Understanding Modern Web Search Systems");
@@ -37,7 +37,7 @@ fn test_article_extract_article_fixture() {
 
 #[test]
 fn test_article_extract_docs_page_fixture() {
-    let html = include_str!("../fixtures/docs_page.html");
+    let html = include_str!("../../fixtures/docs_page.html");
     let doc = article::extract(html, "https://example.com/docs", 200);
 
     assert_eq!(doc.title, "API Documentation - Safe Fetch Client");
@@ -50,7 +50,7 @@ fn test_article_extract_docs_page_fixture() {
 
 #[test]
 fn test_article_extract_table_fixture() {
-    let html = include_str!("../fixtures/table_page.html");
+    let html = include_str!("../../fixtures/table_page.html");
     let doc = article::extract(html, "https://example.com/table", 200);
 
     assert_eq!(doc.title, "Quarterly Performance Metrics");
@@ -63,7 +63,7 @@ fn test_article_extract_table_fixture() {
 #[tokio::test]
 async fn test_pdf_extract_sample() {
     let cancel = CancellationToken::new();
-    let bytes = include_bytes!("../fixtures/pdf_sample.pdf").to_vec();
+    let bytes = include_bytes!("../../fixtures/pdf_sample.pdf").to_vec();
     let doc = pdf::extract(bytes, "https://example.com/doc.pdf", 200, &cancel)
         .await
         .expect("pdf extraction should succeed");
@@ -88,7 +88,7 @@ async fn test_pdf_extract_invalid_bytes_panic_containment() {
 async fn test_pdf_extract_cancellation() {
     let cancel = CancellationToken::new();
     cancel.cancel();
-    let bytes = include_bytes!("../fixtures/pdf_sample.pdf").to_vec();
+    let bytes = include_bytes!("../../fixtures/pdf_sample.pdf").to_vec();
     let res = pdf::extract(bytes, "https://example.com/doc.pdf", 200, &cancel).await;
     assert_eq!(res.unwrap_err(), "pdf extraction cancelled");
 }
@@ -178,7 +178,7 @@ async fn test_extract_raw_mode_wiremock() {
 #[tokio::test]
 async fn test_extract_pdf_detection_wiremock() {
     let server = MockServer::start().await;
-    let pdf_bytes = include_bytes!("../fixtures/pdf_sample.pdf");
+    let pdf_bytes = include_bytes!("../../fixtures/pdf_sample.pdf");
     Mock::given(method("GET"))
         .and(path("/document.pdf"))
         .respond_with(

@@ -4,15 +4,20 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use crate::core_tool::effective_tool_name;
-use crate::core_types::{ImageRef, ToolEventSink, ToolResult};
+use crate::core_tool::{abandoned_tool_result, effective_tool_name};
+use crate::core_types::{ContentBlock, ImageRef, ToolEventSink, ToolResult};
 use crate::events::{CompactionReason, EventSink, RpcEvent};
 use crate::harness::ask::normalize_ask_params;
-use crate::harness::provider::{FinishReason, ToolCall, ToolSpec, Usage};
+use crate::harness::compact;
+use crate::harness::provider::{
+    ChatMessage, ChatRole, FinishReason, MessageContent, ProviderError, ToolCall, ToolSpec, Usage,
+};
+use crate::harness::retry::RetryPolicy;
 use crate::harness::store::Store;
 use crate::normalize::{compute_display_rows, normalize, ThoughtState, TurnState};
 
@@ -121,6 +126,12 @@ impl TurnAccumulator {
             }));
         }
         json!({ "role": "assistant", "content": content })
+    }
+
+    /// Whether this attempt has streamed any partial output (text, thinking, or
+    /// announced tool calls) that must be retracted before retrying.
+    pub fn has_partial_output(&self) -> bool {
+        !self.text.is_empty() || !self.thinking.is_empty() || !self.tool_calls.is_empty()
     }
 }
 
@@ -346,3 +357,352 @@ pub fn refused_before_the_model_could_act(
     }
     !turn_cancelled && !denied && !ran && result.is_error && missing_required_param(specs, tc)
 }
+
+/// Error message emitted on `auto_retry_end` when a retried turn is cut off by
+/// the provider's output cap (`FinishReason::Length`, ADR 0108).
+pub const TRUNCATED_RETRY_CLOSE_ERROR: &str =
+    "the retried turn was truncated by the provider's output cap \
+     (finish_reason `length`) — terminal, not retried";
+
+/// Error message used when the model returns neither text nor any tool call.
+pub const EMPTY_TURN_ERROR: &str = "the model returned an empty reply with no tool call";
+
+/// Build the user [`ChatMessage`] for a prompt turn: `MessageContent::Text`
+/// when `images` is empty, otherwise `MessageContent::Blocks` with non-empty
+/// text first followed by the image blocks.
+pub fn user_turn_message(text: &str, images: &[ImageRef]) -> ChatMessage {
+    let content = if images.is_empty() {
+        MessageContent::Text(text.to_string())
+    } else {
+        let mut blocks: Vec<ContentBlock> = Vec::new();
+        if !text.is_empty() {
+            blocks.push(ContentBlock::Text {
+                text: text.to_string(),
+            });
+        }
+        for image in images {
+            blocks.push(ContentBlock::Image {
+                image: image.clone(),
+            });
+        }
+        MessageContent::Blocks(blocks)
+    };
+    ChatMessage {
+        role: ChatRole::User,
+        content,
+        tool_call_id: None,
+        tool_calls: None,
+    }
+}
+
+/// Replace the leading non-summary `System` message in `messages` with `text`.
+///
+/// Returns `true` if the message changed (callers should re-estimate context
+/// and persist seq 0), or `false` if the transcript has no replaceable leading
+/// system prompt (empty, non-system head, or compaction summary at index 0) or
+/// already carries the identical text.
+pub fn replace_leading_system_message(messages: &mut [ChatMessage], text: String) -> bool {
+    let replaceable_head = matches!(messages.first(), Some(m)
+        if matches!(m.role, ChatRole::System) && !compact::is_compaction_summary(m));
+    let unchanged = match messages.first() {
+        Some(ChatMessage {
+            role: ChatRole::System,
+            content: MessageContent::Text(existing),
+            ..
+        }) if replaceable_head => existing == &text,
+        _ => false,
+    };
+    if unchanged {
+        return false;
+    }
+    match messages.first_mut() {
+        Some(m) if matches!(m.role, ChatRole::System) && !compact::is_compaction_summary(m) => {
+            m.content = MessageContent::Text(text);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Whether an overflow compaction skipped shrinking the transcript (the only
+/// compaction outcome that must terminate the turn rather than continue).
+pub fn overflow_compaction_skipped(reason: CompactionReason, ran: CompactionRan) -> bool {
+    reason == CompactionReason::Overflow && ran == CompactionRan::Skipped
+}
+
+/// Pure settlement plan produced from a [`compact::CompactionOutcome`].
+#[derive(Debug)]
+pub struct CompactionEndPlan {
+    pub ran: CompactionRan,
+    pub context_tokens: Option<u64>,
+    pub cost: Option<f64>,
+    pub event: RpcEvent,
+}
+
+/// Derive the compaction-end event and side-effect values for a completed
+/// [`compact::run_compaction`] pass.
+pub fn plan_compaction_end(
+    reason: CompactionReason,
+    will_retry: bool,
+    outcome: compact::CompactionOutcome,
+) -> CompactionEndPlan {
+    let overflow = reason == CompactionReason::Overflow;
+    let (ran, context_tokens, cost, result, aborted, error_message) = match outcome {
+        compact::CompactionOutcome::Skipped => (
+            CompactionRan::Skipped,
+            None,
+            None,
+            None,
+            false,
+            overflow.then(|| {
+                "Context overflow: not enough older context to compact — try a larger-context model."
+                    .to_string()
+            }),
+        ),
+        compact::CompactionOutcome::Compacted {
+            context_tokens,
+            summary,
+            cost,
+        } => (
+            CompactionRan::Compacted,
+            Some(context_tokens),
+            cost,
+            Some(json!({ "summary": summary })),
+            false,
+            None,
+        ),
+        compact::CompactionOutcome::Failed { error } => (
+            CompactionRan::Failed,
+            None,
+            None,
+            None,
+            true,
+            Some(if overflow {
+                format!(
+                    "Context overflow: the summary call failed ({error}) — the transcript was left unchanged."
+                )
+            } else {
+                error
+            }),
+        ),
+    };
+    let will_retry = will_retry && !overflow_compaction_skipped(reason, ran);
+    CompactionEndPlan {
+        ran,
+        context_tokens,
+        cost,
+        event: RpcEvent::compaction_end {
+            reason,
+            result,
+            aborted,
+            will_retry,
+            error_message,
+        },
+    }
+}
+
+/// Fabricate a retryable error only when the stream ended with
+/// `FinishReason::Error` and carried no explicit `ProviderEvent::Error`.
+pub fn finalize_stream_error(
+    mid_stream_error: Option<ProviderError>,
+    finish: Option<FinishReason>,
+) -> Option<ProviderError> {
+    if mid_stream_error.is_none() && finish == Some(FinishReason::Error) {
+        Some(ProviderError::Retryable(
+            "the model stream ended without a finish_reason".to_string(),
+        ))
+    } else {
+        mid_stream_error
+    }
+}
+
+/// Build the two outbound frames announcing a streamed tool call
+/// (`toolcall_end` + `tool_execution_start`).
+///
+/// The `toolcall_end` payload uses an explicit 3-key whitelist
+/// (`id`, `name`, `arguments`) so `ToolCall::defect` never leaks onto the
+/// display wire (issue #193).
+pub fn tool_call_announced_events(tc: &ToolCall, usage: Value) -> [RpcEvent; 2] {
+    let display_tc = normalized_for_display(tc);
+    [
+        RpcEvent::message_update {
+            usage,
+            assistant_message_event: json!({
+                "type": "toolcall_end",
+                "toolCall": {
+                    "id": &display_tc.id,
+                    "name": &display_tc.name,
+                    "arguments": &display_tc.arguments,
+                },
+            }),
+        },
+        RpcEvent::tool_execution_start {
+            tool_call_id: tc.id.clone(),
+            tool_name: tc.name.clone(),
+            args: display_tc.arguments,
+        },
+    ]
+}
+
+/// Pure decision for handling a mid-stream [`ProviderError`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MidStreamErrorAction {
+    Retry { error_message: String },
+    RecoverOverflow { retract_message: bool },
+    Fail,
+}
+
+/// Classify a mid-stream error into retry, single-shot overflow compaction, or
+/// terminal failure.
+pub fn classify_mid_stream_error(
+    err: &ProviderError,
+    overflow_recovered: bool,
+    has_partial_output: bool,
+) -> MidStreamErrorAction {
+    match err {
+        ProviderError::Retryable(_) => MidStreamErrorAction::Retry {
+            error_message: err.to_string(),
+        },
+        ProviderError::ContextOverflow(_) if !overflow_recovered => {
+            MidStreamErrorAction::RecoverOverflow {
+                retract_message: has_partial_output,
+            }
+        }
+        _ => MidStreamErrorAction::Fail,
+    }
+}
+
+/// Pure settlement plan for a `FinishReason::Length` truncated turn (ADR 0108).
+#[derive(Debug)]
+pub struct TruncatedTurnPlan {
+    pub assistant_message: Option<ChatMessage>,
+    pub events: Vec<RpcEvent>,
+}
+
+/// Plan the assistant message (with `tool_calls: None`) and ADR 0108 event
+/// sequence (`message_end` if text non-empty → `auto_retry_end { success: false }`
+/// if a retry report was pending → `turn_truncated`).
+pub fn plan_truncated_turn(
+    acc: &TurnAccumulator,
+    retired_retry_attempt: Option<u64>,
+) -> TruncatedTurnPlan {
+    let mut events = Vec::with_capacity(3);
+    let assistant_message = if !acc.text.is_empty() {
+        events.push(RpcEvent::message_end {
+            message: acc.assistant_message_value(),
+        });
+        Some(ChatMessage {
+            role: ChatRole::Assistant,
+            content: MessageContent::Text(acc.text.clone()),
+            tool_call_id: None,
+            tool_calls: None,
+        })
+    } else {
+        None
+    };
+    if let Some(attempt) = retired_retry_attempt {
+        events.push(RpcEvent::auto_retry_end {
+            success: false,
+            attempt,
+            final_error: Some(TRUNCATED_RETRY_CLOSE_ERROR.to_string()),
+        });
+    }
+    events.push(RpcEvent::turn_truncated);
+    TruncatedTurnPlan {
+        assistant_message,
+        events,
+    }
+}
+
+/// Pure decision produced when evaluating an abandoned attempt against the
+/// shared [`RetryPolicy`] budget.
+#[derive(Debug)]
+pub enum RetryAttemptDecision {
+    Retry {
+        delay: Duration,
+        start_event: RpcEvent,
+        retract_message: bool,
+    },
+    Exhausted {
+        events: [RpcEvent; 2],
+    },
+}
+
+/// Consume the next retry budget slot (if any) and return the events + sleep
+/// delay for retrying or settling as exhausted.
+pub fn plan_retry_attempt(
+    retry: &mut RetryPolicy,
+    error_message: &str,
+    has_partial_output: bool,
+) -> RetryAttemptDecision {
+    if let Some(delay) = retry.next_retry_delay() {
+        RetryAttemptDecision::Retry {
+            delay,
+            start_event: RpcEvent::auto_retry_start {
+                attempt: retry.attempt(),
+                max_attempts: retry.max_attempts(),
+                delay_ms: delay.as_millis() as u64,
+                error_message: error_message.to_string(),
+            },
+            retract_message: has_partial_output,
+        }
+    } else {
+        RetryAttemptDecision::Exhausted {
+            events: [
+                RpcEvent::auto_retry_end {
+                    success: false,
+                    attempt: retry.attempt(),
+                    final_error: Some(error_message.to_string()),
+                },
+                RpcEvent::turn_failed,
+            ],
+        }
+    }
+}
+
+/// Build `tool_execution_end` close events for announced tool calls abandoned
+/// before dispatch (issue #11).
+pub fn abandoned_tool_close_events(announced: &[ToolCall]) -> Vec<RpcEvent> {
+    announced
+        .iter()
+        .map(|tc| {
+            let result = abandoned_tool_result();
+            let result_value = serde_json::to_value(&result).unwrap_or(Value::Null);
+            RpcEvent::tool_execution_end {
+                tool_call_id: tc.id.clone(),
+                tool_name: tc.name.clone(),
+                result: result_value,
+                is_error: true,
+            }
+        })
+        .collect()
+}
+
+/// Build the full abandoned-turn settle sequence: close announced tool calls,
+/// then `turn_end`, then `agent_settled`.
+pub fn abandoned_settle_events(tool_results: Vec<Value>, announced: &[ToolCall]) -> Vec<RpcEvent> {
+    let mut events = abandoned_tool_close_events(announced);
+    events.push(RpcEvent::turn_end {
+        message: Value::Null,
+        tool_results,
+    });
+    events.push(RpcEvent::agent_settled);
+    events
+}
+
+/// Advance or reset the consecutive identical-refusal run counter.
+pub fn next_refusal_run_count(
+    previous_signature: Option<&str>,
+    current_signature: Option<&str>,
+    current_runs: u32,
+) -> u32 {
+    if current_signature.is_some() && current_signature == previous_signature {
+        current_runs + 1
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+#[path = "tests/turn_primitives.rs"]
+mod tests;

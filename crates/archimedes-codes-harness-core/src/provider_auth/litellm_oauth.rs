@@ -299,15 +299,13 @@ fn url_encode(s: &str) -> String {
     out
 }
 
-/// The registered client (a PUBLIC client — `client_secret` is always `None`).
+/// The registered client (a PUBLIC client — no `client_secret` is stored).
 /// A LOCAL copy of the MCP `Credentials` shape on purpose: importing MCP's type
-/// would couple the two flows' storage shapes for a struct this flow never
-/// fills the secret of.
+/// would couple the two flows' storage shapes for a struct that has no secret
+/// in this flow.
 #[derive(Debug, Clone, PartialEq)]
 struct Credentials {
     client_id: String,
-    #[allow(dead_code)] // a public client has no secret; the field documents the delta
-    client_secret: Option<String>,
 }
 
 /// The RFC 7591 registration body for a PUBLIC client (plan §8 decision 2:
@@ -358,12 +356,11 @@ async fn register_public_client(
         .get("client_id")
         .and_then(serde_json::Value::as_str)
         .ok_or("the registration response carried no `client_id`")?;
+    // A PUBLIC client by construction: any `client_secret` the server bothers
+    // to hand back is DISCARDED, because sending one would contradict the
+    // `token_endpoint_auth_method: "none"` we registered with.
     Ok(Credentials {
         client_id: client_id.to_string(),
-        // A PUBLIC client by construction: any `client_secret` the server
-        // bothers to hand back is DISCARDED, because sending one would contradict
-        // the `token_endpoint_auth_method: "none"` we registered with.
-        client_secret: None,
     })
 }
 

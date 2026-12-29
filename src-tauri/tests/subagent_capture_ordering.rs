@@ -241,15 +241,14 @@ struct Harness {
     /// The transcript `Db`, held so its SQLite handle OUTLIVES the persister and
     /// the dir it lives in — nothing in this file reads it back, and that is
     /// deliberate (the instrument observes the inbound log, not the transcript).
-    #[allow(dead_code)]
-    db: Arc<Db>,
+    _db: Arc<Db>,
     persister: Arc<TranscriptPersister>,
     events: mpsc::UnboundedReceiver<(String, bool, WorkerInboundEvent)>,
     sink: mpsc::UnboundedReceiver<(String, Value)>,
     collected_events: Vec<(String, bool, WorkerInboundEvent)>,
     collected_sink: Vec<(String, Value)>,
     /// The `Db` dir, LAST field on purpose (#96 task 06): struct fields drop in
-    /// DECLARATION order, so this goes after `db` — the SQLite handle living
+    /// DECLARATION order, so this goes after `_db` — the SQLite handle living
     /// inside the dir closes BEFORE the dir holding it is removed.
     _dir: archimedes_lib::test_support::ScratchDir,
 }
@@ -283,7 +282,7 @@ impl Harness {
         );
         Self {
             manager,
-            db,
+            _db: db,
             persister,
             events,
             sink,
@@ -467,7 +466,6 @@ struct Logged {
     /// child's own id, so this is what tells a parent chunk from a child chunk.
     /// Read only in the census / failure output — it is the evidence that the
     /// ordered pair really is the CHILD's, not the parent's.
-    #[allow(dead_code)]
     session: Option<String>,
     /// The kind within the frame: `event` frames name an `RpcEvent` type
     /// (`agent_settled`), `sink-frame` frames name a `sessionUpdate`
@@ -1209,16 +1207,15 @@ async fn an_answer_chunk_is_never_logged_after_the_settle_that_follows_it_in_cau
     // existence. The diagnostics guard is declared **AFTER** `_disable` and its
     // `ScratchDir` field **BEFORE** the log dir's, giving drop order:
     // diagnostics-cleared → debuglog-cleared → dirs removed.
-    struct ClearDiagnosticsOnExit(
+    struct ClearDiagnosticsOnExit {
         /// Held ONLY so the dir outlives the global being cleared; the field is
         /// never read — `Drop::drop` clears the global and the field's own drop
         /// removes the dir afterwards.
-        #[allow(dead_code)]
-        archimedes_lib::test_support::ScratchDir,
-    );
+        _dir: archimedes_lib::test_support::ScratchDir,
+    }
     impl Drop for ClearDiagnosticsOnExit {
         fn drop(&mut self) {
-            // Clear the global FIRST; `self.0` removes the dir after this returns.
+            // Clear the global FIRST; `self._dir` removes the dir after this returns.
             archimedes_codes_harness::diagnostics::init(None);
         }
     }
@@ -1227,7 +1224,7 @@ async fn an_answer_chunk_is_never_logged_after_the_settle_that_follows_it_in_cau
     // outlives the child, and `ScratchDir` is not `Clone`, so the path is).
     let diag_arming_dir = diag_dir.path().to_path_buf();
     archimedes_codes_harness::diagnostics::init(Some(diag_dir.path().to_path_buf()));
-    let _clear_diag = ClearDiagnosticsOnExit(diag_dir);
+    let _clear_diag = ClearDiagnosticsOnExit { _dir: diag_dir };
 
     // ── The `HOME` isolation (the `test_support` `ENV_LOCK` pattern) ─────────
     // The canned agent definition lives in the fixture root's `~/.pi/agent/agents`

@@ -72,37 +72,6 @@ fn sealed_record(
     )
 }
 
-/// Seal a tombstone record.
-#[allow(dead_code)]
-fn sealed_tombstone(
-    key: &[u8; VAULT_KEY_SIZE],
-    kind: RecordKind,
-    components: Vec<String>,
-) -> (String, String) {
-    let envelope = serde_json::json!({
-        "v": 1,
-        "kind": kind,
-        "session_id": "",
-        "row": { "deleted": true },
-    });
-    let record_id = crate::lever::ids::record_id(
-        kind,
-        &std::iter::once("")
-            .chain(components.iter().map(String::as_str))
-            .collect::<Vec<_>>(),
-    )
-    .expect("the tombstone record id");
-    let plaintext = serde_json::to_vec(&envelope).expect("the envelope serialises");
-    let nonce = crate::lever::sync::fresh_nonce();
-    let aad = crate::lever::crypto::build_record_aad(USER, &record_id);
-    let payload =
-        crate::lever::crypto::seal(key, &nonce, &aad, &plaintext).expect("the fixture seals");
-    (
-        record_id,
-        base64::engine::general_purpose::STANDARD.encode(&payload),
-    )
-}
-
 /// The canonical timestamp used in all fixtures.
 const TS: &str = "2026-12-14T09:30:00.123456Z";
 

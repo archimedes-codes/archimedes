@@ -20,7 +20,7 @@ import {
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { IpcErrorLine } from "./IpcErrorLine";
-import { describeIpcError } from "../lib/ipcError";
+import { ipcErrorKind } from "../lib/ipcError";
 
 export interface ChangeExecutionDirectoryDialogProps {
   sessionId: string;
@@ -91,7 +91,7 @@ export default function ChangeExecutionDirectoryDialog({
         onAccepted?.(result);
         onClose();
       } catch (error) {
-        approvalRefusal = /outside the session Space/i.test(describeIpcError(error));
+        approvalRefusal = ipcErrorKind(error) === "approval_required";
         throw error;
       }
     }).then(() => {

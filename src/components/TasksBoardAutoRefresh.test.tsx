@@ -5,6 +5,7 @@ import TasksBoard from "./TasksBoard";
 import { useTasks } from "../store/tasks";
 import { useSessions } from "../store/sessions";
 import { useWorkflowGraph } from "../store/workflowGraph";
+import { useRemoteTarget } from "../store/remoteTarget";
 import {
   boardWriteTick,
   raiseBoardWrite,
@@ -214,6 +215,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 beforeEach(() => {
   resetStores();
+  useRemoteTarget.setState(useRemoteTarget.getInitialState(), true);
   useTasks.getState().reset();
   clearSkillCatalogCache();
   // THE TICK IS MODULE-SCOPED: `resetStores()` cannot reach a module `let` (its own
@@ -694,6 +696,48 @@ describe("lever-sync-applied auto-refresh", () => {
     await emitApplied({ spacePaths: [], tasks: true, workflows: false });
     await waitFor(() => expect(refresh).toHaveBeenCalledWith(SPACE), SETTLE_WAIT);
     refresh.mockRestore();
+  });
+
+  it("suppresses lever-sync-applied refreshes while a Remote target is active", async () => {
+    vi.mocked(getBoard).mockResolvedValue(boardWith(1));
+    const refresh = vi
+      .spyOn(useTasks.getState(), "refresh")
+      .mockResolvedValue(undefined);
+    const load = vi.spyOn(useWorkflowGraph.getState(), "load").mockResolvedValue(null);
+
+    // Case 1: Remote is already active on mount -> never subscribes.
+    useRemoteTarget.setState((state) => ({
+      ...state,
+      activeTarget: { kind: "remote", deviceId: "dev-remote", name: "Workstation" },
+    }));
+    const { unmount } = render(<TasksBoard />);
+    await waitFor(() => expect(renderedCards()).toBe(1), SETTLE_WAIT);
+    expect(listenLeverSyncApplied).not.toHaveBeenCalled();
+    unmount();
+
+    // Case 2: Mounted Local, then switches to Remote before an in-flight event delivers.
+    useRemoteTarget.setState(useRemoteTarget.getInitialState(), true);
+    let callback: ((payload: LeverSyncAppliedPayload) => void) | undefined;
+    vi.mocked(listenLeverSyncApplied).mockImplementation((next) => {
+      callback = next;
+      return Promise.resolve(() => undefined);
+    });
+    render(<TasksBoard />);
+    await waitFor(() => expect(renderedCards()).toBe(1), SETTLE_WAIT);
+    act(() => {
+      useRemoteTarget.setState((state) => ({
+        ...state,
+        activeTarget: { kind: "remote", deviceId: "dev-remote", name: "Workstation" },
+      }));
+    });
+    await act(async () => {
+      callback?.({ spacePaths: [SPACE], tasks: true, workflows: true });
+      await sleep(0);
+    });
+    expect(refresh).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+    refresh.mockRestore();
+    load.mockRestore();
   });
 });
 

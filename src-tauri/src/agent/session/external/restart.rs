@@ -19,7 +19,9 @@ use super::super::{
     user_message_payload, validate_images, ImagePayload, NativeConfigState, SessionManager,
     StopReason,
 };
-use super::{set_pending_handoff_flag, spawn_spec_from, with_image_capability};
+use super::{
+    parse_external_capabilities, set_pending_handoff_flag, spawn_spec_from, with_image_capability,
+};
 
 pub(super) fn resume_execution_directory(
     db: &Db,
@@ -66,7 +68,7 @@ impl SessionManager {
                 id: session_id.to_string(),
             })?;
         let catalog = self.effective_catalog(None, true).await;
-        let stored: Value = serde_json::from_str(&row.capabilities_json).unwrap_or(Value::Null);
+        let stored = parse_external_capabilities(session_id, &row.capabilities_json)?;
         let model = stored
             .get("model")
             .and_then(Value::as_str)
@@ -274,7 +276,7 @@ impl SessionManager {
         })?;
         let harness = self.require_external_harness(&harness_id)?;
         let catalog = self.effective_catalog(None, true).await;
-        let stored: Value = serde_json::from_str(&row.capabilities_json).unwrap_or(Value::Null);
+        let stored = parse_external_capabilities(session_id, &row.capabilities_json)?;
         let model = stored
             .get("model")
             .and_then(Value::as_str)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeIpcError } from "./ipcError";
+import { describeIpcError, ipcErrorKind } from "./ipcError";
 
 describe("describeIpcError", () => {
   // ── rule 1 — `Err(String)` commands (the majority of the surface) ──────
@@ -172,5 +172,73 @@ describe("describeIpcError", () => {
       expect(describeIpcError(v)).not.toBe("[object Object]");
       expect(typeof describeIpcError(v)).toBe("string");
     }
+  });
+});
+
+describe("ipcErrorKind", () => {
+  it("reads the kind from a structured IPC error envelope", () => {
+    expect(
+      ipcErrorKind({
+        kind: "approval_required",
+        message: "execution directory is outside the session Space; approval is required",
+      }),
+    ).toBe("approval_required");
+    expect(
+      ipcErrorKind({
+        kind: "mcp_needs_auth",
+        message: "MCP server test failed: needs-auth",
+      }),
+    ).toBe("mcp_needs_auth");
+    expect(
+      ipcErrorKind({
+        kind: "sso_session_expired",
+        message: "session expired",
+      }),
+    ).toBe("sso_session_expired");
+  });
+
+  it("reads kind attached to an Error instance", () => {
+    const err = Object.assign(new Error("boom"), { kind: "sso_session_expired" });
+    expect(ipcErrorKind(err)).toBe("sso_session_expired");
+  });
+
+  it("returns null for strings, plain Errors, primitives, empty objects, and non-string/empty kinds", () => {
+    const values: unknown[] = [
+      "approval_required",
+      new Error("outside the session Space"),
+      null,
+      undefined,
+      0,
+      42,
+      true,
+      [],
+      {},
+      { kind: "" },
+      { kind: 42 },
+      { kind: null },
+      Object.create(null),
+    ];
+    for (const value of values) {
+      expect(ipcErrorKind(value)).toBeNull();
+    }
+  });
+
+  it("reads kind from an inherited getter", () => {
+    class TypedRejection {
+      get kind(): string {
+        return "mcp_needs_auth";
+      }
+    }
+    expect(ipcErrorKind(new TypedRejection())).toBe("mcp_needs_auth");
+  });
+
+  it("returns null without throwing on a hostile kind getter", () => {
+    const hostile = {
+      get kind(): string {
+        throw new Error("hostile getter");
+      },
+    };
+    expect(() => ipcErrorKind(hostile)).not.toThrow();
+    expect(ipcErrorKind(hostile)).toBeNull();
   });
 });

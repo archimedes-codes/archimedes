@@ -145,7 +145,7 @@ describe("TargetSwitcher — the compact target dropdown", () => {
     expect(screen.getByTestId("target-lan-online")).toBeTruthy();
   });
 
-  it("calls remoteConnect with the device id and the preferred LAN address", async () => {
+  it("calls remoteConnect with the device id", async () => {
     const target = pairedTarget();
     mockedRemoteListTargets.mockResolvedValue({ targets: [target] });
     render(<TargetSwitcher />);
@@ -153,10 +153,7 @@ describe("TargetSwitcher — the compact target dropdown", () => {
     const row = await screen.findByTestId("target-switcher-remote-dev-1");
     fireEvent.click(row);
     await waitFor(() =>
-      expect(mockedRemoteConnect).toHaveBeenCalledWith(
-        "dev-1",
-        "192.168.1.20:43210",
-      ),
+      expect(mockedRemoteConnect).toHaveBeenCalledWith("dev-1"),
     );
   });
 

@@ -22,6 +22,10 @@ import {
 } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
 import { LOOP_STOP_REASON_STOPPED } from "../lib/loopStopReason";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+} from "./targetGeneration";
 import { useTasks } from "./tasks";
 
 interface WorkflowGraphState {
@@ -98,8 +102,10 @@ async function refreshSpace(
   set: (fn: (s: WorkflowGraphState) => Partial<WorkflowGraphState>) => void,
   alsoBoard = false,
   preserveError = false,
-): Promise<WorkflowGraphDto> {
+  generation = currentTargetGeneration(),
+): Promise<WorkflowGraphDto | null> {
   const graph = await getWorkflowGraph(spacePath);
+  if (!isCurrentTargetGeneration(generation)) return null;
   set((s) => ({
     graphBySpace: { ...s.graphBySpace, [spacePath]: graph },
     ...(preserveError ? {} : { error: null }),
@@ -110,24 +116,12 @@ async function refreshSpace(
   return graph;
 }
 
-/**
- * THE PER-SPACE REQUEST COUNTER, and it exists because an older READ can land after a
- * newer WRITE.
- *
- * `load` stores its response unconditionally, and the canvas fires it UN-AWAITED on mount
- * while `upsertEdge` / `replaceGraph` call `refreshSpace`. So an edit made immediately
- * after a mount can have its `refreshSpace` land FIRST and then be overwritten by the
- * older `load` that left before it — the graph the store holds is the one from before the
- * edit, and the picture the person is looking at is the one they just changed back.
- *
- * A token per Space, taken before the read and compared after it, is the whole fix: a
- * response is applied only while it is still the latest request for that Space. It is a
- * module `let` and not store state on purpose — the counter is not something a component
- * renders, and putting it in the slice would re-render every subscriber for a number
- * nobody reads. `reset()` in `src/test/resetStores.ts` cannot reach it, which is the same
- * caveat `tasks.ts`'s `loadEpoch` carries and for the same reason.
- */
-const requestTokenBySpace: Record<string, number> = {};
+let requestTokenBySpace: Record<string, number> = {};
+
+/** Clear per-Space request tokens on target switch so stale graph loads cannot land. */
+export function resetWorkflowGraphAsyncState(): void {
+  requestTokenBySpace = {};
+}
 
 function nextTokenFor(spacePath: string): number {
   const next = (requestTokenBySpace[spacePath] ?? 0) + 1;
@@ -145,16 +139,19 @@ export const useWorkflowGraph = create<WorkflowGraphState>((set) => ({
   error: null,
 
   load: async (spacePath) => {
+    const generation = currentTargetGeneration();
     const token = nextTokenFor(spacePath);
     set((s) => ({
       loadingBySpace: { ...s.loadingBySpace, [spacePath]: true },
     }));
     try {
       const graph = await getWorkflowGraph(spacePath);
-      // A response that a newer request has superseded is DROPPED, `loadingBySpace`
-      // included: clearing the flag for a request this one replaced would let the
-      // canvas paint "loaded" over a read that is still current.
-      if (!isLatestToken(spacePath, token)) return null;
+      if (
+        !isLatestToken(spacePath, token) ||
+        !isCurrentTargetGeneration(generation)
+      ) {
+        return null;
+      }
       set((s) => ({
         graphBySpace: { ...s.graphBySpace, [spacePath]: graph },
         loadingBySpace: { ...s.loadingBySpace, [spacePath]: false },
@@ -162,8 +159,7 @@ export const useWorkflowGraph = create<WorkflowGraphState>((set) => ({
       }));
       return graph;
     } catch {
-      // Initial graph load is best-effort alongside the board read; keep `error`
-      // for explicit user write failures so a legacy/unmocked environment stays quiet.
+      if (!isCurrentTargetGeneration(generation)) return null;
       set((s) => ({
         loadingBySpace: { ...s.loadingBySpace, [spacePath]: false },
       }));
@@ -172,75 +168,98 @@ export const useWorkflowGraph = create<WorkflowGraphState>((set) => ({
   },
 
   upsertEdge: async (params) => {
+    const generation = currentTargetGeneration();
     try {
       const edge = await upsertWorkflowEdge(params);
-      // The write is the NEWEST fact about this Space, so it takes the token: a `load`
-      // that left before it must not be applied after it.
+      if (!isCurrentTargetGeneration(generation)) return edge;
       nextTokenFor(params.spacePath);
-      await refreshSpace(params.spacePath, set, true);
+      await refreshSpace(params.spacePath, set, true, false, generation);
       return edge;
     } catch (err) {
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        set({ error: describeIpcError(err) });
+      }
       throw err;
     }
   },
 
   updateEdge: async (params) => {
+    const generation = currentTargetGeneration();
     try {
       const edge = await updateWorkflowEdge(params);
+      if (!isCurrentTargetGeneration(generation)) return edge;
       nextTokenFor(params.spacePath);
-      await refreshSpace(params.spacePath, set, true);
+      await refreshSpace(params.spacePath, set, true, false, generation);
       return edge;
     } catch (err) {
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        set({ error: describeIpcError(err) });
+      }
       throw err;
     }
   },
 
   deleteEdge: async (spacePath, edgeId) => {
+    const generation = currentTargetGeneration();
     try {
       await deleteWorkflowEdge(spacePath, edgeId);
+      if (!isCurrentTargetGeneration(generation)) return;
       nextTokenFor(spacePath);
-      await refreshSpace(spacePath, set, true);
+      await refreshSpace(spacePath, set, true, false, generation);
     } catch (err) {
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        set({ error: describeIpcError(err) });
+      }
       throw err;
     }
   },
 
   createAction: async (params) => {
+    const generation = currentTargetGeneration();
     try {
       const action = await createWorkflowAction(params);
-      await refreshSpace(params.spacePath, set, false);
+      if (!isCurrentTargetGeneration(generation)) return action;
+      await refreshSpace(params.spacePath, set, false, false, generation);
       return action;
     } catch (err) {
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        set({ error: describeIpcError(err) });
+      }
       throw err;
     }
   },
 
   updateAction: async (params) => {
+    const generation = currentTargetGeneration();
     try {
       const action = await updateWorkflowAction(params);
-      await refreshSpace(params.spacePath, set, false);
+      if (!isCurrentTargetGeneration(generation)) return action;
+      await refreshSpace(params.spacePath, set, false, false, generation);
       return action;
     } catch (err) {
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        set({ error: describeIpcError(err) });
+      }
       throw err;
     }
   },
 
   deleteAction: async (spacePath, actionId) => {
+    const generation = currentTargetGeneration();
     try {
       await deleteWorkflowAction(spacePath, actionId);
-      await refreshSpace(spacePath, set, true);
+      if (!isCurrentTargetGeneration(generation)) return;
+      await refreshSpace(spacePath, set, true, false, generation);
     } catch (err) {
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        set({ error: describeIpcError(err) });
+      }
       throw err;
     }
   },
 
   setActionPosition: async (spacePath, actionId, positionX, positionY) => {
+    const generation = currentTargetGeneration();
     set((s) => {
       const current = s.graphBySpace[spacePath];
       if (!current) return {};
@@ -259,28 +278,31 @@ export const useWorkflowGraph = create<WorkflowGraphState>((set) => ({
     try {
       await setWorkflowActionPosition(spacePath, actionId, positionX, positionY);
     } catch (err) {
+      if (!isCurrentTargetGeneration(generation)) return;
       set({ error: describeIpcError(err) });
-      // THE ERROR SURVIVES THE RECOVERY READ. Without `preserveError` the read below
-      // cleared the sentence this line had just written, so the rollback landed, the
-      // promise resolved, and the person was left with a position that did not move and
-      // no statement of why.
-      await refreshSpace(spacePath, set, false, true);
+      await refreshSpace(spacePath, set, false, true, generation);
     }
   },
 
   stopLoop: async (spacePath) => {
+    const generation = currentTargetGeneration();
     try {
       await closeWorkflowLoop(spacePath, LOOP_STOP_REASON_STOPPED);
-      await refreshSpace(spacePath, set, false);
+      if (!isCurrentTargetGeneration(generation)) return;
+      await refreshSpace(spacePath, set, false, false, generation);
     } catch (err) {
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        set({ error: describeIpcError(err) });
+      }
     }
   },
 
   replaceGraph: async (spacePath, actions, edges) => {
+    const generation = currentTargetGeneration();
     try {
       nextTokenFor(spacePath);
       const graph = await replaceWorkflowGraph(spacePath, actions, edges);
+      if (!isCurrentTargetGeneration(generation)) return graph;
       set((s) => ({
         graphBySpace: { ...s.graphBySpace, [spacePath]: graph },
         error: null,
@@ -290,7 +312,9 @@ export const useWorkflowGraph = create<WorkflowGraphState>((set) => ({
       }
       return graph;
     } catch (err) {
-      set({ error: describeIpcError(err) });
+      if (isCurrentTargetGeneration(generation)) {
+        set({ error: describeIpcError(err) });
+      }
       throw err;
     }
   },

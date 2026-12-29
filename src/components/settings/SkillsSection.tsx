@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactElement } from "react";
 import { SearchIcon } from "lucide-react";
-import { listSkills, type SkillInfo } from "@/lib/tauri";
+import { listSkills, type ShadowedSkill, type SkillInfo } from "@/lib/tauri";
+import { isMentionableSkillName } from "@/lib/skills";
 import { useSessions } from "@/store/sessions";
 import { Input } from "@/components/ui/input";
 import { MutedCaption } from "@/components/MutedCaption";
@@ -10,6 +11,36 @@ import {
   SettingsGroupCard,
 } from "./primitives";
 import GitRemotesCard from "./GitRemotesCard";
+
+/**
+ * The `manual only` tooltip for a model-hidden skill (ADR 0036): states both
+ * timings (prompt listing updates on new sessions; `read_skill` refuses live)
+ * and only promises a `$` mention when the mention grammar can carry the name.
+ */
+function manualOnlyTooltip(name: string): string {
+  const effect =
+    "Hidden from the Agent — the prompt listing updates on new sessions; " +
+    "read_skill refuses it now.";
+  return isMentionableSkillName(name)
+    ? `${effect} Send it yourself with $${name.toLowerCase()}`
+    : `${effect} This name can't be typed as a mention`;
+}
+
+/**
+ * Visible `$`-free reason shown on a skill whose name cannot be typed as a `$`
+ * mention (issue #10, amending ADR 0036).
+ */
+export const UNMENTIONABLE_ROW_REASON =
+  "This name can't be typed as a mention — rename the Skill to give it one";
+
+/**
+ * Shadowing report heading keyed on the WINNER's scope (ADR 0065).
+ */
+function shadowHeading(winnerScope: "space" | "user", count: number): string {
+  return `${count} ${count === 1 ? "skill is" : "skills are"} shadowed by a ${
+    winnerScope === "space" ? "space" : "global"
+  } skill with the same name`;
+}
 
 /**
  * The Settings → Skills section: install, update, and remove Git-hosted skill
@@ -52,6 +83,22 @@ export default function SkillsSection(): ReactElement {
             skill.name.toLowerCase().includes(needle) ||
             skill.description.toLowerCase().includes(needle),
         );
+
+  const shadows = skills
+    .flatMap((s) => s.shadowed ?? [])
+    .filter((s) => needle === "" || s.name.toLowerCase().includes(needle));
+
+  const shadowGroups: { scope: "space" | "user"; losers: ShadowedSkill[] }[] =
+    [];
+  for (const loser of shadows) {
+    const winner = skills.find(
+      (s) => s.name.toLowerCase() === loser.name.toLowerCase(),
+    );
+    const scope = winner?.scope ?? loser.scope;
+    const group = shadowGroups.find((g) => g.scope === scope);
+    if (group) group.losers.push(loser);
+    else shadowGroups.push({ scope, losers: [loser] });
+  }
 
   return (
     <div className="flex flex-col gap-4" data-testid="skills-section">
@@ -107,26 +154,76 @@ export default function SkillsSection(): ReactElement {
             </span>
           </SettingsDataRow>
         ) : (
-          filteredSkills.map((skill) => (
-            <SettingsDataRow key={skill.path}>
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-ui-sm font-medium text-foreground">
-                      ${skill.name}
-                    </span>
-                    <SettingsBadge>{skill.scope}</SettingsBadge>
+          filteredSkills.map((skill) => {
+            const mentionable = isMentionableSkillName(skill.name);
+            return (
+              <SettingsDataRow key={skill.path}>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-ui-sm font-medium text-foreground">
+                        {mentionable ? `$${skill.name}` : skill.name}
+                      </span>
+                      <SettingsBadge>{skill.scope}</SettingsBadge>
+                      {skill.disableModelInvocation ? (
+                        <SettingsBadge title={manualOnlyTooltip(skill.name)}>
+                          manual only
+                        </SettingsBadge>
+                      ) : null}
+                    </div>
+                    {skill.description ? (
+                      <p className="mt-1 text-ui-sm leading-5 text-foreground-subtle">
+                        {skill.description}
+                      </p>
+                    ) : null}
+                    {!mentionable ? (
+                      <p
+                        className="mt-1 text-ui-xs text-foreground-subtle"
+                        title={UNMENTIONABLE_ROW_REASON}
+                      >
+                        {UNMENTIONABLE_ROW_REASON}
+                      </p>
+                    ) : null}
                   </div>
-                  {skill.description && (
-                    <p className="mt-1 text-ui-sm leading-5 text-foreground-subtle">
-                      {skill.description}
-                    </p>
-                  )}
                 </div>
-              </div>
-            </SettingsDataRow>
-          ))
+              </SettingsDataRow>
+            );
+          })
         )}
+
+        {shadowGroups.length > 0 ? (
+          <SettingsDataRow>
+            <div
+              data-testid="skills-shadow-report"
+              className="flex min-w-0 flex-col gap-1.5"
+            >
+              {shadowGroups.map((group) => (
+                <div
+                  key={group.scope}
+                  className="flex min-w-0 flex-col gap-0.5"
+                >
+                  <p className="text-ui-xs font-medium text-foreground-subtle">
+                    {shadowHeading(group.scope, group.losers.length)}
+                  </p>
+                  {group.losers.map((loser) => (
+                    <MutedCaption
+                      as="div"
+                      key={loser.path}
+                      className="flex min-w-0 items-center gap-2 font-mono"
+                    >
+                      <span className="min-w-0 shrink-0 truncate">
+                        {loser.name}
+                      </span>
+                      <span className="min-w-0 truncate" title={loser.path}>
+                        {loser.path}
+                      </span>
+                    </MutedCaption>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </SettingsDataRow>
+        ) : null}
       </SettingsGroupCard>
     </div>
   );

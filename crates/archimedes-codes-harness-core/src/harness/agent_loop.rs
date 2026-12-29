@@ -20,11 +20,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config_types::ProviderConfig;
 use crate::core_tool::{
-    abandoned_tool_result, cancelled_tool_result, is_tool_enabled, unknown_param_error,
-    unknown_param_result, AllowAllGate, CoreToolEntry, CoreToolRegistry, GateVerdict, ToolContext,
-    ToolGate,
+    cancelled_tool_result, is_tool_enabled, unknown_param_error, unknown_param_result,
+    AllowAllGate, CoreToolEntry, CoreToolRegistry, GateVerdict, ToolContext, ToolGate,
 };
-use crate::core_types::{ContentBlock, ImageRef, PendingInteractive, ToolEventSink, ToolResult};
+use crate::core_types::{ImageRef, PendingInteractive, ToolEventSink, ToolResult};
 use crate::events::{CompactionReason, EventSink, NoopEventSink, RpcEvent};
 use crate::harness::ask::ask_tool;
 use crate::harness::catalog::{Model, ModelCatalog};
@@ -39,9 +38,14 @@ use crate::harness::provider::{
 use crate::harness::retry::RetryPolicy;
 use crate::harness::store::{role_str, NoopStore, Store};
 use crate::harness::turn_primitives::{
-    batch_signature, normalized_for_display, refused_before_the_model_could_act,
-    settled_with_nothing_dispatched, CompactionRan, CompactionTrigger, EmitPipeline, LoopEventSink,
-    PromptTurn, TurnAccumulator, TurnControl, TurnFlow, TurnLoopState, MAX_IDENTICAL_REFUSAL_RUNS,
+    abandoned_settle_events, abandoned_tool_close_events, batch_signature,
+    classify_mid_stream_error, finalize_stream_error, next_refusal_run_count,
+    overflow_compaction_skipped, plan_compaction_end, plan_retry_attempt, plan_truncated_turn,
+    refused_before_the_model_could_act, replace_leading_system_message,
+    settled_with_nothing_dispatched, tool_call_announced_events, user_turn_message, CompactionRan,
+    CompactionTrigger, EmitPipeline, LoopEventSink, MidStreamErrorAction, PromptTurn,
+    RetryAttemptDecision, TurnAccumulator, TurnControl, TurnFlow, TurnLoopState, EMPTY_TURN_ERROR,
+    MAX_IDENTICAL_REFUSAL_RUNS,
 };
 use crate::normalize::{ThoughtState, TurnState};
 use crate::todo::{manage_todo_list_tool, TodoStore};
@@ -427,24 +431,8 @@ impl CoreAgentLoop {
     }
 
     pub fn replace_system_prompt(&mut self, text: String) {
-        let replaceable_head = matches!(self.messages.first(), Some(m)
-            if matches!(m.role, ChatRole::System) && !compact::is_compaction_summary(m));
-        let unchanged = match self.messages.first() {
-            Some(ChatMessage {
-                role: ChatRole::System,
-                content: MessageContent::Text(existing),
-                ..
-            }) if replaceable_head => existing == &text,
-            _ => false,
-        };
-        if unchanged {
+        if !replace_leading_system_message(&mut self.messages, text) {
             return;
-        }
-        match self.messages.first_mut() {
-            Some(m) if matches!(m.role, ChatRole::System) && !compact::is_compaction_summary(m) => {
-                m.content = MessageContent::Text(text);
-            }
-            _ => return,
         }
         self.compactor.reestimate(&self.messages);
         self.last_context_tokens = self.compactor.context_tokens();
@@ -671,12 +659,7 @@ impl CoreAgentLoop {
 
             if acc.text.is_empty() && acc.tool_calls.is_empty() {
                 match self
-                    .retry_abandoned_attempt(
-                        "the model returned an empty reply with no tool call",
-                        turn,
-                        &mut state,
-                        &acc,
-                    )
+                    .retry_abandoned_attempt(EMPTY_TURN_ERROR, turn, &mut state, &acc)
                     .await
                 {
                     TurnFlow::Continue => continue,
@@ -729,12 +712,11 @@ impl CoreAgentLoop {
 
             let (batch_results, refused) = self.run_tool_batch(&tool_calls, turn).await;
             let signature = batch_signature(&tool_calls, &refused);
-            state.identical_refusal_runs = if signature.is_some() && signature == previous_signature
-            {
-                state.identical_refusal_runs + 1
-            } else {
-                0
-            };
+            state.identical_refusal_runs = next_refusal_run_count(
+                previous_signature.as_deref(),
+                signature.as_deref(),
+                state.identical_refusal_runs,
+            );
             previous_signature = signature;
             state.turn_tool_results.extend(batch_results);
             state.message_started = false;
@@ -747,28 +729,7 @@ impl CoreAgentLoop {
         // prompt keeps sharing one counter.
         self.retry.reset_for_prompt();
         self.turn_control.enter_turn();
-        let content = if images.is_empty() {
-            MessageContent::Text(text.to_string())
-        } else {
-            let mut blocks: Vec<ContentBlock> = Vec::new();
-            if !text.is_empty() {
-                blocks.push(ContentBlock::Text {
-                    text: text.to_string(),
-                });
-            }
-            for image in images {
-                blocks.push(ContentBlock::Image {
-                    image: image.clone(),
-                });
-            }
-            MessageContent::Blocks(blocks)
-        };
-        self.messages.push(ChatMessage {
-            role: ChatRole::User,
-            content,
-            tool_call_id: None,
-            tool_calls: None,
-        });
+        self.messages.push(user_turn_message(text, images));
         self.persist_transcript_message();
         self.emit(RpcEvent::turn_start);
         self.note_context();
@@ -789,7 +750,7 @@ impl CoreAgentLoop {
             let ran = self
                 .run_compaction(t.reason, t.will_retry, None, turn)
                 .await;
-            if t.reason == CompactionReason::Overflow && ran == CompactionRan::Skipped {
+            if overflow_compaction_skipped(t.reason, ran) {
                 self.emit(RpcEvent::turn_failed);
                 self.settle_error(std::mem::take(turn_tool_results), &[]);
                 return TurnFlow::Return;
@@ -806,11 +767,6 @@ impl CoreAgentLoop {
         turn: &CancellationToken,
     ) -> CompactionRan {
         self.emit(RpcEvent::compaction_start { reason });
-        let mut aborted = false;
-        let mut error_message: Option<String> = None;
-        let mut result: Option<Value> = None;
-        let overflow = reason == CompactionReason::Overflow;
-        let mut ran = CompactionRan::Skipped;
         let keep_recent_tokens = self.compactor.keep_budget();
         let mut ctx = compact::CompactionCtx {
             session_id: &self.session_id,
@@ -821,47 +777,15 @@ impl CoreAgentLoop {
             instructions,
             compactor: &mut self.compactor,
         };
-        match compact::run_compaction(&mut ctx, &mut self.messages, turn).await {
-            compact::CompactionOutcome::Skipped => {
-                if overflow {
-                    error_message = Some(
-                        "Context overflow: not enough older context to compact — try a larger-context model."
-                            .to_string(),
-                    );
-                }
-            }
-            compact::CompactionOutcome::Compacted {
-                context_tokens,
-                summary,
-                cost,
-            } => {
-                ran = CompactionRan::Compacted;
-                result = Some(json!({ "summary": summary }));
-                self.last_context_tokens = context_tokens;
-                self.emit_context_usage();
-                self.emit_cost_update(cost);
-            }
-            compact::CompactionOutcome::Failed { error } => {
-                ran = CompactionRan::Failed;
-                aborted = true;
-                error_message = Some(if overflow {
-                    format!(
-                        "Context overflow: the summary call failed ({error}) — the transcript was left unchanged."
-                    )
-                } else {
-                    error
-                });
-            }
+        let outcome = compact::run_compaction(&mut ctx, &mut self.messages, turn).await;
+        let plan = plan_compaction_end(reason, will_retry, outcome);
+        if let Some(context_tokens) = plan.context_tokens {
+            self.last_context_tokens = context_tokens;
+            self.emit_context_usage();
+            self.emit_cost_update(plan.cost);
         }
-        let will_retry = will_retry && !(overflow && ran == CompactionRan::Skipped);
-        self.emit(RpcEvent::compaction_end {
-            reason,
-            result,
-            aborted,
-            will_retry,
-            error_message,
-        });
-        ran
+        self.emit(plan.event);
+        plan.ran
     }
 
     async fn consume_stream(
@@ -912,24 +836,10 @@ impl CoreAgentLoop {
                             });
                         }
                         ProviderEvent::ToolCall(tc) => {
-                            let display_tc = normalized_for_display(&tc);
                             acc.tool_calls.push(tc.clone());
-                            self.emit(RpcEvent::message_update {
-                                usage: acc.usage_value(),
-                                assistant_message_event: json!({
-                                    "type": "toolcall_end",
-                                    "toolCall": {
-                                        "id": &display_tc.id,
-                                        "name": &display_tc.name,
-                                        "arguments": &display_tc.arguments,
-                                    },
-                                }),
-                            });
-                            self.emit(RpcEvent::tool_execution_start {
-                                tool_call_id: tc.id.clone(),
-                                tool_name: tc.name.clone(),
-                                args: display_tc.arguments.clone(),
-                            });
+                            for ev in tool_call_announced_events(&tc, acc.usage_value()) {
+                                self.emit(ev);
+                            }
                         }
                         ProviderEvent::Usage(u, cost) => {
                             acc.usage = Some(u);
@@ -949,12 +859,7 @@ impl CoreAgentLoop {
                 _ = turn.cancelled() => return None,
             }
         }
-        if mid_stream_error.is_none() && acc.finish == Some(FinishReason::Error) {
-            mid_stream_error = Some(ProviderError::Retryable(
-                "the model stream ended without a finish_reason".to_string(),
-            ));
-        }
-        mid_stream_error
+        finalize_stream_error(mid_stream_error, acc.finish)
     }
 
     async fn handle_mid_stream_error(
@@ -964,29 +869,30 @@ impl CoreAgentLoop {
         state: &mut TurnLoopState,
         acc: &TurnAccumulator,
     ) -> TurnFlow {
-        if let ProviderError::Retryable(_) = &err {
-            return self
-                .retry_abandoned_attempt(&err.to_string(), turn, state, acc)
-                .await;
-        }
-        if let ProviderError::ContextOverflow(_) = &err {
-            if !state.overflow_recovered {
+        match classify_mid_stream_error(&err, state.overflow_recovered, acc.has_partial_output()) {
+            MidStreamErrorAction::Retry { error_message } => {
+                self.retry_abandoned_attempt(&error_message, turn, state, acc)
+                    .await
+            }
+            MidStreamErrorAction::RecoverOverflow { retract_message } => {
                 state.overflow_recovered = true;
                 self.close_announced_tool_calls(&acc.tool_calls);
-                if !acc.text.is_empty() || !acc.thinking.is_empty() || !acc.tool_calls.is_empty() {
+                if retract_message {
                     self.emit(RpcEvent::message_retracted);
                 }
                 self.compactor.turn_abandoned(&self.messages);
                 self.turn_control.arm(CompactionReason::Overflow, true);
-                return TurnFlow::Continue;
+                TurnFlow::Continue
+            }
+            MidStreamErrorAction::Fail => {
+                self.emit(RpcEvent::turn_failed);
+                self.settle_error(
+                    std::mem::take(&mut state.turn_tool_results),
+                    &acc.tool_calls,
+                );
+                TurnFlow::Return
             }
         }
-        self.emit(RpcEvent::turn_failed);
-        self.settle_error(
-            std::mem::take(&mut state.turn_tool_results),
-            &acc.tool_calls,
-        );
-        TurnFlow::Return
     }
 
     async fn handle_truncated_turn(
@@ -994,31 +900,14 @@ impl CoreAgentLoop {
         tool_results: Vec<Value>,
         acc: &TurnAccumulator,
     ) -> TurnFlow {
-        if !acc.text.is_empty() {
-            let message_value = acc.assistant_message_value();
-            self.emit(RpcEvent::message_end {
-                message: message_value,
-            });
-            self.messages.push(ChatMessage {
-                role: ChatRole::Assistant,
-                content: MessageContent::Text(acc.text.clone()),
-                tool_call_id: None,
-                tool_calls: None,
-            });
+        let plan = plan_truncated_turn(acc, self.retry.retire_pending_report());
+        if let Some(msg) = plan.assistant_message {
+            self.messages.push(msg);
             self.persist_transcript_message();
         }
-        if let Some(attempt) = self.retry.retire_pending_report() {
-            self.emit(RpcEvent::auto_retry_end {
-                success: false,
-                attempt,
-                final_error: Some(
-                    "the retried turn was truncated by the provider's output cap \
-                     (finish_reason `length`) — terminal, not retried"
-                        .to_string(),
-                ),
-            });
+        for ev in plan.events {
+            self.emit(ev);
         }
-        self.emit(RpcEvent::turn_truncated);
         self.settle_error(tool_results, &acc.tool_calls);
         self.note_context();
         TurnFlow::Return
@@ -1031,41 +920,41 @@ impl CoreAgentLoop {
         state: &mut TurnLoopState,
         acc: &TurnAccumulator,
     ) -> TurnFlow {
-        if let Some(delay) = self.retry.next_retry_delay() {
-            self.emit(RpcEvent::auto_retry_start {
-                attempt: self.retry.attempt(),
-                max_attempts: self.retry.max_attempts(),
-                delay_ms: delay.as_millis() as u64,
-                error_message: error_message.to_string(),
-            });
-            tokio::select! {
-                _ = turn.cancelled() => {
-                    self.settle_cancelled(
-                        std::mem::take(&mut state.turn_tool_results),
-                        &acc.tool_calls,
-                    );
-                    return TurnFlow::Return;
+        match plan_retry_attempt(&mut self.retry, error_message, acc.has_partial_output()) {
+            RetryAttemptDecision::Retry {
+                delay,
+                start_event,
+                retract_message,
+            } => {
+                self.emit(start_event);
+                tokio::select! {
+                    _ = turn.cancelled() => {
+                        self.settle_cancelled(
+                            std::mem::take(&mut state.turn_tool_results),
+                            &acc.tool_calls,
+                        );
+                        return TurnFlow::Return;
+                    }
+                    _ = tokio::time::sleep(delay) => {}
                 }
-                _ = tokio::time::sleep(delay) => {}
+                self.close_announced_tool_calls(&acc.tool_calls);
+                if retract_message {
+                    self.emit(RpcEvent::message_retracted);
+                }
+                self.compactor.turn_abandoned(&self.messages);
+                TurnFlow::Continue
             }
-            self.close_announced_tool_calls(&acc.tool_calls);
-            if !acc.text.is_empty() || !acc.thinking.is_empty() || !acc.tool_calls.is_empty() {
-                self.emit(RpcEvent::message_retracted);
+            RetryAttemptDecision::Exhausted { events } => {
+                for ev in events {
+                    self.emit(ev);
+                }
+                self.settle_error(
+                    std::mem::take(&mut state.turn_tool_results),
+                    &acc.tool_calls,
+                );
+                TurnFlow::Return
             }
-            self.compactor.turn_abandoned(&self.messages);
-            return TurnFlow::Continue;
         }
-        self.emit(RpcEvent::auto_retry_end {
-            success: false,
-            attempt: self.retry.attempt(),
-            final_error: Some(error_message.to_string()),
-        });
-        self.emit(RpcEvent::turn_failed);
-        self.settle_error(
-            std::mem::take(&mut state.turn_tool_results),
-            &acc.tool_calls,
-        );
-        TurnFlow::Return
     }
 
     async fn run_tool_batch(
@@ -1241,36 +1130,23 @@ impl CoreAgentLoop {
     }
 
     fn close_announced_tool_calls(&self, tool_calls: &[ToolCall]) {
-        for tc in tool_calls {
-            let result = abandoned_tool_result();
-            let result_value = serde_json::to_value(&result).unwrap_or(Value::Null);
-            self.emit(RpcEvent::tool_execution_end {
-                tool_call_id: tc.id.clone(),
-                tool_name: tc.name.clone(),
-                result: result_value,
-                is_error: true,
-            });
+        for ev in abandoned_tool_close_events(tool_calls) {
+            self.emit(ev);
         }
     }
 
     fn settle_cancelled(&mut self, tool_results: Vec<Value>, announced: &[ToolCall]) {
-        self.close_announced_tool_calls(announced);
         self.compactor.turn_abandoned(&self.messages);
-        self.emit(RpcEvent::turn_end {
-            message: Value::Null,
-            tool_results,
-        });
-        self.emit(RpcEvent::agent_settled);
+        for ev in abandoned_settle_events(tool_results, announced) {
+            self.emit(ev);
+        }
     }
 
     fn settle_error(&mut self, tool_results: Vec<Value>, announced: &[ToolCall]) {
-        self.close_announced_tool_calls(announced);
         self.compactor.turn_abandoned(&self.messages);
-        self.emit(RpcEvent::turn_end {
-            message: Value::Null,
-            tool_results,
-        });
-        self.emit(RpcEvent::agent_settled);
+        for ev in abandoned_settle_events(tool_results, announced) {
+            self.emit(ev);
+        }
     }
 }
 

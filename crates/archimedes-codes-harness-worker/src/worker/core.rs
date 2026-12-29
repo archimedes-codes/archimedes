@@ -344,48 +344,30 @@ pub fn default_build_loop(
             pending_sudo: pending_sudo.clone(),
             ..SudoDeps::default()
         };
-        let mut loop_ = AgentLoop::new(
-            env.session_id.clone(),
-            cwd.clone(),
-            env.model.clone(),
+        let mut loop_ = AgentLoop::new(crate::harness::LoopParams {
+            session_id: env.session_id.clone(),
+            space_cwd: cwd.clone(),
+            model: env.model.clone(),
             provider,
-            env.catalog.clone(),
+            catalog: env.catalog.clone(),
             store,
-            events_tx,
-            cancel.clone(),
-            turn_cancel.clone(),
+            events: events_tx,
+            cancel: cancel.clone(),
+            turn_cancel: turn_cancel.clone(),
             settle_tx,
-            prompt_tx.clone(),
-            prompt_rx,
-            pending_permissions.clone(),
-            pending_bridge.clone(),
+            prompt_tx: prompt_tx.clone(),
+            prompt_queue: prompt_rx,
+            pending_permissions: pending_permissions.clone(),
+            pending_bridge: pending_bridge.clone(),
             trust,
             sink,
-            Arc::new(TodoStore::new()),
+            todo_store: Arc::new(TodoStore::new()),
             subagent,
             sudo,
-            RetryPolicy::new(),
-            Some(std::path::PathBuf::from(&env.config_dir)),
-            // The envelope's stamp (ADR 0049) — THE line that makes the fix
-            // real: a Resume's loop mints ids its predecessor never used.
-            env.incarnation.clone(),
-            // (T5/S5a SEAM 2, threaded through in T8/S8.2) THE opener, handed
-            // to the loop. The loop takes the opener rather than constructing
-            // it because `harness` lives in a crate that cannot name `open.rs`
-            // (`tauri`), and SINCE S8.2 the same reason applies one level up:
-            // this file lives in that crate too, so the opener now arrives
-            // through `default_build_loop`'s parameter — threaded from
-            // `run_worker_inner`, whose DESKTOP wrapper supplies
-            // `crate::open::desktop_open_requester()`. The argument is
-            // REQUIRED at both levels, so a caller that forgets it is a compile
-            // error (`E0061: this function takes 23 arguments but 22 were
-            // supplied`), not a silent `NoOpenRequester` default — and
-            // `open.rs`'s `the_production_loop_caller_passes_the_desktop_opener`
-            // pins that the desktop wrapper names `desktop_open_requester`
-            // rather than some other `Arc<dyn OpenRequester>` that would still
-            // compile.
-            open_requester.clone(),
-        );
+            retry: RetryPolicy::new(),
+            incarnation: env.incarnation.clone(),
+            open_requester: open_requester.clone(),
+        });
         loop_.set_identity_cwd(std::path::PathBuf::from(&env.cwd));
         let render_req: Arc<dyn archimedes_codes_harness_web::RenderRequester> =
             Arc::new(IpcRenderRequester::new(
@@ -1126,37 +1108,30 @@ mod tests {
         let store: Arc<dyn Store> = Arc::new(IpcStore::new(outbound.clone()));
         let sink: Arc<dyn archimedes_codes_harness_core::events::EventSink> =
             Arc::new(IpcEventSink::new(outbound.clone()));
-        let mut loop_ = AgentLoop::new(
-            env.session_id.clone(),
-            cwd,
-            env.model.clone(),
-            Box::new(CannedProvider),
-            env.catalog.clone(),
+        let mut loop_ = AgentLoop::new(crate::harness::LoopParams {
+            session_id: env.session_id.clone(),
+            space_cwd: cwd,
+            model: env.model.clone(),
+            provider: Box::new(CannedProvider),
+            catalog: env.catalog.clone(),
             store,
-            events_tx,
-            cancel.clone(),
-            turn_cancel.clone(),
+            events: events_tx,
+            cancel: cancel.clone(),
+            turn_cancel: turn_cancel.clone(),
             settle_tx,
-            prompt_tx.clone(),
-            prompt_rx,
-            Arc::new(tokio::sync::Mutex::new(HashMap::new())),
-            Arc::new(tokio::sync::Mutex::new(HashMap::new())),
-            None,
+            prompt_tx: prompt_tx.clone(),
+            prompt_queue: prompt_rx,
+            pending_permissions: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            pending_bridge: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
+            trust: None,
             sink,
-            Arc::new(TodoStore::new()),
-            None,
-            SudoDeps::default(),
-            RetryPolicy::new(),
-            None,
-            "t".to_string(),
-            // (T5/S5a, SEAM 2) The no-op opener: this stub builds a real
-            // `AgentLoop` but never drives the MCP `auth` action, and a test
-            // must never launch a real browser. The PRODUCTION path above
-            // threads through the injected `open_requester`, which the desktop
-            // wrapper fills with its tauri-backed opener — the distinction is
-            // what makes the stub a stub.
-            Arc::new(archimedes_codes_harness_mcp::NoOpenRequester),
-        );
+            todo_store: Arc::new(TodoStore::new()),
+            subagent: None,
+            sudo: SudoDeps::default(),
+            retry: RetryPolicy::new(),
+            incarnation: "t".to_string(),
+            open_requester: Arc::new(archimedes_codes_harness_mcp::NoOpenRequester),
+        });
         loop_.set_identity_cwd(std::path::PathBuf::from(&env.cwd));
         // The session initialization (the seam stub mirrors the
         // `build_loop` default's init steps — the SAME four arms, so the

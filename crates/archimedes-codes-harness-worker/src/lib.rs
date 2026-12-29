@@ -8,6 +8,7 @@ pub mod subagent_types;
 pub mod worker;
 pub mod worker_types;
 
+#[cfg(any(test, feature = "test-doubles"))]
 #[doc(hidden)]
 pub mod fixtures;
 

@@ -1075,8 +1075,8 @@ fn parse_sse_event(block: &str) -> Option<RemoteEventFrame> {
 }
 
 // The test tree is declared here and not in a sibling: a child module may not
-// declare a sibling's module, and `controller_tests.rs` is the mirror of this
-// production file. `#[cfg(test)]` keeps it out of every non-test build.
+// declare a sibling's module, and `controller_tests/tests/mod.rs` is the mirror
+// of this production file. `#[cfg(test)]` keeps it out of every non-test build.
 #[cfg(test)]
-#[path = "controller_tests.rs"]
+#[path = "controller_tests/tests/mod.rs"]
 mod controller_tests;

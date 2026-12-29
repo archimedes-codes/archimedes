@@ -49,12 +49,6 @@ export function isRemoteSessionOpenable(
   );
 }
 
-export function isRemoteSessionRunning(
-  session: Pick<RemoteTaskSession, "status">,
-): boolean {
-  return session.status === "running";
-}
-
 function keyOf(session: RemoteTaskSession): string {
   return `${session.taskId}\u0000${session.deviceId}\u0000${session.sessionId}`;
 }

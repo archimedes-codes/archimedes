@@ -69,13 +69,15 @@ export async function resumeSessionForStore(
 
   // Seed the cost accumulator from the row. `!= null`, not a truthiness test:
   // a stored zero is a figure and must not be confused with an absent cost.
-  if (info.costUsd != null) {
+  if (isCurrentTargetGeneration(generation) && info.costUsd != null) {
     useInteractive.getState().seedCostFromRow(sessionId, info.costUsd);
   }
 
   // ACP `session/load` does not re-stream the transcript — reload it from
   // the persisted history so the pane shows the conversation on resume.
-  void reloadResumedHistory(store, sessionId, generation);
+  if (isCurrentTargetGeneration(generation)) {
+    void reloadResumedHistory(store, sessionId, generation);
+  }
   return info;
 }
 

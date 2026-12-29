@@ -2751,5 +2751,5 @@ mod rollup_tests {
 /// (the fixture child announces a tool, settles with no text, and is asserted
 /// `Completed { output: "" }` on both the ack and `subagent-closed`).
 #[cfg(test)]
-#[path = "subagent_flow_settled_tests.rs"]
+#[path = "tests/subagent_flow_settled.rs"]
 mod settled_outcome_tests;

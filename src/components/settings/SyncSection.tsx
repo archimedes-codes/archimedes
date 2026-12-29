@@ -14,6 +14,7 @@ import {
   type LeverSyncOutcome,
 } from "@/lib/tauri";
 import { describeIpcError } from "@/lib/ipcError";
+import { useRemoteTarget } from "@/store/remoteTarget";
 import SpaceSyncLinksCard from "./SpaceSyncLinksCard";
 import ReplaceCorpusDialog from "./ReplaceCorpusDialog";
 import { MutedCaption } from "@/components/MutedCaption";
@@ -161,7 +162,29 @@ export default function SyncSection({
   settings,
   onSave,
 }: SyncSectionProps): ReactElement | null {
+  const activeTarget = useRemoteTarget((s) => s.activeTarget);
   if (settings === null) return null;
+
+  if (activeTarget.kind === "remote") {
+    return (
+      <div className="space-y-3" data-testid="sync-remote-notice">
+        <SettingsGroupCard>
+          <SettingsDataRow>
+            <div className="flex items-center gap-2 text-ui-base font-medium text-foreground">
+              <CloudUpload className="size-4 shrink-0 text-foreground-subtle" />
+              <span>Sync &amp; Lever (This PC only)</span>
+              <SettingsBadge>Remote: {activeTarget.name}</SettingsBadge>
+            </div>
+            <MutedCaption as="p" className="mt-1">
+              Sync &amp; Lever settings apply to This PC — disconnect from Remote:{" "}
+              {activeTarget.name} to manage pairing, vault unlock, space sync links, or
+              manual sync.
+            </MutedCaption>
+          </SettingsDataRow>
+        </SettingsGroupCard>
+      </div>
+    );
+  }
 
   const lever = settings.lever ?? {
     enabled: false,

@@ -82,7 +82,7 @@ describe("switchToRemoteAndSelectSession", () => {
         .switchToRemoteAndSelectSession("device-b", "arch_remote"),
     ).resolves.toBe(true);
 
-    expect(remoteConnect).toHaveBeenCalledWith("device-b", "192.168.1.2:1234");
+    expect(remoteConnect).toHaveBeenCalledWith("device-b");
     expect(useSessions.getState().activeSessionId).toBe("arch_remote");
   });
 
@@ -282,5 +282,62 @@ describe("switchToRemoteAndSelectSession", () => {
     await expect(pending).resolves.toBe(false);
     // The late result must NOT have opened a session in the new target.
     expect(useSessions.getState().activeSessionId).toBeNull();
+  });
+
+  it("does not run Local post-boot taskNumbers or loadModels when switchToLocal is superseded", async () => {
+    let resolveSpaces!: (value: Awaited<ReturnType<typeof listSpaces>>) => void;
+    vi.mocked(listSpaces).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSpaces = resolve;
+        }),
+    );
+    useRemoteTarget.setState({
+      activeTarget: {
+        kind: "remote",
+        deviceId: target.deviceId,
+        name: target.name,
+      },
+      targets: [target],
+    });
+
+    const switching = useRemoteTarget.getState().switchToLocal();
+    await new Promise((r) => setTimeout(r, 0));
+    const { nextTargetGeneration } = await import("./targetGeneration");
+    nextTargetGeneration();
+    resolveSpaces([]);
+    await switching;
+
+    expect(taskNumbers).not.toHaveBeenCalled();
+    expect(listModels).not.toHaveBeenCalled();
+  });
+
+  it("does not leak a fallback error onto a superseding target when switchToRemoteAndSelectSession is superseded mid-flight", async () => {
+    let resolveConnect!: () => void;
+    vi.mocked(remoteConnect).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveConnect = resolve;
+        }),
+    );
+    useRemoteTarget.setState({ targets: [target] });
+
+    const pending = useRemoteTarget
+      .getState()
+      .switchToRemoteAndSelectSession("device-b", "arch_remote");
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Supersede the in-flight remote switch with a forced switch back to Local.
+    await useRemoteTarget.getState().switchToLocal(true);
+    expect(useRemoteTarget.getState().activeTarget).toEqual({ kind: "local" });
+    expect(useRemoteTarget.getState().error).toBeNull();
+
+    // Now let the superseded remoteConnect resolve.
+    resolveConnect();
+    await expect(pending).resolves.toBe(false);
+
+    // The superseding target must remain clean with error === null.
+    expect(useRemoteTarget.getState().activeTarget).toEqual({ kind: "local" });
+    expect(useRemoteTarget.getState().error).toBeNull();
   });
 });

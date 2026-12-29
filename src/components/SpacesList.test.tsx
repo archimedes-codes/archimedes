@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import * as React from "react";
 import {
   cancelSession,
   closeSession,
@@ -200,74 +199,6 @@ const mockedStartSession = vi.mocked(startSession);
 const mockedDeleteSession = vi.mocked(deleteSession);
 
 /**
- * The MOUNT PROBE for the render-site pin (see
- * `the dialog is mounted OUTSIDE the panes content region`).
- *
- * Why a probe and not an ancestor walk on the dialog node: `DialogContent` portals
- * itself to `document.body` — Radix's `Dialog.Content` renders an internal `Portal`
- * for a modal dialog, NOT the `DialogPortal` the app's `ui/dialog` merely re-exports
- * (stubbing that wrapper is INERT; `Dialog.Content` portals regardless, which is how
- * this test was first written and found vacuous). So in any real mount the dialog
- * node is a child of `document.body` whether the component was mounted inside the
- * `visibility: hidden` content region or beside it — `contains()` and any
- * `painted()`-style ancestor walk pass EVEN WITH THE BUG PRESENT.
- *
- * The wrapper below renders an ordinary (unportalled) node next to the real dialog.
- * Its position in the DOM is EXACTLY where `SpacesList` mounted the component, so it
- * reports the one fact the collapse depends on. Real `AgentsDialog` is still
- * rendered, so every other test in this file runs against the real modal; the probe
- * is a sibling `div` with no role, so it cannot disturb a `getByRole` query.
- */
-let probeOn = false;
-
-/**
- * A RENDER-TIME RECORD of the `rolledBackWrites` value the mount handed the dialog,
- * consecutive duplicates collapsed (the shape `traceAgentOverrides` uses).
- *
- * Why the renders and not the DOM: this counter is the FACT the modal's stored-pin
- * suppression is stamped against (see `AgentsDialog`'s `edits`), and a test whose
- * rows carry all-`null` `override` columns has no column disagreement for the cue to
- * name — the cue is then unobservable in the DOM, while the spurious increment that
- * would have armed it is still a lie the mount told. The counter is that cue's
- * upstream, and it is readable on every render.
- *
- * Recorded in the mock wrapper below (the seam the mount probe already uses), because
- * the prop belongs to the dialog and the mount is its only writer. Pushed at render
- * time, so a value that appeared for one render and was overwritten next render is
- * still in the record. Readers reset it first — this is module scope, shared across
- * every test in the file.
- */
-let rollsSeen: (number | undefined)[] = [];
-
-vi.mock("./AgentsDialog", async () => {
-  const actual = await vi.importActual<typeof import("./AgentsDialog")>(
-    "./AgentsDialog",
-  );
-  const Real = actual.default;
-  return {
-    default: (props: Parameters<typeof Real>[0]) => {
-      // Both reads happen at RENDER time (the factory is hoisted above this file's
-      // `let`s, so the factory BODY could not touch them at all — only this closure
-      // body, which runs per render, can).
-      if (rollsSeen[rollsSeen.length - 1] !== props.rolledBackWrites) {
-        rollsSeen.push(props.rolledBackWrites);
-      }
-      return React.createElement(
-        React.Fragment,
-        null,
-        // Read at RENDER time (the factory is hoisted above this file's `let`).
-        probeOn
-          ? React.createElement("div", {
-              "data-testid": "agents-mount-probe",
-            })
-          : null,
-        React.createElement(Real, props),
-      );
-    },
-  };
-});
-
-/**
  * Fixture: two spaces. `alpha` holds a live session `s1` (in-turn, with a
  * loaded transcript) + a stored session `h1` (loaded transcript, ~1h old);
  * `beta` holds a stored session `h2` that was NOT opened this boot (no
@@ -396,11 +327,6 @@ beforeEach(resetModuleFlags);
 // `Select` throws on the focus-first-option scroll). The setup file installs the
 // same plain prototype assignment for every file, and this one is NOT among the
 // four `vi.unstubAllGlobals()` files the deletion checklist excludes.
-// The mount probe above is a module-level switch: a test that asks for it must
-// not leak it into the tests after it.
-beforeEach(() => {
-  probeOn = false;
-});
 // FILE-SCOPE spy restore. Several tests below install a `console.error` spy to
 // swallow (or observe) a failure log and restore it on the last line — with no
 // `try/finally`. An assertion that throws mid-test therefore never reaches that

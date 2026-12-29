@@ -360,7 +360,6 @@ mod tests {
     /// the case below pins the guard on every CI OS and not only on the two POSIX ones.
     /// The file link and the directory link are two `cfg` arms of ONE operation, which
     /// is the shape `agent/session/tests/chat_isolation.rs` uses for the same reason.
-    #[allow(dead_code)]
     fn symlink_to(target: &Path, link: &Path) {
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, link).expect("a symlink can be made");

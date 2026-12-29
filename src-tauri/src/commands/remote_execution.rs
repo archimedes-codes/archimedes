@@ -17,6 +17,7 @@ use crate::lever::remote::controller::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RemoteExecutionError {
     UnknownSession { id: String },
+    ApprovalRequired { reason: String },
     Command { message: String },
     Transport { message: String },
     InvalidResponse { message: String },
@@ -26,6 +27,7 @@ impl RemoteExecutionError {
     pub(crate) fn into_session_error(self) -> SessionError {
         match self {
             Self::UnknownSession { id } => SessionError::UnknownSession { id },
+            Self::ApprovalRequired { reason } => SessionError::ApprovalRequired { reason },
             Self::Command { message } => SessionError::Command { error: message },
             Self::Transport { message } | Self::InvalidResponse { message } => {
                 SessionError::Io(message)
@@ -36,6 +38,7 @@ impl RemoteExecutionError {
     pub(crate) fn into_string(self) -> String {
         match self {
             Self::UnknownSession { id } => format!("unknown session: {id}"),
+            Self::ApprovalRequired { reason } => reason,
             Self::Command { message }
             | Self::Transport { message }
             | Self::InvalidResponse { message } => message,
@@ -159,8 +162,12 @@ fn decode_execution_response<T: serde::de::DeserializeOwned>(
         });
     }
     if !response.status.is_success() {
-        let message = serde_json::from_str::<serde_json::Value>(&response.body)
-            .ok()
+        let parsed = serde_json::from_str::<serde_json::Value>(&response.body).ok();
+        let kind = parsed
+            .as_ref()
+            .and_then(|value| value.get("kind").and_then(|kind| kind.as_str()));
+        let message = parsed
+            .as_ref()
             .and_then(|value| {
                 value
                     .get("error")
@@ -168,13 +175,15 @@ fn decode_execution_response<T: serde::de::DeserializeOwned>(
                     .map(str::to_string)
             })
             .unwrap_or(response.body);
-        return Err(RemoteExecutionError::Command {
-            message: if message.is_empty() {
-                format!("remote execution request answered {}", response.status)
-            } else {
-                message
-            },
-        });
+        let message = if message.is_empty() {
+            format!("remote execution request answered {}", response.status)
+        } else {
+            message
+        };
+        if kind == Some("approval_required") {
+            return Err(RemoteExecutionError::ApprovalRequired { reason: message });
+        }
+        return Err(RemoteExecutionError::Command { message });
     }
     let value = serde_json::from_str(&response.body).map_err(|error| {
         RemoteExecutionError::InvalidResponse {
@@ -349,6 +358,37 @@ mod tests {
                 "relativePath": "nested/work",
             })
         );
+    }
+
+    #[test]
+    fn response_decoding_preserves_approval_required_kind_and_ignores_prose_without_kind() {
+        let approval = decode_execution_response::<RemoteExecutionDirectory>(
+            "arch_1",
+            response(
+                reqwest::StatusCode::BAD_REQUEST,
+                r#"{"kind":"approval_required","error":"custom outside-space notice"}"#,
+            ),
+        )
+        .expect_err("approval_required kind is typed");
+        assert_eq!(
+            approval,
+            RemoteExecutionError::ApprovalRequired {
+                reason: "custom outside-space notice".to_string(),
+            }
+        );
+        let session_err = approval.into_session_error();
+        assert_eq!(session_err.kind(), "approval_required");
+        assert_eq!(session_err.to_string(), "custom outside-space notice");
+
+        let prose_only = decode_execution_response::<RemoteExecutionDirectory>(
+            "arch_1",
+            response(
+                reqwest::StatusCode::BAD_REQUEST,
+                r#"{"error":"execution directory is outside the session Space; approval is required"}"#,
+            ),
+        )
+        .expect_err("prose without approval_required kind stays Command");
+        assert!(matches!(prose_only, RemoteExecutionError::Command { .. }));
     }
 
     #[test]

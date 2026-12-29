@@ -213,7 +213,6 @@ pub(crate) fn grab_webview_key_focus<R: tauri::Runtime>(handle: &tauri::AppHandl
 /// rather than papered over, because neither fallback is verifiable from this
 /// tree and a guess at `_NSGetExecutablePath` semantics here would be an
 /// unmeasured claim about a platform nobody on this machine can run.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn worker_program_from(current_exe: std::path::PathBuf) -> std::path::PathBuf {
     if current_exe.exists() {
         return current_exe;

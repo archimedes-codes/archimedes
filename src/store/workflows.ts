@@ -35,6 +35,10 @@ import {
 } from "../lib/workflowFile";
 import { useTasks } from "./tasks";
 import { useWorkflowGraph } from "./workflowGraph";
+import {
+  currentTargetGeneration,
+  isCurrentTargetGeneration,
+} from "./targetGeneration";
 
 export interface DiscoveredWorkflowFile {
   slug: string;
@@ -156,11 +160,13 @@ export const useWorkflows = create<WorkflowsState>((set, get) => ({
   },
 
   loadFileWorkflows: async (spacePath) => {
+    const generation = currentTargetGeneration();
     set((s) => ({
       loadingFilesBySpace: { ...s.loadingFilesBySpace, [spacePath]: true },
     }));
     try {
       const entries = await listWorkflowFiles(spacePath);
+      if (!isCurrentTargetGeneration(generation)) return [];
       const discovered: DiscoveredWorkflowFile[] = [];
       for (const entry of entries) {
         const parsed = parseWorkflowDocument(entry.content);
@@ -179,6 +185,7 @@ export const useWorkflows = create<WorkflowsState>((set, get) => ({
       }));
       return discovered;
     } catch {
+      if (!isCurrentTargetGeneration(generation)) return [];
       set((s) => ({
         loadingFilesBySpace: { ...s.loadingFilesBySpace, [spacePath]: false },
       }));
@@ -187,6 +194,7 @@ export const useWorkflows = create<WorkflowsState>((set, get) => ({
   },
 
   saveWorkflowToDisk: async ({ spacePath, scope, name, document }) => {
+    const generation = currentTargetGeneration();
     const trimmed = name.trim() || document.name || "Untitled Workflow";
     const slug = normalizeWorkflowSlug(trimmed) || "workflow";
     const normalizedDoc: WorkflowDocument = { ...document, name: trimmed };
@@ -202,6 +210,7 @@ export const useWorkflows = create<WorkflowsState>((set, get) => ({
       path: saved.path,
       document: normalizedDoc,
     };
+    if (!isCurrentTargetGeneration(generation)) return discovered;
     set((s) => {
       const existing = s.fileWorkflowsBySpace[spacePath] ?? [];
       const filtered = existing.filter(
@@ -219,7 +228,9 @@ export const useWorkflows = create<WorkflowsState>((set, get) => ({
   },
 
   deleteWorkflowFromDisk: async ({ spacePath, scope, slug }) => {
+    const generation = currentTargetGeneration();
     await deleteWorkflowFile({ spacePath, scope, slug });
+    if (!isCurrentTargetGeneration(generation)) return;
     set((s) => {
       const existing = s.fileWorkflowsBySpace[spacePath] ?? [];
       return {
@@ -298,6 +309,7 @@ export async function applyWorkflowToSpace(
   if (document.nodes.length === 0) {
     throw new Error("Cannot apply an empty workflow.");
   }
+  const generation = currentTargetGeneration();
 
   const currentColumns: StageWithTasks[] = await getBoard(spacePath);
   const existingBySlug = new Map(
@@ -307,6 +319,14 @@ export async function applyWorkflowToSpace(
   const slugMap = new Map<string, string>();
   let createdCount = 0;
   let updatedCount = 0;
+  const staleSummary = (): ApplyWorkflowSummary => ({
+    createdCount,
+    updatedCount,
+    removedCount: 0,
+    relocatedTasksCount: 0,
+    relocatedToLabel: null,
+  });
+  if (!isCurrentTargetGeneration(generation)) return staleSummary();
 
   // 1. Create missing stages first so the board is never empty and the first
   //    imported stage exists as a relocation target.
@@ -316,8 +336,10 @@ export async function applyWorkflowToSpace(
       updatedCount += 1;
       continue;
     }
+    if (!isCurrentTargetGeneration(generation)) return staleSummary();
     const created = await createStage(spacePath, node.id, node.skill);
     if (created.label !== node.label) {
+      if (!isCurrentTargetGeneration(generation)) return staleSummary();
       await renameStage(spacePath, created.slug, node.label);
     }
     slugMap.set(node.id, created.slug);
@@ -330,14 +352,19 @@ export async function applyWorkflowToSpace(
     const prev = existingBySlug.get(slug)?.stage;
     if (prev) {
       if (prev.label !== node.label) {
+        if (!isCurrentTargetGeneration(generation)) return staleSummary();
         await renameStage(spacePath, slug, node.label);
       }
       if ((prev.onEnterSkill ?? null) !== node.skill) {
+        if (!isCurrentTargetGeneration(generation)) return staleSummary();
         await setStageSkill(spacePath, slug, node.skill);
       }
     }
+    if (!isCurrentTargetGeneration(generation)) return staleSummary();
     await setStageAuto(spacePath, slug, node.auto);
+    if (!isCurrentTargetGeneration(generation)) return staleSummary();
     await setStagePromptPrefix(spacePath, slug, node.promptPrefix);
+    if (!isCurrentTargetGeneration(generation)) return staleSummary();
     await setStagePosition(
       spacePath,
       slug,
@@ -356,6 +383,7 @@ export async function applyWorkflowToSpace(
   //    remaining stage points at a column about to be deleted.
   for (const col of removedColumns) {
     if (col.stage.nextSlugs && col.stage.nextSlugs.length > 0) {
+      if (!isCurrentTargetGeneration(generation)) return staleSummary();
       await setStageNext(spacePath, col.stage.slug, [], []);
     }
   }
@@ -384,6 +412,7 @@ export async function applyWorkflowToSpace(
       Array.isArray(prevNext) && prevNext.some((s) => removedSlugSet.has(s));
 
     if (node.transitions === "explicit" || outgoing.length > 0 || prevPointedToRemoved) {
+      if (!isCurrentTargetGeneration(generation)) return staleSummary();
       await setStageNext(
         spacePath,
         slug,
@@ -398,6 +427,7 @@ export async function applyWorkflowToSpace(
   const firstImportedSlug = slugMap.get(firstNode.id)!;
   let relocatedTasksCount = 0;
   for (const col of removedColumns) {
+    if (!isCurrentTargetGeneration(generation)) return staleSummary();
     relocatedTasksCount += col.tasks.length;
     await deleteStage(
       spacePath,
@@ -408,6 +438,7 @@ export async function applyWorkflowToSpace(
 
   // 5. Reorder stages to match the imported node order.
   const orderedSlugs = document.nodes.map((n) => slugMap.get(n.id)!);
+  if (!isCurrentTargetGeneration(generation)) return staleSummary();
   await reorderStages(spacePath, orderedSlugs);
 
   // 6. Replace v2 workflow actions and edges when present (or clear stale ones).
@@ -499,19 +530,27 @@ export async function applyWorkflowToSpace(
     // counted it as applied. A rejected graph replacement is now thrown: the caller
     // (`ApplyWorkflowDialog`) already surfaces a throw, which is the honest channel for
     // "the workflow you applied did not apply".
+    if (!isCurrentTargetGeneration(generation)) return staleSummary();
     await replaceWorkflowGraph(spacePath, actionInputs, edgeInputs);
   }
 
   // 7. Apply Space-level settings and refresh the board & v2 graph slices.
+  if (!isCurrentTargetGeneration(generation)) return staleSummary();
   await setBoardStrict(spacePath, document.settings.strict);
+  if (!isCurrentTargetGeneration(generation)) return staleSummary();
   await setAutoGuards(
     spacePath,
     document.settings.autoMaxSteps,
     document.settings.autoCeilingUsd,
   );
-  await useTasks.getState().load(spacePath);
-  await useWorkflowGraph.getState().load(spacePath).catch(() => null);
-  useWorkflows.getState().bumpAppliedVersion();
+  if (isCurrentTargetGeneration(generation)) {
+    await useTasks.getState().load(spacePath);
+    if (!isCurrentTargetGeneration(generation)) return staleSummary();
+    await useWorkflowGraph.getState().load(spacePath).catch(() => null);
+    if (isCurrentTargetGeneration(generation)) {
+      useWorkflows.getState().bumpAppliedVersion();
+    }
+  }
 
   return {
     createdCount,

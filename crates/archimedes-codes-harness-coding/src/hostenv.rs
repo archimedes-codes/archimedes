@@ -61,10 +61,8 @@ use std::ffi::OsStr;
 ///   bundle, which breaks any system `python3` child outright
 ///   (`Fatal Python error: Failed to import encodings module`).
 ///
-/// Not compiled on non-Linux targets, where there is nothing to scrub; the
-/// `allow` keeps `cargo clippy --all-targets -- -D warnings` quiet on
-/// macOS/Windows, where every consumer below is `cfg`'d out.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// Read unconditionally across all platforms by [`EnvPatch::describe`] to keep
+/// reported variable ordering canonical.
 const TAINTED_VARS: &[&str] = &[
     "PATH",
     "LD_LIBRARY_PATH",
@@ -118,8 +116,8 @@ impl EnvPatch {
     /// this returns the no-op line there, which is that platform's real
     /// behaviour (pinned by `an_empty_patch_reports_that_nothing_was_removed`,
     /// which runs on every target). Walking [`TAINTED_VARS`] rather than the two
-    /// vectors is what keeps the const's `allow(dead_code)` honest off Linux and
-    /// is also what makes the order the documented one.
+    /// vectors is what keeps the const unconditionally live across all targets
+    /// and makes the reported order the documented one.
     ///
     /// Two limits this wording must not oversell, both recorded in
     /// [`for_child`]'s doc: an empty patch does NOT distinguish a closed gate
@@ -1260,7 +1258,11 @@ mod tests {
 /// items in a MOVING file that a STAYING file consumes cannot survive the package
 /// boundary verbatim. See the crate's `test_support` for the same correction on
 /// the desktop's test helpers.
-#[cfg(target_os = "linux")]
+/// Gated behind `all(target_os = "linux", any(test, feature = "test-support"))`
+/// so downstream workspace crates opt in via `[dev-dependencies]` (`features =
+/// ["test-support"]`) while default production builds never compile or export
+/// these fabricated host strings.
+#[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
 pub mod fixtures {
     use super::*;
 

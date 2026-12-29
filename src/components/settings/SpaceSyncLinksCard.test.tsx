@@ -6,6 +6,7 @@ import {
   leverSetSpaceSyncKey,
   type SpaceSyncLink,
 } from "@/lib/tauri";
+import { useRemoteTarget } from "@/store/remoteTarget";
 
 vi.mock("@/lib/tauri", () => ({
   leverListSpaceLinks: vi.fn(),
@@ -35,6 +36,7 @@ async function flush(): Promise<void> {
 describe("SpaceSyncLinksCard", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useRemoteTarget.setState(useRemoteTarget.getInitialState(), true);
     listMock.mockResolvedValue([link()]);
     setMock.mockResolvedValue(link());
   });
@@ -86,5 +88,48 @@ describe("SpaceSyncLinksCard", () => {
     await flush();
 
     expect(screen.getByText("key already linked")).toBeTruthy();
+  });
+
+  it("renders structured IPC error envelopes without [object Object] on list and save", async () => {
+    listMock.mockRejectedValueOnce({
+      kind: "remote_read_only",
+      message: "lever_list_space_links is not available on a remote target",
+    });
+    const { unmount } = render(<SpaceSyncLinksCard />);
+    await flush();
+
+    expect(
+      screen.getByText("lever_list_space_links is not available on a remote target"),
+    ).toBeTruthy();
+    expect(screen.queryByText("[object Object]")).toBeNull();
+    unmount();
+
+    listMock.mockResolvedValueOnce([link()]);
+    setMock.mockRejectedValueOnce({
+      kind: "lever_space_link_conflict",
+      message: "sync key is already assigned to another Space",
+    });
+    render(<SpaceSyncLinksCard />);
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: "Edit link" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await flush();
+
+    expect(
+      screen.getByText("sync key is already assigned to another Space"),
+    ).toBeTruthy();
+    expect(screen.queryByText("[object Object]")).toBeNull();
+  });
+
+  it("does not call leverListSpaceLinks while a Remote target is active", async () => {
+    useRemoteTarget.setState((state) => ({
+      ...state,
+      activeTarget: { kind: "remote", deviceId: "dev-1", name: "Workstation" },
+    }));
+    const { container } = render(<SpaceSyncLinksCard />);
+    await flush();
+
+    expect(listMock).not.toHaveBeenCalled();
+    expect(container.innerHTML).toBe("");
   });
 });

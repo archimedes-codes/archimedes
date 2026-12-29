@@ -286,32 +286,32 @@ pub(super) async fn wait_for_deferred_drop(controller: &super::RemoteController)
 }
 
 // The test tree is declared here and not in a sibling: a child module may not
-// declare a sibling's module, and `controller_tests.rs` is the mirror of this
-// production file. `#[cfg(test)]` keeps it out of every non-test build.
+// declare a sibling's module, and `controller_tests/tests/mod.rs` is the mirror
+// of this production file. `#[cfg(test)]` keeps it out of every non-test build.
 #[cfg(test)]
-#[path = "controller_tests/tests/discovery.rs"]
+#[path = "discovery.rs"]
 mod discovery_tests;
 #[cfg(test)]
-#[path = "controller_tests/tests/events.rs"]
+#[path = "events.rs"]
 mod event_tests;
 #[cfg(test)]
-#[path = "controller_tests/tests/http.rs"]
+#[path = "http.rs"]
 mod http_tests;
 #[cfg(test)]
-#[path = "controller_tests/tests/lifecycle.rs"]
+#[path = "lifecycle.rs"]
 mod lifecycle_tests;
 #[cfg(test)]
-#[path = "controller_tests/tests/permission.rs"]
+#[path = "permission.rs"]
 mod permission_tests;
 #[cfg(test)]
-#[path = "controller_tests/tests/sse.rs"]
+#[path = "sse.rs"]
 mod sse_tests;
 #[cfg(test)]
-#[path = "controller_tests/tests/state.rs"]
+#[path = "state.rs"]
 mod state_tests;
 #[cfg(test)]
-#[path = "controller_tests/tests/tls_security.rs"]
+#[path = "tls_security.rs"]
 mod tls_security_tests;
 #[cfg(test)]
-#[path = "controller_tests/tests/wire.rs"]
+#[path = "wire.rs"]
 mod wire_tests;

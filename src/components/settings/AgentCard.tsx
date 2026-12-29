@@ -14,7 +14,12 @@ import type {
 import ModelPicker from "@/components/ModelPicker";
 import { modelItemsFromModelDtos } from "@/components/ModelPickerDialog";
 import { MutedCaption } from "@/components/MutedCaption";
-import { toolsRefusedLabel } from "@/components/agents/agentLabels";
+import {
+  NO_KEYS,
+  sourceLabel,
+  storedPinDiff,
+  toolsRefusedLabel,
+} from "@/components/agents/agentLabels";
 import { cn } from "@/components/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -88,6 +93,7 @@ export function AgentCard({
   thinkingLevelUnion,
   tools,
   enabledTools,
+  edited = NO_KEYS,
   onPatch,
   onReset,
 }: {
@@ -99,6 +105,7 @@ export function AgentCard({
   thinkingLevelUnion: string[];
   tools: string[];
   enabledTools: string[] | null;
+  edited?: ReadonlySet<string>;
   onPatch: (
     name: string,
     field: keyof AgentOverride,
@@ -136,6 +143,7 @@ export function AgentCard({
     (loser) => needle === "" || loser.name.toLowerCase().includes(needle),
   );
   const diagnosticCount = notes.length + shadowed.length;
+  const pinDiff = storedPinDiff(row.name, row.override, stored, edited);
 
   const toolsSummary =
     row.toolsRefused.length > 0
@@ -181,6 +189,15 @@ export function AgentCard({
           >
             {row.path}
           </MutedCaption>
+          {pinDiff.length > 0 ? (
+            <MutedCaption
+              as="p"
+              data-testid="agent-stored-pin-diff"
+              className="mt-1 truncate"
+            >
+              stored pin the last fetch saw differs — {pinDiff.join(", ")}
+            </MutedCaption>
+          ) : null}
         </div>
         {hasAnyOverride ? (
           <Button
@@ -237,6 +254,17 @@ export function AgentCard({
               File default: {row.file.model}
             </MutedCaption>
           ) : null}
+          <div
+            data-field-resolved="model"
+            className="flex min-w-0 flex-wrap items-center gap-1.5"
+          >
+            <MutedCaption className="min-w-0 truncate">
+              runs {row.effective.model ?? "—"}
+            </MutedCaption>
+            <MutedCaption className="shrink-0 rounded bg-surface px-1.5 py-0.5">
+              {sourceLabel(row.source.model, "model")}
+            </MutedCaption>
+          </div>
         </div>
 
         <div className="flex min-w-0 flex-col gap-1.5">
@@ -290,6 +318,17 @@ export function AgentCard({
               File default: {row.file.thinking}
             </MutedCaption>
           ) : null}
+          <div
+            data-field-resolved="thinking"
+            className="flex min-w-0 flex-wrap items-center gap-1.5"
+          >
+            <MutedCaption className="min-w-0 truncate">
+              runs {row.effective.thinking ?? "—"}
+            </MutedCaption>
+            <MutedCaption className="shrink-0 rounded bg-surface px-1.5 py-0.5">
+              {sourceLabel(row.source.thinking, "thinking")}
+            </MutedCaption>
+          </div>
         </div>
       </div>
 
@@ -317,6 +356,19 @@ export function AgentCard({
             >
               {toolsSummary}
             </p>
+            {row.toolsRefused.length === 0 ? (
+              <div
+                data-field-resolved="tools"
+                className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5"
+              >
+                <MutedCaption className="min-w-0 truncate">
+                  runs {(row.effective.tools ?? []).join(", ") || "—"}
+                </MutedCaption>
+                <MutedCaption className="shrink-0 rounded bg-surface px-1.5 py-0.5">
+                  {sourceLabel(row.source.tools, "tools")}
+                </MutedCaption>
+              </div>
+            ) : null}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {hasToolsOverride ? (

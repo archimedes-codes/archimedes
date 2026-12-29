@@ -1035,3 +1035,185 @@ fn mobile_crate_transitive_lock_graph_excludes_desktop_and_quickjs() {
         }
     }
 }
+
+/// Check that every occurrence of an item starting with `item_prefix` in `source`
+/// (comments stripped) carries `required_cfg` among its immediately preceding
+/// attributes, AND that at least one such item exists (anti-vacuity).
+fn check_item_gated(source: &str, item_prefix: &str, required_cfg: &str) -> Result<usize, String> {
+    let stripped = strip_comments(source);
+    let mut pending_attrs: Vec<&str> = Vec::new();
+    let mut found = 0usize;
+    for raw in stripped.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("#[") {
+            pending_attrs.push(trimmed);
+            continue;
+        }
+        if trimmed.starts_with(item_prefix) {
+            found += 1;
+            if !pending_attrs.contains(&required_cfg) {
+                return Err(format!(
+                    "item `{trimmed}` is missing `{required_cfg}` (found attributes: {pending_attrs:?})"
+                ));
+            }
+        }
+        pending_attrs.clear();
+    }
+    if found == 0 {
+        return Err(format!(
+            "no item starting with `{item_prefix}` found — scan would be vacuous"
+        ));
+    }
+    Ok(found)
+}
+
+/// Finding #13 boundary pin: test doubles and test seams (`MockDispatcher`,
+/// `fixtures`, `hostenv::fixtures`, `gcloud_test_seam`, and the fixture bin
+/// targets) must remain gated behind `test` / `feature = "test-support"` /
+/// `feature = "test-doubles"` so default production builds never export them.
+#[test]
+fn test_doubles_and_test_seams_stay_feature_gated() {
+    let crates_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the umbrella crate lives inside `crates/`");
+
+    const TEST_SUPPORT: &str = "#[cfg(any(test, feature = \"test-support\"))]";
+    const TEST_DOUBLES: &str = "#[cfg(any(test, feature = \"test-doubles\"))]";
+    const LINUX_TEST_SUPPORT: &str =
+        "#[cfg(all(target_os = \"linux\", any(test, feature = \"test-support\")))]";
+
+    let checks: &[(&str, &str, &str)] = &[
+        (
+            "archimedes-codes-harness-worker/src/harness/mod.rs",
+            "mod mock_dispatcher;",
+            TEST_SUPPORT,
+        ),
+        (
+            "archimedes-codes-harness-worker/src/harness/mod.rs",
+            "pub use dispatch::MockDispatcher;",
+            TEST_SUPPORT,
+        ),
+        (
+            "archimedes-codes-harness-worker/src/harness/dispatch.rs",
+            "pub use super::mock_dispatcher::MockDispatcher;",
+            TEST_SUPPORT,
+        ),
+        (
+            "archimedes-codes-harness-worker/src/lib.rs",
+            "pub mod fixtures;",
+            TEST_DOUBLES,
+        ),
+        (
+            "archimedes-codes-harness-mcp/src/lib.rs",
+            "pub mod fixtures;",
+            TEST_DOUBLES,
+        ),
+        (
+            "archimedes-codes-harness/src/lib.rs",
+            "pub mod fixtures",
+            TEST_DOUBLES,
+        ),
+        (
+            "archimedes-codes-harness-coding/src/hostenv.rs",
+            "pub mod fixtures",
+            LINUX_TEST_SUPPORT,
+        ),
+        (
+            "archimedes-codes-harness-core/src/provider_auth/gcloud.rs",
+            "mod gcloud_test_seam;",
+            TEST_SUPPORT,
+        ),
+        (
+            "archimedes-codes-harness-core/src/provider_auth/gcloud.rs",
+            "pub use gcloud_test_seam::{",
+            TEST_SUPPORT,
+        ),
+        (
+            "archimedes-codes-harness-core/src/provider_auth/gcloud.rs",
+            "pub fn cache_snapshot(",
+            TEST_SUPPORT,
+        ),
+        (
+            "archimedes-codes-harness-core/src/provider_auth/gcloud.rs",
+            "pub fn cache_clear(",
+            TEST_SUPPORT,
+        ),
+    ];
+
+    for (rel, item_prefix, required_cfg) in checks {
+        let path = crates_dir.join(rel);
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        check_item_gated(&text, item_prefix, required_cfg)
+            .unwrap_or_else(|err| panic!("{rel}: {err}"));
+    }
+
+    // Fixture binaries in worker and mcp must also require `test-doubles`.
+    for (rel, bin_name) in [
+        (
+            "archimedes-codes-harness-worker/Cargo.toml",
+            "fake_worker_core",
+        ),
+        (
+            "archimedes-codes-harness-mcp/Cargo.toml",
+            "fake_mcp_stdio_core",
+        ),
+    ] {
+        let path = crates_dir.join(rel);
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let bin_header = format!("name = \"{bin_name}\"");
+        let pos = text
+            .find(&bin_header)
+            .unwrap_or_else(|| panic!("{rel} missing `{bin_header}`"));
+        let block_end = text[pos..]
+            .find("\n[")
+            .map(|i| pos + i)
+            .unwrap_or(text.len());
+        let block = &text[pos..block_end];
+        assert!(
+            block.contains("required-features = [\"test-doubles\"]"),
+            "{rel}: `[[bin]]` `{bin_name}` must declare `required-features = [\"test-doubles\"]`, got:\n{block}"
+        );
+    }
+}
+
+/// Anti-vacuity self-test for [`check_item_gated`]: proves the pin passes on
+/// legitimately gated items (even across doc comments and stacked attributes)
+/// and FAILS on ungated items, mis-gated items, stale-attribute bleed, and
+/// missing items.
+#[test]
+fn test_double_cfg_gate_checker_rejects_ungated_or_misgated_items() {
+    const GATE: &str = "#[cfg(any(test, feature = \"test-support\"))]";
+
+    let valid =
+        format!("/// doc comment\n{GATE}\n#[doc(hidden)]\n#[path = \"x.rs\"]\npub mod fixtures;\n");
+    assert_eq!(check_item_gated(&valid, "pub mod fixtures;", GATE), Ok(1));
+
+    let ungated = "/// doc comment\n#[doc(hidden)]\npub mod fixtures;\n";
+    assert!(
+        check_item_gated(ungated, "pub mod fixtures;", GATE).is_err(),
+        "must reject an ungated item"
+    );
+
+    let wrong_cfg = "#[cfg(target_os = \"linux\")]\npub mod fixtures {\n}\n";
+    assert!(
+        check_item_gated(wrong_cfg, "pub mod fixtures", GATE).is_err(),
+        "must reject an item missing `test-support`"
+    );
+
+    let stale_attr = format!("{GATE}\npub fn other() {{}}\npub mod fixtures;\n");
+    assert!(
+        check_item_gated(&stale_attr, "pub mod fixtures;", GATE).is_err(),
+        "must not carry an attribute from an earlier item onto the next item"
+    );
+
+    let missing = format!("{GATE}\npub fn unrelated() {{}}\n");
+    assert!(
+        check_item_gated(&missing, "pub mod fixtures;", GATE).is_err(),
+        "must fail (not pass vacuously) when the target item is absent"
+    );
+}

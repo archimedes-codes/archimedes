@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   canConnectStages,
-  EDGE_OUTCOME_SUGGESTIONS,
   edgeOutcomesOf,
   nextOutcomesAfterConnect,
   nextSlugsAfterConnect,
@@ -291,43 +290,6 @@ describe("nextSlugsAfterConnect", () => {
  * un-names every edge the person had already named. That is data loss dressed as
  * an add, and `nextOutcomesAfterConnect` exists so neither surface can do it.
  */
-
-/** The nine names `mark_done` advertises. Read from the SPEC the model is shown —
- *  `src-tauri/src/agent/host_tools/specs.rs`, the `mark_done` `ToolSpec`'s
- *  `parameters.properties.outcome.enum` — because a suggestion the tool would
- *  refuse is a control that can only fail. `ready` and `review` are absent ON
- *  PURPOSE: both contain the substring `read`, which the host-tool name ban
- *  forbids, and the spec's own comment records that measurement. */
-const ENUM = [
-  "done",
-  "failed",
-  "error",
-  "success",
-  "blocked",
-  "partial",
-  "finished",
-  "complete",
-  "handoff",
-];
-
-describe("EDGE_OUTCOME_SUGGESTIONS — the vocabulary the tool actually accepts", () => {
-  it("is exactly the enum mark_done advertises, as a closed set", () => {
-    // Compared as a SET: the order is this module's business (it is the order the
-    // picker prints), the MEMBERSHIP is `specs.rs`'s.
-    expect([...EDGE_OUTCOME_SUGGESTIONS].sort()).toEqual([...ENUM].sort());
-  });
-
-  it("carries no name the host-tool substring ban forbids", () => {
-    // `ready` and `review` both contain `read` and are therefore NOT in the spec's
-    // enum. A picker that offered one would let a person name an edge no claim can
-    // ever carry — an edge that looks routed and never routes is worse than no edge.
-    for (const name of EDGE_OUTCOME_SUGGESTIONS) {
-      expect(name).not.toMatch(/read/i);
-    }
-    expect(EDGE_OUTCOME_SUGGESTIONS).not.toContain("ready");
-    expect(EDGE_OUTCOME_SUGGESTIONS).not.toContain("review");
-  });
-});
 
 describe("edgeOutcomesOf — the positional read, spelled once", () => {
   it("pads a short cell with nulls, which is the storage layer's own reading", () => {

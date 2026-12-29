@@ -4,7 +4,6 @@ import {
   buildResendText,
   extractEditableUserText,
   extractTrailingTaskBlock,
-  sliceMessagesBeforeUser,
   trailingUserCountFor,
   type UserMessage,
 } from "./transcriptRewind";
@@ -67,14 +66,6 @@ describe("transcriptRewind", () => {
     ]);
     expect(extractEditableUserText(expanded)).toBe("fix $debug");
     expect(extractEditableUserText("plain prompt")).toBe("plain prompt");
-  });
-
-  it("slices messages strictly before the target user message", () => {
-    const u1 = u("first", 1);
-    const u2 = u("second", 3);
-    const list: Message[] = [u1, a("a1", "r1", 2), u2, a("a2", "r2", 4)];
-    expect(sliceMessagesBeforeUser(list, u2)).toEqual([u1, a("a1", "r1", 2)]);
-    expect(sliceMessagesBeforeUser(list, u1)).toEqual([]);
   });
 
   // ── Finding 2: Resend / Edit must keep the `<task>` launch block ───────────

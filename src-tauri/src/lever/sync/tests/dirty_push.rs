@@ -329,19 +329,15 @@ fn fixture(db: &Db) -> FixtureIds {
     );
 
     FixtureIds {
-        session: "arch_dirty_second".to_string(),
         task_earlier: earlier,
         task_later: later,
         task_id: second.id.clone(),
     }
 }
 
-/// The fixture's identifiers, as one value rather than a tuple. `session` is kept for
-/// the fixture's own premise measurements even though no marker names it any more.
+/// The fixture's identifiers, as one value rather than a tuple.
 #[derive(Clone)]
 struct FixtureIds {
-    #[allow(dead_code)]
-    session: String,
     task_earlier: String,
     task_later: String,
     task_id: String,

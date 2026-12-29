@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import OpenAnchor from "../components/OpenAnchor";
+import OpenAnchor from "./OpenAnchor";
 
 /** Split a plain-text run into text + `OpenAnchor`s. GFM's autolink shape:
  * `http(s)://`, `www.` (which GFM turns into `http://www.…`) and `mailto:`.

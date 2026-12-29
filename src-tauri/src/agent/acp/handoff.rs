@@ -174,6 +174,19 @@ mod tests {
     }
 
     #[test]
+    fn reads_flat_text_payload_on_agent_text_rows() {
+        let rows = vec![
+            mk_row(1, "user", json!({ "text": "Summarize the diff" })),
+            mk_row(2, "agent-thought", json!({ "text": "internal reasoning" })),
+            mk_row(3, "agent-text", json!({ "text": "Two files changed." })),
+        ];
+        let preamble = build_handoff_preamble(&rows, 4000).unwrap();
+        assert!(preamble.contains("User: Summarize the diff"));
+        assert!(preamble.contains("Assistant: Two files changed."));
+        assert!(!preamble.contains("internal reasoning"));
+    }
+
+    #[test]
     fn truncates_oldest_entries_when_over_budget() {
         let rows = vec![
             mk_row(1, "user", json!({ "text": "oldest turn that should drop" })),

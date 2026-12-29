@@ -11,6 +11,14 @@
 //! artifact belongs to the board only. An empty `space_paths` means the affected Space
 //! could not be determined (most commonly an artifact whose parent has not landed yet);
 //! the renderer treats that as "refresh the active Space" rather than dropping the event.
+//!
+//! ## Remote-mode durability policy
+//!
+//! The background device [`crate::lever::sync_loop::SyncLoop`] keeps running while the
+//! desktop is connected to a Remote target so THIS machine's local corpus stays durable.
+//! However, [`TauriSyncEventSink`] routes webview delivery through
+//! [`crate::lever::remote::events::with_local`], suppressing `lever-sync-applied` while
+//! Remote so local corpus pulls never trigger refreshes against a target-scoped renderer.
 
 use serde::Serialize;
 use std::sync::Arc;
@@ -177,7 +185,138 @@ pub struct DrainParkOutcome {
 
 impl<R: tauri::Runtime> SyncEventSink for TauriSyncEventSink<R> {
     fn emit_applied(&self, payload: LeverSyncApplied) {
+        // Durability policy: background SyncLoop continues running while Remote
+        // for local machine durability, but webview `lever-sync-applied` events
+        // are suppressed while Remote via `with_local` so local corpus writes do
+        // not trigger refreshes in a target-scoped renderer.
         // A closed window or an already-shutting-down runtime is not a sync failure.
-        let _ = self.0.emit(LEVER_SYNC_APPLIED_EVENT, payload);
+        crate::lever::remote::events::with_local(&self.0, || {
+            let _ = self.0.emit(LEVER_SYNC_APPLIED_EVENT, payload);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::EventSink;
+    use crate::lever::remote::controller::{ActiveTargetState, RemoteTargetSummary};
+    use crate::lever::remote::events::{RemoteEventBus, TeeEventSink};
+    use crate::lever::remote::{tls_identity, tls_listener};
+    use crate::lever::store::LeverCredential;
+    use tauri::{Listener, Manager};
+
+    #[derive(Default)]
+    struct NoopAgentEventSink;
+
+    impl EventSink for NoopAgentEventSink {
+        fn emit(&self, _event: &str, _payload: serde_json::Value) {}
+    }
+
+    async fn spawn_holding_tls_target() -> RemoteTargetSummary {
+        use axum::response::sse::{Event, Sse};
+        use axum::routing::get;
+        use axum::Router;
+
+        let identity = Arc::new(tls_identity::TlsIdentity::generate().expect("test tls identity"));
+        let pin = identity.pin();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .expect("TLS versions")
+            .with_no_client_auth()
+            .with_single_cert(identity.certificate_chain(), identity.private_key())
+            .expect("test certificate");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback bind");
+        let addr = listener.local_addr().expect("local addr");
+        let app = Router::new()
+            .route(
+                "/remote/v1/spaces",
+                get(|| async { axum::Json(serde_json::json!([])) }),
+            )
+            .route(
+                "/remote/v1/events",
+                get(|| async {
+                    let stream =
+                        futures_util::stream::pending::<Result<Event, std::convert::Infallible>>();
+                    Sse::new(stream)
+                }),
+            );
+        tokio::spawn(async move {
+            let tls = tls_listener::TlsListener::new(listener, Arc::new(config));
+            let _ = axum::serve(tls, app).await;
+        });
+
+        RemoteTargetSummary {
+            device_id: "sync-events-target".to_string(),
+            name: "Sync Events Target".to_string(),
+            lan_addrs: vec![addr.to_string()],
+            will: "offline".to_string(),
+            expires_at: "2026-12-24T00:00:00Z".to_string(),
+            tls_pin: Some(pin),
+            is_self: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn tauri_sync_event_sink_emits_when_local_and_suppresses_when_remote() {
+        let ctx = tauri::test::mock_context(tauri::test::noop_assets());
+        let app = tauri::test::mock_builder()
+            .build(ctx)
+            .expect("mock app builds");
+        let state = Arc::new(ActiveTargetState::new());
+        app.manage(state.clone());
+        let handle = app.handle().clone();
+        let sink = TauriSyncEventSink(handle.clone());
+
+        let received = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = received.clone();
+        let _listener = handle.listen(LEVER_SYNC_APPLIED_EVENT, move |event| {
+            seen.lock().unwrap().push(event.payload().to_string());
+        });
+
+        let payload = LeverSyncApplied {
+            space_paths: vec!["/work/local".to_string()],
+            tasks: true,
+            workflows: false,
+        };
+
+        // Local mode: event reaches the webview listener.
+        sink.emit_applied(payload.clone());
+        assert_eq!(received.lock().unwrap().len(), 1);
+
+        // Remote mode: event is suppressed while the background loop keeps syncing locally.
+        let target = spawn_holding_tls_target().await;
+        let tee = Arc::new(TeeEventSink::new(
+            Arc::new(NoopAgentEventSink),
+            RemoteEventBus::new(),
+        ));
+        state
+            .connect(
+                target,
+                LeverCredential {
+                    base_url: "http://127.0.0.1:1".to_string(),
+                    token: "dummy-token".to_string(),
+                    owner_hint: "owner-1".to_string(),
+                    paired_at: 0,
+                },
+                tee,
+            )
+            .await
+            .expect("connect to loopback target");
+
+        sink.emit_applied(payload.clone());
+        assert_eq!(
+            received.lock().unwrap().len(),
+            1,
+            "lever-sync-applied must be suppressed while Remote"
+        );
+
+        // Disconnecting back to Local restores webview delivery.
+        state.disconnect();
+        sink.emit_applied(payload);
+        assert_eq!(received.lock().unwrap().len(), 2);
     }
 }
