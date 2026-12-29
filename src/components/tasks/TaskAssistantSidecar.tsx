@@ -64,6 +64,7 @@ import {
 } from "../FloatingAssistantShell";
 import ComposerRow from "../chat/ComposerRow";
 import { WorkingIndicator } from "../chat/WorkingIndicator";
+import { cn } from "../lib/utils";
 import { IpcErrorLine, MARKER_ONLY_REFUSED_NOTHING_STAGED } from "../IpcErrorLine";
 import { TranscriptUnitList } from "../chat/TranscriptUnitList";
 import { MutedCaption } from "../MutedCaption";
@@ -724,56 +725,64 @@ export default function TaskAssistantSidecar({
           </div>
         )}
 
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-3.5">
-          {messages.length === 0 && pendingPrompts.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-center">
-              <span className="flex size-11 items-center justify-center rounded-2xl bg-m3-tertiary-container/60 text-m3-on-tertiary-container">
-                <Bot className="size-5" />
-              </span>
-              <MutedCaption as="p" className="max-w-[260px]">
-                Draft new tickets, inspect the codebase, or discuss tasks on
-                this board.
-              </MutedCaption>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-3">
-              <TranscriptUnitList
-                units={units}
-                inTurn={isInTurn}
-                sessionId={activeSessionId ?? undefined}
-                onResendUserMessage={handleResendUserMessage}
-                onEditUserMessage={handleEditUserMessage}
-                userActionsDisabled={
-                  !spacePath || isInTurn || rewinding || selectingSession
-                }
-              />
-              {activeSessionId
-                ? pendingPrompts.map((prompt) => (
-                    <PermissionPrompt
-                      key={prompt.requestId}
-                      sessionId={activeSessionId}
-                      requestId={prompt.requestId}
-                    />
-                  ))
-                : null}
-              <div ref={scrollEndRef} />
-            </div>
-          )}
-        </div>
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-3.5">
+            {messages.length === 0 && pendingPrompts.length === 0 ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-center">
+                <span className="flex size-11 items-center justify-center rounded-2xl bg-m3-tertiary-container/60 text-m3-on-tertiary-container">
+                  <Bot className="size-5" />
+                </span>
+                <MutedCaption as="p" className="max-w-[260px]">
+                  Draft new tickets, inspect the codebase, or discuss tasks on
+                  this board.
+                </MutedCaption>
+              </div>
+            ) : (
+              <div
+                className={cn(
+                  "flex flex-col gap-3",
+                  (isInTurn || status === "waiting" || status === "running") &&
+                    "pb-12",
+                )}
+              >
+                <TranscriptUnitList
+                  units={units}
+                  inTurn={isInTurn}
+                  sessionId={activeSessionId ?? undefined}
+                  onResendUserMessage={handleResendUserMessage}
+                  onEditUserMessage={handleEditUserMessage}
+                  userActionsDisabled={
+                    !spacePath || isInTurn || rewinding || selectingSession
+                  }
+                />
+                {activeSessionId
+                  ? pendingPrompts.map((prompt) => (
+                      <PermissionPrompt
+                        key={prompt.requestId}
+                        sessionId={activeSessionId}
+                        requestId={prompt.requestId}
+                      />
+                    ))
+                  : null}
+                <div ref={scrollEndRef} />
+              </div>
+            )}
+          </div>
 
-        <WorkingIndicator
-          agentState={
-            status === "waiting"
-              ? "blocked"
-              : status === "running"
-                ? "working"
-                : "idle"
-          }
-          workingOrInTurn={isInTurn}
-          spinnerStyle={spinnerStyle}
-          quip={quip}
-          className="shrink-0 flex-none px-5 pb-3.5 pt-2.5"
-        />
+          <WorkingIndicator
+            agentState={
+              status === "waiting"
+                ? "blocked"
+                : status === "running"
+                  ? "working"
+                  : "idle"
+            }
+            workingOrInTurn={isInTurn}
+            spinnerStyle={spinnerStyle}
+            quip={quip}
+            variant="floating"
+          />
+        </div>
 
         {error || rewindError || attachmentError ? (
           <IpcErrorLine

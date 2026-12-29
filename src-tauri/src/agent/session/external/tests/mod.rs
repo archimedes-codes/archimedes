@@ -844,3 +844,35 @@ async fn live_acp_change_execution_directory_failure_rolls_back_state() {
 
     mgr.close_session(&info.session_id).await.unwrap();
 }
+
+#[tokio::test]
+async fn space_scratchpad_allows_external_harness_while_chat_remains_blocked() {
+    let dir = TempDir::new().unwrap();
+    let space = dir.path().join("space");
+    std::fs::create_dir_all(&space).unwrap();
+
+    let db = Arc::new(Db::open(&dir.path().join("db.sqlite")).unwrap());
+    let mut mgr = SessionManager::new(dir.path().to_path_buf());
+    mgr.attach_db(Arc::clone(&db));
+
+    // A Space Scratchpad ("New Session") is unrestricted and may bind an
+    // external ACP harness.
+    record_test_session(&db, "s-space-pad", &space, json!({}));
+    db.record_scratchpad_session("s-space-pad", &space.to_string_lossy())
+        .unwrap();
+    mgr.assert_unrestricted_for_external_harness("s-space-pad")
+        .await
+        .expect("space scratchpad should allow external harness");
+
+    // A Chat session remains blocked because Chat enforces restricted policies.
+    record_test_session(&db, "s-chat", &space, json!({}));
+    db.record_chat_session("s-chat").unwrap();
+    let err = mgr
+        .assert_unrestricted_for_external_harness("s-chat")
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("not supported in Chat sessions"),
+        "{err}"
+    );
+}

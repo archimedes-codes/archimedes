@@ -1,4 +1,10 @@
 import { useEffect, useMemo, useRef } from "react";
+import { playAlertCue } from "../lib/alertSound";
+import type { AppView } from "../lib/appView";
+import {
+  resolveViewedSessionId,
+  shouldPlayBackgroundSound,
+} from "../lib/backgroundSessionSound";
 import {
   attentionActivityStep,
   attentionAlertText,
@@ -17,8 +23,12 @@ import {
 import { attentionArm, attentionDisarm, leverNotify } from "../lib/tauri";
 import type { Message } from "../lib/sessionTypes";
 import { childGateKey, childGatesOf } from "./useChildGates";
+import { useAppMode } from "../store/appMode";
+import { useChat } from "../store/chat";
 import { isInteractivePause, useInteractive } from "../store/interactive";
+import { useOnboarding } from "../store/onboarding";
 import { usePermissions } from "../store/permissions";
+import { useScratchpad } from "../store/scratchpad";
 import { useSessions } from "../store/sessions";
 import { useSettings } from "../store/settings";
 import { useSubagents } from "../store/subagents";
@@ -138,7 +148,7 @@ function transcriptEvidenceFor(
  * The attention alert's arm/disarm shell. Returns nothing: it owns no state
  * the UI renders, only the ref the countdown's memory lives in.
  */
-export function useAttentionAlert(): void {
+export function useAttentionAlert(view: AppView = "workspace"): void {
   const isRemoteTarget = useRemoteTarget((s) => s.activeTarget.kind === "remote");
   // Selectors return the STORE's own values — never a `?? {}` fallback inside a
   // selector, which would mint a fresh object per call and re-render forever
@@ -149,7 +159,15 @@ export function useAttentionAlert(): void {
   const stopReasons = useSessions((s) => s.stopReasons);
   const stalledMap = useSessions((s) => s.stalled);
   const activeSessionId = useSessions((s) => s.activeSessionId);
+  const activeSpacePath = useSessions((s) => s.activeSpacePath);
   const historySessions = useSessions((s) => s.historySessions);
+  const appMode = useAppMode((s) => s.mode);
+  const onboardingOpen = useOnboarding((s) => s.open);
+  const scratchpadSessionsBySpace = useScratchpad((s) => s.sessionsBySpace);
+  const chatAttachedSessionIds = useChat((s) => s.attachedSessionIds);
+  const activeChatSessionId = useChat((s) => s.activeSessionId);
+  const chatScratchpadOpen = useChat((s) => s.scratchpadOpen);
+  const chatScratchpadSession = useChat((s) => s.scratchpadSession);
   // The lever notifier's ONE new read, and it is the false-finish guard's evidence
   // (`lib/leverNotifier.ts`'s header gives the whole argument): a `settled` pulse
   // notifies lever only if the session's transcript gained an assistant row, which
@@ -184,6 +202,9 @@ export function useAttentionAlert(): void {
     // permanently unannounceable.
     push(activeSessionId);
     for (const s of sessions) push(s.sessionId);
+    for (const s of Object.values(scratchpadSessionsBySpace)) push(s.sessionId);
+    for (const id of chatAttachedSessionIds) push(id);
+    if (chatScratchpadSession) push(chatScratchpadSession.sessionId);
     for (const entry of Object.values(subagentEntries)) push(entry.parentSessionId);
 
     const waitingIds: Record<string, string[]> = {};
@@ -346,14 +367,24 @@ export function useAttentionAlert(): void {
     // into `candidateOrder` above can still arm `"A session needs your answer"`
     // for a deleted Session. The child-keyed shape armed `"A session"` too;
     // accepted.
+    const settledWatch: string[] = [];
+    const pushSettled = (id: string) => {
+      if (!settledWatch.includes(id)) settledWatch.push(id);
+    };
+    for (const s of sessions) pushSettled(s.sessionId);
+    for (const s of Object.values(scratchpadSessionsBySpace)) {
+      pushSettled(s.sessionId);
+    }
+    for (const id of chatAttachedSessionIds) pushSettled(id);
+    if (chatScratchpadSession) pushSettled(chatScratchpadSession.sessionId);
+
     return {
       candidateOrder,
-      // Live main sessions ONLY — also the liveness test that retires a
-      // "finished" alert when the Session is paused or closed. UNCHANGED by the
-      // re-key, and `attentionCandidates`' `settledWatch` skip — "a subagent
-      // finishing is not the user's pause" — keeps
-      // working for free now that no child id ever reaches `candidateOrder`.
-      settledWatch: sessions.map((s) => s.sessionId),
+      // Live main / scratchpad / chat sessions ONLY (a subagent finishing is
+      // not the user's pause — its parent is still in turn). ALSO the liveness
+      // test for a settled trigger: a PAUSED session leaves this list, and its
+      // "finished" alert goes with it.
+      settledWatch,
       inTurn,
       stopReasons,
       // A key appears only when it has at least one gate (never an empty array).
@@ -362,6 +393,9 @@ export function useAttentionAlert(): void {
     };
   }, [
     sessions,
+    scratchpadSessionsBySpace,
+    chatAttachedSessionIds,
+    chatScratchpadSession,
     inTurn,
     stopReasons,
     stalledMap,
@@ -536,6 +570,31 @@ export function useAttentionAlert(): void {
       void leverNotify(kind, sessionId).catch((e: unknown) =>
         console.error(`lever notify (${kind}) failed:`, e),
       );
+    }
+
+    // Immediate in-app sound cue for any inactive Space / tab / Session while
+    // the window is focused (when unfocused, the delayed OS notification path
+    // above handles the sound so we do not double-play).
+    const viewedSessionId = resolveViewedSessionId({
+      appMode,
+      view,
+      onboardingOpen,
+      activeSessionId,
+      activeSpacePath,
+      scratchpadSessionsBySpace,
+      chatScratchpadOpen,
+      chatScratchpadSessionId: chatScratchpadSession?.sessionId ?? null,
+      activeChatSessionId,
+    });
+    if (
+      shouldPlayBackgroundSound({
+        enabled,
+        windowFocused: typeof document !== "undefined" && document.hasFocus(),
+        viewedSessionId,
+        events: decisions.requests,
+      })
+    ) {
+      playAlertCue(sound);
     }
 
     // The dep array is EXACTLY the four values the rule reads (the enabled flag,

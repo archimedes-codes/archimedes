@@ -305,7 +305,6 @@ const HAND_ROLLED_COMPOSITION = [
 const STATIC_TERNARY_SECTIONS = [
   "src/components/ChangesGroupCard.tsx className= isVisible ? \"inline-flex min-w-0 shrink-0\" : \"pointer-events",
   "src/components/ChecklistPanel.tsx className= item.status === \"completed\" ? \"min-w-0 flex-1 text-ui-base l",
-  "src/components/chat/MessageList.tsx className= isEmpty ? \"px-4 pb-4\" : \"px-4 pb-4 pt-3 flex flex-col gap-3\"",
   "src/components/settings/UpdateSection.tsx className= percent === null ? \"h-full w-full animate-pulse bg-primary o",
 ];
 
@@ -430,9 +429,9 @@ describe("dynamic className strings go through cn() (finding 15)", () => {
     // added to `STATIC_TERNARY_SECTIONS` on purpose.
     expect(ternaries).toEqual([...STATIC_TERNARY_SECTIONS].sort());
     // One site per distinct shape (AskQuestionCard's four duplicate ternaries
-    // were migrated to `cn()`).
-    expect(found.length).toBe(4);
-    expect(ternaries.length).toBe(4);
+    // and MessageList's footer wrapper were migrated to `cn()`).
+    expect(found.length).toBe(3);
+    expect(ternaries.length).toBe(3);
   });
 
   it("every allowlisted hand-rolled site carries a comment saying why (no silent exceptions)", () => {

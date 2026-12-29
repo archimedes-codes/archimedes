@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { Brain, Gauge } from "lucide-react";
 import SessionConfigSelect from "./SessionConfigSelect";
+import { ProviderBudgetChip } from "./ProviderBudgetChip";
 import { cn } from "./lib/utils";
 import { modelSelectabilityNotice } from "./ModelPickerDialog";
 import type { ModelPickerItem } from "./ModelPickerDialog";
@@ -122,6 +123,7 @@ function SessionConfigBlock({
   sessionId,
   configOptionsOverride,
   onSetConfigOption,
+  allowExternalHarnesses: allowExternalHarnessesProp,
 }: {
   /** Which **Session** these lines read AND write.
    *
@@ -165,6 +167,11 @@ function SessionConfigBlock({
   /** Optional config setter for surfaces that own their own session lifecycle
    *  (e.g. lazily starting a Scratchpad or Chat session on model selection). */
   onSetConfigOption?: (optionId: string, value: string) => Promise<void>;
+  /** Whether enabled external ACP harness models may be selected here.
+   *  Defaults to `true` for normal coding sessions (`configOptionsOverride === undefined`)
+   *  and `false` for restricted workspaces (Chat / Task Assistant). Space Scratchpad
+   *  ("New Session") is unrestricted and opts in explicitly. */
+  allowExternalHarnesses?: boolean;
 }) {
   // The one id every line below keys off. Declared BEFORE the selectors that
   // read it, and the hook is called UNCONDITIONALLY: `sessionId ??
@@ -242,9 +249,12 @@ function SessionConfigBlock({
   // against (a provider removed in Settings drops its rows reactively, with no
   // re-fetch; `ModelDto` carries no "still configured" flag on the wire).
   const settings = useSettings((s) => s.settings);
-  // Restricted workspaces (Chat / Scratchpad pass `configOptionsOverride`) keep
-  // native-only models so their tool allowlists and file policies are enforced.
-  const allowExternalHarnesses = configOptionsOverride === undefined;
+  // Restricted workspaces (Chat / Task Assistant pass `configOptionsOverride`)
+  // keep native-only models so their tool allowlists and file policies are
+  // enforced. Unrestricted surfaces like Space Scratchpad ("New Session") opt in
+  // explicitly via `allowExternalHarnesses`.
+  const allowExternalHarnesses =
+    allowExternalHarnessesProp ?? configOptionsOverride === undefined;
   const configuredProviderIds = useMemo(
     () =>
       new Set([
@@ -319,6 +329,13 @@ function SessionConfigBlock({
     );
     return match ? match.id : null;
   }, [activeModelParts, settings?.externalHarnesses]);
+  const activeNativeProvider = useMemo(() => {
+    if (!activeModelParts || activeExternalHarnessId) return null;
+    return (
+      settings?.providers.find((p) => p.id === activeModelParts.provider) ??
+      null
+    );
+  }, [activeModelParts, activeExternalHarnessId, settings?.providers]);
   const [externalUsage, setExternalUsage] =
     useState<ExternalHarnessUsageDto | null>(null);
   const [usageRefreshNonce, setUsageRefreshNonce] = useState(0);
@@ -557,6 +574,14 @@ function SessionConfigBlock({
               </TooltipContent>
             </Tooltip>
           </TooltipProvider>
+        )}
+        {!usageLeft && activeNativeProvider && (
+          <ProviderBudgetChip
+            providerId={activeNativeProvider.id}
+            providerName={activeNativeProvider.name}
+            refreshTrigger={contextUsage?.used}
+            triggerClassName={PERCENT_TRIGGER_WALL}
+          />
         )}
       </div>
     </div>

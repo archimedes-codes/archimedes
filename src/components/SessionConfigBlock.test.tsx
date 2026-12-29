@@ -693,4 +693,87 @@ describe("SessionConfigBlock — compact percentage chips and tooltips", () => {
       vi.useRealTimers();
     }
   });
+
+  it("includes external harness models when allowExternalHarnesses is true alongside configOptionsOverride", () => {
+    useSettings.setState({
+      settings: {
+        providers: [
+          {
+            id: "native",
+            name: "Native",
+            baseUrl: "https://example.invalid/v1",
+            apiKey: "k",
+            models: ["native-1"],
+          },
+        ],
+        externalHarnesses: [
+          {
+            id: "antigravity",
+            name: "Antigravity",
+            command: "agy",
+            args: ["acp"],
+            enabled: true,
+            models: ["gemini-4-neon"],
+          },
+        ],
+      },
+    } as never);
+    useModelCatalog.setState({
+      models: [
+        {
+          id: "native-1",
+          provider: "native",
+          contextWindow: 128000,
+          supportsThinking: false,
+          thinkingLevels: [],
+          supportsTools: true,
+          selectable: true,
+        },
+        {
+          id: "gemini-4-neon",
+          provider: "antigravity",
+          contextWindow: 128000,
+          supportsThinking: true,
+          thinkingLevels: ["low", "high"],
+          supportsTools: true,
+          selectable: true,
+        },
+      ],
+    });
+
+    const override = [
+      {
+        id: "model",
+        category: "model",
+        name: "Model",
+        type: "select" as const,
+        currentValue: "native/native-1",
+        options: [],
+      },
+    ];
+
+    // Default (restricted workspace): external harness model excluded.
+    const { rerender } = render(
+      <SessionConfigBlock
+        sessionId="sp-1"
+        configOptionsOverride={override}
+        onSetConfigOption={vi.fn(async () => {})}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Model/i }));
+    expect(screen.queryByText("gemini-4-neon")).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // Opt-in (Space "New Session" / Scratchpad): external harness model included.
+    rerender(
+      <SessionConfigBlock
+        sessionId="sp-1"
+        configOptionsOverride={override}
+        onSetConfigOption={vi.fn(async () => {})}
+        allowExternalHarnesses={true}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Model/i }));
+    expect(screen.getByText("gemini-4-neon")).toBeTruthy();
+  });
 });

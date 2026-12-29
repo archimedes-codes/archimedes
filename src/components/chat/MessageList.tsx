@@ -1,8 +1,14 @@
 import { memo, useLayoutEffect, useMemo, useRef, useEffect, useState } from "react";
 import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import { ChevronDown } from "lucide-react";
-import TranscriptFooter, { transcriptFooterIsEmpty } from "./TranscriptFooter";
-import { TranscriptHeader } from "./TranscriptHeader";
+import TranscriptFooter, {
+  VirtuosoFooterWrapper,
+  type TranscriptFooterContext,
+} from "./TranscriptFooter";
+import {
+  TranscriptHeader,
+  type TranscriptHeaderContext,
+} from "./TranscriptHeader";
 import {
   TRANSCRIPT_ROW_TOP_CLASS,
   TranscriptUnitRow,
@@ -33,36 +39,7 @@ import {
   tailSignatureOf,
 } from "./transcriptScrollHelpers";
 
-interface VirtuosoContext {
-  loadingMore: boolean;
-  hasMore: boolean;
-  onStartReached: () => void;
-  activeSessionId: string;
-  prompts: PermissionPromptData[];
-  stackedAskRequests: InteractiveRequestData[];
-  childGates: ChildGate[];
-  turnDiffs: { path: string; patch: string }[];
-  stopReason: StopReason | undefined;
-  inTurn: boolean;
-}
-
-function VirtuosoFooterWrapper({ context }: { context?: VirtuosoContext }) {
-  if (!context) return null;
-  const isEmpty = transcriptFooterIsEmpty(context);
-  return (
-    <div className={isEmpty ? "px-4 pb-4" : "px-4 pb-4 pt-3 flex flex-col gap-3"}>
-      <TranscriptFooter
-        activeSessionId={context.activeSessionId}
-        prompts={context.prompts}
-        stackedAskRequests={context.stackedAskRequests}
-        childGates={context.childGates}
-        turnDiffs={context.turnDiffs}
-        stopReason={context.stopReason}
-        inTurn={context.inTurn}
-      />
-    </div>
-  );
-}
+type VirtuosoContext = TranscriptHeaderContext & TranscriptFooterContext;
 
 const VIRTUOSO_COMPONENTS = {
   Header: TranscriptHeader,
@@ -130,6 +107,7 @@ export interface MessageListProps {
    * `openSession` is what makes it mount.
    */
   focusRequest?: AttentionFocusRequest | null;
+  compacting?: string;
   onResendUserMessage?: (message: UserMessage) => void;
   onEditUserMessage?: (message: UserMessage) => void;
   userActionsDisabled?: boolean;
@@ -164,6 +142,7 @@ interface TranscriptScrollerProps {
   activeSessionId: string;
   generation: number;
   inTurn: boolean;
+  indicatorVisible: boolean;
   askRequests: InteractiveRequestData[];
   prompts: PermissionPromptData[];
   stackedAskRequests: InteractiveRequestData[];
@@ -244,6 +223,7 @@ function TranscriptScroller({
   activeSessionId,
   generation,
   inTurn,
+  indicatorVisible,
   askRequests,
   prompts,
   stackedAskRequests,
@@ -754,6 +734,7 @@ function TranscriptScroller({
       turnDiffs,
       stopReason,
       inTurn,
+      indicatorVisible,
     }),
     [
       loadingMore,
@@ -766,6 +747,7 @@ function TranscriptScroller({
       turnDiffs,
       stopReason,
       inTurn,
+      indicatorVisible,
     ],
   );
 
@@ -881,7 +863,10 @@ function TranscriptScroller({
           data-testid="scroll-to-bottom-button"
           aria-label="Scroll to bottom"
           onClick={handleScrollToBottom}
-          className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 flex size-9 items-center justify-center rounded-full border border-border bg-card text-foreground shadow-lg transition-transform hover:bg-hover active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          className={cn(
+            "absolute left-1/2 -translate-x-1/2 z-10 flex size-9 items-center justify-center rounded-full border border-border bg-card text-foreground shadow-lg transition-[bottom,transform] hover:bg-hover active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary",
+            indicatorVisible ? "bottom-14" : "bottom-4",
+          )}
         >
           <ChevronDown className="size-5" aria-hidden="true" />
         </button>
@@ -924,6 +909,7 @@ const MessageList = memo(function MessageList({
   onStartReached,
   emptyStateAnimation = "off",
   focusRequest = null,
+  compacting,
   onResendUserMessage,
   onEditUserMessage,
   userActionsDisabled,
@@ -1013,6 +999,9 @@ const MessageList = memo(function MessageList({
       activeSessionId={activeSessionId}
       generation={generation}
       inTurn={inTurn}
+      indicatorVisible={
+        workingOrInTurn || agentState === "blocked" || compacting !== undefined
+      }
       askRequests={askRequests}
       prompts={prompts}
       stackedAskRequests={stackedAskRequests}

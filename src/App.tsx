@@ -139,13 +139,6 @@ function App() {
     switchNonce: number;
   } | null>(null);
 
-  // Attention alerts (ADR 0038/0039): arm the OS notification when a Session
-  // has been paused on the user, disarm on the evidence or on their input.
-  // VIEW-INDEPENDENT like the listeners below — mounted with the app, not with
-  // the workspace, so a pause still alerts while the Settings page is open (the
-  // workspace unmounts there).
-  useAttentionAlert();
-
   // The Attention alert's AUDIBLE cue (ADR 0133): Rust emits
   // `attention-alert-sound` when the alert survived the focus drop, and the app
   // plays the chosen clip because the notification server was told to be quiet.
@@ -543,6 +536,7 @@ function App() {
   // unconditional (hook order is stable), and the registration + its cleanup
   // live in the hook's own effect — nothing is added to the big
   // `unlistenPromises` list below, because this hook owns its own registration.
+  useAttentionAlert(view);
   useAttentionAlertClick(setView);
   // The Subagent sheet needs to know about this transition, and it is told — it
   // is not rewritten. `SubagentDetailHost` lives in the ternary's else-branch, so

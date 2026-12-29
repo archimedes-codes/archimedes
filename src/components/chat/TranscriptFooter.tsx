@@ -1,4 +1,5 @@
 import PermissionPrompt from "../PermissionPrompt";
+import { cn } from "../lib/utils";
 import AskQuestionCard from "../AskQuestionCard";
 import FileSummaryCard from "../FileSummaryCard";
 import { InlineGateRow } from "../InlineGateRow";
@@ -25,6 +26,38 @@ export function transcriptFooterIsEmpty(props: TranscriptFooterProps): boolean {
     props.childGates.filter(isInlineChildGate).length === 0 &&
     props.turnDiffs.length === 0 &&
     (props.inTurn || !props.stopReason || props.stopReason === "end_turn")
+  );
+}
+
+export interface TranscriptFooterContext extends TranscriptFooterProps {
+  indicatorVisible: boolean;
+}
+
+export function VirtuosoFooterWrapper({
+  context,
+}: {
+  context?: TranscriptFooterContext;
+}) {
+  if (!context) return null;
+  const isEmpty = transcriptFooterIsEmpty(context);
+  return (
+    <div
+      className={cn(
+        "px-4",
+        context.indicatorVisible ? "pb-14" : "pb-4",
+        !isEmpty && "pt-3 flex flex-col gap-3",
+      )}
+    >
+      <TranscriptFooter
+        activeSessionId={context.activeSessionId}
+        prompts={context.prompts}
+        stackedAskRequests={context.stackedAskRequests}
+        childGates={context.childGates}
+        turnDiffs={context.turnDiffs}
+        stopReason={context.stopReason}
+        inTurn={context.inTurn}
+      />
+    </div>
   );
 }
 

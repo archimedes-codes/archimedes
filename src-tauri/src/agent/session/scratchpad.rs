@@ -200,16 +200,20 @@ impl SessionManager {
             path: space_path.display().to_string(),
         })?;
         let cwd_str = cwd.display().to_string();
-        let settings = load_settings(&self.config_dir);
-        let prompt = build_scratchpad_system_prompt(&cwd, &settings.enabled_tools);
-        let overrides = SessionStartOverrides {
-            system_prompt: Some(prompt),
-            skip_upsert_space: true,
-            ..SessionStartOverrides::default_main()
+        let info = if let Some(ext_info) = self.try_start_external_session(&cwd, true, sink).await?
+        {
+            ext_info
+        } else {
+            let settings = load_settings(&self.config_dir);
+            let prompt = build_scratchpad_system_prompt(&cwd, &settings.enabled_tools);
+            let overrides = SessionStartOverrides {
+                system_prompt: Some(prompt),
+                skip_upsert_space: true,
+                ..SessionStartOverrides::default_main()
+            };
+            self.establish_worker_session(cwd, None, overrides, sink)
+                .await?
         };
-        let info = self
-            .establish_worker_session(cwd, None, overrides, sink)
-            .await?;
 
         // THE HAND-OVER: the new session's marker AND the eviction of the Space's
         // other MARKED sessions, in ONE transaction. Two defects close together, and
@@ -316,6 +320,16 @@ impl SessionManager {
         let cwd = std::fs::canonicalize(&space_path).map_err(|_| SessionError::FolderMissing {
             path: space_path.clone(),
         })?;
+        {
+            let guard = self.transition_guard(session_id);
+            let _transition = guard.lock().await;
+            if let Some(info) = self
+                .try_resume_external_session(session_id, &cwd, sink)
+                .await?
+            {
+                return Ok(info);
+            }
+        }
         let settings = load_settings(&self.config_dir);
 
         // ORDERING, NOT OVERWRITE. `insert_native_message` is NOT batched (a direct

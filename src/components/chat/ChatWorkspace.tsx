@@ -401,6 +401,7 @@ export default function ChatWorkspace() {
                 hasPendingRequest={hasPendingRequest}
                 workingOrInTurn={workingOrInTurn}
                 agentState={agentState}
+                compacting={compacting}
                 turnDiffs={turnDiffs}
                 stopReason={stopReason}
                 hasMore={hasMore}
@@ -424,7 +425,7 @@ export default function ChatWorkspace() {
             compacting={compacting}
             spinnerStyle={spinnerStyle}
             quip={quip}
-            className="relative z-10 shrink-0 flex-none px-6 pb-4 pt-3"
+            variant="floating"
           />
         </main>
         <ChatComposer

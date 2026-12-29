@@ -332,8 +332,44 @@
     animation: m3-loading-morph 2.4s cubic-bezier(0.38, 1.21, 0.22, 1) infinite;
   }
 
+  /* Floating pill enter/exit motion (used by the bottom-center WorkingIndicator). */
+  @keyframes m3-floating-pill-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px) scale(0.96);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @keyframes m3-floating-pill-out {
+    from {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+    to {
+      opacity: 0;
+      transform: translateY(6px) scale(0.96);
+    }
+  }
+
+  .m3-floating-pill-enter {
+    animation: m3-floating-pill-in var(--m3-dur-fast-spatial) var(--m3-ease-standard-fast-spatial) both;
+  }
+
+  .m3-floating-pill-exit {
+    animation: m3-floating-pill-out var(--m3-dur-fast-effects) var(--m3-ease-fast-effects) both;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .m3-loading-shape {
+      animation: none;
+    }
+
+    .m3-floating-pill-enter,
+    .m3-floating-pill-exit {
       animation: none;
     }
   }

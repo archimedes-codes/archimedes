@@ -73,9 +73,9 @@ impl SessionManager {
                     return Ok(None);
                 }
 
-                // Restricted tenants (Chat, Task Assistant, Scratchpad)
+                // Restricted tenants (Chat, Task Assistant)
                 // cannot enforce their tool/file policies through an external
-                // ACP process.
+                // ACP process. Space Scratchpad ("New Session") is unrestricted.
                 if target_harness.is_some() {
                     self.assert_unrestricted_for_external_harness(session_id)
                         .await?;
