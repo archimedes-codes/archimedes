@@ -3,7 +3,6 @@ import {
   ExternalLinkIcon,
   MessageSquarePlusIcon,
   SparklesIcon,
-  WandSparklesIcon,
 } from "lucide-react";
 import {
   ensureAgentsDir,
@@ -23,13 +22,15 @@ import { IpcErrorLine } from "@/components/IpcErrorLine";
 import { Button } from "@/components/ui/button";
 
 interface OnboardingSkillsStepProps {
-  hasProvider: boolean;
-  onGoToProviders: () => void;
+  onStarting: (busy: boolean) => void;
+  hasModel: boolean;
+  onGoToModel: () => void;
 }
 
 export default function OnboardingSkillsStep({
-  hasProvider,
-  onGoToProviders,
+  onStarting,
+  hasModel,
+  onGoToModel,
 }: OnboardingSkillsStepProps): ReactElement {
   const skillsSessionId = useOnboarding((s) => s.skillsSessionId);
   const setSkillsSession = useOnboarding((s) => s.setSkillsSession);
@@ -39,6 +40,7 @@ export default function OnboardingSkillsStep({
 
   const launchWalkthrough = async () => {
     if (starting) return;
+    onStarting(true);
     setStarting(true);
     setError(null);
     try {
@@ -68,10 +70,14 @@ export default function OnboardingSkillsStep({
     } catch (err) {
       setError(describeIpcError(err));
     } finally {
+      onStarting(false);
       setStarting(false);
     }
   };
 
+  const working = useSessions(
+    (s) => !!skillsSessionId && !!s.inTurn[skillsSessionId],
+  );
   const showingLiveChat =
     skillsSessionId !== null && activeSessionId === skillsSessionId;
 
@@ -81,28 +87,17 @@ export default function OnboardingSkillsStep({
       data-testid="onboarding-step-skills"
     >
       <div className="shrink-0 space-y-1.5">
-        <div className="flex items-center gap-2 text-primary">
-          <WandSparklesIcon className="size-4" aria-hidden="true" />
-          <span className="text-ui-sm font-medium">
-            Step 4 · Skills, Agents & Workflows
-          </span>
-        </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-xl font-semibold tracking-tight text-foreground">
-            Get the default skills, agents & workflows
-          </h2>
-          <a
-            href={DEFAULT_SKILLS_REPO_URL}
-            onClick={(e) => {
-              e.preventDefault();
-              void externalOpen(DEFAULT_SKILLS_REPO_URL);
-            }}
-            className="inline-flex items-center gap-1.5 text-ui-sm text-foreground-subtle hover:text-foreground hover:underline"
-          >
-            github.com/archimedes-codes/workflows
-            <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
-          </a>
-        </div>
+        <a
+          href={DEFAULT_SKILLS_REPO_URL}
+          onClick={(e) => {
+            e.preventDefault();
+            void externalOpen(DEFAULT_SKILLS_REPO_URL);
+          }}
+          className="inline-flex items-center gap-1.5 text-ui-sm text-primary underline"
+        >
+          github.com/archimedes-codes/workflows
+          <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
+        </a>
         <p className="text-ui-base leading-6 text-foreground-subtle">
           Start a guided chat with the built-in setup skill. The agent will
           fetch the starter kit of{" "}
@@ -119,12 +114,20 @@ export default function OnboardingSkillsStep({
           className="flex min-h-[380px] flex-1 flex-col overflow-hidden rounded-xl border border-card-border bg-chat"
           data-testid="onboarding-skills-chat"
         >
+          <p
+            role="status"
+            className="m3-label-large bg-m3-tertiary-container px-4 py-2 text-m3-on-tertiary-container"
+          >
+            {working
+              ? "Walkthrough in progress. Check the chat for questions or press Esc to stop."
+              : "Turn finished. Review the chat for installation results before continuing."}
+          </p>
           <ChatStream />
         </div>
       ) : (
-        <div className="flex flex-1 flex-col items-start justify-center gap-4 rounded-xl border border-card-border bg-card p-6">
+        <div className="flex flex-1 flex-col items-start justify-center gap-4 rounded-2xl bg-m3-surface-low p-5">
           <div className="flex items-start gap-3">
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-primary/30 bg-primary/10 text-primary">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-full bg-m3-tertiary-container text-m3-on-tertiary-container">
               <SparklesIcon className="size-5" aria-hidden="true" />
             </div>
             <div className="space-y-1">
@@ -132,34 +135,23 @@ export default function OnboardingSkillsStep({
                 Archimedes starter kit
               </div>
               <p className="text-ui-sm leading-5 text-foreground-subtle">
-                Includes the workflow skills (
-                <span className="font-mono text-foreground">$research</span>,{" "}
-                <span className="font-mono text-foreground">$specify</span>,{" "}
-                <span className="font-mono text-foreground">$implement</span>,{" "}
-                <span className="font-mono text-foreground">
-                  $trees-and-branches
-                </span>
-                , <span className="font-mono text-foreground">$review</span>,{" "}
-                <span className="font-mono text-foreground">$finish</span>),{" "}
-                specialized subagents, and workflow documents that power the
-                Default workflow.
+                Skills like <code>$research</code> give an agent instructions.
+                Specialized agents handle delegated work. Workflows connect
+                those skills to stages on your board.
               </p>
             </div>
           </div>
 
-          {!hasProvider && (
+          {!hasModel && (
             <div className="flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-card-border bg-panel px-3.5 py-2.5 text-ui-sm text-foreground-subtle">
-              <span>
-                Add a model provider in Step 1 first so the agent can run the
-                walkthrough.
-              </span>
+              <span>Choose a supported model to run the walkthrough.</span>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={onGoToProviders}
+                onClick={onGoToModel}
               >
-                Back to Step 1
+                Choose model
               </Button>
             </div>
           )}
@@ -169,7 +161,8 @@ export default function OnboardingSkillsStep({
           <div className="flex flex-wrap items-center gap-2.5">
             <Button
               type="button"
-              disabled={starting || !hasProvider}
+              className="min-h-12 h-auto whitespace-normal px-4 m3-label-large-emph"
+              disabled={starting || !hasModel}
               onClick={() => void launchWalkthrough()}
             >
               <MessageSquarePlusIcon className="size-4" aria-hidden="true" />
@@ -178,7 +171,7 @@ export default function OnboardingSkillsStep({
                 : "Start skills, agents & workflows walkthrough"}
             </Button>
             <span className="text-ui-sm text-foreground-subtle">
-              Or continue to Step 5 and install them anytime later.
+              You can also install the starter kit later.
             </span>
           </div>
         </div>

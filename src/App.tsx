@@ -786,8 +786,8 @@ function App() {
 
   // First-run onboarding trigger: once boot spaces AND settings have loaded
   // (and `main.tsx` armed auto-open), auto-open onboarding on a fresh install
-  // (no spaces and no providers yet), and silently mark completed for existing
-  // installs so they aren't interrupted.
+  // or resume an unfinished setup even if a provider was added. Existing
+  // installs without first-run progress are silently marked complete.
   //
   // `bootSpacesLoaded === true` and NOT merely settled: a FAILED boot is `false`
   // here, and the guard's job is to keep a rejected `list_spaces` from being read
@@ -801,7 +801,7 @@ function App() {
   // the first-run wizard over an empty remote would decide "fresh install"
   // from an answer that describes the wrong machine — so a remote target never
   // auto-opens onboarding, and the guard falls through to `markCompleted()`
-  // rather than `start(0)`.
+  // rather than attempting a local start or resume.
   useEffect(() => {
     if (bootSpacesLoaded !== true || !settingsLoaded || settings === null) return;
     const onboarding = useOnboarding.getState();
@@ -813,11 +813,10 @@ function App() {
       onboarding.markCompleted();
       return;
     }
-    if (spacesCount === 0 && settings.providers.length === 0) {
-      onboarding.start(0);
-    } else {
-      onboarding.markCompleted();
-    }
+    onboarding.autoStart({
+      hasSpaces: spacesCount > 0,
+      hasProviders: settings.providers.length > 0,
+    });
   }, [bootSpacesLoaded, settingsLoaded, settings, spacesCount, isRemoteTarget]);
 
   // THE PRIMARY MODE APPLIES ONCE, at launch — not on every settings save.

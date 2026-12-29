@@ -52,11 +52,10 @@ export interface UseSettingsDocument {
    * The immediate-save pattern: compose `patch` over the document, publish the
    * result to the store, save the COMPLETE document, and re-apply theme + font to
    * the document element. A no-op while the document is `null` (there is nothing
-   * complete to save). Never rejects — `saveSettings`' rejection is not observed
-   * by any caller today, and adding a rejection would turn every `patch` call
-   * into an unhandled rejection in the webview.
+   * complete to save). Provider discovery must wait for the persisted document,
+   * not the optimistic store update. Report the outcome without rejecting.
    */
-  patch: (patch: Partial<AppSettings>) => void;
+  patch: (patch: Partial<AppSettings>, onSaved?: (ok: boolean) => void) => void;
 }
 
 export function useSettingsDocument(): UseSettingsDocument {
@@ -86,7 +85,7 @@ export function useSettingsDocument(): UseSettingsDocument {
   }, []);
 
   const patch = useCallback(
-    (changes: Partial<AppSettings>): void => {
+    (changes: Partial<AppSettings>, onSaved?: (ok: boolean) => void): void => {
       // Reads the RENDERED `settings`, exactly as `update()` did — so two patches
       // delivered inside one batch both compose from the SAME document and the
       // second save drops the first. A `getState()` read would be strictly better
@@ -97,7 +96,13 @@ export function useSettingsDocument(): UseSettingsDocument {
       // The app-wide store (the working indicator reads `spinnerStyle` from it —
       // a settings change must take effect without a reload).
       useSettings.getState().setSettings(next);
-      void saveSettings(next); // the complete document
+      void saveSettings(next).then(
+        () => onSaved?.(true),
+        (error) => {
+          console.error("Could not save settings", error);
+          onSaved?.(false);
+        },
+      );
       themeCleanupRef.current?.(); // drop the previous theme listener
       themeCleanupRef.current = applySettingsToDocument(next); // live theme/font
     },

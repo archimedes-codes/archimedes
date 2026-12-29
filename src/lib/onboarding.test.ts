@@ -10,12 +10,14 @@ import { parseWorkflowDocument } from "./workflowFile";
 import { splitMentionBlocks } from "./skills";
 
 describe("onboarding data & built-in skills", () => {
-  it("defines the five onboarding steps in order", () => {
+  it("defines the seven onboarding steps in order", () => {
     expect(ONBOARDING_STEPS.map((s) => s.id)).toEqual([
       "providers",
-      "theme",
+      "model",
+      "workspace",
       "workflows",
       "skills",
+      "theme",
       "space",
     ]);
   });
@@ -53,7 +55,7 @@ describe("onboarding data & built-in skills", () => {
     );
   });
 
-  it("formats the Step 4 skills walkthrough prompt so MessageBubble parses it as a Skill block", () => {
+  it("formats the starter kit walkthrough prompt so MessageBubble parses it as a Skill block", () => {
     const prompt = buildSkillsWalkthroughPrompt();
     const { text, blocks } = splitMentionBlocks(prompt);
 
@@ -99,7 +101,7 @@ describe("onboarding data & built-in skills", () => {
     expect(body).not.toContain("Settings → Workflows");
   });
 
-  it("formats the Step 5 space intro prompt so MessageBubble parses it as a Skill block", () => {
+  it("formats the first space intro prompt so MessageBubble parses it as a Skill block", () => {
     const prompt = buildSpaceIntroPrompt("my-repo");
     const { text, blocks } = splitMentionBlocks(prompt);
 

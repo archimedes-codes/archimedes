@@ -352,7 +352,7 @@ export default function GeneralSection({
       <SettingsGroupCard>
         <SettingsRow
           label="Onboarding"
-          description="Re-run the guided setup flow to configure a provider, pick a theme, review the default workflow, install starter skills, and open a space."
+          description="Re-run the guided setup flow to connect a model, explore workflows and starter skills, and open a Space."
           control={
             <Button
               type="button"
