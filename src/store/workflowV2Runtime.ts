@@ -307,17 +307,21 @@ export async function runFollowUpPullNext(params: {
       skills,
       agents,
     });
+    const started =
+      outcome.sessionId !== null ||
+      outcome.remoteSession !== undefined ||
+      outcome.startedNothing === true;
     if (
       !isCurrentTargetGeneration(generation) ||
       !isCurrentTargetOperation(operation)
     ) {
-      if (runId && pickedTaskId) {
+      // A dispatch can finish before a stale token is observed. Only a genuine
+      // no-start outcome releases the reservation; dispatched work owns its pick.
+      if (!started && runId && pickedTaskId) {
         releasePickOnOwningTarget(identity, runId, pickedTaskId);
       }
       return;
     }
-    // THE RESERVATION IS RELEASED WHEN THE LAUNCH STARTED NOTHING.
-    //
     // `launchTaskSession` RESOLVES with `{ sessionId: null }` when another launch holds
     // the card's guard, and this helper used to `await` the call and throw the answer
     // away — typed `Promise<unknown>`, so nothing on this side could even see the
@@ -327,7 +331,7 @@ export async function runFollowUpPullNext(params: {
     // `startedNothing` is deliberately NOT released-and-reported: it is the intentional
     // Archive / `SAVE_ONLY` outcome, the work is over rather than abandoned, and the
     // credit path spends the pick instead.
-    if (outcome.sessionId === null && outcome.startedNothing !== true && runId) {
+    if (!started && runId) {
       releasePickOnOwningTarget(identity, runId, verdict.task.id);
       useSessions
         .getState()
@@ -345,6 +349,9 @@ export async function runFollowUpPullNext(params: {
         releasePickOnOwningTarget(identity, runId, pickedTaskId);
       }
       return;
+    }
+    if (runId && pickedTaskId) {
+      releasePickOnOwningTarget(identity, runId, pickedTaskId);
     }
     const msg = describeIpcError(err);
     useSessions

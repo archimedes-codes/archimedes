@@ -907,7 +907,7 @@ export async function launchTaskSession(
       options,
       generation,
     );
-    if (!isCurrentTargetGeneration(generation)) return NOTHING;
+    if (!isCurrentTargetGeneration(generation)) return { sessionId: launched.sessionId, note };
     if (options?.followUpActionId && !moveSkipped) {
       void runFollowUpPullNext({
         spacePath,

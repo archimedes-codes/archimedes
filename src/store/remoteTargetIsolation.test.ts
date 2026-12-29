@@ -188,6 +188,83 @@ function makeSession(
   };
 }
 
+function seedOpenPull(): WorkflowLoopRunDto {
+  const run: WorkflowLoopRunDto = {
+    id: "run_local",
+    spacePath: SPACE,
+    actionId: "act_pull",
+    startedAt: 1,
+    finishedAt: null,
+    tasksCompleted: 0,
+    consecutiveFailures: 0,
+    totalSteps: 1,
+    totalCostUsd: null,
+    stopReason: null,
+  };
+  vi.mocked(stepWorkflowLoop).mockResolvedValueOnce({
+    pull: true,
+    task: makeTask({ id: "tsk_pick" }),
+    targetStage: makeStage("implement"),
+    loopRun: run,
+    stopReason: null,
+  });
+  useWorkflowGraph.setState({
+    graphBySpace: {
+      [SPACE]: { actions: [], edges: [], activeLoop: run },
+    },
+  });
+  vi.mocked(getWorkflowGraph).mockResolvedValue({
+    actions: [],
+    edges: [],
+    activeLoop: run,
+  });
+  return run;
+}
+
+function seedStartedPull(): void {
+  seedOpenPull();
+  useTasks.setState({
+    boardsBySpace: {
+      [SPACE]: [
+        {
+          stage: makeStage("backlog"),
+          tasks: [
+            {
+              task: makeTask({ id: "tsk_pick" }),
+              sessions: [],
+              costUsd: null,
+              artifactKeys: [],
+              ready: false,
+              readySessions: [],
+            },
+          ],
+        },
+        { stage: makeStage("implement"), tasks: [] },
+      ],
+    },
+  });
+  vi.mocked(startTaskSession).mockResolvedValue(makeSession("s_started"));
+  vi.mocked(sendPrompt).mockResolvedValue("end_turn");
+  vi.mocked(moveTask).mockResolvedValue({
+    onEnter: "none",
+    boostNote: null,
+    boostError: null,
+    archived: false,
+  });
+}
+
+function pullNext(
+  launch: Parameters<typeof runFollowUpPullNext>[0]["launchPulledTask"],
+) {
+  return runFollowUpPullNext({
+    spacePath: SPACE,
+    actionId: "act_pull",
+    originSessionId: "ses_origin",
+    originTaskId: "tsk_origin",
+    launchPulledTask: launch,
+  });
+}
+
 function makeHistoryPage(id: number, sessionId: string, text: string): HistoryPage {
   return {
     rows: [
@@ -850,13 +927,7 @@ describe("remote-target async isolation — failed switches and owned cleanup", 
     vi.mocked(stepWorkflowLoop).mockReturnValueOnce(step.promise);
     const launch = vi.fn();
 
-    const pulling = runFollowUpPullNext({
-      spacePath: SPACE,
-      actionId: "act_pull",
-      originSessionId: "ses_origin",
-      originTaskId: "tsk_origin",
-      launchPulledTask: launch,
-    });
+    const pulling = pullNext(launch);
 
     await useRemoteTarget.getState().switchToRemote(REMOTE_TARGET);
     const run: WorkflowLoopRunDto = {
@@ -883,6 +954,98 @@ describe("remote-target async isolation — failed switches and owned cleanup", 
     expect(launch).not.toHaveBeenCalled();
     expect(releaseWorkflowLoopPick).not.toHaveBeenCalled();
 
+    await useRemoteTarget.getState().switchToLocal();
+    await vi.waitFor(() =>
+      expect(releaseWorkflowLoopPick).toHaveBeenCalledWith("run_local", "tsk_pick"),
+    );
+  });
+
+  it("keeps a started pulled Task's pick when a failed connect interrupts badge refresh", async () => {
+    seedStartedPull();
+    const badge = deferred<never[]>();
+    vi.mocked(taskNumbers).mockReturnValueOnce(badge.promise);
+    vi.mocked(remoteConnect).mockRejectedValueOnce(new Error("connect failed"));
+
+    const pulling = pullNext((spacePath, task, destination, catalogs) =>
+      launchTaskSession(spacePath, task, destination, catalogs, {
+        select: false,
+        sessionMode: "new",
+      }),
+    );
+    await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
+    await useRemoteTarget.getState().switchToRemote(REMOTE_TARGET);
+    badge.resolve([]);
+    await pulling;
+
+    expect(useRemoteTarget.getState().activeTarget).toEqual({ kind: "local" });
+    expect(startTaskSession).toHaveBeenCalledWith(SPACE, "tsk_pick", null);
+    expect(sendPrompt).toHaveBeenCalledTimes(1);
+    expect(releaseWorkflowLoopPick).not.toHaveBeenCalled();
+  });
+
+  it("keeps the dispatched outcome when a generation change collapses badge refresh", async () => {
+    seedStartedPull();
+    const badge = deferred<never[]>();
+    vi.mocked(taskNumbers).mockReturnValueOnce(badge.promise);
+
+    const pulling = pullNext((spacePath, task, destination, catalogs) =>
+      launchTaskSession(spacePath, task, destination, catalogs, {
+        select: false,
+        sessionMode: "new",
+      }),
+    );
+    await vi.waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
+    await useRemoteTarget.getState().switchToRemote(REMOTE_TARGET);
+    badge.resolve([]);
+    await pulling;
+
+    expect(startTaskSession).toHaveBeenCalledWith(SPACE, "tsk_pick", null);
+    expect(sendPrompt).toHaveBeenCalledTimes(1);
+    expect(releaseWorkflowLoopPick).not.toHaveBeenCalled();
+  });
+
+  it("keeps a remote dispatch pick when its outcome has no local session id", async () => {
+    seedOpenPull();
+    const launch = vi.fn().mockResolvedValue({
+      sessionId: null,
+      note: null,
+      remoteSession: {
+        taskId: "tsk_pick",
+        deviceId: REMOTE_TARGET.deviceId,
+        deviceName: REMOTE_TARGET.name,
+        sessionId: "arch_remote",
+        stageSlug: "implement",
+        status: "running",
+        updatedAt: 1,
+      },
+    });
+    const pulling = pullNext(launch);
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(1));
+    await pulling;
+
+    expect(releaseWorkflowLoopPick).not.toHaveBeenCalled();
+  });
+
+  it("releases a picked Task when the launch rejects in the current target", async () => {
+    seedOpenPull();
+    const launch = vi.fn().mockRejectedValue(new Error("start failed"));
+
+    await pullNext(launch);
+
+    expect(releaseWorkflowLoopPick).toHaveBeenCalledWith("run_local", "tsk_pick");
+  });
+
+  it("releases a picked Task when a stale launch genuinely started nothing", async () => {
+    seedOpenPull();
+    const outcome = deferred<{ sessionId: null; note: null }>();
+    const launch = vi.fn().mockReturnValue(outcome.promise);
+    const pulling = pullNext(launch);
+    await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(1));
+    await useRemoteTarget.getState().switchToRemote(REMOTE_TARGET);
+    outcome.resolve({ sessionId: null, note: null });
+    await pulling;
+
+    expect(launch).toHaveBeenCalledTimes(1);
     await useRemoteTarget.getState().switchToLocal();
     await vi.waitFor(() =>
       expect(releaseWorkflowLoopPick).toHaveBeenCalledWith("run_local", "tsk_pick"),
@@ -932,13 +1095,7 @@ describe("remote-target async isolation — failed switches and owned cleanup", 
     vi.mocked(listSkills).mockReturnValueOnce(catalog.promise);
     const launch = vi.fn();
 
-    const pulling = runFollowUpPullNext({
-      spacePath: SPACE,
-      actionId: "act_pull",
-      originSessionId: "ses_origin",
-      originTaskId: "tsk_origin",
-      launchPulledTask: launch,
-    });
+    const pulling = pullNext(launch);
     await flushMicrotasks();
     await useRemoteTarget.getState().switchToRemote(REMOTE_TARGET);
     catalog.resolve([]);
