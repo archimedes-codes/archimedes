@@ -16,15 +16,12 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
-use tokio_util::sync::CancellationToken;
 
-use super::callback::CallbackServer;
 pub use super::oauth_negotiate::from_www_authenticate;
 use super::oauth_negotiate::{
-    apply_token_client_auth, dcr_auth_method, extract_auth_fields, parse_auth_methods,
-    scope_from_www_authenticate, AuthFields,
+    apply_token_client_auth, dcr_auth_method, parse_auth_methods,
 };
-use super::types::HttpDef;
+pub use crate::oauth_flow::{authenticate, authenticate_with_identity};
 
 /// OAuth server metadata (RFC 8414 — the `/.well-known/…` JSON).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -124,7 +121,7 @@ pub fn auth_file_path() -> PathBuf {
 
 /// A base64url encode (the `base64` crate's URL-safe engine, padding
 /// stripped — the PKCE `verifier` / `challenge` encoding).
-fn base64url(input: &[u8]) -> String {
+pub(crate) fn base64url(input: &[u8]) -> String {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use base64::Engine;
     URL_SAFE_NO_PAD.encode(input)
@@ -132,7 +129,7 @@ fn base64url(input: &[u8]) -> String {
 
 /// A PKCE pair: a random 32-byte `verifier` (base64url) + its S256
 /// `challenge` (`base64url(SHA-256(verifier_ascii))`).
-fn pkce() -> (String, String) {
+pub(crate) fn pkce() -> (String, String) {
     let mut verifier_bytes = [0u8; 32];
     rand::rng().fill(&mut verifier_bytes);
     let verifier = base64url(&verifier_bytes);
@@ -214,11 +211,30 @@ pub async fn register_client(
     redirect_uri: &str,
     client: &reqwest::Client,
 ) -> Result<Credentials, String> {
+    register_client_with_identity(
+        metadata,
+        client_name,
+        redirect_uri,
+        client,
+        &super::identity::default_client_identity(),
+    )
+    .await
+}
+
+/// [`register_client`] with the identity used when the server definition does
+/// not provide its own `clientName`.
+pub async fn register_client_with_identity(
+    metadata: &ServerMetadata,
+    client_name: Option<&str>,
+    redirect_uri: &str,
+    client: &reqwest::Client,
+    identity: &archimedes_codes_harness_core::ClientIdentity,
+) -> Result<Credentials, String> {
     let Some(reg_endpoint) = &metadata.registration_endpoint else {
         return Err("the auth server has no registration endpoint (DCR unsupported)".to_string());
     };
     let body = json!({
-        "client_name": client_name.unwrap_or("archimedes"),
+        "client_name": super::identity::registration_name(client_name, identity),
         "redirect_uris": [redirect_uri],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
@@ -417,171 +433,8 @@ pub async fn refresh(stored: &StoredAuth, client: &reqwest::Client) -> Option<St
     parse_token_response(&v, &creds, &stored.auth_server_url, stored.scope.as_deref()).ok()
 }
 
-async fn resolve_auth_server_url(
-    def: &HttpDef,
-    auth_server_url: Option<&str>,
-    client: &reqwest::Client,
-) -> Result<(String, Option<String>), String> {
-    if let Some(u) = auth_server_url {
-        if !u.is_empty() {
-            return Ok((u.to_string(), None));
-        }
-    }
-    // Probe def.url to discover the auth server from WWW-Authenticate (RFC 9728).
-    let resp = client
-        .post(&def.url)
-        .header("Content-Type", "application/json")
-        .body(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"archimedes","version":"0.1.0"}}}"#)
-        .send()
-        .await
-        .map_err(|e| format!("probing server for auth metadata failed: {e}"))?;
-
-    let www_auth = resp
-        .headers()
-        .get("WWW-Authenticate")
-        .or_else(|| resp.headers().get("www-authenticate"))
-        .and_then(|v| v.to_str().ok());
-
-    if let Some(header) = www_auth {
-        if let Some(meta_url) = from_www_authenticate(header) {
-            let discovered_scope = scope_from_www_authenticate(header);
-            let servers = resource_metadata(&meta_url, client).await?;
-            if let Some(first) = servers.into_iter().next() {
-                return Ok((first, discovered_scope));
-            }
-        }
-    }
-
-    Err(
-        "no authorization server URL (set `authorizationServerUrl` in the config, \
-         or the server's 401 must carry a `WWW-Authenticate` `resource_metadata`)"
-            .to_string(),
-    )
-}
-
-/// The `authenticate` orchestrator:
-/// - `client_credentials` grant → a straight `token_endpoint` request.
-/// - `authorization_code` (the default) → DCR (unless a pre-registered
-///   `clientId`) → PKCE → open the browser (the `open_browser` seam) →
-///   wait for the local callback (5 min, raced against `cancel`) →
-///   `exchange_code` → store.
-///
-/// `auth_server_url`: the auth server's base URL (the config's
-/// `authorizationServerUrl`, OR a 401's `WWW-Authenticate`
-/// `resource_metadata` → RFC 9728 → `authorization_servers[0]` — the caller
-/// resolves it and passes it; `None` → auto-discovered or error).
-/// `open_browser`: a seam (production = the platform opener, fire-and-forget;
-/// a test = a reqwest request to the authorization URL — the mock server
-/// 302-redirects it to the callback). `Send + Sync` (the `authenticate`
-/// future is spawned — it must be `Send`).
-pub async fn authenticate(
-    def: &HttpDef,
-    auth_server_url: Option<&str>,
-    cancel: &CancellationToken,
-    open_browser: &(dyn Fn(&str) + Send + Sync),
-) -> Result<StoredAuth, String> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .expect("the reqwest client builds");
-    let (auth_server_url, discovered_scope) =
-        resolve_auth_server_url(def, auth_server_url, &client).await?;
-    let metadata = discover(&auth_server_url, &client).await?;
-    let AuthFields {
-        grant_type,
-        client_id,
-        client_secret,
-        scope,
-        client_name,
-    } = extract_auth_fields(def);
-    let scope = scope.or(discovered_scope);
-
-    match grant_type.as_deref() {
-        Some("client_credentials") => {
-            let Some(client_id) = client_id else {
-                return Err(
-                    "a `client_credentials` server needs a `clientId` in the config".to_string(),
-                );
-            };
-            let creds = Credentials {
-                client_id,
-                client_secret,
-            };
-            let stored = client_credentials_grant(
-                &metadata,
-                &creds,
-                scope.as_deref(),
-                &auth_server_url,
-                &client,
-            )
-            .await?;
-            Ok(stored)
-        }
-        // `authorization_code` (the default) / an unknown grant.
-        _ => {
-            // Bind the local callback (a bind failure → an error carrying the
-            // manual-URL guidance is the manager's problem; here, an `Err`).
-            let callback = CallbackServer::bind()
-                .await
-                .map_err(|e| format!("callback bind failed: {e}"))?;
-            let redirect_uri = callback.redirect_uri().to_string();
-            // The client: a pre-registered `clientId` (+ `clientSecret`) skips
-            // DCR; otherwise DCR.
-            let creds = match client_id {
-                Some(client_id) => Credentials {
-                    client_id,
-                    client_secret,
-                },
-                None => {
-                    register_client(&metadata, client_name.as_deref(), &redirect_uri, &client)
-                        .await?
-                }
-            };
-            let (verifier, challenge) = pkce();
-            let state = {
-                let mut state_bytes = [0u8; 16];
-                rand::rng().fill(&mut state_bytes);
-                base64url(&state_bytes)
-            };
-            // The authorization URL.
-            let mut auth_url = format!(
-                "{}?response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state={}",
-                metadata.authorization_endpoint,
-                url_encode(&creds.client_id),
-                url_encode(&redirect_uri),
-                url_encode(&challenge),
-                url_encode(&state),
-            );
-            if let Some(s) = &scope {
-                auth_url.push_str(&format!("&scope={}", url_encode(s)));
-            }
-            // Open the browser (the seam — fire-and-forget; a failure is
-            // non-fatal, the URL is in the error / the model can relay it).
-            open_browser(&auth_url);
-            // Wait for the callback (5 min, raced against `cancel`).
-            let result = callback
-                .wait(&state, std::time::Duration::from_secs(300), cancel)
-                .await
-                .map_err(|e| {
-                    format!("the OAuth callback failed: {e} (authorize manually at: {auth_url})")
-                })?;
-            let stored = exchange_code(
-                &metadata,
-                &creds,
-                &result.code,
-                &verifier,
-                &redirect_uri,
-                scope.as_deref(),
-                &auth_server_url,
-            )
-            .await?;
-            Ok(stored)
-        }
-    }
-}
-
 /// A minimal percent-encode (the authorization URL's query values).
-fn url_encode(s: &str) -> String {
+pub(crate) fn url_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
@@ -919,8 +772,10 @@ pub fn store_credentials(path: &Path, server_name: &str, stored: StoredAuth) -> 
 
 #[cfg(test)]
 mod tests {
+    use super::super::types::HttpDef;
     use super::*;
     use std::sync::{Arc, Mutex};
+    use tokio_util::sync::CancellationToken;
 
     // ── the pure helpers ─────────────────────────────────────────────
 

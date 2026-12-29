@@ -32,6 +32,7 @@ use tokio_util::sync::CancellationToken;
 use super::rpc::{parse_notification, parse_response, RpcRequest, RpcResponse};
 use super::types::{extract_tool_call_result, StdioDef, ToolCallResult, ToolInfo};
 use archimedes_codes_harness_coding::hostenv::EnvPatch;
+use archimedes_codes_harness_core::ClientIdentity;
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
@@ -64,6 +65,25 @@ impl StdioClient {
         cwd: &Path,
         timeout: Duration,
         cancel: &CancellationToken,
+    ) -> Result<Self, String> {
+        Self::connect_with_identity(
+            def,
+            cwd,
+            timeout,
+            cancel,
+            &super::identity::default_client_identity(),
+        )
+        .await
+    }
+
+    /// [`StdioClient::connect`] with the identity sent in the MCP
+    /// `initialize.clientInfo` handshake.
+    pub async fn connect_with_identity(
+        def: &StdioDef,
+        cwd: &Path,
+        timeout: Duration,
+        cancel: &CancellationToken,
+        identity: &ClientIdentity,
     ) -> Result<Self, String> {
         let mut cmd = build_command(def, cwd);
         // The transport's own three decisions, deliberately NOT in the seam:
@@ -169,7 +189,7 @@ impl StdioClient {
                 json!({
                     "protocolVersion": PROTOCOL_VERSION,
                     "capabilities": {},
-                    "clientInfo": { "name": "archimedes", "version": env!("CARGO_PKG_VERSION") },
+                    "clientInfo": super::identity::client_info(identity),
                 }),
                 timeout,
                 cancel,

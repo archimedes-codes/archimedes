@@ -995,6 +995,7 @@ pub(crate) fn dispatch_subagent(
     // Read off the parent's LIVE registry copy, exactly like the five and the sixth:
     // whatever the Supervisor put on the parent's envelope is what the child composes.
     let env = env.with_host_tools(parent_env.host_tools.clone());
+    let env = env.with_client_identity(parent_env.client_identity.clone());
     // 6. The `subagent-session-started` UI lifecycle event (the
     // current driver's step 9 — the PARENT session's sink: the
     // `model` in the COMPOSED `provider/id` form, the

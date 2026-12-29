@@ -53,6 +53,7 @@ use archimedes_codes_harness_core::events::EventSink;
 use archimedes_codes_harness_core::events::RpcEvent;
 use archimedes_codes_harness_core::normalize::{ThoughtState, TurnState};
 use archimedes_codes_harness_core::todo::TodoStore;
+use archimedes_codes_harness_core::ClientIdentity;
 use archimedes_codes_harness_mcp::{McpManager, OpenRequester};
 
 pub(crate) use crate::harness::turn_primitives::{
@@ -720,6 +721,9 @@ pub struct AgentLoop {
     /// `call_tool`s through it (every manager receiver is `&self`); a test
     /// swaps in a temp-config manager.
     pub mcp: Arc<McpManager>,
+    /// Identity retained across MCP manager rebuilds. `None` retains the
+    /// manager's existing default for old envelopes.
+    client_identity: Option<ClientIdentity>,
     /// (T5/S5a, SEAM 2) The opener the MCP managers are built with — INJECTED
     /// at construction, not constructed here.
     ///
@@ -924,6 +928,7 @@ impl AgentLoop {
             sink,
             todo_store,
             mcp,
+            client_identity: None,
             open_requester,
             subagent,
             sudo,
@@ -945,6 +950,15 @@ impl AgentLoop {
             last_context_tokens: 0,
             cost_acc: 0.0,
         }
+    }
+
+    /// Set the client identity before the loop starts so the initial manager
+    /// and the manager rebuilt by `set_desktop_config` present the same value.
+    pub(crate) fn set_client_identity(&mut self, identity: Option<ClientIdentity>) {
+        self.client_identity = identity.clone();
+        let manager = Arc::get_mut(&mut self.mcp)
+            .expect("client identity is set before the loop shares its MCP manager");
+        manager.set_client_identity(identity);
     }
 
     /// Seed the session's cost accumulator with the figure already stored for
@@ -1013,7 +1027,8 @@ impl AgentLoop {
                 // silently dropped here and the `auth` action would open
                 // nothing. Read from the field, NOT from `crate::open`: this
                 // module moves into the crate in S5b.
-                .with_open_requester(self.open_requester.clone()),
+                .with_open_requester(self.open_requester.clone())
+                .with_optional_client_identity(self.client_identity.clone()),
             );
         }
     }

@@ -378,6 +378,11 @@ pub struct StartEnv {
     /// `None` preserves old-envelope behavior and narrowed tenants.
     #[serde(default)]
     pub execution_cwd: Option<String>,
+    /// The client identity presented by OAuth registration and MCP handshakes.
+    /// `None` preserves the engine's existing `archimedes` default for old
+    /// envelopes and for consumers that do not override the identity.
+    #[serde(default)]
+    pub client_identity: Option<archimedes_codes_harness_core::ClientIdentity>,
 }
 
 // ── `DesktopConfig` ─────────────────────────────────────────────────────────────
@@ -518,6 +523,7 @@ impl StartEnv {
             // the explicit line in `subagent_flow.rs`.
             host_tools: Vec::new(),
             execution_cwd: None,
+            client_identity: None,
         }
     }
 
@@ -534,6 +540,16 @@ impl StartEnv {
         tools: Vec<archimedes_codes_harness_core::provider_types::ToolSpec>,
     ) -> Self {
         self.host_tools = tools;
+        self
+    }
+
+    /// Attach the client identity used by OAuth registration and MCP
+    /// handshakes without widening the positional `from_parts` constructor.
+    pub fn with_client_identity(
+        mut self,
+        identity: impl Into<Option<archimedes_codes_harness_core::ClientIdentity>>,
+    ) -> Self {
+        self.client_identity = identity.into();
         self
     }
 

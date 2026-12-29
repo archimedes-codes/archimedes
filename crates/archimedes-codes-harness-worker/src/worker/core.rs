@@ -369,6 +369,7 @@ pub fn default_build_loop(
             open_requester: open_requester.clone(),
         });
         loop_.set_identity_cwd(std::path::PathBuf::from(&env.cwd));
+        loop_.set_client_identity(env.client_identity.clone());
         let render_req: Arc<dyn archimedes_codes_harness_web::RenderRequester> =
             Arc::new(IpcRenderRequester::new(
                 env.session_id.clone(),

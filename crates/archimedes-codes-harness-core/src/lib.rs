@@ -14,6 +14,7 @@
 //!   (`harness::ask`, `todo`)
 
 pub mod catalog;
+pub mod client_identity;
 pub mod clock;
 pub mod config_types;
 pub mod core_tool;
@@ -45,6 +46,7 @@ pub mod test_support;
 #[cfg(test)]
 mod source_lints;
 
+pub use client_identity::ClientIdentity;
 pub use core_tool::{
     AllowAllGate, CoreToolEntry, CoreToolExecutor, CoreToolRegistry, DetachedHostTool, GateVerdict,
     ScriptAccess, ToolContext, ToolGate,

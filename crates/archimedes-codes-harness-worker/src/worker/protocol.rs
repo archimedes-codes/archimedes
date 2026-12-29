@@ -783,6 +783,10 @@ mod tests {
                 }),
             }],
             execution_cwd: Some("/tmp/execution".to_string()),
+            client_identity: Some(archimedes_codes_harness_core::ClientIdentity {
+                name: "worker-test-client".to_string(),
+                version: "1.2.3".to_string(),
+            }),
         }))
     }
 
@@ -2607,6 +2611,33 @@ mod tests {
                     "and a nested Schema key is not mangled on the way"
                 );
             }
+            other => panic!("expected `Start`, got {other:?}"),
+        }
+    }
+
+    /// The client identity uses camelCase on the wire and remains optional for
+    /// envelopes produced before this field existed.
+    #[test]
+    fn the_start_env_carries_client_identity_as_client_identity() {
+        let identity = archimedes_codes_harness_core::ClientIdentity {
+            name: "worker-test-client".to_string(),
+            version: "1.2.3".to_string(),
+        };
+        let env = test_env().with_client_identity(identity.clone());
+        let line = encode_inbound(&Inbound::from(&env));
+        assert!(
+            line.contains(r#""clientIdentity":{"name":"worker-test-client","version":"1.2.3"}"#),
+            "the identity rides the wire as camelCase `clientIdentity`: {line}"
+        );
+        match decode_inbound(&line).expect("the `start` decodes") {
+            Inbound::Start(decoded) => assert_eq!(decoded.client_identity, Some(identity)),
+            other => panic!("expected `Start`, got {other:?}"),
+        }
+
+        let old = drop_json_key(&line, "clientIdentity");
+        assert_ne!(old, line, "the key was actually removed");
+        match decode_inbound(&old).expect("a `start` without the key decodes") {
+            Inbound::Start(decoded) => assert_eq!(decoded.client_identity, None),
             other => panic!("expected `Start`, got {other:?}"),
         }
     }
