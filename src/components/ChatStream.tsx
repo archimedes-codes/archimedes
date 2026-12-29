@@ -980,7 +980,7 @@ export default function ChatStream() {
         compacting={compacting}
         spinnerStyle={spinnerStyle}
         quip={quip}
-        className="shrink-0 flex-none px-6 pb-4 pt-3"
+        variant="floating"
       />
 
       {error && <IpcErrorLine error={error} className="mb-2 px-3" />}

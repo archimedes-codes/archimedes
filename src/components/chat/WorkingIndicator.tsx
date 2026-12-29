@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { BrailleLoader } from "../ui/braille-loader";
 import type { BrailleLoaderVariant } from "../../lib/braille-loader";
 import { cn } from "../lib/utils";
@@ -5,76 +6,23 @@ import { cn } from "../lib/utils";
 /**
  * The working indicator: the braille spinner + the rotating quip, the
  * `Compacting` line while a compaction runs, or the waiting line while
- * `blocked`. It renders as ONE ITEM of the composer's bottom row — the left
- * end of the line that carries the `+` and Send buttons — so the composer's
- * bottom edge is a single strip of "what is happening" plus "what you can do".
+ * `blocked`.
  *
- * It used to be a bar of its own parked ABOVE the composer box, pulled down
- * onto it with `-mb-2` so the two read as one surface. Inside the row, that
- * hug and the separate line both go away; what replaces them is a constraint
- * the bar never had — **the text must be the thing that gives, never the
- * buttons.** A quip runs to ~60 characters (`lib/spin-quips.ts`), and in a flex
- * row an unshrinkable text child grows the line and squeezes two 24–28px hit
- * targets. Hence three coupled classes, and the row's own `shrink-0` on the
- * button wrapper (`ComposerRow.tsx`):
- *   - a `min-w` FLOOR HERE (`MIN_INDICATOR_WIDTH_CLASS`, see below) — the box
- *     has to be able to shrink, or a long quip pushes the buttons off the row,
- *     but it must not shrink PAST THE SPINNER;
- *   - `min-w-0` + `truncate` on the `<p>` — `truncate` supplies
- *     `overflow: hidden`, which is what zeroes a flex item's content-based
- *     automatic minimum; `min-w-0` states the intent instead of leaning on
- *     that side effect;
- *   - the spinner is `shrink-0`, because a braille loader that squashes to
- *     three dots is not a spinner any more.
+ * It supports two presentation variants:
+ *   - `"floating"` (default on the main transcript panes — `ChatStream`,
+ *     `ChatWorkspace`, `ScratchpadWorkspace`, `TaskAssistantSidecar`): a
+ *     content-sized, semi-transparent pill (`rounded-full bg-popover/85
+ *     backdrop-blur-md`) anchored at bottom-center over the transcript so
+ *     scrolled messages flow all the way to the bottom edge without a
+ *     full-width solid cut line. Animates in and out with the M3 floating
+ *     pill motion tokens, freezing its last snapshot during exit so the text
+ *     does not vanish mid-fade.
+ *   - `"inline"` (used inside `SubagentComposer`'s bottom toolbar row): shares
+ *     a flex line with action buttons, so `MIN_INDICATOR_WIDTH_CLASS` +
+ *     `min-w-0 truncate` on `<p>` keep the spinner intact while the text gives.
  *
- * THE FLOOR REPLACES A BARE `min-w-0`, AND THE DIFFERENCE IS THE BUG. A bare
- * `min-w-0` lets this box shrink toward ZERO while the `shrink-0` spinner
- * inside it holds its intrinsic ~50px, and this box never clipped — so past
- * the crossover the spinner painted OVER the `+` button, and the quip
- * truncating to nothing could not prevent it, because the spinner ALONE no
- * longer fit. That crossover is not exotic: at the app's DEFAULT 800px window
- * (`tauri.conf.json`) with the left pane open (260px) and the side pane at
- * 400px, the composer island's content box is ~108px, `+` and Send plus their
- * gaps take ~68px, and the indicator is left ~40px — under the ~50px spinner.
- * So the box now refuses to go below `MIN_INDICATOR_WIDTH_PX`, and the row
- * WRAPS (`ComposerRow.tsx`): below the crossover the indicator drops to a line
- * of its own ABOVE the buttons instead of overprinting them. `flex-wrap` is
- * what turns the floor into a fallback rather than a new overflow.
- *
- * WRAPPING BELONGS ON THE ROW AND NOT HERE, and putting it on both halves the
- * fix. A wrapping flex container breaks a line on each item's HYPOTHETICAL main
- * size — the quip's content width, ~420px for 60 characters — which never fits
- * beside the spinner, so the `<p>` would drop to a second line and the `truncate`
- * above would never run AT ALL. That is strictly worse than the overlap it
- * replaced: a taller island, height that jumps as quips rotate, and no ellipsis
- * ever. So this box stays a single non-wrapping line where the text is free to
- * shrink, and the break happens one level up, between the indicator and the
- * buttons.
- *
- * THE FLOOR IS ALSO WHAT MAKES THE ROW'S WRAP FIRE AT THE RIGHT MOMENT. Line
- * breaking measures a flex item's HYPOTHETICAL main size, and on `flex-1`
- * (basis 0%) that is the item's MINIMUM, not its content: with the old bare
- * `min-w-0` the indicator measured 0px, so the row had room for `0 + buttons`
- * and would have wrapped never, floor or no floor. At 56px the row wraps exactly
- * when the spinner stops fitting — the two halves of this fix are one mechanism.
- *
- * `overflow-hidden` on this box was the other candidate and is rejected: it
- * hides the collision by cutting the spinner mid-glyph, which is the exact
- * failure the `shrink-0` above exists to prevent.
- *
- * THE TEXT IS `foreground`, NOT the `foreground-subtle` it used to be, and the
- * reason is the move itself: the row's background changed from the chat plane
- * (`--color-chat`, `#232323` under default dark) to the composer fill
- * (`--color-input`, `#2b2b2b`), and on the lighter fill subtle text measures
- * **4.46:1** where it measured 4.76:1 on the chat plane — i.e. it crosses
- * WCAG's 4.5:1 small-text floor, on the one line the user reads while the
- * agent works. `foreground` is 9.55:1 there. The spinner already landed on
- * `foreground`, by inheriting the composer island's ink.
- *
- * Props-only: `quip` comes from `useSpinQuip`, which stays in `ChatStream`
- * (it is called unconditionally, alongside the other cue hooks, and this
- * component renders `null` most of the time — a hook in a conditionally-rendered
- * child would change hook count with the working state).
+ * Props-only: `quip` comes from `useSpinQuip`, which stays in the parent
+ * (called unconditionally alongside the other cue hooks).
  */
 /**
  * The narrow-row floor: the widest spinner the settings offer must stay fully
@@ -90,16 +38,80 @@ export const MIN_INDICATOR_WIDTH_PX = 56;
 /**
  * `MIN_INDICATOR_WIDTH_PX` as a CLASS, spelled as a LITERAL and not
  * interpolated from the number: Tailwind v4 finds utilities by scanning SOURCE
- * TEXT for candidate names, so a class assembled at runtime — interpolating the
- * px value into the string — produces a name the scanner never sees and never
- * emits. The floor would then do nothing in the browser while every jsdom
- * assertion still passed, because jsdom reads `className` and not the
- * stylesheet: the overlap this change exists to remove, back again and silent.
- * `min-w-14` is the spacing-scale step that equals 56px (14 × 0.25rem) — a real
- * utility, not an arbitrary value. `ChatStream.test.tsx` pins class-to-constant
- * (14 × 4 = 56) so the two spellings cannot drift apart.
+ * TEXT for candidate names, so a class assembled at runtime produces a name
+ * the scanner never sees and never emits.
  */
 export const MIN_INDICATOR_WIDTH_CLASS = "min-w-14";
+
+/** Duration (ms) kept in sync with `--m3-dur-fast-effects` (150ms) so the
+ *  floating pill finishes its exit animation before unmounting. */
+export const FLOATING_EXIT_MS = 160;
+
+type IndicatorSnapshot =
+  | { kind: "blocked" }
+  | { kind: "compacting" }
+  | { kind: "working"; spinnerStyle: BrailleLoaderVariant; quip: string };
+
+function buildSnapshot(
+  agentState: "working" | "idle" | "blocked" | undefined,
+  workingOrInTurn: boolean,
+  compacting: string | undefined,
+  spinnerStyle: BrailleLoaderVariant,
+  quip: string,
+): IndicatorSnapshot | null {
+  if (agentState === "blocked") return { kind: "blocked" };
+  if (compacting !== undefined) return { kind: "compacting" };
+  if (workingOrInTurn) return { kind: "working", spinnerStyle, quip };
+  return null;
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function renderIndicatorContent(snapshot: IndicatorSnapshot) {
+  if (snapshot.kind === "blocked") {
+    return (
+      <p className="min-w-0 truncate text-ui-sm text-foreground">
+        Waiting for your input…
+      </p>
+    );
+  }
+  if (snapshot.kind === "compacting") {
+    return (
+      <>
+        <BrailleLoader
+          variant="pulse"
+          speed="normal"
+          fontSize={14}
+          label="Compacting"
+          className="shrink-0"
+        />
+        <p className="min-w-0 truncate text-ui-sm text-foreground">
+          Compacting
+        </p>
+      </>
+    );
+  }
+  return (
+    <>
+      <BrailleLoader
+        variant={snapshot.spinnerStyle}
+        speed="normal"
+        fontSize={14}
+        label="Agent working"
+        className="shrink-0"
+      />
+      <p className="min-w-0 truncate text-ui-sm text-foreground">
+        {snapshot.quip}
+      </p>
+    </>
+  );
+}
 
 export function WorkingIndicator({
   agentState,
@@ -107,6 +119,7 @@ export function WorkingIndicator({
   compacting,
   spinnerStyle,
   quip,
+  variant = "inline",
   className,
 }: {
   agentState: "working" | "idle" | "blocked" | undefined;
@@ -115,22 +128,86 @@ export function WorkingIndicator({
   compacting?: string;
   spinnerStyle: BrailleLoaderVariant;
   quip: string;
+  /** `"floating"` renders a content-sized translucent pill anchored at bottom-center; `"inline"` renders a flex item for composer rows. */
+  variant?: "inline" | "floating";
   className?: string;
 }) {
-  // The render gate. It appears while the agent works or waits for input; the
-  // message stream scrolls above it, unchanged by any of this. `blocked` takes
-  // precedence over `working` (a blocked agent that is also mid-turn shows the
-  // waiting line, NOT the braille loader — both would render otherwise).
-  //
-  // THE GATE WIDENS FOR `compacting`: an IDLE compaction (the `/compact`
-  // command, ADR 0045) emits no `turn_start`/`agent_settled`, so neither
-  // `agentState === "blocked"` nor `workingOrInTurn` holds — without this term
-  // the branch below could never render.
-  if (
-    !(agentState === "blocked" || compacting !== undefined || workingOrInTurn)
-  ) {
+  const activeSnapshot = buildSnapshot(
+    agentState,
+    workingOrInTurn,
+    compacting,
+    spinnerStyle,
+    quip,
+  );
+  const isActive = activeSnapshot !== null;
+
+  // Keep the last visible snapshot mounted briefly during exit so the floating
+  // pill can animate out cleanly instead of snapping away or flashing out for
+  // a frame between active -> inactive and the effect firing.
+  const [prevActiveSnapshot, setPrevActiveSnapshot] =
+    useState<IndicatorSnapshot | null>(activeSnapshot);
+  const [exitingSnapshot, setExitingSnapshot] =
+    useState<IndicatorSnapshot | null>(null);
+
+  if (activeSnapshot !== null) {
+    if (
+      prevActiveSnapshot === null ||
+      prevActiveSnapshot.kind !== activeSnapshot.kind ||
+      (activeSnapshot.kind === "working" &&
+        prevActiveSnapshot.kind === "working" &&
+        (prevActiveSnapshot.quip !== activeSnapshot.quip ||
+          prevActiveSnapshot.spinnerStyle !== activeSnapshot.spinnerStyle))
+    ) {
+      setPrevActiveSnapshot(activeSnapshot);
+    }
+    if (exitingSnapshot !== null) {
+      setExitingSnapshot(null);
+    }
+  } else if (prevActiveSnapshot !== null) {
+    if (variant === "floating" && !prefersReducedMotion()) {
+      setExitingSnapshot(prevActiveSnapshot);
+    }
+    setPrevActiveSnapshot(null);
+  }
+
+  useEffect(() => {
+    if (exitingSnapshot === null) return;
+    const timer = window.setTimeout(() => {
+      setExitingSnapshot(null);
+    }, FLOATING_EXIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [exitingSnapshot]);
+
+  const renderedSnapshot =
+    activeSnapshot ?? (variant === "floating" ? exitingSnapshot : null);
+  if (!renderedSnapshot) {
     return null;
   }
+
+  if (variant === "floating") {
+    const isExiting = !isActive;
+    return (
+      <div
+        className={cn(
+          "pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-4",
+          className,
+        )}
+      >
+        <div
+          data-testid="working-indicator"
+          data-state={isExiting ? "exiting" : "open"}
+          className={cn(
+            "flex w-fit max-w-full items-center gap-2 rounded-full border border-m3-outline-variant/70 bg-popover/85 px-3.5 py-1.5 shadow-sm backdrop-blur-md",
+            MIN_INDICATOR_WIDTH_CLASS,
+            isExiting ? "m3-floating-pill-exit" : "m3-floating-pill-enter",
+          )}
+        >
+          {renderIndicatorContent(renderedSnapshot)}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       className={cn(
@@ -140,41 +217,7 @@ export function WorkingIndicator({
       )}
       data-testid="working-indicator"
     >
-      {agentState === "blocked" ? (
-        <p className="min-w-0 truncate text-ui-sm text-foreground">
-          Waiting for your input…
-        </p>
-      ) : compacting !== undefined ? (
-        // One label for all three reasons (`manual` / `threshold` / `overflow`)
-        // is the product decision: what the user needs to know is that the
-        // context is being rewritten, not why. The variant is an OVERRIDE —
-        // `pulse`, not the settings' `spinnerStyle`: this wait is a different
-        // kind of work, and the quip is deliberately absent (the quips are
-        // about the agent thinking, which it is not).
-        <>
-          <BrailleLoader
-            variant="pulse"
-            speed="normal"
-            fontSize={14}
-            label="Compacting"
-            className="shrink-0"
-          />
-          <p className="min-w-0 truncate text-ui-sm text-foreground">
-            Compacting
-          </p>
-        </>
-      ) : (
-        <>
-          <BrailleLoader
-            variant={spinnerStyle}
-            speed="normal"
-            fontSize={14}
-            label="Agent working"
-            className="shrink-0"
-          />
-          <p className="min-w-0 truncate text-ui-sm text-foreground">{quip}</p>
-        </>
-      )}
+      {renderIndicatorContent(renderedSnapshot)}
     </div>
   );
 }

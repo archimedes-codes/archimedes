@@ -116,12 +116,6 @@ impl SessionManager {
                 error: "external ACP harnesses are not supported in Task Assistant sessions"
                     .to_string(),
             })?;
-        self.assert_not_scratchpad_session(session_id)
-            .await
-            .map_err(|_| SessionError::Command {
-                error: "external ACP harnesses are not supported in Scratchpad sessions"
-                    .to_string(),
-            })?;
         Ok(())
     }
 
@@ -183,6 +177,7 @@ impl SessionManager {
     pub(super) async fn try_start_external_session(
         &self,
         cwd: &Path,
+        skip_upsert_space: bool,
         sink: &Arc<dyn EventSink>,
     ) -> Result<Option<SessionInfo>, SessionError> {
         let settings = load_settings(&self.config_dir);
@@ -237,7 +232,7 @@ impl SessionManager {
             cost_usd: None,
             is_subagent: false,
         };
-        self.record_session(&info, false);
+        self.record_session(&info, skip_upsert_space);
         if let Some(db) = &self.driver.db {
             let _ = db.set_session_harness(
                 &session_id,

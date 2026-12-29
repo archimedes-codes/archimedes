@@ -634,7 +634,7 @@ export default function ScratchpadWorkspace({
             compacting={compacting}
             spinnerStyle={spinnerStyle}
             quip={quip}
-            className="relative z-10 shrink-0 flex-none px-6 pb-4 pt-3"
+            variant="floating"
           />
         </main>
 
@@ -668,6 +668,7 @@ export default function ScratchpadWorkspace({
           sessionId={sessionId}
           configOptionsOverride={scratchpadSession?.configOptions ?? null}
           onSetConfigOption={activeSpacePath ? handleSetConfigOption : undefined}
+          allowExternalHarnesses={true}
         />
       </div>
       <SidePane

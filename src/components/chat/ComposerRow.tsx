@@ -65,6 +65,7 @@ export default function ComposerRow({
   sessionId,
   configOptionsOverride,
   onSetConfigOption,
+  allowExternalHarnesses,
 }: {
   composerRef: RefObject<HTMLTextAreaElement | null>;
   draft: string;
@@ -130,6 +131,8 @@ export default function ComposerRow({
   configOptionsOverride?: SessionConfigOption[] | null;
   /** Optional config setter for surfaces that own their own session lifecycle. */
   onSetConfigOption?: (optionId: string, value: string) => Promise<void>;
+  /** Whether enabled external ACP harness models may be selected in this composer. */
+  allowExternalHarnesses?: boolean;
 }) {
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const { handleHistoryKeyDown, resetHistory } = usePromptHistory({
@@ -366,6 +369,7 @@ export default function ComposerRow({
           sessionId={sessionId}
           configOptionsOverride={configOptionsOverride}
           onSetConfigOption={onSetConfigOption}
+          allowExternalHarnesses={allowExternalHarnesses}
         />
         <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5">
           {/* Mention triggers for Skills (`$`) and Agents (`@`) — open the same

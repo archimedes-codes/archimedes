@@ -2089,7 +2089,7 @@ impl SessionManager {
         let cwd = std::fs::canonicalize(&cwd).map_err(|_| SessionError::FolderMissing {
             path: cwd.display().to_string(),
         })?;
-        if let Some(info) = self.try_start_external_session(&cwd, sink).await? {
+        if let Some(info) = self.try_start_external_session(&cwd, false, sink).await? {
             return Ok(info);
         }
         self.start_native_session(cwd, sink).await

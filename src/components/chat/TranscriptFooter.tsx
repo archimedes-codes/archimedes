@@ -28,6 +28,39 @@ export function transcriptFooterIsEmpty(props: TranscriptFooterProps): boolean {
   );
 }
 
+export interface TranscriptFooterContext extends TranscriptFooterProps {
+  indicatorVisible: boolean;
+}
+
+export function VirtuosoFooterWrapper({
+  context,
+}: {
+  context?: TranscriptFooterContext;
+}) {
+  if (!context) return null;
+  const isEmpty = transcriptFooterIsEmpty(context);
+  const bottomPad = context.indicatorVisible ? "pb-14" : "pb-4";
+  return (
+    <div
+      className={
+        isEmpty
+          ? `px-4 ${bottomPad}`
+          : `px-4 ${bottomPad} pt-3 flex flex-col gap-3`
+      }
+    >
+      <TranscriptFooter
+        activeSessionId={context.activeSessionId}
+        prompts={context.prompts}
+        stackedAskRequests={context.stackedAskRequests}
+        childGates={context.childGates}
+        turnDiffs={context.turnDiffs}
+        stopReason={context.stopReason}
+        inTurn={context.inTurn}
+      />
+    </div>
+  );
+}
+
 export default function TranscriptFooter({
   activeSessionId,
   prompts,
