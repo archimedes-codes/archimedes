@@ -453,4 +453,26 @@ mod tests {
 
         let _ = env.sm.close_session(&first.session_id).await;
     }
+
+    #[tokio::test]
+    async fn clear_scratchpad_session_closes_live_worker_promptly_without_hitting_exit_timeout() {
+        let env = chat_env();
+
+        let live = chat_ensure_scratchpad_session_inner(&env.sm, &env.sink)
+            .await
+            .expect("ensure live chat scratchpad");
+
+        let started = std::time::Instant::now();
+        env.sm
+            .clear_scratchpad_session(&live.session_id)
+            .await
+            .expect("clear live scratchpad");
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "clear_scratchpad_session took {elapsed:?} — it must close the live worker BEFORE awaiting handle.exited()"
+        );
+        assert!(env.db.session(&live.session_id).unwrap().is_none());
+    }
 }

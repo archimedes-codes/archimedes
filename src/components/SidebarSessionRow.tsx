@@ -9,7 +9,7 @@ import type { SessionStatus } from "../hooks/useSessionStatus";
 import type { TaskBadge } from "../lib/tauri";
 import { cn } from "./lib/utils";
 import { SessionListRow } from "./SessionListRow";
-import { SessionStatusMark } from "./SessionStatusMark";
+import { SidebarTrafficLight } from "./SidebarTrafficLight";
 import {
   ROW_HOVER_ACTION,
   SESSION_ROW_ACTION_ROW,
@@ -36,9 +36,10 @@ export interface SidebarSessionRowProps {
  * Chat).
  *
  * Follows the Spaces visual contract: no leading dot so titles align to the
- * rail, the status glyph (`running` spinner / `waiting` `?`) sits in the RIGHT
- * slot in place of the timestamp, idle rows show their relative recency stamp,
- * and hover reveals Stop (when live) + Archive.
+ * rail, the traffic-light dot (`running` green / `waiting` blue) sits in the
+ * RIGHT slot in place of the timestamp, and idle rows keep their relative
+ * recency stamp beside one muted dot in a single trailing cluster. Hover
+ * reveals Stop (when live) + Archive.
  */
 export function SidebarSessionRow({
   title,
@@ -94,25 +95,41 @@ export function SidebarSessionRow({
       </>
     ) : undefined;
 
+  const idle = status === "live" || status === "stored";
   const state =
     status === "running" || status === "waiting" ? (
-      <SessionStatusMark
-        status={status}
-        active={active}
-        size={16}
-        dotSize={8}
+      <SidebarTrafficLight
+        indicator={status === "running" ? "working" : "attention"}
       />
+    ) : idle ? (
+      <span className="flex shrink-0 items-center gap-1.5 group-hover:hidden">
+        <SidebarTrafficLight indicator="idle" />
+        {time !== null ? (
+          <span
+            className={cn(
+              "text-ui-sm font-normal",
+              active
+                ? "text-m3-on-secondary-container/80"
+                : "text-foreground-subtle",
+            )}
+          >
+            {time}
+          </span>
+        ) : (
+          <span className="size-4" />
+        )}
+      </span>
     ) : null;
 
   return (
     <SessionListRow
       title={title}
       active={active}
-      time={time}
       onOpen={onOpen}
+      state={state}
+      time={idle ? time : null}
       drag={drag}
       dropEdge={dropEdge}
-      state={state}
       badge={badge}
       actions={actions}
     />

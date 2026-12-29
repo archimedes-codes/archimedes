@@ -282,6 +282,11 @@ export {
 export {
   readClipboardImage,
   readFileBytes,
+  inspectAttachedFile,
+} from "./tauri/commands/files";
+export type {
+  AttachedFileInfo,
+  AttachedFileKind,
 } from "./tauri/commands/files";
 
 export {
@@ -580,6 +585,9 @@ export {
   changeSessionExecutionDirectory,
   getSessionExecutionDirectory,
 } from "./tauri/commands/executionDirectory";
+
+export { createSessionWorktree } from "./tauri/commands/worktree";
+export type { SessionWorktreeResult } from "./tauri/commands/worktree";
 
 export type {
   SessionHandoffMode,

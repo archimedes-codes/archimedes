@@ -41,10 +41,10 @@
 815	crates/archimedes-codes-harness-worker/src/fixtures/worker.rs
 814	src-tauri/src/storage/db/mod.rs
 808	crates/archimedes-codes-harness-worker/src/harness/loop.rs
+799	src/App.tsx
 792	src-tauri/src/storage/db/space_sync.rs
 789	crates/archimedes-codes-harness-core/src/provider_auth/budget.rs
 788	crates/archimedes-codes-harness-core/src/provider_auth/gcloud.rs
-788	src/App.tsx
 769	src-tauri/src/config/settings_types.rs
 767	src-tauri/src/storage/db/workflow_v2.rs
 765	src/components/workflows/WorkflowsCanvas.tsx
@@ -58,7 +58,7 @@
 733	src-tauri/src/commands/update.rs
 730	src-tauri/src/lever/remote/server.rs
 725	src/store/taskLaunch.ts
-723	src-tauri/src/lib.rs
+724	src-tauri/src/lib.rs
 721	src-tauri/src/agent/session/chat_session.rs
 719	crates/archimedes-codes-harness-web/src/providers/duckduckgo.rs
 719	src-tauri/src/lever/remote/controller.rs

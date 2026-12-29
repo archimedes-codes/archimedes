@@ -41,7 +41,7 @@ const entry = (over: Partial<SubagentEntry>): SubagentEntry => ({
  * attribute exists.
  */
 function expandCard() {
-  fireEvent.click(screen.getByTestId("tool-call-toggle"));
+  fireEvent.click(screen.getAllByTestId("tool-call-toggle")[0]);
 }
 
 beforeEach(() => {
@@ -251,17 +251,15 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
     );
     expandCard();
 
-    // Only Task 3 from this tool call must be displayed, and ONCE: the collapsed
-    // header no longer echoes the task prompt — its summary is the child's
-    // aggregate (`coder · <clock>`, pinned in
-    // `SubagentDelegatingCard.headerSummary.test.tsx`) — so the directory row is
-    // the only node carrying the task text.
-    expect(screen.getAllByText("Task 3: ClaimHeaderAutoDao registration")).toHaveLength(1);
+    // Only Task 3's subagent (sub3) is wired to this tool call — clicking its
+    // transcript link selects sub3, and neither previous task's text appears.
     expect(screen.queryByText("Task 1: UserPartyRestrictionDao fix")).toBeNull();
     expect(screen.queryByText("Task 2: SqlLikeEscaper utility")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open coder transcript" }));
+    expect(useSubagentSelection.getState().selectedSessionId).toBe("sub3");
   });
 
-  it("renders model, thinking level, and tokens/stats in the metadata line (no redundant 'running' text)", () => {
+  it("renders model:reasoning, context %, and current tool in the header chips (no redundant 'running' text)", () => {
     useSubagents.getState().addSession(
       entry({
         sessionId: "sub1",
@@ -298,12 +296,9 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
     );
     expandCard();
 
-    // Shows model and formatted thinking indicator
-    expect(screen.getByText("claude-3-7-sonnet")).toBeTruthy();
-    expect(screen.getByText("◕ high")).toBeTruthy();
-    // Shows context percentage / tokens
-    expect(screen.getByText("15.4k tok (8%)")).toBeTruthy();
-    // Does NOT render "running" chip text
+    expect(screen.getByText("claude-3-7-sonnet:high")).toBeTruthy();
+    expect(screen.getByText("8%")).toBeTruthy();
+    expect(screen.getByText("read")).toBeTruthy();
     expect(screen.queryByText("running")).toBeNull();
   });
 
@@ -332,10 +327,9 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
-    expandCard();
 
-    // Shows 30k tokens with calculated 3% context window for Gemini (1M context) and cost
-    expect(screen.getByText("30k tok (3%)")).toBeTruthy();
+    // Shows calculated 3% context window for Gemini (1M context) and cost in the header chips
+    expect(screen.getByText("3%")).toBeTruthy();
     expect(screen.getByText("$0.04")).toBeTruthy();
   });
 
@@ -379,11 +373,9 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
         sessionId="main1"
       />,
     );
-    expandCard();
     // 250k of 1M = 25%.
-    expect(screen.getByText("250k tok (25%)")).toBeTruthy();
-    // The old table would have said 64k → 391%; the clamp and the raw number
-    // are both wrong, so assert the ABSENCE of the name-table answer.
+    expect(screen.getByText("25%")).toBeTruthy();
+    // The old table would have said 64k → 391%; assert the ABSENCE of the name-table answer.
     expect(screen.queryByText(/391%/)).toBeNull();
   });
 
@@ -589,7 +581,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
     expect(screen.getByText("Done")).toBeTruthy();
   });
 
-  it("keeps the subagent final response minimized by default and expands formatted markdown on click", () => {
+  it("renders the subagent final response directly as a regular chat message bubble", () => {
     useSubagents.getState().addSession(
       entry({
         sessionId: "sub-msg",
@@ -616,22 +608,19 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
     );
     expandCard();
 
-    const toggle = screen.getByTestId("subagent-response-toggle");
-    expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(toggle.textContent).toContain("Response");
-    expect(toggle.textContent).toContain("Findings");
-    expect(screen.queryByTestId("subagent-final-message")).toBeNull();
+    expect(screen.queryByTestId("subagent-response-toggle")).toBeNull();
     expect(screen.queryByText("Done")).toBeNull();
-
-    fireEvent.click(toggle);
-    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     const body = screen.getByTestId("subagent-final-message");
+    expect(body.className).toContain("rounded-[20px]");
+    expect(body.className).toContain("bg-composer");
+    expect(body.className).toContain("px-4");
+    expect(body.className).toContain("py-2.5");
     expect(body.querySelector("h2")?.textContent).toBe("Findings");
     expect(body.querySelector("strong")?.textContent).toBe("AGENTS.md");
     expect(body.textContent).toContain("has 414 lines (28,057 bytes).");
   });
 
-  it("renders bottom-left Copy + relative timestamp (with hover date/time) OUTSIDE the subagent bubble", async () => {
+  it("renders bottom-left Copy + relative timestamp below the bubble-free subagent row", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
@@ -664,10 +653,9 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
     );
     expandCard();
 
-    const bubble = screen.getByTestId("subagent-card-bubble");
     const actions = screen.getByTestId("message-actions");
-    // Action bar sits OUTSIDE the bg-composer bubble, aligned with its inner padding.
-    expect(bubble.contains(actions)).toBe(false);
+    expect(screen.queryByTestId("subagent-card-bubble")).toBeNull();
+    expect(actions.parentElement?.querySelector('[data-testid="subagent-card-bubble"]')).toBeNull();
     const actionTokens = actions.className.split(/\s+/);
     expect(actionTokens).toContain("self-start");
     expect(actionTokens).toContain("pl-3");
@@ -675,6 +663,8 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
     const timestamp = screen.getByTestId("message-timestamp");
     expect(timestamp.textContent).toBe(relativeTimeFromInstant(sentAt));
     expect(timestamp.getAttribute("title")).toBe(absoluteTimeFromInstant(sentAt));
+    const openTranscript = screen.getByRole("button", { name: "Open explore transcript" });
+    expect(actions.contains(openTranscript)).toBe(true);
 
     fireEvent.click(screen.getByTestId("copy-response"));
     await act(async () => {
@@ -703,18 +693,8 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
       />,
     );
     expandCard();
-    // SCOPED to the directory row's name span (`text-foreground`), because the
-    // collapsed header prints this child's name as segment 1 of its aggregate.
-    // Within this test's synchronous body the card's `now` is the
-    // `useState(() => Date.now())` taken at mount, stamped AFTER `addSession`
-    // wrote `startedAt`, so `now - startedAt` is sub-millisecond: the header's
-    // summary span reads `"coder · <0.1s>"` (or bare `"coder"` when the span is
-    // exactly 0 and the `> 0` guard skips the segment). CSS class tokens are
-    // EXACT, so `span.text-foreground` matches the row's name span and never the
-    // header's `text-foreground-subtlest` summary span — the pin resolves to one
-    // node in either case. The subject is unchanged: the row is there.
     expect(
-      screen.getByText("coder", { selector: "span.text-foreground" }),
+      screen.getByRole("button", { name: "Open coder transcript" }),
     ).toBeTruthy();
 
     act(() => {
@@ -729,13 +709,13 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
       />,
     );
     expect(
-      screen.getByText("coder", { selector: "span.text-foreground" }),
+      screen.getByRole("button", { name: "Open coder transcript" }),
     ).toBeTruthy();
 
     // Still collapsible manually via the header toggle.
     fireEvent.click(screen.getAllByRole("button")[0]);
     expect(
-      screen.queryByText("coder", { selector: "span.text-foreground" }),
+      screen.queryByRole("button", { name: "Open coder transcript" }),
     ).toBeNull();
   });
 
@@ -758,29 +738,13 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
     );
     expandCard();
 
-    // THE PIN THIS CHANGE SCOPES, and it stays a single-node `getByText` whose
-    // needle is the SAME string as segment 1 of the new aggregate. RTL matches a
-    // node whose DIRECT text children concatenate to the needle (`getNodeText`
-    // takes text-node children only), and the collapsed header's summary span
-    // reads either `"subagent · <0.1s>"` or bare `"subagent"` for this fixture —
-    // the card's `now` is the `useState(() => Date.now())` taken at mount, and
-    // `addSession` stamped `startedAt` before it, so `now - startedAt` is
-    // sub-millisecond and `formatDuration` answers `"<0.1s"`; a span of exactly 0
-    // is skipped by the `durationMs > 0` guard, leaving the bare name. A BARE
-    // `getByText("subagent")` therefore matches the summary span in the second
-    // case and the needle resolves to TWO nodes. Scoping to the directory row's
-    // own class is immune to both: CSS class tokens are exact, so
-    // `span.text-foreground` matches the row's name span and never the header's
-    // `text-foreground-subtlest` summary span. The subject — the literal default,
-    // never a blank segment — is unchanged. Pinned from the header's side in
-    // `SubagentDelegatingCard.headerSummary.test.tsx`.
+    expect(screen.getByText("subagent")).toBeTruthy();
     expect(
-      screen.getByText("subagent", { selector: "span.text-foreground" }),
+      screen.getByRole("button", { name: "Open subagent transcript" }),
     ).toBeTruthy();
-    expect(screen.getAllByText("Task 5: UserDao case normalization")).toHaveLength(1);
   });
 
-  it("reads live tool activity directly from subagent's session transcript in useSessions", () => {
+  it("renders live tool steps from the subagent's session transcript via WorkStepBody", () => {
     useSubagents.getState().addSession(
       entry({
         sessionId: "sub1",
@@ -800,6 +764,7 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
             title: "read",
             status: "pending",
             rawInput: { path: "src/UserDao.java" },
+            startedAt: Date.now() - 3000,
             at: Date.now() - 3000,
           },
         ],
@@ -816,12 +781,14 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
     );
     expandCard();
 
-    // Resolves tool call from useSessions messages
-    expect(screen.getByText("read: src/UserDao.java")).toBeTruthy();
-    expect(screen.getByText("· 3s")).toBeTruthy();
+    // Header shows tool + live duration; expanded Working-style flyout shows the ToolCallCard step.
+    expect(screen.getByText("read")).toBeTruthy();
+    expect(screen.getByText("3s")).toBeTruthy();
+    const steps = screen.getByTestId("delegating-recent-steps");
+    expect(steps.textContent).toContain("UserDao.java");
   });
 
-  it("reads thinking activity from subagent's session transcript in useSessions", () => {
+  it("renders thinking steps from the subagent's session transcript via WorkStepBody", () => {
     useSubagents.getState().addSession(
       entry({
         sessionId: "sub1",
@@ -854,37 +821,23 @@ describe("SubagentDelegatingCard (the subagent tool card with the nested list)",
     );
     expandCard();
 
-    expect(screen.getByText("[thinking] Checking UserDao implementation")).toBeTruthy();
+    const steps = screen.getByTestId("delegating-recent-steps");
+    expect(steps.textContent).toContain("Thinking");
   });
 });
 
 /**
  * D3 — the two row derivations must agree.
- *
- * Until this task the card built its rows TWICE: the `taskKeys.map` block and a
- * second `matchingStoreEntries.map` block with its own, DRIFTED copy of every
- * `??` chain. The second block only runs when the first produced no key at all,
- * which in practice means "the store entry carries no `task`" — so one child,
- * reached through the two derivations, rendered different numbers.
- *
- * These tests drive the SAME delegation (same child, same metrics, same tool
- * envelope) through both derivations and pin that the metadata line is now the
- * SAME string. The session ids are unique to this block: the file has no
- * `useSessions` reset, and the metadata line reads that store.
  */
 describe("SubagentDelegatingCard (D3: one row derivation, no drift)", () => {
   const METRICS = { inputTokens: 500, outputTokens: 400, cost: 0.02, durationMs: 5000 };
 
-  const metadataLine = () => {
-    if (document.querySelectorAll("div.font-mono.text-ui-xs").length === 0) {
-      const header = document.querySelector<HTMLButtonElement>("button");
-      if (header) fireEvent.click(header);
-    }
-    const lines = Array.from(
-      document.querySelectorAll("div.font-mono.text-ui-xs"),
-    ).map((n) => n.textContent);
-    expect(lines).toHaveLength(1);
-    return lines[0];
+  const headerLine = () => {
+    const header = screen.getByTestId("tool-call-toggle");
+    return Array.from(header.querySelectorAll("span.text-foreground-subtlest"))
+      .map((s) => s.textContent?.trim() ?? "")
+      .filter((t) => t !== "" && t !== "·")
+      .join("·");
   };
 
   const child = (over: Partial<SubagentEntry>) =>
@@ -937,8 +890,7 @@ describe("SubagentDelegatingCard (D3: one row derivation, no drift)", () => {
         sessionId="main1"
       />,
     );
-    expandCard();
-    expect(metadataLine()).toBe("protector/gemini-3.8-flash·700 tok (0.1%)·5s·$0.02");
+    expect(headerLine()).toBe("coder·gemini-3.8-flash·0.1%·$0.02·5s");
   });
 
   it("reads the same tokens when the row comes from the store entry alone", () => {
@@ -966,9 +918,8 @@ describe("SubagentDelegatingCard (D3: one row derivation, no drift)", () => {
         sessionId="main1"
       />,
     );
-    expandCard();
     // IDENTICAL to the envelope-driven row above — one derivation, one answer.
-    expect(metadataLine()).toBe("protector/gemini-3.8-flash·700 tok (0.1%)·5s·$0.02");
+    expect(headerLine()).toBe("coder·gemini-3.8-flash·0.1%·$0.02·5s");
   });
 
   it("still renders a row for a store entry that carries no task", () => {
@@ -1033,29 +984,13 @@ describe("SubagentDelegatingCard (the resolve-miss marker, issue #47)", () => {
       unmatchedAgentTooltip("reviewr"),
     );
     // ADDITIVE: the name is never replaced by the marker.
-    //
-    // Scoped to the directory row's name span: the COLLAPSED HEADER also prints
-    // this child's name as segment 1 of its aggregate, and that span carries
-    // `text-foreground-subtlest` while the row's carries `text-foreground` — CSS
-    // class tokens are exact, so the selector cannot match the header. It has to
-    // be scoped rather than bare because the header's summary span text for this
-    // fixture is `"reviewr · <0.1s"` OR bare `"reviewr"` (the card's `now` is
-    // taken at mount and `addSession` stamped `startedAt` before it, so the span
-    // is sub-millisecond), and a BARE needle would match it in the second case.
-    // The assertion this test OWNS — the caption, and that the name is never
-    // REPLACED by it — is unchanged.
-    expect(
-      screen.getByText("reviewr", { selector: "span.text-foreground" }),
-    ).toBeTruthy();
-    // Click-to-open survives — the caption sits INSIDE the `<Button>`, and the
-    // explicit `aria-label` wins the accname computation, so the accessible
-    // name is unchanged.
+    expect(screen.getByText("reviewr")).toBeTruthy();
+    // Click-to-open survives.
     expect(
       screen.getByRole("button", { name: "Open reviewr transcript" }),
     ).toBeTruthy();
-    // The status glyph is UNCHANGED: the child is running, not failed — a miss
-    // never fails a dispatch.
-    expect(document.querySelector("[data-braille-spinner]")).toBeTruthy();
+    // The child is still running, not failed — a miss never fails a dispatch.
+    expect(screen.getByText("Delegating").className).toContain("animated-gradient-text");
     expect(screen.queryByText("Crashed")).toBeNull();
   });
 
@@ -1111,16 +1046,12 @@ describe("SubagentDelegatingCard (the resolve-miss marker, issue #47)", () => {
 describe("SubagentDelegatingCard (the nullable cost, issue #107)", () => {
   const METRICS = { inputTokens: 500, outputTokens: 400, cost: 0.02, durationMs: 5000 };
 
-  const metadataLine = () => {
-    if (document.querySelectorAll("div.font-mono.text-ui-xs").length === 0) {
-      const header = document.querySelector<HTMLButtonElement>("button");
-      if (header) fireEvent.click(header);
-    }
-    const lines = Array.from(
-      document.querySelectorAll("div.font-mono.text-ui-xs"),
-    ).map((n) => n.textContent);
-    expect(lines).toHaveLength(1);
-    return lines[0];
+  const headerLine = () => {
+    const header = screen.getByTestId("tool-call-toggle");
+    return Array.from(header.querySelectorAll("span.text-foreground-subtlest"))
+      .map((s) => s.textContent?.trim() ?? "")
+      .filter((t) => t !== "" && t !== "·")
+      .join("·");
   };
 
   const closedChild = (sessionId: string, metrics: Record<string, unknown>) => {
@@ -1142,7 +1073,6 @@ describe("SubagentDelegatingCard (the nullable cost, issue #107)", () => {
         sessionId="main1"
       />,
     );
-    expandCard();
   };
 
   beforeEach(() => {
@@ -1153,30 +1083,18 @@ describe("SubagentDelegatingCard (the nullable cost, issue #107)", () => {
   });
 
   it("renders $0.00 for a real-zero child's metrics", () => {
-    // A child whose calls reported a genuine `$0.00` IS priced — the figure is
-    // zero, and D5 says a real zero renders as `$0.00`, never as nothing.
     closedChild("cost-zero", { ...METRICS, cost: 0 });
-    expect(metadataLine()).toBe("protector/gemini-3.8-flash·900 tok (0.1%)·5s·$0.00");
+    expect(headerLine()).toBe("coder·gemini-3.8-flash·0.1%·$0.00·5s");
   });
 
   it("renders no cost segment for a never-priced child", () => {
-    // The OTHER spelling: `null` = no call reported a cost. The row keeps its
-    // tokens and its duration and loses the money segment entirely — the
-    // sibling test above proves `0` and `null` are NOT interchangeable.
     closedChild("cost-null", { ...METRICS, cost: null });
-    const line = metadataLine();
+    const line = headerLine();
     expect(line).not.toContain("$");
-    expect(line).toBe("protector/gemini-3.8-flash·900 tok (0.1%)·5s");
+    expect(line).toBe("coder·gemini-3.8-flash·0.1%·5s");
   });
 
   it("the live entry null does not fall through to the closed metrics", () => {
-    // REGRESSION GUARD (the `??` chain's one wrong answer). A LIVE interactive
-    // entry exists for the child and reports `null` — "frames arrived, none
-    // carried a figure". That is a REPORT about this child, right now, and it
-    // must STOP the row. A bare `??` chain treats `null` as a gap and falls
-    // through to the CLOSED snapshot's `0.02`, resurrecting a figure over a live
-    // session that reports nothing — the exact defect #105 pinned for the
-    // session line and #107 pins here.
     const childId = "cost-live-null";
     useSubagents.getState().addSession(
       entry({
@@ -1191,8 +1109,6 @@ describe("SubagentDelegatingCard (the nullable cost, issue #107)", () => {
       ...METRICS,
       cost: 0.02,
     });
-    // The store's own entry shape for "frames arrived, none carried a figure"
-    // (`applyCost` normalises a `null` frame into BOTH money keys).
     useInteractive.getState().applyCost(childId, { costUsd: null });
 
     render(
@@ -1203,9 +1119,8 @@ describe("SubagentDelegatingCard (the nullable cost, issue #107)", () => {
         sessionId="main1"
       />,
     );
-    expandCard();
 
-    const line = metadataLine();
+    const line = headerLine();
     expect(line).not.toContain("$0.02");
     expect(line).not.toContain("$");
   });
@@ -1213,17 +1128,14 @@ describe("SubagentDelegatingCard (the nullable cost, issue #107)", () => {
 
 /**
  * The default `open` state is the contract every `expandCard()` call above
- * depends on, and nothing pinned it: #256 flipped it to collapsed and these
- * tests only caught up afterwards. Without this pin, flipping the default back
- * would silently turn every `expandCard()` into a TOGGLE that CLOSES the card —
- * a red suite whose cause points at 30 unrelated tests.
+ * depends on.
  */
 describe("SubagentDelegatingCard (the collapsed-by-default contract)", () => {
   it("ships COLLAPSED: the body mounts only after the header is clicked", () => {
     useSubagents.getState().addSession(
       entry({ sessionId: "sub1", agentName: "reviewer", task: "review the diff" }),
     );
-    render(
+    const { container } = render(
       <SubagentDelegatingCard
         title="subagent"
         status="pending"
@@ -1232,28 +1144,13 @@ describe("SubagentDelegatingCard (the collapsed-by-default contract)", () => {
       />,
     );
 
-    // Collapsed: the BODY's two markers are absent — the directory row and the
-    // empty state. This is NOT "the header says nothing": the collapsed header now
-    // carries the child's aggregate, and for a child with no board and no
-    // transcript its first segment IS the agent name, so the header's summary span
-    // reads exactly `"reviewer"` OR `"reviewer · <0.1s>"` — the card's `now` is
-    // taken at mount and `addSession` stamped `startedAt` before it, so the span
-    // is sub-millisecond, and a span of exactly 0 is skipped by the `> 0` guard.
-    // Either way the needle below is the DIRECTORY ROW's own class, not the bare
-    // name: CSS class tokens are exact, so `span.text-foreground` matches the row's
-    // name span and never the header's `text-foreground-subtlest` summary span.
-    // Pinned from the header's side, and the whole-string/`getNodeText` reason
-    // written out, in `SubagentDelegatingCard.headerSummary.test.tsx`.
-    expect(
-      screen.queryByText("reviewer", { selector: "span.text-foreground" }),
-    ).toBeNull();
+    expect(container.querySelector('[data-delegating-flyout=""]')).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open reviewer transcript" })).toBeNull();
     expect(screen.queryByText("No subagents yet.")).toBeNull();
 
     expandCard();
 
-    expect(
-      screen.getByText("reviewer", { selector: "span.text-foreground" }),
-    ).toBeTruthy();
-    expect(screen.getAllByText("review the diff")).toHaveLength(1);
+    expect(container.querySelector('[data-delegating-flyout=""]')).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Open reviewer transcript" })).toBeTruthy();
   });
 });

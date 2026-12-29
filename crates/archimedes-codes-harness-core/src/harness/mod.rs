@@ -5,6 +5,7 @@ pub mod ask;
 pub mod catalog;
 pub mod compact;
 pub mod compact_policy;
+pub(crate) mod model_quirks;
 pub mod provider;
 pub mod retry;
 pub mod store;

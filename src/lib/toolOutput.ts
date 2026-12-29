@@ -413,6 +413,14 @@ export function getModelContextWindow(
   if (!model) return 200_000;
   const lower = model.toLowerCase();
   if (lower.includes("gemini")) return 1_000_000;
+  if (
+    lower.includes("mistral-5") ||
+    lower.includes("mistral-nano-5") ||
+    lower.includes("mistral-flash-5") ||
+    lower.includes("mistral-large-4")
+  ) {
+    return 1_048_576;
+  }
   if (lower.includes("claude")) return 200_000;
   if (lower.includes("o1") || lower.includes("o3")) return 200_000;
   if (lower.includes("gpt-4")) return 128_000;

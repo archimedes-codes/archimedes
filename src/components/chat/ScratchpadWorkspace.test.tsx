@@ -68,14 +68,14 @@ describe("ScratchpadWorkspace", () => {
     resetStores();
   });
 
-  it("starts a scratchpad lazily on first prompt and disables Save/Clear until active", async () => {
+  it("starts a scratchpad lazily on first prompt and keeps Save/Delete enabled immediately", async () => {
     mockEnsure.mockResolvedValue(stubSession);
     mockSendPrompt.mockResolvedValue("end_turn");
 
     render(<ScratchpadWorkspace />);
 
-    expect((screen.getByTestId("scratchpad-promote") as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByTestId("scratchpad-clear") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("scratchpad-promote") as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByTestId("scratchpad-clear") as HTMLButtonElement).disabled).toBe(false);
 
     const composer = screen.getByLabelText("Scratchpad message");
     fireEvent.change(composer, { target: { value: "quick check" } });
@@ -377,7 +377,7 @@ describe("ScratchpadWorkspace", () => {
   });
 
   // THE LEAK GUARD. THE SUBAGENT VIEW IS THE ONE SURFACE THAT DELIBERATELY DOES
-  // NOT GROUP: `SubagentTranscript` passes `flat` to `groupConsecutiveFileWrites`
+  // NOT GROUP: `SubagentTranscript` uses the normal `groupConsecutiveFileWrites` grouping
   // (Task 1) because it is the only place a child's tool calls are visible at
   // all. THE SCRATCHPAD IS THE NEGATIVE CONTROL that proves that opt-out did not
   // leak here. Do NOT "simplify" this pin into the subagent view's own: it
@@ -450,7 +450,7 @@ describe("ScratchpadWorkspace", () => {
     expect(screen.queryByText(/not saved unless promoted/i)).toBeNull();
   });
 
-  it("renders both controls in the floating bar inside the workspace, still disabled with no live session, under the new label", () => {
+  it("renders both controls in the bottom bar inside the workspace, enabled immediately and during a turn", () => {
     mockEnsure.mockResolvedValue(stubSession);
 
     render(<ScratchpadWorkspace />);
@@ -458,26 +458,68 @@ describe("ScratchpadWorkspace", () => {
     const bar = screen.getByTestId("scratchpad-floating-bar");
     const promote = screen.getByTestId("scratchpad-promote") as HTMLButtonElement;
     const clear = screen.getByTestId("scratchpad-clear") as HTMLButtonElement;
-    expect(promote.disabled).toBe(true);
-    expect(clear.disabled).toBe(true);
+    expect(promote.disabled).toBe(false);
+    expect(clear.disabled).toBe(false);
 
-    // The label text changed; "as" is gone.
     expect(promote.textContent).toContain("Save Session");
     expect(promote.textContent).not.toContain("Save as Session");
-    // `aria-label` survives: Clear is icon-only, so aria-label names the action.
-    expect(clear.getAttribute("aria-label")).toBe("Clear scratchpad");
+    expect(clear.getAttribute("aria-label")).toBe("Delete session");
     expect(clear.textContent).toBe("");
 
-    // Both controls and the notice sit inside the floating bar in `<main>`.
+    // Both controls sit inside the top bar of `<main>`.
     const workspace = screen.getByTestId("scratchpad-workspace");
     expect(workspace.contains(bar)).toBe(true);
+    expect(workspace.lastElementChild).not.toBe(bar);
+    expect(bar.className).toContain("pt-3");
     expect(bar.contains(promote)).toBe(true);
     expect(bar.contains(clear)).toBe(true);
     expect(bar.textContent).toContain(
       "Nothing here is saved to your session list unless you click Save Session.",
     );
-    // The pane's own title is what remains as the surface's name.
-    expect(screen.getAllByText("Scratchpad").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("New Session").length).toBeGreaterThan(0);
+  });
+
+  it("allows Save Session and Delete session while a turn is running", async () => {
+    mockClear.mockResolvedValue(undefined);
+    useScratchpad.setState({
+      sessionsBySpace: { "/tmp/my-space": stubSession },
+      resumedForSpace: { "/tmp/my-space": "sp-1" },
+    });
+    useSessions.setState({
+      inTurn: { "sp-1": true },
+      messages: { "sp-1": [{ kind: "user", text: "still running", at: 1 }] },
+    });
+
+    render(<ScratchpadWorkspace />);
+
+    const promote = screen.getByTestId("scratchpad-promote") as HTMLButtonElement;
+    const clear = screen.getByTestId("scratchpad-clear") as HTMLButtonElement;
+    expect(promote.disabled).toBe(false);
+    expect(clear.disabled).toBe(false);
+
+    fireEvent.click(clear);
+
+    await waitFor(() => {
+      expect(mockClear).toHaveBeenCalledWith("sp-1");
+    });
+    expect(useScratchpad.getState().sessionsBySpace["/tmp/my-space"]).toBeUndefined();
+    expect(useSessions.getState().inTurn["sp-1"]).toBeUndefined();
+  });
+
+  it("Save Session lazily creates and promotes a session when clicked before any message", async () => {
+    mockEnsure.mockResolvedValue(stubSession);
+    mockPromote.mockResolvedValue("/tmp/my-space");
+    const onPromoted = vi.fn();
+
+    render(<ScratchpadWorkspace onPromotedToSession={onPromoted} />);
+
+    fireEvent.click(screen.getByTestId("scratchpad-promote"));
+
+    await waitFor(() => {
+      expect(mockEnsure).toHaveBeenCalledWith("/tmp/my-space");
+      expect(mockPromote).toHaveBeenCalledWith("sp-1");
+      expect(onPromoted).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("a re-attach reads the stored transcript back and renders it, with `Save Session` enabled on it", async () => {

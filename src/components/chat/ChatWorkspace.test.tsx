@@ -520,16 +520,16 @@ describe("ChatWorkspace", () => {
     expect(screen.getByTestId("context-usage").textContent).toBe("20%");
   });
 
-  it("shows the WorkingIndicator braille spinner in the composer while inTurn", async () => {
+  it("shows the WorkingIndicator braille spinner at the bottom of the chat stream while inTurn", async () => {
     useChat.setState({ activeSessionId: "chat_spin", loading: false });
     useSessions.setState({ inTurn: { chat_spin: true } });
 
     render(<ChatWorkspace />);
     await flushMicrotasks();
 
-    const composer = screen.getByTestId("chat-composer");
-    expect(within(composer).getByTestId("working-indicator")).toBeTruthy();
-    expect(within(composer).getByRole("status").textContent).toContain("Agent working");
+    const workspace = screen.getByTestId("chat-workspace");
+    expect(within(workspace).getByTestId("working-indicator")).toBeTruthy();
+    expect(within(workspace).getByRole("status").textContent).toContain("Agent working");
   });
 });
 
@@ -1106,7 +1106,7 @@ describe("ChatWorkspace — composer parity (/compact, mentions, images)", () =>
 });
 
 // THE LEAK GUARD. THE SUBAGENT VIEW IS THE ONE SURFACE THAT DELIBERATELY DOES
-// NOT GROUP: `SubagentTranscript` passes `flat` to `groupConsecutiveFileWrites`
+// NOT GROUP: `SubagentTranscript` uses the normal `groupConsecutiveFileWrites` grouping
 // (Task 1) because it is the only place a child's tool calls are visible at all.
 // CHAT MODE IS THE NEGATIVE CONTROL that proves that opt-out did not leak here.
 // Do NOT "simplify" this pin into the subagent view's own: it asserts the
@@ -1196,5 +1196,40 @@ describe("ChatWorkspace — the transcript still collapses consecutive tool call
       expect(screen.getByText("recovered after crash")).toBeTruthy();
     });
     expect(useSessions.getState().stalled["chat_sp_stalled"]).toBeUndefined();
+  });
+
+  it("places the Chat New Session bar at the bottom and keeps Save Session / Delete enabled at any time", async () => {
+    const scratchpad = makeSessionInfo("chat_sp_live");
+    vi.mocked(tauri.scratchpadClearSession).mockResolvedValueOnce(undefined);
+    useChat.setState({
+      scratchpadOpen: true,
+      scratchpadSession: scratchpad,
+    });
+    useSessions.setState({
+      inTurn: { chat_sp_live: true },
+      messages: { chat_sp_live: [{ kind: "user", text: "mid turn", at: 1 }] },
+    });
+
+    render(<ChatWorkspace />);
+
+    const workspace = screen.getByTestId("chat-workspace");
+    const bar = screen.getByTestId("chat-scratchpad-floating-bar");
+    const promote = screen.getByTestId("chat-scratchpad-promote") as HTMLButtonElement;
+    const clear = screen.getByTestId("chat-scratchpad-clear") as HTMLButtonElement;
+
+    expect(workspace.contains(bar)).toBe(true);
+    expect(workspace.lastElementChild).not.toBe(bar);
+    expect(bar.className).toContain("pt-3");
+    expect(promote.textContent).toContain("Save Session");
+    expect(promote.disabled).toBe(false);
+    expect(clear.getAttribute("aria-label")).toBe("Delete session");
+    expect(clear.disabled).toBe(false);
+
+    fireEvent.click(clear);
+
+    await waitFor(() => {
+      expect(tauri.scratchpadClearSession).toHaveBeenCalledWith("chat_sp_live");
+    });
+    expect(useSessions.getState().inTurn["chat_sp_live"]).toBeUndefined();
   });
 });

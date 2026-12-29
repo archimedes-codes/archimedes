@@ -713,20 +713,20 @@ const ENVELOPE_ENTRY_FIELDS: readonly { key: string; container: string; why: str
   { key: "percent", container: "progress", why: "the first arm of the card's context-percentage chain (:308)" },
   { key: "contextPercent", container: "progress", why: "the second arm of the same chain (:309)" },
   { key: "cost", container: "progress", why: "the first arm of the card's money chain (:338) — the issue #107 precedence order" },
-  { key: "durationMs", container: "progress", why: "the running row's duration when the store entry carries no startedAt (:354)" },
-  { key: "toolCount", container: "progress", why: "the tool-count fallback when the transcript carries no tool-call rows (:349)" },
+  { key: "durationMs", container: "progress", why: "the running row's duration when the store entry carries no startedAt" },
 ];
 
-/** Part 2b — the 26-field reader union (the grounding report's §3c list, plus
- *  `calls` — the codemode nested-call list the `CodemodeCard` reads — plus
- *  `provider`, the Search engine a `web_search` answered with, which the
- *  `ToolCallCard` header now names through `searchProviderOf`). Every
- *  member is read by a named reader or by the card's live chain — the assertion
- *  below proves it mechanically instead of trusting the transcription.
+/** Part 2b — the 25-field reader union (the grounding report's §3c list minus
+ *  the retired `toolCount` card-strip read, plus `calls` — the codemode
+ *  nested-call list the `CodemodeCard` reads — plus `provider`, the Search
+ *  engine a `web_search` answered with, which the `ToolCallCard` header now
+ *  names through `searchProviderOf`). Every member is read by a named reader or
+ *  by the card's live chain — the assertion below proves it mechanically instead
+ *  of trusting the transcription.
  *
  *  NOT one flat "legacy" bucket: `error`, `status`, `exitCode`, `results`,
  *  `calls` and `provider` are LIVE producer keys the reader ALSO reads (the
- *  spanning keys), and the remaining 20 are envelope-only (26 − 6). The dual
+ *  spanning keys), and the remaining 19 are envelope-only (25 − 6). The dual
  *  annotation lives in Part 2c's set difference; nothing here carries a naive
  *  "TS-only" flag. */
 const READER_UNION_FIELDS = [
@@ -734,7 +734,7 @@ const READER_UNION_FIELDS = [
   "currentToolStartedAt", "toolCalls", "recentOutput", "output", "progress",
   "results", "childSessionId", "exitCode", "finalOutput", "usage",
   "progressSummary", "tokens", "percent", "contextPercent", "cost", "calls",
-  "durationMs", "toolCount", "provider",
+  "durationMs", "provider",
 ] as const;
 
 /** The entry-field spellings, as a literal tuple.
@@ -747,7 +747,7 @@ const READER_UNION_FIELDS = [
 const ENVELOPE_ENTRY_KEYS = [
   "agent", "task", "model", "currentTool", "currentToolArgs",
   "currentToolStartedAt", "toolCalls", "recentOutput", "output", "tokens",
-  "percent", "contextPercent", "cost", "durationMs", "toolCount",
+  "percent", "contextPercent", "cost", "durationMs",
 ] as const;
 
 /** The reader union MINUS the entry fields, as a literal union — the fields read
@@ -941,13 +941,13 @@ describe("Part 2 — the reader side, in two annotated columns", () => {
     expect(undeclared).toEqual([]);
   });
 
-  it("every field of the 26-field union is actually read (the union has no invented member)", () => {
+  it("every field of the 25-field union is actually read (the union has no invented member)", () => {
     const unread = READER_UNION_FIELDS.filter(
       (k) => !READER_ENVELOPE_KEYS.has(k) && !CARD_READS.has(k),
     );
     expect(unread).toEqual([]);
-    expect(READER_UNION_FIELDS.length).toBe(26);
-    expect(new Set(READER_UNION_FIELDS).size).toBe(26);
+    expect(READER_UNION_FIELDS.length).toBe(25);
+    expect(new Set(READER_UNION_FIELDS).size).toBe(25);
   });
 
   it("Part 2a: every enumerated LIVE reader read is still a real read", () => {
@@ -1006,7 +1006,7 @@ describe("Part 2 — the reader side, in two annotated columns", () => {
     expect(entryReasonless).toEqual([]);
   });
 
-  it("the three reader columns partition the 26-field union EXACTLY (no key in two columns, none in none)", () => {
+  it("the three reader columns partition the 25-field union EXACTLY (no key in two columns, none in none)", () => {
     // The registry's shape, stated as a fact: a reader field is either a LIVE
     // producer key the reader also reads (spanning), a container-level legacy
     // envelope field, or a field nested inside one of those containers. Three

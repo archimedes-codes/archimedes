@@ -1120,9 +1120,17 @@ fn request_body(req: &ModelRequest, ask_usage: bool) -> Value {
                     // (issue #148) Never an empty `""` / empty text part: the
                     // placeholder REPLACES it. Never omitted either — a `tool`
                     // message's `content` pairs with its `tool_call_id`.
-                    obj.insert("content".to_string(), tool_content_wire(&m.content));
+                    let c = crate::harness::model_quirks::sanitize_content_for_model(
+                        &req.model,
+                        tool_content_wire(&m.content),
+                    );
+                    obj.insert("content".to_string(), c);
                 } else if !empty_text_with_calls {
-                    obj.insert("content".to_string(), m.content.to_wire());
+                    let c = crate::harness::model_quirks::sanitize_content_for_model(
+                        &req.model,
+                        m.content.to_wire(),
+                    );
+                    obj.insert("content".to_string(), c);
                 }
                 if let Some(id) = &m.tool_call_id {
                     obj.insert("tool_call_id".to_string(), Value::String(id.clone()));
@@ -1181,54 +1189,20 @@ fn request_body(req: &ModelRequest, ask_usage: bool) -> Value {
             .collect::<Vec<_>>()
             .into();
     }
-    if let Some(t) = req.options.temperature {
-        body["temperature"] = json!(t);
-    }
-    if let Some(m) = req.options.max_tokens {
-        body["max_tokens"] = json!(m);
-    }
-    // Vendor quirk (GPT-5.5+ over Chat Completions — the OpenAI API rejects
-    // `reasoning_effort` alongside function tools: "Function tools with
-    // reasoning_effort are not supported"). Suppressed for the `gpt-5.5`
-    // family WHEN THE REQUEST CARRIES TOOLS; the Responses wire accepts both
-    // (which is exactly why responses-mode models derive there — see
-    // `is_gpt_5_5_or_newer_completions_quirk`). A suppressed level means
-    // "provider default" for that turn — what the 400 would force anyway.
-    //
-    // THE GATE IS EXACT (plan VF#5b): it fires ONLY on the Chat Completions
-    // wire — this is `OpenAiCompatibleProvider`'s ONE body builder and
-    // `responses.rs` has its own `responses_request_body` (it never calls
-    // this function), so `reasoning` on the Responses wire is untouched.
-    // Predicate: `is_gpt_5_5_or_newer_completions_quirk(&req.model)
-    // && !req.tools.is_empty()`.
-    let suppress_reasoning =
-        is_gpt_5_5_or_newer_completions_quirk(&req.model) && !req.tools.is_empty();
-    if let Some(r) = &req.options.reasoning_effort {
-        if !suppress_reasoning {
-            body["reasoning_effort"] = json!(r);
-        }
-    }
+    crate::harness::model_quirks::apply_openai_options(
+        &req.model,
+        !req.tools.is_empty(),
+        &req.options,
+        &mut body,
+    );
     body
-}
-
-/// The GPT-5.5+ Chat-Completions quirk family (T3b / #131): a CONSERVATIVE
-/// model-name prefix list. `req.model` is the catalog's BARE id (the loop's
-/// `model_request` uses `model.id`), matched case-insensitively.
-///
-/// Deliberately narrow: the `gpt-5.5` family (plus the `gpt-5.6` / `gpt-5.7`
-/// minors if they appear) and NOTHING else — a future `gpt-6` or a renamed
-/// family is NOT blindly matched; extending the list is this one line. No other
-/// model-name branching exists in this file (the wire is derived, not guessed).
-fn is_gpt_5_5_or_newer_completions_quirk(model: &str) -> bool {
-    const PREFIXES: [&str; 3] = ["gpt-5.5", "gpt-5.6", "gpt-5.7"];
-    let lower = model.to_ascii_lowercase();
-    PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::test_util::{chat_message, collect, keys_of_names};
     use super::super::types::{ChatMessage, ChatRole, MessageContent, ModelOptions, ToolSpec};
+    use crate::harness::model_quirks::is_gpt_5_5_or_newer_completions_quirk;
     // The cap on `ArgumentDefect::raw`, asserted by name rather than by a
     // literal so a change to the constant reddens the tests instead of quietly
     // making their fixtures shorter than the bound.

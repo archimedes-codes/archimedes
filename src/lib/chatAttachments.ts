@@ -29,14 +29,26 @@ export interface ImageRef {
   data: string;
 }
 
-/** An image staged in the composer (CONTEXT.md: Attachment). */
+export type ComposerAttachmentKind = "image" | "file";
+
+/** An attachment staged in the composer (vision image or smart file attachment). */
 export interface ChatComposerAttachment {
   id: string;
-  file: File;
+  /** `"image"` (default when omitted) = vision `ImageRef`; `"file"` = smart non-image file. */
+  kind?: ComposerAttachmentKind;
+  file?: File;
   filename: string;
   mimeType: string;
   sizeBytes: number;
   objectUrl: string;
+  /** Local filesystem path when picked via the native dialog. */
+  localPath?: string;
+  /** For `"file"` attachments: whether text content/preview was extracted or binary metadata only. */
+  contentKind?: "text" | "binary";
+  /** For `"file"` attachments with `contentKind === "text"`: full text or bounded head preview. */
+  textContent?: string;
+  /** True when `textContent` is a truncated preview of a larger text file. */
+  truncated?: boolean;
 }
 
 function normalizeComposerMimeType(mimeType: string): string {
@@ -52,6 +64,7 @@ export function createChatComposerAttachment(file: File): ChatComposerAttachment
   const mimeType = normalizeComposerMimeType(file.type || inferAttachmentMimeType(file.name));
   return {
     id: crypto.randomUUID(),
+    kind: "image",
     file,
     filename: file.name,
     mimeType,
@@ -62,7 +75,9 @@ export function createChatComposerAttachment(file: File): ChatComposerAttachment
 
 /** Release the object URL (call on remove / clear / unmount — prevents leaks). */
 export function releaseAttachment(attachment: ChatComposerAttachment): void {
-  URL.revokeObjectURL(attachment.objectUrl);
+  if (attachment.objectUrl) {
+    URL.revokeObjectURL(attachment.objectUrl);
+  }
 }
 
 /**
@@ -73,6 +88,10 @@ export function releaseAttachment(attachment: ChatComposerAttachment): void {
 export async function readAttachmentAsBase64(
   attachment: ChatComposerAttachment,
 ): Promise<string> {
+  if (!attachment.file) {
+    throw new Error("attachment has no binary image payload");
+  }
+  const file = attachment.file;
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () =>
@@ -80,7 +99,7 @@ export async function readAttachmentAsBase64(
         ? resolve(reader.result)
         : reject(new Error("failed to read attachment"));
     reader.onerror = () => reject(reader.error ?? new Error("failed to read attachment"));
-    reader.readAsDataURL(attachment.file);
+    reader.readAsDataURL(file);
   });
   const commaIndex = dataUrl.indexOf(",");
   if (commaIndex === -1) throw new Error("malformed data URL");

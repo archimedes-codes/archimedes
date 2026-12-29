@@ -22,7 +22,8 @@
 //! current `Model` and the compactor's public config; `Compactor::new` and
 //! `ModelCatalog` are unchanged.
 
-use crate::harness::catalog::Model;
+use crate::harness::catalog::{CompactionConfig, Model};
+use crate::harness::compact::Compactor;
 use crate::harness::wire::WireApi;
 
 /// The summary request's output policy, derived from the model's advertised
@@ -44,6 +45,85 @@ pub struct SummaryOutputPolicy {
     /// (the adapter applies its own thinking-budget arithmetic).
     pub reasoning_effort: Option<String>,
 }
+
+/// Compute the effective compaction reserve for a model: the larger of the
+/// configured `reserve_tokens` and half of the model's advertised
+/// `max_output_tokens` (fitted to `context_window` so a huge output limit on a
+/// small window never consumes more than half the window).
+pub fn effective_compact_reserve(
+    context_window: u32,
+    reserve_tokens: u32,
+    max_output_tokens: Option<u32>,
+) -> u32 {
+    let output_reserve = max_output_tokens
+        .map(|m| m.min(context_window) / 2)
+        .unwrap_or(0);
+    reserve_tokens.max(output_reserve)
+}
+
+/// Compute the automatic compaction threshold for a model's context window:
+/// `context_window - max(reserve_tokens, min(max_output_tokens, context_window) / 2)`.
+///
+/// Scales cleanly across every window size (128k, 200k, 1M+) without a fixed
+/// ceiling that throws away large context windows.
+pub fn auto_compact_threshold(
+    context_window: u32,
+    reserve_tokens: u32,
+    max_output_tokens: Option<u32>,
+) -> u64 {
+    let reserve = effective_compact_reserve(context_window, reserve_tokens, max_output_tokens);
+    u64::from(context_window).saturating_sub(u64::from(reserve))
+}
+
+impl Compactor {
+    /// Construct a `Compactor` seeded with both the model's `context_window`
+    /// and its advertised `max_output_tokens`.
+    pub fn for_model(config: CompactionConfig, model: &Model) -> Self {
+        let mut compactor = Self::new(config, model.context_window);
+        compactor.max_output_tokens = model.max_output_tokens;
+        compactor
+    }
+
+    pub(crate) fn should_auto_compact(&self) -> bool {
+        self.config().enabled
+            && self.context_tokens()
+                > auto_compact_threshold(
+                    self.context_window,
+                    self.config().reserve_tokens,
+                    self.max_output_tokens,
+                )
+    }
+}
+
+/// Base system prompt for context compaction summaries.
+///
+/// Explicitly tells reasoning models that thinking tokens are not carried into
+/// the compacted history, guards against the four post-compaction drift modes
+/// (redoing finished work, abandoning working approaches, re-reading files,
+/// re-deriving settled facts), and asks for concrete verbatim values inside a
+/// structured handoff outline.
+pub const SUMMARY_SYSTEM_BASE: &str = "\
+Summarize the conversation above into a handoff brief for the agent that continues this work.\n\
+\n\
+This is a single completion with no tools and no follow-up turn. Do not attempt to inspect a file or run a command; summarize what the transcript already shows. Respond with the summary only -- thinking is not passed on and does not count as the summary.\n\
+\n\
+Once you answer, the older trajectory above is deleted from the next agent's context. Your summary is the only thing it sees for that history. Without a precise handoff it reliably drifts: it redoes finished work, abandons an approach that was already working, re-reads files already understood, and re-derives facts already established. Write specifically to prevent that.\n\
+\n\
+- Preserve exact values verbatim: file paths, symbol names, commands, numbers, thresholds, and error text. Never replace a concrete value with prose.\n\
+- Record anything verified as done, naming the command or output that proved it, so it is not undone.\n\
+- Record failed approaches with the specific reason they failed so they are not retried.\n\
+- Enumerate every open goal, not just the most recent -- dropping an earlier unfinished request is the most common failure.\n\
+- State the single most important immediate next step explicitly.\n\
+\n\
+Use these sections, omitting any that are genuinely empty:\n\
+## Goals\n\
+## Constraints and Success Criteria\n\
+## Done and Working -- Do Not Redo\n\
+## Tried and Rejected -- Do Not Retry\n\
+## Findings (exact values)\n\
+## Files and State\n\
+## Current Hypothesis and Immediate Next Step\n\
+## Other Next Steps";
 
 /// The input-fitting reserve used when the model advertises no output limit.
 /// NOT a wire cap: `wire_max_tokens` stays `None` in that case.
@@ -482,5 +562,77 @@ mod tests {
             before_rows,
             "the store was not rewritten"
         );
+    }
+
+    #[test]
+    fn auto_compact_threshold_scales_with_window_and_half_max_output() {
+        // Unknown or small max_output: falls back to config.reserve_tokens.
+        assert_eq!(auto_compact_threshold(128_000, 16_384, None), 111_616);
+        assert_eq!(
+            auto_compact_threshold(128_000, 16_384, Some(8_192)),
+            111_616
+        );
+
+        // 200k window with 64k max_output -> reserves 32k (1/2 max_output) -> 168k.
+        assert_eq!(
+            auto_compact_threshold(200_000, 16_384, Some(64_000)),
+            168_000
+        );
+
+        // 1M window with 65,536 max_output -> reserves 32,768 -> 1,015,808 (no 256k cap!).
+        assert_eq!(
+            auto_compact_threshold(1_048_576, 16_384, Some(65_536)),
+            1_015_808
+        );
+
+        // 1M window with 256k max_output (Mistral 5) -> reserves 128k -> 920,576.
+        assert_eq!(
+            auto_compact_threshold(1_048_576, 16_384, Some(256_000)),
+            920_576
+        );
+
+        // Advertised max_output larger than window is fitted before halving.
+        assert_eq!(auto_compact_threshold(32_000, 4_000, Some(128_000)), 16_000);
+
+        // Reserve larger than window saturates cleanly at 0.
+        assert_eq!(auto_compact_threshold(1_000, 2_000, None), 0);
+    }
+
+    #[test]
+    fn compactor_for_model_does_not_compact_1m_window_at_256k() {
+        let model = model_with(Some(65_536), 1_048_576, Some("openai-completions"), &[]);
+        let mut c = Compactor::for_model(CompactionConfig::default(), &model);
+
+        c.record_usage(
+            &crate::harness::provider::Usage {
+                input_tokens: 300_000,
+                output_tokens: 2_000,
+            },
+            &[],
+        );
+        assert!(
+            !c.should_compact(),
+            "302k tokens on a 1M window must not compact early"
+        );
+
+        c.record_usage(
+            &crate::harness::provider::Usage {
+                input_tokens: 1_015_000,
+                output_tokens: 900,
+            },
+            &[],
+        );
+        assert!(
+            c.should_compact(),
+            "exceeding context_window - max_output/2 must compact"
+        );
+    }
+
+    #[test]
+    fn summary_system_base_warns_about_thinking_and_anti_drift_sections() {
+        assert!(SUMMARY_SYSTEM_BASE.contains("thinking is not passed on"));
+        assert!(SUMMARY_SYSTEM_BASE.contains("## Done and Working -- Do Not Redo"));
+        assert!(SUMMARY_SYSTEM_BASE.contains("## Tried and Rejected -- Do Not Retry"));
+        assert!(SUMMARY_SYSTEM_BASE.contains("## Current Hypothesis and Immediate Next Step"));
     }
 }

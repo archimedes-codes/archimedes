@@ -12,7 +12,6 @@ import {
   closeSession,
   deleteSession as deleteSessionCommand,
   loadHistory,
-  scratchpadClearSession,
   sendPrompt,
   setSessionArchived,
   setSessionConfigOption,
@@ -26,6 +25,7 @@ import { mergeTranscript } from "./transcriptMerge";
 import { registerLiveTranscriptIdProvider } from "./transcriptPins";
 import { useSessions } from "./sessions";
 import { retireAcceptedExecutionDirectories } from "./executionDirectoryCleanup";
+import { clearChatScratchpad } from "./chatScratchpadCleanup";
 import {
   currentTargetGeneration,
   isCurrentTargetGeneration,
@@ -536,11 +536,13 @@ export const useChat = create<ChatState>((set, get) => {
         );
         if (state.activeSessionId === sessionId) {
           resumeToken += 1;
+          const hasRemainingActive = sessions.some((s) => !s.archived);
           return {
             sessions,
             attachedSessionIds,
             activeSessionId: null,
             activeConfigOptions: null,
+            ...(hasRemainingActive ? {} : { scratchpadOpen: true }),
           };
         }
         return { sessions, attachedSessionIds };
@@ -663,6 +665,9 @@ export const useChat = create<ChatState>((set, get) => {
           }
           const page = await loadHistory(info.sessionId);
           if (!isCurrentTargetGeneration(generation)) return null;
+          if (get().scratchpadSession?.sessionId !== info.sessionId) {
+            return null;
+          }
           if (
             Array.isArray(page.todos) &&
             page.todos.length > 0 &&
@@ -772,44 +777,23 @@ export const useChat = create<ChatState>((set, get) => {
     },
 
     clearScratchpad: async () => {
-      const generation = currentTargetGeneration();
-      const info = get().scratchpadSession;
-      if (!info) return;
-      set({ scratchpadClearing: true, error: null });
-      try {
-        await scratchpadClearSession(info.sessionId);
-        if (!isCurrentTargetGeneration(generation)) return;
-        useInteractive.getState().applyTodoClear(info.sessionId);
-        configOptionsBySession.delete(info.sessionId);
-        set((state) => {
-          const { [info.sessionId]: _removed, ...restHistory } = state.resumedHistory;
-          return {
-            scratchpadSession: null,
-            scratchpadConfigOptions: null,
-            resumedHistory: restHistory,
-          };
-        });
-        useSessions.setState((st) => {
-          const { [info.sessionId]: _m, ...restMessages } = st.messages;
-          return { messages: restMessages };
-        });
-      } catch (err) {
-        if (isCurrentTargetGeneration(generation)) {
-          setError(describeIpcError(err));
-        }
-      } finally {
-        if (isCurrentTargetGeneration(generation)) {
-          set({ scratchpadClearing: false });
-        }
-      }
+      await clearChatScratchpad({
+        generation: currentTargetGeneration(),
+        attached: get().scratchpadSession,
+        pending: get().scratchpadSession ? null : scratchpadEnsureInFlight,
+        getScratchpadSession: () => get().scratchpadSession,
+        set,
+        setError,
+        configOptionsBySession,
+      });
     },
 
     promoteScratchpad: async () => {
       const generation = currentTargetGeneration();
-      const info = get().scratchpadSession;
-      if (!info) return null;
       set({ scratchpadPromoting: true, error: null });
       try {
+        const info = get().scratchpadSession ?? (await get().ensureScratchpadSession());
+        if (!info || !isCurrentTargetGeneration(generation)) return null;
         await chatPromoteScratchpadSession(info.sessionId);
         if (!isCurrentTargetGeneration(generation)) return null;
         resumeToken += 1;
@@ -817,9 +801,7 @@ export const useChat = create<ChatState>((set, get) => {
         set((state) => ({
           activeSessionId: info.sessionId,
           activeConfigOptions:
-            state.scratchpadConfigOptions ??
-            configOptionsBySession.get(info.sessionId) ??
-            null,
+            state.scratchpadConfigOptions ?? configOptionsBySession.get(info.sessionId) ?? null,
           scratchpadOpen: false,
           scratchpadSession: null,
           scratchpadConfigOptions: null,
@@ -829,14 +811,10 @@ export const useChat = create<ChatState>((set, get) => {
         set({ sessions });
         return info.sessionId;
       } catch (err) {
-        if (isCurrentTargetGeneration(generation)) {
-          setError(describeIpcError(err));
-        }
+        if (isCurrentTargetGeneration(generation)) setError(describeIpcError(err));
         return null;
       } finally {
-        if (isCurrentTargetGeneration(generation)) {
-          set({ scratchpadPromoting: false });
-        }
+        if (isCurrentTargetGeneration(generation)) set({ scratchpadPromoting: false });
       }
     },
 

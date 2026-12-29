@@ -550,6 +550,33 @@ describe("SessionListRow — the right slot: state REPLACES the time", () => {
     expect(row.lastElementChild).toBe(row.querySelector('[data-dot="waiting"]'));
   });
 
+  it("accepts one idle trailing cluster without adding a row DOM level", () => {
+    render(
+      <SessionListRow
+        title="alpha"
+        time="1h"
+        onOpen={noop()}
+        state={
+          <span data-testid="idle-cluster" className="group-hover:hidden">
+            <span data-testid="sidebar-session-indicator" data-indicator="idle" />
+            <span>1h</span>
+          </span>
+        }
+        actions={<Action label="Archive alpha" />}
+      />,
+    );
+
+    const row = screen.getByText("alpha").closest('[role="button"]')!;
+    const cluster = screen.getByTestId("idle-cluster");
+    expect(cluster.parentElement).toBe(row);
+    expect(row.children).toHaveLength(3);
+    expect(row.children[1]).toBe(cluster);
+    expect(cluster.textContent).toBe("1h");
+    expect(row.lastElementChild!.getAttribute("aria-label")).toBe(
+      "Archive alpha",
+    );
+  });
+
   it("with NO state the time keeps the slot, unchanged", () => {
     render(<SessionListRow title="alpha" time="3m" onOpen={noop()} />);
     const row = screen.getByText("alpha").closest('[role="button"]')!;

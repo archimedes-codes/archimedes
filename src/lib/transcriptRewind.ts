@@ -1,4 +1,9 @@
 import type { Message } from "./sessionTypes";
+import {
+  attachRawFileBlocks,
+  extractTrailingAttachedFilesBlock,
+  splitAttachedFiles,
+} from "./fileAttachments";
 import { splitMentionBlocks } from "./skills";
 import { splitTaskBlock } from "./taskPrompt";
 
@@ -47,8 +52,10 @@ export function trailingUserCountFor(
  */
 export function extractEditableUserText(rawText: string): string {
   const { text: withoutTask } = splitTaskBlock(rawText);
-  const { text } = splitMentionBlocks(withoutTask);
-  return text !== "" ? text : rawText;
+  const { text: withoutFiles, files } = splitAttachedFiles(withoutTask);
+  const { text } = splitMentionBlocks(withoutFiles);
+  if (text !== "") return text;
+  return files.length > 0 ? "" : rawText;
 }
 
 /**
@@ -81,9 +88,17 @@ export function extractTrailingTaskBlock(rawText: string): string | null {
 export function buildResendText(rawText: string): string {
   const taskBlockRaw = extractTrailingTaskBlock(rawText);
   const { text: withoutTask } = splitTaskBlock(rawText);
-  const { text: prose } = splitMentionBlocks(withoutTask);
-  const editable = prose === "" && taskBlockRaw === null ? rawText : prose;
-  return attachTaskBlock(editable, taskBlockRaw);
+  const filesBlockRaw = extractTrailingAttachedFilesBlock(withoutTask);
+  const { text: withoutFiles } = splitAttachedFiles(withoutTask);
+  const { text: prose } = splitMentionBlocks(withoutFiles);
+  const editable =
+    prose === "" && taskBlockRaw === null && filesBlockRaw === null
+      ? rawText
+      : prose;
+  return attachTaskBlock(
+    attachRawFileBlocks(editable, filesBlockRaw),
+    taskBlockRaw,
+  );
 }
 
 /**

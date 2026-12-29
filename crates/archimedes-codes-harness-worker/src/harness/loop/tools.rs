@@ -6,6 +6,7 @@ use tokio_util::sync::CancellationToken;
 use super::AgentLoop;
 use crate::harness::provider::ToolCall;
 use archimedes_codes_harness_coding::interactive::{sudo_run_flow, todo_apply};
+use archimedes_codes_harness_coding::tools::exec::saved_outputs::offload_oversized_tool_result;
 use archimedes_codes_harness_coding::tools::{ContentBlock, ToolResult};
 use archimedes_codes_harness_mcp::mcp_tool;
 
@@ -246,11 +247,15 @@ impl AgentLoop {
                 // RACED against the TURN token (finding 8b, round 2 — a Stop
                 // mid-mcp-call cancels the in-flight request + kills the stdio
                 // child; the flow's internal `cancel` is the TURN token too).
+                let result = tokio::select! {
+                    r = mcp_tool(&self.mcp, &tc.arguments, turn) => r,
+                    _ = turn.cancelled() => Self::cancelled_tool_result(),
+                };
                 (
-                    tokio::select! {
-                        r = mcp_tool(&self.mcp, &tc.arguments, turn) => r,
-                        _ = turn.cancelled() => Self::cancelled_tool_result(),
-                    },
+                    offload_oversized_tool_result(
+                        self.permissions.tool_results_dir.as_deref(),
+                        result,
+                    ),
                     false,
                     false,
                 )
@@ -267,14 +272,18 @@ impl AgentLoop {
                 // the interactive `mcp auth` action) are the ENGINE refusing.
                 // A nested call's gate denial lands in the script's row, not in
                 // this batch's refusal vector, and `run_nested` marks it there.
+                let result = crate::harness::r#loop::codemode::exec_codemode(
+                    self,
+                    &tc.id,
+                    &tc.arguments,
+                    turn,
+                )
+                .await;
                 (
-                    crate::harness::r#loop::codemode::exec_codemode(
-                        self,
-                        &tc.id,
-                        &tc.arguments,
-                        turn,
-                    )
-                    .await,
+                    offload_oversized_tool_result(
+                        self.permissions.tool_results_dir.as_deref(),
+                        result,
+                    ),
                     false,
                     false,
                 )

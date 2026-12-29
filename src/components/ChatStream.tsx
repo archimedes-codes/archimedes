@@ -20,6 +20,10 @@ import {
   dirPartOfOutsideQuery,
   isOutsideSpaceQuery,
 } from "../lib/skills";
+import {
+  hasSendableAttachments,
+  isImageAttachment,
+} from "../lib/fileAttachments";
 import { groupConsecutiveFileWrites } from "../lib/toolGroups";
 import { useSessions } from "../store/sessions";
 import { useTasks } from "../store/tasks";
@@ -55,6 +59,7 @@ import {
 import SessionStalledBanner from "./SessionStalledBanner";
 import MessageList from "./chat/MessageList";
 import ComposerRow from "./chat/ComposerRow";
+import { WorkingIndicator } from "./chat/WorkingIndicator";
 import AsciiPlasma from "./chat/AsciiPlasma";
 import ComposerModals from "./chat/ComposerModals";
 import QueueRows from "./chat/QueueRows";
@@ -380,7 +385,8 @@ export default function ChatStream() {
   // changed. It is a `const` HERE — the `let` and its mid-`send` RE-DERIVATION
   // (the FRESH agent's capabilities, not the saved ones, decide whether images
   // ship) moved inside the hook, which re-derives its own local copy.
-  const hasImages = attachments.length > 0 && imageCapable;
+  const hasImages = attachments.some(isImageAttachment) && imageCapable;
+  const hasSendable = hasSendableAttachments(attachments, imageCapable);
   // Esc stops inference: while a turn is in flight, Escape sends
   // `session/cancel` (the agent resolves the open prompt with
   // `stopReason: "cancelled"`, which completes `sendPrompt` and unlocks the
@@ -754,8 +760,14 @@ export default function ChatStream() {
         // Restore the attached images with the draft. Without this the edited
         // turn is sent with no images and an image-only message is left with
         // nothing to send (Greptile #255 P1: edit drops attached images).
-        if (res.images && res.images.length > 0) {
-          dispatchFnsRef.current.restorePersistedImages(res.images);
+        if (
+          (res.images && res.images.length > 0) ||
+          (res.attachedFiles && res.attachedFiles.length > 0)
+        ) {
+          dispatchFnsRef.current.restorePersistedImages(
+            res.images ?? [],
+            res.attachedFiles,
+          );
         }
         requestAnimationFrame(() => composerRef.current?.focus());
       } catch (e) {
@@ -962,6 +974,15 @@ export default function ChatStream() {
         userActionsDisabled={composerLocked || rewinding}
       />
 
+      <WorkingIndicator
+        agentState={agentState}
+        workingOrInTurn={workingOrInTurn}
+        compacting={compacting}
+        spinnerStyle={spinnerStyle}
+        quip={quip}
+        className="shrink-0 flex-none px-6 pb-4 pt-3"
+      />
+
       {error && <IpcErrorLine error={error} className="mb-2 px-3" />}
       </main>
       {/* The **Prompt queue** stack: the THIRD island of the center column
@@ -994,14 +1015,10 @@ export default function ChatStream() {
         composerEnabled={composerEnabled && !rewinding}
         composerLocked={composerLocked}
         imageCapable={imageCapable}
-        hasImages={hasImages}
-        agentState={agentState}
-        workingOrInTurn={workingOrInTurn}
-        compacting={compacting}
-        spinnerStyle={spinnerStyle}
-        quip={quip}
+        hasImages={hasSendable}
         promptHistory={promptHistory}
         historyScopeKey={activeSessionId}
+        sessionId={activeSessionId}
       />
       {/* Interactive modals (rendered at the `ChatStream` root — `fixed`
           overlays, NOT inside the scroll region). */}

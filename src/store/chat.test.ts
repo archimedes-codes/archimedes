@@ -1292,6 +1292,25 @@ describe("useChat", () => {
     ).toBe(true);
   });
 
+  it("archiveSession on the LAST non-archived chat opens New Session (scratchpadOpen)", async () => {
+    mockSetArchived.mockResolvedValueOnce(true);
+    mockClose.mockResolvedValueOnce(undefined);
+    useChat.setState({
+      activeSessionId: "chat_only",
+      scratchpadOpen: false,
+      attachedSessionIds: ["chat_only"],
+      sessions: [
+        makeRecord("chat_only", "Only Chat"),
+        makeRecord("chat_old", "Old Archived", true),
+      ],
+    });
+
+    await useChat.getState().archiveSession("chat_only");
+
+    expect(useChat.getState().activeSessionId).toBeNull();
+    expect(useChat.getState().scratchpadOpen).toBe(true);
+  });
+
   it("unarchiveSession restores an archived chat back to active list", async () => {
     mockSetArchived.mockResolvedValueOnce(true);
     useChat.setState({
@@ -1347,6 +1366,33 @@ describe("useChat", () => {
     expect(mockClose).toHaveBeenCalledWith("chat_1");
     expect(useChat.getState().attachedSessionIds).toEqual([]);
     expect(useChat.getState().activeSessionId).toBeNull();
+  });
+
+  it("deletes a Chat Scratchpad whose cold ensure is still pending and invalidates its late history", async () => {
+    const info = makeSessionInfo("chat_scratch_cold");
+    const start = deferred<tauri.SessionInfo>();
+    const page = deferred<tauri.HistoryPage>();
+    mockEnsureScratchpad.mockReturnValueOnce(start.promise);
+    mockLoadHistory.mockReturnValueOnce(page.promise);
+    mockClearScratchpad.mockResolvedValue(undefined);
+
+    const ensuring = useChat.getState().ensureScratchpadSession();
+    const clearing = useChat.getState().clearScratchpad();
+    start.resolve(info);
+    await vi.waitFor(() => {
+      expect(mockLoadHistory).toHaveBeenCalledWith("chat_scratch_cold");
+    });
+    page.resolve({
+      rows: [userRow("chat_scratch_cold", 1, "late history")],
+      hasMore: false,
+      todos: null,
+    });
+    await Promise.all([ensuring, clearing]);
+
+    expect(mockClearScratchpad).toHaveBeenCalledWith("chat_scratch_cold");
+    expect(useChat.getState().scratchpadSession).toBeNull();
+    expect(useChat.getState().resumedHistory["chat_scratch_cold"]).toBeUndefined();
+    expect(useChat.getState().scratchpadClearing).toBe(false);
   });
 
   it("ensureScratchpadSession, promoteScratchpad, and clearScratchpad manage Chat Scratchpad lifecycle", async () => {

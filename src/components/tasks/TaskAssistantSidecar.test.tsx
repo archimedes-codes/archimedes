@@ -120,7 +120,7 @@ describe("TaskAssistantSidecar", () => {
   });
 
   // THE LEAK GUARD. THE SUBAGENT VIEW IS THE ONE SURFACE THAT DELIBERATELY DOES
-  // NOT GROUP: `SubagentTranscript` passes `flat` to `groupConsecutiveFileWrites`
+  // NOT GROUP: `SubagentTranscript` uses the normal `groupConsecutiveFileWrites` grouping
   // (Task 1) because it is the only place a child's tool calls are visible at
   // all. THE TASK SIDECAR IS THE NEGATIVE CONTROL that proves that opt-out did
   // not leak here. Do NOT "simplify" this pin into the subagent view's own: it

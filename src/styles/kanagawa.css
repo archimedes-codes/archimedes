@@ -421,8 +421,8 @@
    * two levels this family wants and re-huing the row glyph would collide with the
    * status set the scheme already assigns (see `themeTokens.test.ts`, whose
    * allow-list is empty and so fails a new collision by name). */
-  --color-row-icon: var(--color-foreground-subtle);
-  --color-row-verb: var(--color-foreground-subtlest);
+  --color-row-icon: #ffa066;
+  --color-row-verb: #7fb4ca;
   /* The film glyph (ADR 0071) — OPAQUE on purpose: the film's glyph BRIGHTNESS is
    * the data, so the luminance bands must be the only dimmer, and a
    * `color-mix(… transparent)` token would multiply with the film's own fade and
@@ -647,70 +647,35 @@
  * here rather than left for the next reader to discover by diffing.
  */
 .theme-kanagawa-light {
-  /* ── surfaces — the six lotus rungs plus the plateau, darkest first. See the
-   *    block comment for the luminances and for why `bg` is the ceiling. */
-  --color-context-track: #b5cbd2; /* lotusBlue2 == `ui.bg_search` — 1.2302 on the pane */
-  /* THE RECESSED PLANE AND THE CHROME BAND — `bg_m3`, the darkest published light
-   * step. `--color-frame` takes a DARKER value than the page it frames (ADR 0105),
-   * exactly as `default-light`'s `#f0f0f0` does against its `#f8f8f8`.
-   * `--color-panel` is NOT here any more: it is the plane the code-block header's
-   * descriptor glyph rides (`AgentMarkdown`'s band), and this step rejects 20 of
-   * the 25 file-type hues at 3:1 (worst `file-svelte` 2.2741). The hues are
-   * identity colours a Palette must not re-hue, so the SURFACE moves — to the
-   * plateau, which is the shape Everforest's light reading takes and which
-   * `default-light` takes for a third reason. What is left on this step carries no
-   * glyph: the chrome band, the popover header and the three raised chips. */
-  --color-frame: #d5cea3; /* lotusWhite0 */
-  --color-popover-header: #d5cea3;
-  --color-terminal-bg: var(--color-background); /* see the block comment on term[0] */
-  /* The raised chips. In a LIGHT reading these are the DARKEST step — the inverse
-   * of the dark block — because a badge is a mark ON a surface rather than a plane
-   * above it. A `--color-secondary` badge inside a `--color-menu` float reads as recessed
-   * into it, which is the light reading's own answer and the case ADR 0105 records. */
-  --color-secondary: #d5cea3;
-  --color-tag: #d5cea3;
-  --color-tooltip-tag: #d5cea3;
-  --color-background: #dcd5ac; /* lotusWhite1 == `ui.bg_dim` — the page plane */
-  --color-composer: #dcd5ac;
-  --color-background-win-alt: #dcd5ac;
-  --color-menu-hover: #e4d794; /* lotusWhite5 == `bg_p2` */
-  --color-tooltip: #e4d794;
-  --color-tab: #e7dba0; /* lotusWhite4 == `bg_p1`, the scheme's `bg_gutter` rung */
-  /* THE CONTENT SLAB's ALIASES. `--color-inspector` and `--color-tab-active` read
-   * `--color-chat`, so they follow it wherever it goes — and it has gone to the
-   * plateau, because the slab step `bg_m1 #e5ddb0` is NOT a glyph plane: `FileChip`
-   * paints a file-type glyph with NO background of its own, so it shows the column
-   * behind it, and that step rejects 19 of the 25 hues at 3:1 (worst `file-svelte`
-   * 2.6387). The declaration itself lives with the plateau below, next to the other
-   * two glyph planes, so the three cannot drift apart. */
+  /* ── surfaces — clean warm Japanese washi-paper ladder, darkest to brightest.
+   *    Replaces the muddy yellow-mustard lotus grounds with crisp washi tones so
+   *    frame, composer, and chat slab separate clearly while keeping warm paper
+   *    character and deep sumi ink contrast. */
+  --color-context-track: #a6b2bd;
+  --color-popover-header: #dedad0;
+  --color-secondary: #dedad0;
+  --color-tag: #dedad0;
+  --color-tooltip-tag: #dedad0;
+  --color-frame: #e4e0d6;
+  --color-menu-hover: #e9e5dc;
+  --color-tooltip: #e9e5dc;
+  --color-background: #eeebe2;
+  --color-composer: #eeebe2;
+  --color-background-win-alt: #eeebe2;
+  --color-terminal-bg: var(--color-background);
+  --color-tab: #f3f0e8;
   --color-inspector: var(--color-chat);
-  --color-tab-active: var(--color-chat); /* the active tab IS the sheet under the chrome */
-  /* THE PLATEAU — the scheme's Base, and the ceiling of everything a light palette can
-   * publish. Every surface here is #f2ecbc and separation is carried by the border and
-   * the shadow, not the fill (ADR 0096's designed collapse, which `default-light`
-   * answers the same way with its white plateau). */
-  --color-card: #f2ecbc; /* lotusWhite3 == `ui.bg` */
-  --color-header: #f2ecbc;
-  /* THE TRANSCRIPT COLUMN AND THE CODE-BLOCK HEADER'S PLANE — both glyph planes, on
-   * the one published step that clears all 25 file-type hues. The slab collapse
-   * onto the plateau is PRICED, not hidden: Lotus's page stays `bg_m2` `#dcd5ac`
-   * while card, panel and chat are all `#f2ecbc`, so the pill rule
-   * (`--color-background` ≠ `--color-card` and ≠ `--color-panel`, pinned for every
-   * Palette by `slabFloatSeparation.test.ts`) still holds, and the column reads as
-   * lifted by `--color-card-border` and by the content's own spacing rather than by
-   * fill. `default-light` answers the identical ceiling with ten `#ffffff` tokens. */
-  --color-chat: #f2ecbc; /* the transcript column and the code-block header's plane: on a 0-of-25 step, as the census requires */
-  --color-panel: #f2ecbc; /* the code-block header's plane: on a 0-of-25 step, as the census requires */
-  --color-input: #f2ecbc;
+  --color-tab-active: var(--color-chat);
+  /* Plateau — warm washi white (#fbf9f4) for chat, cards, inputs, and floats */
+  --color-card: #fbf9f4;
+  --color-header: #fbf9f4;
+  --color-chat: #fbf9f4;
+  --color-panel: #fbf9f4;
+  --color-input: #fbf9f4;
   --color-input-focused: var(--color-input);
-  --color-menu: #f2ecbc;
-  --color-popover: #f2ecbc;
-  --color-toast: #f2ecbc;
-  /* The selection state, aliased onto the plateau — lotus publishes nothing lighter
-   * than its Base, so a selected row cannot read by fill here. Recorded, not hidden:
-   * the ring and the foreground carry the state, and `selectionRule` is
-   * "at-or-above-card" in the spec row precisely so this reads as a designed collapse
-   * rather than as a bug the ladder should have caught. */
+  --color-menu: #fbf9f4;
+  --color-popover: #fbf9f4;
+  --color-toast: #fbf9f4;
   --color-card-selected: var(--color-input);
   --color-card-border: var(--color-border);
   --color-popover-foreground: var(--color-foreground);
@@ -719,117 +684,71 @@
   --color-input-border: var(--color-border);
   --color-input-border-hover: var(--color-border-hover);
   --color-input-border-focused: var(--color-brand);
-  /* The scheme's own selection-family tints, kept in their selection-adjacent jobs:
-   * `ui.bg_visual` is a wash over whatever the cell painted, and `bg_search`'s bright
-   * partner is the active match. */
-  --color-find-highlight: color-mix(in oklab, #c9cbd1 70%, transparent); /* lotusViolet3 == `ui.bg_visual` */
-  --color-find-highlight-active: #e98a00; /* lotusOrange2 == `diag.warning` */
-  --color-plugin-paid-plan-badge: color-mix(in oklab, #e98a00 24%, transparent);
-  --color-plugin-paid-plan-badge-foreground: #43436c; /* lotusInk2 — dark ink on a light tint */
+  --color-find-highlight: color-mix(in oklab, #c9cbd1 70%, transparent);
+  --color-find-highlight-active: #e98a00;
+  --color-plugin-paid-plan-badge: color-mix(in oklab, #e98a00 22%, transparent);
+  --color-plugin-paid-plan-badge-foreground: #1f1f2b;
 
-  /* ── text. `lotusInk1` is the scheme's ONLY published foreground and the reason the
-   *    4.5 clause is a wall here rather than a floor: 4.66 on the darkest light step,
-   *    6.19 on the Base. */
-  --color-foreground: #545464; /* lotusInk1, themes.lua lotus `ui.fg` — the reading's default foreground; 4.66 worst resting */
-  /* lotusViolet2, the scheme's `ui.special` ("SpecialKey"). THE RECORDED WALL: 3.08 on
-   * the frame step #d5cea3, 4.09 on the Base. THE ALTERNATIVE IS NAMED, exactly as the
-   * dark block names its own: `lotusViolet4 #624c83` sits between this and `lotusInk1`
-   * and clears 4.5 on every resting ground (4.58 frame / 4.91 page / 5.31 slab / 6.07
-   * Base). It is not taken because it separates from `--color-foreground` by only
-   * 1.0183 — a de-emphasis tier that does not de-emphasise — and because it is this
-   * block's own `--color-brand`/`--color-primary`. `lotusViolet2` sits 1.5115 under the
-   * foreground, which is the property this token exists to buy. Pinned in the spec row
-   * with `expiresAt: 4.5`, so it is revisable rather than permanent. */
-  --color-foreground-subtle: #766b90;
-  /* lotusGray3 — the scheme's `syn.comment` and `syn.deprecated`, its designated quiet
-   * ink. 2.21 on the frame step, the worst text reading in this block, and pinned with
-   * `expiresAt: 4.5`. It is DIMMER than `--color-foreground-subtle` (luminance 0.2485
-   * against 0.1638), which is the ordering the two tokens exist to express. */
-  --color-foreground-subtlest: #8a8980;
-  --color-foreground-inverse: #f2ecbc;
-  --color-tooltip-foreground: #43436c; /* lotusInk2 */
-  --color-tooltip-tag-foreground: #545464; /* 4.66 on the chip */
-  /* borders — `lotusGray2` is `themes.lua`'s `ui.float.fg_border`, the scheme's float
-   * border for lotus, so unlike the dark block this one CLEARS the boundary floor:
-   * 3.45 on the page, 3.21 on the darkest light step, 4.26 on the Base. */
-  --color-border: #716e61;
-  --color-border-hover: #4d699b; /* lotusBlue4, themes.lua lotus `syn.fun` — 3.72 on the page */
-  --color-brand: #624c83; /* lotusViolet4, themes.lua lotus `syn.statement`/`syn.keyword` */
-  --color-primary: #624c83;
-  --color-primary-foreground: #f2ecbc; /* the scheme's lightest, 6.07 on the fill */
-  --color-accent: #4d699b; /* lotusBlue4, themes.lua lotus `syn.fun` — 4.02 on the slab, so the accent TEXT role reads */
-  --color-idle-task: #5a7785; /* lotusTeal3, `diag.info` */
-  --color-idle-task-surface: color-mix(in oklab, #5a7785 16%, transparent);
-  /* status — every one of these is a RECORDED WALL against the 4.5 clause, and each
-   * takes the brightest published value the scheme offers for its hue rather than the
-   * one its `diag` table names, where the two differ and the difference is legibility:
-   * `lotusRed #c84053` (3.06 worst) beats `lotusRed2` 2.70 and `lotusRed3` 2.80;
-   * `lotusOrange #cc6d00` (2.29) beats `diag.warning`'s `lotusOrange2` 1.63. The
-   * semantic value stays in the block where the scheme puts it — `lotusOrange2` is the
-   * active find match, `lotusRed2` is `vcs.removed` — and the shortfall is in the spec
-   * row with the number, not in a re-hue. */
-  --color-success: #6f894e; /* lotusGreen, `diag.ok` — 2.46 worst resting */
-  --color-success-foreground: #f2ecbc;
-  --color-warning: #cc6d00; /* lotusOrange — 2.29 worst resting */
-  --color-warning-foreground: #f2ecbc;
-  /* `--color-caution` is NOT declared here, and it is the one text token this reading
-   * inherits rather than states: it belongs to the RAMP family (see the note at the
-   * bottom of this block), so a light reading takes `@theme`'s light-safe `#a16207` —
-   * the same value `.theme-default-light` resolves, for the same reason. It is still
-   * GRADED (it is one of the kit's text tokens) and it is still a wall: 3.09 on the
-   * frame step #d5cea3, 4.10 on the Base. Pinned in the spec row with `expiresAt`. */
-  --color-destructive: #c84053; /* lotusRed — 3.06 worst resting */
-  --color-destructive-foreground: #f2ecbc;
-  --color-diff-added: #6f894e;
-  --color-diff-added-foreground: #f2ecbc;
-  --color-diff-removed: #c84053;
-  --color-diff-removed-foreground: #f2ecbc;
-  /* Interaction fills use the scheme's own published light tints rather than mixes
-   * where it publishes one: `lotusBlue1` is lotus's `pmenu.bg`, `lotusGreen3` is its
-   * `diff.add` ground, `lotusBlue5` its `syn.parameter`. */
-  --color-interaction-ask-surface: #c7d7e0; /* lotusBlue1 */
-  --color-interaction-ask-foreground: #5d57a3; /* lotusBlue5 — 4.22 on the page */
-  --color-interaction-ask-fill: color-mix(in oklab, #6e915f 24%, transparent); /* lotusGreen2, `vcs.added` */
-  --color-interaction-confirmation-surface: #b7d0ae; /* lotusGreen3, `diff.add` */
-  --color-interaction-confirmation-foreground: #6e915f;
-  /* Row glyph + row verb (ADR 0062) — aliased, as in both Default readings and as in
-   * the dark block above. `themeTokens.test.ts` pins this family per reading by VALUE
-   * and its collision allow-list is empty, so a new palette giving these its own hues
-   * is graded, not waved at. */
-  --color-row-icon: var(--color-foreground-subtle);
-  --color-row-verb: var(--color-foreground-subtlest);
-  /* The film glyph (ADR 0071) — OPAQUE on purpose (the luminance bands are the film's
-   * only dimmer). `lotusViolet1` is lotus's own `ui.nontext`/`ui.whitespace`: the
-   * scheme's designated "drawn but not read" ink, which is precisely the film's job. */
-  --color-film-glyph: #a09cac;
-  /* FORWARD-DECLARED ANSI SET — lotus's `term` table. 15 of its 16 chromatic slots are
-   * verbatim; the 16th, `--color-terminal-black`, is `term[8]` (lotusGray3) rather than
-   * `term[0]`, for the SAME reason the paper moves: lotus's `term[0]` is `sumiInk3
-   * #363646`, a WAVE hex, and a light terminal wants the light theme's own grey rather
-   * than the dark theme's background. Both departures are stated here because the block
-   * comment above claims "the `term` table verbatim" and only this sentence makes it
-   * exactly true. The paper is the page, not `term[0]`; see the block comment. */
-  --color-terminal-fg: #545464; /* lotusInk1, term[7] white */
-  --color-terminal-cursor: #545464;
-  --color-terminal-cursor-accent: #dcd5ac;
+  /* ── text — deep sumi ink hierarchy, clearing 4.5:1 across all surfaces */
+  --color-foreground: #1f1f2b;
+  --color-foreground-subtle: #3d3d52;
+  --color-foreground-subtlest: #525266;
+  --color-foreground-inverse: #fbf9f4;
+  --color-tooltip-foreground: #1f1f2b;
+  --color-tooltip-tag-foreground: #1f1f2b;
+  /* borders */
+  --color-border: #8a867c;
+  --color-border-hover: #35568a;
+  --color-brand: #5a4280;
+  --color-primary: #5a4280;
+  --color-primary-foreground: #fbf9f4;
+  --color-accent: #35568a;
+  --color-idle-task: #39616e;
+  --color-idle-task-surface: color-mix(in oklab, #39616e 14%, transparent);
+  /* status — deep lotus ink hues that clear 4.5:1 on every light surface */
+  --color-success: #2f6b2f;
+  --color-success-foreground: #fbf9f4;
+  --color-warning: #944700;
+  --color-warning-foreground: #fbf9f4;
+  --color-destructive: #b5283d;
+  --color-destructive-foreground: #fbf9f4;
+  --color-diff-added: #2f6b2f;
+  --color-diff-added-foreground: #fbf9f4;
+  --color-diff-removed: #b5283d;
+  --color-diff-removed-foreground: #fbf9f4;
+  /* Interaction fills */
+  --color-interaction-ask-surface: #c7d7e0;
+  --color-interaction-ask-foreground: #35568a;
+  --color-interaction-ask-fill: color-mix(in oklab, #2f6b2f 20%, transparent);
+  --color-interaction-confirmation-surface: #b7d0ae;
+  --color-interaction-confirmation-foreground: #2f6b2f;
+  /* Row glyph + row verb (ADR 0062) */
+  --color-row-icon: #944700;
+  --color-row-verb: #35568a;
+  /* Film glyph (ADR 0071) — opaque */
+  --color-film-glyph: #8a867c;
+  /* Terminal ANSI palette */
+  --color-terminal-fg: #1f1f2b;
+  --color-terminal-cursor: #1f1f2b;
+  --color-terminal-cursor-accent: #eeebe2;
   --color-terminal-selection: color-mix(in oklab, #c9cbd1 55%, transparent);
-  --color-terminal-selection-inactive: color-mix(in oklab, #43436c 12%, transparent);
-  --color-terminal-black: #8a8980; /* lotusGray3, term[8] bright black */
-  --color-terminal-red: #c84053; /* lotusRed */
-  --color-terminal-green: #6f894e; /* lotusGreen */
-  --color-terminal-yellow: #77713f; /* lotusYellow */
-  --color-terminal-blue: #4d699b; /* lotusBlue4 */
-  --color-terminal-magenta: #b35b79; /* lotusPink, themes.lua lotus `syn.number` */
-  --color-terminal-cyan: #597b75; /* lotusAqua, themes.lua lotus `syn.type` */
-  --color-terminal-white: #545464; /* lotusInk1 */
-  --color-terminal-bright-black: #8a8980;
-  --color-terminal-bright-red: #d7474b; /* lotusRed2, `vcs.removed` */
-  --color-terminal-bright-green: #6e915f; /* lotusGreen2, `vcs.added` */
-  --color-terminal-bright-yellow: #836f4a; /* lotusYellow2, themes.lua lotus `syn.operator`/`syn.regex` */
-  --color-terminal-bright-blue: #6693bf; /* lotusTeal2, `syn.special1` — what `--color-icon-blue` rides: 2.18 on the page, so markdown links lean on their underline here, not their hue */
-  --color-terminal-bright-magenta: #624c83; /* lotusViolet4 */
-  --color-terminal-bright-cyan: #5e857a; /* lotusAqua2, `diag.hint` */
-  --color-terminal-bright-white: #43436c; /* lotusInk2 */
+  --color-terminal-selection-inactive: color-mix(in oklab, #1f1f2b 12%, transparent);
+  --color-terminal-black: #525266;
+  --color-terminal-red: #b5283d;
+  --color-terminal-green: #2f6b2f;
+  --color-terminal-yellow: #77713f;
+  --color-terminal-blue: #35568a;
+  --color-terminal-magenta: #b35b79;
+  --color-terminal-cyan: #39616e;
+  --color-terminal-white: #1f1f2b;
+  --color-terminal-bright-black: #525266;
+  --color-terminal-bright-red: #c84053;
+  --color-terminal-bright-green: #6e915f;
+  --color-terminal-bright-yellow: #836f4a;
+  --color-terminal-bright-blue: #4d699b;
+  --color-terminal-bright-magenta: #5a4280;
+  --color-terminal-bright-cyan: #5e857a;
+  --color-terminal-bright-white: #1f1f2b;
   /* THE RAMP (`caution` + `thinking-*`) IS NOT DECLARED HERE, and that is the same
    * documented reason `.theme-default-light` gives: a light reading inherits the
    * light-safe readings `@theme` carries, and restating the ramp here would shadow

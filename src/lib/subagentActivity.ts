@@ -355,10 +355,16 @@ function inFlightToolRow(
  * two cannot disagree about which rows count — the reason this is an extraction
  * and not a second implementation.
  */
+export function currentTool(
+  sessionMessages: Message[] | undefined,
+): Extract<Message, { kind: "tool-call" }> | undefined {
+  return inFlightToolRow(sessionMessages);
+}
+
 export function currentToolTitle(
   sessionMessages: Message[] | undefined,
 ): string | undefined {
-  return inFlightToolRow(sessionMessages)?.title;
+  return currentTool(sessionMessages)?.title;
 }
 
 export function getActivityDisplay(

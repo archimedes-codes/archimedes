@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from "react";
-import { ChevronRightIcon } from "lucide-react";
+import { ArrowUpRightIcon } from "lucide-react";
 import { useSubagents, type SubagentEntry } from "../store/subagents";
 import { useModelCatalog } from "../store/modelCatalog";
 import { useSubagentSelection } from "../store/subagentSelection";
@@ -9,13 +9,11 @@ import {
   cleanModelName,
   extractThinkingFromModel,
   formatDuration,
-  formatThinkingIndicator,
-  formatTokens,
   getModelContextWindow,
+  type ContextWindowCatalogEntry,
 } from "../lib/toolOutput";
 import {
-  currentToolTitle,
-  estimateTokensFromMessages,
+  currentTool,
   extractFinalOutputText,
   extractTargetInfo,
   getActivityDisplay,
@@ -33,23 +31,29 @@ import { moneyOf } from "./SessionCostLine";
 import { cn } from "./lib/utils";
 import { Button } from "./ui/button";
 import { ToolCallCardHeader } from "./ToolCallCardHeader";
+import { DelegatingRecentSteps } from "./DelegatingRecentSteps";
+import { CollapsibleRail } from "./CollapsibleRail";
 
 /**
- * C7: the subagent DIRECTORY row (the one clickable row inside the card's
- * expanded list) is a `<Button variant="ghost" size="default">`.
+ * C7: the subagent transcript link / multi-row directory row is a
+ * `<Button variant="ghost" size="default">`.
  */
 const DIRECTORY_ROW_WALL =
   "border-0 h-auto justify-start whitespace-normal select-auto transition-none text-[length:inherit]";
 
-/** Segment 1 of the collapsed header's aggregate. The slot is `min-w-0 truncate`,
- *  which cuts the TAIL, so an unbounded agent name would push the informative
- *  segments behind it out of view — the tool name FIRST, then the board and the
- *  clock, and the clock (a `5m34s`, ≤ 7 chars) effectively last of the four —
- *  re-introducing the boilerplate-occupies-the-slot defect this aggregate
- *  exists to fix. Measured: 5 distinct agent names, longest 10 chars
- *  (docs/research/subagent-delegating-header-summary-text.md); 24 is headroom,
- *  not a live constraint. */
+/** Segment 1 of the collapsed header's aggregate. Bounded so a long agent name
+ *  cannot push the informative chips behind it out of view. */
 const AGENT_NAME_BUDGET = 24;
+
+interface SubagentCostSnapshot {
+  tokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cost?: number | null;
+  costUsd?: number | null;
+  percent?: number;
+  contextPercent?: number;
+}
 
 interface SubagentRowDescriptor {
   key: string;
@@ -69,19 +73,13 @@ interface SubagentRowDescriptor {
   finalMessage: string | undefined;
 }
 
-/** One-line plain preview shown beside the collapsed "Response" toggle. */
-function firstLinePreview(markdown: string): string {
-  for (const raw of markdown.split("\n")) {
-    const cleaned = raw.replace(/^\s*#+\s*/, "").replace(/\s+/g, " ").trim();
-    if (cleaned) return cleaned;
-  }
-  return "";
+/** Strip the leading `provider/` prefix for compact display in the header. */
+function displayModelName(model: string): string {
+  const slash = model.indexOf("/");
+  return slash >= 0 ? model.slice(slash + 1) : model;
 }
 
-/** The child's elapsed span in ms, for the collapsed header's clock segment AND
- *  the expanded row's metadata chip — ONE derivation, so the two cannot drift.
- *  The same five inputs both sites read: `status`, `storeEntry`, `progress`,
- *  `result` on the descriptor, and `now` from the card's clock. */
+/** The child's elapsed span in ms, shared across header and expanded views. */
 function childDurationMs(row: SubagentRowDescriptor, now: number): number | undefined {
   const { storeEntry, progress, result } = row;
   return row.status === "running"
@@ -96,54 +94,18 @@ function childDurationMs(row: SubagentRowDescriptor, now: number): number | unde
 }
 
 /**
- * One clickable subagent row inside the expanded `SubagentDelegatingCard`.
+ * Derive reported context percentage and cost for one subagent row.
  *
- * Subscribes ONLY to its own child `sessionId`'s messages and cost (never to
- * the whole `useSessions((s) => s.messages)` map), so parent-session token
- * streaming does not re-render subagent rows — the same per-key discipline the
- * collapsed header's two reads follow (see `SubagentDelegatingCard`'s
- * `headerSummary`).
- *
- * This row only MOUNTS while the card is open, so the subscription it carries is
- * an EXPANDED-card cost. The collapsed card subscribes to MORE than nothing:
- * the card level reads `useSubagents.entries` and `useModelCatalog.models`
- * (and ticks a clock while any child runs), and the header's aggregate adds two
- * per-key reads of its own — `useInteractive.todos[sessionId]` and
- * `useSessions.messages[sessionId]` — gated on the child being RUNNING AND
- * having a non-empty board. That is the whole truth about "collapsed is free":
- * it is two narrow, gated reads, not zero.
+ * Precedence preserves issue #107 (a live `interactiveCost` carrying `null` is
+ * an explicit "unpriced" report and suppresses closed metrics cost) and issue
+ * #85 (context window prefers the live model catalog over the fallback table).
  */
-function SubagentRow({
-  row,
-  now,
-  toolCallAt,
-  onSelect,
-}: {
-  row: SubagentRowDescriptor;
-  now: number;
-  toolCallAt?: number;
-  onSelect: (sessionId: string) => void;
-}) {
-  const [responseOpen, setResponseOpen] = useState(false);
-  const catalog = useModelCatalog((s) => s.models);
-  const sessionMessages = useSessions((s) =>
-    row.sessionId ? s.messages[row.sessionId] : undefined,
-  );
-  const interactiveCost = useInteractive((s) =>
-    row.sessionId
-      ? (s.cost[row.sessionId] as
-          | {
-              inputTokens?: number;
-              outputTokens?: number;
-              tokens?: number;
-              cost?: number | null;
-              percent?: number;
-              contextPercent?: number;
-            }
-          | undefined)
-      : undefined,
-  );
-
+function deriveSubagentMetrics(
+  row: SubagentRowDescriptor,
+  interactiveCost: SubagentCostSnapshot | undefined,
+  sessionContextUsage: { used: number; window: number } | undefined,
+  catalog: readonly ContextWindowCatalogEntry[],
+): { contextPercent: number | undefined; cost: number | null | undefined } {
   const { progress, result, storeEntry } = row;
 
   const explicitTokens =
@@ -165,31 +127,37 @@ function SubagentRow({
       ? storeEntry.metrics.inputTokens + storeEntry.metrics.outputTokens
       : undefined);
 
-  const estimatedTokens =
-    sessionMessages && sessionMessages.length > 0
-      ? estimateTokensFromMessages(sessionMessages)
-      : undefined;
-
   const tokens =
-    (explicitTokens && explicitTokens > 0 ? explicitTokens : undefined) ??
-    estimatedTokens;
-
-  const modelContextWindow = getModelContextWindow(row.rawModel, catalog);
+    explicitTokens && explicitTokens > 0 ? explicitTokens : undefined;
+  const modelContextWindow = getModelContextWindow(
+    row.model ?? row.rawModel,
+    catalog,
+  );
   const calculatedPct =
     tokens && modelContextWindow > 0
       ? (tokens / modelContextWindow) * 100
       : undefined;
 
+  const sessionContextPct =
+    sessionContextUsage && sessionContextUsage.window > 0
+      ? Math.min(100, (sessionContextUsage.used / sessionContextUsage.window) * 100)
+      : undefined;
+
   const contextPercent =
     progress?.percent ??
     progress?.contextPercent ??
+    sessionContextPct ??
     interactiveCost?.percent ??
     interactiveCost?.contextPercent ??
     calculatedPct;
 
   // Live `null` is a REPORT, not a gap (issue #107).
   const liveCost =
-    interactiveCost !== undefined ? (interactiveCost.cost ?? null) : undefined;
+    interactiveCost !== undefined
+      ? interactiveCost.costUsd !== undefined
+        ? interactiveCost.costUsd
+        : (interactiveCost.cost ?? null)
+      : undefined;
   const cost =
     progress?.cost ??
     liveCost ??
@@ -197,20 +165,44 @@ function SubagentRow({
       ? (result?.usage?.cost ?? storeEntry?.metrics?.cost)
       : undefined);
 
-  const sessionToolCount = sessionMessages
-    ? sessionMessages.filter((m) => m.kind === "tool-call").length
-    : undefined;
-  const toolCount =
-    (sessionToolCount && sessionToolCount > 0 ? sessionToolCount : undefined) ??
-    progress?.toolCount ??
-    result?.progressSummary?.toolCount;
+  return { contextPercent, cost };
+}
 
-  // ONE derivation with the collapsed header's clock segment — see
-  // `childDurationMs`. Two copies of this branch structure were a drift risk: an
-  // edit to one and not the other would make the collapsed clock and the expanded
-  // chip disagree about the same frame. Pinned in
-  // `SubagentDelegatingCard.headerSummary.test.tsx`.
-  const durationMs = childDurationMs(row, now);
+/**
+ * One subagent's expanded body inside `SubagentDelegatingCard`'s `Working`-style
+ * left-bordered rail.
+ *
+ * Subscribes ONLY to its own child `sessionId`'s messages (never to the whole
+ * `useSessions((s) => s.messages)` map), so parent-session token streaming does
+ * not re-render subagent rows.
+ */
+function SubagentRow({
+  row,
+  now,
+  toolCallAt,
+  multiRow,
+  onSelect,
+}: {
+  row: SubagentRowDescriptor;
+  now: number;
+  toolCallAt?: number;
+  multiRow: boolean;
+  onSelect: (sessionId: string) => void;
+}) {
+  const sessionMessages = useSessions((s) =>
+    row.sessionId ? s.messages[row.sessionId] : undefined,
+  );
+
+  const { progress, result, storeEntry } = row;
+  const isRunning = row.status === "running";
+  const hasWorkSteps = Boolean(
+    isRunning &&
+      sessionMessages?.some(
+        (m) =>
+          m.kind === "agent-thought" ||
+          (m.kind === "tool-call" && m.title !== "subagent"),
+      ),
+  );
 
   const activity = getActivityDisplay(
     {
@@ -224,57 +216,6 @@ function SubagentRow({
     sessionMessages,
     now,
   );
-
-  const metadataParts: Array<{ text: string; className: string }> = [];
-  if (row.model) {
-    metadataParts.push({
-      text: row.model,
-      className: "text-foreground-subtle",
-    });
-  }
-  if (row.thinkingLevel) {
-    const formatted = formatThinkingIndicator(row.thinkingLevel);
-    metadataParts.push({
-      text: formatted ?? row.thinkingLevel,
-      className: "text-foreground-subtle",
-    });
-  }
-  if (tokens !== undefined && tokens > 0) {
-    const pctStr =
-      contextPercent !== undefined && !Number.isNaN(contextPercent)
-        ? ` (${contextPercent >= 1 ? `${Math.round(contextPercent)}%` : `${contextPercent.toFixed(1)}%`})`
-        : "";
-    metadataParts.push({
-      text: `${formatTokens(tokens)} tok${pctStr}`,
-      className: "text-foreground-subtle",
-    });
-  } else if (contextPercent !== undefined && !Number.isNaN(contextPercent)) {
-    metadataParts.push({
-      text: `${Math.round(contextPercent)}%`,
-      className: "text-foreground-subtle",
-    });
-  }
-  if (toolCount !== undefined && toolCount > 0) {
-    metadataParts.push({
-      text: `${toolCount} tool${toolCount !== 1 ? "s" : ""}`,
-      className: "",
-    });
-  }
-  if (durationMs !== undefined && durationMs > 0) {
-    metadataParts.push({
-      text: formatDuration(durationMs),
-      className: "",
-    });
-  }
-  if (cost !== undefined && cost !== null) {
-    const formattedCost = moneyOf(cost);
-    if (formattedCost) {
-      metadataParts.push({
-        text: formattedCost,
-        className: "text-foreground-subtle",
-      });
-    }
-  }
 
   const lastChildAgentTextAt = (() => {
     if (!sessionMessages) return undefined;
@@ -292,16 +233,31 @@ function SubagentRow({
     toolCallAt ??
     storeEntry?.startedAt;
 
-  const responsePreview = activity?.isFinalMessage
-    ? firstLinePreview(activity.text)
-    : "";
+  const isFailed = row.status === "failed" || Boolean(row.error || row.reason);
+  const showActivityLine =
+    activity && !activity.isFinalMessage && (!hasWorkSteps || isFailed);
+
+  const openTranscriptButton =
+    !multiRow && row.sessionId ? (
+      <Button
+        type="button"
+        variant="ghost"
+        size="default"
+        onClick={() => row.sessionId && onSelect(row.sessionId)}
+        aria-label={`Open ${row.agentName} transcript`}
+        className={cn(
+          DIRECTORY_ROW_WALL,
+          "inline-flex self-start items-center gap-1 px-0 py-0 text-ui-xs leading-none text-foreground-subtle hover:bg-transparent hover:text-foreground focus-visible:outline-none focus-visible:ring-0",
+        )}
+      >
+        <ArrowUpRightIcon className="size-3 shrink-0" aria-hidden />
+        <span>Open full transcript</span>
+      </Button>
+    ) : null;
 
   return (
-    <div className="flex w-full flex-col">
-      <div
-        data-testid="subagent-card-bubble"
-        className="rounded-xl bg-composer p-1.5"
-      >
+    <div className="flex w-full flex-col gap-2">
+      {multiRow && (
         <Button
           type="button"
           variant="ghost"
@@ -310,119 +266,85 @@ function SubagentRow({
           aria-label={`Open ${row.agentName} transcript`}
           className={cn(
             DIRECTORY_ROW_WALL,
-            "flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            "flex w-full items-center gap-2 px-0 py-0 text-left hover:bg-transparent focus-visible:outline-none focus-visible:ring-0",
           )}
         >
-          <span className="mt-0.5 shrink-0">
+          <span className="shrink-0">
             <StatusIcon status={row.status} />
           </span>
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            {/* Line 1: Agent name + task preview */}
-            <div className="flex min-w-0 items-center">
-              <span className="shrink-0 font-medium text-ui-base text-foreground">
-                {row.agentName}
+          <span className="shrink-0 font-medium text-ui-base text-foreground">
+            {row.agentName}
+          </span>
+          {row.task && (
+            <>
+              <span className="shrink-0 text-ui-base text-foreground-subtlest">·</span>
+              <span className="min-w-0 truncate text-ui-base text-foreground-subtle">
+                {row.task}
               </span>
-              {row.task && (
-                <>
-                  <span className="mr-1.5 text-ui-base text-foreground-subtle">:</span>
-                  <span className="min-w-0 truncate text-ui-base text-foreground-subtle">
-                    {row.task}
-                  </span>
-                </>
-              )}
-              {row.nameResolution === "unmatched" && (
-                <MutedCaption
-                  className="ml-1.5 shrink-0 text-warning"
-                  title={unmatchedAgentTooltip(row.agentName)}
-                >
-                  no matching Agent
-                </MutedCaption>
-              )}
-            </div>
-
-            {/* Line 2: Model · Thinking · Context/Tokens · Stats */}
-            {metadataParts.length > 0 && (
-              <MutedCaption
-                as="div"
-                className="flex min-w-0 items-center gap-1.5 truncate font-mono"
-              >
-                {metadataParts.map((part, i) => (
-                  <span key={i} className="flex shrink-0 items-center gap-1.5">
-                    {i > 0 && <span className="opacity-50">·</span>}
-                    <span className={part.className}>{part.text}</span>
-                  </span>
-                ))}
-              </MutedCaption>
-            )}
-
-            {/* Line 3: Live / failed / empty-done one-line activity */}
-            {activity && !activity.isFinalMessage && (
-              <p className={cn("truncate font-mono text-ui-xs", activity.colorClass)}>
-                {activity.glyph && <span className="mr-1">{activity.glyph}</span>}
-                <span>{activity.text}</span>
-                {activity.duration && (
-                  <span className="opacity-75">{activity.duration}</span>
-                )}
-              </p>
-            )}
-          </div>
+            </>
+          )}
         </Button>
-        {/* Subagent final markdown response — minimized by default behind a
-            compact toggle row, expanding cleanly inside the bubble on click. */}
-        {activity?.isFinalMessage && (
-          <div className="border-t border-border/40 px-2.5 py-1.5">
-            <button
-              type="button"
-              aria-expanded={responseOpen}
-              data-testid="subagent-response-toggle"
-              onClick={() => setResponseOpen((prev) => !prev)}
-              className="flex w-full min-w-0 items-center gap-1.5 text-left text-ui-xs text-foreground-subtle transition-colors hover:text-foreground"
-            >
-              <ChevronRightIcon
-                aria-hidden
-                className={cn(
-                  "size-3.5 shrink-0 transition-transform duration-150",
-                  responseOpen && "rotate-90",
-                )}
-              />
-              <span className="shrink-0 font-medium">Response</span>
-              {!responseOpen && responsePreview && (
-                <span className="min-w-0 truncate text-foreground-subtlest">
-                  {responsePreview}
-                </span>
-              )}
-            </button>
-            {responseOpen && (
-              <div
-                data-testid="subagent-final-message"
-                className="mt-2 px-0.5 pb-1 text-ui-base text-foreground"
-              >
-                <AgentMarkdown text={activity.text} />
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-      {/* OUTSIDE and BELOW the bg-composer bubble, aligned with the inner text
-          padding (`pl-3`) — matching `AgentText`'s bottom-left action bar. */}
-      {activity?.isFinalMessage && (
-        <MessageActionFooter
-          text={activity.text}
-          at={finalMessageAt}
-          className="mt-1.5 pl-3"
+      )}
+      {row.nameResolution === "unmatched" && (
+        <MutedCaption
+          as="div"
+          className="text-warning"
+          title={unmatchedAgentTooltip(row.agentName)}
+        >
+          no matching Agent
+        </MutedCaption>
+      )}
+      {isRunning && (
+        <DelegatingRecentSteps
+          messages={sessionMessages}
+          isStreaming
         />
       )}
+      {showActivityLine && (
+        <p className={cn("truncate text-ui-sm", activity.colorClass)}>
+          {activity.glyph && <span className="mr-1">{activity.glyph}</span>}
+          <span>{activity.text}</span>
+          {activity.duration && (
+            <span className="opacity-75">{activity.duration}</span>
+          )}
+        </p>
+      )}
+      {activity?.isFinalMessage && (
+        <div>
+          <div
+            data-testid="subagent-final-message"
+            className="w-fit max-w-full rounded-[20px] bg-composer px-4 py-2.5 text-ui-base text-foreground"
+          >
+            <AgentMarkdown text={activity.text} />
+          </div>
+          <MessageActionFooter
+            text={activity.text}
+            at={finalMessageAt}
+            className="mt-1.5 pl-3"
+          >
+            {openTranscriptButton && (
+              <>
+                <span
+                  aria-hidden
+                  className="text-ui-xs leading-none text-foreground-subtlest"
+                >
+                  ·
+                </span>
+                {openTranscriptButton}
+              </>
+            )}
+          </MessageActionFooter>
+        </div>
+      )}
+      {!activity?.isFinalMessage && openTranscriptButton}
     </div>
   );
 }
 
 /**
- * The `subagent` tool's card (the "Delegating" card): the standard
- * `ToolCallCardHeader` + the subagents delegated by THIS tool call.
- *
- * - Expanded by default (while running, failed, and once completed so the
- *   subagent's final markdown reply is visible inline without an extra click),
- *   and collapsible on click at any time.
+ * The `subagent` tool's card (the "Delegating" card): `ToolCallCardHeader`
+ * with dot-separated status chips, expanding into a `WorkingGroupCard`-style
+ * left-bordered scrollable list of the subagent's work steps.
  */
 export default function SubagentDelegatingCard({
   title,
@@ -586,120 +508,103 @@ export default function SubagentDelegatingCard({
     return () => clearInterval(interval);
   }, [hasRunning]);
 
-  // ── THE COLLAPSED HEADER'S AGGREGATE ───────────────────────────────────────
-  // `agentName · 5m34s · Todo: 3/5 · bash`, built HERE (card level) and rendered
-  // via `ToolCallCardHeader`'s `headerChips` prop. Each segment is preceded by
-  // a `·` dot separator, uniform with `WorkingGroupCard`'s font size and spacing.
-
-  // THE ONE CHILD THIS CARD'S HEADER SUMMARISES, or `undefined` for "no
-  // aggregate". `rows.length === 1` is the normal case and the only one the
-  // engine can produce (`tasks[]` is not in the schema and unknown params are
-  // rejected before dispatch — 0 of the 2,086 persisted frames carry a `tasks`
-  // key); any other length means the card will not guess which child to
-  // describe, so the header keeps today's text.
+  // ── THE COLLAPSED HEADER'S CHIPS ───────────────────────────────────────────
+  // `Delegating · name · model:reasoning · context% · cost · total_time · todo · current_tool · current_tool_time`
   const soleRow = rows.length === 1 ? rows[0] : undefined;
-
-  // `key` is the row's RESOLVED SESSION ID when one resolved (`resolvedSessionId
-  // ?? ...` in `SubagentRowDescriptor`), so its absence means the row carries no
-  // `sessionId` from either the store entry or a result — which is exactly the
-  // state in which all three remaining segments are unreachable: the board is
-  // keyed on the Session id, the transcript is keyed on the Session id, and the
-  // clock needs a `startedAt` that only the store entry has. Left ungated, the
-  // override then collapses to segment 1 alone — the literal `subagent`, which is
-  // the tool's own TITLE, so the row reads as nothing at all and every such row
-  // in the feed looks identical. This row therefore goes back to
-  // `summarizeToolCall`'s own `case "subagent"` and shows the task text instead,
-  // i.e. the pre-change behaviour, which is still strictly more informative.
-  //
-  // GATED ON THE IDENTITY AND NOTHING ELSE. A child that resolved a Session but
-  // has said nothing yet — no agent name, no board, no transcript — DOES get the
-  // aggregate, because a clock is about to arrive and the header is the one place
-  // that reads it. Both directions are pinned in
-  // `SubagentDelegatingCard.headerSummary.test.tsx`.
-  //
-  // Measured on the operator's corpus (2,127 `subagent` frames): `task` is
-  // present on 100% and empty on none, so the fallback this hands back to is
-  // never a blank; `agent` and `agentName` are both absent on 17 (0.8%), where
-  // segment 1 is the literal default.
   const summaryRow = soleRow?.sessionId ? soleRow : undefined;
-  // Derived from `summaryRow`, not from `soleRow`, so the three readers below can
-  // never see a key the aggregate was not built for — they are the same value
-  // today (a `summaryRow` exists only with an id), and this makes it structural.
   const summaryKey = summaryRow?.sessionId;
 
-  // Per-key reads: a conditional keyed on an external variable returning the
-  // store's OWN value or `undefined`, the shape `SessionCostLine.tsx` and
-  // `useSessionStatus.ts` use. Never a fresh object and never `?? []` inside the
-  // selector — zustand re-runs a selector that yields a fresh value and
-  // re-renders forever (see `src/lib/sessionLookup.ts`). The bail-out is on the
-  // per-key VALUE, not on the map: the selector returns `s.todos[summaryKey]`, so
-  // a writer that replaces the MAP but leaves the array at `summaryKey` alone
-  // still yields the same array reference and `Object.is(prev, next)` holds. The
-  // writers in `src/store/interactive.ts` are two kinds — `applyTodoUpdate` and
-  // `applyTodoClear` REPLACE the per-key value (a new array / a deleted key), and
-  // `dismissSession` rebuilds the map but deletes only its own Session's key, so
-  // every OTHER key's array keeps its identity. Either way a sibling card's
-  // selector bails on `Object.is`.
-  const board = useInteractive((s) => (summaryKey ? s.todos[summaryKey] : undefined));
+  const board = useInteractive((s) =>
+    summaryKey ? s.todos[summaryKey] : undefined,
+  );
   const isRunningChild = summaryRow?.status === "running";
-  // GATED: a completed child's tool name is meaningless and its clock has
-  // stopped, and a child with no board is not worth a scan over a transcript
-  // averaging 179 frames (p90 338, max 1,009 — measured). Both conditions are
-  // cheap to evaluate and the gate is what keeps the read off the 25% of
-  // children with no board. Cited precedent is `SessionCostLine.tsx`, NOT
-  // `SubagentDetailHost.tsx`'s `s.messages[sessionId]?.length ?? 0` — a selector
-  // yielding a freshly computed NUMBER is the shape the `sessionLookup.ts`
-  // warning is about, made safe only because a number compares by `Object.is`.
   const childMessages = useSessions((s) =>
-    summaryKey && isRunningChild && board && board.length > 0
-      ? s.messages[summaryKey]
+    summaryKey && isRunningChild ? s.messages[summaryKey] : undefined,
+  );
+  const sessionContextUsage = useSessions((s) =>
+    summaryKey ? s.contextUsage[summaryKey] : undefined,
+  );
+  const catalog = useModelCatalog((s) => s.models);
+  const interactiveCost = useInteractive((s) =>
+    summaryKey
+      ? (s.cost[summaryKey] as SubagentCostSnapshot | undefined)
       : undefined,
   );
+
+  const headerTool = isRunningChild ? currentTool(childMessages) : undefined;
+  const headerDurationMs = summaryRow
+    ? childDurationMs(summaryRow, now)
+    : undefined;
+  const { contextPercent: headerContextPercent, cost: headerCost } = summaryRow
+    ? deriveSubagentMetrics(
+        summaryRow,
+        interactiveCost,
+        sessionContextUsage,
+        catalog,
+      )
+    : { contextPercent: undefined, cost: undefined };
 
   const headerChips = (() => {
     if (!summaryRow) return undefined;
     const row = summaryRow;
-    // Segment 1 is NEVER omitted (`agentName` already defaults to `"subagent"`),
-    // so the aggregate cannot start with a stray separator. It IS bounded, for the
-    // reason `AGENT_NAME_BUDGET` records: the slot cuts the tail, so an unbounded
-    // name would eat the informative segments behind it, tool name first.
     const parts: string[] = [
       row.agentName.length > AGENT_NAME_BUDGET
         ? row.agentName.slice(0, AGENT_NAME_BUDGET - 1) + "…"
         : row.agentName,
     ];
-    // The SAME five inputs `SubagentRow`'s clock reads — `status`, `storeEntry`,
-    // `progress`, `result` are fields on every `SubagentRowDescriptor` and `now`
-    // is this card's own state. No sixth input, so no new subscription — and the
-    // branch structure itself lives in `childDurationMs`, shared with the row, so
-    // the two clocks cannot drift apart.
-    const durationMs = childDurationMs(row, now);
-    // The CLOCK is UNBOUNDED on purpose: `formatDuration` never emits hours, so
-    // a 10-hour delegate reads `600m0s`. Accepted because the slot is
-    // `min-w-0 truncate` — an over-long aggregate degrades by ellipsis, never
-    // layout — and because the tail is the LEAST informative part of the
-    // string: a settled duration of `600m0s` still reads, and the name / board
-    // / tool that answer "what is the child doing" sit AHEAD of it. Segment 1
-    // has its own budget (`AGENT_NAME_BUDGET`) precisely because it sits AHEAD
-    // of the clock — a name that ran on would eat the segments behind it, tool
-    // first — so the two are governed by opposite rules for the SAME reason.
-    // Adding an hours arm to the shared helper would repaint every consumer of
-    // it (the expanded activity line, the metadata strip, the sheet) — a wider
-    // blast radius than this card owns, and one this card does not carry.
-    if (durationMs !== undefined && durationMs > 0) {
-      parts.push(formatDuration(durationMs));
+    if (row.model) {
+      const modelLabel = displayModelName(row.model);
+      parts.push(
+        row.thinkingLevel ? `${modelLabel}:${row.thinkingLevel}` : modelLabel,
+      );
+    }
+    if (
+      headerContextPercent !== undefined &&
+      Number.isFinite(headerContextPercent)
+    ) {
+      parts.push(
+        `${headerContextPercent >= 1 ? Math.round(headerContextPercent) : headerContextPercent.toFixed(1)}%`,
+      );
+    }
+    if (headerCost !== undefined && headerCost !== null) {
+      const formattedCost = moneyOf(headerCost);
+      if (formattedCost) parts.push(formattedCost);
+    }
+    if (headerDurationMs !== undefined && headerDurationMs > 0) {
+      parts.push(formatDuration(headerDurationMs));
     }
     if (board && board.length > 0) {
-      const completed = board.filter((i) => i.status === "completed").length;
-      // `Todo: 0/5` is INFORMATION, not noise: it is what a stalled delegate
-      // looks like from outside.
+      const completed = board.filter((item) => item.status === "completed").length;
       parts.push(`Todo: ${completed}/${board.length}`);
     }
-    // The name and nothing else — `currentToolTitle` deliberately skips the
-    // per-tool clock, which an orphaned tool row strands and the transcript alone
-    // cannot distinguish from a genuine mid-batch wait.
-    const tool = currentToolTitle(childMessages);
-    if (tool) parts.push(tool);
+    const lastChildMessage =
+      isRunningChild && childMessages && childMessages.length > 0
+        ? childMessages[childMessages.length - 1]
+        : undefined;
+    const activeThought =
+      !headerTool && lastChildMessage?.kind === "agent-thought"
+        ? lastChildMessage
+        : undefined;
+    const activeToolName =
+      headerTool?.title ??
+      (activeThought ? "thinking" : undefined) ??
+      (isRunningChild ? row.progress?.currentTool : undefined);
+    const activeToolStartedAt = headerTool
+      ? (headerTool.startedAt ?? headerTool.at)
+      : activeThought
+        ? activeThought.at
+        : isRunningChild
+          ? row.progress?.currentToolStartedAt
+          : undefined;
+    if (activeToolName) {
+      parts.push(activeToolName);
+      if (activeToolStartedAt !== undefined && activeToolStartedAt > 0) {
+        const toolDuration = now - activeToolStartedAt;
+        if (toolDuration > 0 && toolDuration < 24 * 60 * 60 * 1000) {
+          parts.push(formatDuration(toolDuration));
+        }
+      }
+    }
     return (
       <>
         {parts.map((part, idx) => (
@@ -730,23 +635,29 @@ export default function SubagentDelegatingCard({
         command={undefined}
         headerChips={headerChips}
       />
-      {open && rows.length > 0 && (
-        <div className="mt-1.5 flex flex-col gap-2">
-          {rows.map((row) => (
-            <SubagentRow
-              key={row.key}
-              row={row}
-              now={now}
-              toolCallAt={at}
-              onSelect={select}
-            />
-          ))}
-        </div>
-      )}
-      {open && rows.length === 0 && (
-        <p className="font-mono text-ui-base text-foreground-subtle">
-          No subagents yet.
-        </p>
+      {open && (
+        <CollapsibleRail
+          onCollapse={() => setOpen(false)}
+          label={hasRunning ? "Collapse Delegating" : "Collapse Delegated"}
+          dataDelegatingFlyout
+        >
+          {rows.length > 0 ? (
+            rows.map((row) => (
+              <SubagentRow
+                key={row.key}
+                row={row}
+                now={now}
+                toolCallAt={at}
+                multiRow={rows.length > 1}
+                onSelect={select}
+              />
+            ))
+          ) : (
+            <p className="text-ui-sm text-foreground-subtlest">
+              No subagents yet.
+            </p>
+          )}
+        </CollapsibleRail>
       )}
     </div>
   );

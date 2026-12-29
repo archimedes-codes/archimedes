@@ -20,10 +20,57 @@ export function inferAttachmentMimeType(filename: string): string {
     case "jpeg": return "image/jpeg";
     case "gif": return "image/gif";
     case "webp": return "image/webp";
-    case "txt": return "text/plain";
-    case "json": return "application/json";
-    case "md": return "text/markdown";
+    case "svg": return "image/svg+xml";
+    case "txt":
+    case "log": return "text/plain";
+    case "csv": return "text/csv";
+    case "tsv": return "text/tab-separated-values";
+    case "json":
+    case "jsonc":
+    case "jsonl": return "application/json";
+    case "md":
+    case "markdown":
+    case "mdx": return "text/markdown";
+    case "html":
+    case "htm": return "text/html";
+    case "css":
+    case "scss":
+    case "sass":
+    case "less": return "text/css";
+    case "xml": return "application/xml";
+    case "yaml":
+    case "yml": return "text/yaml";
+    case "toml": return "application/toml";
+    case "js":
+    case "mjs":
+    case "cjs":
+    case "jsx": return "text/javascript";
+    case "ts":
+    case "mts":
+    case "cts":
+    case "tsx": return "text/typescript";
+    case "rs": return "text/x-rust";
+    case "py": return "text/x-python";
+    case "go": return "text/x-go";
+    case "sql": return "application/sql";
+    case "sh":
+    case "bash":
+    case "zsh": return "text/x-shellscript";
     case "pdf": return "application/pdf";
+    case "zip": return "application/zip";
+    case "gz":
+    case "tgz": return "application/gzip";
+    case "tar": return "application/x-tar";
+    case "mp3": return "audio/mpeg";
+    case "wav": return "audio/wav";
+    case "mp4": return "video/mp4";
+    case "webm": return "video/webm";
+    case "docx":
+      return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    case "xlsx":
+      return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+    case "pptx":
+      return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
     default: return "application/octet-stream";
   }
 }

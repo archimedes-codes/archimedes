@@ -442,6 +442,7 @@ const TAURI_PUBLIC_API = [
   "GitSummary",
   "SessionExecutionDirectoryResult",
   "SessionExecutionDirectoryPayload",
+  "SessionWorktreeResult",
   "SessionHandoffMode",
   "WorkflowEndpointKind",
   "WorkflowActionKind",
@@ -646,6 +647,9 @@ const TAURI_PUBLIC_API = [
   "providerLoginPasteToken",
   "providerLoginSsoChooseTeam",
   "providerLoginSsoPoll",
+  "AttachedFileInfo",
+  "AttachedFileKind",
+  "inspectAttachedFile",
   "readClipboardImage",
   "readFileBytes",
   // (issue #179) The remaining five Stage/strict wrappers; `createStage`,
@@ -668,6 +672,7 @@ const TAURI_PUBLIC_API = [
   "getSessionGitSummary",
   "changeSessionExecutionDirectory",
   "getSessionExecutionDirectory",
+  "createSessionWorktree",
   "getWorkflowGraph",
   "upsertWorkflowEdge",
   "updateWorkflowEdge",
@@ -1027,6 +1032,7 @@ const TAURI_RUNTIME_API = [
   "providerLoginSsoChooseTeam",
   "providerLoginSsoPoll",
   "moveTask",
+  "inspectAttachedFile",
   "readClipboardImage",
   "readFileBytes",
   // (issue #179) The remaining five Stage/strict runtime wrappers; `createStage`,
@@ -1047,6 +1053,7 @@ const TAURI_RUNTIME_API = [
   "getSessionGitSummary",
   "changeSessionExecutionDirectory",
   "getSessionExecutionDirectory",
+  "createSessionWorktree",
   "getWorkflowGraph",
   "upsertWorkflowEdge",
   "updateWorkflowEdge",
@@ -1909,12 +1916,23 @@ describe("the scanner actually reads the tree", () => {
     // And 110 -> 111 for the Replace confirmation dialog suite, which mocks the
     // barrel with `vi.importActual` and drives `leverReplaceCorpus` as a spy.
     // And 111 -> 112 for `src/store/remoteTargetIsolation.test.ts`, which mocks the barrel with `vi.importActual`.
-    expect(mockers).toHaveLength(112);
+    // And 112 -> 114 for the two new worktree dialog suites, which mock the
+    // barrel to pin creation/relocation and Remote refusal.
+    // And 114 -> 115 for `ChatStream.fileAttachments.test.tsx`, which mocks the
+    // barrel to test smart all-file attachments end-to-end.
+    // And 115 -> 119 (spread 111 -> 112) for the four new regression suites:
+    // the sidebar Remote suite plus the Chat delete, Scratchpad attachment-race,
+    // and Task Assistant attachment-race suites. Each mocks the barrel to drive
+    // its target-backed navigation, deletion, or post-await send assertions.
+    // The spread count stays at 112 because these three use the factory's
+    // `importOriginal` callback parameter rather than the literal `vi.importActual`
+    // expression scanned by this assertion.
+    expect(mockers).toHaveLength(119);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(108);
+    ).toBe(112);
   });
 });
 

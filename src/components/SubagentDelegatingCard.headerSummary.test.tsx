@@ -216,11 +216,8 @@ describe("SubagentDelegatingCard (the collapsed header's aggregate)", () => {
     }
   });
 
-  it("drops the Todo and tool segments when the running child has NO board (the gate)", () => {
+  it("drops only the Todo segment when the running child has NO board while keeping current tool", () => {
     runningSince(334_000);
-    // A transcript AND no board: the gate is "running AND has a board", so the
-    // tool name is not read at all — a child with no board is not worth a scan
-    // over a transcript averaging 179 frames.
     useSessions.setState({ messages: { sub1: toolMessages("bash") } });
 
     render(
@@ -232,9 +229,9 @@ describe("SubagentDelegatingCard (the collapsed header's aggregate)", () => {
       />,
     );
 
-    expect(summarySlot()).toBe("researcher · 5m34s");
+    expect(summarySlot()).toBe("researcher · 5m34s · bash");
     expect(screen.queryByText(/Todo:/)).toBeNull();
-    expect(screen.queryByText("bash")).toBeNull();
+    expect(screen.getByText("bash")).toBeTruthy();
   });
 
   it("omits the clock when the child's elapsed span is not positive", () => {
@@ -454,13 +451,7 @@ describe("SubagentDelegatingCard (the collapsed header's aggregate)", () => {
     expect(card?.textContent).not.toContain("Task 1 of 6");
   });
 
-  it("prints the SAME duration in the collapsed header and the expanded metadata chip", () => {
-    // THE DRIFT PIN. The collapsed header's clock segment and the expanded row's
-    // metadata chip used to be two copies of one five-input expression
-    // (`status`, `storeEntry`, `progress`, `result`, `now`); a future edit to one
-    // and not the other would let the two clocks disagree about the same frame.
-    // They now both call `childDurationMs`, and this asserts the AGREEMENT rather
-    // than trusting it, so the derivation cannot be split again without going red.
+  it("keeps the header duration stable on expand without duplicating an expanded metadata strip", () => {
     runningSince(334_000);
 
     const { container } = render(
@@ -472,41 +463,13 @@ describe("SubagentDelegatingCard (the collapsed header's aggregate)", () => {
       />,
     );
 
-    // COLLAPSED: the aggregate's clock segment, read straight out of the summary
-    // slot rather than asserted as a whole string — the point of this test is the
-    // two clocks agreeing, not the segment's absolute value (another test pins
-    // that). The fixture seeds NO transcript, so the slot is TWO segments,
-    // `"researcher · 5m34s"`. `toContain` is what makes the claim self-evidently
-    // about a DURATION; `?? []` only keeps the next line from crashing if the
-    // slot is gone. Reading the clock positionally on its own would NOT: were
-    // the clock segment ever to disappear, `"researcher".split(" · ")[1]` is
-    // `undefined`, the comparison below would degrade to `undefined ===
-    // undefined`, and the pin would go GREEN on a header printing no clock.
     const segments = summarySlot()?.split(" · ") ?? [];
     expect(segments).toContain("5m34s");
-    const collapsedClock = segments[1];
 
-    // EXPANDED, same frame, same entry: the row's metadata strip. The header's own
-    // span is `min-w-0 truncate text-ui-sm text-foreground-subtlest` and the strip
-    // is `div.font-mono.text-ui-xs`, so the strip is the one node carrying
-    // `font-mono` — the selector `SubagentDelegatingCard.test.tsx`'s own
-    // `metadataLine()` helper uses. Inside it, the clock is the span with no
-    // de-emphasis class: `model`, `thinking` and the token/cost chips all carry
-    // `text-foreground-subtle`, while the tool count and the duration do not.
     fireEvent.click(screen.getByTestId("tool-call-toggle"));
-    const strip = container.querySelector("div.font-mono.text-ui-xs");
-    expect(strip).toBeTruthy();
-    const chips = Array.from(strip?.querySelectorAll("span") ?? []);
-    const expandedClock = chips
-      .filter((n) => n.textContent?.trim() && n.children.length === 0)
-      .map((n) => n.textContent);
-    // Exactly ONE leaf on this fixture: no model, no thinking level, no tokens and
-    // no cost are seeded, so the duration is the only `metadataParts` entry and
-    // there is no `·` separator. `children.length === 0` is what excludes the
-    // per-entry wrapper (it carries the leaf as an element child); the leaf is
-    // the `span` a `metadataParts` entry renders its text in.
-    expect(expandedClock).toHaveLength(1);
-    expect(expandedClock[0]).toBe(collapsedClock);
+    expect(summarySlot()?.split(" · ")).toContain("5m34s");
+    expect(container.querySelector("div.font-mono.text-ui-xs")).toBeNull();
+    expect(container.querySelector('[data-delegating-flyout=""]')).not.toBeNull();
   });
 
   it("keeps the header the first button and puts no button, link or input inside it", () => {

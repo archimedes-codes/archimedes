@@ -6,16 +6,11 @@ import { editChangeStat, fileSummaries, toolVerb } from "../lib/toolOutput";
 import { summarizeToolCallHeader } from "../lib/toolHeaderSummary";
 import DiffCount from "./DiffCount";
 import { QueuedSummaryContent } from "./QueuedSummaryContent";
-import {
-  Reasoning,
-  ReasoningContent,
-  ReasoningTrigger,
-  resolveReasoningStreamingSummary,
-} from "./Reasoning";
+import { resolveReasoningStreamingSummary } from "./Reasoning";
 import { TRANSCRIPT_ROW } from "./lib/transcriptRow";
 import { cn } from "./lib/utils";
-import CodemodeCard from "./CodemodeCard";
-import ToolCallCard from "./ToolCallCard";
+import { WorkStepBody } from "./WorkStepBody";
+import { CollapsibleRail } from "./CollapsibleRail";
 
 const SHELL_TOOLS = new Set(["bash", "powershell", "sudo_exec"]);
 const CHANGE_TOOLS = new Set(["write", "edit"]);
@@ -424,49 +419,22 @@ export default function WorkingGroupCard({
         />
       </button>
       {open && (
-        <div className="ml-2 mt-1 space-y-2 border-l border-border pl-3.5">
-          {messages.map((m, i) =>
-            m.kind === "agent-thought" ? (
-              <Reasoning
-                key={`thought:${m.messageId}:${i}`}
-                isStreaming={isStreaming && i === messages.length - 1}
-                autoCollapseKey={
-                  isStreaming && i === messages.length - 1 ? null : "complete"
-                }
-              >
-                <ReasoningTrigger streamingText={m.text} />
-                <ReasoningContent>{m.text}</ReasoningContent>
-              </Reasoning>
-            ) : m.title === "codemode" ? (
-              // THE NESTED-CALL CARD, and the reason this branch exists: a
-              // codemode row's payload is the list of calls its SCRIPT made
-              // (`rawOutput.details.calls` — the ONE key, per
-              // `docs/features/codemode-transcript-contract.md`), and only
-              // `CodemodeCard` reads it. Rendering this member as a plain
-              // `ToolCallCard` dropped that list, which is precisely the detail
-              // that makes routing MCP through a script worth doing: which MCP
-              // tools the script called. `MessageBubble` dispatches on the same
-              // title, so the two paths agree by construction.
-              <CodemodeCard
-                key={m.id ?? i}
-                title={m.title}
-                status={m.status}
-                rawInput={m.rawInput}
-                rawOutput={m.rawOutput}
-                isStreaming={isStreaming && i === messages.length - 1}
-              />
-            ) : (
-              <ToolCallCard
-                key={m.id ?? i}
-                title={m.title}
-                status={m.status}
-                diff={m.diff}
-                rawInput={m.rawInput}
-                rawOutput={m.rawOutput}
-              />
-            ),
-          )}
-        </div>
+        <CollapsibleRail
+          onCollapse={() => setOpen(false)}
+          label={anyPending ? "Collapse Working" : "Collapse Worked"}
+        >
+          {messages.map((message, i) => (
+            <WorkStepBody
+              key={
+                message.kind === "agent-thought"
+                  ? `thought:${message.messageId}:${i}`
+                  : message.id ?? i
+              }
+              message={message}
+              isStreaming={isStreaming && i === messages.length - 1}
+            />
+          ))}
+        </CollapsibleRail>
       )}
     </div>
   );

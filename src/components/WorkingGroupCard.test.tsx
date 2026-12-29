@@ -736,5 +736,22 @@ describe("WorkingGroupCard", () => {
       expect(screen.queryByTestId("codemode-call-row")).toBeNull();
       expect(screen.queryByTestId("codemode-script-header")).toBeNull();
     });
+
+    it("collapses when clicking the vertical left rail", () => {
+      stubMatchMedia();
+      const { container } = render(
+        <WorkingGroupCard
+          messages={[
+            tool("t1", "bash", 1, "completed", { command: "git status" }),
+            tool("t2", "read", 2, "completed", { path: "/a/b.ts" }),
+          ]}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Worked/ }));
+      expect(container.querySelector(".border-l")).not.toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Collapse Worked" }));
+      expect(container.querySelector(".border-l")).toBeNull();
+    });
   });
 });

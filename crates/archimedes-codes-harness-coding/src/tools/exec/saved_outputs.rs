@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use crate::tools::{ContentBlock, ToolResult};
+
 use super::output_policy::{head_tail_excerpt, should_save};
 
 /// The recovery instruction the receipt appends: how the model gets the rest
@@ -80,6 +82,32 @@ fn completeness(capture_truncated: bool, search_truncated: bool, saved: bool) ->
         return disclosures.join(" ");
     }
     "The captured output was complete, but only a bounded excerpt is shown because the full output was not saved.".to_string()
+}
+
+/// Offload oversized text blocks inside any `ToolResult` (e.g. MCP or
+/// codemode results) through [`save_or_receipt`], preserving non-text blocks
+/// (such as images) and `is_error`.
+pub fn offload_oversized_tool_result(dir: Option<&Path>, mut result: ToolResult) -> ToolResult {
+    let mut receipt_details: Option<Value> = None;
+    for block in &mut result.content {
+        if let ContentBlock::Text { text } = block {
+            if let Some(saved) = save_or_receipt(dir, text.as_bytes(), false, false) {
+                *text = saved.text;
+                receipt_details = Some(saved.details);
+            }
+        }
+    }
+    if let Some(saved_details) = receipt_details {
+        match (&mut result.details, saved_details) {
+            (Some(Value::Object(existing)), Value::Object(extra)) => {
+                for (k, v) in extra {
+                    existing.insert(k, v);
+                }
+            }
+            (slot, details) => *slot = Some(details),
+        }
+    }
+    result
 }
 
 /// Save `bytes` under `dir` and build the bounded receipt the model sees.
@@ -548,5 +576,56 @@ mod tests {
         let path = PathBuf::from(out.details["saved_path"].as_str().unwrap());
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode & 0o077, 0, "group/other have no permissions: {mode:o}");
+    }
+
+    #[test]
+    fn offload_oversized_tool_result_saves_large_text_and_keeps_images() {
+        let dir = scratch("saved-outputs-", "tool-result");
+        let large = String::from_utf8(big_output()).unwrap();
+        let original = ToolResult {
+            content: vec![
+                ContentBlock::Text { text: large },
+                ContentBlock::Image {
+                    image: archimedes_codes_harness_core::ImageRef {
+                        data: "aGVsbG8=".to_string(),
+                        mime_type: "image/png".to_string(),
+                    },
+                },
+            ],
+            details: Some(json!({ "server": "blacksmith" })),
+            is_error: false,
+        };
+        let offloaded = offload_oversized_tool_result(Some(dir.path()), original);
+        assert!(!offloaded.is_error);
+        assert_eq!(offloaded.content.len(), 2);
+        match &offloaded.content[0] {
+            ContentBlock::Text { text } => {
+                assert!(text.contains("Output saved to "));
+                assert!(text.contains("[middle omitted]"));
+            }
+            other => panic!("expected text receipt, got {other:?}"),
+        }
+        assert!(matches!(offloaded.content[1], ContentBlock::Image { .. }));
+        let details = offloaded.details.expect("details preserved and merged");
+        assert_eq!(details["server"], "blacksmith");
+        assert_eq!(details["saved"], true);
+    }
+
+    #[test]
+    fn offload_oversized_tool_result_leaves_small_text_untouched() {
+        let dir = scratch("saved-outputs-", "small-tool-result");
+        let original = ToolResult {
+            content: vec![ContentBlock::Text {
+                text: "short mcp reply".to_string(),
+            }],
+            details: None,
+            is_error: false,
+        };
+        let result = offload_oversized_tool_result(Some(dir.path()), original);
+        assert!(matches!(
+            &result.content[0],
+            ContentBlock::Text { text } if text == "short mcp reply"
+        ));
+        assert!(result.details.is_none());
     }
 }

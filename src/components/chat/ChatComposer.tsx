@@ -4,10 +4,17 @@ import {
   readAttachmentAsBase64,
   type ImageRef,
 } from "../../lib/chatAttachments";
+import {
+  attachFileBlocks,
+  hasSendableAttachments,
+  isFileAttachment,
+  isImageAttachment,
+  type ParsedAttachedFile,
+} from "../../lib/fileAttachments";
 import { parseComposerCommand } from "../../lib/composerCommands";
 import { expandDraftMentions } from "../../lib/expandComposerDraft";
 import { dirPartOfOutsideQuery, isOutsideSpaceQuery } from "../../lib/skills";
-import { compactSession } from "../../lib/tauri";
+import { compactSession, type SessionConfigOption } from "../../lib/tauri";
 import { useAutoGrowComposer } from "../../hooks/useAutoGrowComposer";
 import { useChatAttachments } from "../../hooks/useChatAttachments";
 import {
@@ -18,11 +25,8 @@ import {
   useMentionPicker,
   type MentionPickerState,
 } from "../../hooks/useMentionPicker";
-import { useSpinQuip } from "../../hooks/useSpinQuip";
-import { useSpinnerStyle } from "../../hooks/useSpinnerStyle";
 import { useChat } from "../../store/chat";
 import { useSessions } from "../../store/sessions";
-import { useSettings } from "../../store/settings";
 import ComposerRow from "./ComposerRow";
 import { IpcErrorLine, MARKER_ONLY_REFUSED_NOTHING_STAGED } from "../IpcErrorLine";
 
@@ -35,18 +39,24 @@ export interface ChatComposerProps {
   onSendPrompt?: (text: string, images?: ImageRef[]) => Promise<void>;
   /** Override the turn canceller (e.g. Chat Scratchpad); defaults to `useChat.cancelTurn`. */
   onCancelTurn?: () => Promise<void>;
-  agentState?: "working" | "idle" | "blocked";
-  workingOrInTurn?: boolean;
-  compacting?: string;
   draft?: string;
   onDraftChange?: (value: string) => void;
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
+  /** Clears and releases this composer's staged attachments. */
+  clearAttachmentsRef?: RefObject<(() => void) | null>;
   /** Restores persisted images on Edit rewind into this composer's staged attachments. */
-  restoreImagesRef?: RefObject<((images: ReadonlyArray<ImageRef>) => void) | null>;
+  restoreImagesRef?: RefObject<
+    ((
+      images: ReadonlyArray<ImageRef>,
+      files?: ReadonlyArray<ParsedAttachedFile>,
+    ) => void) | null
+  >;
   /** A rewind (Resend / Edit) is in flight for this chat. */
   rewinding?: boolean;
   promptHistory?: readonly string[];
   historyScopeKey?: string | null;
+  configOptionsOverride?: SessionConfigOption[] | null;
+  onSetConfigOption?: (optionId: string, value: string) => Promise<void>;
 }
 
 export default function ChatComposer({
@@ -54,16 +64,16 @@ export default function ChatComposer({
   loading: loadingOverride,
   onSendPrompt,
   onCancelTurn,
-  agentState,
-  workingOrInTurn,
-  compacting,
   draft: controlledDraft,
   onDraftChange,
   textareaRef: externalRef,
   restoreImagesRef,
+  clearAttachmentsRef,
   rewinding = false,
   promptHistory,
   historyScopeKey = null,
+  configOptionsOverride,
+  onSetConfigOption,
 }: ChatComposerProps = {}) {
   const storeActiveSessionId = useChat((s) => s.activeSessionId);
   const activeSessionId =
@@ -78,12 +88,6 @@ export default function ChatComposer({
   const inTurn = useSessions((s) =>
     activeSessionId ? Boolean(s.inTurn[activeSessionId]) : false,
   );
-  const effectiveWorkingOrInTurn = workingOrInTurn ?? inTurn;
-  const configuredSpinnerStyle = useSettings(
-    (s) => s.settings?.spinnerStyle ?? "random",
-  );
-  const quip = useSpinQuip(effectiveWorkingOrInTurn);
-  const spinnerStyle = useSpinnerStyle(configuredSpinnerStyle, quip);
 
   const [uncontrolledDraft, setUncontrolledDraft] = useState("");
   const draft = controlledDraft ?? uncontrolledDraft;
@@ -148,7 +152,12 @@ export default function ChatComposer({
   if (restoreImagesRef) {
     restoreImagesRef.current = restorePersistedImages;
   }
-  const hasImages = attachments.length > 0 && imageCapable;
+  if (clearAttachmentsRef) {
+    clearAttachmentsRef.current = clearAll;
+  }
+  const hasImages = attachments.some(isImageAttachment) && imageCapable;
+  const hasFileAttachments = attachments.some(isFileAttachment);
+  const hasSendable = hasSendableAttachments(attachments, imageCapable);
 
   const [picker, setPicker] = useState<MentionPickerState | null>(null);
   const { skills, agents, files, tasks } = useMentionCatalogs(
@@ -200,7 +209,7 @@ export default function ChatComposer({
     // agent's capability either, so it is not a substitute for cause (a) either.
     // What IS observable at both callers is that no image is attached, so that is
     // what the line says. See the two constants' doc in `IpcErrorLine.tsx`.
-    if (!hasImages && trimmed !== "" && draftIsMarkerOnly(trimmed)) {
+    if (!hasImages && !hasFileAttachments && trimmed !== "" && draftIsMarkerOnly(trimmed)) {
       if (activeSessionId) {
         useSessions
           .getState()
@@ -209,7 +218,7 @@ export default function ChatComposer({
       setRefusal(MARKER_ONLY_REFUSED_NOTHING_STAGED);
       return;
     }
-    if (!hasImages && trimmed === "") return;
+    if (!hasImages && !hasFileAttachments && trimmed === "") return;
 
     const targetSessionId = activeSessionId;
     submittingRef.current = true;
@@ -235,11 +244,13 @@ export default function ChatComposer({
         return;
       }
 
+      const imageAttachments = attachments.filter(isImageAttachment);
+      const fileAttachments = attachments.filter(isFileAttachment);
       let images: ImageRef[] | undefined;
       if (hasImages) {
         try {
           const read = await Promise.all(
-            attachments.map(async (att) => ({
+            imageAttachments.map(async (att) => ({
               id: att.id,
               name: att.filename,
               mimeType: att.mimeType,
@@ -248,13 +259,6 @@ export default function ChatComposer({
             })),
           );
           if (
-            // THE DISPLAYED TARGET, NOT THE LISTED CHAT'S FIELD. This component
-            // is generic (`ChatStream` and the Scratchpad composer both mount
-            // it): when the Scratchpad composer runs, `activeSessionId` is a
-            // DIFFERENT id or null, so comparing against the store field made
-            // every scratchpad submit with staged images fail here and the
-            // prompt silently dropped (Greptile #271). `targetSessionId` IS the
-            // displayed session — the same value the send below targets.
             targetSessionId !== sessionIdRef.current ||
             draftRef.current !== capturedDraft
           ) {
@@ -263,7 +267,12 @@ export default function ChatComposer({
           const liveIds = new Set(attachmentsRef.current.map((a) => a.id));
           const reconciled = read.filter((i) => liveIds.has(i.id));
           if (reconciled.length === 0) {
-            if (!trimmed || draftIsMarkerOnly(trimmed)) return;
+            if (
+              fileAttachments.length === 0 &&
+              (!trimmed || draftIsMarkerOnly(trimmed))
+            ) {
+              return;
+            }
           } else {
             images = reconciled.map(({ name, mimeType, sizeBytes, data }) => ({
               name,
@@ -273,12 +282,23 @@ export default function ChatComposer({
             }));
           }
         } catch {
-          // The displayed target, same reason as the guard above.
           if (targetSessionId === sessionIdRef.current) {
             setAttachmentError("Failed to read an attached image");
           }
           return;
         }
+      }
+
+      const liveIdsAfter = new Set(attachmentsRef.current.map((a) => a.id));
+      const reconciledFiles = fileAttachments.filter((f) =>
+        liveIdsAfter.has(f.id),
+      );
+      if (
+        (!images || images.length === 0) &&
+        reconciledFiles.length === 0 &&
+        !trimmed
+      ) {
+        return;
       }
 
       const expanded = await expandDraftMentions({
@@ -288,25 +308,23 @@ export default function ChatComposer({
         tasks,
       });
       if (
-        // THE DISPLAYED TARGET, not `useChat.getState().activeSessionId`: this
-        // component serves the Scratchpad composer too, whose session is NOT
-        // the listed chat's `activeSessionId` (Greptile #271). `sessionIdRef`
-        // tracks the displayed id across renders, so a user switch mid-await
-        // still aborts the send.
         targetSessionId !== sessionIdRef.current ||
         draftRef.current !== capturedDraft
       ) {
         return;
       }
 
+      const finalText = attachFileBlocks(expanded, reconciledFiles);
       setAttachmentError(null);
       setDraft("");
       setPicker(null);
-      if (images && images.length > 0) {
+      if ((images && images.length > 0) || reconciledFiles.length > 0) {
         clearAll();
-        await sendPrompt(expanded, images);
+      }
+      if (images && images.length > 0) {
+        await sendPrompt(finalText, images);
       } else {
-        await sendPrompt(expanded);
+        await sendPrompt(finalText);
       }
     } finally {
       submittingRef.current = false;
@@ -339,12 +357,7 @@ export default function ChatComposer({
       composerEnabled={composerEnabled}
       composerLocked={composerLocked}
       imageCapable={imageCapable}
-      hasImages={hasImages}
-      agentState={agentState}
-      workingOrInTurn={effectiveWorkingOrInTurn}
-      compacting={compacting}
-      spinnerStyle={spinnerStyle}
-      quip={quip}
+      hasImages={hasSendable}
       testId="chat-composer"
       ariaLabel="Chat message"
       sendAriaLabel="Send message"
@@ -352,6 +365,9 @@ export default function ChatComposer({
       onStop={() => void cancelTurn()}
       promptHistory={promptHistory}
       historyScopeKey={historyScopeKey}
+      sessionId={activeSessionId}
+      configOptionsOverride={configOptionsOverride}
+      onSetConfigOption={onSetConfigOption}
       />
     </>
   );

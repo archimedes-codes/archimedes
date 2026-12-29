@@ -77,6 +77,8 @@ pub mod window_state;
 pub mod workflow_file_store;
 pub mod workflow_files;
 pub mod workflow_v2;
+/// Local-only Git worktree creation/reuse for ordinary sessions.
+pub mod worktree;
 
 use serde::Serialize;
 

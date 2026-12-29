@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { SubagentTranscript } from "./SubagentTranscript";
 import { useSubagents } from "../store/subagents";
 import { useInteractive } from "../store/interactive";
@@ -195,21 +195,7 @@ describe("SubagentTranscript (the read-only session transcript, expanded inline 
     expect(screen.queryByText("done")).toBeNull();
   });
 
-  it("a run of tool calls renders one row per step, not one collapsed group row", () => {
-    // The subagent detail view is the ONLY place a child's tool calls are
-    // visible at all — the router filters `is_subagent` rows out of
-    // `list_sessions` — so a collapsed `Worked` row hides them there and
-    // nowhere else. `SubagentTranscript` therefore passes `flat`, and the
-    // row count IS the assertion: 4 rows (three tool steps + the agent
-    // text) rather than the 2 a group produces.
-    //
-    // The three frames carry DISTINCT `toolCallId`s on purpose: the reducer
-    // keys a tool-call message by `id`, so two frames sharing one would
-    // collapse into a single message and this test would pass for the wrong
-    // reason. Row identity comes from `data-testid="message-row"` (emitted by
-    // `TranscriptUnitRow`'s wrapper), not from a role/name query — see
-    // `ToolCallCardHeader`'s doc, which is why `data-testid="tool-call-toggle"`
-    // exists there at all.
+  it("a run of tool calls renders the same grouped Working card as the main chat", () => {
     useSubagents.getState().addSession(entry);
     useSessions.getState().applySessionUpdate("sub1", {
       sessionUpdate: "tool_call",
@@ -234,24 +220,17 @@ describe("SubagentTranscript (the read-only session transcript, expanded inline 
       content: { type: "text", text: "three steps done" },
     });
     const { container } = render(<SubagentTranscript sessionId="sub1" />);
-    // No group header in either of its two states.
-    expect(screen.queryByText("Worked")).toBeNull();
-    expect(screen.queryByText("Working")).toBeNull();
-    // Every step's verb is on screen instead (`VERBS`' completed forms,
-    // `src/lib/toolOutput.ts`).
-    expect(screen.getByText("Ran")).toBeTruthy();
-    expect(screen.getByText("Read")).toBeTruthy();
-    expect(screen.getByText("Searched")).toBeTruthy();
-    // Three tool rows + the agent-text row.
+
+    expect(screen.getByText("Worked")).toBeTruthy();
+    expect(screen.getByText("3 steps")).toBeTruthy();
+    expect(container.querySelector('[data-working-group-row=""]')).not.toBeNull();
+    expect(screen.queryByText("Ran")).toBeNull();
     expect(
       container.querySelectorAll('[data-testid="message-row"]'),
-    ).toHaveLength(4);
+    ).toHaveLength(2);
   });
 
-  it("a write/edit run is not a Changes group here either", () => {
-    // The SECOND of the two collapsing branches: gating only the
-    // `changes-group` push would let this run fall through to `tool-group` —
-    // still one collapsed row, so the view would still be hiding a step.
+  it("a write/edit run renders the same Changes group as the main chat", () => {
     useSubagents.getState().addSession(entry);
     useSessions.getState().applySessionUpdate("sub1", {
       sessionUpdate: "tool_call",
@@ -265,27 +244,15 @@ describe("SubagentTranscript (the read-only session transcript, expanded inline 
       title: "edit",
       status: "completed",
     });
-    render(<SubagentTranscript sessionId="sub1" />);
-    // `Changes` is `ChangesGroupCard`'s header verb.
-    expect(screen.queryByText("Changes")).toBeNull();
-    expect(screen.getByText("Wrote")).toBeTruthy();
-    expect(screen.getByText("Edited")).toBeTruthy();
+    const { container } = render(<SubagentTranscript sessionId="sub1" />);
+
+    expect(screen.getByText("Changes")).toBeTruthy();
+    expect(container.querySelector('[data-changes-group-row=""]')).not.toBeNull();
+    expect(screen.queryByText("Wrote")).toBeNull();
+    expect(screen.queryByText("Edited")).toBeNull();
   });
 
-  it("an interleaved thought survives as its own row", () => {
-    // The flat path emits from `run`, NOT from `tools` (the
-    // `run.filter` binding): `tools` drops every interleaved thought, which
-    // would delete the child's reasoning from the very view this card exists
-    // to make transparent. This test is the component-side proof.
-    //
-    // Seeded with a COMPLETED entry, exactly as the last test above does —
-    // load-bearing, not cosmetic. With the `entry` const's `status:
-    // "running"`, `inTurn` is true and the thought is the TRAILING unit, so
-    // `TranscriptUnitRow` computes `isStreaming = inTurn && isLast &&
-    // message.kind === "agent-thought"` and `Reasoning` takes its STREAMING
-    // path: the trigger reads "Thinking" (its `getThinkingMessage`
-    // fallback), so asserting "Thought" would fail for a reason that has
-    // nothing to do with grouping.
+  it("keeps an interleaved thought inside the grouped Working card", () => {
     useSubagents.getState().addSession({ ...entry, status: "completed" });
     useSessions.getState().applySessionUpdate("sub1", {
       sessionUpdate: "tool_call",
@@ -305,23 +272,15 @@ describe("SubagentTranscript (the read-only session transcript, expanded inline 
       status: "completed",
     });
     const { container } = render(<SubagentTranscript sessionId="sub1" />);
-    // Completed reasoning auto-collapses: the trigger is present, the body
-    // is collapsed BY DESIGN, so its text is deliberately NOT asserted
-    // visible.
-    expect(screen.getAllByText("Thought")).toHaveLength(1);
-    expect(screen.queryByText("now I read the file")).toBeNull();
-    // Both tool steps are visible around it.
-    expect(screen.getByText("Ran")).toBeTruthy();
-    expect(screen.getByText("Read")).toBeTruthy();
-    // THREE rows is the actual proof the thought is its OWN ROW: inside a
-    // ≥2-tool run the whole run — thought included — is one `tool-group`,
-    // i.e. one row, and the thought's existence is invisible from the DOM.
+
+    expect(screen.getByText("Worked")).toBeTruthy();
+    expect(container.querySelector('[data-working-group-row=""]')).not.toBeNull();
     expect(
       container.querySelectorAll('[data-testid="message-row"]'),
-    ).toHaveLength(3);
+    ).toHaveLength(1);
   });
 
-  it("two same-messageId thought chunks split by a tool call stay two separate rows", () => {
+  it("keeps two same-messageId thought chunks in one grouped Working card", () => {
     // WHY THIS TEST EXISTS, AND WHAT IT DOES *NOT* COVER. The reducer, not the
     // renderer, is the subject. Both thought chunks below carry
     // `messageId: "th1"` on purpose; the question is whether they arrive as
@@ -337,9 +296,7 @@ describe("SubagentTranscript (the read-only session transcript, expanded inline 
     // air: FOUR frames were sent (a `tc1` tool call, TWO thought chunks, a
     // `tc2` tool call), so if the reducer had welded the two chunks into ONE
     // message there would be THREE rows and the row-count assertion below
-    // would fail. Reaching four therefore proves BOTH halves — the flat path
-    // emits one row per work message, AND two same-`messageId` thoughts are
-    // not merged into one message. Two frames sharing one `toolCallId` would
+    // The grouped card preserves both thought messages instead of merging them. Two frames sharing one `toolCallId` would
     // NOT have survived either way: the reducer keys a tool call by `id` (see
     // the `tc1`/`tc2` note above), so `tc1`/`tc2` stay distinct for the same
     // reason.
@@ -389,13 +346,12 @@ describe("SubagentTranscript (the read-only session transcript, expanded inline 
       messageId: "th1",
     });
     const { container } = render(<SubagentTranscript sessionId="sub1" />);
-    // ONE `Thought` trigger PER MESSAGE: `Reasoning`'s trigger renders a
-    // single `Thought` node (its `· a few seconds` span is a SIBLING), so a
-    // merged pair of messages would leave ONE trigger here.
+    // Both chunks remain in the same Working group; opening it preserves both
+    // thought triggers instead of flattening them into separate transcript rows.
+    fireEvent.click(screen.getByRole("button", { name: /Worked/ }));
     expect(screen.getAllByText("Thought")).toHaveLength(2);
-    // The FOUR rows the comment above derives.
     expect(
       container.querySelectorAll('[data-testid="message-row"]'),
-    ).toHaveLength(4);
+    ).toHaveLength(1);
   });
 });

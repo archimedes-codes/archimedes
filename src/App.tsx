@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
   listenInteractiveEvent,
   listenInteractiveRequest,
@@ -61,6 +61,7 @@ import { cn } from "./components/lib/utils";
 import { useAttentionAlert } from "./hooks/useAttentionAlert";
 import { useModeIndicators } from "./hooks/useModeIndicators";
 import { useAttentionAlertClick } from "./hooks/useAttentionAlertClick";
+import { useNavigationMemorySync } from "./hooks/useNavigationMemory";
 import { useAttentionAlertSound } from "./hooks/useAttentionAlertSound";
 import { useAppShortcuts } from "./hooks/useAppShortcuts";
 import { Button } from "./components/ui/button";
@@ -90,17 +91,18 @@ import {
   retireAcceptedExecutionDirectories,
   subscribeAcceptedExecutionDirectoryRetirement,
 } from "./store/executionDirectoryCleanup";
-import ChangeExecutionDirectoryDialog from "./components/ChangeExecutionDirectoryDialog";
+import EnterWorktreeDialog from "./components/EnterWorktreeDialog";
+import WorktreeSidePaneAction from "./components/WorktreeSidePaneAction";
 import { getSessionExecutionDirectory } from "./lib/tauri";
 import { useSessionTitleRecovery } from "./hooks/useSessionTitleRecovery";
 import { useWindowMaximized } from "./hooks/useWindowMaximized";
 import type { AppView } from "./lib/appView";
+import { viewAfterSettings, viewForTarget } from "./store/targetNavigation";
 
 function App() {
   const [acceptedExecutionDirectories, setAcceptedExecutionDirectories] =
     useState<AcceptedExecutionDirectories>({});
-  const [executionDirectorySessionId, setExecutionDirectorySessionId] =
-    useState<string | null>(null);
+  const [worktreeSessionId, setWorktreeSessionId] = useState<string | null>(null);
   const activeSessionId = useSessions((s) => s.activeSessionId);
   const acceptedSessionIds = useRef(new Set<string>());
 
@@ -110,7 +112,7 @@ function App() {
       setAcceptedExecutionDirectories((current) =>
         removeAcceptedExecutionDirectories(current, sessionIds),
       );
-      setExecutionDirectorySessionId((current) =>
+      setWorktreeSessionId((current) =>
         current && sessionIds.includes(current) ? null : current,
       );
     });
@@ -162,7 +164,12 @@ function App() {
   // command, and it must survive whatever the sidebar does.)
   // See `useAppShortcuts` for what it claims and what it no longer yields
   // to.
-  useAppShortcuts();
+  const openNewSessionView = useCallback(() => setView("scratchpad"), []);
+  const returnToWorkspaceView = useCallback(() => setView("workspace"), []);
+  useAppShortcuts({
+    onOpenNewSession: openNewSessionView,
+    onReturnToWorkspace: returnToWorkspaceView,
+  });
 
   // Title recovery (#143): re-read the stored rows when the window regains
   // focus, so a `session-titled` push that was dropped cannot strand a live
@@ -635,16 +642,14 @@ function App() {
       previousSwitchNonce.current = switchNonce;
       acceptedSessionIds.current.clear();
       setAcceptedExecutionDirectories({});
-      setExecutionDirectorySessionId(null);
+      setWorktreeSessionId(null);
       setRemoteDropNotice((notice) =>
         notice !== null && notice.switchNonce < switchNonce ? null : notice,
       );
-      // Tasks and Workflows read this installation's local database. They are
-      // disabled on Remote, and an already-open local view must not survive a
-      // target switch and paint the previous target's state.
-      setView((current) =>
-        current === "board" || current === "workflows" ? "workspace" : current,
-      );
+      // Tasks, Workflows, and the local Scratchpad read this installation's
+      // local database. They are disabled on Remote, and an already-open local
+      // view must not survive a target switch and paint the previous target's state.
+      setView((current) => viewForTarget(current, isRemoteTarget));
     }
   }, [switchNonce]);
   useEffect(() => {
@@ -904,9 +909,13 @@ function App() {
   }, [returnToWorkspaceNonce]);
 
   const spaceCwd = useActiveSpaceCwd();
+  useNavigationMemorySync({ view, setView, isRemoteTarget });
+  const restoreViewAfterSettings = () => setView(viewAfterSettings());
   const selectMode = (next: "spaces" | "chat") => {
     setMode(next);
-    if (view === "settings") setView("workspace");
+    if (view === "settings") {
+      restoreViewAfterSettings();
+    }
   };
 
   return (
@@ -1113,7 +1122,9 @@ function App() {
             onSelectChat={() => selectMode("chat")}
             onToggleSettings={() =>
               setView((current) =>
-                current === "settings" ? "workspace" : "settings",
+                current === "settings"
+                  ? viewAfterSettings()
+                  : "settings",
               )
             }
           >
@@ -1143,7 +1154,7 @@ function App() {
               embedded
               section={settingsSection}
               onSelectSection={setSettingsSection}
-              onReturnToWorkspace={() => setView("workspace")}
+              onReturnToWorkspace={restoreViewAfterSettings}
             />
           ) : mode === "chat" ? (
             // THE THIRD CLIENT MODE's content arm (ADR 0135). It takes NO props and
@@ -1229,18 +1240,10 @@ function App() {
               </div>
               <SidePane
                 headerActions={
-                  activeSessionId ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        setExecutionDirectorySessionId(activeSessionId)
-                      }
-                    >
-                      Change execution directory
-                    </Button>
-                  ) : undefined
+                  <WorktreeSidePaneAction
+                    enabled={mode === "spaces" && view === "workspace" && !hasSelectedSubagent}
+                    onOpen={setWorktreeSessionId}
+                  />
                 }
               />
             </>
@@ -1298,16 +1301,16 @@ function App() {
           {newSpaceDialogOpen && (
             <NewSpaceDialog onClose={() => setNewSpaceDialogOpen(false)} />
           )}
-          {executionDirectorySessionId && (
-            <ChangeExecutionDirectoryDialog
-              sessionId={executionDirectorySessionId}
+          {worktreeSessionId && (
+            <EnterWorktreeDialog
+              sessionId={worktreeSessionId}
               onAccepted={(result) => {
                 acceptedSessionIds.current.add(result.sessionId);
                 setAcceptedExecutionDirectories((current) =>
                   acceptExecutionDirectory(current, result),
                 );
               }}
-              onClose={() => setExecutionDirectorySessionId(null)}
+              onClose={() => setWorktreeSessionId(null)}
             />
           )}
           </SpaceCwdProvider>

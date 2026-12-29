@@ -29,6 +29,12 @@ import {
   readAttachmentAsBase64,
   type ImageRef,
 } from "../../lib/chatAttachments";
+import {
+  attachFileBlocks,
+  hasSendableAttachments,
+  isFileAttachment,
+  isImageAttachment,
+} from "../../lib/fileAttachments";
 import { expandDraftMentions } from "../../lib/expandComposerDraft";
 import { describeIpcError } from "../../lib/ipcError";
 import type { Message } from "../../lib/sessionTypes";
@@ -57,6 +63,7 @@ import {
   FLOATING_ASSISTANT_WINDOW_CLASS,
 } from "../FloatingAssistantShell";
 import ComposerRow from "../chat/ComposerRow";
+import { WorkingIndicator } from "../chat/WorkingIndicator";
 import { IpcErrorLine, MARKER_ONLY_REFUSED_NOTHING_STAGED } from "../IpcErrorLine";
 import { TranscriptUnitList } from "../chat/TranscriptUnitList";
 import { MutedCaption } from "../MutedCaption";
@@ -103,6 +110,17 @@ export default function TaskAssistantSidecar({
   );
   const loadSessions = useTaskAssistant((s) => s.loadSessions);
   const sendPrompt = useTaskAssistant((s) => s.sendPrompt);
+  const setAssistantConfigOption = useTaskAssistant((s) => s.setConfigOption);
+  const activeConfigOptions = useTaskAssistant((s) =>
+    activeSessionId ? (s.configOptionsBySession[activeSessionId] ?? null) : null,
+  );
+  const handleSetConfigOption = useCallback(
+    async (optionId: string, value: string) => {
+      if (!spacePath) return;
+      await setAssistantConfigOption(spacePath, optionId, value);
+    },
+    [spacePath, setAssistantConfigOption],
+  );
 
   const liveMessages = useSessions((s) =>
     activeSessionId ? s.messages[activeSessionId] : undefined,
@@ -204,7 +222,9 @@ export default function TaskAssistantSidecar({
     imageCapable,
     composerEnabled,
   });
-  const hasImages = attachments.length > 0 && imageCapable;
+  const hasImages = attachments.some(isImageAttachment) && imageCapable;
+  const hasFileAttachments = attachments.some(isFileAttachment);
+  const hasSendable = hasSendableAttachments(attachments, imageCapable);
 
   const { skills, agents, files, tasks } = useMentionCatalogs(
     spacePath,
@@ -305,18 +325,15 @@ export default function TaskAssistantSidecar({
     ) {
       return;
     }
-    if (!hasImages && trimmed !== "" && draftIsMarkerOnly(trimmed)) {
+    if (!hasImages && !hasFileAttachments && trimmed !== "" && draftIsMarkerOnly(trimmed)) {
       setAttachmentError(MARKER_ONLY_REFUSED_NOTHING_STAGED);
       return;
     }
-    if (!hasImages && trimmed === "") return;
-    // Claimed BEFORE the first await below. Everything from here to the send is
-    // asynchronous — image reads, then mention expansion — and a second Enter inside
-    // that window is a second send of the same text, not a retry.
+    if (!hasImages && !hasFileAttachments && trimmed === "") return;
     submittingRef.current = true;
 
     setAttachmentError(null);
-    if (!hasImages && !/[$@#]/.test(trimmed)) {
+    if (!hasImages && !hasFileAttachments && !/[$@#]/.test(trimmed)) {
       try {
         setDraft("");
         setPicker(null);
@@ -327,15 +344,14 @@ export default function TaskAssistantSidecar({
       return;
     }
 
-    let images: ImageRef[] | undefined;
+    const imageAttachments = attachments.filter(isImageAttachment);
+    const fileAttachments = attachments.filter(isFileAttachment);
+    let readImages: { id: string; ref: ImageRef }[] = [];
     if (hasImages) {
-      // THE STAGED SET IS CAPTURED HERE, and that capture is what the recheck below
-      // compares against. `attachments` is this render's list and `attachmentsRef` is
-      // the live one; the two differ exactly when something changed under the await.
       const stagedAtStart = attachmentsRef.current.map((a) => a.id).sort();
       try {
         const read = await Promise.all(
-          attachments.map(async (att) => ({
+          imageAttachments.map(async (att) => ({
             id: att.id,
             name: att.filename,
             mimeType: att.mimeType,
@@ -344,31 +360,35 @@ export default function TaskAssistantSidecar({
           })),
         );
         const liveIds = new Set(attachmentsRef.current.map((a) => a.id));
-        const reconciled = read.filter((i) => liveIds.has(i.id));
-        if (reconciled.length > 0) {
-          images = reconciled.map(({ name, mimeType, sizeBytes, data }) => ({
-            name,
-            mimeType,
-            sizeBytes,
-            data,
+        readImages = read
+          .filter((i) => liveIds.has(i.id))
+          .map(({ id, name, mimeType, sizeBytes, data }) => ({
+            id,
+            ref: { name, mimeType, sizeBytes, data },
           }));
-        }
       } catch {
         submittingRef.current = false;
         setAttachmentError("Failed to read an attached image");
         return;
       }
-      // THE STAGED-SET RECHECK. A thumbnail removed during the read leaves the live
-      // list shorter than the captured one, and shipping the captured image anyway
-      // would send a picture the user just took back — the reconcile above drops it
-      // from `images` but cannot undo the read, and an EMPTY `images` here would take
-      // the prose-only branch below, which is the right answer for a set that became
-      // empty rather than a message about a race.
       const stagedNow = attachmentsRef.current.map((a) => a.id).sort();
       if (stagedNow.join(",") !== stagedAtStart.join(",")) {
         submittingRef.current = false;
         return;
       }
+    }
+
+    const liveIdsAfter = new Set(attachmentsRef.current.map((a) => a.id));
+    const reconciledFiles = fileAttachments.filter((f) =>
+      liveIdsAfter.has(f.id),
+    );
+    if (
+      readImages.length === 0 &&
+      reconciledFiles.length === 0 &&
+      !trimmed
+    ) {
+      submittingRef.current = false;
+      return;
     }
 
     const targetSpace = spacePath;
@@ -422,29 +442,25 @@ export default function TaskAssistantSidecar({
       return;
     }
 
+    // `expandDraftMentions` may await a cold task-board read. Reconcile both
+    // attachment kinds from the LIVE ref immediately before building the wire
+    // payload, so a chip removed during that await cannot be sent.
+    const liveIdsAtSend = new Set(attachmentsRef.current.map((a) => a.id));
+    const finalFiles = reconciledFiles.filter((file) =>
+      liveIdsAtSend.has(file.id),
+    );
+    const finalImages = readImages
+      .filter((image) => liveIdsAtSend.has(image.id))
+      .map((image) => image.ref);
+    const finalText = attachFileBlocks(expandedText, finalFiles);
     setDraft("");
     setPicker(null);
-    // ONLY THE ATTACHMENTS THIS SUBMISSION SENT. `clearAll()` releases the composer's
-    // WHOLE staged list, which by now can include an image the user staged DURING the
-    // awaits above — an image that is in `attachmentsRef` but not in the captured
-    // `attachments` array and therefore not on the wire. Releasing it destroyed a
-    // thumbnail the request never carried, so the user's picture vanished from a
-    // composer that still had work to do with it.
-    //
-    // The captured ids are removed individually instead, which is the shape
-    // `useChatPromptDispatch`'s held-list design uses for the chat composer: the send
-    // owns exactly what it sent. An attachment staged mid-await keeps its object URL.
     for (const att of attachments) removeAttachment(att.id);
     try {
-      // THE SENT TEXT IS ALWAYS `expandedText`, images or not. Collapsing the no-image
-      // branch back to `trimmed` was the divergence: `expandedText === trimmed` whenever
-      // nothing was recognized, so the two arms were the same call in every case where
-      // they agreed and the one where they differed was the one that shipped the raw
-      // token. One call, one spelling.
-      if (images && images.length > 0) {
-        void sendPrompt(targetSpace, expandedText, { images });
+      if (finalImages.length > 0) {
+        void sendPrompt(targetSpace, finalText, { images: finalImages });
       } else {
-        void sendPrompt(targetSpace, expandedText);
+        void sendPrompt(targetSpace, finalText);
       }
     } finally {
       submittingRef.current = false;
@@ -484,8 +500,11 @@ export default function TaskAssistantSidecar({
         // prose and no way to re-attach them — and an image-ONLY message was left with
         // nothing at all to send. `rewindTranscriptToUserMessage` returns them
         // (`transcriptRewind.ts`), so this is a read of a value already in hand.
-        if (res.images && res.images.length > 0) {
-          restorePersistedImages(res.images);
+        if (
+          (res.images && res.images.length > 0) ||
+          (res.attachedFiles && res.attachedFiles.length > 0)
+        ) {
+          restorePersistedImages(res.images ?? [], res.attachedFiles);
         }
         requestAnimationFrame(() => textareaRef.current?.focus());
       } catch (e) {
@@ -742,6 +761,20 @@ export default function TaskAssistantSidecar({
           )}
         </div>
 
+        <WorkingIndicator
+          agentState={
+            status === "waiting"
+              ? "blocked"
+              : status === "running"
+                ? "working"
+                : "idle"
+          }
+          workingOrInTurn={isInTurn}
+          spinnerStyle={spinnerStyle}
+          quip={quip}
+          className="shrink-0 flex-none px-5 pb-3.5 pt-2.5"
+        />
+
         {error || rewindError || attachmentError ? (
           <IpcErrorLine
             error={error ?? rewindError ?? attachmentError}
@@ -769,21 +802,14 @@ export default function TaskAssistantSidecar({
           composerEnabled={composerEnabled}
           composerLocked={composerLocked}
           imageCapable={imageCapable}
-          hasImages={hasImages}
-          agentState={
-            status === "waiting"
-              ? "blocked"
-              : status === "running"
-                ? "working"
-                : "idle"
-          }
-          workingOrInTurn={isInTurn}
-          spinnerStyle={spinnerStyle}
-          quip={quip}
+          hasImages={hasSendable}
           testId="task-assistant-composer"
           sendAriaLabel="Send message"
           promptHistory={promptHistory}
           historyScopeKey={activeSessionId}
+          sessionId={activeSessionId}
+          configOptionsOverride={activeConfigOptions}
+          onSetConfigOption={spacePath ? handleSetConfigOption : undefined}
         />
       </aside>
     </SpaceCwdProvider>

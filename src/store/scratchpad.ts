@@ -401,17 +401,40 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
 
     clearSpace: async (spacePath) => {
       const generation = currentTargetGeneration();
-      const existing = get().sessionsBySpace[spacePath];
-      if (!existing) return;
+      const attached = get().sessionsBySpace[spacePath];
+      let existing = attached;
+      if (!existing) {
+        const pending = inFlightStarts.get(spacePath);
+        if (!pending || pending.generation !== generation) {
+          set({ error: null });
+          return;
+        }
+        // A cold Delete must not return before the ensure it raced has had a
+        // chance to install its result. Await that result, then delete it; the
+        // ensure's own post-history session check invalidates a late read if a
+        // newer clear/navigation has already removed the session.
+        set({ clearing: true, error: null });
+        const started = await pending.promise;
+        if (!isCurrentTargetGeneration(generation)) {
+          set((state) => (state.clearing ? { clearing: false } : {}));
+          return;
+        }
+        existing = started ?? get().sessionsBySpace[spacePath];
+        if (!existing) {
+          set({ clearing: false, error: null });
+          return;
+        }
+      }
       set({ clearing: true, error: null });
+      const target = existing;
       try {
-        await scratchpadClearSession(existing.sessionId);
+        await scratchpadClearSession(target.sessionId);
         if (!isCurrentTargetGeneration(generation)) return;
         set((state) => {
           const next = { ...state.sessionsBySpace };
           delete next[spacePath];
           const nextHistory = { ...state.resumedHistory };
-          delete nextHistory[existing.sessionId];
+          delete nextHistory[target.sessionId];
           const nextResumed = { ...state.resumedForSpace };
           delete nextResumed[spacePath];
           return {
@@ -419,7 +442,7 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
             resumedHistory: nextHistory,
             resumedForSpace: nextResumed,
             loadingHistoryFor:
-              state.loadingHistoryFor === existing.sessionId
+              state.loadingHistoryFor === target.sessionId
                 ? null
                 : state.loadingHistoryFor,
             clearing: false,
@@ -427,9 +450,9 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
         });
         useSessions.setState((state) => {
           const nextMessages = { ...state.messages };
-          delete nextMessages[existing.sessionId];
+          delete nextMessages[target.sessionId];
           const nextInTurn = { ...state.inTurn };
-          delete nextInTurn[existing.sessionId];
+          delete nextInTurn[target.sessionId];
           return { messages: nextMessages, inTurn: nextInTurn };
         });
       } catch (err) {
@@ -441,10 +464,14 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
 
     promoteSpace: async (spacePath) => {
       const generation = currentTargetGeneration();
-      const existing = get().sessionsBySpace[spacePath];
-      if (!existing) return null;
       set({ promoting: true, error: null });
       try {
+        const existing =
+          get().sessionsBySpace[spacePath] ?? (await get().ensureSession(spacePath));
+        if (!existing || !isCurrentTargetGeneration(generation)) {
+          if (isCurrentTargetGeneration(generation)) set({ promoting: false });
+          return null;
+        }
         await scratchpadPromoteSession(existing.sessionId);
         if (!isCurrentTargetGeneration(generation)) return null;
         const prevResumed = get().resumedHistory[existing.sessionId];

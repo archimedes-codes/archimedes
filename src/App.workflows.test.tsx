@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import App from "./App";
 import { getBoard, listSessions, listSpaces, sessionRecency } from "./lib/tauri";
@@ -100,6 +100,8 @@ vi.mock("./lib/tauri", async () => {
     }),
     sendPrompt: ok("end_turn"),
     setSessionConfigOption: ok([]),
+    setSessionArchived: ok(true),
+    scratchpadEnsureSession: ok(null),
     readClipboardImage: ok(null),
     readFileBytes: ok(null),
     // Every `listen*` registration resolves a no-op unlisten, and the two attention
@@ -462,5 +464,83 @@ describe("App (the Workflows view)", () => {
     // duplicate that case's whole fixture to prove the SAME wrapper is handed to this
     // arm, which `App.tsx` shows in one line: the pane gets one
     // `onReturnToWorkspace`, not one per door.
+  });
+
+  it("remembers per-Space views across Space tab switches and across Settings/Mode switches", async () => {
+    await bootedWithSelectedSpace();
+    act(() => {
+      useSessions.setState({
+        spaces: [
+          { path: "/proj", createdAt: 1, lastOpenedAt: 2, trusted: true },
+          { path: "/other", createdAt: 1, lastOpenedAt: 1, trusted: true },
+        ],
+        activeSpacePath: "/proj",
+        activeSessionId: "s-proj",
+        sessions: [
+          { sessionId: "s-proj", cwd: "/proj", capabilities: {}, archived: false },
+          { sessionId: "s-other", cwd: "/other", capabilities: {}, archived: false },
+        ],
+      });
+    });
+
+    await openWorkflows();
+    expect(screen.getByTestId("workflows-canvas")).toBeTruthy();
+
+    // Switch to Space `/other` -> shows Space `/other`'s session (not Workflows).
+    act(() => {
+      useSessions.getState().selectSpace("/other");
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("workflows-canvas")).toBeNull(),
+    );
+    expect(useSessions.getState().activeSessionId).toBe("s-other");
+
+    // Switch back to Space `/proj` -> restores the Workflow editor!
+    act(() => {
+      useSessions.getState().selectSpace("/proj");
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("workflows-canvas")).toBeTruthy(),
+    );
+
+    // Open Settings and toggle it off -> returns to Workflows (not reset to workspace).
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    expect(screen.queryByTestId("workflows-canvas")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("workflows-canvas")).toBeTruthy(),
+    );
+  });
+
+  it("archiving the LAST session switches to New Session and keeps Archived collapsed", async () => {
+    await bootedWithSelectedSpace();
+    act(() => {
+      useSessions.setState({
+        activeSpacePath: "/proj",
+        activeSessionId: "s-only",
+        sessions: [],
+        historySessions: [
+          {
+            sessionId: "s-only",
+            cwd: "/proj",
+            title: "Only Session",
+            capabilities: {},
+            archived: false,
+          },
+        ],
+        archivedSessions: [],
+      });
+    });
+
+    await act(async () => {
+      await useSessions.getState().archiveSession("s-only");
+    });
+
+    await waitFor(() =>
+      expect(screen.getByTestId("scratchpad-workspace")).toBeTruthy(),
+    );
+    expect(useSessions.getState().activeSessionId).toBeNull();
+    // Archived section stays collapsed — the just-archived row is NOT expanded into view.
+    expect(screen.queryByText("Only Session")).toBeNull();
   });
 });

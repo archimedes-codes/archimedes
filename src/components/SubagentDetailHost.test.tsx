@@ -294,7 +294,7 @@ describe("SubagentDetailHost (the subagent transcript sheet)", () => {
 });
 
 /**
- * The same guarantee as `SubagentTranscript.test.tsx`'s three flat tests, but
+ * The same guarantee as `SubagentTranscript.test.tsx`'s grouped-work tests, but
  * proved at the render site the USER actually opens: a row in
  * `SubagentDelegatingCard` selects a session and the sheet renders
  * `<SubagentTranscript sessionId={…} />` inside
@@ -306,8 +306,8 @@ describe("SubagentDetailHost (the subagent transcript sheet)", () => {
  * was ever produced here and no assertion above depends on grouping — this is
  * new coverage, not a change to an existing pin.
  */
-describe("SubagentDetailHost (the sheet renders one row per tool-call step)", () => {
-  it("a mixed run is three steps inside the scroll container, not one collapsed group", () => {
+describe("SubagentDetailHost (the sheet renders grouped work steps)", () => {
+  it("a mixed run renders one Working group inside the scroll container", () => {
     useSubagents.getState().addSession(entry);
     // THREE consecutive calls, and the third title is deliberate: `edit` is a
     // `CHANGE_TOOLS` member but `bash` / `read` are not, so `allChanges` is
@@ -326,25 +326,18 @@ describe("SubagentDetailHost (the sheet renders one row per tool-call step)", ()
     // former `max-h-48` claim described the DELETED `SubagentPanel` modal and
     // there is no height cap on this path).
     const scroll = screen.getByTestId("subagent-transcript-scroll");
-    // Neither collapsing header, in either of its two `WorkingGroupCard`
-    // states (`anyPending ? "Working" : "Worked"`).
-    expect(screen.queryByText("Worked")).toBeNull();
-    expect(screen.queryByText("Working")).toBeNull();
-    // One toggle per step, and they are the scroll container's OWN — a group
-    // row carries no `tool-call-toggle` at all (both group cards render a raw
-    // `<button>` with no testid), so the count cannot be satisfied by the
-    // collapsed row. Read out of `render`'s `container` rather than with
-    // `within`: this file does not import `within`, and an import left unused
-    // is `TS6133` under `noUnusedLocals`.
-    const toggles = scroll.querySelectorAll('[data-testid="tool-call-toggle"]');
-    expect(toggles).toHaveLength(3);
-    // Every step's completed verb is on screen (`VERBS`, `lib/toolOutput.ts`).
-    expect(screen.getByText("Ran")).toBeTruthy();
-    expect(screen.getByText("Read")).toBeTruthy();
+    // The flyout uses the same grouped Working card as the main chat. Its
+    // members stay behind the group disclosure until the user expands it.
+    expect(screen.getByText("Working")).toBeTruthy();
+    expect(screen.getByText("3 steps")).toBeTruthy();
+    expect(scroll.querySelector('[data-working-group-row=""]')).not.toBeNull();
+    expect(scroll.querySelectorAll('[data-testid="tool-call-toggle"]')).toHaveLength(0);
+    expect(screen.queryByText("Ran")).toBeNull();
+    expect(screen.queryByText("Read")).toBeNull();
     expect(screen.getByText("Edited")).toBeTruthy();
   });
 
-  it("a pure write/edit run is two steps inside the scroll container, not one Changes group", () => {
+  it("a pure write/edit run renders one Changes group inside the scroll container", () => {
     // The SECOND collapsing branch: gating only the `changes-group` push would
     // let this run fall through to `tool-group` — still one collapsed row, so
     // the sheet would still be hiding a step. For a file-editing subagent this
@@ -355,14 +348,12 @@ describe("SubagentDetailHost (the sheet renders one row per tool-call step)", ()
     select("sub1");
 
     const scroll = screen.getByTestId("subagent-transcript-scroll");
-    // `Changes` is `ChangesGroupCard`'s header verb; `Worked` is the
-    // `tool-group` header it would fall through to.
-    expect(screen.queryByText("Changes")).toBeNull();
-    expect(screen.queryByText("Worked")).toBeNull();
-    const toggles = scroll.querySelectorAll('[data-testid="tool-call-toggle"]');
-    expect(toggles).toHaveLength(2);
-    expect(screen.getByText("Wrote")).toBeTruthy();
-    expect(screen.getByText("Edited")).toBeTruthy();
+    // A pure write/edit run uses ChangesGroupCard, not a flat pair of rows.
+    expect(screen.getByText("Changes")).toBeTruthy();
+    expect(scroll.querySelector('[data-changes-group-row=""]')).not.toBeNull();
+    expect(scroll.querySelectorAll('[data-testid="tool-call-toggle"]')).toHaveLength(0);
+    expect(screen.queryByText("Wrote")).toBeNull();
+    expect(screen.queryByText("Edited")).toBeNull();
   });
 });
 

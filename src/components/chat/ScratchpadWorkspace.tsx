@@ -12,6 +12,12 @@ import {
   readAttachmentAsBase64,
   type ImageRef,
 } from "../../lib/chatAttachments";
+import {
+  attachFileBlocks,
+  hasSendableAttachments,
+  isFileAttachment,
+  isImageAttachment,
+} from "../../lib/fileAttachments";
 import { MARKER_ONLY_REFUSED_NOTHING_STAGED } from "../IpcErrorLine";
 import { parseComposerCommand } from "../../lib/composerCommands";
 import { expandDraftMentions } from "../../lib/expandComposerDraft";
@@ -48,6 +54,7 @@ import { Button } from "../ui/button";
 import AsciiPlasma from "./AsciiPlasma";
 import ComposerRow from "./ComposerRow";
 import MessageList from "./MessageList";
+import { WorkingIndicator } from "./WorkingIndicator";
 
 const NO_MESSAGES: Message[] = [];
 
@@ -250,7 +257,9 @@ export default function ScratchpadWorkspace({
     imageCapable,
     composerEnabled,
   });
-  const hasImages = attachments.length > 0 && imageCapable;
+  const hasImages = attachments.some(isImageAttachment) && imageCapable;
+  const hasFileAttachments = attachments.some(isFileAttachment);
+  const hasSendable = hasSendableAttachments(attachments, imageCapable);
 
   const [picker, setPicker] = useState<MentionPickerState | null>(null);
   const { skills, agents, files, tasks } = useMentionCatalogs(
@@ -287,17 +296,8 @@ export default function ScratchpadWorkspace({
   const quip = useSpinQuip(showWorking);
   const spinnerStyle = useSpinnerStyle(configuredSpinnerStyle, quip);
 
-  const canPromote = Boolean(
-    activeSpacePath &&
-      sessionId &&
-      messages.length > 0 &&
-      !workingOrInTurn &&
-      !promoting &&
-      !clearing,
-  );
-  const canClear = Boolean(
-    activeSpacePath && sessionId && !workingOrInTurn && !promoting && !clearing,
-  );
+  const canPromote = Boolean(activeSpacePath && !promoting && !clearing);
+  const canClear = Boolean(activeSpacePath && !promoting && !clearing);
 
   const handleSubmit = useCallback(async () => {
     if (
@@ -329,11 +329,11 @@ export default function ScratchpadWorkspace({
     // fixed the prompt. It cannot distinguish the two causes (no session to read
     // capabilities off), so it says what is observable in both: no image is
     // attached, and attaching one is the fix. See `IpcErrorLine.tsx`.
-    if (!hasImages && trimmed !== "" && draftIsMarkerOnly(trimmed)) {
+    if (!hasImages && !hasFileAttachments && trimmed !== "" && draftIsMarkerOnly(trimmed)) {
       setAttachmentError(MARKER_ONLY_REFUSED_NOTHING_STAGED);
       return;
     }
-    if (!hasImages && trimmed === "") return;
+    if (!hasImages && !hasFileAttachments && trimmed === "") return;
 
     const targetSpacePath = activeSpacePath;
     // THE REFUSAL'S SLOT IS SPENT HERE — one line, and the placement is forced by
@@ -389,11 +389,13 @@ export default function ScratchpadWorkspace({
         return;
       }
 
-      let images: ImageRef[] | undefined;
+      const imageAttachments = attachments.filter(isImageAttachment);
+      const fileAttachments = attachments.filter(isFileAttachment);
+      let readImages: { id: string; ref: ImageRef }[] = [];
       if (hasImages) {
         try {
           const read = await Promise.all(
-            attachments.map(async (att) => ({
+            imageAttachments.map(async (att) => ({
               id: att.id,
               name: att.filename,
               mimeType: att.mimeType,
@@ -408,23 +410,30 @@ export default function ScratchpadWorkspace({
             return;
           }
           const liveIds = new Set(attachmentsRef.current.map((a) => a.id));
-          const reconciled = read.filter((i) => liveIds.has(i.id));
-          if (reconciled.length === 0) {
-            if (!trimmed || draftIsMarkerOnly(trimmed)) return;
-          } else {
-            images = reconciled.map(({ name, mimeType, sizeBytes, data }) => ({
-              name,
-              mimeType,
-              sizeBytes,
-              data,
+          readImages = read
+            .filter((i) => liveIds.has(i.id))
+            .map(({ id, name, mimeType, sizeBytes, data }) => ({
+              id,
+              ref: { name, mimeType, sizeBytes, data },
             }));
-          }
         } catch {
           if (activeSpacePathRef.current === targetSpacePath) {
             setAttachmentError("Failed to read an attached image");
           }
           return;
         }
+      }
+
+      const liveIdsAfter = new Set(attachmentsRef.current.map((a) => a.id));
+      const reconciledFiles = fileAttachments.filter((f) =>
+        liveIdsAfter.has(f.id),
+      );
+      if (
+        readImages.length === 0 &&
+        reconciledFiles.length === 0 &&
+        !trimmed
+      ) {
+        return;
       }
 
       const expanded = await expandDraftMentions({
@@ -454,14 +463,26 @@ export default function ScratchpadWorkspace({
         return;
       }
 
+      // The mention/catalog read is the last await before the payload is built.
+      // Re-read BOTH attachment kinds here: a thumbnail or file chip can be
+      // removed while that read is pending, and the earlier reconciliation is
+      // then stale by the time `attachFileBlocks` / `sendPrompt` runs.
+      const liveIdsAtSend = new Set(attachmentsRef.current.map((a) => a.id));
+      const finalFiles = fileAttachments.filter((f) => liveIdsAtSend.has(f.id));
+      const finalImages = readImages
+        .filter((image) => liveIdsAtSend.has(image.id))
+        .map((image) => image.ref);
+      const finalText = attachFileBlocks(expanded, finalFiles);
       setAttachmentError(null);
       setDraft("");
       setPicker(null);
-      if (images && images.length > 0) {
+      if (finalImages.length > 0 || finalFiles.length > 0) {
         clearAll();
-        await sendPrompt(targetSpacePath, expanded, images);
+      }
+      if (finalImages.length > 0) {
+        await sendPrompt(targetSpacePath, finalText, finalImages);
       } else {
-        await sendPrompt(targetSpacePath, expanded);
+        await sendPrompt(targetSpacePath, finalText);
       }
     } finally {
       submittingRef.current = false;
@@ -474,6 +495,7 @@ export default function ScratchpadWorkspace({
     clearAll,
     composerEnabled,
     composerLocked,
+    hasFileAttachments,
     hasImages,
     sendPrompt,
     sessionId,
@@ -491,8 +513,11 @@ export default function ScratchpadWorkspace({
 
   const handleClear = useCallback(() => {
     if (!activeSpacePath || !canClear) return;
+    setDraft("");
+    setAttachmentError(null);
+    clearAll();
     void clearSpace(activeSpacePath);
-  }, [activeSpacePath, canClear, clearSpace]);
+  }, [activeSpacePath, canClear, clearAll, clearSpace, setDraft]);
 
   const handleSetConfigOption = useCallback(
     async (optionId: string, value: string) => {
@@ -519,9 +544,9 @@ export default function ScratchpadWorkspace({
           {activeSpacePath && (
             <div
               data-testid="scratchpad-floating-bar"
-              className="pointer-events-none absolute inset-x-3 top-3 z-20 flex justify-center"
+              className="relative z-20 shrink-0 px-3 pb-1 pt-3"
             >
-              <div className="pointer-events-auto flex w-full items-center justify-between gap-3 rounded-full border border-m3-outline-variant/70 bg-popover/85 px-4 py-1.5 shadow-sm backdrop-blur-md">
+              <div className="flex w-full items-center justify-between gap-3 rounded-full border border-m3-outline-variant/70 bg-popover/85 px-4 py-1.5 shadow-sm backdrop-blur-md">
                 <p className="min-w-0 truncate text-ui-sm text-foreground-subtle">
                   Nothing here is saved to your session list unless you click Save Session.
                 </p>
@@ -546,8 +571,8 @@ export default function ScratchpadWorkspace({
                     disabled={!canClear}
                     onClick={handleClear}
                     data-testid="scratchpad-clear"
-                    aria-label="Clear scratchpad"
-                    title="Clear scratchpad"
+                    aria-label="Delete session"
+                    title="Delete session"
                   >
                     <Trash2Icon className="size-3.5" />
                   </Button>
@@ -558,7 +583,7 @@ export default function ScratchpadWorkspace({
           {!activeSpacePath ? (
             <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center">
               <p className="text-ui-base text-foreground-subtle">
-                Select a Space to open its Scratchpad.
+                Select a Space to start a New Session.
               </p>
             </div>
           ) : sessionId === null ||
@@ -603,6 +628,14 @@ export default function ScratchpadWorkspace({
               ) : null}
             </>
           )}
+          <WorkingIndicator
+            agentState={agentState}
+            workingOrInTurn={showWorking}
+            compacting={compacting}
+            spinnerStyle={spinnerStyle}
+            quip={quip}
+            className="relative z-10 shrink-0 flex-none px-6 pb-4 pt-3"
+          />
         </main>
 
         <ComposerRow
@@ -625,26 +658,22 @@ export default function ScratchpadWorkspace({
           composerEnabled={composerEnabled}
           composerLocked={composerLocked}
           imageCapable={imageCapable}
-          hasImages={hasImages}
-          agentState={agentState}
-          workingOrInTurn={showWorking}
-          compacting={compacting}
-          spinnerStyle={spinnerStyle}
-          quip={quip}
+          hasImages={hasSendable}
           testId="scratchpad-composer"
           ariaLabel="Scratchpad message"
           showStop={showWorking}
           onStop={() => activeSpacePath && void cancelTurn(activeSpacePath)}
           promptHistory={promptHistory}
           historyScopeKey={activeSpacePath}
+          sessionId={sessionId}
+          configOptionsOverride={scratchpadSession?.configOptions ?? null}
+          onSetConfigOption={activeSpacePath ? handleSetConfigOption : undefined}
         />
       </div>
       <SidePane
         sessionId={sessionId}
-        storedTitleOverride="Scratchpad"
+        storedTitleOverride="New Session"
         messagesOverride={messages}
-        configOptionsOverride={scratchpadSession?.configOptions ?? null}
-        onSetConfigOption={activeSpacePath ? handleSetConfigOption : undefined}
       />
     </SpaceCwdProvider>
   );

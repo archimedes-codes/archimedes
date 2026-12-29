@@ -8,8 +8,8 @@ import ComposerMentions, { type MentionRow } from "./ComposerMentions";
 import { InlineMentionText } from "./InlineMentionText";
 import { activeMentionToken, isOutsideSpaceQuery, type ComposerPrefix } from "../../lib/skills";
 import type { ChatComposerAttachment } from "../../lib/chatAttachments";
-import type { BrailleLoaderVariant } from "../../lib/braille-loader";
-import { WorkingIndicator } from "./WorkingIndicator";
+import type { SessionConfigOption } from "../../lib/tauri";
+import SessionConfigBlock from "../SessionConfigBlock";
 
 /**
  * The composer: the outer rounded box (drop target), the four-prefix
@@ -54,13 +54,7 @@ export default function ComposerRow({
   send,
   composerEnabled,
   composerLocked,
-  imageCapable,
   hasImages,
-  agentState,
-  workingOrInTurn,
-  compacting,
-  spinnerStyle,
-  quip,
   testId = "composer-island",
   ariaLabel,
   sendAriaLabel = "Send",
@@ -68,6 +62,9 @@ export default function ComposerRow({
   onStop,
   promptHistory,
   historyScopeKey = null,
+  sessionId,
+  configOptionsOverride,
+  onSetConfigOption,
 }: {
   composerRef: RefObject<HTMLTextAreaElement | null>;
   draft: string;
@@ -117,17 +114,9 @@ export default function ComposerRow({
   send: () => Promise<void>;
   composerEnabled: boolean;
   composerLocked: boolean;
-  imageCapable: boolean;
+  /** Kept optional for compatibility with callers that still pass it. */
+  imageCapable?: boolean;
   hasImages: boolean;
-  /** The working indicator's inputs (`WorkingIndicator`). Derived in
-   * `ChatStream`, not here: this component renders ALWAYS, so a `useSpinQuip`
-   * call in its body would keep rotating quips (and its timer) while the
-   * session is idle. */
-  agentState: "working" | "idle" | "blocked" | undefined;
-  workingOrInTurn: boolean;
-  compacting?: string;
-  spinnerStyle: BrailleLoaderVariant;
-  quip: string;
   testId?: string;
   ariaLabel?: string;
   sendAriaLabel?: string;
@@ -135,6 +124,12 @@ export default function ComposerRow({
   onStop?: () => void;
   promptHistory?: readonly string[];
   historyScopeKey?: string | null;
+  /** Session whose model / thinking / context% / usage% controls render in the composer toolbar. */
+  sessionId?: string | null;
+  /** Optional config options override for sessions kept outside `useSessions`'s three lists. */
+  configOptionsOverride?: SessionConfigOption[] | null;
+  /** Optional config setter for surfaces that own their own session lifecycle. */
+  onSetConfigOption?: (optionId: string, value: string) => Promise<void>;
 }) {
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const { handleHistoryKeyDown, resetHistory } = usePromptHistory({
@@ -367,35 +362,10 @@ export default function ComposerRow({
       />
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-2">
-        {/* The composer's bottom row: the working indicator at the LEFT, the
-            two buttons at the RIGHT. What used to sit between the buttons is
-            gone: the context bar and the model / thinking selectors are the
-            side pane's three config LINES now (`SessionConfigBlock.tsx`,
-            pinned under the pane's scroll area), and the `gap-1` cluster that
-            knitted the two triggers into one block died with them — a row of
-            actions has no cluster to separate from.
-            THE ROW'S TWO HALVES HAVE OPPOSITE FLEX JOBS, and that split is
-            what keeps a long quip off the buttons. The indicator is `flex-1`
-            with a `min-w` floor (its `<p>` carries the `min-w-0 truncate`): it
-            absorbs the slack AND is allowed to shrink below its own text, so the
-            quip truncates. This wrapper is `ml-auto` (it right-aligns the pair)
-            AND `shrink-0` — without the latter flex
-            would squeeze two 24–28px hit targets to make room for a
-            60-character quip. They are SIBLINGS, not nested: putting the
-            indicator inside this wrapper would right-align it too.
-            THE SPLIT HAS A FLOOR, and below it the ROW wraps: shrinking the
-            indicator forever stops helping once what is left is the spinner,
-            which cannot shrink. So the text gives FIRST, and only when the text
-            is gone does the line BREAK (the `flex-wrap` above), dropping the
-            indicator to its own line above the buttons. The buttons themselves
-            never move, never squash, and never get overprinted — see
-            `WorkingIndicator` for why the floor is 56px. */}
-        <WorkingIndicator
-          agentState={agentState}
-          workingOrInTurn={workingOrInTurn}
-          compacting={compacting}
-          spinnerStyle={spinnerStyle}
-          quip={quip}
+        <SessionConfigBlock
+          sessionId={sessionId}
+          configOptionsOverride={configOptionsOverride}
+          onSetConfigOption={onSetConfigOption}
         />
         <div className="ml-auto flex shrink-0 flex-wrap items-center gap-1.5">
           {/* Mention triggers for Skills (`$`) and Agents (`@`) — open the same
@@ -447,12 +417,8 @@ export default function ComposerRow({
             variant="ghost"
             size="icon-sm"
             aria-label="Attach files"
-            disabled={!composerEnabled || !imageCapable}
-            title={
-              imageCapable
-                ? "Attach an image (file picker)"
-                : "The agent does not support images"
-            }
+            disabled={!composerEnabled}
+            title="Attach files"
             onClick={() => void handleAttachClick()}
             className="text-foreground-subtle hover:text-foreground"
           >

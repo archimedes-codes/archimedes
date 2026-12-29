@@ -22,6 +22,7 @@
 //! rule holds here — `?` completes to a PATH, so the Boundary/policy-gated
 //! `read` the agent performs afterwards remains the enforcement point.
 
+pub mod attach;
 pub mod completion;
 pub mod image;
 pub mod space_walk;
@@ -29,6 +30,10 @@ pub mod token;
 
 #[cfg(test)]
 mod tests;
+
+pub use attach::{
+    inspect_file, AttachedFileInfo, AttachedFileKind, INLINE_TEXT_MAX_BYTES, PREVIEW_TEXT_MAX_BYTES,
+};
 
 pub use completion::{
     abs_to_slash, completion_dir, expand_completion_root, CompletionDirDto, CompletionEntryDto,
@@ -57,6 +62,15 @@ pub async fn read_file_bytes(path: String) -> Result<Option<Vec<u8>>, FilesError
         return Ok(None);
     }
     tauri::async_runtime::spawn_blocking(move || read_image_capped(Path::new(&path)))
+        .await
+        .map_err(|e| FilesError::Io(e.to_string()))?
+}
+
+/// Inspect any file picked via the composer's `+` button so the frontend can
+/// attach it smartly without loading arbitrary multi-gigabyte files into RAM.
+#[tauri::command]
+pub async fn inspect_attached_file(path: String) -> Result<Option<AttachedFileInfo>, FilesError> {
+    tauri::async_runtime::spawn_blocking(move || inspect_file(Path::new(&path)))
         .await
         .map_err(|e| FilesError::Io(e.to_string()))?
 }
