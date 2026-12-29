@@ -442,6 +442,7 @@ const TAURI_PUBLIC_API = [
   "GitSummary",
   "SessionExecutionDirectoryResult",
   "SessionExecutionDirectoryPayload",
+  "SessionWorktreeResult",
   "SessionHandoffMode",
   "WorkflowEndpointKind",
   "WorkflowActionKind",
@@ -668,6 +669,7 @@ const TAURI_PUBLIC_API = [
   "getSessionGitSummary",
   "changeSessionExecutionDirectory",
   "getSessionExecutionDirectory",
+  "createSessionWorktree",
   "getWorkflowGraph",
   "upsertWorkflowEdge",
   "updateWorkflowEdge",
@@ -1047,6 +1049,7 @@ const TAURI_RUNTIME_API = [
   "getSessionGitSummary",
   "changeSessionExecutionDirectory",
   "getSessionExecutionDirectory",
+  "createSessionWorktree",
   "getWorkflowGraph",
   "upsertWorkflowEdge",
   "updateWorkflowEdge",
@@ -1909,12 +1912,14 @@ describe("the scanner actually reads the tree", () => {
     // And 110 -> 111 for the Replace confirmation dialog suite, which mocks the
     // barrel with `vi.importActual` and drives `leverReplaceCorpus` as a spy.
     // And 111 -> 112 for `src/store/remoteTargetIsolation.test.ts`, which mocks the barrel with `vi.importActual`.
-    expect(mockers).toHaveLength(112);
+    // And 112 -> 114 for the two new worktree dialog suites, which mock the
+    // barrel to pin creation/relocation and Remote refusal.
+    expect(mockers).toHaveLength(114);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(108);
+    ).toBe(110);
   });
 });
 

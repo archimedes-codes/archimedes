@@ -91,6 +91,8 @@ import {
   subscribeAcceptedExecutionDirectoryRetirement,
 } from "./store/executionDirectoryCleanup";
 import ChangeExecutionDirectoryDialog from "./components/ChangeExecutionDirectoryDialog";
+import EnterWorktreeDialog from "./components/EnterWorktreeDialog";
+import WorktreeSidePaneAction from "./components/WorktreeSidePaneAction";
 import { getSessionExecutionDirectory } from "./lib/tauri";
 import { useSessionTitleRecovery } from "./hooks/useSessionTitleRecovery";
 import { useWindowMaximized } from "./hooks/useWindowMaximized";
@@ -101,6 +103,7 @@ function App() {
     useState<AcceptedExecutionDirectories>({});
   const [executionDirectorySessionId, setExecutionDirectorySessionId] =
     useState<string | null>(null);
+  const [worktreeSessionId, setWorktreeSessionId] = useState<string | null>(null);
   const activeSessionId = useSessions((s) => s.activeSessionId);
   const acceptedSessionIds = useRef(new Set<string>());
 
@@ -111,6 +114,9 @@ function App() {
         removeAcceptedExecutionDirectories(current, sessionIds),
       );
       setExecutionDirectorySessionId((current) =>
+        current && sessionIds.includes(current) ? null : current,
+      );
+      setWorktreeSessionId((current) =>
         current && sessionIds.includes(current) ? null : current,
       );
     });
@@ -636,6 +642,7 @@ function App() {
       acceptedSessionIds.current.clear();
       setAcceptedExecutionDirectories({});
       setExecutionDirectorySessionId(null);
+      setWorktreeSessionId(null);
       setRemoteDropNotice((notice) =>
         notice !== null && notice.switchNonce < switchNonce ? null : notice,
       );
@@ -1229,18 +1236,10 @@ function App() {
               </div>
               <SidePane
                 headerActions={
-                  activeSessionId ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() =>
-                        setExecutionDirectorySessionId(activeSessionId)
-                      }
-                    >
-                      Change execution directory
-                    </Button>
-                  ) : undefined
+                  <WorktreeSidePaneAction
+                    enabled={mode === "spaces" && view === "workspace" && !hasSelectedSubagent}
+                    onOpen={setWorktreeSessionId}
+                  />
                 }
               />
             </>
@@ -1308,6 +1307,18 @@ function App() {
                 );
               }}
               onClose={() => setExecutionDirectorySessionId(null)}
+            />
+          )}
+          {worktreeSessionId && (
+            <EnterWorktreeDialog
+              sessionId={worktreeSessionId}
+              onAccepted={(result) => {
+                acceptedSessionIds.current.add(result.sessionId);
+                setAcceptedExecutionDirectories((current) =>
+                  acceptExecutionDirectory(current, result),
+                );
+              }}
+              onClose={() => setWorktreeSessionId(null)}
             />
           )}
           </SpaceCwdProvider>

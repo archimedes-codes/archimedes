@@ -683,7 +683,7 @@ impl SessionManager {
     /// `chat_workspace_cwd_keys` and `mail_workspace_cwd_keys` to close
     /// the crash-window bypass where a Chat/Mail row exists without a
     /// marker row.
-    async fn is_narrowed_tenant(
+    pub(crate) async fn is_narrowed_tenant(
         &self,
         session_id: &str,
         identity: &Path,

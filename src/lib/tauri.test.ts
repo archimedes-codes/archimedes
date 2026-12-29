@@ -27,6 +27,7 @@ import {
   chatUpdateMemory,
   changeSessionExecutionDirectory,
   compactSession,
+  createSessionWorktree,
   editTask,
   externalOpen,
   getSearchProviderKeys,
@@ -124,6 +125,45 @@ describe("session execution-directory IPC wrappers", () => {
     const payload = { sessionId: "s1", cwd: "/work", outsideSpace: false };
     callback?.({ event: "session-execution-directory", id: 1, payload });
     expect(handler).toHaveBeenCalledWith(payload);
+  });
+});
+
+describe("createSessionWorktree (the local worktree IPC boundary)", () => {
+  beforeEach(() => {
+    mockedInvoke.mockReset();
+  });
+
+  it("invokes create_session_worktree with sessionId, name and branch", async () => {
+    const result = {
+      sessionId: "s1",
+      cwd: "/tmp/worktrees/repo/session-one",
+      branch: "feature/one",
+      created: true,
+      outsideSpace: true,
+    };
+    mockedInvoke.mockResolvedValue(result);
+    await expect(
+      createSessionWorktree("s1", "session-one", "feature/one"),
+    ).resolves.toBe(result);
+    expect(mockedInvoke).toHaveBeenCalledWith("create_session_worktree", {
+      sessionId: "s1",
+      name: "session-one",
+      branch: "feature/one",
+    });
+  });
+
+  it("returns reused and outsideSpace values unchanged", async () => {
+    const result = {
+      sessionId: "s1",
+      cwd: "/tmp/worktrees/repo/session-one",
+      branch: "feature/one",
+      created: false,
+      outsideSpace: false,
+    };
+    mockedInvoke.mockResolvedValue(result);
+    await expect(
+      createSessionWorktree("s1", "session-one", "feature/one"),
+    ).resolves.toBe(result);
   });
 });
 

@@ -581,6 +581,9 @@ export {
   getSessionExecutionDirectory,
 } from "./tauri/commands/executionDirectory";
 
+export { createSessionWorktree } from "./tauri/commands/worktree";
+export type { SessionWorktreeResult } from "./tauri/commands/worktree";
+
 export type {
   SessionHandoffMode,
   WorkflowEndpointKind,
