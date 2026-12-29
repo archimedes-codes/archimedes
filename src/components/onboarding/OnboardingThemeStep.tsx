@@ -97,7 +97,7 @@ export default function OnboardingThemeStep({
         <div>
           <div className="m3-title-medium-emph text-foreground">Palette</div>
           <p className="mt-0.5 text-ui-sm text-foreground-subtle">
-            Dracula is dark-only and overrides the mode above.
+            The Dracula palette uses Alucard in light mode.
           </p>
         </div>
         <PalettePicker

@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { resetStores } from "@/test/resetStores";
 import { useOnboarding } from "@/store/onboarding";
 import { useSettings } from "@/store/settings";
@@ -225,16 +231,17 @@ describe("OnboardingFlow", () => {
     expect(saveSettings).toHaveBeenCalledWith(
       expect.objectContaining({ defaultModel: "anthropic/claude-sonnet-4" }),
     );
-    const effort = screen.getByLabelText(
-      "Reasoning effort",
-    ) as HTMLSelectElement;
-    expect(Array.from(effort.options, (o) => o.value)).toEqual([
-      "",
+    const effort = screen.getByRole("combobox", { name: "Reasoning effort" });
+    expect(effort.getAttribute("data-slot")).toBe("select-trigger");
+    fireEvent.click(effort);
+    const options = await screen.findAllByRole("option");
+    expect(options.map((o) => o.textContent)).toEqual([
+      "Model default",
       "low",
       "medium",
       "high",
     ]);
-    fireEvent.change(effort, { target: { value: "high" } });
+    fireEvent.click(screen.getByRole("option", { name: "high" }));
     expect(saveSettings).toHaveBeenCalledWith(
       expect.objectContaining({ defaultThinkingLevel: "high" }),
     );
@@ -285,8 +292,20 @@ describe("OnboardingFlow", () => {
     const finish = vi.fn();
     useOnboarding.getState().start(2);
     render(<OnboardingFlow onFinish={finish} />);
-    fireEvent.click(screen.getByRole("button", { name: "Scratchpad" }));
-    expect(screen.getByText(/before creating a task/i)).toBeTruthy();
+    expect(screen.queryByText("Scratchpad")).toBeNull();
+    for (const [name, icon] of [
+      ["Workflows", "workflow"],
+      ["Tasks", "list-todo"],
+      ["New Session", "plus"],
+    ] as const) {
+      const action = within(
+        screen.getByRole("group", { name: "Workspace preview" }),
+      ).getByRole("button", { name });
+      expect(action.querySelector(`.lucide-${icon}`)).toBeTruthy();
+      fireEvent.click(action);
+      expect(action.getAttribute("aria-pressed")).toBe("true");
+    }
+    expect(screen.getByText(/Save Session/)).toBeTruthy();
     expect(startSession).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Finish later" }));
     await waitFor(() => expect(finish).toHaveBeenCalled());

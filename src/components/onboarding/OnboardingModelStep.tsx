@@ -1,3 +1,10 @@
+import {
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectItem,
+} from "@/components/ui/select";
 import ModelPicker from "@/components/ModelPicker";
 import { modelItemsFromModelDtos } from "@/components/ModelPickerDialog";
 import { Button } from "@/components/ui/button";
@@ -69,23 +76,43 @@ export default function OnboardingModelStep({
               )}
             </div>
             {levels.length > 0 && (
-              <label className="flex flex-wrap items-center justify-between gap-2 m3-label-large">
+              <div className="flex flex-wrap items-center justify-between gap-2 m3-label-large">
                 Reasoning effort
-                <select
-                  className="h-12 rounded-xl bg-m3-surface-high px-4"
-                  value={settings.defaultThinkingLevel ?? ""}
-                  onChange={(e) =>
-                    onSave({ defaultThinkingLevel: e.target.value || null })
+                <Select
+                  value={settings.defaultThinkingLevel || "__default__"}
+                  onValueChange={(level) =>
+                    onSave({
+                      defaultThinkingLevel:
+                        level === "__default__" ? null : level,
+                    })
                   }
                 >
-                  <option value="">Model default</option>
-                  {levels.map((level) => (
-                    <option key={level} value={level}>
-                      {level}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  <SelectTrigger
+                    aria-label="Reasoning effort"
+                    variant="outline"
+                    className="h-12 w-48 rounded-full px-4"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__default__">Model default</SelectItem>
+                    {levels.map((level) => (
+                      <SelectItem key={level} value={level}>
+                        {level}
+                      </SelectItem>
+                    ))}
+                    {settings.defaultThinkingLevel &&
+                      !levels.includes(settings.defaultThinkingLevel) && (
+                        <SelectItem
+                          disabled
+                          value={settings.defaultThinkingLevel}
+                        >
+                          {settings.defaultThinkingLevel} (unavailable)
+                        </SelectItem>
+                      )}
+                  </SelectContent>
+                </Select>
+              </div>
             )}
           </>
         ) : (

@@ -1,4 +1,11 @@
 import {
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectItem,
+} from "@/components/ui/select";
+import {
   useCallback,
   useEffect,
   useMemo,
@@ -11,10 +18,10 @@ import {
   Boxes,
   Cpu,
   PanelsTopLeft,
-  GitBranch,
+  WorkflowIcon,
   Sparkles,
   Palette,
-  FolderOpen,
+  PlusIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -52,10 +59,10 @@ const stepIcons = {
   providers: Boxes,
   model: Cpu,
   workspace: PanelsTopLeft,
-  workflows: GitBranch,
+  workflows: WorkflowIcon,
   skills: Sparkles,
   theme: Palette,
-  space: FolderOpen,
+  space: PlusIcon,
 };
 const groups: Partial<Record<OnboardingStepId, string>> = {
   providers: "Get connected",
@@ -222,19 +229,27 @@ export default function OnboardingFlow({
           aria-label="Onboarding steps"
           className="shrink-0 overflow-y-auto px-4 pb-2 md:w-60 md:px-3"
         >
-          <select
-            aria-label="Setup step"
-            disabled={locked}
-            value={current.id}
-            className="m3-label-large h-12 w-full rounded-xl bg-m3-surface-high px-4 text-foreground md:hidden"
-            onChange={(event) => go(event.target.value as OnboardingStepId)}
-          >
-            {ONBOARDING_STEPS.map(({ id, shortLabel }) => (
-              <option key={id} value={id}>
-                {shortLabel}
-              </option>
-            ))}
-          </select>
+          <div className="md:hidden">
+            <Select
+              disabled={locked}
+              value={current.id}
+              onValueChange={(value) => go(value as OnboardingStepId)}
+            >
+              <SelectTrigger
+                aria-label="Setup step"
+                className="m3-label-large h-12 w-full rounded-full px-4"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {ONBOARDING_STEPS.map(({ id, shortLabel }) => (
+                  <SelectItem key={id} value={id}>
+                    {shortLabel}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
           {ONBOARDING_STEPS.map(({ id, shortLabel, title }) => {
             const Icon = stepIcons[id];
             return (

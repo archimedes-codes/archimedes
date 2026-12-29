@@ -1,45 +1,39 @@
 import { useState } from "react";
-import { FolderOpen, NotebookPen, Kanban, MessagesSquare } from "lucide-react";
+import { ListTodoIcon, PlusIcon, WorkflowIcon } from "lucide-react";
 import { cn } from "@/components/lib/utils";
 
+// Match the order, labels and glyphs of the commands in SpacesList.
 const concepts = [
   {
-    name: "Space",
-    icon: FolderOpen,
-    example: "My project",
+    name: "Workflows",
+    icon: WorkflowIcon,
+    title: "Set up how work moves",
     detail:
-      "Open a folder as a Space. It keeps your sessions, tasks and workflow together for that project.",
+      "Open the workflow canvas to connect stages on your board. Choose which stages start an agent and which wait for you.",
   },
   {
-    name: "Scratchpad",
-    icon: NotebookPen,
-    example: "What would dark mode involve?",
+    name: "Tasks",
+    icon: ListTodoIcon,
+    title: "Track a piece of work",
     detail:
-      "Explore ideas before creating a task. This conversation stays with the Space. Use Save Session to keep it in your session list.",
+      "Open the board and create a card for a bug or feature. The card keeps the goal, linked sessions and plans together as work progresses.",
   },
   {
-    name: "Task Board",
-    icon: Kanban,
-    example: "Add dark mode",
+    name: "New Session",
+    icon: PlusIcon,
+    title: "Start a conversation",
     detail:
-      "Capture the goal on a card. Each stage can start a different agent session, with research and plans attached to the task.",
-  },
-  {
-    name: "Session",
-    icon: MessagesSquare,
-    example: "Review theme changes",
-    detail:
-      "Work with an agent on a specific goal. Reopen the session from the sidebar to pick up where you left off.",
+      "Ask an agent a question or give it a job in the current Space. Choose Save Session to keep the conversation in the sidebar and return to it later.",
   },
 ];
 
 export default function OnboardingWorkspaceStep() {
-  const [active, setActive] = useState(concepts[0]!);
+  const [active, setActive] = useState(concepts[2]!);
   return (
     <>
       <p>
-        Explore a sample project. Select an area to see how it works without
-        opening files or starting an agent.
+        Open a project folder as a Space using the + in the tab bar. Each Space
+        has its own sidebar. Select a command below to see what it does.
       </p>
       <div className="grid gap-4 rounded-[var(--m3-shape-xl)] bg-m3-surface-low p-4 sm:grid-cols-[12rem_1fr]">
         <div
@@ -70,7 +64,7 @@ export default function OnboardingWorkspaceStep() {
           className="space-y-3 rounded-xl bg-background p-5"
         >
           <active.icon aria-hidden="true" className="size-8 text-primary" />
-          <h3 className="m3-title-medium-emph">{active.example}</h3>
+          <h3 className="m3-title-medium-emph">{active.title}</h3>
           <p className="text-ui-base leading-6">{active.detail}</p>
         </div>
       </div>
