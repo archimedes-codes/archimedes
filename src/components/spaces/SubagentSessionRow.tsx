@@ -7,8 +7,7 @@ import { usePermissions } from "../../store/permissions";
 import { useQueuedPrompts } from "../../store/queuedPrompts";
 import { useSessions } from "../../store/sessions";
 import { agentLabel } from "../../store/subagents";
-import { StatusIcon } from "../SubagentStatusIcon";
-import { SessionStatusMark } from "../SessionStatusMark";
+import { SidebarTrafficLight } from "../SidebarTrafficLight";
 import { cn } from "../lib/utils";
 
 /**
@@ -71,19 +70,23 @@ export function SubagentSessionRow({
         </span>
       </button>
       {/* THE TRAILING GLYPH — moved out of the leading slot so this row's
-          spinner lines up under the parent Session row's, which draws its own
-          state at the row's right edge. Both rows now answer "what is this
-          doing?" in the same place, and neither pays for it with the title's
-          indent. `pr-0.5` puts the 16px glyph's centre on the parent row's: the
-          parent's right edge is its `px-2` rail, this row's is `px-2` too, and
-          the queued-count badge sits between the glyph and the edge when there
-          is one, so the badge (not the glyph) absorbs that width. */}
+          traffic-light dot lines up under the parent Session row's, which draws
+          its own state at the row's right edge. Both rows now answer "what is
+          this doing?" in the same place, and neither pays for it with the
+          title's indent. `pr-0.5` puts the 16px glyph's centre on the parent
+          row's: the parent's right edge is its `px-2` rail, this row's is `px-2`
+          too, and the queued-count badge sits between the glyph and the edge
+          when there is one, so the badge (not the glyph) absorbs that width. */}
       <span className="flex size-4 shrink-0 items-center justify-center">
-        {waiting ? (
-          <SessionStatusMark status="waiting" active={active} size={14} />
-        ) : (
-          <StatusIcon status={entry.status} />
-        )}
+        <SidebarTrafficLight
+          indicator={
+            waiting || entry.status === "failed"
+              ? "attention"
+              : entry.status === "running"
+                ? "working"
+                : "idle"
+          }
+        />
       </span>
       {queuedCount > 0 && (
         <span

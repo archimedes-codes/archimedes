@@ -204,7 +204,7 @@ describe("ChatSidebar", () => {
     expect(resumeSession).toHaveBeenCalledWith("chat_1");
   });
 
-  it("places status glyphs (spinner / ?) on the RIGHT after the title and omits idle dots (matching Spaces)", () => {
+  it("places traffic-light dots on the RIGHT and keeps idle timestamps with a muted dot", () => {
     useChat.setState({
       activeSessionId: "chat_run",
       attachedSessionIds: ["chat_run", "chat_wait", "chat_live"],
@@ -237,25 +237,67 @@ describe("ChatSidebar", () => {
     const liveRow = rowOf("Idle live chat");
     const storedRow = rowOf("Stored chat");
 
-    const spinner = runRow.querySelector("[data-braille-spinner]");
-    const waitDot = waitRow.querySelector('[data-dot="waiting"]');
-    expect(spinner).toBeTruthy();
-    expect(waitDot).toBeTruthy();
+    const workingDot = runRow.querySelector(
+      '[data-testid="sidebar-session-indicator"]',
+    )!;
+    const attentionDot = waitRow.querySelector(
+      '[data-testid="sidebar-session-indicator"]',
+    )!;
+    expect(workingDot.getAttribute("data-indicator")).toBe("working");
+    expect(workingDot.className).toContain("bg-success");
+    expect(attentionDot.getAttribute("data-indicator")).toBe("attention");
+    expect(attentionDot.className).toContain("bg-attention");
+    expect(runRow.querySelector("[data-braille-spinner]")).toBeNull();
+    expect(waitRow.querySelector('[data-dot="waiting"]')).toBeNull();
 
-    // Title is the FIRST child (no leading dot); status glyph sits AFTER the title.
+    // Title is the FIRST child (no leading dot); status dot sits AFTER the title.
     expect(runRow.firstElementChild?.textContent).toBe("Working chat");
     expect(
-      runRow.firstElementChild!.compareDocumentPosition(spinner!) &
+      runRow.firstElementChild!.compareDocumentPosition(workingDot) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      waitRow.firstElementChild!.compareDocumentPosition(waitDot!) &
+      waitRow.firstElementChild!.compareDocumentPosition(attentionDot) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    expect(runRow.textContent).toBe("Working chat");
+    expect(waitRow.textContent).toBe("Waiting chat");
 
-    // Idle rows draw no dot — they show the recency stamp instead.
-    expect(liveRow.querySelector("[data-dot]")).toBeNull();
-    expect(storedRow.querySelector("[data-dot]")).toBeNull();
+    // Idle rows keep their recency stamp beside one muted dot in the same
+    // trailing cluster; neither the old ring nor a spinner returns.
+    for (const row of [liveRow, storedRow] as const) {
+      const dot = row.querySelector(
+        '[data-testid="sidebar-session-indicator"]',
+      )!;
+      expect(dot.getAttribute("data-indicator")).toBe("idle");
+      expect(dot.className).toContain("bg-current/30");
+      // These fixtures use epoch timestamps, so the existing relative-time
+      // formatter deliberately renders a date rather than "now".
+      expect(dot.parentElement!.textContent).toBe("Jan 1, 1970");
+      expect(row.querySelectorAll("[data-dot]")).toHaveLength(0);
+      expect(row.querySelector('[role="status"]')).toBeNull();
+    }
+  });
+
+  it("keeps the archived row DOM unchanged and adds no sidebar traffic light", () => {
+    useChat.setState({
+      sessions: [record("chat_arch", "Old chat", 1000, true)],
+    });
+
+    render(<ChatSidebar />);
+    fireEvent.click(screen.getByText("Archived"));
+
+    const row = rowOf("Old chat");
+    expect(
+      row.querySelector('[data-testid="sidebar-session-indicator"]'),
+    ).toBeNull();
+    expect(row.children).toHaveLength(4);
+    expect(row.textContent).toBe("Old chatJan 1, 1970");
+    expect(row.children[1].className).toBe("group-hover:hidden");
+    expect(row.children[1].textContent).toBe("Jan 1, 1970");
+    expect(row.lastElementChild!.getAttribute("aria-label")).toBe(
+      "Delete Old chat",
+    );
   });
 
   it("supports stopping a live chat, archiving, unarchiving, and confirmed deletion", () => {
@@ -288,6 +330,13 @@ describe("ChatSidebar", () => {
     // Expand Archived section to reveal Old chat with Unarchive + Delete.
     fireEvent.click(screen.getByText("Archived"));
     expect(screen.getByText("Old chat")).toBeTruthy();
+    const archivedRow = rowOf("Old chat");
+    expect(
+      archivedRow.querySelector('[data-testid="sidebar-session-indicator"]'),
+    ).toBeNull();
+    expect(archivedRow.children).toHaveLength(4);
+    expect(archivedRow.children[1].className).toBe("group-hover:hidden");
+    expect(archivedRow.children[1].textContent).toBe("Jan 1, 1970");
 
     fireEvent.click(screen.getByRole("button", { name: "Unarchive Old chat" }));
     expect(unarchiveSession).toHaveBeenCalledWith("chat_arch");

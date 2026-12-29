@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, act } from "@testing-library/react";
 import type { SubagentEntry } from "../../store/subagents";
+import { usePermissions } from "../../store/permissions";
+import { useQueuedPrompts } from "../../store/queuedPrompts";
 import { useSessions } from "../../store/sessions";
 import { resetStores } from "../../test/resetStores";
 import { SubagentSessionRow } from "./SubagentSessionRow";
@@ -77,12 +79,12 @@ describe("SubagentSessionRow — the trailing state glyph", () => {
     );
     const row = screen.getByTestId("subagent-sidebar-row");
     const button = row.querySelector("button")!;
-    // The glyph is NOT inside the open button any more…
-    expect(button.contains(container.querySelector(".size-4.shrink-0"))).toBe(
-      false,
-    );
-    // …it is the row's LAST child, and the open button comes before it.
-    expect(row.lastElementChild).toBe(row.querySelector(".size-4.shrink-0"));
+    const glyph = row.querySelector('[data-testid="sidebar-session-indicator"]')!;
+    // The indicator is NOT inside the open button any more…
+    expect(button.contains(glyph)).toBe(false);
+    // …its existing trailing slot is the row's last child when there are no
+    // queue or Stop controls, and the open button comes before it.
+    expect(row.lastElementChild).toBe(glyph.parentElement);
     expect(
       button.compareDocumentPosition(
         row.lastElementChild!,
@@ -91,6 +93,89 @@ describe("SubagentSessionRow — the trailing state glyph", () => {
     // The title is still the button's own text — moving the glyph out did not
     // nest it inside the label.
     expect(button.textContent).toBe("researcher");
+    expect(glyph.getAttribute("data-indicator")).toBe("idle");
+    expect(container.querySelector("[data-braille-spinner]")).toBeNull();
+  });
+
+  it("uses green for running and blue for waiting without moving queue count or Stop", () => {
+    useQueuedPrompts.setState({
+      bySession: {
+        "sub-1": [
+          {
+            id: "queued-1",
+            text: "follow up",
+            attachments: [],
+            state: "queued",
+          },
+        ],
+      },
+    });
+    const { rerender } = render(
+      <SubagentSessionRow
+        entry={{ ...entry, status: "running" }}
+        active={false}
+        onSelect={vi.fn()}
+      />,
+    );
+
+    let row = screen.getByTestId("subagent-sidebar-row");
+    let dot = row.querySelector('[data-testid="sidebar-session-indicator"]')!;
+    expect(dot.getAttribute("data-indicator")).toBe("working");
+    expect(dot.className).toContain("bg-success");
+    expect(row.querySelector("[data-braille-spinner]")).toBeNull();
+    const queue = row.querySelector('[title="1 queued"]')!;
+    const stop = row.querySelector('[aria-label="Stop researcher"]')!;
+    expect(
+      dot.compareDocumentPosition(queue) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      queue.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    act(() => {
+      usePermissions.setState({
+        prompts: {
+          "sub-1": [{ requestId: "p1", toolTitle: "Read file", options: [] }],
+        },
+      });
+    });
+    rerender(
+      <SubagentSessionRow
+        entry={{ ...entry, status: "running" }}
+        active={false}
+        onSelect={vi.fn()}
+      />,
+    );
+    row = screen.getByTestId("subagent-sidebar-row");
+    dot = row.querySelector('[data-testid="sidebar-session-indicator"]')!;
+    expect(dot.getAttribute("data-indicator")).toBe("attention");
+    expect(dot.className).toContain("bg-attention");
+    expect(row.querySelector('[data-dot="waiting"]')).toBeNull();
+  });
+
+  it("uses blue for a failed subagent and muted for a completed one in the same trailing slot", () => {
+    const { rerender } = render(
+      <SubagentSessionRow
+        entry={{ ...entry, status: "failed" }}
+        active={false}
+        onSelect={vi.fn()}
+      />,
+    );
+
+    let row = screen.getByTestId("subagent-sidebar-row");
+    let dot = row.querySelector('[data-testid="sidebar-session-indicator"]')!;
+    expect(dot.getAttribute("data-indicator")).toBe("attention");
+    expect(dot.className).toContain("bg-attention");
+    expect(row.querySelector("svg")).toBeNull();
+
+    rerender(
+      <SubagentSessionRow entry={entry} active={false} onSelect={vi.fn()} />,
+    );
+    row = screen.getByTestId("subagent-sidebar-row");
+    dot = row.querySelector('[data-testid="sidebar-session-indicator"]')!;
+    expect(dot.getAttribute("data-indicator")).toBe("idle");
+    expect(dot.className).toContain("bg-current/30");
+    expect(row.lastElementChild).toBe(dot.parentElement);
   });
 });
 

@@ -415,20 +415,21 @@ describe("SpacesList", () => {
   });
 
 
-  it("renders the stored row's TIME and NO ring — the idle glyph is gone", () => {
+  it("renders the stored row's TIME and a muted traffic light — the old idle ring is gone", () => {
     render(<SpacesList />);
     const row = screen
       .getByText("Refactor the parser")
       .closest('[role="button"]');
     expect(row).not.toBeNull();
     expect(row!.querySelector('[role="status"]')).toBeNull();
-    // A STORED session is IDLE, and idle now reports itself with the relative
-    // time rather than the dim ring this list used to draw beside every row.
-    // The rings went with the leading dots: a column of them cost the title its
-    // indent and the user his recency, to say nothing about any Session.
+    // A STORED session is IDLE: one muted dot shares the existing trailing
+    // cluster with its relative timestamp. The old leading ring is gone.
     expect(row!.querySelector('[data-dot="stored"]')).toBeNull();
-    expect(row!.querySelector('[data-dot]')).toBeNull();
-    // Last message ~1h ago → `1h`.
+    expect(row!.querySelectorAll('[data-dot]')).toHaveLength(0);
+    const dot = row!.querySelector('[data-testid="sidebar-session-indicator"]')!;
+    expect(dot.getAttribute("data-indicator")).toBe("idle");
+    expect(dot.className).toContain("bg-current/30");
+    expect(dot.parentElement!.textContent).toBe("1h");
     expect(row!.textContent).toContain("1h");
   });
 
@@ -458,7 +459,7 @@ describe("SpacesList", () => {
     expect(row!.textContent).toBe("alpha");
   });
 
-  it("marks a pending-permission row with the ? in the RIGHT slot, and the time yields to it", () => {
+  it("marks a pending-permission row with a blue traffic light in the RIGHT slot, and the time yields to it", () => {
     usePermissions.setState({
       prompts: {
         s1: [{ requestId: "r1", toolTitle: "Run a tool", options: [] }],
@@ -468,20 +469,22 @@ describe("SpacesList", () => {
     const row = screen
       .getByText("Fix the login bug")
       .closest('[role="button"]');
-    // The `?` replaces the green "Waiting" PILL: the pill and the leading mark
-    // were one fact in two shapes. It NOW also takes the TIME's slot — a session
-    // parked on you is the one state that outranks a stamp, so the row answers
-    // "what should I do here?" once, at the right edge, instead of spending a
-    // leading glyph and a trailing stamp on it.
+    // The old question-mark glyph is replaced by the tab traffic-light colour:
+    // the dot takes the TIME's slot — a session parked on you is the one state
+    // that outranks a stamp, so the row answers "what should I do here?" once,
+    // at the right edge, instead of spending a leading glyph and a trailing stamp.
     expect(screen.queryByText("Waiting")).toBeNull();
-    expect(row!.querySelector('[data-dot="waiting"]')).toBeTruthy();
+    const dot = row!.querySelector('[data-testid="sidebar-session-indicator"]')!;
+    expect(dot.getAttribute("data-indicator")).toBe("attention");
+    expect(dot.className).toContain("bg-attention");
+    expect(row!.querySelector('[data-dot="waiting"]')).toBeNull();
     expect(row!.querySelector('[role="status"]')).toBeNull();
-    // The stamp is REPLACED, not stacked: the row shows the `?` and no time.
+    // The stamp is REPLACED, not stacked: the row shows the dot and no time.
     expect(row!.textContent).toBe("Fix the login bug");
     expect(row!.textContent).not.toContain("now");
   });
 
-  it("marks a pending interactive ask/confirm/password row with the ? too", () => {
+  it("marks a pending interactive ask/confirm/password row with a blue traffic light too", () => {
     useInteractive.setState({
       requests: {
         h1: [
@@ -499,7 +502,9 @@ describe("SpacesList", () => {
       .getByText("Refactor the parser")
       .closest('[role="button"]');
     // `password` included: a pending sudo password had no cue anywhere else.
-    expect(row!.querySelector('[data-dot="waiting"]')).toBeTruthy();
+    const dot = row!.querySelector('[data-testid="sidebar-session-indicator"]')!;
+    expect(dot.getAttribute("data-indicator")).toBe("attention");
+    expect(dot.className).toContain("bg-attention");
     // …and it takes the time's slot, exactly as the prompt case above does.
     expect(row!.textContent).toBe("Refactor the parser");
   });
@@ -515,7 +520,7 @@ describe("SpacesList", () => {
     expect(row!.className).toContain("bg-m3-secondary-container");
   });
 
-  it("shows the IDLE row's TIME in the expanded list, and NO ring", () => {
+  it("shows the IDLE row's TIME beside a muted traffic light", () => {
     // The bug this used to pin: the open row's leading slot was empty unless the
     // session was in a turn, while the collapsed rail drew a dot for every
     // session — so the idle Session was drawn as an absence. That gap is now
@@ -535,11 +540,15 @@ describe("SpacesList", () => {
     const row = screen
       .getByText("Fix the login bug")
       .closest('[role="button"]');
-    // Live and NOT in a turn → no glyph at all (idle earns none), and the
-    // stamp is there instead.
+    // Live and NOT in a turn → one muted dot shares the trailing cluster with
+    // the recency stamp; the old leading ring and spinner are both gone.
     expect(row!.querySelector('[data-dot="live"]')).toBeNull();
-    expect(row!.querySelector('[data-dot]')).toBeNull();
+    expect(row!.querySelectorAll('[data-dot]')).toHaveLength(0);
     expect(row!.querySelector('[role="status"]')).toBeNull();
+    const dot = row!.querySelector('[data-testid="sidebar-session-indicator"]')!;
+    expect(dot.getAttribute("data-indicator")).toBe("idle");
+    expect(dot.className).toContain("bg-current/30");
+    expect(dot.parentElement!.textContent).toBe("now");
     expect(row!.textContent).toContain("now");
   });
 
@@ -886,12 +895,19 @@ describe("SpacesList (archive, ADR 0016)", () => {
     expect(
       row.getByRole("button", { name: "Archive Fix the login bug" }),
     ).toBeTruthy();
-    // This row is LIVE AND IN A TURN, so the right slot holds the spinner
-    // instead of the stamp — a turn in flight is the state that outranks "3m".
-    // (jsdom applies no CSS, so "present in the DOM" is not proof the buttons
-    // are hover-only; what this pins is the slot's occupant and that the row is
-    // never blank at rest.)
-    expect(row.getByRole("status")).toBeTruthy();
+    // This row is LIVE AND IN A TURN, so the right slot holds the green working
+    // dot instead of the stamp — a turn in flight is the state that outranks
+    // "now". The old spinner's status role is deliberately gone.
+    const dot = row.getByTestId("sidebar-session-indicator");
+    expect(dot.getAttribute("data-indicator")).toBe("working");
+    expect(dot.className).toContain("bg-success");
+    expect(row.queryByRole("status")).toBeNull();
+    expect(
+      screen
+        .getByText("Fix the login bug")
+        .closest('[role="button"]')!
+        .querySelector("[data-braille-spinner]"),
+    ).toBeNull();
     expect(screen.getByText("Fix the login bug").textContent).not.toContain("now");
   });
 
@@ -936,6 +952,20 @@ describe("SpacesList (archive, ADR 0016)", () => {
     expect(screen.queryByText(/^Archive the logs/)).toBeNull();
     // Expanding the section (clicking the header) reveals the row.
     fireEvent.click(screen.getByText("Archived"));
+    // The archived row keeps its existing leading spacer, timestamp slot and
+    // Unarchive/Delete actions; it must not grow a sidebar traffic light.
+    const archivedRow = screen
+      .getByText(/^Archive the logs/)
+      .closest('[role="button"]')!;
+    expect(
+      archivedRow.querySelector('[data-testid="sidebar-session-indicator"]'),
+    ).toBeNull();
+    expect(archivedRow.children).toHaveLength(4);
+    expect(archivedRow.children[1].className).toBe("group-hover:hidden");
+    expect(archivedRow.children[1].textContent).toBe("1h");
+    expect(archivedRow.lastElementChild!.getAttribute("aria-label")).toBe(
+      "Delete Archive the logs",
+    );
     expect(screen.getByText(/^Archive the logs/)).toBeTruthy();
   });
 
