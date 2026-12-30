@@ -319,7 +319,11 @@ async fn saving_a_scratchpad_triggers_its_session_title() {
         .promote_scratchpad_session(&id)
         .await
         .expect("Save Session promotes the Scratchpad");
-    assert_eq!(promoted, space.path().to_str().unwrap());
+    assert_eq!(
+        std::fs::canonicalize(&promoted).expect("canonicalize the promoted Space path"),
+        std::fs::canonicalize(space.path()).expect("canonicalize the original Space path"),
+        "promotion returns the same filesystem directory, whatever its path spelling"
+    );
 
     tokio::time::timeout(Duration::from_secs(5), title_requests.recv())
         .await
