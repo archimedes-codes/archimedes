@@ -24,10 +24,15 @@
 //! not harmless once transcripts persist.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value;
+use tokio::sync::mpsc;
 
-use super::{build_worker_manager, native_test_catalog, temp_config_dir, SessionManager};
+use super::{
+    build_worker_manager, build_worker_manager_with_title_provider, native_test_catalog,
+    temp_config_dir, write_settings_json, SessionManager, TestSink,
+};
 use crate::agent::EventSink;
 use crate::test_support::ScratchDir;
 use crate::types::SessionInfo;
@@ -264,4 +269,85 @@ async fn the_guard_fails_open_with_no_database_attached() {
         .assert_not_scratchpad_session("s_anything")
         .await
         .expect("an unwired manager has no marker to read, so it must not refuse");
+}
+
+/// Saving a Scratchpad must trigger the same generated-title pass as any other
+/// session becoming durable. Drive the real start/promote path and observe the
+/// provider request and the emitted `session-titled` event.
+#[tokio::test]
+async fn saving_a_scratchpad_triggers_its_session_title() {
+    let dir = temp_config_dir();
+    write_settings_json(&dir, serde_json::json!({}));
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(TestSink { tx });
+    let (manager, _wm, db, mut title_requests) =
+        build_worker_manager_with_title_provider(&dir, native_test_catalog(), &sink, false);
+    let space = ScratchDir::in_env_temp("scratchpad-save-title-", "space");
+
+    let info = manager
+        .start_scratchpad_session(space.path().to_path_buf(), &sink)
+        .await
+        .expect("the Scratchpad starts");
+    let id = info.session_id.clone();
+    let store = crate::agent::harness::SessionStore::new(db.clone());
+    for (seq, role, text) in [
+        (0, "system", "Scratchpad prompt"),
+        (1, "user", "Fix the login redirect"),
+        (2, "assistant", "Point the redirect at /login"),
+    ] {
+        store
+            .insert_message(
+                &id,
+                seq,
+                role,
+                &serde_json::to_string(&crate::agent::harness::ChatMessage {
+                    role: match role {
+                        "system" => crate::agent::harness::ChatRole::System,
+                        "user" => crate::agent::harness::ChatRole::User,
+                        _ => crate::agent::harness::ChatRole::Assistant,
+                    },
+                    content: crate::agent::harness::MessageContent::Text(text.to_string()),
+                    tool_call_id: None,
+                    tool_calls: None,
+                })
+                .expect("serialize the transcript row"),
+            )
+            .expect("seed the Scratchpad transcript");
+    }
+
+    let promoted = manager
+        .promote_scratchpad_session(&id)
+        .await
+        .expect("Save Session promotes the Scratchpad");
+    assert_eq!(promoted, space.path().to_str().unwrap());
+
+    tokio::time::timeout(Duration::from_secs(5), title_requests.recv())
+        .await
+        .expect("Save Session triggers the title request")
+        .expect("the title request channel stays open");
+
+    let titled = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = events.recv().await.expect("the event sink stays open");
+            if event["event"] == "session-titled" {
+                return event;
+            }
+        }
+    })
+    .await
+    .expect("Save Session emits the generated title");
+    assert_eq!(titled["payload"]["sessionId"], id);
+    assert_eq!(titled["payload"]["title"], "Porting the session namer");
+
+    let row = db.session(&id).expect("read the promoted session").unwrap();
+    assert_eq!(row.title.as_deref(), Some("Porting the session namer"));
+    assert_eq!(row.title_stage, 1);
+    assert!(
+        db.list_scratchpad_sessions(space.path().to_str().unwrap())
+            .expect("list Scratchpads")
+            .is_empty(),
+        "the saved session is no longer Scratchpad-only"
+    );
+
+    let _ = manager.close_session(&id).await;
 }

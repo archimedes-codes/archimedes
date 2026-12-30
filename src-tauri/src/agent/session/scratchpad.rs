@@ -485,9 +485,16 @@ impl SessionManager {
         .await
         .map_err(|join| SessionError::Io(join.to_string()))??;
 
-        space_path.ok_or_else(|| SessionError::Command {
+        let space_path = space_path.ok_or_else(|| SessionError::Command {
             error: format!("session `{session_id}` is not a Scratchpad session"),
-        })
+        })?;
+
+        // Saving makes the Scratchpad a normal listed Session. Run the same
+        // idempotent naming pass used by the other session lifecycle triggers;
+        // the stored title (including one generated while hidden) is also
+        // returned to the renderer through the subsequent session-list read.
+        self.maybe_name_session(session_id);
+        Ok(space_path)
     }
 
     /// Attach the Chat Mode's existing Scratchpad session if it has one, else

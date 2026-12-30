@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as chatAttachments from "../../lib/chatAttachments";
 import { resetStores } from "../../test/resetStores";
-import { loadHistory } from "../../lib/tauri";
+import { loadHistory, listSessions } from "../../lib/tauri";
 import type { HistoryPage, MessageRow } from "../../lib/tauri";
 import { useSessions } from "../../store/sessions";
 import { useScratchpad } from "../../store/scratchpad";
@@ -28,6 +28,7 @@ vi.mock("../../lib/tauri", async (importOriginal) => {
     cancelSession: (...args: unknown[]) => mockCancel(...args),
     compactSession: (...args: unknown[]) => mockCompact(...args),
     listSkills: (...args: unknown[]) => mockListSkills(...args),
+    listSessions: vi.fn().mockResolvedValue([]),
     // Empirically required, same measurement as `store/scratchpad.test.ts`:
     // the re-attach case below calls `ensureSession` twice and the second call
     // reads history, so the SPY must exist. The resolved default is NOT required
@@ -35,6 +36,14 @@ vi.mock("../../lib/tauri", async (importOriginal) => {
     loadHistory: vi.fn(),
   };
 });
+
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 const stubSession = {
   sessionId: "sp-1",
@@ -56,6 +65,8 @@ describe("ScratchpadWorkspace", () => {
     mockListSkills.mockReset();
     mockListSkills.mockResolvedValue([]);
     vi.mocked(loadHistory).mockReset();
+    vi.mocked(listSessions).mockReset();
+    vi.mocked(listSessions).mockResolvedValue([]);
     // An EMPTY page is the default for a read a case does not stub. The entry
     // effect now reads history on a cold start as well, and a bare `vi.fn()`
     // resolves `undefined` — which `page.rows.flatMap` cannot read, and whose
@@ -113,6 +124,26 @@ describe("ScratchpadWorkspace", () => {
     expect(useScratchpad.getState().sessionsBySpace["/tmp/my-space"]).toBeUndefined();
     expect(useSessions.getState().activeSessionId).toBe("sp-1");
     expect(useSessions.getState().sessions.map((s) => s.sessionId)).toContain("sp-1");
+  });
+
+  it("completes promotion and navigation while the optional title read is pending", async () => {
+    mockPromote.mockResolvedValue("/tmp/my-space");
+    useScratchpad.setState({ sessionsBySpace: { "/tmp/my-space": stubSession } });
+    const onPromoted = vi.fn();
+    const titleRead = deferred<Awaited<ReturnType<typeof listSessions>>>();
+    vi.mocked(listSessions).mockReturnValue(titleRead.promise);
+
+    render(<ScratchpadWorkspace onPromotedToSession={onPromoted} />);
+    fireEvent.click(screen.getByTestId("scratchpad-promote"));
+
+    await waitFor(() => {
+      expect(listSessions).toHaveBeenCalledWith(true);
+      expect(onPromoted).toHaveBeenCalledTimes(1);
+    });
+    expect(useSessions.getState().activeSessionId).toBe("sp-1");
+
+    titleRead.resolve([]);
+    await waitFor(() => expect(useScratchpad.getState().promoting).toBe(false));
   });
 
   it("clears the scratchpad session and messages when Clear is clicked", async () => {

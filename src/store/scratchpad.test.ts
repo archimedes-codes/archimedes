@@ -3,11 +3,16 @@ import { waitFor } from "@testing-library/react";
 import { resetStores } from "../test/resetStores";
 import {
   loadHistory,
+  listSessions,
   scratchpadClearSession,
   scratchpadPromoteSession,
 } from "../lib/tauri";
 import { useScratchpad } from "./scratchpad";
 import { useSessions } from "./sessions";
+import {
+  advanceTargetGeneration,
+  resetTargetGenerationForTests,
+} from "./targetGeneration";
 import type { HistoryPage, MessageRow, SessionInfo } from "../lib/tauri";
 
 const mockEnsure = vi.fn();
@@ -29,6 +34,7 @@ vi.mock("../lib/tauri", async () => {
     scratchpadEnsureSession: (...args: unknown[]) => mockEnsure(...args),
     scratchpadClearSession: vi.fn(),
     scratchpadPromoteSession: vi.fn(),
+    listSessions: vi.fn(),
     sendPrompt: (...args: unknown[]) => mockSendPrompt(...args),
     // EMPIRICALLY REQUIRED, not defensive — measured, not reasoned: deleting this
     // line reddens 4 of the 8 cases below (the four that re-read history). The
@@ -50,6 +56,11 @@ function deferred<T>() {
     reject = rej;
   });
   return { promise, resolve, reject };
+}
+
+/** Let the detached title refresh run without waiting for its IPC read. */
+function flushAsyncWork(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 function makeSession(sessionId: string, cwd: string): SessionInfo {
@@ -97,16 +108,20 @@ const EMPTY_PAGE: HistoryPage = { rows: [], hasMore: false, todos: null };
 describe("useScratchpad", () => {
   beforeEach(() => {
     resetStores();
+    resetTargetGenerationForTests();
     mockEnsure.mockReset();
     mockSendPrompt.mockReset();
     vi.mocked(scratchpadClearSession).mockClear();
     vi.mocked(scratchpadPromoteSession).mockClear();
+    vi.mocked(listSessions).mockReset();
+    vi.mocked(listSessions).mockResolvedValue([]);
     vi.mocked(loadHistory).mockReset();
     vi.mocked(loadHistory).mockResolvedValue(EMPTY_PAGE);
   });
 
   afterEach(() => {
     resetStores();
+    resetTargetGenerationForTests();
   });
 
   it("tracks startingBySpace independently across overlapping starts for two Spaces", async () => {
@@ -387,6 +402,133 @@ describe("useScratchpad", () => {
     expect(useScratchpad.getState().loadingHistoryFor).toBeNull();
     // Promoted into `useSessions`, its previously resumed messages must stay visible.
     expect(useSessions.getState().messages["sp-promote"]).toHaveLength(1);
+  });
+
+  it("carries the title stored before promotion into the regular Session list", async () => {
+    const info = makeSession("sp-titled-before-save", "/space-a");
+    useScratchpad.setState({ sessionsBySpace: { "/space-a": info } });
+    vi.mocked(scratchpadPromoteSession).mockResolvedValue("/space-a");
+    vi.mocked(listSessions).mockResolvedValue([
+      { ...info, title: "The title generated while Scratchpad was hidden" },
+    ]);
+
+    await expect(useScratchpad.getState().promoteSpace("/space-a")).resolves.toBe(
+      info.sessionId,
+    );
+    await flushAsyncWork();
+
+    expect(useSessions.getState().sessions[0]).toMatchObject({
+      sessionId: "sp-titled-before-save",
+      title: "The title generated while Scratchpad was hidden",
+    });
+  });
+
+  it("refreshes an older title carried by the Scratchpad attachment", async () => {
+    const info = {
+      ...makeSession("sp-stale-title", "/space-a"),
+      title: "Older title from the Scratchpad",
+    };
+    useScratchpad.setState({ sessionsBySpace: { "/space-a": info } });
+    vi.mocked(scratchpadPromoteSession).mockResolvedValue("/space-a");
+    vi.mocked(listSessions).mockResolvedValue([
+      { ...info, title: "Newer title stored after promotion" },
+    ]);
+
+    await useScratchpad.getState().promoteSpace("/space-a");
+    await flushAsyncWork();
+
+    expect(useSessions.getState().sessions[0].title).toBe(
+      "Newer title stored after promotion",
+    );
+  });
+
+  it("does not overwrite a newer title event with an older stored title during promotion", async () => {
+    const info = makeSession("sp-title-race", "/space-a");
+    useScratchpad.setState({ sessionsBySpace: { "/space-a": info } });
+    vi.mocked(scratchpadPromoteSession).mockResolvedValue("/space-a");
+    const rows = deferred<Awaited<ReturnType<typeof listSessions>>>();
+    vi.mocked(listSessions).mockReturnValue(rows.promise);
+
+    const promoting = useScratchpad.getState().promoteSpace("/space-a");
+    await expect(promoting).resolves.toBe(info.sessionId);
+    await waitFor(() => expect(listSessions).toHaveBeenCalled());
+    useSessions.getState().titleSession(info.sessionId, "Newer title event");
+    rows.resolve([{ ...info, title: "Older stored title" }]);
+    await flushAsyncWork();
+
+    expect(useSessions.getState().sessions[0].title).toBe("Newer title event");
+  });
+
+  it("keeps the promoted Session when the optional title refresh fails", async () => {
+    const info = makeSession("sp-title-read-failure", "/space-a");
+    useScratchpad.setState({ sessionsBySpace: { "/space-a": info } });
+    vi.mocked(scratchpadPromoteSession).mockResolvedValue("/space-a");
+    vi.mocked(listSessions).mockRejectedValue(new Error("title read failed"));
+
+    await expect(useScratchpad.getState().promoteSpace("/space-a")).resolves.toBe(
+      info.sessionId,
+    );
+    await flushAsyncWork();
+    expect(useSessions.getState().sessions[0].sessionId).toBe(info.sessionId);
+    expect(useScratchpad.getState().error).toBeNull();
+  });
+
+  it("does not apply a stored title after a concurrent writer replaced the promoted row with equal values", async () => {
+    const info = makeSession("sp-title-row-race", "/space-a");
+    useScratchpad.setState({ sessionsBySpace: { "/space-a": info } });
+    vi.mocked(scratchpadPromoteSession).mockResolvedValue("/space-a");
+    const rows = deferred<Awaited<ReturnType<typeof listSessions>>>();
+    vi.mocked(listSessions).mockReturnValue(rows.promise);
+
+    const promoting = useScratchpad.getState().promoteSpace("/space-a");
+    await expect(promoting).resolves.toBe(info.sessionId);
+    await waitFor(() => expect(listSessions).toHaveBeenCalled());
+
+    // Replace the row with a DIFFERENT object carrying the same values. Value
+    // equality cannot protect an intervening write; identity can.
+    useSessions.setState((state) => ({
+      sessions: state.sessions.map((row) =>
+        row.sessionId === info.sessionId ? { ...row } : row,
+      ),
+    }));
+    rows.resolve([{ ...info, title: "Stored title" }]);
+    await flushAsyncWork();
+
+    expect(useSessions.getState().sessions[0].title).toBeUndefined();
+  });
+
+  it("returns the promoted id without waiting for a title read when the target generation changes", async () => {
+    const info = makeSession("sp-title-generation", "/space-a");
+    useScratchpad.setState({ sessionsBySpace: { "/space-a": info } });
+    vi.mocked(scratchpadPromoteSession).mockResolvedValue("/space-a");
+    const rows = deferred<Awaited<ReturnType<typeof listSessions>>>();
+    vi.mocked(listSessions).mockReturnValue(rows.promise);
+
+    const promoting = useScratchpad.getState().promoteSpace("/space-a");
+    await waitFor(() => expect(listSessions).toHaveBeenCalled());
+    advanceTargetGeneration();
+
+    await expect(promoting).resolves.toBe(info.sessionId);
+    rows.resolve([{ ...info, title: "Stale target title" }]);
+    await flushAsyncWork();
+
+    expect(useSessions.getState().sessions[0].title).toBeUndefined();
+  });
+
+  it("does not wait for a pending title read before completing promotion", async () => {
+    const info = makeSession("sp-title-pending", "/space-a");
+    useScratchpad.setState({ sessionsBySpace: { "/space-a": info } });
+    vi.mocked(scratchpadPromoteSession).mockResolvedValue("/space-a");
+    const rows = deferred<Awaited<ReturnType<typeof listSessions>>>();
+    vi.mocked(listSessions).mockReturnValue(rows.promise);
+
+    const promoting = useScratchpad.getState().promoteSpace("/space-a");
+    await waitFor(() => expect(listSessions).toHaveBeenCalled());
+
+    await expect(promoting).resolves.toBe(info.sessionId);
+    expect(useSessions.getState().sessions[0].sessionId).toBe(info.sessionId);
+    rows.resolve([]);
+    await flushAsyncWork();
   });
 
   it("loads stored history on cold ensureSession when Rust resumes a persisted Scratchpad after restart", async () => {
