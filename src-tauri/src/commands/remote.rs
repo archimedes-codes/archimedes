@@ -158,6 +158,12 @@ pub fn remote_disconnect(state: State<'_, Arc<ActiveTargetState>>) {
     state.disconnect();
 }
 
+fn session_uses_external_harness(db: &Db, session_id: &str) -> Result<bool, String> {
+    db.session_harness(session_id)
+        .map(|binding| binding.is_some_and(|binding| binding.harness_id.is_some()))
+        .map_err(|e| e.to_string())
+}
+
 /// Transfer a local session and its transcript over LAN to another paired
 /// Archimedes device, resume it there, and close the local live session.
 #[tauri::command]
@@ -182,10 +188,7 @@ pub async fn send_session_to_remote(
     let db_check = db.inner().clone();
     let sid_check = session_id.clone();
     let has_external_harness = tauri::async_runtime::spawn_blocking(move || {
-        db_check
-            .session_harness(&sid_check)
-            .map(|binding| binding.is_some())
-            .map_err(|e| e.to_string())
+        session_uses_external_harness(&db_check, &sid_check)
     })
     .await
     .map_err(|e| RemoteError::Other(e.to_string()))?
@@ -269,4 +272,48 @@ pub async fn send_session_to_remote(
         device_name,
         session_id,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use crate::types::SessionInfo;
+
+    use super::*;
+
+    fn record_session(db: &Db, session_id: &str) {
+        db.record_session(&SessionInfo {
+            session_id: session_id.to_string(),
+            cwd: PathBuf::from("/tmp"),
+            capabilities: serde_json::json!({}),
+            config_options: None,
+            archived: false,
+            title: None,
+            context_usage: None,
+            cost_usd: None,
+            is_subagent: false,
+        })
+        .expect("session row");
+    }
+
+    #[test]
+    fn native_session_does_not_use_an_external_harness() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Db::open(&dir.path().join("test.db")).expect("database opens");
+        record_session(&db, "native-session");
+
+        assert!(!session_uses_external_harness(&db, "native-session").unwrap());
+    }
+
+    #[test]
+    fn external_session_uses_an_external_harness() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Db::open(&dir.path().join("test.db")).expect("database opens");
+        record_session(&db, "external-session");
+        db.set_session_harness("external-session", Some("test-acp"), Some("acp-session"))
+            .expect("external harness binding");
+
+        assert!(session_uses_external_harness(&db, "external-session").unwrap());
+    }
 }
