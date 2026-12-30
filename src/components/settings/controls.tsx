@@ -68,9 +68,9 @@ import { humanizeVariant } from "./primitives";
  * `border` (the cell's own `border` + colour win the width and colour groups),
  * `has-data-[icon=inline-*]:pr/pl` (lucide sets no `data-icon`),
  * `[&_svg]:pointer-events-none` / `[&_svg]:shrink-0` /
- * `[&_svg:not([class*='size-'])]:size-3.5` — the spinner cell's only svg-bearing
- * descendant is a `BrailleLoader`, which renders TEXT spans and no `<svg>`; the
- * film cell renders a text label. The icon-resize hazard does not arise.
+ * `[&_svg:not([class*='size-'])]:size-3.5` — the spinner cells' svg-bearing
+ * descendants are TEXT-only `BrailleLoader` previews or Random's explicitly
+ * `size-3.5`-sized `Shuffle` icon, so the icon-resize hazard does not arise.
  */
 const PICKER_CELL_WALL =
   "bg-clip-border h-auto whitespace-normal select-auto text-[length:inherit] text-inherit hover:text-inherit";
@@ -133,10 +133,11 @@ export function FontSizeInput({
 
 /**
  * The thinking-spinner picker (the `Appearance` section): a full-width
- * radiogroup with a right-aligned **Random** toggle (which picks a fresh
- * spinner whenever the composer's thinking text changes) above a spacious
- * 5-column grid of the FULL `braille-loader` gallery (25 variants → 5 clean
- * rows with no orphan cell). Every variant renders as a LIVE `BrailleLoader`
+ * radiogroup with a **Random** card alongside the other choices (which picks
+ * a fresh spinner whenever the composer's thinking text changes) in a spacious
+ * 5-column grid. The 21 variants plus Random form four full rows and a final
+ * row of two cards. Random uses the same card shape, border, and selected-state
+ * styling as every variant. Every variant renders as a LIVE `BrailleLoader`
  * preview + its humanized name.
  */
 export function SpinnerStylePicker({
@@ -151,43 +152,46 @@ export function SpinnerStylePicker({
   header?: ReactNode;
 }): ReactElement {
   const isRandom = value === RANDOM_SPINNER_STYLE;
-  const randomButton = (
-    <Button
-      type="button"
-      role="radio"
-      variant="outline"
-      size="sm"
-      aria-checked={isRandom}
-      aria-label="Random"
-      onClick={() => onChange(RANDOM_SPINNER_STYLE)}
-      className={cn(
-        "h-7 shrink-0 gap-1.5 px-2.5",
-        isRandom
-          ? "border-primary bg-primary/10 text-foreground hover:bg-primary/10"
-          : "text-foreground-subtle hover:border-border-hover hover:text-foreground",
-      )}
-    >
-      <Shuffle className="size-3.5" aria-hidden="true" />
-      Random
-    </Button>
-  );
-
   return (
     <div
       role="radiogroup"
       aria-label={ariaLabel ?? "Thinking spinner"}
       className="flex flex-col gap-3"
     >
-      <div
-        className={cn(
-          "flex items-start gap-4",
-          header ? "justify-between" : "justify-end",
-        )}
-      >
-        {header ? <div className="min-w-0">{header}</div> : null}
-        {randomButton}
-      </div>
+      {header ? <div className="min-w-0">{header}</div> : null}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-5">
+        <Button
+          type="button"
+          role="radio"
+          variant="ghost"
+          size="default"
+          aria-checked={isRandom}
+          aria-label="Random"
+          onClick={() => onChange(RANDOM_SPINNER_STYLE)}
+          className={cn(
+            PICKER_CELL_WALL,
+            "flex flex-col items-center gap-1.5 rounded-lg border px-3 py-2.5 transition-colors",
+            isRandom
+              ? "border-primary bg-primary/10 hover:bg-primary/10"
+              : "border-border hover:border-border-hover hover:bg-muted",
+          )}
+        >
+          <Shuffle
+            className={cn(
+              "size-3.5",
+              isRandom ? "text-foreground" : "text-foreground-subtle",
+            )}
+            aria-hidden="true"
+          />
+          <span
+            className={cn(
+              "text-ui-xs leading-tight",
+              isRandom ? "text-foreground" : "text-foreground-subtle",
+            )}
+          >
+            Random
+          </span>
+        </Button>
         {brailleLoaderVariants.map((variant) => {
           const selected = value === variant;
           const name = humanizeVariant(variant);
