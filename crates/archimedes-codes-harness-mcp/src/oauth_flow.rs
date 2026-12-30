@@ -13,7 +13,8 @@ use super::callback::CallbackServer;
 use super::oauth::{
     client_credentials_grant, discover, exchange_code, register_client_with_identity, StoredAuth,
 };
-use super::types::{AuthSpec, HttpDef};
+use super::oauth_negotiate::extract_auth_fields;
+use super::types::HttpDef;
 
 const LEGACY_PROBE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"archimedes","version":"0.1.0"}}}"#;
 
@@ -70,41 +71,6 @@ async fn resolve_auth_server_url(
     )
 }
 
-/// The fields used by the interactive OAuth flow.
-struct AuthFields {
-    grant_type: Option<String>,
-    client_id: Option<String>,
-    client_secret: Option<String>,
-    scope: Option<String>,
-    client_name: Option<String>,
-}
-
-fn auth_fields(def: &HttpDef) -> AuthFields {
-    match &def.auth {
-        AuthSpec::OAuth {
-            grant_type,
-            client_id,
-            client_secret,
-            scope,
-            client_name,
-            ..
-        } => AuthFields {
-            grant_type: grant_type.clone(),
-            client_id: client_id.clone(),
-            client_secret: client_secret.clone(),
-            scope: scope.clone(),
-            client_name: client_name.clone(),
-        },
-        _ => AuthFields {
-            grant_type: None,
-            client_id: None,
-            client_secret: None,
-            scope: None,
-            client_name: None,
-        },
-    }
-}
-
 /// Run the interactive OAuth flow with the legacy default identity.
 pub async fn authenticate(
     def: &HttpDef,
@@ -140,7 +106,7 @@ async fn authenticate_inner(
     let (auth_server_url, discovered_scope) =
         resolve_auth_server_url(def, auth_server_url, &client, identity).await?;
     let metadata = discover(&auth_server_url, &client).await?;
-    let mut fields = auth_fields(def);
+    let mut fields = extract_auth_fields(def);
     fields.scope = fields.scope.or(discovered_scope);
     if fields.grant_type.as_deref() == Some("client_credentials") {
         let client_id = fields.client_id.ok_or_else(|| {

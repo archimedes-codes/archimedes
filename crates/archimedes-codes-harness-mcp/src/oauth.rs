@@ -18,9 +18,7 @@ use serde_json::{json, Value};
 use sha2::Digest;
 
 pub use super::oauth_negotiate::from_www_authenticate;
-use super::oauth_negotiate::{
-    apply_token_client_auth, dcr_auth_method, parse_auth_methods,
-};
+use super::oauth_negotiate::{apply_token_client_auth, dcr_auth_method, parse_auth_methods};
 pub use crate::oauth_flow::{authenticate, authenticate_with_identity};
 
 /// OAuth server metadata (RFC 8414 — the `/.well-known/…` JSON).

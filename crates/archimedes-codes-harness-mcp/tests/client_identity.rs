@@ -245,6 +245,7 @@ async fn oauth_registration_uses_identity_and_client_name_precedence() {
         authorization_endpoint: format!("{}/authorize", server.uri()),
         token_endpoint: format!("{}/token", server.uri()),
         registration_endpoint: Some(format!("{}/register", server.uri())),
+        token_endpoint_auth_methods_supported: None,
     };
     let client = reqwest::Client::new();
 
