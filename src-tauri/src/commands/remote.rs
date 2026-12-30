@@ -21,7 +21,7 @@ use tauri::State;
 
 use crate::agent::SessionManager;
 use crate::lever::remote::controller::{
-    ActiveTargetState, LeverTargetDiscovery, RemoteController, RemoteTargetSummary, TargetDiscovery,
+    ActiveTargetState, LeverTargetDiscovery, RemoteTargetSummary, TargetDiscovery,
 };
 use crate::lever::remote::events::TeeEventSink;
 use crate::lever::remote::session_transfer::{
@@ -164,7 +164,7 @@ pub fn remote_disconnect(state: State<'_, Arc<ActiveTargetState>>) {
 #[allow(clippy::too_many_arguments)]
 pub async fn send_session_to_remote(
     active: State<'_, Arc<ActiveTargetState>>,
-    sink: State<'_, Arc<TeeEventSink>>,
+    _sink: State<'_, Arc<TeeEventSink>>,
     credential_dir: State<'_, Arc<crate::commands::lever::LeverCredentialDir>>,
     db: State<'_, Arc<Db>>,
     batched: State<'_, Arc<BatchingPersistence>>,
@@ -175,6 +175,32 @@ pub async fn send_session_to_remote(
     active
         .ensure_local("send_session_to_remote")
         .map_err(RemoteError::Other)?;
+
+    // Reject external ACP harness sessions before stopping or transferring
+    // anything, since their local external binary binding cannot be rebuilt on
+    // a remote target.
+    let db_check = db.inner().clone();
+    let sid_check = session_id.clone();
+    let has_external_harness = tauri::async_runtime::spawn_blocking(move || {
+        db_check
+            .session_harness(&sid_check)
+            .map(|binding| binding.is_some())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| RemoteError::Other(e.to_string()))?
+    .map_err(RemoteError::Other)?;
+    if has_external_harness {
+        return Err(RemoteError::Other(
+            "Sending external ACP harness sessions to another device is not supported yet."
+                .to_string(),
+        ));
+    }
+
+    // Stop any live local worker BEFORE snapshotting so in-flight turns and
+    // tool writes settle cleanly and nothing is left behind. The DB row stays
+    // intact, so if the transfer fails the user can resume locally.
+    let _ = sessions.close_session(&session_id).await;
     let _ = batched.flush();
 
     let db_arc = db.inner().clone();
@@ -217,6 +243,7 @@ pub async fn send_session_to_remote(
             context_usage,
             cost_usd: row.cost_usd,
             todos_json,
+            is_external_harness: false,
             messages,
             native_messages,
         })
@@ -233,18 +260,9 @@ pub async fn send_session_to_remote(
         .map_err(RemoteError::Other)?;
     let device_name = target.name.clone();
 
-    let (controller, _events) = RemoteController::connect(target, cred, sink.inner().clone())
+    crate::lever::remote::session_transfer::send_transfer_request(&target, &cred, &payload)
         .await
         .map_err(RemoteError::Other)?;
-    let body = serde_json::to_value(&payload).map_err(|e| RemoteError::Other(e.to_string()))?;
-    let transfer_res = controller
-        .post_json("/remote/v1/sessions/transfer", &body)
-        .await;
-    controller.shutdown();
-    transfer_res.map_err(RemoteError::Other)?;
-
-    // Hand-off complete on the target: stop the local worker if it was live.
-    let _ = sessions.close_session(&session_id).await;
 
     Ok(RemoteSessionTransferResult {
         device_id,

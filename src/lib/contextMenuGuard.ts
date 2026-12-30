@@ -83,10 +83,17 @@ export function findEditableTarget(
   };
 }
 
+function supportsSelectionRange(
+  el: HTMLInputElement | HTMLTextAreaElement,
+): boolean {
+  if (el instanceof HTMLTextAreaElement) return true;
+  return /^(text|search|url|tel|password)$/i.test(el.type);
+}
+
 function setReactInputValue(
   el: HTMLInputElement | HTMLTextAreaElement,
   nextValue: string,
-  cursorPos: number,
+  cursorPos: number | null,
 ): void {
   const proto =
     el instanceof HTMLTextAreaElement
@@ -99,7 +106,13 @@ function setReactInputValue(
     el.value = nextValue;
   }
   el.focus();
-  el.setSelectionRange(cursorPos, cursorPos);
+  if (cursorPos !== null && supportsSelectionRange(el)) {
+    try {
+      el.setSelectionRange(cursorPos, cursorPos);
+    } catch {
+      // Non-text input types (e.g. number) reject setSelectionRange; ignore.
+    }
+  }
   el.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
@@ -111,8 +124,12 @@ export function insertIntoEditable(
   padLeadingSpace = false,
 ): void {
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-    const start = el.selectionStart ?? el.value.length;
-    const end = el.selectionEnd ?? el.value.length;
+    if (!supportsSelectionRange(el) || el.selectionStart === null) {
+      setReactInputValue(el, text, null);
+      return;
+    }
+    const start = el.selectionStart;
+    const end = el.selectionEnd ?? start;
     const before = el.value.slice(0, start);
     const after = el.value.slice(end);
     const needsSpace =
@@ -131,8 +148,12 @@ export function deleteEditableSelection(
   el: HTMLInputElement | HTMLTextAreaElement | HTMLElement,
 ): void {
   if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-    const start = el.selectionStart ?? 0;
-    const end = el.selectionEnd ?? 0;
+    if (!supportsSelectionRange(el) || el.selectionStart === null) {
+      setReactInputValue(el, "", null);
+      return;
+    }
+    const start = el.selectionStart;
+    const end = el.selectionEnd ?? start;
     if (end <= start) return;
     const nextValue = `${el.value.slice(0, start)}${el.value.slice(end)}`;
     setReactInputValue(el, nextValue, start);

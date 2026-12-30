@@ -30,6 +30,7 @@ import {
   type EditableTargetInfo,
 } from "../lib/contextMenuGuard";
 import { useRemoteTarget } from "../store/remoteTarget";
+import { MutedCaption } from "./MutedCaption";
 
 interface GlobalMenuState {
   x: number;
@@ -116,7 +117,26 @@ export function GlobalContextMenu() {
 
   useEffect(() => {
     if (!menu) return;
-    const dismiss = () => setMenu(null);
+    const prevFocus =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const getItems = () =>
+      Array.from(
+        menuRef.current?.querySelectorAll<HTMLButtonElement>(
+          'button[role="menuitem"]:not(:disabled)',
+        ) ?? [],
+      );
+    // Move focus into the menu so keyboard users can navigate immediately.
+    const initialItems = getItems();
+    initialItems[0]?.focus();
+
+    const dismiss = (restoreFocus = false) => {
+      setMenu(null);
+      if (restoreFocus && prevFocus && prevFocus.isConnected) {
+        prevFocus.focus();
+      }
+    };
     const onPointerDown = (event: PointerEvent) => {
       if (
         menuRef.current &&
@@ -125,23 +145,49 @@ export function GlobalContextMenu() {
       ) {
         return;
       }
-      dismiss();
+      dismiss(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") dismiss();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        dismiss(true);
+        return;
+      }
+      const items = getItems();
+      if (items.length === 0) return;
+      const activeIdx = items.indexOf(
+        document.activeElement as HTMLButtonElement,
+      );
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        items[(activeIdx + 1) % items.length]?.focus();
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        items[(activeIdx - 1 + items.length) % items.length]?.focus();
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        items[0]?.focus();
+      } else if (event.key === "End") {
+        event.preventDefault();
+        items[items.length - 1]?.focus();
+      } else if (event.key === "Tab") {
+        event.preventDefault();
+        dismiss(true);
+      }
     };
+    const onDismiss = () => dismiss(false);
 
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("blur", dismiss);
-    window.addEventListener("resize", dismiss);
-    window.addEventListener("scroll", dismiss, true);
+    window.addEventListener("blur", onDismiss);
+    window.addEventListener("resize", onDismiss);
+    window.addEventListener("scroll", onDismiss, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("blur", dismiss);
-      window.removeEventListener("resize", dismiss);
-      window.removeEventListener("scroll", dismiss, true);
+      window.removeEventListener("blur", onDismiss);
+      window.removeEventListener("resize", onDismiss);
+      window.removeEventListener("scroll", onDismiss, true);
     };
   }, [menu]);
 
@@ -191,8 +237,15 @@ export function GlobalContextMenu() {
           className={itemClass}
           onClick={() => {
             setMenu(null);
-            void navigator.clipboard?.writeText(selectedText).catch(() => {});
-            deleteEditableSelection(element);
+            if (!navigator.clipboard?.writeText) return;
+            void navigator.clipboard
+              .writeText(selectedText)
+              .then(() => {
+                deleteEditableSelection(element);
+              })
+              .catch((err) => {
+                console.error("Failed to cut to clipboard:", err);
+              });
           }}
         >
           <ScissorsIcon className="size-4" />
@@ -254,9 +307,7 @@ export function GlobalContextMenu() {
             >
               <SparklesIcon className="size-4" />
               <span>Add skill</span>
-              <span className="ml-auto font-mono text-ui-xs text-foreground-subtlest">
-                $
-              </span>
+              <MutedCaption className="ml-auto font-mono">$</MutedCaption>
             </button>
             <button
               type="button"
@@ -269,9 +320,7 @@ export function GlobalContextMenu() {
             >
               <BotIcon className="size-4" />
               <span>Add agent</span>
-              <span className="ml-auto font-mono text-ui-xs text-foreground-subtlest">
-                @
-              </span>
+              <MutedCaption className="ml-auto font-mono">@</MutedCaption>
             </button>
             <button
               type="button"
@@ -284,9 +333,7 @@ export function GlobalContextMenu() {
             >
               <ClipboardListIcon className="size-4" />
               <span>Mention task</span>
-              <span className="ml-auto font-mono text-ui-xs text-foreground-subtlest">
-                #
-              </span>
+              <MutedCaption className="ml-auto font-mono">#</MutedCaption>
             </button>
             {attachButton && (
               <button

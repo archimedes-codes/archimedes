@@ -110,6 +110,36 @@ impl Db {
         Ok(())
     }
 
+    /// Replace every persisted UI message for `session_id` atomically in one
+    /// transaction. Used by LAN session transfers so a return transfer
+    /// (`A -> B -> A`) replaces stale display rows alongside native history.
+    pub fn replace_messages_batch(
+        &self,
+        session_id: &str,
+        rows: &[(&str, Option<&str>, &str)],
+    ) -> Result<(), DbError> {
+        // Single shared SQLite connection: a panic mid-transaction could leave it unusable.
+        let mut guard = self.conn.lock().expect("db mutex poisoned");
+        let tx = guard.transaction()?;
+        tx.execute(
+            "DELETE FROM messages WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        let now = now_ms();
+        for (kind, message_key, payload_json) in rows {
+            tx.execute(
+                "INSERT INTO messages (session_id, kind, message_key, payload_json, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(session_id, kind, message_key) DO UPDATE SET
+                   payload_json = excluded.payload_json,
+                   created_at = excluded.created_at",
+                params![session_id, kind, message_key, payload_json, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// A session's messages in insertion order (the transcript order).
     pub fn messages_for(&self, session_id: &str) -> Result<Vec<MessageRow>, DbError> {
         let guard = self.conn.lock().expect("db mutex poisoned");
