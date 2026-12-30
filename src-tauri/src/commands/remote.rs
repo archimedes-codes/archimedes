@@ -159,8 +159,7 @@ pub fn remote_disconnect(state: State<'_, Arc<ActiveTargetState>>) {
 }
 
 fn session_uses_external_harness(db: &Db, session_id: &str) -> Result<bool, String> {
-    db.session_harness(session_id)
-        .map(|binding| binding.is_some_and(|binding| binding.harness_id.is_some()))
+    db.session_uses_external_harness(session_id)
         .map_err(|e| e.to_string())
 }
 

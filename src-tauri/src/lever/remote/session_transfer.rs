@@ -87,6 +87,24 @@ fn resolve_target_space(
     Ok(None)
 }
 
+/// Reject only a persisted external ACP binding. A native session row also
+/// has a harness binding record, but its `harness_id` is `NULL`.
+fn ensure_native_transfer_target(
+    db: &crate::storage::Db,
+    session_id: &str,
+) -> Result<(), (StatusCode, String)> {
+    if db
+        .session_uses_external_harness(session_id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            "Target already has an external ACP harness session with this ID.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// `POST /remote/v1/sessions/transfer` — receive a peer's session + transcript,
 /// persist it in the matching local Space, and resume it live on this Target.
 pub(super) async fn transfer(
@@ -108,16 +126,7 @@ pub(super) async fn transfer(
     let db = state.db.clone();
     let req = body.clone();
     let persisted = tokio::task::spawn_blocking(move || -> Result<String, (StatusCode, String)> {
-        if db
-            .session_harness(&req.session_id)
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-            .is_some()
-        {
-            return Err((
-                StatusCode::CONFLICT,
-                "Target already has an external ACP harness session with this ID.".to_string(),
-            ));
-        }
+        ensure_native_transfer_target(&db, &req.session_id)?;
         let target_cwd = resolve_target_space(&db, req.space_sync_key.as_deref(), &req.source_cwd)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?
             .ok_or_else(|| {
@@ -317,4 +326,40 @@ pub async fn send_transfer_request(
         }
     }
     Err(format!("remote: transfer returned HTTP {status}: {text}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::Db;
+    use crate::types::SessionInfo;
+
+    #[test]
+    fn transfer_target_distinguishes_native_rows_from_external_acp_bindings() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Db::open(&dir.path().join("test.db")).expect("database opens");
+        db.record_session(&SessionInfo {
+            session_id: "native-session".to_string(),
+            cwd: dir.path().to_path_buf(),
+            capabilities: serde_json::json!({}),
+            config_options: None,
+            archived: false,
+            title: None,
+            context_usage: None,
+            cost_usd: None,
+            is_subagent: false,
+        })
+        .expect("session row");
+
+        assert!(ensure_native_transfer_target(&db, "native-session").is_ok());
+        db.set_session_harness("native-session", None, Some("stale-acp-id"))
+            .expect("native binding with a stale external id");
+        assert!(ensure_native_transfer_target(&db, "native-session").is_ok());
+
+        db.set_session_harness("native-session", Some("test-acp"), Some("acp-session"))
+            .expect("external ACP binding");
+        let error = ensure_native_transfer_target(&db, "native-session")
+            .expect_err("an external ACP binding is rejected");
+        assert_eq!(error.0, StatusCode::CONFLICT);
+    }
 }
