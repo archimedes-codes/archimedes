@@ -52,6 +52,18 @@ describe("useModelCatalog", () => {
     expect(useModelCatalog.getState().models).toEqual([dto("m1", "p", 1000)]);
   });
 
+  it("does not lose a provider refresh behind a stale boot read", async () => {
+    let release!: (items: ModelDto[]) => void;
+    vi.mocked(listModels).mockReturnValueOnce(new Promise<ModelDto[]>(resolve => { release = resolve; }))
+      .mockResolvedValueOnce([dto("new", "p", 1000)]);
+    const boot = useModelCatalog.getState().loadModels();
+    const refresh = useModelCatalog.getState().loadModels("p");
+    release([]);
+    await Promise.all([boot, refresh]);
+    expect(listModels).toHaveBeenLastCalledWith("p");
+    expect(useModelCatalog.getState().models).toEqual([dto("new", "p", 1000)]);
+  });
+
   it("does not re-fetch once loaded, unless forced", async () => {
     vi.mocked(listModels).mockResolvedValue([dto("m1", "p", 1000)]);
     await useModelCatalog.getState().loadModels();

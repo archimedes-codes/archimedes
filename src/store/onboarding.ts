@@ -4,6 +4,62 @@ import { ONBOARDING_STEPS } from "../lib/onboarding";
 const COMPLETED_STORAGE_KEY = "archimedes:onboarding:completed:v1";
 const INTRODUCED_SPACES_KEY = "archimedes:onboarding:space-intro:v1";
 
+const PROGRESS_KEY = "archimedes:onboarding:progress:v1";
+const emptySession = {
+  skillsSessionId: null,
+  skillsSessionCwd: null,
+  skillsSpaceExistedBefore: false,
+};
+
+type Progress = {
+  step: number;
+  applyDefaultWorkflow: boolean;
+  pendingWorkflowSpace: string | null;
+};
+
+function readProgress(): Progress | null {
+  try {
+    const raw = window.localStorage.getItem(PROGRESS_KEY);
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    const step = ONBOARDING_STEPS.findIndex(({ id }) => id === saved?.stepId);
+    if (step < 0 || typeof saved.applyDefaultWorkflow !== "boolean")
+      return null;
+    const pendingWorkflowSpace =
+      typeof saved.pendingWorkflowSpace === "string" &&
+      saved.pendingWorkflowSpace.length > 0
+        ? saved.pendingWorkflowSpace
+        : null;
+    return {
+      step,
+      applyDefaultWorkflow: saved.applyDefaultWorkflow,
+      pendingWorkflowSpace,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function saveProgress({
+  step,
+  applyDefaultWorkflow,
+  pendingWorkflowSpace,
+}: Progress): void {
+  try {
+    const stepId = ONBOARDING_STEPS[step].id;
+    window.localStorage.setItem(
+      PROGRESS_KEY,
+      JSON.stringify({
+        stepId,
+        applyDefaultWorkflow,
+        ...(pendingWorkflowSpace ? { pendingWorkflowSpace } : {}),
+      }),
+    );
+  } catch {
+    // Storage is optional; the wizard still works in memory.
+  }
+}
+
 function readCompleted(): boolean {
   if (typeof window === "undefined" || !window.localStorage) return false;
   try {
@@ -17,6 +73,7 @@ function writeCompleted(completed: boolean): void {
   if (typeof window === "undefined" || !window.localStorage) return;
   try {
     if (completed) {
+      window.localStorage.removeItem(PROGRESS_KEY);
       window.localStorage.setItem(COMPLETED_STORAGE_KEY, "1");
     } else {
       window.localStorage.removeItem(COMPLETED_STORAGE_KEY);
@@ -61,21 +118,27 @@ interface OnboardingState {
   step: number;
   /** Whether onboarding has already completed (or been auto-marked for an existing install). */
   completed: boolean;
-  /** Whether Step 5 should apply the Default workflow to the opened Space. */
+  /** Whether the Space step should apply the Default workflow to the opened Space. */
   applyDefaultWorkflow: boolean;
-  /** Active Step 4 skills-walkthrough session id, if started during this run. */
+  /** Canonical Space path whose Default workflow application started but has not
+   *  yet finished, so retries still complete it even after the Space is registered. */
+  pendingWorkflowSpace: string | null;
+  /** Active skills-walkthrough session id, if started during this run. */
   skillsSessionId: string | null;
-  /** Canonical `~/.agents` path opened for Step 4, if started during this run. */
+  /** Canonical `~/.agents` path opened for the skills step, if started during this run. */
   skillsSessionCwd: string | null;
-  /** Whether `~/.agents` was already an open Space tab before Step 4 started. */
+  /** Whether `~/.agents` was already an open Space tab before the skills step started. */
   skillsSpaceExistedBefore: boolean;
   /** Canonical Space paths that have already run the one-time Space intro skill. */
   introducedSpaces: string[];
 
   armAutoOpen: () => void;
+  autoStart: (install: { hasSpaces: boolean; hasProviders: boolean }) => void;
   start: (initialStep?: number) => void;
+  pause: () => void;
   setStep: (step: number) => void;
   setApplyDefaultWorkflow: (apply: boolean) => void;
+  setPendingWorkflowSpace: (spacePath: string | null) => void;
   setSkillsSession: (
     sessionId: string | null,
     cwd: string | null,
@@ -93,32 +156,60 @@ export const useOnboarding = create<OnboardingState>((set, get) => ({
   step: 0,
   completed: readCompleted(),
   applyDefaultWorkflow: true,
-  skillsSessionId: null,
-  skillsSessionCwd: null,
-  skillsSpaceExistedBefore: false,
+  pendingWorkflowSpace: null,
+  ...emptySession,
   introducedSpaces: readIntroducedSpaces(),
 
   armAutoOpen: () => {
     set({ autoOpenArmed: true });
   },
 
+  autoStart: ({ hasSpaces, hasProviders }) => {
+    const state = get();
+    if (!state.autoOpenArmed || state.completed || state.open) return;
+    const progress = readProgress();
+    if ((hasSpaces || hasProviders) && !progress) {
+      state.markCompleted();
+    } else if (progress) {
+      set({ open: true, ...progress, ...emptySession });
+    } else {
+      state.start(0);
+    }
+  },
+
   start: (initialStep = 0) => {
-    set({
-      open: true,
+    const progress = {
       step: clampStep(initialStep),
       applyDefaultWorkflow: true,
-      skillsSessionId: null,
-      skillsSessionCwd: null,
-      skillsSpaceExistedBefore: false,
-    });
+      pendingWorkflowSpace: null,
+    };
+    if (!get().completed) saveProgress(progress);
+    set({ open: true, ...progress, ...emptySession });
+  },
+
+  pause: () => {
+    const state = get();
+    if (!state.open) return;
+    if (!state.completed) saveProgress(state);
+    set({ open: false, autoOpenArmed: false, ...emptySession });
   },
 
   setStep: (step) => {
     set({ step: clampStep(step) });
+    const state = get();
+    if (state.open && !state.completed) saveProgress(state);
   },
 
   setApplyDefaultWorkflow: (apply) => {
     set({ applyDefaultWorkflow: apply });
+    const state = get();
+    if (state.open && !state.completed) saveProgress(state);
+  },
+
+  setPendingWorkflowSpace: (spacePath) => {
+    set({ pendingWorkflowSpace: spacePath });
+    const state = get();
+    if (state.open && !state.completed) saveProgress(state);
   },
 
   setSkillsSession: (sessionId, cwd, existedBefore) => {
@@ -134,9 +225,8 @@ export const useOnboarding = create<OnboardingState>((set, get) => ({
     set({
       open: false,
       completed: true,
-      skillsSessionId: null,
-      skillsSessionCwd: null,
-      skillsSpaceExistedBefore: false,
+      pendingWorkflowSpace: null,
+      ...emptySession,
     });
   },
 

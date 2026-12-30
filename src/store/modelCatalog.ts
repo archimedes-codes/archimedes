@@ -50,7 +50,7 @@ interface ModelCatalogState {
    * metadata to live sessions. Pass it whenever the caller is a REFRESH; pass
    * nothing for a normal boot read (a cached catalog is the point).
    *
-   * Concurrent callers SHARE one in-flight fetch: the sidebar and the settings
+   * Concurrent plain reads SHARE one in-flight fetch: the sidebar and the settings
    * page mount independently at boot, and two `list_models` calls would mean two
    * provider-discovery passes for the same data. An already-loaded catalog is not
    * re-fetched without a `forceRefresh`.
@@ -115,6 +115,12 @@ export const useModelCatalog = create<ModelCatalogState>()((set, get) => ({
     // A cached catalog answers a plain read; a refresh always goes out.
     if (get().loadedOk && forceRefresh === undefined) return;
     const generation = currentTargetGeneration();
+    // A refresh after saving credentials must not reuse the pre-save read.
+    // Never carry a queued refresh across a target switch.
+    while (forceRefresh !== undefined && inFlight?.generation === generation) {
+      await inFlight.promise.catch(() => {});
+      if (!isCurrentTargetGeneration(generation)) return;
+    }
     let entry = inFlight;
     if (!entry || entry.generation !== generation) {
       entry = { generation, promise: listModels(forceRefresh) };

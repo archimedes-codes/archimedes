@@ -9,6 +9,8 @@ export const DEFAULT_SKILLS_REPO_URL =
 
 export type OnboardingStepId =
   | "providers"
+  | "model"
+  | "workspace"
   | "theme"
   | "workflows"
   | "skills"
@@ -21,18 +23,12 @@ export interface OnboardingStepMeta {
 }
 
 export const ONBOARDING_STEPS: readonly OnboardingStepMeta[] = [
-  { id: "providers", shortLabel: "Models", title: "Connect a model provider" },
-  { id: "theme", shortLabel: "Theme", title: "Choose your theme" },
-  {
-    id: "workflows",
-    shortLabel: "Workflows",
-    title: "How Tasks & Workflows work",
-  },
-  {
-    id: "skills",
-    shortLabel: "Skills, Agents & Workflows",
-    title: "Install default skills, agents & workflows",
-  },
+  { id: "providers", shortLabel: "AI provider", title: "Connect your AI provider" },
+  { id: "model", shortLabel: "Model", title: "Choose your model" },
+  { id: "workspace", shortLabel: "Workspace", title: "Find your way around" },
+  { id: "workflows", shortLabel: "Workflows", title: "How Tasks and Workflows fit together" },
+  { id: "skills", shortLabel: "Starter kit", title: "Get the default skills, agents & workflows" },
+  { id: "theme", shortLabel: "Appearance", title: "Pick your theme" },
   { id: "space", shortLabel: "First Space", title: "Open your first Space" },
 ] as const;
 
@@ -157,7 +153,7 @@ Fetch the official default kit of skills, subagents, and workflow documents from
 4. Keep your tone welcoming, concise, and practical. Let the user know they can ask follow-up questions here or click **Continue** below to open their first Space.`;
 
 /**
- * Built-in prompt + `<skill>` block dispatched in onboarding Step 4.
+ * Built-in prompt + `<skill>` block dispatched in the starter kit step.
  */
 export function buildSkillsWalkthroughPrompt(): string {
   return formatBuiltinSkillMessage(
@@ -192,7 +188,7 @@ Keep the response crisp, well-structured, and ready to act on.`;
 
 /**
  * Built-in prompt + `<skill>` block dispatched ONCE per Space when opened from
- * onboarding Step 5.
+ * the first Space step.
  */
 export function buildSpaceIntroPrompt(spaceName: string): string {
   const cleanName = spaceName.trim() || "this Space";

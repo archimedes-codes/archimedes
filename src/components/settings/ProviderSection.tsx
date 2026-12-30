@@ -1,3 +1,4 @@
+import { cn } from "@/components/lib/utils";
 import { useState } from "react";
 import type { ReactElement } from "react";
 import { EyeIcon, EyeOffIcon, RefreshCwIcon, TrashIcon } from "lucide-react";
@@ -46,6 +47,7 @@ import { FEATURED_PROVIDER_IDS, ProviderLogo } from "./providerLogos";
 
 /** The props the Models section takes (every piece of state stays in `SettingsPage`). */
 interface ProviderSectionProps {
+  providersOnly?: boolean;
   settings: AppSettings | null;
   models: ModelDto[];
   /** The known-providers catalog (ADR 0024; `[]` = not loaded / failed). */
@@ -349,6 +351,7 @@ function ProviderRow({
 
 /** The Models section: the Model defaults card, the provider rows, and the quick-add block. */
 export default function ProviderSection({
+  providersOnly = false,
   settings,
   models,
   knownProviders,
@@ -381,7 +384,7 @@ export default function ProviderSection({
           start with. They were rows of General; they live here now because
           they are about models, and the Models section is where a user goes
           to choose one. */}
-      <div data-testid="model-defaults-card">
+      {!providersOnly && <div data-testid="model-defaults-card">
         <SettingsGroupCard>
           <SettingsRow
             label="Default model"
@@ -446,8 +449,8 @@ export default function ProviderSection({
             }
           />
         </SettingsGroupCard>
-      </div>
-      <SettingsGroupCard>
+      </div>}
+      {(!providersOnly || settings.providers.length > 0) && <SettingsGroupCard>
         {settings.providers.length === 0 ? (
           <div className="px-4 py-3 text-ui-base text-foreground-subtle">
             No providers yet — add one to connect a model provider.
@@ -465,7 +468,7 @@ export default function ProviderSection({
             />
           ))
         )}
-      </SettingsGroupCard>
+      </SettingsGroupCard>}
       {/* (ADR 0024) The quick-add block. Eight featured providers are one-click
           logo buttons; the other twelve catalog templates sit behind a "More
           providers…" select (value is always `""`, so it always shows its
@@ -479,7 +482,10 @@ export default function ProviderSection({
             variant="outline"
             aria-label={`Add ${template.name}`}
             onClick={() => addTemplate(template)}
-            className="border-m3-outline-variant bg-m3-surface-low hover:bg-m3-secondary-container/70 hover:text-m3-on-secondary-container"
+            className={cn(
+              "border-m3-outline-variant bg-m3-surface-low hover:bg-m3-secondary-container/70 hover:text-m3-on-secondary-container",
+              providersOnly && "m3-label-large-emph h-12 px-5",
+            )}
           >
             <ProviderLogo id={template.id} />
             {template.name}
@@ -508,12 +514,12 @@ export default function ProviderSection({
         </Button>
       </div>
 
-      <ExternalHarnessesPanel
+      {!providersOnly && <ExternalHarnessesPanel
         settings={settings}
         models={models}
         onSave={onSave}
         onRefresh={onRefresh}
-      />
+      />}
     </div>
   );
 }

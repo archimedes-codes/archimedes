@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { CheckCircle2Icon, CpuIcon } from "lucide-react";
+import { CheckCircle2Icon } from "lucide-react";
 import type {
   AppSettings,
   KnownProvider,
@@ -42,22 +42,14 @@ export default function OnboardingProviderStep({
 
   return (
     <div className="space-y-5" data-testid="onboarding-step-providers">
-      <div className="space-y-1.5">
-        <div className="flex items-center gap-2 text-primary">
-          <CpuIcon className="size-4" aria-hidden="true" />
-          <span className="text-ui-sm font-medium">Step 1 · Models</span>
-        </div>
-        <h2 className="text-xl font-semibold tracking-tight text-foreground">
-          Connect an inference provider
-        </h2>
-        <p className="text-ui-base leading-6 text-foreground-subtle">
-          Add a provider below, enter your key or sign in, then pick the default
-          model and thinking level new sessions will start with.
-        </p>
-      </div>
+      <p className="text-ui-base leading-6">
+        Archimedes runs coding agents on your machine. Connect a provider to
+        power your sessions, then choose a model. Your agent may share project
+        content with that provider.
+      </p>
 
       {providerCount > 0 ? (
-        <div className="flex items-center gap-2 rounded-lg border border-card-border bg-panel px-3.5 py-2.5 text-ui-sm text-foreground">
+        <div className="flex items-center gap-2 rounded-2xl bg-m3-surface-low px-3.5 py-2.5 text-ui-sm text-foreground">
           <CheckCircle2Icon
             className="size-4 shrink-0 text-primary"
             aria-hidden="true"
@@ -71,10 +63,11 @@ export default function OnboardingProviderStep({
           </span>
         </div>
       ) : (
-        <div className="rounded-lg border border-card-border bg-panel px-3.5 py-2.5 text-ui-sm text-foreground-subtle">
-          Pick one of the providers below (or add a custom OpenAI / Anthropic
-          endpoint) to get started. You can always change or add more later in{" "}
-          <span className="font-medium text-foreground">Settings → Models</span>.
+        <div className="rounded-2xl bg-m3-surface-low px-3.5 py-2.5 text-ui-sm text-foreground-subtle">
+          Choose a provider or add a custom endpoint. External harnesses (ACP)
+          are available later in{" "}
+          <span className="font-medium text-foreground">Settings → Models</span>
+          .
         </div>
       )}
 
@@ -84,6 +77,7 @@ export default function OnboardingProviderStep({
         </div>
       ) : (
         <ProviderSection
+          providersOnly
           settings={settings}
           models={models}
           knownProviders={knownProviders}

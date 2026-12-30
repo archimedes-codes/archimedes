@@ -1,17 +1,35 @@
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
+import {
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectItem,
+} from "@/components/ui/select";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactElement,
+} from "react";
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
-  CheckIcon,
+  Boxes,
+  Cpu,
+  PanelsTopLeft,
+  WorkflowIcon,
+  Sparkles,
+  Palette,
+  PlusIcon,
   XIcon,
 } from "lucide-react";
 import {
   getProviderBudget,
   listKnownProviders,
-  listModels,
   listSessions,
+  type AppSettings,
   type KnownProvider,
-  type ModelDto,
   type ProviderBudgetRowDto,
   type ProviderConfig,
 } from "@/lib/tauri";
@@ -21,7 +39,9 @@ import {
   resolveThinkingLevelOptions,
   type AddProviderTemplate,
 } from "@/lib/providerSettings";
-import { ONBOARDING_STEPS } from "@/lib/onboarding";
+import OnboardingModelStep from "./OnboardingModelStep";
+import OnboardingWorkspaceStep from "./OnboardingWorkspaceStep";
+import { ONBOARDING_STEPS, type OnboardingStepId } from "@/lib/onboarding";
 import { useSettingsDocument } from "@/hooks/useSettingsDocument";
 import { useModelCatalog } from "@/store/modelCatalog";
 import { useSessions } from "@/store/sessions";
@@ -35,6 +55,21 @@ import OnboardingWorkflowsStep from "./OnboardingWorkflowsStep";
 import OnboardingSkillsStep from "./OnboardingSkillsStep";
 import OnboardingSpaceStep from "./OnboardingSpaceStep";
 
+const stepIcons = {
+  providers: Boxes,
+  model: Cpu,
+  workspace: PanelsTopLeft,
+  workflows: WorkflowIcon,
+  skills: Sparkles,
+  theme: Palette,
+  space: PlusIcon,
+};
+const groups: Partial<Record<OnboardingStepId, string>> = {
+  providers: "Get connected",
+  workspace: "Discover",
+  theme: "Make it yours",
+};
+
 interface OnboardingFlowProps {
   onFinish: () => void;
 }
@@ -47,16 +82,31 @@ export default function OnboardingFlow({
   const setStep = useOnboarding((s) => s.setStep);
   const dismiss = useOnboarding((s) => s.dismiss);
 
-  const [models, setModels] = useState<ModelDto[]>([]);
+  const catalog = useModelCatalog((s) => s.models);
+  const models = useMemo(
+    () =>
+      catalog.filter((m) =>
+        settings?.providers.some((p) => p.id === m.provider),
+      ),
+    [catalog, settings?.providers],
+  );
+  const selected = models.find(
+    (m) => m.selectable && `${m.provider}/${m.id}` === settings?.defaultModel,
+  );
+  const [quick, setQuick] = useState(false);
+  const [opening, setOpening] = useState(false);
+  const completed = useOnboarding((s) => s.completed);
+  const skillsSessionId = useOnboarding((s) => s.skillsSessionId);
+  const walking = useSessions(
+    (s) => !!skillsSessionId && !!s.inTurn[skillsSessionId],
+  );
   const [knownProviders, setKnownProviders] = useState<KnownProvider[]>([]);
   const [budgets, setBudgets] = useState<
     Record<string, ProviderBudgetRowDto[] | undefined>
   >({});
 
   useEffect(() => {
-    listModels()
-      .then(setModels)
-      .catch(() => {});
+    void useModelCatalog.getState().loadModels();
     listKnownProviders()
       .then(setKnownProviders)
       .catch(() => setKnownProviders([]));
@@ -74,6 +124,14 @@ export default function OnboardingFlow({
     [models, settings?.defaultThinkingLevel],
   );
 
+  const [saveFailed, setSaveFailed] = useState(false);
+  const saveProvider = (changes: Partial<AppSettings>, id: string) => {
+    update(changes, (ok) => {
+      setSaveFailed(!ok);
+      if (ok) void useModelCatalog.getState().loadModels(id);
+    });
+  };
+
   const commitProviderField = (
     index: number,
     patch: Partial<ProviderConfig>,
@@ -84,15 +142,13 @@ export default function OnboardingFlow({
       index,
       patch,
     );
-    update(nextSettings);
-    void listModels(providerId).then(setModels).catch(() => {});
+    saveProvider(nextSettings, providerId);
   };
 
   const addProvider = (template?: AddProviderTemplate) => {
     if (settings === null) return;
     const { nextSettings, addedId } = buildAddProviderPatch(settings, template);
-    update(nextSettings);
-    useModelCatalog.getState().loadModels(addedId).catch(() => {});
+    saveProvider(nextSettings, addedId);
   };
 
   const removeProvider = (id: string) => {
@@ -108,14 +164,14 @@ export default function OnboardingFlow({
         ),
       )
       .catch(() => {});
-    return listModels(id)
-      .then(setModels)
+    return useModelCatalog
+      .getState()
+      .loadModels(id)
       .then(() =>
         listSessions(true).then((rows) =>
           useSessions.getState().mergeRefreshedSessionRows(rows),
         ),
       )
-      .then(() => useModelCatalog.getState().loadModels(id))
       .catch(() => {});
   };
 
@@ -131,162 +187,220 @@ export default function OnboardingFlow({
     }
   }, []);
 
-  const handleClose = async () => {
+  const close = async (pause: boolean) => {
     await cleanupSkillsSpace();
-    dismiss();
+    if (pause) useOnboarding.getState().pause();
+    else dismiss();
     onFinish();
   };
-
-  const currentStep = ONBOARDING_STEPS[step] ?? ONBOARDING_STEPS[0]!;
-  const isFirst = step === 0;
-  const isLast = step === ONBOARDING_STEPS.length - 1;
-  const isSkillsStep = currentStep.id === "skills";
-  const hasProvider = (settings?.providers.length ?? 0) > 0;
-
+  const current = ONBOARDING_STEPS[step]!;
+  const StepIcon = stepIcons[current.id];
+  const live = current.id === "skills" && !!skillsSessionId;
+  // Keep the live chat (including approval prompts and Stop) mounted until
+  // the walkthrough settles. Closing removes its temporary Space.
+  const locked = opening || walking;
+  const go = (id: OnboardingStepId, shortcut = false) => {
+    setQuick(shortcut);
+    setStep(ONBOARDING_STEPS.findIndex((s) => s.id === id));
+  };
+  const next = ONBOARDING_STEPS[step + 1];
+  const previous = ONBOARDING_STEPS[step - 1];
   return (
     <div
-      className="m-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl bg-chat"
+      className="m-1 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl bg-background bg-[linear-gradient(var(--m3-surface-container),var(--m3-surface-container))] text-foreground"
       data-testid="onboarding-flow"
     >
-      {/* Top bar: brand + stepper + skip */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-panel/60 px-6 py-3.5">
-        <div className="flex items-center gap-2.5">
-          <ArchimedesLogo className="size-5 text-foreground" />
-          <span className="text-ui-base font-semibold text-foreground">
-            Welcome to Archimedes
-          </span>
+      <header className="flex items-center justify-between gap-2 px-4 py-2 md:px-6">
+        <div className="m3-title-medium-emph flex items-center gap-2.5">
+          <ArchimedesLogo className="size-6 text-primary" /> Archimedes
         </div>
-
-        <nav
-          aria-label="Onboarding steps"
-          className="flex flex-wrap items-center gap-1.5"
-        >
-          {ONBOARDING_STEPS.map((item, idx) => {
-            const active = idx === step;
-            const done = idx < step;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-current={active ? "step" : undefined}
-                onClick={() => setStep(idx)}
-                className={cn(
-                  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-ui-sm transition-colors",
-                  active
-                    ? "border-primary bg-primary/15 font-medium text-foreground"
-                    : done
-                      ? "border-card-border bg-card text-foreground hover:bg-hover"
-                      : "border-transparent text-foreground-subtle hover:bg-hover hover:text-foreground",
-                )}
-              >
-                <span
-                  className={cn(
-                    "flex size-4 items-center justify-center rounded-full text-[11px] font-medium",
-                    active
-                      ? "bg-primary text-primary-foreground"
-                      : done
-                        ? "bg-primary/20 text-primary"
-                        : "bg-panel text-foreground-subtle",
-                  )}
-                >
-                  {done ? (
-                    <CheckIcon className="size-2.5" aria-hidden="true" />
-                  ) : (
-                    idx + 1
-                  )}
-                </span>
-                <span>{item.shortLabel}</span>
-              </button>
-            );
-          })}
-        </nav>
-
         <Button
-          type="button"
+          className="h-12 px-4 m3-label-large"
           variant="ghost"
-          size="sm"
-          onClick={() => void handleClose()}
+          disabled={locked}
+          onClick={() => void close(false)}
         >
-          <XIcon className="size-3.5" aria-hidden="true" />
+          <XIcon className="size-4" />
           Skip setup
         </Button>
       </header>
-
-      {/* Main step body */}
-      <main
-        className={cn(
-          "flex min-h-0 flex-1 flex-col",
-          isSkillsStep ? "overflow-hidden" : "overflow-y-auto",
-        )}
-      >
-        <div
-          className={cn(
-            "mx-auto flex w-full flex-1 flex-col px-6 py-6",
-            isSkillsStep ? "min-h-0 max-w-5xl" : "max-w-3xl",
-          )}
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        <nav
+          aria-label="Onboarding steps"
+          className="shrink-0 overflow-y-auto px-4 pb-2 md:w-60 md:px-3"
         >
-          {currentStep.id === "providers" && (
-            <OnboardingProviderStep
-              settings={settings}
-              models={models}
-              knownProviders={knownProviders}
-              thinkingLevelUnion={thinkingLevelUnion}
-              storedLevelOutsideUnion={storedLevelOutsideUnion}
-              budgets={budgets}
-              onSave={update}
-              onCommitField={commitProviderField}
-              onRefresh={refreshProvider}
-              onRemove={removeProvider}
-              onAdd={addProvider}
-            />
-          )}
-          {currentStep.id === "theme" && (
-            <OnboardingThemeStep settings={settings} onSave={update} />
-          )}
-          {currentStep.id === "workflows" && <OnboardingWorkflowsStep />}
-          {currentStep.id === "skills" && (
-            <OnboardingSkillsStep
-              hasProvider={hasProvider}
-              onGoToProviders={() => setStep(0)}
-            />
-          )}
-          {currentStep.id === "space" && (
-            <OnboardingSpaceStep
-              onCleanupSkillsSpace={cleanupSkillsSpace}
-              onComplete={onFinish}
-            />
-          )}
-        </div>
-      </main>
-
-      {/* Footer navigation */}
-      <footer className="flex shrink-0 items-center justify-between border-t border-border bg-panel/60 px-6 py-3">
+          <div className="md:hidden">
+            <Select
+              disabled={locked}
+              value={current.id}
+              onValueChange={(value) => go(value as OnboardingStepId)}
+            >
+              <SelectTrigger
+                aria-label="Setup step"
+                className="m3-label-large h-12 w-full rounded-full px-4"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {ONBOARDING_STEPS.map(({ id, shortLabel }) => (
+                  <SelectItem key={id} value={id}>
+                    {shortLabel}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          {ONBOARDING_STEPS.map(({ id, shortLabel, title }) => {
+            const Icon = stepIcons[id];
+            return (
+              <div key={id} className="hidden md:block">
+                {groups[id] && (
+                  <p className="m3-label-medium-emph mb-2 mt-5 px-4 text-foreground">
+                    {groups[id]}
+                  </p>
+                )}
+                <button
+                  type="button"
+                  disabled={locked}
+                  title={title}
+                  aria-current={current.id === id ? "step" : undefined}
+                  className={cn(
+                    "m3-morph-pill flex min-h-12 w-full items-center gap-3 rounded-full px-4 py-2 text-left focus-visible:outline-2 focus-visible:outline-primary",
+                    current.id === id
+                      ? "m3-label-large-emph bg-m3-secondary-container text-m3-on-secondary-container"
+                      : "m3-label-large text-foreground hover:bg-hover",
+                  )}
+                  onClick={() => go(id)}
+                >
+                  <Icon aria-hidden="true" className="size-6 shrink-0" />
+                  {shortLabel}
+                </button>
+              </div>
+            );
+          })}
+        </nav>
+        <main
+          key={current.id}
+          aria-labelledby="setup-heading"
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto rounded-[var(--m3-shape-xl)] bg-background md:mr-3"
+        >
+          <div
+            className={cn(
+              "mx-auto flex w-full flex-col gap-5 px-5 py-6 md:px-8",
+              live ? "h-full min-h-[32rem] max-w-5xl" : "max-w-4xl md:py-10",
+            )}
+          >
+            <div className="flex shrink-0 items-center gap-4">
+              <span
+                className={cn(
+                  "grid size-12 shrink-0 place-items-center rounded-2xl",
+                  current.id === "workflows"
+                    ? "bg-m3-primary-container text-m3-on-primary-container"
+                    : "bg-m3-tertiary-container text-m3-on-tertiary-container",
+                )}
+              >
+                <StepIcon aria-hidden="true" className="size-6" />
+              </span>
+              <h2
+                id="setup-heading"
+                aria-live="polite"
+                className="m3-headline-small-emph"
+              >
+                {current.title}
+              </h2>
+            </div>
+            {saveFailed && (
+              <p role="alert" className="text-destructive">
+                Could not save the provider. Return to AI provider and retry
+                your edit.
+              </p>
+            )}
+            {current.id === "model" && settings && (
+              <OnboardingModelStep
+                models={models}
+                selected={selected}
+                settings={settings}
+                onSave={update}
+                onProviders={() => go("providers")}
+              />
+            )}
+            {current.id === "workspace" && <OnboardingWorkspaceStep />}
+            {current.id === "providers" && (
+              <OnboardingProviderStep
+                settings={settings}
+                models={models}
+                knownProviders={knownProviders}
+                thinkingLevelUnion={thinkingLevelUnion}
+                storedLevelOutsideUnion={storedLevelOutsideUnion}
+                budgets={budgets}
+                onSave={update}
+                onCommitField={commitProviderField}
+                onRefresh={refreshProvider}
+                onRemove={removeProvider}
+                onAdd={addProvider}
+              />
+            )}
+            {current.id === "theme" && (
+              <OnboardingThemeStep settings={settings} onSave={update} />
+            )}
+            {current.id === "workflows" && <OnboardingWorkflowsStep />}
+            {current.id === "skills" && (
+              <OnboardingSkillsStep
+                hasModel={!!selected}
+                onStarting={setOpening}
+                onGoToModel={() => go("model")}
+              />
+            )}
+            {current.id === "space" && (
+              <OnboardingSpaceStep
+                onCleanupSkillsSpace={cleanupSkillsSpace}
+                onComplete={onFinish}
+                hasModel={!!selected}
+                onOpening={setOpening}
+              />
+            )}
+          </div>
+        </main>
+      </div>
+      <footer className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-3 md:px-6">
         <Button
-          type="button"
-          variant="outline"
-          disabled={isFirst}
-          onClick={() => setStep(step - 1)}
+          variant="ghost"
+          className="h-12 px-4 m3-label-large"
+          disabled={!previous || locked}
+          onClick={() => previous && go(quick ? "model" : previous.id)}
         >
-          <ArrowLeftIcon className="size-4" aria-hidden="true" />
+          <ArrowLeftIcon aria-hidden="true" />
           Back
         </Button>
-
-        <span className="text-ui-sm text-foreground-subtle">
+        <span className="mr-auto m3-label-medium m3-tabular">
           Step {step + 1} of {ONBOARDING_STEPS.length}
         </span>
-
-        {isLast ? (
+        {!completed && (
           <Button
-            type="button"
             variant="ghost"
-            onClick={() => void handleClose()}
+            disabled={locked}
+            className="h-12 m3-label-large"
+            onClick={() => void close(true)}
           >
             Finish later
           </Button>
-        ) : (
-          <Button type="button" onClick={() => setStep(step + 1)}>
-            Continue
-            <ArrowRightIcon className="size-4" aria-hidden="true" />
+        )}
+        {current.id === "model" && (
+          <Button
+            variant="tonal"
+            className="h-12 px-4 m3-label-large"
+            onClick={() => go("space", true)}
+          >
+            Skip tour
+          </Button>
+        )}
+        {next && (
+          <Button
+            disabled={locked}
+            className="h-12 gap-2 px-6 m3-label-large-emph"
+            onClick={() => go(next.id)}
+          >
+            Continue <ArrowRightIcon aria-hidden="true" />
           </Button>
         )}
       </footer>

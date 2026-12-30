@@ -24,6 +24,7 @@ use crate::storage::{Db, DbError};
 pub struct SpaceCheck {
     pub canonical_path: String,
     pub is_space: bool,
+    pub has_board: bool,
 }
 
 /// Core logic for checking a folder path and space membership against the database.
@@ -38,9 +39,13 @@ pub fn resolve_space_for_path(db: &Db, path: &str) -> Result<SpaceCheck, SpacesE
         .find_space(&p)
         .map_err(|e| SpacesError::Database(e.to_string()))?
         .is_some();
+    let has_board = db
+        .space_has_board(&p)
+        .map_err(|e| SpacesError::Database(e.to_string()))?;
     Ok(SpaceCheck {
         canonical_path: p,
         is_space,
+        has_board,
     })
 }
 

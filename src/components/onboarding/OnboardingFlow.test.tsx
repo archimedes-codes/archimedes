@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { resetStores } from "@/test/resetStores";
 import { useOnboarding } from "@/store/onboarding";
 import { useSettings } from "@/store/settings";
@@ -38,7 +44,9 @@ vi.mock("@/lib/tauri", async () => {
     listSessions: vi.fn().mockResolvedValue([]),
     listSkills: vi.fn().mockResolvedValue([]),
     listAgentDefinitionsForSpace: vi.fn().mockResolvedValue([]),
-    listSpaceListing: vi.fn().mockResolvedValue({ entries: [], truncated: false }),
+    listSpaceListing: vi
+      .fn()
+      .mockResolvedValue({ entries: [], truncated: false }),
     listCompletionEntries: vi
       .fn()
       .mockResolvedValue({ entries: [], truncated: false }),
@@ -73,18 +81,20 @@ vi.mock("@/lib/tauri", async () => {
         tasks: [],
       },
     ]),
-    createStage: vi.fn().mockImplementation(async (_sp: string, slug: string) => ({
-      slug,
-      label: slug,
-      sortOrder: 0,
-      onEnterSkill: null,
-      auto: false,
-      promptPrefix: null,
-      nextSlugs: null,
-      nextOutcomes: null,
-      positionX: null,
-      positionY: null,
-    })),
+    createStage: vi
+      .fn()
+      .mockImplementation(async (_sp: string, slug: string) => ({
+        slug,
+        label: slug,
+        sortOrder: 0,
+        onEnterSkill: null,
+        auto: false,
+        promptPrefix: null,
+        nextSlugs: null,
+        nextOutcomes: null,
+        positionX: null,
+        positionY: null,
+      })),
     renameStage: vi.fn().mockResolvedValue(undefined),
     setStageSkill: vi.fn().mockResolvedValue(undefined),
     setStageAuto: vi.fn().mockResolvedValue(undefined),
@@ -94,13 +104,17 @@ vi.mock("@/lib/tauri", async () => {
     deleteStage: vi.fn().mockResolvedValue(undefined),
     reorderStages: vi.fn().mockResolvedValue(undefined),
     setBoardStrict: vi.fn().mockResolvedValue(undefined),
+    replaceWorkflowGraph: vi.fn().mockResolvedValue(undefined),
+    getWorkflowGraph: vi.fn().mockResolvedValue({ actions: [], edges: [] }),
     setAutoGuards: vi.fn().mockResolvedValue(undefined),
   };
 });
 
 import {
+  getBoard,
   ensureAgentsDir,
   getSettings,
+  listModels,
   saveSettings,
   sendPrompt,
   spaceForPath,
@@ -140,7 +154,17 @@ const baseSettings: AppSettings = {
   attentionAlertSound: "pop",
   primaryMode: "spaces",
   chatEnabled: true,
-  chat: { defaultModel: null, defaultThinkingLevel: null, allowFileEdits: false, allowShell: false, allowCodemode: false, allowSubagents: false, allowMcp: false, filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" }, memoryEnabled: true },
+  chat: {
+    defaultModel: null,
+    defaultThinkingLevel: null,
+    allowFileEdits: false,
+    allowShell: false,
+    allowCodemode: false,
+    allowSubagents: false,
+    allowMcp: false,
+    filePolicy: { reads: "sandboxed", writes: "sandboxed", shell: "ask" },
+    memoryEnabled: true,
+  },
   modeOrder: null,
   closeToTray: false,
   startAtLogin: false,
@@ -154,12 +178,195 @@ beforeEach(() => {
   useSettings.setState({ settings: baseSettings, loaded: true });
 });
 
+function configureModel() {
+  const withProvider: AppSettings = {
+    ...baseSettings,
+    defaultModel: "anthropic/claude-sonnet-4",
+    providers: [
+      {
+        id: "anthropic",
+        name: "Anthropic",
+        baseUrl: "https://api.anthropic.com",
+        apiKey: "sk-test",
+        api: "anthropic-messages",
+        keyUrl: null,
+      },
+    ],
+  };
+  vi.mocked(getSettings).mockResolvedValue(withProvider);
+  useSettings.setState({ settings: withProvider, loaded: true });
+}
+
 describe("OnboardingFlow", () => {
+  it("waits for a saved provider before forcing discovery", async () => {
+    let release!: () => void;
+    vi.mocked(saveSettings).mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+    );
+    useOnboarding.getState().start(0);
+    render(<OnboardingFlow onFinish={vi.fn()} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add Anthropic" }),
+    );
+    expect(listModels).not.toHaveBeenCalledWith("anthropic");
+    release();
+    await waitFor(() => expect(listModels).toHaveBeenCalledWith("anthropic"));
+  });
+
+  it("picks a discovered model and offers only its supported reasoning levels", async () => {
+    useOnboarding.getState().start(0);
+    render(<OnboardingFlow onFinish={vi.fn()} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Add Anthropic" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    const picker = screen.getByRole("button", { name: "Default model" });
+    await waitFor(() => expect(picker.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(picker);
+    fireEvent.click(
+      await screen.findByRole("button", { name: /claude-sonnet-4/i }),
+    );
+    expect(saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ defaultModel: "anthropic/claude-sonnet-4" }),
+    );
+    const effort = screen.getByRole("combobox", { name: "Reasoning effort" });
+    expect(effort.getAttribute("data-slot")).toBe("select-trigger");
+    fireEvent.click(effort);
+    const options = await screen.findAllByRole("option");
+    expect(options.map((o) => o.textContent)).toEqual([
+      "Model default",
+      "low",
+      "medium",
+      "high",
+    ]);
+    fireEvent.click(screen.getByRole("option", { name: "high" }));
+    expect(saveSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ defaultThinkingLevel: "high" }),
+    );
+  });
+
+  it("keeps an existing board and honors opting out of project exploration", async () => {
+    configureModel();
+    vi.mocked(spaceForPath).mockResolvedValueOnce({
+      canonicalPath: "/existing",
+      isSpace: true,
+    });
+    useOnboarding.getState().start(6);
+    const finish = vi.fn();
+    render(<OnboardingFlow onFinish={finish} />);
+    fireEvent.change(screen.getByLabelText("Space folder path"), {
+      target: { value: "/existing" },
+    });
+    expect(await screen.findByText(/Keeping the existing/)).toBeTruthy();
+    fireEvent.click(
+      await screen.findByRole("checkbox", { name: /space-onboarding/ }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: /Open Space & get started/ }),
+    );
+    await waitFor(() => expect(finish).toHaveBeenCalled());
+    expect(getBoard).not.toHaveBeenCalled();
+    expect(sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("separates model choice and lets experienced users skip the tour", async () => {
+    configureModel();
+    useOnboarding.getState().start(0);
+    render(<OnboardingFlow onFinish={vi.fn()} />);
+    expect(screen.queryByTestId("model-defaults-card")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    expect(
+      await screen.findByText(new RegExp((200000).toLocaleString())),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Skip tour" }));
+    expect(screen.getByLabelText("Space folder path")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(
+      screen.getByRole("heading", { name: /Choose your model/ }),
+    ).toBeTruthy();
+  });
+
+  it("previews workspace concepts without creating a session, then pauses", async () => {
+    const finish = vi.fn();
+    useOnboarding.getState().start(2);
+    render(<OnboardingFlow onFinish={finish} />);
+    expect(screen.queryByText("Scratchpad")).toBeNull();
+    for (const [name, icon] of [
+      ["Workflows", "workflow"],
+      ["Tasks", "list-todo"],
+      ["New Session", "plus"],
+    ] as const) {
+      const action = within(
+        screen.getByRole("group", { name: "Workspace preview" }),
+      ).getByRole("button", { name });
+      expect(action.querySelector(`.lucide-${icon}`)).toBeTruthy();
+      fireEvent.click(action);
+      expect(action.getAttribute("aria-pressed")).toBe("true");
+    }
+    expect(screen.getByText(/Save Session/)).toBeTruthy();
+    expect(startSession).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Finish later" }));
+    await waitFor(() => expect(finish).toHaveBeenCalled());
+    expect(useOnboarding.getState().completed).toBe(false);
+  });
+
+  it("does not launch the starter kit without a selectable model", () => {
+    useOnboarding.getState().start(4);
+    render(<OnboardingFlow onFinish={vi.fn()} />);
+    expect(
+      screen
+        .getByRole("button", { name: /Start skills/ })
+        .hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
+  it("retries a workflow failure without starting a second session or sending an intro without a model", async () => {
+    vi.mocked(getBoard).mockRejectedValueOnce(new Error("Board unavailable"));
+    const finish = vi.fn();
+    useOnboarding.getState().start(6);
+    render(<OnboardingFlow onFinish={finish} />);
+    fireEvent.change(screen.getByLabelText("Space folder path"), {
+      target: { value: "/projects/retry" },
+    });
+    const open = screen.getByRole("button", {
+      name: /Open Space & get started/,
+    });
+    await waitFor(() => expect(open.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(open);
+    expect(await screen.findByText(/Board unavailable/)).toBeTruthy();
+    expect(finish).not.toHaveBeenCalled();
+    fireEvent.click(open);
+    await waitFor(() => expect(finish).toHaveBeenCalled());
+    expect(startSession).toHaveBeenCalledTimes(1);
+    expect(sendPrompt).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unsuccessful introduction retryable", async () => {
+    configureModel();
+    vi.mocked(sendPrompt).mockResolvedValueOnce("cancelled");
+    useOnboarding.getState().start(6);
+    render(<OnboardingFlow onFinish={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Space folder path"), {
+      target: { value: "/projects/cancel" },
+    });
+    const open = screen.getByRole("button", {
+      name: /Open Space & get started/,
+    });
+    await waitFor(() => expect(open.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(open);
+    await waitFor(() => expect(sendPrompt).toHaveBeenCalled());
+    expect(
+      useOnboarding.getState().hasIntroducedSpace("/projects/cancel"),
+    ).toBe(false);
+  });
+
   it("Step 1 adds a provider and updates settings immediately", async () => {
     useOnboarding.getState().start(0);
     render(<OnboardingFlow onFinish={vi.fn()} />);
 
-    expect(screen.getByText("Connect an inference provider")).toBeTruthy();
+    expect(screen.getByText("Connect your AI provider")).toBeTruthy();
 
     const addAnthropic = await screen.findByRole("button", {
       name: "Add Anthropic",
@@ -175,8 +382,8 @@ describe("OnboardingFlow", () => {
     );
   });
 
-  it("Step 2 picks theme mode and palette live", async () => {
-    useOnboarding.getState().start(1);
+  it("Appearance picks theme mode and palette live", async () => {
+    useOnboarding.getState().start(5);
     render(<OnboardingFlow onFinish={vi.fn()} />);
 
     expect(screen.getByText("Pick your theme")).toBeTruthy();
@@ -192,8 +399,8 @@ describe("OnboardingFlow", () => {
     );
   });
 
-  it("Step 3 explains Tasks & Workflows, previews the Default workflow, and saves it to the library", () => {
-    useOnboarding.getState().start(2);
+  it("Workflow explorer explains Tasks & Workflows, previews the Default workflow, and saves it to the library", () => {
+    useOnboarding.getState().start(3);
     render(<OnboardingFlow onFinish={vi.fn()} />);
 
     expect(
@@ -214,23 +421,9 @@ describe("OnboardingFlow", () => {
     ).toBe(true);
   });
 
-  it("Step 4 offers the canonical workflows starter kit and starts a walkthrough chat in ~/.agents with $archimedes-skills-setup", async () => {
-    const withProvider: AppSettings = {
-      ...baseSettings,
-      providers: [
-        {
-          id: "anthropic",
-          name: "Anthropic",
-          baseUrl: "https://api.anthropic.com",
-          apiKey: "sk-test",
-          api: "anthropic-messages",
-          keyUrl: null,
-        },
-      ],
-    };
-    vi.mocked(getSettings).mockResolvedValue(withProvider);
-    useSettings.setState({ settings: withProvider, loaded: true });
-    useOnboarding.getState().start(3);
+  it("Starter kit offers the canonical workflows starter kit and starts a walkthrough chat in ~/.agents with $archimedes-skills-setup", async () => {
+    configureModel();
+    useOnboarding.getState().start(4);
 
     render(<OnboardingFlow onFinish={vi.fn()} />);
 
@@ -249,7 +442,7 @@ describe("OnboardingFlow", () => {
     expect(screen.queryByText(/archimedes-codes\/skills/)).toBeNull();
 
     fireEvent.click(
-      screen.getByRole("button", {
+      await screen.findByRole("button", {
         name: /Start skills, agents & workflows walkthrough/i,
       }),
     );
@@ -265,9 +458,10 @@ describe("OnboardingFlow", () => {
     expect(screen.getByTestId("onboarding-skills-chat")).toBeTruthy();
   });
 
-  it("Step 5 opens the chosen Space, runs $space-onboarding once, and skips it on repeat open", async () => {
+  it("First Space opens the chosen Space, runs $space-onboarding once, and skips it on repeat open", async () => {
+    configureModel();
     const onFinish = vi.fn();
-    useOnboarding.getState().start(4);
+    useOnboarding.getState().start(6);
     render(<OnboardingFlow onFinish={onFinish} />);
 
     const input = screen.getByLabelText("Space folder path");
@@ -297,7 +491,7 @@ describe("OnboardingFlow", () => {
     // Re-trigger onboarding and open the SAME space again — the one-time intro
     // skill must NOT fire a second time.
     vi.mocked(sendPrompt).mockClear();
-    useOnboarding.getState().start(4);
+    useOnboarding.getState().start(6);
     const { rerender } = render(<OnboardingFlow onFinish={onFinish} />);
     rerender(<OnboardingFlow onFinish={onFinish} />);
 

@@ -3,8 +3,6 @@ import {
   ArrowRightIcon,
   BookmarkCheckIcon,
   BookmarkPlusIcon,
-  CheckSquareIcon,
-  GitBranchIcon,
   SparklesIcon,
   TerminalIcon,
   ZapIcon,
@@ -15,6 +13,16 @@ import { useOnboarding } from "@/store/onboarding";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/components/lib/utils";
+
+const darkModeExample: Record<string, string> = {
+  backlog:
+    "Capture the request: add a dark theme that follows the system setting.",
+  research: "Find where the app defines colors and how it saves preferences.",
+  approved: "Plan the palette, theme switch and contrast checks.",
+  doing: "Implement the switch and test both themes.",
+  done: "Review the delivered change against the plan.",
+  archive: "Keep the completed task and its decisions for future reference.",
+};
 
 export default function OnboardingWorkflowsStep(): ReactElement {
   const applyDefaultWorkflow = useOnboarding((s) => s.applyDefaultWorkflow);
@@ -27,7 +35,8 @@ export default function OnboardingWorkflowsStep(): ReactElement {
   const [selectedNodeId, setSelectedNodeId] = useState<string>("research");
 
   const alreadySaved = presets.some(
-    (p) => p.name.toLowerCase() === DEFAULT_WORKFLOW_DOCUMENT.name.toLowerCase(),
+    (p) =>
+      p.name.toLowerCase() === DEFAULT_WORKFLOW_DOCUMENT.name.toLowerCase(),
   );
 
   const selectedNode =
@@ -46,63 +55,18 @@ export default function OnboardingWorkflowsStep(): ReactElement {
 
   return (
     <div className="space-y-6" data-testid="onboarding-step-workflows">
-      <div className="space-y-1.5">
-        <div className="flex items-center gap-2 text-primary">
-          <GitBranchIcon className="size-4" aria-hidden="true" />
-          <span className="text-ui-sm font-medium">
-            Step 3 · Tasks & Workflows
-          </span>
-        </div>
-        <h2 className="text-xl font-semibold tracking-tight text-foreground">
-          How Tasks and Workflows fit together
-        </h2>
-        <p className="text-ui-base leading-6 text-foreground-subtle">
-          Archimedes turns coding work into repeatable stages instead of
-          one-off prompts.
-        </p>
-      </div>
-
-      {/* Two-card concept overview */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="rounded-xl border border-card-border bg-card p-4">
-          <div className="flex items-center gap-2 text-ui-base font-medium text-foreground">
-            <CheckSquareIcon
-              className="size-4 text-primary"
-              aria-hidden="true"
-            />
-            Tasks
-          </div>
-          <p className="mt-1.5 text-ui-sm leading-5 text-foreground-subtle">
-            Every Space has a Kanban board of Task cards. Each card holds the
-            goal, its linked chat sessions, and durable artifacts (research
-            notes, specs, and plans) so context never gets lost between turns.
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-card-border bg-card p-4">
-          <div className="flex items-center gap-2 text-ui-base font-medium text-foreground">
-            <GitBranchIcon
-              className="size-4 text-primary"
-              aria-hidden="true"
-            />
-            Workflows
-          </div>
-          <p className="mt-1.5 text-ui-sm leading-5 text-foreground-subtle">
-            The Workflow canvas defines your board&apos;s columns, which{" "}
-            <span className="font-mono text-foreground">$skill</span> starts
-            when a card enters a stage, and whether finished cards auto-advance
-            to the next stage. You can also save, export, and import workflows
-            across Spaces.
-          </p>
-        </div>
-      </div>
+      <p className="text-ui-base leading-6">
+        Imagine adding dark mode to a project. A Task card holds your goal,
+        sessions and plans. Its Workflow tells Archimedes what to do at each
+        stage. Select a stage to follow the example.
+      </p>
 
       {/* Default workflow interactive preview */}
-      <div className="rounded-xl border border-card-border bg-card p-4 space-y-4">
+      <div className="rounded-[var(--m3-shape-xl)] bg-m3-surface-low p-4 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
-              <h3 className="text-ui-base font-semibold text-foreground">
+              <h3 className="m3-title-medium-emph text-foreground">
                 Default workflow
               </h3>
               <Badge variant="outline">
@@ -141,7 +105,7 @@ export default function OnboardingWorkflowsStep(): ReactElement {
 
         {/* Visual pipeline */}
         <div
-          className="flex flex-wrap items-center gap-2 rounded-lg border border-card-border bg-panel p-3"
+          className="flex flex-wrap items-center gap-2"
           role="listbox"
           aria-label="Default workflow stages"
         >
@@ -155,10 +119,10 @@ export default function OnboardingWorkflowsStep(): ReactElement {
                   aria-selected={isSelected}
                   onClick={() => setSelectedNodeId(node.id)}
                   className={cn(
-                    "flex flex-col gap-1.5 rounded-lg border px-3 py-2 text-left transition-colors",
+                    "m3-morph-pill flex min-h-12 flex-col justify-center gap-1.5 rounded-xl px-3 py-2 text-left",
                     isSelected
-                      ? "border-primary bg-primary/10 text-foreground"
-                      : "border-card-border bg-card text-foreground hover:bg-hover",
+                      ? "bg-m3-primary-container text-m3-on-primary-container"
+                      : "bg-background text-foreground hover:bg-hover",
                   )}
                 >
                   <span className="text-ui-sm font-medium">{node.label}</span>
@@ -196,9 +160,13 @@ export default function OnboardingWorkflowsStep(): ReactElement {
 
         {/* Selected stage inspector */}
         <div
-          className="rounded-lg border border-card-border bg-panel/60 px-3.5 py-3 text-ui-sm"
+          className="rounded-xl bg-background p-4 text-ui-sm"
           data-testid="default-workflow-stage-detail"
+          aria-live="polite"
         >
+          <p className="m3-title-medium-emph mb-3">
+            {darkModeExample[selectedNode.id]}
+          </p>
           <div className="flex flex-wrap items-center gap-2 font-medium text-foreground">
             <span>{selectedNode.label}</span>
             <span className="font-mono text-foreground-subtle">
@@ -244,7 +212,7 @@ export default function OnboardingWorkflowsStep(): ReactElement {
           />
           <span>
             Apply the <span className="font-medium">Default</span> workflow when
-            I open my first Space in Step 5
+            I open a new Space
           </span>
         </label>
       </div>
