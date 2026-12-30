@@ -707,12 +707,38 @@ async fn subagent_mcp_session_hides_delegation_tools_and_blocks_mark_done() {
     .unwrap();
 
     let bridge = AcpMcpBridge::start().await.unwrap();
+    // 1. Subagent with empty `enabled_tools` must receive ZERO tools (never "all tools").
+    let (empty_token, AcpMcpServer::Http { url: empty_url, .. }) =
+        bridge.register(RegisteredAcpSession {
+            session_id: child_id.to_string(),
+            identity_cwd: space.clone(),
+            execution_cwd: space.clone(),
+            db: Arc::clone(&db),
+            enabled_tools: Vec::new(),
+            sink: None,
+            is_subagent: true,
+            subagent_bridge: None,
+        });
+    let (_, empty_text) = post_mcp(
+        &empty_url,
+        Some(&empty_token),
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+    )
+    .await;
+    let empty_list: Value = serde_json::from_str(&empty_text).unwrap();
+    assert!(
+        empty_list["result"]["tools"].as_array().unwrap().is_empty(),
+        "empty child tool list must expose zero tools, got {empty_list}"
+    );
+
+    // 2. Subagent with explicit host tools still hides `subagent`/`list_agents`
+    // and `mark_done` refuses `is_subagent: true`.
     let (token, AcpMcpServer::Http { url, .. }) = bridge.register(RegisteredAcpSession {
         session_id: child_id.to_string(),
         identity_cwd: space.clone(),
         execution_cwd: space,
         db: Arc::clone(&db),
-        enabled_tools: Vec::new(),
+        enabled_tools: vec!["list_board".to_string(), "mark_done".to_string()],
         sink: None,
         is_subagent: true,
         subagent_bridge: None,

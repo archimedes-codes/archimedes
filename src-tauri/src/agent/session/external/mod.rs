@@ -4,8 +4,9 @@
 mod config;
 mod restart;
 mod subagent;
+mod subagent_bridge;
 
-pub(crate) use subagent::SessionAcpSubagentBridge;
+pub(crate) use subagent_bridge::SessionAcpSubagentBridge;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

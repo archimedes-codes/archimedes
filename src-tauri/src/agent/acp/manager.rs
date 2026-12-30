@@ -5,22 +5,22 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{watch, Mutex as AsyncMutex};
 
 use serde_json::json;
 
 use crate::agent::errors::SessionError;
 use crate::agent::events::EventSink;
-use crate::agent::permission::PermissionOutcome;
 use crate::agent::session::StopReason;
 use crate::storage::Db;
 
-use super::client::{AcpClient, AcpClientCallbacks, AcpError, AcpResponder, AcpResponse};
+use super::client::{AcpClient, AcpClientCallbacks, AcpError, AcpResponse};
 use super::elicitation::{
     drain_elicitations, elicitation_cancelled_result, handle_elicitation_request,
     PendingAcpElicitation,
 };
 use super::mcp_bridge::{AcpMcpBridge, AcpSubagentBridge};
+pub(crate) use super::permissions::{drain_permissions, PendingAcpPermission};
 use super::protocol::{
     permission_cancelled_result, permission_selected_result, AcpConfigOption, AcpContentBlock,
     AcpPermissionRequest,
@@ -150,13 +150,6 @@ pub(crate) struct AcpSessionSnapshot {
     pub sink: Arc<dyn EventSink>,
 }
 
-pub(crate) struct PendingAcpPermission {
-    pub session_id: String,
-    pub instance_id: u64,
-    pub responder: AcpResponder,
-    pub sink: Arc<dyn EventSink>,
-}
-
 /// A prompt whose setup and outbound dispatch are complete. The response is
 /// deliberately separate from prompt setup so a caller can release the shared
 /// transition guard before awaiting a user-paced ACP turn.
@@ -212,6 +205,10 @@ pub struct AcpSessionManager {
     pub(crate) pending_elicitations: Arc<StdMutex<HashMap<String, PendingAcpElicitation>>>,
     pub(crate) mcp_bridge: Arc<tokio::sync::OnceCell<Arc<AcpMcpBridge>>>,
     pub(crate) subagent_bridge: Arc<std::sync::OnceLock<Arc<dyn AcpSubagentBridge>>>,
+    /// Per-session cancel/close epoch bumped whenever an ACP parent session is
+    /// cancelled, closed, or exits so MCP-dispatched child subagents stop
+    /// immediately instead of outliving their parent.
+    pub(crate) parent_cancel_signals: Arc<StdMutex<HashMap<String, watch::Sender<u64>>>>,
     pub(crate) next_perm_id: AtomicU64,
     pub(crate) next_instance_id: AtomicU64,
 }
@@ -237,6 +234,7 @@ impl AcpSessionManager {
             pending_elicitations: Arc::new(StdMutex::new(HashMap::new())),
             mcp_bridge: Arc::new(tokio::sync::OnceCell::new()),
             subagent_bridge: Arc::new(std::sync::OnceLock::new()),
+            parent_cancel_signals: Arc::new(StdMutex::new(HashMap::new())),
             next_perm_id: AtomicU64::new(0),
             next_instance_id: AtomicU64::new(0),
         }
@@ -244,6 +242,22 @@ impl AcpSessionManager {
 
     pub(crate) fn set_subagent_bridge(&self, bridge: Arc<dyn AcpSubagentBridge>) {
         let _ = self.subagent_bridge.set(bridge);
+    }
+
+    /// Subscribe to cancel/close notifications for an ACP parent session.
+    pub(crate) fn subscribe_parent_cancel(&self, session_id: &str) -> watch::Receiver<u64> {
+        let mut guard = self
+            .parent_cancel_signals
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        guard
+            .entry(session_id.to_string())
+            .or_insert_with(|| watch::channel(0).0)
+            .subscribe()
+    }
+
+    pub(crate) fn notify_parent_cancelled(&self, session_id: &str) {
+        notify_parent_cancel_map(&self.parent_cancel_signals, session_id);
     }
 
     pub fn is_live(&self, session_id: &str) -> bool {
@@ -308,14 +322,6 @@ impl AcpSessionManager {
                 turn_active: live.turn_active.load(Ordering::SeqCst),
                 sink: Arc::clone(&live.sink),
             })
-    }
-
-    pub(crate) fn has_pending_permission(&self, session_id: &str, instance_id: u64) -> bool {
-        self.pending_permissions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .any(|p| p.session_id == session_id && p.instance_id == instance_id)
     }
 
     /// Public startup acquires the transition guard; internal startup assumes
@@ -464,6 +470,7 @@ impl AcpSessionManager {
 
     /// Cancellation deliberately does not await the transition mutex.
     pub fn cancel(&self, session_id: &str) -> Result<(), SessionError> {
+        self.notify_parent_cancelled(session_id);
         let (client, ext_id) = {
             let guard = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
             let live = guard
@@ -520,87 +527,6 @@ impl AcpSessionManager {
         Ok(res.config_options)
     }
 
-    pub fn respond_permission(
-        &self,
-        request_id: &str,
-        outcome: &PermissionOutcome,
-    ) -> Result<bool, SessionError> {
-        let scoped = {
-            let guard = self
-                .pending_permissions
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            guard
-                .get(request_id)
-                .map(|p| (p.session_id.clone(), p.instance_id))
-        };
-        let Some((session_id, instance_id)) = scoped else {
-            return Ok(false);
-        };
-        self.respond_permission_for(&session_id, instance_id, request_id, outcome)
-    }
-
-    pub(crate) fn respond_permission_for_session(
-        &self,
-        session_id: &str,
-        request_id: &str,
-        outcome: &PermissionOutcome,
-    ) -> Result<bool, SessionError> {
-        let scoped = {
-            let guard = self
-                .pending_permissions
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            guard
-                .get(request_id)
-                .map(|p| (p.session_id.clone(), p.instance_id))
-        };
-        let Some((pending_session_id, instance_id)) = scoped else {
-            return Ok(false);
-        };
-        if pending_session_id != session_id {
-            return Ok(false);
-        }
-        self.respond_permission_for(session_id, instance_id, request_id, outcome)
-    }
-
-    pub(crate) fn respond_permission_for(
-        &self,
-        session_id: &str,
-        instance_id: u64,
-        request_id: &str,
-        outcome: &PermissionOutcome,
-    ) -> Result<bool, SessionError> {
-        let pending = {
-            let mut guard = self
-                .pending_permissions
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            match guard.get(request_id) {
-                Some(pending)
-                    if pending.session_id == session_id && pending.instance_id == instance_id =>
-                {
-                    guard.remove(request_id)
-                }
-                _ => None,
-            }
-        };
-        let Some(pending) = pending else {
-            return Ok(false);
-        };
-        let result = match outcome {
-            PermissionOutcome::Selected { option_id, .. } => permission_selected_result(option_id),
-            PermissionOutcome::Cancelled => permission_cancelled_result(),
-        };
-        let response = pending.responder.respond_ok(result);
-        pending.sink.emit(
-            "interactive-request-close",
-            json!({ "sessionId": session_id, "requestId": request_id }),
-        );
-        response.map_err(acp_err_to_session)?;
-        Ok(true)
-    }
-
     pub async fn close(&self, session_id: &str) -> bool {
         let guard = self.transition_guard(session_id);
         let _transition = guard.lock().await;
@@ -629,6 +555,7 @@ impl AcpSessionManager {
             return false;
         };
         live.expected_close.store(true, Ordering::SeqCst);
+        self.notify_parent_cancelled(session_id);
         unregister_mcp_token(&self.mcp_bridge, &live.mcp_token);
         drain_permissions(&self.pending_permissions, session_id, live.instance_id);
         drain_elicitations(&self.pending_elicitations, session_id, live.instance_id);
@@ -669,6 +596,7 @@ impl AcpSessionManager {
         let sessions_exit = Arc::clone(&self.sessions);
         let perms_exit = Arc::clone(&self.pending_permissions);
         let elicitations_exit = Arc::clone(&self.pending_elicitations);
+        let cancel_signals_exit = Arc::clone(&self.parent_cancel_signals);
         let mcp_bridge_exit = Arc::clone(&self.mcp_bridge);
         let mcp_token_exit = mcp_token;
         let sink_exit = sink;
@@ -786,6 +714,7 @@ impl AcpSessionManager {
                     }
                 };
                 if removed {
+                    notify_parent_cancel_map(&cancel_signals_exit, &sid_exit);
                     drain_permissions(&perms_exit, &sid_exit, my_instance_id);
                     drain_elicitations(&elicitations_exit, &sid_exit, my_instance_id);
                     if !expected_exit.load(Ordering::SeqCst) {
@@ -801,34 +730,18 @@ impl AcpSessionManager {
     }
 }
 
-pub(crate) fn drain_permissions(
-    pending_permissions: &Arc<StdMutex<HashMap<String, PendingAcpPermission>>>,
+pub(crate) fn notify_parent_cancel_map(
+    signals: &Arc<StdMutex<HashMap<String, watch::Sender<u64>>>>,
     session_id: &str,
-    instance_id: u64,
-) -> Vec<String> {
-    let drained: Vec<(String, PendingAcpPermission)> = {
-        let mut guard = pending_permissions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let ids: Vec<String> = guard
-            .iter()
-            .filter(|(_, pending)| {
-                pending.session_id == session_id && pending.instance_id == instance_id
-            })
-            .map(|(id, _)| id.clone())
-            .collect();
-        ids.into_iter()
-            .filter_map(|id| guard.remove(&id).map(|pending| (id, pending)))
-            .collect()
-    };
-    for (request_id, pending) in &drained {
-        let _ = pending.responder.respond_ok(permission_cancelled_result());
-        pending.sink.emit(
-            "interactive-request-close",
-            json!({ "sessionId": session_id, "requestId": request_id }),
-        );
+) {
+    let tx = signals
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get(session_id)
+        .cloned();
+    if let Some(tx) = tx {
+        tx.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
     }
-    drained.into_iter().map(|(id, _)| id).collect()
 }
 
 pub(crate) fn unregister_mcp_token(

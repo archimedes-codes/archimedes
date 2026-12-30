@@ -37,6 +37,7 @@ pub struct ExternalSubagentRequest {
     pub task: String,
     pub system_prompt: Option<String>,
     pub enabled_tools: Vec<String>,
+    pub permission: Option<archimedes_codes_harness_coding::definition_permission::PermissionBlock>,
     pub dead_bound: Duration,
     pub cancel_rx: watch::Receiver<bool>,
 }
@@ -131,6 +132,7 @@ pub(crate) fn try_spawn_external_subagent(
         task: wire.task.clone(),
         system_prompt: system_prompt.clone(),
         enabled_tools: child_tools.to_vec(),
+        permission: wire.launch.permission.as_deref().cloned(),
         dead_bound,
         cancel_rx,
     };

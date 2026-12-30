@@ -25,7 +25,7 @@ use crate::storage::Db;
 use crate::types::SessionInfo;
 
 #[derive(Default)]
-struct RecordingSink(StdMutex<Vec<(String, Value)>>);
+pub(super) struct RecordingSink(StdMutex<Vec<(String, Value)>>);
 
 impl EventSink for RecordingSink {
     fn emit(&self, event: &str, payload: Value) {
@@ -42,7 +42,7 @@ impl RecordingSink {
     }
 }
 
-fn acp_model(provider: &str, id: &str) -> Model {
+pub(super) fn acp_model(provider: &str, id: &str) -> Model {
     Model {
         id: id.to_string(),
         provider: provider.to_string(),
@@ -374,17 +374,17 @@ fn fake_acp_subagent_child() {
     }
 }
 
-struct TestHarness {
-    dir: TempDir,
-    space: PathBuf,
-    db: Arc<Db>,
-    sink: Arc<RecordingSink>,
-    sm: Arc<crate::agent::session::SessionManager>,
-    wm: Arc<crate::agent::worker::WorkerManager>,
-    catalog: ModelCatalog,
+pub(super) struct TestHarness {
+    pub(super) dir: TempDir,
+    pub(super) space: PathBuf,
+    pub(super) db: Arc<Db>,
+    pub(super) sink: Arc<RecordingSink>,
+    pub(super) sm: Arc<crate::agent::session::SessionManager>,
+    pub(super) wm: Arc<crate::agent::worker::WorkerManager>,
+    pub(super) catalog: ModelCatalog,
 }
 
-fn setup_session_manager(mode: &str, extra_settings: Value) -> TestHarness {
+pub(super) fn setup_session_manager(mode: &str, extra_settings: Value) -> TestHarness {
     let dir = TempDir::new().unwrap();
     let space = dir.path().join("space");
     std::fs::create_dir_all(&space).unwrap();
@@ -550,6 +550,11 @@ async fn native_parent_dispatches_acp_reviewer_subagent_and_persists_hidden_tran
     let binding = db.session_harness(&child_id).unwrap().unwrap();
     assert_eq!(binding.harness_id.as_deref(), Some("test-acp"));
     let msgs = db.messages_for(&child_id).unwrap();
+    assert!(
+        msgs.iter()
+            .any(|m| m.kind == "user" && m.payload_json.contains("Review src/main.rs")),
+        "expected persisted child user task row, got {msgs:?}"
+    );
     assert!(
         msgs.iter()
             .any(|m| m.kind == "agent-text" && m.payload_json.contains("REVIEW_OK")),

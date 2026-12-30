@@ -3,9 +3,15 @@
 //! Advertises `clientCapabilities.elicitation.form` so ACP harnesses such as
 //! `agy acp` route their `ask_question` tool (and any standard MCP/ACP form
 //! elicitation) through Archimedes' native `AskQuestionCard` (`interactive-request`
-//! with `method: "ask"`), and encodes the user's `AskResponsePayload` back into
-//! ACP's `{ "action": "accept", "content": { ... } }` or `{ "action": "cancel" }`
+//! with `method: "ask"`), validates answers against `requestedSchema` before
+//! accepting, and encodes `AskResponsePayload` back into ACP's
+//! `{ "action": "accept", "content": { ... } }` or `{ "action": "cancel" }`
 //! JSON-RPC result.
+
+mod encode;
+
+#[cfg(test)]
+mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -18,6 +24,10 @@ use crate::agent::events::EventSink;
 
 use super::client::AcpResponder;
 use super::manager::{acp_err_to_session, AcpSessionManager};
+
+/// Sentinel option label appended to explicitly optional schema fields so users
+/// can skip them inside `AskQuestionCard` without cancelling the entire form.
+pub const OPTIONAL_SKIP_LABEL: &str = "Skip (optional)";
 
 /// Inbound ACP `elicitation/create` parameters.
 #[derive(Debug, Clone, Deserialize)]
@@ -61,6 +71,10 @@ pub struct ElicitationFieldPlan {
     pub key: String,
     /// Optional companion free-form property (e.g. `q1_other` paired with `q1` in `agy acp`).
     pub other_key: Option<String>,
+    /// Whether `requestedSchema.required` lists this field as mandatory.
+    pub required: bool,
+    /// Whether a `"Skip (optional)"` option was appended for this field.
+    pub has_skip_option: bool,
     pub kind: ElicitationFieldKind,
 }
 
@@ -200,24 +214,30 @@ impl AcpSessionManager {
         request_id: &str,
         raw_response: &Value,
     ) -> Result<bool, SessionError> {
-        let pending = {
+        // Validate against `requestedSchema` BEFORE removing the pending entry
+        // so an invalid answer stays open for correction instead of sending
+        // schema-violating data or stranding the turn.
+        let encoded_and_pending = {
             let mut guard = self
                 .pending_elicitations
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            match guard.get(request_id) {
-                Some(pending)
-                    if pending.session_id == session_id && pending.instance_id == instance_id =>
-                {
-                    guard.remove(request_id)
-                }
-                _ => None,
+            let Some(pending) = guard.get(request_id) else {
+                return Ok(false);
+            };
+            if pending.session_id != session_id || pending.instance_id != instance_id {
+                return Ok(false);
             }
+            let result = pending
+                .plan
+                .encode_response(raw_response)
+                .map_err(|error| SessionError::Command { error })?;
+            let removed = guard
+                .remove(request_id)
+                .expect("checked entry exists under held mutex");
+            (result, removed)
         };
-        let Some(pending) = pending else {
-            return Ok(false);
-        };
-        let result = pending.plan.encode_response(raw_response);
+        let (result, pending) = encoded_and_pending;
         let response = pending.responder.respond_ok(result);
         pending.sink.emit(
             "interactive-request-close",
@@ -245,6 +265,20 @@ pub fn translate_elicitation_request(
             req.mode
         ));
     }
+
+    let required_set: HashSet<String> = req
+        .requested_schema
+        .as_ref()
+        .and_then(|s| s.get("required"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_explicit_required = !required_set.is_empty();
 
     let properties = req
         .requested_schema
@@ -280,9 +314,17 @@ pub fn translate_elicitation_request(
                 let candidate = format!("{key}_other");
                 consumed_other.contains(&candidate).then_some(candidate)
             };
+            let is_required = required_set.contains(key);
+            let add_skip_option = has_explicit_required && !is_required;
 
-            let (question_dto, field_plan) =
-                build_question_and_plan(key, schema, other_key, &req.message);
+            let (question_dto, field_plan) = build_question_and_plan(
+                key,
+                schema,
+                other_key,
+                is_required,
+                add_skip_option,
+                &req.message,
+            );
             questions.push(question_dto);
             fields.push(field_plan);
         }
@@ -299,6 +341,8 @@ pub fn translate_elicitation_request(
         fields.push(ElicitationFieldPlan {
             key: "answer".to_string(),
             other_key: None,
+            required: false,
+            has_skip_option: false,
             kind: ElicitationFieldKind::FreeText,
         });
     }
@@ -318,176 +362,6 @@ pub fn translate_elicitation_request(
     });
 
     Ok((payload, ElicitationPlan { fields }))
-}
-
-impl ElicitationPlan {
-    /// Encode Archimedes' `AskResponsePayload` into an ACP `elicitation/create`
-    /// JSON-RPC `result` object (`{ action: "accept", content }` or `{ action: "cancel" }`).
-    pub fn encode_response(&self, raw_response: &Value) -> Value {
-        let cancelled = raw_response
-            .get("cancelled")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
-        if cancelled {
-            return elicitation_cancelled_result();
-        }
-        let Some(results) = raw_response.get("results").and_then(Value::as_array) else {
-            return elicitation_cancelled_result();
-        };
-
-        let by_id: HashMap<&str, &Value> = results
-            .iter()
-            .filter_map(|r| r.get("id").and_then(Value::as_str).map(|id| (id, r)))
-            .collect();
-
-        let mut content = Map::new();
-        for field in &self.fields {
-            let Some(entry) = by_id.get(field.key.as_str()) else {
-                continue;
-            };
-            let selected: Vec<&str> = entry
-                .get("selectedOptions")
-                .and_then(Value::as_array)
-                .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-                .unwrap_or_default();
-            let custom_input = entry
-                .get("customInput")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-
-            match &field.kind {
-                ElicitationFieldKind::SingleSelect { options } => {
-                    let mut note_from_selection: Option<String> = None;
-                    if let Some(first) = selected.first() {
-                        if let Some((wire_val, note)) = match_option(options, first) {
-                            content.insert(field.key.clone(), wire_val);
-                            note_from_selection = note;
-                        } else if field.other_key.is_none() {
-                            content.insert(field.key.clone(), Value::String((*first).to_string()));
-                        } else {
-                            note_from_selection = Some((*first).to_string());
-                        }
-                    }
-                    let combined_other =
-                        join_non_empty(custom_input, note_from_selection.as_deref());
-                    if let Some(other_text) = combined_other {
-                        if let Some(other_key) = &field.other_key {
-                            content.insert(other_key.clone(), Value::String(other_text));
-                        } else if !content.contains_key(&field.key) {
-                            content.insert(field.key.clone(), Value::String(other_text));
-                        }
-                    }
-                }
-                ElicitationFieldKind::MultiSelect { options } => {
-                    let mut mapped: Vec<Value> = Vec::new();
-                    let mut notes: Vec<String> = Vec::new();
-                    for sel in &selected {
-                        if let Some((wire_val, note)) = match_option(options, sel) {
-                            mapped.push(wire_val);
-                            if let Some(n) = note {
-                                notes.push(n);
-                            }
-                        } else {
-                            notes.push((*sel).to_string());
-                        }
-                    }
-                    if !mapped.is_empty() {
-                        content.insert(field.key.clone(), Value::Array(mapped));
-                    }
-                    let notes_joined = if notes.is_empty() {
-                        None
-                    } else {
-                        Some(notes.join(" — "))
-                    };
-                    let combined_other = join_non_empty(custom_input, notes_joined.as_deref());
-                    if let Some(other_text) = combined_other {
-                        if let Some(other_key) = &field.other_key {
-                            content.insert(other_key.clone(), Value::String(other_text));
-                        }
-                    }
-                }
-                ElicitationFieldKind::Boolean => {
-                    let answer = selected
-                        .first()
-                        .copied()
-                        .or(custom_input)
-                        .map(|s| s.trim().to_ascii_lowercase());
-                    if let Some(ans) = answer {
-                        let bool_val = ans.starts_with("yes") || ans == "true";
-                        content.insert(field.key.clone(), Value::Bool(bool_val));
-                    }
-                }
-                ElicitationFieldKind::FreeText => {
-                    let text = custom_input.or_else(|| selected.first().copied());
-                    if let Some(t) = text {
-                        content.insert(field.key.clone(), Value::String(t.to_string()));
-                    }
-                }
-                ElicitationFieldKind::Integer => {
-                    let raw = custom_input.or_else(|| selected.first().copied());
-                    if let Some(t) = raw {
-                        if let Ok(n) = t.trim().parse::<i64>() {
-                            content.insert(field.key.clone(), json!(n));
-                        } else {
-                            content.insert(field.key.clone(), Value::String(t.to_string()));
-                        }
-                    }
-                }
-                ElicitationFieldKind::Number => {
-                    let raw = custom_input.or_else(|| selected.first().copied());
-                    if let Some(t) = raw {
-                        if let Ok(n) = t.trim().parse::<f64>() {
-                            if n.is_finite() {
-                                content.insert(field.key.clone(), json!(n));
-                            } else {
-                                content.insert(field.key.clone(), Value::String(t.to_string()));
-                            }
-                        } else {
-                            content.insert(field.key.clone(), Value::String(t.to_string()));
-                        }
-                    }
-                }
-            }
-        }
-
-        elicitation_accepted_result(content)
-    }
-}
-
-fn join_non_empty(a: Option<&str>, b: Option<&str>) -> Option<String> {
-    match (a.filter(|s| !s.is_empty()), b.filter(|s| !s.is_empty())) {
-        (Some(x), Some(y)) => Some(format!("{x} — {y}")),
-        (Some(x), None) => Some(x.to_string()),
-        (None, Some(y)) => Some(y.to_string()),
-        (None, None) => None,
-    }
-}
-
-/// Match an `AskQuestionCard` selected option string back to its schema wire value.
-///
-/// `AskQuestionCard` formats a single selected option with an inline note as
-/// `"<label> - <note>"`; we check exact matches first and then prefix matches.
-fn match_option(options: &[ElicitationOption], selected: &str) -> Option<(Value, Option<String>)> {
-    if let Some(opt) = options.iter().find(|o| o.label == selected) {
-        return Some((opt.wire_value.clone(), None));
-    }
-    // Check longest-label prefix first to avoid ambiguous short prefixes.
-    let mut best: Option<(&ElicitationOption, &str)> = None;
-    for opt in options {
-        if let Some(rest) = selected.strip_prefix(&opt.label) {
-            if let Some(note) = rest.strip_prefix(" - ") {
-                if best.is_none_or(|(prev, _)| opt.label.len() > prev.label.len()) {
-                    best = Some((opt, note));
-                }
-            }
-        }
-    }
-    best.map(|(opt, note)| {
-        let trimmed = note.trim();
-        let note_opt = (!trimmed.is_empty()).then(|| trimmed.to_string());
-        (opt.wire_value.clone(), note_opt)
-    })
 }
 
 fn natural_key_cmp(a: &str, b: &str) -> std::cmp::Ordering {
@@ -640,6 +514,8 @@ fn build_question_and_plan(
     key: &str,
     schema: &Value,
     other_key: Option<String>,
+    required: bool,
+    add_skip_option: bool,
     fallback_message: &str,
 ) -> (Value, ElicitationFieldPlan) {
     let title = schema
@@ -666,7 +542,7 @@ fn build_question_and_plan(
     let (multi_opts, multi_rec) = extract_multi_options(schema);
     let (single_opts, single_rec) = extract_single_options(schema);
 
-    let (kind, options_json, multi, recommended) = if !multi_opts.is_empty() {
+    let (kind, mut options_json, multi, recommended) = if !multi_opts.is_empty() {
         let opts: Vec<Value> = multi_opts
             .iter()
             .map(|o| json!({ "label": o.label }))
@@ -707,6 +583,10 @@ fn build_question_and_plan(
         (ElicitationFieldKind::FreeText, Vec::new(), false, None)
     };
 
+    if add_skip_option {
+        options_json.push(json!({ "label": OPTIONAL_SKIP_LABEL }));
+    }
+
     let mut dto = Map::new();
     dto.insert("id".to_string(), json!(key));
     dto.insert("question".to_string(), json!(question_text));
@@ -724,196 +604,9 @@ fn build_question_and_plan(
         ElicitationFieldPlan {
             key: key.to_string(),
             other_key,
+            required,
+            has_skip_option: add_skip_option,
             kind,
         },
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn translates_agy_ask_question_schema_and_roundtrips_answers() {
-        // Exact wire shape emitted by `agy acp` 1.6.6 for `ask_question`.
-        let req: AcpElicitationRequest = serde_json::from_value(json!({
-            "sessionId": "ext-1",
-            "toolCallId": "call_123",
-            "mode": "form",
-            "message": "The agent has 2 questions.",
-            "requestedSchema": {
-                "type": "object",
-                "properties": {
-                    "q1": {
-                        "type": "string",
-                        "title": "Pick a color",
-                        "oneOf": [
-                            { "const": "1", "title": "(Recommended) Red" },
-                            { "const": "2", "title": "Blue" }
-                        ]
-                    },
-                    "q1_other": {
-                        "type": "string",
-                        "title": "Other",
-                        "description": "Optional free-form answer to: Pick a color"
-                    },
-                    "q2": {
-                        "type": "array",
-                        "title": "Pick toppings",
-                        "items": {
-                            "anyOf": [
-                                { "const": "1", "title": "Cheese" },
-                                { "const": "2", "title": "Pepperoni" }
-                            ]
-                        }
-                    },
-                    "q2_other": {
-                        "type": "string",
-                        "title": "Other",
-                        "description": "Optional free-form answer to: Pick toppings"
-                    }
-                }
-            }
-        }))
-        .unwrap();
-
-        let (payload, plan) = translate_elicitation_request("arch-1", "acp-ask-1", &req).unwrap();
-        assert_eq!(payload["sessionId"], "arch-1");
-        assert_eq!(payload["requestId"], "acp-ask-1");
-        assert_eq!(payload["method"], "ask");
-        assert_eq!(payload["source"], "acp");
-        assert!(payload.get("toolCallId").is_none());
-
-        let questions = payload["params"]["questions"].as_array().unwrap();
-        assert_eq!(questions.len(), 2, "q1_other and q2_other must be folded");
-        assert_eq!(questions[0]["id"], "q1");
-        assert_eq!(questions[0]["question"], "Pick a color");
-        assert_eq!(questions[0]["multi"], false);
-        assert_eq!(questions[0]["recommended"], 0);
-        assert_eq!(
-            questions[0]["options"],
-            json!([{ "label": "Red" }, { "label": "Blue" }])
-        );
-        assert_eq!(questions[1]["id"], "q2");
-        assert_eq!(questions[1]["question"], "Pick toppings");
-        assert_eq!(questions[1]["multi"], true);
-        assert_eq!(
-            questions[1]["options"],
-            json!([{ "label": "Cheese" }, { "label": "Pepperoni" }])
-        );
-
-        // User chooses Red + inline note for q1, and Cheese + Pepperoni + Other "Olives" for q2.
-        let encoded = plan.encode_response(&json!({
-            "cancelled": false,
-            "results": [
-                { "id": "q1", "selectedOptions": ["Red - bright crimson"] },
-                { "id": "q2", "selectedOptions": ["Cheese", "Pepperoni"], "customInput": "Olives" }
-            ]
-        }));
-        assert_eq!(
-            encoded,
-            json!({
-                "action": "accept",
-                "content": {
-                    "q1": "1",
-                    "q1_other": "bright crimson",
-                    "q2": ["1", "2"],
-                    "q2_other": "Olives"
-                }
-            })
-        );
-
-        // User picks Other-only on q1.
-        let encoded_other = plan.encode_response(&json!({
-            "cancelled": false,
-            "results": [
-                { "id": "q1", "selectedOptions": [], "customInput": "Purple" }
-            ]
-        }));
-        assert_eq!(
-            encoded_other,
-            json!({
-                "action": "accept",
-                "content": {
-                    "q1_other": "Purple"
-                }
-            })
-        );
-
-        // User cancels.
-        assert_eq!(
-            plan.encode_response(&json!({ "cancelled": true, "results": [] })),
-            json!({ "action": "cancel" })
-        );
-    }
-
-    #[test]
-    fn natural_key_order_keeps_q2_before_q10() {
-        let req: AcpElicitationRequest = serde_json::from_value(json!({
-            "mode": "form",
-            "message": "Questions",
-            "requestedSchema": {
-                "type": "object",
-                "properties": {
-                    "q10": { "type": "string", "title": "Tenth" },
-                    "q2": { "type": "string", "title": "Second" },
-                    "q1": { "type": "string", "title": "First" }
-                }
-            }
-        }))
-        .unwrap();
-        let (payload, _) = translate_elicitation_request("s1", "r1", &req).unwrap();
-        let ids: Vec<&str> = payload["params"]["questions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|q| q["id"].as_str())
-            .collect();
-        assert_eq!(ids, vec!["q1", "q2", "q10"]);
-    }
-
-    #[test]
-    fn rejects_non_form_mode_and_supports_generic_scalar_fields() {
-        let url_req: AcpElicitationRequest = serde_json::from_value(json!({
-            "mode": "url",
-            "message": "Open OAuth",
-            "url": "https://example.com"
-        }))
-        .unwrap();
-        assert!(translate_elicitation_request("s1", "r1", &url_req).is_err());
-
-        let generic: AcpElicitationRequest = serde_json::from_value(json!({
-            "mode": "form",
-            "message": "Configure",
-            "requestedSchema": {
-                "type": "object",
-                "properties": {
-                    "confirm": { "type": "boolean", "title": "Proceed?" },
-                    "count": { "type": "integer", "title": "Retries" },
-                    "username": { "type": "string", "title": "GitHub handle" }
-                }
-            }
-        }))
-        .unwrap();
-        let (_, plan) = translate_elicitation_request("s1", "r2", &generic).unwrap();
-        let encoded = plan.encode_response(&json!({
-            "cancelled": false,
-            "results": [
-                { "id": "confirm", "selectedOptions": ["Yes"] },
-                { "id": "count", "selectedOptions": [], "customInput": "3" },
-                { "id": "username", "selectedOptions": [], "customInput": "octocat" }
-            ]
-        }));
-        assert_eq!(
-            encoded,
-            json!({
-                "action": "accept",
-                "content": {
-                    "confirm": true,
-                    "count": 3,
-                    "username": "octocat"
-                }
-            })
-        );
-    }
 }

@@ -2,6 +2,7 @@
 //! tests to keep the file-size ledger happy — plan §4.9).
 
 mod subagent;
+mod subagent_guards;
 
 use super::*;
 use crate::agent::harness::{Model, DEFAULT_CONTEXT_WINDOW};

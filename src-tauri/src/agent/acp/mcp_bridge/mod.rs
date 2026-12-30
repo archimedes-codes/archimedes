@@ -163,7 +163,13 @@ fn is_tool_allowed(name: &str, session: &RegisteredAcpSession) -> bool {
     if EXCLUDED_ACP_HOST_TOOLS.contains(&name) {
         return false;
     }
-    if !session.enabled_tools.is_empty() && !session.enabled_tools.iter().any(|t| t == name) {
+    // For subagent sessions, `enabled_tools` is already the resolved exact
+    // allowlist (empty means ZERO tools — e.g. `tools: ["subagent"]` stripped
+    // by the recursion guard — never "all tools"). For main sessions, an empty
+    // `settings.enabled_tools` retains the workspace convention of "all tools".
+    if (session.is_subagent || !session.enabled_tools.is_empty())
+        && !session.enabled_tools.iter().any(|t| t == name)
+    {
         return false;
     }
     if subagents::is_subagent_mcp_tool(name) {

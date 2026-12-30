@@ -1,4 +1,5 @@
 use super::*;
+use crate::agent::acp::client::AcpResponder;
 use crate::agent::acp::restart::AcpRestartRequest;
 use serde_json::Value;
 use std::collections::HashMap;
