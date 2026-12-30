@@ -8,6 +8,7 @@ import type { DragReorderHandlers, DropEdge } from "../hooks/useDragReorder";
 import type { SessionStatus } from "../hooks/useSessionStatus";
 import type { TaskBadge } from "../lib/tauri";
 import { cn } from "./lib/utils";
+import type { RowButtonProps } from "./RowButton";
 import { SessionListRow } from "./SessionListRow";
 import { SidebarTrafficLight } from "./SidebarTrafficLight";
 import {
@@ -16,7 +17,10 @@ import {
 } from "./spaces/sessionRowStyles";
 import { Button } from "./ui/button";
 
-export interface SidebarSessionRowProps {
+export type SidebarSessionRowProps = Omit<
+  RowButtonProps,
+  "onClick" | "className" | "title" | "children"
+> & {
   title: string;
   active: boolean;
   time: string | null;
@@ -29,7 +33,7 @@ export interface SidebarSessionRowProps {
   onOpen: () => void;
   onStop?: () => void;
   onArchive?: () => void;
-}
+};
 
 /**
  * Reusable sidebar row for any active or stored session (shared by Spaces and
@@ -54,6 +58,7 @@ export function SidebarSessionRow({
   onOpen,
   onStop,
   onArchive,
+  ...rest
 }: SidebarSessionRowProps) {
   const actions =
     (isLive && onStop) || onArchive ? (
@@ -132,11 +137,15 @@ export function SidebarSessionRow({
       dropEdge={dropEdge}
       badge={badge}
       actions={actions}
+      {...rest}
     />
   );
 }
 
-export interface SidebarArchivedSessionRowProps {
+export type SidebarArchivedSessionRowProps = Omit<
+  RowButtonProps,
+  "onClick" | "className" | "title" | "children"
+> & {
   title: string;
   active: boolean;
   time: string | null;
@@ -144,7 +153,7 @@ export interface SidebarArchivedSessionRowProps {
   onOpen: () => void;
   onUnarchive: () => void;
   onDelete: () => void;
-}
+};
 
 /**
  * Reusable sidebar row for an archived session (shared by Spaces and Chat).
@@ -161,6 +170,7 @@ export function SidebarArchivedSessionRow({
   onOpen,
   onUnarchive,
   onDelete,
+  ...rest
 }: SidebarArchivedSessionRowProps) {
   return (
     <SessionListRow
@@ -169,6 +179,7 @@ export function SidebarArchivedSessionRow({
       time={time}
       onOpen={onOpen}
       badge={badge}
+      {...rest}
       actions={
         <>
           <Button

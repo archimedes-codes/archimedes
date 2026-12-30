@@ -16,6 +16,26 @@ use std::time::{Duration, Instant};
 
 use super::{CloseKind, SessionManager, SessionState};
 
+impl SessionManager {
+    /// Map of every currently live session id (native Worker or external ACP)
+    /// to whether it currently has an agent turn in flight.
+    pub fn live_session_states(&self) -> std::collections::HashMap<String, bool> {
+        let mut states = self.acp_manager.live_turn_states();
+        let sessions = self.sessions.lock().unwrap_or_else(|p| p.into_inner());
+        for (id, entry) in sessions.iter() {
+            if let Some(live) = entry.live.as_ref() {
+                let in_turn = live
+                    .pending_turn
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .is_some();
+                states.insert(id.clone(), in_turn);
+            }
+        }
+        states
+    }
+}
+
 /// How long a live main-session Worker may sit idle (no turn in flight, no
 /// open permission/interactive modal, no active subagent drive) before the
 /// retention loop gracefully closes it: **30 minutes**.

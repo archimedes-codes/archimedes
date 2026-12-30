@@ -56,6 +56,7 @@
 
 pub mod auth;
 pub mod controller;
+pub mod discovery;
 pub mod events;
 pub mod execution;
 pub mod lan_addrs;
@@ -65,6 +66,8 @@ pub mod pinned_client;
 pub mod presence_loop;
 pub mod server;
 pub mod server_events;
+mod session_archive;
+pub mod session_transfer;
 pub mod task_dispatch;
 pub mod task_lifecycle;
 pub mod tls_identity;

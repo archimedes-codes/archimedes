@@ -9,6 +9,7 @@ import { TRAFFIC_LIGHT_BG_CLASS } from "../hooks/trafficLight";
 import { useDragReorder } from "../hooks/useDragReorder";
 import { cn } from "./lib/utils";
 import CloseSpaceDialog from "./CloseSpaceDialog";
+import { SpaceTabContextMenu } from "./spaces/SpaceTabContextMenu";
 import { openNewSpaceDialog } from "../lib/newSpaceDialogState";
 import { Button } from "./ui/button";
 
@@ -392,8 +393,12 @@ export default function SpaceTabs() {
         // same kind of object as its siblings read as inconsistent, so the
         // active tab is now the same pill, one step lifted.
         return (
-          <div
+          <SpaceTabContextMenu
             key={s.path}
+            space={s}
+            onCloseSpace={() => requestClose(s.path, name)}
+          >
+          <div
             // The pill: ONE visual object, TWO sibling controls inside it.
             // The `max-w-48` cap is on the WHOLE pill and the ✕ takes 24px of
             // it (its `size-5` plus its `ml-1`), so a long folder name
@@ -624,6 +629,7 @@ export default function SpaceTabs() {
               )}
             />
           </div>
+          </SpaceTabContextMenu>
         );
       })}
       </div>

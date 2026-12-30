@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { cn } from "./lib/utils";
-import { RowButton } from "./RowButton";
+import { RowButton, type RowButtonProps } from "./RowButton";
 import { TaskNumberBadge } from "./TaskNumberBadge";
 import type { DragReorderHandlers, DropEdge } from "../hooks/useDragReorder";
 import type { TaskBadge } from "../lib/tauri";
@@ -113,7 +113,10 @@ import type { TaskBadge } from "../lib/tauri";
  *
  * Neither prop may add a node, a character of text, or a `role`.
  */
-export interface SessionListRowProps {
+export type SessionListRowProps = Omit<
+  RowButtonProps,
+  "onClick" | "className" | "title" | "children"
+> & {
   /** The row's display title — already resolved by the caller (`titleFor`). */
   title: string;
   /** Whether this is the open Session (the row wears `bg-selected`). */
@@ -177,7 +180,7 @@ export interface SessionListRowProps {
   /** Which half of this row the drag pointer is in, i.e. which edge to mark.
    *  `null` (every row that is not the current target) paints nothing. */
   dropEdge?: DropEdge | null;
-}
+};
 
 export function SessionListRow({
   title,
@@ -190,11 +193,13 @@ export function SessionListRow({
   onOpen,
   drag,
   dropEdge = null,
+  ...rest
 }: SessionListRowProps) {
   return (
     <RowButton
       onClick={onOpen}
       {...drag}
+      {...rest}
       className={cn(
         // M3 Expressive Expanded Navigation Rail pill (`CornerFull` + `secondary
         // container` active indicator, matching `SettingsSidebarButton` and

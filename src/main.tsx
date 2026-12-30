@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import { GlobalContextMenu } from "./components/GlobalContextMenu";
 import { loadAndApplySettings } from "./lib/settings";
 import { applyThemeToDocument } from "./lib/theme";
 import { DEFAULT_PALETTE_ID } from "./lib/palettes";
@@ -23,5 +24,6 @@ void loadAndApplySettings((settings) => {
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
     <App />
+    <GlobalContextMenu />
   </React.StrictMode>,
 );

@@ -205,3 +205,22 @@ export async function dispatchTaskToRemote(
 export async function remoteDisconnect(): Promise<void> {
   return invoke("remote_disconnect");
 }
+
+/** Result of transferring a local session to a paired remote device. */
+export interface RemoteSessionTransferResult {
+  deviceId: string;
+  deviceName: string;
+  sessionId: string;
+}
+
+/** Transfer a local session and its transcript over LAN to another paired device,
+ *  resume it there, and close the local live session. */
+export async function sendSessionToRemote(
+  sessionId: string,
+  deviceId: string,
+): Promise<RemoteSessionTransferResult> {
+  return invoke<RemoteSessionTransferResult>("send_session_to_remote", {
+    sessionId,
+    deviceId,
+  });
+}

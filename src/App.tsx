@@ -29,7 +29,11 @@ import {
   useAppMode,
 } from "./store/appMode";
 import { useAppBoot } from "./store/appBoot";
-import { currentTargetGeneration, useRemoteTarget } from "./store/remoteTarget";
+import {
+  currentTargetGeneration,
+  syncRemoteInteractiveState,
+  useRemoteTarget,
+} from "./store/remoteTarget";
 import { useModelCatalog } from "./store/modelCatalog";
 import { usePermissions } from "./store/permissions";
 import { useInteractive } from "./store/interactive";
@@ -373,6 +377,7 @@ function App() {
             return;
           case INTERACTIVE_EVENTS.state:
             s.applyState(payload.sessionId, payload.payload);
+            syncRemoteInteractiveState(payload.sessionId);
             return;
           case INTERACTIVE_EVENTS.costUpdate:
             s.applyCost(payload.sessionId, payload.payload);

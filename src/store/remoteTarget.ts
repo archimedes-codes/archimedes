@@ -41,6 +41,24 @@ import {
 
 export { currentTargetGeneration, currentTargetOperation } from "./targetGeneration";
 
+/** Mirror a remote target's `interactive-event` state into `useSessions.inTurn`
+ *  so pre-existing or target-initiated turns clear/set their spinner and
+ *  composer lock even when this controller did not invoke `sendPrompt`. */
+export function syncRemoteInteractiveState(sessionId: string): void {
+  if (useRemoteTarget.getState().activeTarget.kind !== "remote") return;
+  const nextState = useInteractive.getState().agentState[sessionId];
+  const sessionsState = useSessions.getState();
+  if (nextState === "idle" && sessionsState.inTurn[sessionId]) {
+    sessionsState.turnCompleted(sessionId, "end_turn");
+  } else if (
+    nextState === "working" &&
+    !sessionsState.inTurn[sessionId] &&
+    sessionsState.sessions.some((x) => x.sessionId === sessionId)
+  ) {
+    sessionsState.beginTurn(sessionId);
+  }
+}
+
 /**
  * THE ACTIVE TARGET, and the orchestration that moves between Local and a
  * paired remote.

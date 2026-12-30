@@ -33,6 +33,39 @@ use crate::storage::{
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ListedSessionInfo {
+    #[serde(flatten)]
+    pub info: SessionInfo,
+    /// Whether this session currently has a live runtime (Worker or ACP) on its host.
+    #[serde(default)]
+    pub is_live: bool,
+    /// Whether this live session currently has a turn in flight on its host.
+    #[serde(default)]
+    pub in_turn: bool,
+}
+
+/// Annotate stored `SessionInfo` rows with their host's current liveness and
+/// turn-in-flight state so a connecting remote controller (or reloaded webview)
+/// does not render actively running sessions as stopped.
+pub(crate) fn annotate_listed_sessions(
+    sessions: &SessionManager,
+    rows: Vec<SessionInfo>,
+) -> Vec<ListedSessionInfo> {
+    let live = sessions.live_session_states();
+    rows.into_iter()
+        .map(|info| {
+            let live_state = live.get(&info.session_id).copied();
+            ListedSessionInfo {
+                is_live: live_state.is_some(),
+                in_turn: live_state.unwrap_or(false),
+                info,
+            }
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HistoryPage {
     pub rows: Vec<MessageRow>,
     pub has_more: bool,
@@ -63,7 +96,7 @@ pub async fn list_sessions(
     state: State<'_, Arc<SessionManager>>,
     active: State<'_, Arc<ActiveTargetState>>,
     include_archived: Option<bool>,
-) -> Result<Vec<SessionInfo>, SessionError> {
+) -> Result<Vec<ListedSessionInfo>, SessionError> {
     if let Some(controller) = active.controller() {
         let include = include_archived.unwrap_or(false);
         let path = if include {
@@ -79,7 +112,10 @@ pub async fn list_sessions(
     // and no wrapper type. The error type is chosen by the WIRE, not by the
     // file: the five `DbError`-backed commands below return `HistoryError`
     // because their wire is the history surface (ADR 0063, Finding 20).
-    state.list_sessions(include_archived.unwrap_or(false)).await
+    let rows = state
+        .list_sessions(include_archived.unwrap_or(false))
+        .await?;
+    Ok(annotate_listed_sessions(&state, rows))
 }
 
 /// A stored session's transcript page, in insertion order (ADR 0073).
@@ -222,9 +258,20 @@ pub async fn set_session_archived(
     session_id: String,
     archived: bool,
 ) -> Result<bool, HistoryError> {
-    active
-        .ensure_local("set_session_archived")
-        .map_err(HistoryError::Io)?;
+    if let Some(controller) = active.controller() {
+        let body = serde_json::json!({
+            "sessionId": session_id,
+            "archived": archived,
+        });
+        let value = controller
+            .post_json("/remote/v1/sessions/archive", &body)
+            .await
+            .map_err(HistoryError::Io)?;
+        return Ok(value
+            .get("archived")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false));
+    }
     set_session_archived_core(
         state.inner().as_ref(),
         batched.inner().as_ref(),

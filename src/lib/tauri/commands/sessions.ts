@@ -108,11 +108,19 @@ export async function setSessionConfigOption(
 // History (SQLite) + settings commands
 // ---------------------------------------------------------------------------
 
+/** One row returned by `list_sessions`: a `SessionInfo` plus the host's live state. */
+export interface ListedSessionInfo extends SessionInfo {
+  /** Whether this session currently has a live runtime attached on its host. */
+  isLive?: boolean;
+  /** Whether this live session currently has an agent turn in flight on its host. */
+  inTurn?: boolean;
+}
+
 /** All stored sessions, in the user's MANUAL ORDER (see `Db::list_sessions` — the stored order column lives in Rust and never crosses the wire). Position says nothing about recency, so ask for it with `sessionRecency` (ADR 0075). `includeArchived` includes the archived rows (their `archived` flag is set); `undefined` → the Rust default `false`. */
 export async function listSessions(
   includeArchived?: boolean,
-): Promise<SessionInfo[]> {
-  return invoke<SessionInfo[]>("list_sessions", { includeArchived });
+): Promise<ListedSessionInfo[]> {
+  return invoke<ListedSessionInfo[]>("list_sessions", { includeArchived });
 }
 
 

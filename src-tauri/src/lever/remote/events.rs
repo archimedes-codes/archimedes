@@ -72,10 +72,10 @@ pub(crate) fn emit_local_attention<R: tauri::Runtime>(
 
 /// How many frames the bus holds before a slow subscriber starts lagging.
 ///
-/// 256 frames is generous for an observability tap: a session burst is dozens of
-/// events, and a subscriber that falls behind by more than this has already missed
-/// the interesting part. Lagging is reported, never blocking.
-pub const BUS_CAPACITY: usize = 256;
+/// 4096 frames accommodates high-rate streaming bursts (~1000 chunks/sec during
+/// heavy thinking) without prematurely disconnecting a healthy LAN controller.
+/// Lagging is reported, never blocking.
+pub const BUS_CAPACITY: usize = 4096;
 
 /// Whether a frame belongs on the dedicated task-lifecycle queue.
 fn is_lifecycle_frame(frame: &RemoteEventFrame) -> bool {

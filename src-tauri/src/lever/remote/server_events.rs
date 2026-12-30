@@ -153,7 +153,9 @@ impl EventStreamState {
             return false;
         };
         matches!(
-            verifier.verify(self.authorization.as_deref()).await,
+            verifier
+                .verify_uncached(self.authorization.as_deref())
+                .await,
             Verification::Verified { .. }
         )
     }

@@ -5,6 +5,8 @@ import {
   sessionRecency,
 } from "../lib/tauri";
 import { describeIpcError } from "../lib/ipcError";
+import { useInteractive } from "./interactive";
+import { clearPendingLiveHistory, markLiveSessionNeedsHistory } from "./sessionHistory";
 import { useSessions } from "./sessions";
 import {
   currentTargetGeneration,
@@ -19,6 +21,7 @@ let bootGeneration = 0;
 /** Invalidate every boot read that started before this call. */
 export function invalidateAppBoot(): void {
   bootGeneration += 1;
+  clearPendingLiveHistory();
 }
 
 /**
@@ -121,6 +124,42 @@ export const useAppBoot = create<AppBootState>((set) => ({
       ) {
         return null;
       }
+      // Hydrate any sessions that are ALREADY live on the target host (e.g. when
+      // connecting to a remote Archimedes instance with active/running sessions)
+      // BEFORE `setHistorySessions` runs `splitStoredRows`. Deliberately leave
+      // `messages[id]` unset so `openSession` loads persisted history on open and
+      // merges any live SSE frames instead of rendering a blank pane.
+      const liveRows = rows.filter((r) => r.isLive === true);
+      if (liveRows.length > 0) {
+        useSessions.setState((state) => {
+          const existingIds = new Set(state.sessions.map((s) => s.sessionId));
+          const added = liveRows.filter((r) => !existingIds.has(r.sessionId));
+          const inTurn = { ...state.inTurn };
+          const configOptions = { ...state.configOptions };
+          const contextUsage = { ...state.contextUsage };
+          for (const row of liveRows) {
+            if (row.inTurn) inTurn[row.sessionId] = true;
+            if (row.configOptions) configOptions[row.sessionId] = row.configOptions;
+            if (row.contextUsage) contextUsage[row.sessionId] = row.contextUsage;
+          }
+          return {
+            sessions: added.length > 0 ? [...state.sessions, ...added] : state.sessions,
+            inTurn,
+            configOptions,
+            contextUsage,
+          };
+        });
+        const interactive = useInteractive.getState();
+        for (const row of liveRows) {
+          markLiveSessionNeedsHistory(row.sessionId);
+          if (row.inTurn) {
+            interactive.applyState(row.sessionId, { state: "working" });
+          }
+          if (row.costUsd != null) {
+            interactive.seedCostFromRow(row.sessionId, row.costUsd);
+          }
+        }
+      }
       // BEFORE setSpaces: setSpaces runs autoSelectActive, which decides the
       // Landing Session from these maps (ADR 0075). The three calls above have
       // already settled, so this ordering costs nothing and is the whole
@@ -128,6 +167,18 @@ export const useAppBoot = create<AppBootState>((set) => ({
       // BOTH the recency map and the order map: the order number rides this
       // payload precisely so boot costs no fourth IPC round-trip.
       useSessions.getState().setHistorySessions(rows);
+      // Preserve sticky archived membership for any row that is BOTH live and
+      // archived on the host (matching `resumeSession`'s sticky invariant).
+      const liveArchived = liveRows.filter((r) => r.archived);
+      if (liveArchived.length > 0) {
+        useSessions.setState((state) => {
+          const seen = new Set(state.archivedSessions.map((s) => s.sessionId));
+          const extra = liveArchived.filter((r) => !seen.has(r.sessionId));
+          return extra.length > 0
+            ? { archivedSessions: [...state.archivedSessions, ...extra] }
+            : state;
+        });
+      }
       useSessions.getState().setSessionRecency(recency);
       useSessions.getState().setSpaces(spaces);
       // The outcome, on the success path only. `true` here and `false` in the

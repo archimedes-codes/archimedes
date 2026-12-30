@@ -232,6 +232,7 @@ export default function ComposerRow({
         ) : null}
         <textarea
           ref={composerRef}
+          data-composer-input="true"
           aria-label={ariaLabel}
           value={draft}
           onScroll={(e) => {

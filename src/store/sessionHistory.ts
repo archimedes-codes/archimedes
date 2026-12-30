@@ -1,4 +1,6 @@
 import type { StoreApi } from "zustand";
+import type { Message } from "../lib/sessionTypes";
+import { mergeDedupeKey } from "../lib/transcript/identity";
 import {
   dispositionFromRows,
   rowToMessages,
@@ -14,7 +16,97 @@ import {
 export const INITIAL_HISTORY_PAGE = 400;
 export const OLDER_HISTORY_PAGE = 300;
 
+/** Live sessions hydrated at boot/connect whose persisted transcript has not
+ *  yet been loaded. Cleared once `loadInitialSessionHistory` runs or on target reset. */
+const pendingLiveHistoryIds = new Set<string>();
+
+export function markLiveSessionNeedsHistory(sessionId: string): void {
+  pendingLiveHistoryIds.add(sessionId);
+}
+
+export function liveSessionNeedsHistory(sessionId: string): boolean {
+  return pendingLiveHistoryIds.has(sessionId);
+}
+
+export function clearPendingLiveHistory(): void {
+  pendingLiveHistoryIds.clear();
+}
+
 type SessionsStore = Pick<StoreApi<SessionsState>, "setState" | "getState">;
+
+function stableMessageIdentity(m: Message): string | null {
+  switch (m.kind) {
+    case "agent-text":
+    case "agent-thought":
+      return m.messageId ? `${m.kind}|${m.messageId}` : null;
+    case "tool-call":
+      return m.id ? `tool-call|${m.id}` : null;
+    case "user":
+    case "diff":
+      return null;
+  }
+}
+
+/**
+ * Merge a freshly loaded history page with live SSE messages that arrived
+ * while the session was already running.
+ * - Matches `agent-text`, `agent-thought`, and `tool-call` by stable identity
+ *   so an extended live reply or updated tool status replaces the older
+ *   persisted snapshot in-place instead of duplicating.
+ * - Matches `user` messages by content key PLUS timestamp (`loaded.at >=
+ *   live.at - 1000`) so a newly sent identical prompt is never hidden by an
+ *   older message with the same text.
+ */
+function mergeLoadedWithLive(loaded: Message[], existing: Message[]): Message[] {
+  if (existing.length === 0) return loaded;
+
+  const liveByStableId = new Map<string, Message>();
+  for (const m of existing) {
+    const id = stableMessageIdentity(m);
+    if (id) liveByStableId.set(id, m);
+  }
+
+  const matchedStableIds = new Set<string>();
+  const mergedBase = loaded.map((m) => {
+    const id = stableMessageIdentity(m);
+    if (!id) return m;
+    const live = liveByStableId.get(id);
+    if (!live) return m;
+    matchedStableIds.add(id);
+    if (
+      (m.kind === "agent-text" || m.kind === "agent-thought") &&
+      (live.kind === "agent-text" || live.kind === "agent-thought")
+    ) {
+      return live.text.length >= m.text.length ? live : m;
+    }
+    return live;
+  });
+
+  const loadedNonUserKeys = new Set<string>();
+  const loadedUserMaxAt = new Map<string, number>();
+  for (const m of mergedBase) {
+    const key = mergeDedupeKey(m);
+    if (m.kind === "user") {
+      const prev = loadedUserMaxAt.get(key) ?? -Infinity;
+      if (m.at > prev) loadedUserMaxAt.set(key, m.at);
+    } else {
+      loadedNonUserKeys.add(key);
+    }
+  }
+
+  const liveTail = existing.filter((m) => {
+    const id = stableMessageIdentity(m);
+    if (id && matchedStableIds.has(id)) return false;
+    const key = mergeDedupeKey(m);
+    if (m.kind === "user") {
+      const maxLoadedAt = loadedUserMaxAt.get(key);
+      return maxLoadedAt === undefined || maxLoadedAt < m.at - 1000;
+    }
+    return !loadedNonUserKeys.has(key);
+  });
+
+  return liveTail.length > 0 ? [...mergedBase, ...liveTail] : mergedBase;
+}
 
 /**
  * Load the initial tail window for a stored session opened via `openSession`.
@@ -40,6 +132,7 @@ export async function loadInitialSessionHistory(
     ) {
       return;
     }
+    pendingLiveHistoryIds.delete(sessionId);
     if (
       Array.isArray(page.todos) &&
       page.todos.length > 0 &&
@@ -50,28 +143,33 @@ export async function loadInitialSessionHistory(
         .applyTodoUpdate(sessionId, { todos: page.todos as ChecklistItem[] });
     }
     const disposition = dispositionFromRows(page.rows);
-    if (disposition) {
+    if (disposition && !store.getState().inTurn[sessionId]) {
       store.setState((state) => ({
         stopReasons: { ...state.stopReasons, [sessionId]: disposition },
       }));
     }
-    const messages = page.rows.flatMap(rowToMessages);
+    const loaded = page.rows.flatMap(rowToMessages);
     const prevHist = store.getState().history[sessionId];
     const prevGen = prevHist?.generation ?? 0;
     const prevEpoch = prevHist?.epoch ?? 0;
-    store.setState((state) => ({
-      messages: { ...state.messages, [sessionId]: messages },
-      history: {
-        ...state.history,
-        [sessionId]: {
-          oldestRowId: page.rows[0]?.id ?? null,
-          hasMore: page.hasMore,
-          loadingMore: false,
-          generation: prevGen + 1,
-          epoch: prevEpoch,
+    store.setState((state) => {
+      const isLive = state.sessions.some((s) => s.sessionId === sessionId);
+      const existing = isLive ? (state.messages[sessionId] ?? []) : [];
+      const merged = mergeLoadedWithLive(loaded, existing);
+      return {
+        messages: { ...state.messages, [sessionId]: merged },
+        history: {
+          ...state.history,
+          [sessionId]: {
+            oldestRowId: page.rows[0]?.id ?? null,
+            hasMore: page.hasMore,
+            loadingMore: false,
+            generation: prevGen + 1,
+            epoch: prevEpoch,
+          },
         },
-      },
-    }));
+      };
+    });
   } catch (err) {
     console.error(`failed to load history for ${sessionId}`, err);
   }

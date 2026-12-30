@@ -109,7 +109,6 @@ async fn local_mutation_guard_refuses_remote_and_allows_local() {
         .expect("remote connection for guard test");
 
     for command in [
-        "set_session_archived",
         "delete_session",
         "reorder_sessions",
         "reorder_spaces",

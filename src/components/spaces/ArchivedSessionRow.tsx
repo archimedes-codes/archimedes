@@ -4,6 +4,7 @@ import { relativeTimeFor } from "../../lib/sessionTime";
 import { taskBadgeOf } from "../../lib/taskNumber";
 import { useSessions } from "../../store/sessions";
 import { SidebarArchivedSessionRow } from "../SidebarSessionRow";
+import { SessionContextMenu } from "./SessionContextMenu";
 import { spaceNameFor } from "./sessionRowStyles";
 
 /**
@@ -33,19 +34,29 @@ export function ArchivedSessionRow({
   const time = relativeTimeFor(session.sessionId, messages, recencyMap);
   const badge = taskBadgeOf(badgeMap, session.sessionId);
 
+  const handleUnarchive = () => {
+    void unarchiveSession(session.sessionId).catch((err) => {
+      console.error("Failed to unarchive session:", err);
+    });
+  };
+  const handleDelete = () => onDelete(session);
+
   return (
-    <SidebarArchivedSessionRow
-      title={title}
-      active={active}
-      time={time}
-      badge={badge}
-      onOpen={() => onOpen(session.sessionId)}
-      onUnarchive={() => {
-        void unarchiveSession(session.sessionId).catch((err) => {
-          console.error("Failed to unarchive session:", err);
-        });
-      }}
-      onDelete={() => onDelete(session)}
-    />
+    <SessionContextMenu
+      sessionId={session.sessionId}
+      cwd={session.cwd}
+      onUnarchive={handleUnarchive}
+      onDelete={handleDelete}
+    >
+      <SidebarArchivedSessionRow
+        title={title}
+        active={active}
+        time={time}
+        badge={badge}
+        onOpen={() => onOpen(session.sessionId)}
+        onUnarchive={handleUnarchive}
+        onDelete={handleDelete}
+      />
+    </SessionContextMenu>
   );
 }

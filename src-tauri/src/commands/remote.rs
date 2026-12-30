@@ -12,16 +12,37 @@
 //! `history.rs`); they read the managed `Arc<ActiveTargetState>` and forward
 //! when Remote, preserving local behavior exactly when Local.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
 use tauri::State;
 
+use crate::agent::SessionManager;
 use crate::lever::remote::controller::{
     ActiveTargetState, LeverTargetDiscovery, RemoteTargetSummary, TargetDiscovery,
 };
 use crate::lever::remote::events::TeeEventSink;
+use crate::lever::remote::session_transfer::{
+    RemoteSessionTransferRequest, RemoteSessionTransferResult, TransferMessageRow,
+};
 use crate::lever::store;
+use crate::storage::{BatchingPersistence, Db};
+use crate::types::ContextUsage;
+
+/// Shared per-credential-dir discovery instances so `own_device_id`, recent
+/// target lists, and the pooled Lever HTTP client survive across IPC calls.
+fn discovery_for(dir: &Path) -> Arc<LeverTargetDiscovery> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<LeverTargetDiscovery>>>> = OnceLock::new();
+    let mut map = CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    map.entry(dir.to_path_buf())
+        .or_insert_with(|| Arc::new(LeverTargetDiscovery::new(dir.to_path_buf())))
+        .clone()
+}
 
 /// The result of `remote_list_targets`.
 #[derive(Debug, Clone, Serialize)]
@@ -69,7 +90,7 @@ impl From<RemoteError> for tauri::ipc::InvokeError {
 pub async fn remote_list_targets(
     credential_dir: State<'_, Arc<crate::commands::lever::LeverCredentialDir>>,
 ) -> Result<RemoteTargetList, RemoteError> {
-    let discovery = LeverTargetDiscovery::new(credential_dir.0.clone());
+    let discovery = discovery_for(&credential_dir.0);
     let targets = discovery.list_targets().await.map_err(RemoteError::Other)?;
     Ok(RemoteTargetList { targets })
 }
@@ -109,13 +130,12 @@ pub async fn remote_connect(
         let cred = store::load(&store::credential_path_in(&credential_dir_arc))
             .ok_or(RemoteError::NotPaired)?;
 
-        // Find the target by device id.
-        let discovery = LeverTargetDiscovery::new(credential_dir_arc);
-        let targets = discovery.list_targets().await.map_err(RemoteError::Other)?;
-        let target = targets
-            .into_iter()
-            .find(|t| t.device_id == device_id)
-            .ok_or_else(|| RemoteError::Other(format!("remote: target {device_id} not found")))?;
+        // Find the target by device id (reusing recent picker discovery when warm).
+        let discovery = discovery_for(&credential_dir_arc);
+        let target = discovery
+            .find_target(&device_id)
+            .await
+            .map_err(RemoteError::Other)?;
 
         state_arc
             .connect_with_operation(target, cred, sink_arc, operation)
@@ -136,4 +156,117 @@ pub async fn remote_connect(
 #[tauri::command]
 pub fn remote_disconnect(state: State<'_, Arc<ActiveTargetState>>) {
     state.disconnect();
+}
+
+/// Transfer a local session and its transcript over LAN to another paired
+/// Archimedes device, resume it there, and close the local live session.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn send_session_to_remote(
+    active: State<'_, Arc<ActiveTargetState>>,
+    _sink: State<'_, Arc<TeeEventSink>>,
+    credential_dir: State<'_, Arc<crate::commands::lever::LeverCredentialDir>>,
+    db: State<'_, Arc<Db>>,
+    batched: State<'_, Arc<BatchingPersistence>>,
+    sessions: State<'_, Arc<SessionManager>>,
+    session_id: String,
+    device_id: String,
+) -> Result<RemoteSessionTransferResult, RemoteError> {
+    active
+        .ensure_local("send_session_to_remote")
+        .map_err(RemoteError::Other)?;
+
+    // Reject external ACP harness sessions before stopping or transferring
+    // anything, since their local external binary binding cannot be rebuilt on
+    // a remote target.
+    let db_check = db.inner().clone();
+    let sid_check = session_id.clone();
+    let has_external_harness = tauri::async_runtime::spawn_blocking(move || {
+        db_check
+            .session_harness(&sid_check)
+            .map(|binding| binding.is_some())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| RemoteError::Other(e.to_string()))?
+    .map_err(RemoteError::Other)?;
+    if has_external_harness {
+        return Err(RemoteError::Other(
+            "Sending external ACP harness sessions to another device is not supported yet."
+                .to_string(),
+        ));
+    }
+
+    // Stop any live local worker BEFORE snapshotting so in-flight turns and
+    // tool writes settle cleanly and nothing is left behind. The DB row stays
+    // intact, so if the transfer fails the user can resume locally.
+    let _ = sessions.close_session(&session_id).await;
+    let _ = batched.flush();
+
+    let db_arc = db.inner().clone();
+    let sid = session_id.clone();
+    let payload = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+        let row = db_arc
+            .session(&sid)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("session {sid} not found"))?;
+        let space_sync_key = db_arc
+            .space_sync_key_for(&row.cwd)
+            .map_err(|e| e.to_string())?;
+        let messages = db_arc
+            .messages_for(&sid)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|m| TransferMessageRow {
+                kind: m.kind,
+                message_id: m.message_key,
+                payload_json: m.payload_json,
+            })
+            .collect();
+        let native_messages = db_arc
+            .load_native_messages(&sid)
+            .map_err(|e| e.to_string())?;
+        let todos_json = db_arc.session_todos(&sid).map_err(|e| e.to_string())?;
+        let capabilities =
+            serde_json::from_str(&row.capabilities_json).unwrap_or(serde_json::Value::Null);
+        let context_usage = row
+            .context_usage_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<ContextUsage>(s).ok());
+        Ok(RemoteSessionTransferRequest {
+            session_id: row.id,
+            space_sync_key,
+            source_cwd: row.cwd,
+            capabilities,
+            title: row.title,
+            archived: row.archived,
+            context_usage,
+            cost_usd: row.cost_usd,
+            todos_json,
+            is_external_harness: false,
+            messages,
+            native_messages,
+        })
+    })
+    .await
+    .map_err(|e| RemoteError::Other(e.to_string()))?
+    .map_err(RemoteError::Other)?;
+
+    let cred =
+        store::load(&store::credential_path_in(&credential_dir.0)).ok_or(RemoteError::NotPaired)?;
+    let target = discovery_for(&credential_dir.0)
+        .find_target(&device_id)
+        .await
+        .map_err(RemoteError::Other)?;
+    let device_name = target.name.clone();
+
+    crate::lever::remote::session_transfer::send_transfer_request(&target, &cred, &payload)
+        .await
+        .map_err(RemoteError::Other)?;
+
+    Ok(RemoteSessionTransferResult {
+        device_id,
+        device_name,
+        session_id,
+    })
 }

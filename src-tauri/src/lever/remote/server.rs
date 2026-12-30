@@ -134,10 +134,9 @@ pub const STREAM_GATE_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// The router carries no listener and no shutdown signal — those belong to
 /// [`serve`], which binds, serves and gracefully shuts down.
 pub fn router(state: ServerState) -> Router {
-    let auth_state = state.clone();
     Router::new()
         .route("/remote/v1/spaces", get(spaces))
-        .route("/remote/v1/sessions", get(sessions))
+        .route("/remote/v1/sessions", get(super::session_archive::sessions))
         .route("/remote/v1/sessions/recency", get(recency))
         .route("/remote/v1/sessions/{id}/history", get(history))
         .route(
@@ -154,6 +153,14 @@ pub fn router(state: ServerState) -> Router {
         .route("/remote/v1/sessions/prompt", post(prompt))
         .route("/remote/v1/sessions/cancel", post(cancel))
         .route("/remote/v1/sessions/close", post(close))
+        .route(
+            "/remote/v1/sessions/archive",
+            post(super::session_archive::archive),
+        )
+        .route(
+            "/remote/v1/sessions/transfer",
+            post(super::session_transfer::transfer),
+        )
         .route("/remote/v1/sessions/compact", post(compact))
         .route("/remote/v1/sessions/config", post(config))
         .route(
@@ -167,7 +174,7 @@ pub fn router(state: ServerState) -> Router {
         // this call need their own layer; do not move this call above new
         // routes and assume the authentication middleware follows them.
         .route_layer(middleware::from_fn_with_state(
-            auth_state,
+            state.clone(),
             authenticate_and_gate,
         ))
         .with_state(state)
@@ -282,30 +289,6 @@ async fn spaces(State(state): State<ServerState>) -> impl IntoResponse {
         Ok(spaces) => Json(serde_json::to_value(spaces).unwrap_or(Value::Null)).into_response(),
         Err(e) => internal(&e.to_string()),
     }
-}
-
-/// `GET /remote/v1/sessions?includeArchived=true`.
-async fn sessions(
-    State(state): State<ServerState>,
-    axum::extract::Query(query): axum::extract::Query<SessionsQuery>,
-) -> impl IntoResponse {
-    if !gate(&state) {
-        return forbidden();
-    }
-    match state.sessions.list_sessions(query.include_archived).await {
-        Ok(list) => Json(serde_json::to_value(list).unwrap_or(Value::Null)).into_response(),
-        Err(e) => internal(&e.to_string()),
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct SessionsQuery {
-    // The controller proxy sends the camelCase wire spelling
-    // (`includeArchived=true`); serde must alias it onto the snake_case field
-    // or the key is silently ignored and the field defaults to `false`, which
-    // would drop archived sessions from the remote boot.
-    #[serde(default, alias = "includeArchived")]
-    include_archived: bool,
 }
 
 /// `GET /remote/v1/sessions/recency`.
@@ -776,7 +759,7 @@ mod tests {
         // Subscribe BEFORE publishing the burst. Subscribing afterwards would
         // leave this receiver with no unread frames and could not exercise lag.
         let (receiver, pending) = state.bus.subscribe_with_pending();
-        for index in 0..=256 {
+        for index in 0..=crate::lever::remote::events::BUS_CAPACITY {
             state
                 .bus
                 .publish(crate::lever::remote::events::RemoteEventFrame::new(

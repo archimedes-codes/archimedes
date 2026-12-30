@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { ChevronsLeftRightIcon, PlusIcon } from "lucide-react";
 import TaskCard, { type TaskCardProps } from "../TaskCard";
+import { TaskCardContextMenu } from "./TaskCardContextMenu";
 import { EmptyListLine } from "../EmptyListLine";
 import { Button } from "../ui/button";
 import { cn } from "../lib/utils";
@@ -354,13 +355,20 @@ export function TaskColumn({
           {column.tasks.map((card) => {
             const edge =
               reorder.overId === card.task.id ? reorder.overEdge : null;
+            const cardLaunchStep = launchStepFor(column, card.task);
             return (
-              // The SLOT carries the within-column surface and the drop-edge class;
-              // the CARD inside it carries the cross-column surface and `draggable`.
-              // Two spreads on one node would leave the second
-              // `onDragOver`/`onDrop` winning in silence — see the header.
-              <div
+              <TaskCardContextMenu
                 key={card.task.id}
+                task={card.task}
+                spacePath={spacePath}
+                launchStep={cardLaunchStep}
+                onOpenTask={() => onOpenTask(card.task.id)}
+              >
+              {/* The SLOT carries the within-column surface and the drop-edge class;
+                  the CARD inside it carries the cross-column surface and `draggable`.
+                  Two spreads on one node would leave the second
+                  `onDragOver`/`onDrop` winning in silence — see the header. */}
+              <div
                 data-testid="task-card-slot"
                 data-edge={edge ?? undefined}
                 {...reorder.dragProps(card.task.id)}
@@ -386,7 +394,7 @@ export function TaskColumn({
                   // prop on purpose — see `TaskCardProps.ready` for why the two marks
                   // never share a slot.
                   ready={readyFor(card)}
-                  launchStep={launchStepFor(column, card.task)}
+                  launchStep={cardLaunchStep}
                   remoteSessions={remoteFor?.(card.task.id) ?? []}
                   activeRemoteDeviceId={activeRemoteDeviceId}
                   onOpenRemoteSession={onOpenRemoteSession}
@@ -394,6 +402,7 @@ export function TaskColumn({
                   active={draggingTaskId === card.task.id}
                 />
               </div>
+              </TaskCardContextMenu>
             );
           })}
         </div>

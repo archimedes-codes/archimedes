@@ -58,7 +58,7 @@ import { resumeSessionForStore } from "./resumeSession";
 import {
   INITIAL_HISTORY_PAGE,
   OLDER_HISTORY_PAGE,
-  loadInitialSessionHistory,
+  liveSessionNeedsHistory, loadInitialSessionHistory,
   loadOlderSessionHistory,
 } from "./sessionHistory";
 import {
@@ -2051,7 +2051,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
     // `messages[id] = []`, so the old absence guard always returned here), now
     // spelled as a LIVENESS test instead of left to an array a navigation can
     // delete.
-    if (state.sessions.some((s) => s.sessionId === sessionId)) return;
+    if (state.sessions.some((s) => s.sessionId === sessionId) && !liveSessionNeedsHistory(sessionId)) return;
     // A LOADED test, not an absence test — and TWO signals, because one is not
     // enough. `messages[id]` is re-created by paths that survive an eviction and
     // none of them means "the transcript is here":

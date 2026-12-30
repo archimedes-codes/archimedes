@@ -251,6 +251,70 @@ async fn a_same_user_bearer_reaches_the_real_read_route() {
 }
 
 #[tokio::test]
+async fn archive_route_archives_and_unarchives_a_target_session() {
+    let lever = wiremock::MockServer::start().await;
+    allow_router_requests(&lever).await;
+    let (state, _sink, _directory) = router_state(&lever, true).await;
+    let db = state.db.clone();
+    db.record_session(&crate::types::SessionInfo {
+        session_id: "arch-session".to_string(),
+        cwd: std::path::PathBuf::from("/tmp"),
+        capabilities: json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("session fixture");
+    let (base, client, server) = spawn_router(state).await;
+
+    let res: serde_json::Value = client
+        .post(format!("{base}/remote/v1/sessions/archive"))
+        .header("Authorization", "Bearer caller-token")
+        .json(&json!({ "sessionId": "arch-session", "archived": true }))
+        .send()
+        .await
+        .expect("archive request sent")
+        .error_for_status()
+        .expect("archive succeeds")
+        .json()
+        .await
+        .expect("archive json");
+    assert_eq!(res, json!({ "archived": true }));
+    assert!(
+        db.session("arch-session")
+            .expect("db read")
+            .expect("row exists")
+            .archived,
+        "session is archived on the target DB"
+    );
+
+    let res: serde_json::Value = client
+        .post(format!("{base}/remote/v1/sessions/archive"))
+        .header("Authorization", "Bearer caller-token")
+        .json(&json!({ "sessionId": "arch-session", "archived": false }))
+        .send()
+        .await
+        .expect("unarchive request sent")
+        .error_for_status()
+        .expect("unarchive succeeds")
+        .json()
+        .await
+        .expect("unarchive json");
+    assert_eq!(res, json!({ "archived": true }));
+    assert!(
+        !db.session("arch-session")
+            .expect("db read")
+            .expect("row exists")
+            .archived,
+        "session is unarchived on the target DB"
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn history_route_honours_limit_and_before_id_paging() {
     let lever = wiremock::MockServer::start().await;
     allow_router_requests(&lever).await;

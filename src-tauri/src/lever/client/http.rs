@@ -141,11 +141,21 @@ impl LeverClient {
     /// route path APPEND predictably rather than be parsed as a string, and it
     /// preserves a deployment's own path prefix (`https://example.test/lever`).
     pub fn new(base_url: Url, token: String) -> Self {
+        Self::with_http_client(build_client(), base_url, token)
+    }
+
+    /// A client reusing an existing pooled `reqwest::Client`.
+    pub fn with_http_client(http: Client, base_url: Url, token: String) -> Self {
         Self {
-            http: build_client(),
+            http,
             base_url,
             token,
         }
+    }
+
+    /// Build a default pooled `reqwest::Client` with the lever timeout and no-redirect policy.
+    pub fn build_default_http_client() -> Client {
+        build_client()
     }
 
     /// This client's base URL, for a caller that has to show where it is pointed.
