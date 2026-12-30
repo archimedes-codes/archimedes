@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use archimedes_codes_harness_core::ClientIdentity;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -29,6 +30,10 @@ use super::http::{HttpClient, TokenProvider, TokenRefresher};
 use super::oauth;
 use super::stdio::StdioClient;
 use super::types::{AuthSpec, McpState, ServerDef, ToolCallResult, ToolInfo};
+
+pub use crate::oneshot::{
+    authenticate_server, authenticate_server_with_identity, test_server, test_server_with_identity,
+};
 
 /// A connected MCP server (a stdio or HTTP client — the unified interface
 /// the manager routes `list_tools` / `call_tool` through).
@@ -104,6 +109,10 @@ pub struct McpManager {
     /// [`super::NoOpenRequester`], so an unwired construction opens nothing
     /// rather than guessing.
     open_requester: Arc<dyn super::OpenRequester>,
+    /// The identity presented by MCP handshakes and OAuth registration.
+    /// `None` preserves the legacy OAuth discovery probe; an injected identity
+    /// is used for all transports and OAuth flows owned by this manager.
+    client_identity: Option<ClientIdentity>,
 }
 
 impl McpManager {
@@ -148,7 +157,28 @@ impl McpManager {
             // The safe default (see the field doc). Every production site wires
             // the real opener through [`McpManager::with_open_requester`].
             open_requester: Arc::new(super::NoOpenRequester),
+            client_identity: None,
         }
+    }
+
+    /// Store the identity used by this manager's stdio/HTTP handshakes and
+    /// OAuth flows. Existing construction sites and the default `archimedes`
+    /// identity are unchanged unless this builder is called.
+    pub fn with_client_identity(mut self, identity: ClientIdentity) -> Self {
+        self.client_identity = Some(identity);
+        self
+    }
+
+    /// Store an optional identity used by this manager's handshakes and OAuth
+    /// flows. `None` leaves the manager's existing default behavior unchanged.
+    pub fn with_optional_client_identity(mut self, identity: Option<ClientIdentity>) -> Self {
+        self.client_identity = identity;
+        self
+    }
+
+    /// Alias for [`McpManager::with_client_identity`].
+    pub fn with_identity(self, identity: ClientIdentity) -> Self {
+        self.with_client_identity(identity)
     }
 
     /// Inject the "open this URL in the OS" seam (T5/S3, edge E6).
@@ -175,6 +205,18 @@ impl McpManager {
     pub(crate) fn with_auth_file(mut self, auth_file: PathBuf) -> Self {
         self.auth_file = auth_file;
         self
+    }
+
+    /// The identity this manager presents. `None` means the manager uses its
+    /// existing default identity when connecting or authenticating.
+    pub fn client_identity(&self) -> Option<&ClientIdentity> {
+        self.client_identity.as_ref()
+    }
+
+    /// Update the identity without replacing the manager or its connected
+    /// clients. The Worker start path calls this before any server connects.
+    pub fn set_client_identity(&mut self, identity: Option<ClientIdentity>) {
+        self.client_identity = identity;
     }
 
     /// A server's current state (`None` = no such server). For callers that must
@@ -255,10 +297,25 @@ impl McpManager {
             return Ok(()); // already connected (a raced second caller lands here).
         }
         *entry.state.lock().unwrap_or_else(|p| p.into_inner()) = McpState::Connecting;
-        let client = match &entry.def {
-            ServerDef::Stdio(def) => {
-                Client::Stdio(StdioClient::connect(def, &self.project_cwd, timeout, cancel).await?)
+        let default_identity;
+        let identity = match &self.client_identity {
+            Some(identity) => identity,
+            None => {
+                default_identity = super::identity::default_client_identity();
+                &default_identity
             }
+        };
+        let client = match &entry.def {
+            ServerDef::Stdio(def) => Client::Stdio(
+                StdioClient::connect_with_identity(
+                    def,
+                    &self.project_cwd,
+                    timeout,
+                    cancel,
+                    identity,
+                )
+                .await?,
+            ),
             ServerDef::Http(def) => {
                 // An OAuth server: a `TokenProvider` (the stored token, if
                 // any; `None` → a 401 → `NeedsAuth`).
@@ -276,7 +333,11 @@ impl McpManager {
                     Some((provider, refresher)) => (Some(provider), Some(refresher)),
                     None => (None, None),
                 };
-                let mut http = match HttpClient::connect(def, timeout, cancel, get_token).await {
+                let mut http = match HttpClient::connect_with_identity(
+                    def, timeout, cancel, get_token, identity,
+                )
+                .await
+                {
                     Ok(c) => c,
                     Err(e) if e == "needs-auth" => {
                         *entry.state.lock().unwrap_or_else(|p| p.into_inner()) =
@@ -434,10 +495,23 @@ impl McpManager {
             let open_browser: Box<dyn Fn(&str) + Send + Sync> = Box::new(move |url: &str| {
                 let _ = open_requester.open(url);
             });
-            let stored =
-                oauth::authenticate(def, auth_server_url.as_deref(), cancel, &open_browser)
+            let stored = match &self.client_identity {
+                Some(identity) => {
+                    oauth::authenticate_with_identity(
+                        def,
+                        auth_server_url.as_deref(),
+                        cancel,
+                        &open_browser,
+                        identity,
+                    )
                     .await
-                    .map_err(|e| format!("{name}: {e}"))?;
+                }
+                None => {
+                    oauth::authenticate(def, auth_server_url.as_deref(), cancel, &open_browser)
+                        .await
+                }
+            }
+            .map_err(|e| format!("{name}: {e}"))?;
             // Store the credentials (so a subsequent `connect` / `call` uses
             // the token). Merged into the file as it is on disk NOW — the flow
             // above took a browser round trip, and anything another writer
@@ -510,7 +584,7 @@ impl McpManager {
 /// `stored` entry captured at connect time: a `refresh` in another Worker (or
 /// the Settings page's `auth`) may have rotated the refresh token since, and
 /// spending a consumed one is what lands a server in `NeedsAuth` for no reason.
-async fn usable_token_seams(
+pub(crate) async fn usable_token_seams(
     server_name: &str,
     auth_file: &Path,
 ) -> Option<(TokenProvider, TokenRefresher)> {
@@ -679,97 +753,6 @@ fn refresh_failure_note(
              went away before it finished, so nothing was persisted"
         )),
     }
-}
-
-/// A one-shot test of a server definition (the Settings page's Test
-/// action, ADR 0019): build a FRESH client (bypassing the manager's
-/// entries — the manager is per-session, the Settings page is not),
-/// `tools/list` (bounded by `timeout`), drop the client (a stdio child is
-/// `kill_on_drop`). `Ok` = the tool count; `Err` = the error text (a
-/// `needs-auth` / a network failure) surfaced verbatim.
-pub async fn test_server(
-    server_name: Option<&str>,
-    def: &ServerDef,
-    project_cwd: &Path,
-    timeout: Duration,
-) -> Result<usize, String> {
-    let cancel = CancellationToken::new();
-    let tools = match def {
-        ServerDef::Stdio(def) => {
-            let client = StdioClient::connect(def, project_cwd, timeout, &cancel).await?;
-            let tools = client.list_tools(timeout, &cancel).await?;
-            drop(client); // kill the child.
-            tools
-        }
-        ServerDef::Http(def) => {
-            // An OAuth server: the stored token for this server, if any
-            // (refreshed first when expired — the same seam the manager uses;
-            // `test_server` is a free function with no manager, so the real
-            // credentials path is correct here).
-            let seams = match (server_name, &def.auth) {
-                (Some(n), AuthSpec::OAuth { .. }) => {
-                    usable_token_seams(n, &oauth::auth_file_path()).await
-                }
-                _ => None,
-            };
-            let (get_token, refresher) = match seams {
-                Some((p, r)) => (Some(p), Some(r)),
-                None => (None, None),
-            };
-            let mut http = HttpClient::connect(def, timeout, &cancel, get_token).await?;
-            if let Some(refresher) = refresher {
-                http.with_token_refresher(refresher);
-            }
-            let client = http;
-            let tools = client.list_tools(&cancel).await?;
-            drop(client);
-            tools
-        }
-    };
-    Ok(tools.len())
-}
-
-/// Run the interactive OAuth flow for a server from outside an agent session
-/// (e.g. from the Settings UI). Stores the resulting token in `mcp-auth.json`.
-///
-/// (T5/S3, E6) `open_requester` is now a parameter. This free function has no
-/// manager to hold the seam, and its one production caller is the desktop's
-/// `commands::settings::auth_mcp_server` — which passes the same
-/// `crate::open::open` impl the manager gets. Passing it in (rather than leaving
-/// a hard-coded opener here) is what keeps the crate `tauri`-free; desktop →
-/// crate is the allowed direction.
-pub async fn authenticate_server(
-    server_name: &str,
-    def: &ServerDef,
-    open_requester: &dyn crate::OpenRequester,
-) -> Result<String, String> {
-    let ServerDef::Http(http_def) = def else {
-        return Err(format!("{server_name} is not an HTTP server (no OAuth)"));
-    };
-    if !matches!(http_def.auth, AuthSpec::OAuth { .. }) {
-        return Err(format!("{server_name} is not an OAuth server"));
-    }
-    let auth_server_url = match &http_def.auth {
-        AuthSpec::OAuth {
-            authorization_server_url,
-            ..
-        } => authorization_server_url.clone(),
-        _ => None,
-    };
-    let cancel = CancellationToken::new();
-    let open_browser: Box<dyn Fn(&str) + Send + Sync> = Box::new(|url: &str| {
-        // Fire-and-forget, exactly as the pre-seam `production_open_browser`
-        // was (`let _ = crate::open::open(url, None)`).
-        let _ = open_requester.open(url);
-    });
-    let stored = oauth::authenticate(http_def, auth_server_url.as_deref(), &cancel, &open_browser)
-        .await
-        .map_err(|e| format!("{server_name}: {e}"))?;
-    // Merged into the live file (see `oauth::store_credentials`) — the flow
-    // above just spent a browser round trip, and a Worker's token refresh may
-    // have written other entries in that window.
-    oauth::store_credentials(&oauth::auth_file_path(), server_name, stored)?;
-    Ok(format!("{server_name}: authenticated"))
 }
 
 #[cfg(test)]

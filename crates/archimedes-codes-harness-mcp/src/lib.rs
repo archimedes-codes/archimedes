@@ -9,9 +9,13 @@ pub mod config;
 #[doc(hidden)]
 pub mod fixtures;
 pub mod http;
+mod http_support;
+mod identity;
 pub mod manager;
 pub mod oauth;
+mod oauth_flow;
 mod oauth_negotiate;
+mod oneshot;
 pub mod rpc;
 pub mod stdio;
 pub mod tool;

@@ -4479,3 +4479,30 @@ async fn the_refusal_predicate_is_the_required_key_and_the_error_together() {
         "and the model still reads `cancelled`, not a missing-parameter sentence"
     );
 }
+
+#[test]
+fn client_identity_survives_the_desktop_config_manager_rebuild() {
+    let (events_tx, _events_rx) = mpsc::unbounded_channel();
+    let (_space, mut loop_) = build_loop(
+        Box::new(ScriptedProvider::new(Vec::new()).0),
+        events_tx,
+        Arc::new(StdMutex::new(CancellationToken::new())),
+        watch::channel(0u64).0,
+        RetryPolicy::new_with(5, Duration::from_millis(1)),
+    );
+    let identity = archimedes_codes_harness_core::ClientIdentity {
+        name: "fulcrum".to_string(),
+        version: "test".to_string(),
+    };
+    loop_.set_client_identity(Some(identity.clone()));
+    assert_eq!(loop_.mcp.client_identity(), Some(&identity));
+
+    loop_.set_desktop_config(
+        None,
+        None,
+        None,
+        Vec::new(),
+        HashMap::from([("server".to_string(), json!({"command": "true"}))]),
+    );
+    assert_eq!(loop_.mcp.client_identity(), Some(&identity));
+}

@@ -51,7 +51,7 @@ stands without it, and returns when a new name ships.)
 
 There are two version numbers in this repo and they **must not be compared**:
 
-- **the engine's line** — `0.12.12` today — carried by all seven
+- **the engine's line** — `0.12.13` today — carried by all seven
   `crates/archimedes-codes-harness*/Cargo.toml` manifests, and the number that
   goes to crates.io;
 - **the app's line** — `0.21.0` today — carried by `package.json`,
@@ -74,7 +74,7 @@ decision recorded in its own source:
 
 So a passing `check-versions.sh` printing `versions match: 0.21.0` is telling you
 the **app's** line is consistent. The engine's version is printed separately by
-the preflight as `engine version: 0.12.12 (the app's 0.21.x line is unrelated and
+the preflight as `engine version: 0.12.13 (the app's 0.21.x line is unrelated and
 is not compared)`. Both numbers being present and different is correct.
 
 It also **enumerates members from the root manifest** rather than a hardcoded
@@ -105,7 +105,7 @@ single copy of the order. Today:
 `version` and `path`:
 
 ```toml
-archimedes-codes-harness-core = { version = "0.12.12", path = "../archimedes-codes-harness-core" }
+archimedes-codes-harness-core = { version = "0.12.13", path = "../archimedes-codes-harness-core" }
 ```
 
 In-tree, cargo resolves by `path`. But a **consumer** resolving the published

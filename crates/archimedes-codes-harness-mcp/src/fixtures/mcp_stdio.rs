@@ -26,6 +26,10 @@
 //! unlabelled fixture — that is the no-regression rule the existing
 //! `--tools=` seam tests depend on.
 //!
+//! `--record-client-info=<path>` optionally writes the initialize
+//! `clientInfo` object to a JSON file. It is a test-only observation seam; with
+//! the flag absent the fixture's wire behavior is unchanged.
+//!
 //! Two extra `tools/call` tools exist ALWAYS (dispatchable regardless of
 //! `--tools=`, and deliberately NOT advertised by `tools/list` — the canned
 //! three-tool advertisement is what the existing tests count):
@@ -45,6 +49,7 @@
 //! alone decides the outcome. No sleeps, no timers, no response counting.
 
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
 
 use serde_json::json;
 
@@ -58,6 +63,13 @@ fn label(args: &[String]) -> Option<String> {
     args.iter()
         .find_map(|a| a.strip_prefix("--name="))
         .map(str::to_string)
+}
+
+/// The optional clientInfo recording path (`--record-client-info=<path>`).
+fn client_info_record_path(args: &[String]) -> Option<PathBuf> {
+    args.iter()
+        .find_map(|argument| argument.strip_prefix("--record-client-info="))
+        .map(PathBuf::from)
 }
 
 /// The `initialize` result: the canned bytes unlabelled (byte-identical), or
@@ -213,6 +225,7 @@ pub fn mcp_stdio_main() {
     let label = label(&args);
     let tools_list_result = tools_list_result(&args);
     let init_result = init_result(label.as_deref());
+    let client_info_record_path = client_info_record_path(&args);
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
     // The hold/release pairing (ONE outstanding of each — the tests issue a
@@ -236,6 +249,13 @@ pub fn mcp_stdio_main() {
         };
         match method {
             "initialize" => {
+                if let Some(path) = &client_info_record_path {
+                    if let Some(info) = v["params"]["clientInfo"].as_object() {
+                        if let Ok(contents) = serde_json::to_string(info) {
+                            let _ = std::fs::write(path, contents);
+                        }
+                    }
+                }
                 if let Some(id) = id {
                     let _ = writeln!(
                         stdout,

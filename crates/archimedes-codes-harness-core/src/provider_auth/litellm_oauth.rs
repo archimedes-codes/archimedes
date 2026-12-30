@@ -30,18 +30,19 @@
 //! 4. The loopback callback is the SHARED `agent::mcp::callback` server, fixed
 //!    in place (constant-time `state`, additive `bind_with`).
 
-use std::path::Path;
 use std::time::Duration;
 
 use base64::Engine as _;
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
-use tokio_util::sync::CancellationToken;
 
 use super::cli_sso;
-use super::store::{self, OAuthCredential, ProviderCredential};
-use crate::oauth_callback::CallbackServer;
+use super::store::{self, OAuthCredential};
+use crate::client_identity::ClientIdentity;
+
+mod login;
+pub use login::{login, login_with_identity};
 
 /// The interactive login's wire steps (T8 renders each variant; issue #126).
 ///
@@ -312,9 +313,9 @@ struct Credentials {
 /// DUPLICATED from `mcp::oauth::register_client`, NOT parameterized — that file
 /// is not owned and its `client_secret_basic` constant is load-bearing for MCP).
 /// The ONE delta is `token_endpoint_auth_method: "none"`.
-fn dcr_body(redirect_uri: &str) -> serde_json::Value {
+fn dcr_body(redirect_uri: &str, identity: &ClientIdentity) -> serde_json::Value {
     serde_json::json!({
-        "client_name": "archimedes",
+        "client_name": identity.name,
         "redirect_uris": [redirect_uri],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
@@ -330,6 +331,7 @@ fn dcr_body(redirect_uri: &str) -> serde_json::Value {
 async fn register_public_client(
     metadata: &CliAuthMetadata,
     redirect_uri: &str,
+    identity: &ClientIdentity,
     client: &reqwest::Client,
 ) -> Result<Credentials, String> {
     let reg_endpoint = metadata
@@ -338,7 +340,7 @@ async fn register_public_client(
         .ok_or("the discovery document advertises no registration endpoint (DCR unsupported)")?;
     let resp = client
         .post(reg_endpoint)
-        .json(&dcr_body(redirect_uri))
+        .json(&dcr_body(redirect_uri, identity))
         .send()
         .await
         .map_err(|e| format!("the registration request failed: {e}"))?;
@@ -580,92 +582,6 @@ pub async fn refresh_pkce(
         expires_at,
         ..cred.clone()
     })
-}
-
-/// The T5 login entry: PKCE DCR first; on a discovery 404 (or a device-flow
-/// start 404/405 handled by the caller's paste path) or a DCR 404/405 →
-/// `cli_sso::start_device_flow`. An INVALID discovery document is an `Err`,
-/// never a silent downgrade (plan §4a step 1).
-///
-/// - `store_path` is T1's `store::auth_file_path()` in production (ruling R3:
-///   `dirs::data_dir()/archimedes/provider-auth.json`, BESIDE `mcp-auth.json` —
-///   never `config_dir`), and a scratch path in tests (the injection shape the
-///   `mcp::manager` tests use for `mcp-auth.json`).
-/// - `open_browser` is the ADR 0051 seam (production = `crate::open::open(url,
-///   None)`; tests = a closure that `reqwest::get`s the authorize URL so the mock
-///   proxy's 302 lands on the bound callback — MCP's proven pattern, so NO test
-///   ever launches a real browser).
-///
-/// `code_verifier` NEVER leaves the process: it is held in this stack frame,
-/// sent only to `token_endpoint` over the mock/real HTTPS client, and never
-/// written to the store (only the exchanged token pair is persisted, via the
-/// existing atomic 0600 `store::store_credential`).
-pub async fn login(
-    provider_id: &str,
-    base_url: &str,
-    store_path: &Path,
-    open_browser: &(dyn Fn(&str) + Send + Sync),
-    cancel: &CancellationToken,
-) -> Result<ProviderLoginStep, String> {
-    // The fetched base is the user's `base_url` with any trailing slash trimmed
-    // (the discovery path is appended verbatim), and the RFC 8707 / store
-    // `base_url` is the same trimmed value.
-    let base = base_url.trim_end_matches('/');
-    let client = auth_client()?;
-    let meta = match discover(base, &client).await? {
-        Some(meta) => meta,
-        // Discovery 404 → the legacy CLI SSO device flow (the tier the issue
-        // names). A device-flow start that 404s/405s is the caller's cue to fall
-        // to the pasted-token command (T8 surfaces that choice).
-        None => return start_device_step(base, &client).await,
-    };
-    let server = CallbackServer::bind_with(0, "/callback")
-        .await
-        .map_err(|e| format!("could not bind the OAuth callback listener: {e}"))?;
-    let redirect_uri = server.redirect_uri().to_string();
-    let creds = match register_public_client(&meta, &redirect_uri, &client).await {
-        Ok(creds) => creds,
-        // A proxy that serves discovery WITHOUT registration (the DCR endpoint
-        // 404s/405s, or is simply absent) → the device flow, per the dispatch's
-        // "degrades correctly when DCR 404s". Any other registration failure is
-        // surfaced — a 500 from the registration endpoint is a real problem, not
-        // a missing feature.
-        Err(e) => {
-            if registration_unavailable(&e) {
-                return start_device_step(base, &client).await;
-            }
-            return Err(e);
-        }
-    };
-    let (verifier, challenge) = pkce();
-    let state = random_state();
-    let url = authorize_url(
-        &meta.authorization_endpoint,
-        &creds.client_id,
-        &redirect_uri,
-        &state,
-        &challenge,
-        meta.resource.as_deref(),
-    );
-    // Fire-and-forget: a failure to launch the browser is NOT fatal — the URL is
-    // reported so the user can open it by hand (MCP's manual-URL precedent).
-    open_browser(&url);
-    let callback = server
-        .wait(&state, CALLBACK_TIMEOUT, cancel)
-        .await
-        .map_err(|e| format!("{e} (authorization URL: {url})"))?;
-    let cred = exchange_code(
-        &meta,
-        &creds,
-        &callback.code,
-        &verifier,
-        &redirect_uri,
-        &client,
-        base,
-    )
-    .await?;
-    store::store_credential(store_path, provider_id, ProviderCredential::OAuth(cred))?;
-    Ok(ProviderLoginStep::Authenticated)
 }
 
 /// Did the registration failure mean "this proxy has no DCR" (fall back), as
@@ -930,7 +846,10 @@ mod tests {
         // for a reason — MCP is a CONFIDENTIAL client). A public client must
         // register with `"none"` or the token endpoint will demand a secret this
         // flow never holds.
-        let body = dcr_body("http://127.0.0.1:34123/callback");
+        let body = dcr_body(
+            "http://127.0.0.1:34123/callback",
+            &ClientIdentity::default(),
+        );
         assert_eq!(body["token_endpoint_auth_method"], "none");
         assert_eq!(body["client_name"], "archimedes");
         assert_eq!(body["redirect_uris"][0], "http://127.0.0.1:34123/callback");
@@ -942,6 +861,19 @@ mod tests {
             body.get("client_secret").is_none(),
             "the registration body carries no secret"
         );
+    }
+
+    #[test]
+    fn dcr_body_uses_the_injected_identity_name() {
+        let identity = ClientIdentity {
+            name: "archimedes-worker".to_string(),
+            version: "2.0.0".to_string(),
+        };
+        let body = dcr_body("http://127.0.0.1:34123/callback", &identity);
+
+        assert_eq!(body["client_name"], "archimedes-worker");
+        assert_eq!(body["token_endpoint_auth_method"], "none");
+        assert_eq!(body["redirect_uris"][0], "http://127.0.0.1:34123/callback");
     }
 
     #[test]

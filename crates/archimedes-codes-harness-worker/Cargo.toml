@@ -1,6 +1,6 @@
 [package]
 name = "archimedes-codes-harness-worker"
-version = "0.12.12"
+version = "0.12.13"
 edition = "2021"
 description = "Out-of-process stdio JSONL Worker runtime, Supervisor manager, subagent orchestration, and full desktop AgentLoop for the Archimedes Codes agent harness (desktop only)"
 license = "MIT"
@@ -21,11 +21,11 @@ path = "src/bin/fake_worker_core.rs"
 required-features = ["test-doubles"]
 
 [dependencies]
-archimedes-codes-harness-core = { version = "0.12.12", path = "../archimedes-codes-harness-core" }
-archimedes-codes-harness-web = { version = "0.12.12", path = "../archimedes-codes-harness-web" }
-archimedes-codes-harness-coding = { version = "0.12.12", path = "../archimedes-codes-harness-coding" }
-archimedes-codes-harness-mcp = { version = "0.12.12", path = "../archimedes-codes-harness-mcp" }
-archimedes-codes-harness-codemode = { version = "0.12.12", path = "../archimedes-codes-harness-codemode" }
+archimedes-codes-harness-core = { version = "0.12.13", path = "../archimedes-codes-harness-core" }
+archimedes-codes-harness-web = { version = "0.12.13", path = "../archimedes-codes-harness-web" }
+archimedes-codes-harness-coding = { version = "0.12.13", path = "../archimedes-codes-harness-coding" }
+archimedes-codes-harness-mcp = { version = "0.12.13", path = "../archimedes-codes-harness-mcp" }
+archimedes-codes-harness-codemode = { version = "0.12.13", path = "../archimedes-codes-harness-codemode" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
@@ -49,8 +49,8 @@ async-trait = "0.1"
 libc = "0.2"
 
 [dev-dependencies]
-archimedes-codes-harness-core = { version = "0.12.12", path = "../archimedes-codes-harness-core", features = ["test-support"] }
-archimedes-codes-harness-coding = { version = "0.12.12", path = "../archimedes-codes-harness-coding", features = ["test-support"] }
+archimedes-codes-harness-core = { version = "0.12.13", path = "../archimedes-codes-harness-core", features = ["test-support"] }
+archimedes-codes-harness-coding = { version = "0.12.13", path = "../archimedes-codes-harness-coding", features = ["test-support"] }
 tempfile = "3"
 wiremock = "0.6"
 tokio = { version = "1", features = [

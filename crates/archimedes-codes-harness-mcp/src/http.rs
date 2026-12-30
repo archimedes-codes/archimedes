@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::types::{extract_tool_call_result, AuthSpec, HttpDef, ToolCallResult, ToolInfo};
+use archimedes_codes_harness_core::ClientIdentity;
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
@@ -116,11 +117,7 @@ pub struct HttpClient {
 /// on the body — a stalled server ERRORS `Retryable`-style, a healthy slow
 /// stream that dribbles bytes keeps flowing).
 fn build_client(read_timeout: Duration) -> reqwest::Client {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
-        .read_timeout(read_timeout)
-        .build()
-        .expect("the reqwest client builds")
+    super::http_support::build_client(read_timeout)
 }
 
 impl HttpClient {
@@ -134,6 +131,19 @@ impl HttpClient {
         timeout: Duration,
         cancel: &CancellationToken,
         get_token: Option<TokenProvider>,
+    ) -> Result<Self, String> {
+        let identity = super::identity::default_client_identity();
+        Self::connect_with_identity(def, timeout, cancel, get_token, &identity).await
+    }
+
+    /// [`HttpClient::connect`] with the identity sent in the MCP
+    /// `initialize.clientInfo` handshake.
+    pub async fn connect_with_identity(
+        def: &HttpDef,
+        timeout: Duration,
+        cancel: &CancellationToken,
+        get_token: Option<TokenProvider>,
+        identity: &ClientIdentity,
     ) -> Result<Self, String> {
         // The static `Authorization` header: a `Bearer` token (literal or
         // env-resolved — a missing / empty env var is a connect error);
@@ -178,7 +188,7 @@ impl HttpClient {
             json!({
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": {},
-                "clientInfo": { "name": "archimedes", "version": env!("CARGO_PKG_VERSION") },
+                "clientInfo": super::identity::client_info(identity),
             }),
             cancel,
         )
@@ -481,19 +491,7 @@ impl HttpClient {
     /// `Authorization: ` is not a credential, and sending one is worse than
     /// sending nothing because it reads as an attempted authentication.
     fn authorization_value(auth: &Option<String>) -> Option<String> {
-        let token = auth.as_deref()?;
-        if token.trim().is_empty() {
-            return None;
-        }
-        let has_scheme = token
-            .split_whitespace()
-            .next()
-            .is_some_and(|first| first.eq_ignore_ascii_case("bearer"));
-        if has_scheme {
-            Some(token.to_string())
-        } else {
-            Some(format!("Bearer {token}"))
-        }
+        super::http_support::authorization_value(auth)
     }
 
     /// A notification (NO `id` — no response expected; best-effort).

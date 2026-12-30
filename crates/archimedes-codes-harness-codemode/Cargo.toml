@@ -1,6 +1,6 @@
 [package]
 name = "archimedes-codes-harness-codemode"
-version = "0.12.12"
+version = "0.12.13"
 edition = "2021"
 description = "Embedded QuickJS codemode sandbox and decoupled bridge for the Archimedes Codes agent harness (desktop only)"
 license = "MIT"
@@ -9,7 +9,7 @@ keywords = ["ai", "agent", "harness", "quickjs", "sandbox"]
 categories = ["artificial-intelligence", "asynchronous"]
 
 [dependencies]
-archimedes-codes-harness-core = { version = "0.12.12", path = "../archimedes-codes-harness-core" }
+archimedes-codes-harness-core = { version = "0.12.13", path = "../archimedes-codes-harness-core" }
 # FEATURES ARE LOAD-BEARING AND MUST STAY EXACTLY `futures` + `parallel`, with
 # `rust-alloc` / `allocator` OFF: `set_memory_limit` is documented as a no-op
 # under a custom allocator (rquickjs-core-0.14.0/src/runtime/async.rs:204-210),
