@@ -7,12 +7,14 @@ use std::sync::Arc;
 use crate::agent::events::EventSink;
 use crate::agent::harness::ModelCatalog;
 use crate::agent::persist::TranscriptPersister;
+use crate::agent::subagent::SubagentOutcome;
 use crate::agent::worker::client::WorkerInboundEvent;
 use crate::agent::worker::manager::{
-    WorkerFactory, WorkerHooks, WorkerManager, DEFAULT_SUBAGENT_DEAD_BOUND,
+    ExternalSubagentRequest, WorkerFactory, WorkerHooks, WorkerManager, DEFAULT_SUBAGENT_DEAD_BOUND,
 };
 use crate::storage::Db;
 
+use super::external::SessionAcpSubagentBridge;
 use super::SessionManager;
 
 /// `WorkerHooks` implementation bridging `WorkerManager` callbacks
@@ -47,6 +49,14 @@ impl WorkerHooks for SessionWorkerHooks {
         if let Some(sm) = self.manager.upgrade() {
             sm.register_child_cwd(session_id, cwd);
         }
+    }
+
+    fn try_dispatch_external_subagent(
+        &self,
+        req: ExternalSubagentRequest,
+    ) -> Option<tokio::sync::oneshot::Receiver<SubagentOutcome>> {
+        let sm = self.manager.upgrade()?;
+        sm.try_dispatch_external_subagent(req)
     }
 }
 
@@ -256,6 +266,8 @@ impl SessionManagerBuilder {
             }
 
             let _ = sm.worker_manager.set(wm.clone());
+            sm.acp_manager
+                .set_subagent_bridge(Arc::new(SessionAcpSubagentBridge::new(weak_sm.clone())));
             if let Some(m) = sm.subagent_manager.get() {
                 m.set_dispatcher(wm.clone());
             }

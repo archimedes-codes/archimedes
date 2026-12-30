@@ -10,6 +10,7 @@ use crate::agent::events::EventSink;
 use crate::storage::Db;
 
 use super::client::AcpClient;
+use super::elicitation::drain_elicitations;
 use super::manager::{
     acp_err_to_session, drain_permissions, unregister_mcp_token, AcpSessionManager,
     AcpSessionSnapshot, AcpSpawnSpec, AcpStartedSession, GatedEventSink, LiveAcpSession,
@@ -110,6 +111,42 @@ impl AcpSessionManager {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn start_subagent_session(
+        &self,
+        session_id: &str,
+        identity_cwd: &Path,
+        execution_cwd: &Path,
+        spec: &AcpSpawnSpec,
+        initial_model_id: &str,
+        initial_thought_level: Option<&str>,
+        enabled_tools: &[String],
+        sink: Arc<dyn EventSink>,
+        db: Option<Arc<Db>>,
+    ) -> Result<AcpStartedSession, SessionError> {
+        let guard = self.transition_guard(session_id);
+        let _transition = guard.lock().await;
+        let prepared = self
+            .prepare_session_inner(
+                session_id,
+                identity_cwd,
+                execution_cwd,
+                spec,
+                initial_model_id,
+                initial_thought_level,
+                None,
+                true,
+                true,
+                enabled_tools,
+                sink,
+                db,
+            )
+            .await?;
+        let started = prepared.started.clone();
+        self.install_prepared(session_id, prepared);
+        Ok(started)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn prepare_session(
         &self,
         session_id: &str,
@@ -132,6 +169,7 @@ impl AcpSessionManager {
             initial_thought_level,
             resume_external_id,
             true,
+            false,
             enabled_tools,
             sink,
             db,
@@ -150,6 +188,7 @@ impl AcpSessionManager {
         initial_thought_level: Option<&str>,
         resume_external_id: Option<&str>,
         recreate_on_load_failure: bool,
+        is_subagent: bool,
         enabled_tools: &[String],
         sink: Arc<dyn EventSink>,
         db: Option<Arc<Db>>,
@@ -197,12 +236,20 @@ impl AcpSessionManager {
                                 inner: Arc::clone(&sink),
                                 closed: Arc::clone(&expected_close),
                             });
+                            let subagent_bridge = if is_subagent {
+                                None
+                            } else {
+                                self.subagent_bridge.get().cloned()
+                            };
                             let (token, server) = bridge.register(RegisteredAcpSession {
                                 session_id: session_id.to_string(),
                                 identity_cwd: identity_cwd.to_path_buf(),
+                                execution_cwd: execution_cwd.to_path_buf(),
                                 db: Arc::clone(db_ref),
                                 enabled_tools: enabled_tools.to_vec(),
                                 sink: Some(mcp_sink),
+                                is_subagent,
+                                subagent_bridge,
                             });
                             *mcp_token_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(token);
                             mcp_servers.push(server);
@@ -295,6 +342,7 @@ impl AcpSessionManager {
             Ok(Err(error)) => {
                 expected_close.store(true, Ordering::SeqCst);
                 drain_permissions(&self.pending_permissions, session_id, instance_id);
+                drain_elicitations(&self.pending_elicitations, session_id, instance_id);
                 unregister_mcp_token(&self.mcp_bridge, &mcp_token_slot);
                 client.close_and_kill(None).await;
                 return Err(error);
@@ -302,6 +350,7 @@ impl AcpSessionManager {
             Err(_) => {
                 expected_close.store(true, Ordering::SeqCst);
                 drain_permissions(&self.pending_permissions, session_id, instance_id);
+                drain_elicitations(&self.pending_elicitations, session_id, instance_id);
                 unregister_mcp_token(&self.mcp_bridge, &mcp_token_slot);
                 client.close_and_kill(None).await;
                 return Err(SessionError::Io(format!(
@@ -385,7 +434,9 @@ impl AcpSessionManager {
                 error: "cannot restart a closing or active ACP session".to_string(),
             });
         }
-        if self.has_pending_permission(&request.session_id, instance_id) {
+        if self.has_pending_permission(&request.session_id, instance_id)
+            || self.has_pending_elicitation(&request.session_id, instance_id)
+        {
             return Err(SessionError::Command {
                 error: "cannot restart ACP session with a pending permission".to_string(),
             });
@@ -409,6 +460,7 @@ impl AcpSessionManager {
                 &request.initial_model_id,
                 request.initial_thought_level.as_deref(),
                 request.resume_external_id.as_deref(),
+                false,
                 false,
                 &request.enabled_tools,
                 Arc::clone(&old.sink),
@@ -577,6 +629,7 @@ impl AcpSessionManager {
         prepared.expected_close.store(true, Ordering::SeqCst);
         unregister_mcp_token(&self.mcp_bridge, &prepared.mcp_token);
         drain_permissions(&self.pending_permissions, session_id, prepared.instance_id);
+        drain_elicitations(&self.pending_elicitations, session_id, prepared.instance_id);
         prepared.client.close_and_kill(None).await;
     }
 
@@ -593,6 +646,7 @@ impl AcpSessionManager {
             &request.initial_model_id,
             request.initial_thought_level.as_deref(),
             Some(old.external_session_id.as_str()),
+            false,
             false,
             &request.enabled_tools,
             Arc::clone(&old.sink),
