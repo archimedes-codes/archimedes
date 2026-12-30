@@ -53,9 +53,9 @@ pub use archimedes_codes_harness::worker::{
     client, core, dispatch, manager, protocol, sink, store,
 };
 pub use archimedes_codes_harness::worker::{
-    decode_inbound, decode_outbound, encode_inbound, Inbound, IpcStore, Outbound, WorkerCore,
-    WorkerError, WorkerErrorKind, WorkerFactory, WorkerHandle, WorkerHooks, WorkerInboundEvent,
-    WorkerManager, DEFAULT_SUBAGENT_DEAD_BOUND,
+    decode_inbound, decode_outbound, encode_inbound, ExternalSubagentRequest, Inbound, IpcStore,
+    Outbound, WorkerCore, WorkerError, WorkerErrorKind, WorkerFactory, WorkerHandle, WorkerHooks,
+    WorkerInboundEvent, WorkerManager, DEFAULT_SUBAGENT_DEAD_BOUND,
 };
 // The five S4 wire DATA types this file used to re-export through `protocol`
 // (which re-exports them from `archimedes_codes_harness::worker_types`); the names must stay

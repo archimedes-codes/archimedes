@@ -11,9 +11,12 @@
 //! un-spoofable session identity for `mark_done`.
 
 mod http;
+mod subagents;
 
 #[cfg(test)]
 mod tests;
+
+pub use subagents::AcpSubagentBridge;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -46,11 +49,19 @@ pub struct RegisteredAcpSession {
     pub session_id: String,
     /// Space identity used only for MCP `space_path` defaults/descriptions.
     pub identity_cwd: PathBuf,
+    /// Accepted execution directory for subagent dispatches.
+    pub execution_cwd: PathBuf,
     pub db: Arc<Db>,
     pub enabled_tools: Vec<String>,
     /// Optional event sink used to forward `mark_done`'s `advanceAdvice` on the
     /// existing `session-update` event (ADR 0134).
     pub sink: Option<Arc<dyn EventSink>>,
+    /// Whether this ACP session is itself a subagent (blocks `mark_done` and
+    /// omits `subagent` / `list_agents` for recursion safety).
+    pub is_subagent: bool,
+    /// Non-subagent bridge exposing Archimedes' `list_agents` and `subagent`
+    /// delegation tools to external ACP parents.
+    pub subagent_bridge: Option<Arc<dyn AcpSubagentBridge>>,
 }
 
 /// Loopback Streamable HTTP MCP server shared by all live ACP sessions.
@@ -148,12 +159,15 @@ fn mint_bearer_token() -> String {
     out
 }
 
-fn is_tool_allowed(name: &str, enabled_tools: &[String]) -> bool {
+fn is_tool_allowed(name: &str, session: &RegisteredAcpSession) -> bool {
     if EXCLUDED_ACP_HOST_TOOLS.contains(&name) {
         return false;
     }
-    if !enabled_tools.is_empty() && !enabled_tools.iter().any(|t| t == name) {
+    if !session.enabled_tools.is_empty() && !session.enabled_tools.iter().any(|t| t == name) {
         return false;
+    }
+    if subagents::is_subagent_mcp_tool(name) {
+        return !session.is_subagent && session.subagent_bridge.is_some();
     }
     host_tool_specs().iter().any(|spec| spec.name == name)
 }
@@ -176,9 +190,9 @@ fn tool_has_space_path_param(name: &str) -> bool {
 /// still invoke board tools without guessing the workspace path.
 fn mcp_tools_for_session(session: &RegisteredAcpSession) -> Vec<Value> {
     let cwd_display = session.identity_cwd.to_string_lossy();
-    host_tool_specs()
+    let mut tools: Vec<Value> = host_tool_specs()
         .into_iter()
-        .filter(|spec| is_tool_allowed(&spec.name, &session.enabled_tools))
+        .filter(|spec| is_tool_allowed(&spec.name, session))
         .map(|spec| {
             let mut schema = spec.parameters;
             if let Some(obj) = schema.as_object_mut() {
@@ -217,7 +231,11 @@ fn mcp_tools_for_session(session: &RegisteredAcpSession) -> Vec<Value> {
                 "inputSchema": schema,
             })
         })
-        .collect()
+        .collect();
+    if !session.is_subagent && session.subagent_bridge.is_some() {
+        tools.extend(subagents::subagent_mcp_tools(&session.enabled_tools));
+    }
+    tools
 }
 
 // ── MCP JSON-RPC 2.0 dispatch ───────────────────────────────────────────────
@@ -302,7 +320,7 @@ async fn handle_tools_call(session: &RegisteredAcpSession, id: Value, params: Va
         });
     };
 
-    if !is_tool_allowed(name, &session.enabled_tools) {
+    if !is_tool_allowed(name, session) {
         return json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -321,6 +339,57 @@ async fn handle_tools_call(session: &RegisteredAcpSession, id: Value, params: Va
             });
         }
     };
+
+    if subagents::is_subagent_mcp_tool(name) {
+        let Some(bridge) = &session.subagent_bridge else {
+            return json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32602, "message": format!("Unknown or disabled tool: `{name}`") }
+            });
+        };
+        let outcome = match name {
+            "list_agents" => {
+                bridge
+                    .list_agents(
+                        &session.session_id,
+                        &session.identity_cwd,
+                        &session.enabled_tools,
+                    )
+                    .await
+            }
+            "subagent" => {
+                bridge
+                    .dispatch_subagent(
+                        &session.session_id,
+                        &session.identity_cwd,
+                        &session.execution_cwd,
+                        &session.enabled_tools,
+                        arguments,
+                    )
+                    .await
+            }
+            _ => unreachable!(),
+        };
+        return match outcome {
+            Ok(text) => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "content": [{ "type": "text", "text": text }],
+                    "isError": false
+                }
+            }),
+            Err(err_msg) => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "content": [{ "type": "text", "text": err_msg }],
+                    "isError": true
+                }
+            }),
+        };
+    }
 
     if tool_has_space_path_param(name) {
         if let Some(map) = arguments.as_object_mut() {
@@ -343,7 +412,15 @@ async fn handle_tools_call(session: &RegisteredAcpSession, id: Value, params: Va
         workspace_key: None,
     };
 
-    match run_with_ctx(&ctx, Some(&session.session_id), false, name, arguments).await {
+    match run_with_ctx(
+        &ctx,
+        Some(&session.session_id),
+        session.is_subagent,
+        name,
+        arguments,
+    )
+    .await
+    {
         Ok(result) => {
             if !result.is_error {
                 if let (Some(sink), Some(advice)) = (

@@ -19,6 +19,11 @@ use archimedes_codes_harness_core::events::RpcEvent;
 use archimedes_codes_harness_core::normalize::is_bookkeeping_message_id;
 use archimedes_codes_harness_core::types::mint_session_id;
 
+#[cfg(test)]
+use super::external_subagent::metrics_json;
+use super::external_subagent::{
+    emit_subagent_closed, preflight_failed, try_spawn_external_subagent,
+};
 use super::pump::start_pump;
 use super::registry::{reap_worker, ManagerState};
 
@@ -42,6 +47,7 @@ pub(crate) const PUMP_EXIT_GRACE: Duration = Duration::from_secs(1);
 /// in-process `dispatch_native`'s oneshot (the `SubagentSessionManager`
 /// re-plumb — ADR 0025 Task 5; there is no requesting Worker — the
 /// outcome resolves the oneshot directly).
+#[derive(Clone)]
 pub(crate) enum SubagentOutcomeSink {
     /// The requesting (main-session) Worker (the `SubagentResult` frame
     /// — the `IpcDispatcher` waiter resolves; a dropped waiter is a
@@ -757,6 +763,27 @@ pub(crate) fn dispatch_subagent(
     else {
         return;
     };
+    dispatch_subagent_with_env(
+        state,
+        dead_bound,
+        parent_session_id,
+        parent_env,
+        wire,
+        sink,
+        pre_minted,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dispatch_subagent_with_env(
+    state: Arc<ManagerState>,
+    dead_bound: Duration,
+    parent_session_id: String,
+    parent_env: StartEnv,
+    wire: SubagentDispatchWire,
+    sink: SubagentOutcomeSink,
+    pre_minted: Option<String>,
+) {
     // 1. The child `Model` (the `launch.model` override — a
     // trailing `:<level>` suffix is stripped FIRST — the REAL
     // `resolve_composed_model` splits `provider/id` only; the
@@ -908,6 +935,42 @@ pub(crate) fn dispatch_subagent(
     // The child's `cwd` (the persister's `ensure_session_row` — the
     // ephemeral `sessions` row; the `StoreFrame` carries no `cwd`).
     state.hooks.register_child_cwd(&child_id, &wire.parent_cwd);
+    let child_execution = wire
+        .parent_execution_cwd
+        .clone()
+        .or_else(|| parent_env.execution_cwd.clone())
+        .unwrap_or_else(|| parent_env.cwd.clone());
+    // 6. The `subagent-session-started` UI lifecycle event.
+    if let Some(sink) = state.hooks.sink_for(&parent_session_id) {
+        sink.emit(
+            "subagent-session-started",
+            json!({
+                "sessionId": child_id,
+                "parentSessionId": parent_session_id,
+                "agentName": wire.agent_name,
+                "nameResolution": wire.name_resolution,
+                "task": wire.task,
+                "model": ModelKey::from(&model).to_string(),
+                "thinkingLevel": thinking.as_deref(),
+                "enabledTools": child_tools,
+            }),
+        );
+    }
+    if try_spawn_external_subagent(
+        &state,
+        &child_id,
+        &parent_session_id,
+        &child_execution,
+        &model,
+        &thinking,
+        &system_prompt,
+        &child_tools,
+        dead_bound,
+        &wire,
+        &sink,
+    ) {
+        return;
+    }
     let env = StartEnv::from_parts(
         child_id.clone(),
         wire.parent_cwd.clone(),
@@ -921,119 +984,16 @@ pub(crate) fn dispatch_subagent(
         parent_env.config_dir.clone(),
         false,
         system_prompt,
-        // (issue #101) The per-agent ruleset rides the child's start envelope
-        // VERBATIM — the child Worker's `core.rs` applies it to the loop's gate
-        // (`set_permission`), which is the hop that makes a definition's
-        // `permission:` block ENFORCE rather than decorate. `wire.launch.permission`
-        // is the definition's declared block, carried through task05a's
-        // `LaunchConfig` (`Option<Box<…>>` — `as_deref` on the way out of the box;
-        // `clone()` on the `Box` clones the block, which is what we want here).
         wire.launch.permission.as_deref().cloned(),
     );
-    let child_execution = wire
-        .parent_execution_cwd
-        .clone()
-        .or_else(|| parent_env.execution_cwd.clone())
-        .unwrap_or_else(|| parent_env.cwd.clone());
     let env = env.with_execution_cwd(Some(child_execution));
-    // (Fulcrum T3) The child inherits the PARENT's five packaged desktop-config
-    // fields. THIS line is ADR 0023's live property on the child path: a
-    // `config-update` push refreshes the parent's stored env in the registry,
-    // and because the child's five are read off that live copy right here, the
-    // NEXT dispatch's child runs the edited policy / override layer — the same
-    // "a settings edit applies at the next dispatch, no restart" the per-dispatch
-    // `settings.json` read used to buy. `DesktopConfig::from_env` exists so a
-    // sixth packaged field cannot be silently forgotten in a hand-written copy.
     let env = env.with_desktop_config(DesktopConfig::from_env(&parent_env));
-    // The diagnostics directory, inherited the SAME way — the sixth packaged
-    // value, but NOT folded into `DesktopConfig`, whose doc is "the FIVE
-    // desktop-config fields the Worker used to read out of `settings.json`" and a
-    // diagnostics directory is not one of those (it never lived in that file).
-    //
-    // THE line that makes the child's diagnostics observable at all. The card's
-    // symptom — a tool call dropped, or a turn that settled without an answer —
-    // happens in CHILD Workers as much as in a main session's, and a child built
-    // without this would be armed with nothing: `from_parts` leaves the field
-    // `None`, and the child would inherit the very silence this field exists to
-    // close. Read off the parent's LIVE registry copy, exactly like the five above,
-    // so whatever the Supervisor put on the parent's envelope is what the child
-    // arms with — the Worker resolves no directory of its own at any depth.
-    // (Context-controls Task 4) The child also inherits the parent's app-data
-    // ROOT — NOT the parent's session directory; the child Worker joins
-    // `tool-results/<child-session-id>` onto it itself.
     let env = env
         .with_diagnostics_dir(parent_env.diagnostics_dir.clone())
         .with_app_data_dir(parent_env.app_data_dir.clone());
-    // (ADR 0102 / issue #183 F2) THE host-tool inheritance line, and the decision it
-    // records: **a child inherits the parent's HOST tools, and its `enabled_tools`
-    // still decides whether it may use them.**
-    //
-    // Why inherit, stated rather than left to a serde default:
-    //   * A host tool is an ordinary tool to a child — it is not a delegation route, so
-    //     the recursion guard that strips `subagent` / `list_agents` says nothing about
-    //     it, and a child that could not reach the board could not do the work its
-    //     parent dispatched it to do (the motivating `roadmap` case is a child-shaped
-    //     run: turn an approved backlog into N Tasks).
-    //   * NOT inheriting would be the surprising direction: the child's `enabled_tools`
-    //     is the parent's list minus the guard, so a name the parent could reach would
-    //     be named-but-unreachable in the child — and since the spec is what makes a
-    //     name reachable at all, the child would answer `unknown tool` for a name its
-    //     own advertised set was built from.
-    //   * Inheriting is SAFE by construction: the child's `enabled_tools`
-    //     (`Some(child_tools)`, computed above) filters the COMPOSED advertised set, so
-    //     a child narrowed by a frontmatter `tools:` list that does not name the host
-    //     verb never sees it. The gate is the narrowing; the envelope just makes the
-    //     name POSSIBLE.
-    //
-    // Deliberately NOT folded into `DesktopConfig::from_env` beside the five above:
-    // that bundle's doc is "the FIVE desktop-config fields the Worker used to read out
-    // of `settings.json`", and a host tool spec is not one of those. Like
-    // `diagnostics_dir` directly above, it is a sixth-plus value and it gets its own
-    // explicit line — which is also what makes it visible to a reader who is deciding
-    // whether a new envelope field is inherited.
-    //
-    // Read off the parent's LIVE registry copy, exactly like the five and the sixth:
-    // whatever the Supervisor put on the parent's envelope is what the child composes.
     let env = env.with_host_tools(parent_env.host_tools.clone());
     let env = env.with_client_identity(parent_env.client_identity.clone());
-    // 6. The `subagent-session-started` UI lifecycle event (the
-    // current driver's step 9 — the PARENT session's sink: the
-    // `model` in the COMPOSED `provider/id` form, the
-    // `thinkingLevel` the step-2 RESOLVED value, the
-    // `enabledTools` the child's resolved set, and the
-    // `nameResolution` the resolver's tri-state (issue #47) — the
-    // eight-key payload the subagent directory row and the sheet read.
-    if let Some(sink) = state.hooks.sink_for(&parent_session_id) {
-        sink.emit(
-            "subagent-session-started",
-            json!({
-                "sessionId": child_id,
-                "parentSessionId": parent_session_id,
-                // The label, TRIMMED by the time it reaches the wire —
-                // `harness::dispatch::dispatch_subagent` trims the `agentName`
-                // param BEFORE `resolve_launch`, so this field and
-                // `nameResolution` below describe the SAME string. Nothing here
-                // re-trims: the emitter normalising as well would be a second
-                // name selector for one label.
-                "agentName": wire.agent_name,
-                // (issue #47) The tri-state, verbatim off the wire — NOT
-                // re-derived here (a second `discover_agents` on
-                // `wire.parent_cwd` would be a second name selector, and two
-                // selectors is how the dispatch and the report drift).
-                "nameResolution": wire.name_resolution,
-                "task": wire.task,
-                "model": ModelKey::from(&model).to_string(),
-                "thinkingLevel": thinking.as_deref(),
-                "enabledTools": child_tools,
-            }),
-        );
-    }
-    // 7. The in-flight dispatch bookkeeping (the `settle` watch —
-    // the pump flips it on `agent_settled`; the `cancel` watch —
-    // the `SubagentCancel` flow; the `SubagentCapture` — the pump
-    // feeds it, the drive task reads the final text on settle; the
-    // `liveness` watch — the ADR 0055 signal the pump bumps on every
-    // frame it sees for this child).
+    // 7. The in-flight dispatch bookkeeping.
     let (settle_tx, settle_rx) = watch::channel(false);
     let (cancel_tx, cancel_rx) = watch::channel(false);
     // The PUMP-FIRED exit watch (ADR 0055 review, thread 3): `None` until the
@@ -1611,15 +1571,6 @@ fn failed_with_salvage(
 /// `output` and the default `metrics` are DELIBERATE — there is nothing to
 /// salvage and nothing was ever spent. `reason: Other` (no **Dead bound**, no
 /// crash, no cancel — the dispatch simply never got off the ground).
-fn preflight_failed(error: String) -> SubagentOutcome {
-    SubagentOutcome::Failed {
-        reason: SubagentFailureReason::Other,
-        error,
-        output: String::new(),
-        metrics: SubagentMetrics::default(),
-    }
-}
-
 /// (issue #12) The `session-update` that closes ONE of a torn-down child's
 /// still-open tool rows.
 ///
@@ -1879,47 +1830,7 @@ pub(crate) async fn finish_subagent(
             }),
         );
     }
-    // The `subagent-closed` UI lifecycle event (the PARENT session's
-    // sink — the `subagent.rs:721/743` payload shapes).
-    if let Some(sink) = state.hooks.sink_for(parent_session_id) {
-        match &outcome {
-            SubagentOutcome::Completed { metrics, .. } => {
-                sink.emit(
-                    "subagent-closed",
-                    json!({
-                        "sessionId": child_id,
-                        "status": "completed",
-                        "metrics": metrics_json(metrics),
-                    }),
-                );
-            }
-            SubagentOutcome::Failed {
-                reason,
-                error,
-                metrics,
-                ..
-            } => {
-                // The REAL metrics (the outcome's — the salvage): a dead
-                // child's usage reaches the Client through THIS payload and
-                // nothing else, so reporting `default()` here made 29 minutes
-                // of real work look free. `reason` is the machine-readable
-                // why (ADR 0055) — the card's short line reads it instead of
-                // string-matching `error`. The `output` deliberately does NOT
-                // ride: the child's transcript is already persisted, and a
-                // 29-minute blob does not belong in a lifecycle event.
-                sink.emit(
-                    "subagent-closed",
-                    json!({
-                        "sessionId": child_id,
-                        "status": "failed",
-                        "reason": reason,
-                        "error": error,
-                        "metrics": metrics_json(metrics),
-                    }),
-                );
-            }
-        }
-    }
+    emit_subagent_closed(state, child_id, parent_session_id, &outcome);
     // (issue #87, T09 → Fulcrum T2's follow-up) THE PARENT-KEYED ROLL-UP FRAME
     // IS GONE. This used to emit the child's cost figure as one `cost_update`
     // frame keyed to the PARENT, routed through `hooks.on_event` so the router
@@ -2019,16 +1930,6 @@ fn send_subagent_result(
 /// The `metrics` object shape (the wire contract: `output` /
 /// `inputTokens` / `outputTokens` / `cost` / `durationMs` — the
 /// `subagent.rs` `metrics_json` moved verbatim).
-fn metrics_json(m: &SubagentMetrics) -> Value {
-    json!({
-        "output": m.output,
-        "inputTokens": m.input_tokens,
-        "outputTokens": m.output_tokens,
-        "cost": m.cost,
-        "durationMs": m.duration_ms,
-    })
-}
-
 /// The subagent drive's outcome (the settle vs `dead_bound` vs the
 /// process exit vs the `SubagentCancel`).
 enum Race {

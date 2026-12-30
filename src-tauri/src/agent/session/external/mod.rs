@@ -3,6 +3,9 @@
 
 mod config;
 mod restart;
+mod subagent;
+
+pub(crate) use subagent::SessionAcpSubagentBridge;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -376,6 +379,21 @@ impl SessionManager {
         } else {
             self.acp_manager
                 .respond_permission_for_session(session_id, request_id, outcome)
+        }
+    }
+
+    pub(super) fn try_respond_interactive_external(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        result: &Value,
+    ) -> Result<bool, SessionError> {
+        if let Some(instance_id) = self.acp_manager.instance_id(session_id) {
+            self.acp_manager
+                .respond_elicitation_for(session_id, instance_id, request_id, result)
+        } else {
+            self.acp_manager
+                .respond_elicitation_for_session(session_id, request_id, result)
         }
     }
 

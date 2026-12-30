@@ -66,9 +66,12 @@ async fn bridge_serves_host_tools_and_enforces_auth_and_session_lifecycle() {
     let (token, server_desc) = bridge.register(RegisteredAcpSession {
         session_id: session_id.to_string(),
         identity_cwd: space.clone(),
+        execution_cwd: space.clone(),
         db: Arc::clone(&db),
         enabled_tools: Vec::new(),
         sink: None,
+        is_subagent: false,
+        subagent_bridge: None,
     });
 
     let AcpMcpServer::Http { name, url, headers } = server_desc;
@@ -342,10 +345,13 @@ async fn bridge_respects_enabled_tools_allowlist() {
     let bridge = AcpMcpBridge::start().await.unwrap();
     let (token, AcpMcpServer::Http { url, .. }) = bridge.register(RegisteredAcpSession {
         session_id: "acp-sess-filtered".to_string(),
-        identity_cwd: space,
+        identity_cwd: space.clone(),
+        execution_cwd: space,
         db,
         enabled_tools: vec!["list_board".to_string(), "get_task".to_string()],
         sink: None,
+        is_subagent: false,
+        subagent_bridge: None,
     });
 
     let (_, text) = post_mcp(
@@ -408,10 +414,13 @@ async fn bridge_handles_keep_alive_chunked_and_expect_continue() {
     let bridge = AcpMcpBridge::start().await.unwrap();
     let (token, _) = bridge.register(RegisteredAcpSession {
         session_id: "acp-sess-raw".to_string(),
-        identity_cwd: space,
+        identity_cwd: space.clone(),
+        execution_cwd: space,
         db,
         enabled_tools: Vec::new(),
         sink: None,
+        is_subagent: false,
+        subagent_bridge: None,
     });
 
     let stream = TcpStream::connect(("127.0.0.1", bridge.port()))
@@ -490,9 +499,12 @@ async fn mark_done_emits_advance_advice_on_session_update_without_double_countin
     let (token, AcpMcpServer::Http { url, .. }) = bridge.register(RegisteredAcpSession {
         session_id: session_id.to_string(),
         identity_cwd: space.clone(),
+        execution_cwd: space.clone(),
         db: Arc::clone(&db),
         enabled_tools: Vec::new(),
         sink: Some(sink.clone()),
+        is_subagent: false,
+        subagent_bridge: None,
     });
 
     let (status, text) = post_mcp(
@@ -553,10 +565,13 @@ async fn bridge_rejects_oversized_request_line_without_newline() {
     let bridge = AcpMcpBridge::start().await.unwrap();
     let _ = bridge.register(RegisteredAcpSession {
         session_id: "acp-sess-oversize-req".to_string(),
-        identity_cwd: space,
+        identity_cwd: space.clone(),
+        execution_cwd: space,
         db,
         enabled_tools: Vec::new(),
         sink: None,
+        is_subagent: false,
+        subagent_bridge: None,
     });
 
     let stream = TcpStream::connect(("127.0.0.1", bridge.port()))
@@ -582,10 +597,13 @@ async fn bridge_rejects_oversized_header_line_without_newline() {
     let bridge = AcpMcpBridge::start().await.unwrap();
     let _ = bridge.register(RegisteredAcpSession {
         session_id: "acp-sess-oversize-hdr".to_string(),
-        identity_cwd: space,
+        identity_cwd: space.clone(),
+        execution_cwd: space,
         db,
         enabled_tools: Vec::new(),
         sink: None,
+        is_subagent: false,
+        subagent_bridge: None,
     });
 
     let stream = TcpStream::connect(("127.0.0.1", bridge.port()))
@@ -615,10 +633,13 @@ async fn bridge_rejects_oversized_chunk_size_and_trailer_lines_without_newline()
     let bridge = AcpMcpBridge::start().await.unwrap();
     let (token, _) = bridge.register(RegisteredAcpSession {
         session_id: "acp-sess-oversize-chunk".to_string(),
-        identity_cwd: space,
+        identity_cwd: space.clone(),
+        execution_cwd: space,
         db,
         enabled_tools: Vec::new(),
         sink: None,
+        is_subagent: false,
+        subagent_bridge: None,
     });
 
     // Case 1: oversized chunk-size line with no newline.
@@ -666,4 +687,81 @@ async fn bridge_rejects_oversized_chunk_size_and_trailer_lines_without_newline()
                 );
         assert!(status.starts_with("HTTP/1.1 400"), "got {status:?}");
     }
+}
+
+#[tokio::test]
+async fn subagent_mcp_session_hides_delegation_tools_and_blocks_mark_done() {
+    let (_dir, db, space) = open_test_db();
+    let child_id = "acp-child-sub-1";
+    db.record_session(&SessionInfo {
+        session_id: child_id.to_string(),
+        cwd: space.clone(),
+        capabilities: json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: true,
+    })
+    .unwrap();
+
+    let bridge = AcpMcpBridge::start().await.unwrap();
+    let (token, AcpMcpServer::Http { url, .. }) = bridge.register(RegisteredAcpSession {
+        session_id: child_id.to_string(),
+        identity_cwd: space.clone(),
+        execution_cwd: space,
+        db: Arc::clone(&db),
+        enabled_tools: Vec::new(),
+        sink: None,
+        is_subagent: true,
+        subagent_bridge: None,
+    });
+
+    // tools/list must omit `subagent` and `list_agents`.
+    let (_, text) = post_mcp(
+        &url,
+        Some(&token),
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+    )
+    .await;
+    let list: Value = serde_json::from_str(&text).unwrap();
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert!(!names.contains(&"subagent"));
+    assert!(!names.contains(&"list_agents"));
+
+    // Calling `subagent` directly must be rejected (-32602).
+    let (_, text) = post_mcp(
+        &url,
+        Some(&token),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "subagent", "arguments": { "task": "recurse" } }
+        }),
+    )
+    .await;
+    let blocked: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(blocked["error"]["code"], -32602);
+
+    // `mark_done` must recognize `is_subagent: true` and refuse.
+    let (_, text) = post_mcp(
+        &url,
+        Some(&token),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "mark_done", "arguments": {} }
+        }),
+    )
+    .await;
+    let done: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(done["result"]["isError"], true);
 }

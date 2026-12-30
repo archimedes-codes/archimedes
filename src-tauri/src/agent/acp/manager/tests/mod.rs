@@ -592,3 +592,74 @@ fn a_stale_claim_drop_does_not_clear_a_newer_turn() {
     drop(claim_b);
     assert!(!turn_active.load(Ordering::SeqCst));
 }
+
+#[tokio::test]
+async fn elicitation_is_never_auto_approved_and_drains_on_close() {
+    let mgr = AcpSessionManager::new();
+    let capture_sink = Arc::new(CaptureSink::default());
+    let sink: Arc<dyn EventSink> = capture_sink.clone();
+    let cb = mgr.build_callbacks(
+        "sess-ask",
+        1,
+        true, // auto_approve applies to permissions only, NEVER human questions
+        Arc::new(StdMutex::new(AcpTurnAccumulator::default())),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(StdMutex::new(None)),
+        sink,
+        None,
+    );
+
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let responder = AcpResponder::new_for_test(json!("elic-1"), out_tx);
+    (cb.on_request)(
+        "elicitation/create".to_string(),
+        json!({
+            "mode": "form",
+            "message": "Confirm choice",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "q1": {
+                        "type": "string",
+                        "title": "Proceed?",
+                        "oneOf": [
+                            { "const": "1", "title": "Yes" },
+                            { "const": "2", "title": "No" }
+                        ]
+                    }
+                }
+            }
+        }),
+        responder,
+    );
+
+    // Must emit `interactive-request` (`method: "ask"`) and NOT auto-reply.
+    assert!(
+        out_rx.try_recv().is_err(),
+        "elicitation must not auto-approve"
+    );
+    assert!(mgr.has_pending_elicitation("sess-ask", 1));
+    let events = capture_sink.0.lock().unwrap().clone();
+    let ask_req_id = events
+        .iter()
+        .find(|(e, _)| e == "interactive-request")
+        .map(|(_, p)| p["requestId"].as_str().unwrap().to_string())
+        .expect("interactive-request emitted");
+
+    // Draining the instance cancels the pending elicitation and closes the card.
+    let drained = drain_elicitations(&mgr.pending_elicitations, "sess-ask", 1);
+    assert_eq!(drained, vec![ask_req_id.clone()]);
+    assert!(!mgr.has_pending_elicitation("sess-ask", 1));
+
+    let reply_line = out_rx.try_recv().expect("cancel response sent");
+    let reply: Value = serde_json::from_str(&reply_line).unwrap();
+    assert_eq!(reply["id"], "elic-1");
+    assert_eq!(reply["result"], json!({ "action": "cancel" }));
+
+    let events_after = capture_sink.0.lock().unwrap().clone();
+    assert!(events_after.iter().any(|(e, p)| {
+        e == "interactive-request-close"
+            && p["sessionId"] == "sess-ask"
+            && p["requestId"] == ask_req_id
+    }));
+}

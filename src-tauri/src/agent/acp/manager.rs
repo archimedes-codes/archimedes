@@ -16,7 +16,11 @@ use crate::agent::session::StopReason;
 use crate::storage::Db;
 
 use super::client::{AcpClient, AcpClientCallbacks, AcpError, AcpResponder, AcpResponse};
-use super::mcp_bridge::AcpMcpBridge;
+use super::elicitation::{
+    drain_elicitations, elicitation_cancelled_result, handle_elicitation_request,
+    PendingAcpElicitation,
+};
+use super::mcp_bridge::{AcpMcpBridge, AcpSubagentBridge};
 use super::protocol::{
     permission_cancelled_result, permission_selected_result, AcpConfigOption, AcpContentBlock,
     AcpPermissionRequest,
@@ -205,7 +209,9 @@ pub struct AcpSessionManager {
     /// acquire it here. No second transition map exists.
     pub(crate) transition_guards: Arc<StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>>,
     pub(crate) pending_permissions: Arc<StdMutex<HashMap<String, PendingAcpPermission>>>,
+    pub(crate) pending_elicitations: Arc<StdMutex<HashMap<String, PendingAcpElicitation>>>,
     pub(crate) mcp_bridge: Arc<tokio::sync::OnceCell<Arc<AcpMcpBridge>>>,
+    pub(crate) subagent_bridge: Arc<std::sync::OnceLock<Arc<dyn AcpSubagentBridge>>>,
     pub(crate) next_perm_id: AtomicU64,
     pub(crate) next_instance_id: AtomicU64,
 }
@@ -228,10 +234,16 @@ impl AcpSessionManager {
             sessions: Arc::new(StdMutex::new(HashMap::new())),
             transition_guards,
             pending_permissions: Arc::new(StdMutex::new(HashMap::new())),
+            pending_elicitations: Arc::new(StdMutex::new(HashMap::new())),
             mcp_bridge: Arc::new(tokio::sync::OnceCell::new()),
+            subagent_bridge: Arc::new(std::sync::OnceLock::new()),
             next_perm_id: AtomicU64::new(0),
             next_instance_id: AtomicU64::new(0),
         }
+    }
+
+    pub(crate) fn set_subagent_bridge(&self, bridge: Arc<dyn AcpSubagentBridge>) {
+        let _ = self.subagent_bridge.set(bridge);
     }
 
     pub fn is_live(&self, session_id: &str) -> bool {
@@ -619,6 +631,7 @@ impl AcpSessionManager {
         live.expected_close.store(true, Ordering::SeqCst);
         unregister_mcp_token(&self.mcp_bridge, &live.mcp_token);
         drain_permissions(&self.pending_permissions, session_id, live.instance_id);
+        drain_elicitations(&self.pending_elicitations, session_id, live.instance_id);
         live.client
             .close_and_kill(Some(&live.external_session_id))
             .await;
@@ -646,6 +659,7 @@ impl AcpSessionManager {
         let sid_req = session_id.to_string();
         let sink_req = Arc::clone(&sink);
         let perms_req = Arc::clone(&self.pending_permissions);
+        let elicitations_req = Arc::clone(&self.pending_elicitations);
         let expected_req = Arc::clone(&expected_close);
         let sessions_req = Arc::clone(&self.sessions);
         let next_perm = Arc::new(AtomicU64::new(
@@ -654,6 +668,7 @@ impl AcpSessionManager {
         let sid_exit = session_id.to_string();
         let sessions_exit = Arc::clone(&self.sessions);
         let perms_exit = Arc::clone(&self.pending_permissions);
+        let elicitations_exit = Arc::clone(&self.pending_elicitations);
         let mcp_bridge_exit = Arc::clone(&self.mcp_bridge);
         let mcp_token_exit = mcp_token;
         let sink_exit = sink;
@@ -702,7 +717,26 @@ impl AcpSessionManager {
                 if current_instance.is_some_and(|instance_id| instance_id != my_instance_id)
                     || expected_req.load(Ordering::SeqCst)
                 {
-                    let _ = responder.respond_ok(permission_cancelled_result());
+                    let cancel_payload = if method == "elicitation/create" {
+                        elicitation_cancelled_result()
+                    } else {
+                        permission_cancelled_result()
+                    };
+                    let _ = responder.respond_ok(cancel_payload);
+                    return;
+                }
+                if method == "elicitation/create" {
+                    let req_num = next_perm.fetch_add(1, Ordering::Relaxed);
+                    let request_id = format!("acp-ask-{sid_req}-{req_num}");
+                    handle_elicitation_request(
+                        &sid_req,
+                        my_instance_id,
+                        request_id,
+                        params,
+                        responder,
+                        &elicitations_req,
+                        &sink_req,
+                    );
                     return;
                 }
                 if method != "session/request_permission" {
@@ -753,6 +787,7 @@ impl AcpSessionManager {
                 };
                 if removed {
                     drain_permissions(&perms_exit, &sid_exit, my_instance_id);
+                    drain_elicitations(&elicitations_exit, &sid_exit, my_instance_id);
                     if !expected_exit.load(Ordering::SeqCst) {
                         sink_exit.emit(
                             "session-closed",
