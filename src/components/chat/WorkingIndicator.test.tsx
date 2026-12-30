@@ -40,7 +40,7 @@ describe("WorkingIndicator", () => {
       <WorkingIndicator
         agentState="idle"
         workingOrInTurn={false}
-        spinnerStyle="braille"
+        spinnerStyle="pulse"
         quip="Thinking…"
         variant="floating"
       />,
@@ -53,7 +53,7 @@ describe("WorkingIndicator", () => {
       <WorkingIndicator
         agentState="working"
         workingOrInTurn={true}
-        spinnerStyle="braille"
+        spinnerStyle="pulse"
         quip="Pondering…"
         variant="floating"
       />,
@@ -80,7 +80,7 @@ describe("WorkingIndicator", () => {
       <WorkingIndicator
         agentState="working"
         workingOrInTurn={true}
-        spinnerStyle="braille"
+        spinnerStyle="pulse"
         quip="First quip"
         variant="floating"
       />,
@@ -93,7 +93,7 @@ describe("WorkingIndicator", () => {
       <WorkingIndicator
         agentState="idle"
         workingOrInTurn={false}
-        spinnerStyle="braille"
+        spinnerStyle="pulse"
         quip="Changed while idle"
         variant="floating"
       />,
@@ -122,7 +122,7 @@ describe("WorkingIndicator", () => {
       <WorkingIndicator
         agentState="working"
         workingOrInTurn={true}
-        spinnerStyle="braille"
+        spinnerStyle="pulse"
         quip="Turn 1"
         variant="floating"
       />,
@@ -132,7 +132,7 @@ describe("WorkingIndicator", () => {
       <WorkingIndicator
         agentState="idle"
         workingOrInTurn={false}
-        spinnerStyle="braille"
+        spinnerStyle="pulse"
         quip="Turn 1"
         variant="floating"
       />,
@@ -149,7 +149,7 @@ describe("WorkingIndicator", () => {
       <WorkingIndicator
         agentState="working"
         workingOrInTurn={true}
-        spinnerStyle="braille"
+        spinnerStyle="pulse"
         quip="Turn 2"
         variant="floating"
       />,
@@ -173,7 +173,7 @@ describe("WorkingIndicator", () => {
       <WorkingIndicator
         agentState="working"
         workingOrInTurn={true}
-        spinnerStyle="braille"
+        spinnerStyle="pulse"
         quip="Thinking…"
         variant="floating"
       />,
@@ -184,7 +184,7 @@ describe("WorkingIndicator", () => {
       <WorkingIndicator
         agentState="idle"
         workingOrInTurn={false}
-        spinnerStyle="braille"
+        spinnerStyle="pulse"
         quip="Thinking…"
         variant="floating"
       />,
@@ -197,7 +197,7 @@ describe("WorkingIndicator", () => {
       <WorkingIndicator
         agentState="working"
         workingOrInTurn={true}
-        spinnerStyle="braille"
+        spinnerStyle="pulse"
         quip="Inline work"
         variant="inline"
       />,
@@ -212,7 +212,7 @@ describe("WorkingIndicator", () => {
       <WorkingIndicator
         agentState="idle"
         workingOrInTurn={false}
-        spinnerStyle="braille"
+        spinnerStyle="pulse"
         quip="Inline work"
         variant="inline"
       />,
@@ -225,7 +225,7 @@ describe("WorkingIndicator", () => {
       <WorkingIndicator
         agentState="blocked"
         workingOrInTurn={false}
-        spinnerStyle="braille"
+        spinnerStyle="pulse"
         quip="Ignored"
         variant="floating"
       />,
@@ -239,7 +239,7 @@ describe("WorkingIndicator", () => {
         agentState="idle"
         workingOrInTurn={false}
         compacting="auto"
-        spinnerStyle="braille"
+        spinnerStyle="pulse"
         quip="Ignored"
         variant="floating"
       />,

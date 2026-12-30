@@ -16,9 +16,7 @@ export { VARIANT_CONFIGS };
 export { seededRandom } from "./braille/math";
 
 export const brailleLoaderVariants = [
-  "breathe",
   "pulse",
-  "orbit",
   "snake",
   "fill-sweep",
   "scan",
@@ -30,13 +28,11 @@ export const brailleLoaderVariants = [
   "diagonal-swipe",
   "sparkle",
   "helix",
-  "braille",
   "reflected-ripple",
   "pendulum",
   "compress",
   "sort",
   "equalizer",
-  "chase",
   "bars",
   "marquee",
   "typing",
@@ -146,6 +142,6 @@ export function getVariantGridSize(variant: string): [number, number] {
 }
 
 export function normalizeVariant(variant?: string): BrailleLoaderVariant {
-  if (!variant) return "breathe";
-  return brailleLoaderVariants.includes(variant as BrailleLoaderVariant) ? (variant as BrailleLoaderVariant) : "breathe";
+  if (!variant) return "pulse";
+  return brailleLoaderVariants.includes(variant as BrailleLoaderVariant) ? (variant as BrailleLoaderVariant) : "pulse";
 }

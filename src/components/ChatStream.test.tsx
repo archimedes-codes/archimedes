@@ -522,8 +522,8 @@ describe("ChatStream — the working indicator in the composer bottom row", () =
     // fixed `typing` frame the old default produced — which is the exact
     // regression this guards, and it stays true whichever variant the picker
     // lands on. (Pinning one variant instead was tried and hard-coded the hook's
-    // internal ordering: with rand=0 the mount settles on `pulse`, not
-    // `breathe`, because the thinking quip rotates once and forces a re-pick
+    // internal ordering: with rand=0 the mount settles on `snake`, not
+    // `pulse`, because the thinking quip rotates once and forces a re-pick
     // that excludes index 0. A bare "renders some braille glyph" assertion was
     // also tried, and passed UNDER the regression — `typing` renders braille too.)
     // Re-picking per quip, and never repeating, are pinned deterministically in
