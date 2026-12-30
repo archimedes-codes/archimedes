@@ -252,15 +252,22 @@ struct UserInfoResponse {
     /// The older era carries the user's spend nested here.
     #[serde(default, alias = "userInfo")]
     user_info: Option<UserInfoBody>,
-    /// The team fan-out source; each row carries the member-scoped budget.
+    /// The older `/user/info` fallback embeds full team objects here.
     #[serde(default)]
-    teams: Vec<UserTeamRow>,
+    teams: Vec<TeamIdWire>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 struct UserInfoBody {
     #[serde(default)]
     spend: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+enum TeamIdWire {
+    Id(String),
+    Row(UserTeamRow),
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -285,6 +292,22 @@ struct UserTeamRow {
 /// `/team/info?team_id={id}`: the SHARED team budget.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 struct TeamInfoResponse {
+    #[serde(default)]
+    team_info: Option<TeamInfoBody>,
+    #[serde(default, alias = "teamId")]
+    team_id: Option<String>,
+    #[serde(default, alias = "teamAlias")]
+    team_alias: Option<String>,
+    #[serde(default)]
+    spend: Option<f64>,
+    #[serde(default, alias = "maxBudget")]
+    max_budget: Option<f64>,
+    #[serde(default, alias = "budgetResetAt")]
+    budget_reset_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+struct TeamInfoBody {
     #[serde(default, alias = "teamId")]
     team_id: Option<String>,
     #[serde(default, alias = "teamAlias")]
@@ -489,7 +512,10 @@ fn user_budget_from(body: serde_json::Value) -> Option<UserBudget> {
     let team_ids = parsed
         .teams
         .iter()
-        .filter_map(|row| row.team_id.clone())
+        .filter_map(|row| match row {
+            TeamIdWire::Id(id) => Some(id.clone()),
+            TeamIdWire::Row(row) => row.team_id.clone(),
+        })
         .collect();
     Some(UserBudget {
         user_id: parsed.user_id,
@@ -517,6 +543,20 @@ pub async fn poll_team_info(
     match probe(client, &url, bearer, &query).await {
         Probe::Answered(body) => {
             let parsed: TeamInfoResponse = serde_json::from_value(body).ok()?;
+            let nested = parsed.team_info;
+            let team_alias = nested
+                .as_ref()
+                .and_then(|team| team.team_alias.clone())
+                .or(parsed.team_alias);
+            let spend = nested.as_ref().and_then(|team| team.spend).or(parsed.spend);
+            let max_budget = nested
+                .as_ref()
+                .and_then(|team| team.max_budget)
+                .or(parsed.max_budget);
+            let budget_reset_at = nested
+                .as_ref()
+                .and_then(|team| team.budget_reset_at.clone())
+                .or(parsed.budget_reset_at);
             Some(TeamBudget {
                 // The response is authoritative for the id, but a proxy that
                 // omits it must not lose the row it just answered for.
@@ -524,13 +564,14 @@ pub async fn poll_team_info(
                     parsed
                         .team_id
                         .clone()
+                        .or_else(|| nested.and_then(|team| team.team_id))
                         .unwrap_or_else(|| team_id.to_string()),
                 ),
-                team_alias: parsed.team_alias,
-                spend: parsed.spend,
-                max_budget: parsed.max_budget,
-                remaining: remaining_of(parsed.spend, parsed.max_budget),
-                budget_reset_at: parsed.budget_reset_at,
+                team_alias,
+                spend,
+                max_budget,
+                remaining: remaining_of(spend, max_budget),
+                budget_reset_at,
             })
         }
         Probe::Denied => {
@@ -1231,6 +1272,53 @@ mod tests {
         // A spend over budget is a NEGATIVE remaining, not a hidden row (the
         // UI shows an overrun; `moneyOf` renders the sign).
         assert_eq!(remaining_of(Some(12.0), Some(10.0)), Some(-2.0));
+    }
+
+    #[tokio::test]
+    async fn litellm_115_team_response_shapes_are_accepted() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let team_id = "95d0804a-2c27-46a4-98cc-5f88ab6873f5";
+        Mock::given(method("GET"))
+            .and(path("/v2/user/info"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "user_id": "u1",
+                "spend": 514.28,
+                "max_budget": null,
+                "teams": [team_id]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/team/info"))
+            .and(query_param("team_id", team_id))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "team_id": team_id,
+                "team_info": {
+                    "team_alias": "Family",
+                    "team_id": team_id,
+                    "spend": 514.325018,
+                    "max_budget": 562.325018
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let client = reqwest::Client::new();
+        let base = server.uri();
+        let mut memory = DenialMemory::default();
+        let facts = poll_all(&client, &base, "sk-test", &mut memory).await;
+        assert_eq!(
+            facts.user.as_ref().map(|u| u.team_ids.as_slice()),
+            Some(&[team_id.to_string()][..])
+        );
+        let team = facts.teams.first().expect("nested team_info is parsed");
+        assert_eq!(team.team_alias.as_deref(), Some("Family"));
+        assert_eq!(team.spend, Some(514.325018));
+        assert_eq!(team.max_budget, Some(562.325018));
+        assert_eq!(team.remaining, Some(48.0));
     }
 
     #[tokio::test]

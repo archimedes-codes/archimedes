@@ -135,6 +135,11 @@ export function ProviderBudgetChip({
           <div className="font-medium">
             {providerName || providerId} budget
           </div>
+          {primaryRow.level === "team" && primaryRow.remaining !== null ? (
+            <div className="text-xs text-foreground-subtle">
+              {moneyOf(primaryRow.remaining)} remaining in the shared team budget
+            </div>
+          ) : null}
           <div
             data-testid="provider-budget-grid"
             className="grid grid-cols-[auto_auto_1fr] items-baseline gap-x-3 gap-y-1 text-xs"
