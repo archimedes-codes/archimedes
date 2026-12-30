@@ -11,7 +11,11 @@ const emptySession = {
   skillsSpaceExistedBefore: false,
 };
 
-type Progress = { step: number; applyDefaultWorkflow: boolean };
+type Progress = {
+  step: number;
+  applyDefaultWorkflow: boolean;
+  pendingWorkflowSpace: string | null;
+};
 
 function readProgress(): Progress | null {
   try {
@@ -21,18 +25,35 @@ function readProgress(): Progress | null {
     const step = ONBOARDING_STEPS.findIndex(({ id }) => id === saved?.stepId);
     if (step < 0 || typeof saved.applyDefaultWorkflow !== "boolean")
       return null;
-    return { step, applyDefaultWorkflow: saved.applyDefaultWorkflow };
+    const pendingWorkflowSpace =
+      typeof saved.pendingWorkflowSpace === "string" &&
+      saved.pendingWorkflowSpace.length > 0
+        ? saved.pendingWorkflowSpace
+        : null;
+    return {
+      step,
+      applyDefaultWorkflow: saved.applyDefaultWorkflow,
+      pendingWorkflowSpace,
+    };
   } catch {
     return null;
   }
 }
 
-function saveProgress({ step, applyDefaultWorkflow }: Progress): void {
+function saveProgress({
+  step,
+  applyDefaultWorkflow,
+  pendingWorkflowSpace,
+}: Progress): void {
   try {
     const stepId = ONBOARDING_STEPS[step].id;
     window.localStorage.setItem(
       PROGRESS_KEY,
-      JSON.stringify({ stepId, applyDefaultWorkflow }),
+      JSON.stringify({
+        stepId,
+        applyDefaultWorkflow,
+        ...(pendingWorkflowSpace ? { pendingWorkflowSpace } : {}),
+      }),
     );
   } catch {
     // Storage is optional; the wizard still works in memory.
@@ -99,6 +120,9 @@ interface OnboardingState {
   completed: boolean;
   /** Whether the Space step should apply the Default workflow to the opened Space. */
   applyDefaultWorkflow: boolean;
+  /** Canonical Space path whose Default workflow application started but has not
+   *  yet finished, so retries still complete it even after the Space is registered. */
+  pendingWorkflowSpace: string | null;
   /** Active skills-walkthrough session id, if started during this run. */
   skillsSessionId: string | null;
   /** Canonical `~/.agents` path opened for the skills step, if started during this run. */
@@ -114,6 +138,7 @@ interface OnboardingState {
   pause: () => void;
   setStep: (step: number) => void;
   setApplyDefaultWorkflow: (apply: boolean) => void;
+  setPendingWorkflowSpace: (spacePath: string | null) => void;
   setSkillsSession: (
     sessionId: string | null,
     cwd: string | null,
@@ -131,6 +156,7 @@ export const useOnboarding = create<OnboardingState>((set, get) => ({
   step: 0,
   completed: readCompleted(),
   applyDefaultWorkflow: true,
+  pendingWorkflowSpace: null,
   ...emptySession,
   introducedSpaces: readIntroducedSpaces(),
 
@@ -155,6 +181,7 @@ export const useOnboarding = create<OnboardingState>((set, get) => ({
     const progress = {
       step: clampStep(initialStep),
       applyDefaultWorkflow: true,
+      pendingWorkflowSpace: null,
     };
     if (!get().completed) saveProgress(progress);
     set({ open: true, ...progress, ...emptySession });
@@ -179,6 +206,12 @@ export const useOnboarding = create<OnboardingState>((set, get) => ({
     if (state.open && !state.completed) saveProgress(state);
   },
 
+  setPendingWorkflowSpace: (spacePath) => {
+    set({ pendingWorkflowSpace: spacePath });
+    const state = get();
+    if (state.open && !state.completed) saveProgress(state);
+  },
+
   setSkillsSession: (sessionId, cwd, existedBefore) => {
     set({
       skillsSessionId: sessionId,
@@ -192,6 +225,7 @@ export const useOnboarding = create<OnboardingState>((set, get) => ({
     set({
       open: false,
       completed: true,
+      pendingWorkflowSpace: null,
       ...emptySession,
     });
   },

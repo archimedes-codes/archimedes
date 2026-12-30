@@ -39,6 +39,10 @@ export default function OnboardingSpaceStep({
   const addSession = useSessions((s) => s.addSession);
   const addSpace = useSessions((s) => s.addSpace);
   const applyDefaultWorkflow = useOnboarding((s) => s.applyDefaultWorkflow);
+  const pendingWorkflowSpace = useOnboarding((s) => s.pendingWorkflowSpace);
+  const setPendingWorkflowSpace = useOnboarding(
+    (s) => s.setPendingWorkflowSpace,
+  );
   const skillsSessionCwd = useOnboarding((s) => s.skillsSessionCwd);
   const skillsSpaceExistedBefore = useOnboarding(
     (s) => s.skillsSpaceExistedBefore,
@@ -96,12 +100,28 @@ export default function OnboardingSpaceStep({
   const resolvedPath = check?.canonicalPath ?? cwd.trim();
   const alreadyIntroduced =
     resolvedPath !== "" && introducedSpaces.includes(resolvedPath);
+  const isPendingWorkflowRetry =
+    check !== null && pendingWorkflowSpace === check.canonicalPath;
+  const hasExistingBoard =
+    check !== null &&
+    (check.isSpace || check.hasBoard === true) &&
+    !isPendingWorkflowRetry;
 
   const openFirstSpace = () => {
     if (!check || busy) return Promise.resolve();
+    const shouldApplyWorkflow = applyDefaultWorkflow && !hasExistingBoard;
     onOpening(true);
     return run(async () => {
       await onCleanupSkillsSpace();
+      if (shouldApplyWorkflow) {
+        // Record the unfinished workflow BEFORE `startSession` registers the
+        // Space so a retry after failure (or retyping/reopening setup) still
+        // finishes applying it instead of treating the folder as existing.
+        setPendingWorkflowSpace(check.canonicalPath);
+      } else if (isPendingWorkflowRetry && !applyDefaultWorkflow) {
+        setPendingWorkflowSpace(null);
+      }
+
       let info = pending.current;
       if (!info || info.cwd !== check.canonicalPath) {
         info = await startSession(check.canonicalPath);
@@ -111,8 +131,9 @@ export default function OnboardingSpaceStep({
       }
 
       // Applying a workflow replaces stages and can move cards. Never replace
-      // an existing project's board simply because setup was run again.
-      if (applyDefaultWorkflow && !check.isSpace) {
+      // an existing project's board (including a previously closed Space's
+      // persisted board) simply because setup was run again.
+      if (shouldApplyWorkflow) {
         try {
           await applyWorkflowToSpace(info.cwd, DEFAULT_WORKFLOW_DOCUMENT);
         } catch (err) {
@@ -120,6 +141,7 @@ export default function OnboardingSpaceStep({
             `Could not finish applying the workflow. Retry or uncheck it to continue. ${describeIpcError(err)}`,
           );
         }
+        setPendingWorkflowSpace(null);
         const library = useWorkflows.getState();
         if (
           !library.presets.some(
@@ -225,7 +247,7 @@ export default function OnboardingSpaceStep({
         )}
 
         <div className="space-y-3 text-ui-base">
-          {check?.isSpace ? (
+          {hasExistingBoard ? (
             <p>Keeping the existing Space’s board and workflow.</p>
           ) : (
             <label className="flex min-h-12 items-center gap-3">

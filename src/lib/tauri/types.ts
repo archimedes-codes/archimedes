@@ -166,7 +166,7 @@ export interface TaskMentionEntry {
 /** The folder-check result (camelCase over IPC). */
 export interface SpaceCheck {
   canonicalPath: string;
-  isSpace: boolean;
+  isSpace: boolean; hasBoard?: boolean;
 }
 
 

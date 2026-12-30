@@ -97,6 +97,19 @@ impl Db {
         Ok(found)
     }
 
+    /// Whether a Space already has persisted board stages or tasks, even if the
+    /// Space tab was closed (`delete_space` removes the `spaces` row only).
+    pub fn space_has_board(&self, path: &str) -> Result<bool, DbError> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let exists: i64 = guard.query_row(
+            "SELECT EXISTS(SELECT 1 FROM stages WHERE space_path = ?1) \
+             OR EXISTS(SELECT 1 FROM tasks WHERE space_path = ?1)",
+            params![path],
+            |row| row.get(0),
+        )?;
+        Ok(exists != 0)
+    }
+
     /// The trust flag for the space at `cwd`, keyed by the canonical path
     /// (the single key form, ADR 0010). Fail-closed: a canonicalize failure
     /// or a missing row is `Ok(false)` — untrusted.
