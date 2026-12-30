@@ -1,4 +1,5 @@
 import type { StoreApi } from "zustand";
+import { mergeDedupeKey } from "../lib/transcript/identity";
 import {
   dispositionFromRows,
   rowToMessages,
@@ -14,6 +15,22 @@ import {
 export const INITIAL_HISTORY_PAGE = 400;
 export const OLDER_HISTORY_PAGE = 300;
 
+/** Live sessions hydrated at boot/connect whose persisted transcript has not
+ *  yet been loaded. Cleared once `loadInitialSessionHistory` runs or on target reset. */
+const pendingLiveHistoryIds = new Set<string>();
+
+export function markLiveSessionNeedsHistory(sessionId: string): void {
+  pendingLiveHistoryIds.add(sessionId);
+}
+
+export function liveSessionNeedsHistory(sessionId: string): boolean {
+  return pendingLiveHistoryIds.has(sessionId);
+}
+
+export function clearPendingLiveHistory(): void {
+  pendingLiveHistoryIds.clear();
+}
+
 type SessionsStore = Pick<StoreApi<SessionsState>, "setState" | "getState">;
 
 /**
@@ -26,6 +43,7 @@ export async function loadInitialSessionHistory(
   store: SessionsStore,
   sessionId: string,
 ): Promise<void> {
+  pendingLiveHistoryIds.delete(sessionId);
   const generation = currentTargetGeneration();
   try {
     const page = await loadHistoryForTarget(
@@ -50,28 +68,40 @@ export async function loadInitialSessionHistory(
         .applyTodoUpdate(sessionId, { todos: page.todos as ChecklistItem[] });
     }
     const disposition = dispositionFromRows(page.rows);
-    if (disposition) {
+    if (disposition && !store.getState().inTurn[sessionId]) {
       store.setState((state) => ({
         stopReasons: { ...state.stopReasons, [sessionId]: disposition },
       }));
     }
-    const messages = page.rows.flatMap(rowToMessages);
+    const loaded = page.rows.flatMap(rowToMessages);
     const prevHist = store.getState().history[sessionId];
     const prevGen = prevHist?.generation ?? 0;
     const prevEpoch = prevHist?.epoch ?? 0;
-    store.setState((state) => ({
-      messages: { ...state.messages, [sessionId]: messages },
-      history: {
-        ...state.history,
-        [sessionId]: {
-          oldestRowId: page.rows[0]?.id ?? null,
-          hasMore: page.hasMore,
-          loadingMore: false,
-          generation: prevGen + 1,
-          epoch: prevEpoch,
+    store.setState((state) => {
+      const isLive = state.sessions.some((s) => s.sessionId === sessionId);
+      const existing = isLive ? (state.messages[sessionId] ?? []) : [];
+      let merged = loaded;
+      if (existing.length > 0) {
+        const loadedKeys = new Set(loaded.map(mergeDedupeKey));
+        const liveTail = existing.filter((m) => !loadedKeys.has(mergeDedupeKey(m)));
+        if (liveTail.length > 0) {
+          merged = [...loaded, ...liveTail];
+        }
+      }
+      return {
+        messages: { ...state.messages, [sessionId]: merged },
+        history: {
+          ...state.history,
+          [sessionId]: {
+            oldestRowId: page.rows[0]?.id ?? null,
+            hasMore: page.hasMore,
+            loadingMore: false,
+            generation: prevGen + 1,
+            epoch: prevEpoch,
+          },
         },
-      },
-    }));
+      };
+    });
   } catch (err) {
     console.error(`failed to load history for ${sessionId}`, err);
   }

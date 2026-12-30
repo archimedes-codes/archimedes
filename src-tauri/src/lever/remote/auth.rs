@@ -19,11 +19,27 @@
 //! device; it says nothing about WHO is calling. The only identity the server
 //! accepts is the bearer token's owner, verified against lever.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use sha2::{Digest, Sha256};
 use url::Url;
 
 use crate::lever::client::http::LeverClient;
 use crate::lever::client::types::LeverError;
 use crate::lever::store::LeverCredential;
+
+/// How long a verified same-user bearer token stays cached for LAN HTTP routes.
+/// Matches `STREAM_REVERIFY_INTERVAL` so active LAN P2P requests avoid per-call
+/// Lever WAN round-trips while preserving the same 30 s revocation window.
+pub const VERIFICATION_CACHE_TTL: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone)]
+struct CachedVerification {
+    owner_id: String,
+    expires_at: Instant,
+}
 
 /// The outcome of one bearer verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +102,11 @@ pub struct BearerVerifier {
     /// The managed credential directory, when this verifier belongs to the
     /// production Target server. `None` is the pure/test constructor shape.
     credential_dir: Option<std::path::PathBuf>,
+    /// Shared pooled HTTP client for Lever verification calls.
+    http: reqwest::Client,
+    /// Short-TTL cache of verified tokens (keyed by SHA-256 of the raw token).
+    /// Only `Verified` outcomes are cached; refusals are never cached.
+    cache: Arc<Mutex<HashMap<[u8; 32], CachedVerification>>>,
 }
 
 impl BearerVerifier {
@@ -101,6 +122,8 @@ impl BearerVerifier {
             base_url: url,
             stored: stored.clone(),
             credential_dir: None,
+            http: LeverClient::build_default_http_client(),
+            cache: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -154,6 +177,17 @@ impl BearerVerifier {
     /// Every failure arm is a [`Verification::Refused`]; there is no arm that
     /// degrades to "allow anyway".
     pub async fn verify(&self, authorization: Option<&str>) -> Verification {
+        self.verify_inner(authorization, true).await
+    }
+
+    /// Verify one `Authorization` header value directly against lever,
+    /// bypassing the short-TTL cache. Used by periodic SSE re-verification so
+    /// a revocation is detected on schedule and immediately evicts the cache.
+    pub async fn verify_uncached(&self, authorization: Option<&str>) -> Verification {
+        self.verify_inner(authorization, false).await
+    }
+
+    async fn verify_inner(&self, authorization: Option<&str>, allow_cache: bool) -> Verification {
         // A managed verifier is only valid for the exact credential snapshot it
         // was built from. If re-pairing replaced the file (or revocation removed
         // it), refuse before contacting lever with the old owner hint.
@@ -166,23 +200,41 @@ impl BearerVerifier {
         let Some(token) = bearer_token(header) else {
             return Verification::Refused(Refusal::MissingToken);
         };
-        // A client built from the CALLER's token: this is the only way
-        // `GET /v1/devices/current` answers for the caller's device rather
-        // than for this install.
-        let caller = LeverClient::new(self.base_url.clone(), token.to_string());
-        match caller.current_device().await {
+        let token_key: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+        if allow_cache {
+            let now = Instant::now();
+            let cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(entry) = cache.get(&token_key) {
+                if entry.expires_at > now
+                    && !stored.owner_hint.is_empty()
+                    && entry.owner_id == stored.owner_hint
+                {
+                    return Verification::Verified {
+                        owner_id: entry.owner_id.clone(),
+                    };
+                }
+            }
+        }
+        // A client built from the CALLER's token (reusing our pooled HTTP client):
+        // this is the only way `GET /v1/devices/current` answers for the caller's
+        // device rather than for this install.
+        let caller = LeverClient::with_http_client(
+            self.http.clone(),
+            self.base_url.clone(),
+            token.to_string(),
+        );
+        let outcome = match caller.current_device().await {
             Ok(device) => {
                 if device.owner_id.is_empty() {
-                    return Verification::Refused(Refusal::EmptyOwner);
-                }
-                if stored.owner_hint.is_empty() {
-                    return Verification::Refused(Refusal::LocalOwnerless);
-                }
-                if device.owner_id != stored.owner_hint {
-                    return Verification::Refused(Refusal::OwnerMismatch);
-                }
-                Verification::Verified {
-                    owner_id: device.owner_id,
+                    Verification::Refused(Refusal::EmptyOwner)
+                } else if stored.owner_hint.is_empty() {
+                    Verification::Refused(Refusal::LocalOwnerless)
+                } else if device.owner_id != stored.owner_hint {
+                    Verification::Refused(Refusal::OwnerMismatch)
+                } else {
+                    Verification::Verified {
+                        owner_id: device.owner_id,
+                    }
                 }
             }
             Err(LeverError::Transport(e)) => {
@@ -198,7 +250,23 @@ impl BearerVerifier {
                 Verification::Refused(Refusal::Unexpected(status))
             }
             Err(_) => Verification::Refused(Refusal::Unexpected(0)),
+        };
+        let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
+        match &outcome {
+            Verification::Verified { owner_id } => {
+                cache.insert(
+                    token_key,
+                    CachedVerification {
+                        owner_id: owner_id.clone(),
+                        expires_at: Instant::now() + VERIFICATION_CACHE_TTL,
+                    },
+                );
+            }
+            Verification::Refused(_) => {
+                cache.remove(&token_key);
+            }
         }
+        outcome
     }
 }
 

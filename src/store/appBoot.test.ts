@@ -270,6 +270,41 @@ describe("useAppBoot (all-or-nothing, and the writes it skips)", () => {
     // And the boot's own field is the ONLY thing the failure moved.
     expect(useAppBoot.getState().error).toBe("disk on fire");
   });
+
+  it("hydrates live and in-turn sessions into `sessions` and `inTurn` instead of `historySessions`", async () => {
+    vi.mocked(listSessions).mockResolvedValue([
+      {
+        sessionId: "live-running",
+        cwd: "/tmp/alpha",
+        capabilities: { loadSession: true },
+        archived: false,
+        isLive: true,
+        inTurn: true,
+      },
+      {
+        sessionId: "stored-idle",
+        cwd: "/tmp/alpha",
+        capabilities: { loadSession: true },
+        archived: false,
+        isLive: false,
+        inTurn: false,
+      },
+    ]);
+    vi.mocked(listSpaces).mockResolvedValue([space("/tmp/alpha")]);
+    vi.mocked(sessionRecency).mockResolvedValue([]);
+
+    const ok = await useAppBoot.getState().retryBoot();
+    expect(ok).toBe(true);
+    expect(useSessions.getState().sessions.map((s) => s.sessionId)).toEqual([
+      "live-running",
+    ]);
+    expect(useSessions.getState().historySessions.map((s) => s.sessionId)).toEqual([
+      "stored-idle",
+    ]);
+    expect(useSessions.getState().inTurn["live-running"]).toBe(true);
+    expect(useSessions.getState().inTurn["stored-idle"]).toBeUndefined();
+    expect(useSessions.getState().messages["live-running"]).toBeUndefined();
+  });
 });
 
 describe("useAppBoot (the store is covered by the shared reset)", () => {

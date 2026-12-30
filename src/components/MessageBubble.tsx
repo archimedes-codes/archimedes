@@ -245,6 +245,7 @@ function AgentText({ text, at }: { text: string; at: number }) {
           `w-fit max-w-full` so brief prose doesn't stretch to an empty box. */}
       <div
         data-testid="agent-band"
+        data-message-copy={text}
         className="w-fit max-w-full rounded-[20px] bg-composer px-4 py-2.5 text-ui-base text-foreground"
       >
         <AgentMarkdown text={text} />
@@ -356,7 +357,11 @@ export default memo(
           splitAttachedFiles(withoutTask);
         const { text, blocks } = splitMentionBlocks(withoutFiles);
         return (
-          <div className="my-5 flex flex-col items-end" data-testid="user-message">
+          <div
+            className="my-5 flex flex-col items-end"
+            data-testid="user-message"
+            data-message-copy={message.text}
+          >
             {text === "" ? null : (
               // An image-only message has no text: an empty band would be a
               // padded stripe with nothing in it — a paint artefact, not a

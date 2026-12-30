@@ -78,8 +78,14 @@ export default function ToolCallCard({
       ? normalizeToolOutput(rawOutput, status === "failed", title)
       : undefined;
 
+  const primaryFilePath = files[0]?.path ?? resolvedDiff?.path;
+
   return (
-    <div className="flex w-full flex-col">
+    <div
+      className="flex w-full flex-col"
+      data-file-path={primaryFilePath}
+      data-file-cwd={primaryFilePath ? (cwd ?? undefined) : undefined}
+    >
       <ToolCallCardHeader
         title={title}
         status={status}

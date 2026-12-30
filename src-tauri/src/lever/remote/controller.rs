@@ -35,21 +35,23 @@
 //! [`TeeEventSink::emit_remote`], which checks both device and connection IDs
 //! under the lifecycle lock before delivering to the current webview.
 
-use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::task::JoinHandle;
 use url::Url;
 
 use crate::agent::debuglog;
-use crate::lever::client::control::ControlTarget;
-use crate::lever::client::http::LeverClient;
+use crate::lever::remote::discovery::order_candidates;
+#[cfg(test)]
+use crate::lever::remote::discovery::summary_from_control_target;
+pub use crate::lever::remote::discovery::{
+    LeverTargetDiscovery, RemoteTargetSummary, TargetDiscovery,
+};
 use crate::lever::remote::events::{RemoteEventFrame, TeeEventSink};
-use crate::lever::store::{self, LeverCredential};
+use crate::lever::store::LeverCredential;
 
 /// How long one candidate address gets to accept a connection before the next
 /// candidate is tried. Short on purpose: a dead LAN address must not park the
@@ -62,142 +64,6 @@ pub const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The event name emitted when the SSE stream drops or errors.
 pub const DISCONNECTED_EVENT: &str = "remote-target-disconnected";
-
-/// One target the control plane can address, as this controller sees it.
-///
-/// Carries everything the connect dial needs (`lan_addrs`) plus the identity
-/// fields the presence beat publishes (`will`, `expires_at`). `is_self` marks
-/// this install's own row — the discovery filter uses it to drop self before
-/// the list reaches the UI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteTargetSummary {
-    /// The target's device id on lever.
-    pub device_id: String,
-    /// The target's human-supplied name.
-    pub name: String,
-    /// The LAN addresses the target listens on, `ip:port` (IPv6 bracketed).
-    pub lan_addrs: Vec<String>,
-    /// The target's presence-beat `will` (e.g. `offline`).
-    pub will: String,
-    /// When the target's presence expires, RFC 3339.
-    pub expires_at: String,
-    /// Lever's `tls_spki_pin_sha256`, serialized to the renderer as
-    /// `tlsSpkiPinSha256` by the enclosing camelCase DTO.
-    #[serde(
-        default,
-        rename = "tlsSpkiPinSha256",
-        deserialize_with = "super::super::client::control::deserialize_optional_pin",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub tls_pin: Option<super::tls_identity::TlsPin>,
-    /// Whether this row is THIS install's own device.
-    pub is_self: bool,
-}
-
-/// The controller's target-discovery seam.
-///
-/// The production impl is [`LeverTargetDiscovery`]; a future mDNS impl slots
-/// behind the same trait. The trait is async because discovery is a network
-/// call (`GET /v1/control/targets` + `GET /v1/devices/current`).
-pub trait TargetDiscovery: Send + Sync {
-    /// List every target the control plane knows about, self filtered out.
-    fn list_targets(
-        &self,
-    ) -> impl std::future::Future<Output = Result<Vec<RemoteTargetSummary>, String>> + Send;
-}
-
-/// The lever-backed [`TargetDiscovery`].
-///
-/// Calls `LeverClient::control_targets` and filters self using this install's
-/// own device id, read from `GET /v1/devices/current` and cached on startup /
-/// pair. The cache is a [`Mutex`] because the credential (and therefore the
-/// device id) can change when the user re-pairs.
-pub struct LeverTargetDiscovery {
-    /// The cached own device id, `None` until first read.
-    own_device_id: Mutex<Option<String>>,
-    /// The credential dir the discovery reads the token from.
-    credential_dir: std::path::PathBuf,
-}
-
-impl LeverTargetDiscovery {
-    /// A discovery backed by the credential at `credential_dir`.
-    pub fn new(credential_dir: std::path::PathBuf) -> Self {
-        Self {
-            own_device_id: Mutex::new(None),
-            credential_dir,
-        }
-    }
-
-    /// The own device id, read from `GET /v1/devices/current` on first use and
-    /// cached thereafter. `Err` when unpaired or lever is unreachable.
-    async fn own_device_id(&self) -> Result<String, String> {
-        {
-            let cached = self.own_device_id.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(id) = cached.as_ref() {
-                return Ok(id.clone());
-            }
-        }
-        let cred = store::load(&store::credential_path_in(&self.credential_dir))
-            .ok_or_else(|| "lever: not paired".to_string())?;
-        let url = Url::parse(&cred.base_url).map_err(|e| format!("lever: bad base URL: {e}"))?;
-        let client = LeverClient::new(url, cred.token);
-        let device = client
-            .current_device()
-            .await
-            .map_err(|e| format!("lever: could not read current device: {e}"))?;
-        let id = device
-            .id
-            .ok_or_else(|| "lever: current device answered without an id".to_string())?;
-        *self.own_device_id.lock().unwrap_or_else(|p| p.into_inner()) = Some(id.clone());
-        Ok(id)
-    }
-
-    /// Invalidate the cached own device id (call after a re-pair).
-    pub fn invalidate_cache(&self) {
-        *self.own_device_id.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    }
-}
-
-impl TargetDiscovery for LeverTargetDiscovery {
-    async fn list_targets(&self) -> Result<Vec<RemoteTargetSummary>, String> {
-        let own_id = self.own_device_id().await?;
-        let cred = store::load(&store::credential_path_in(&self.credential_dir))
-            .ok_or_else(|| "lever: not paired".to_string())?;
-        let url = Url::parse(&cred.base_url).map_err(|e| format!("lever: bad base URL: {e}"))?;
-        let client = LeverClient::new(url, cred.token);
-        let targets = client
-            .control_targets()
-            .await
-            .map_err(|e| format!("lever: could not list targets: {e}"))?;
-        Ok(targets
-            .into_iter()
-            .filter(|t| t.id != own_id)
-            .map(summary_from_control_target)
-            .collect())
-    }
-}
-
-/// Build a [`RemoteTargetSummary`] from a lever [`ControlTarget`].
-///
-/// lever's `controlTargetResponse` carries `id`, `name`, `expires_at`, `will`,
-/// and the optional `lan_addrs` LAN hints — every field the summary needs. The
-/// name prefers lever's `name` (the device name resolved at the target's last
-/// beat) over the legacy `label` alias, and falls back to the id when neither
-/// is present. `lan_addrs`, `will` and `expires_at` come straight off the wire;
-/// nothing is hardcoded, so a target that declared LAN hints reaches the
-/// controller's dial list.
-fn summary_from_control_target(t: ControlTarget) -> RemoteTargetSummary {
-    RemoteTargetSummary {
-        device_id: t.id.clone(),
-        name: t.name.or(t.label).unwrap_or_else(|| t.id.clone()),
-        lan_addrs: t.lan_addrs,
-        will: t.will,
-        expires_at: t.expires_at,
-        tls_pin: t.tls_pin,
-        is_self: false,
-    }
-}
 
 /// The active-target state: Local or connected to one Remote target.
 ///
@@ -596,38 +462,44 @@ impl RemoteController {
             ));
         }
         let ordered = order_candidates(&target.lan_addrs);
-        let mut last_err = String::new();
-        let mut connected_base: Option<Url> = None;
-        for addr in &ordered {
+        let probe = super::pinned_client::build_pinned_client(
+            pin.clone(),
+            CANDIDATE_CONNECT_TIMEOUT,
+            Some(CANDIDATE_CONNECT_TIMEOUT),
+        )?;
+        let mut join_set = tokio::task::JoinSet::new();
+        for addr in ordered {
             let url = Url::parse(&format!("https://{addr}"))
                 .map_err(|e| format!("remote: bad address {addr}: {e}"))?;
-            // The probe uses the same pin verifier as every later request. A
-            // plaintext peer, wrong key, or bad handshake fails before reqwest
-            // can send the Authorization header.
-            let probe = super::pinned_client::build_pinned_client(
-                pin.clone(),
-                CANDIDATE_CONNECT_TIMEOUT,
-                Some(CANDIDATE_CONNECT_TIMEOUT),
-            )?;
             let probe_url = url
                 .join("/remote/v1/spaces")
                 .map_err(|e| format!("remote: bad probe URL: {e}"))?;
-            match probe
-                .get(probe_url)
-                .header("Authorization", format!("Bearer {}", credential.token))
-                .send()
-                .await
-            {
-                Ok(resp) if resp.status().is_success() => {
+            let probe = probe.clone();
+            let auth = format!("Bearer {}", credential.token);
+            join_set.spawn(async move {
+                match probe
+                    .get(probe_url)
+                    .header("Authorization", auth)
+                    .send()
+                    .await
+                {
+                    Ok(resp) if resp.status().is_success() => Ok(url),
+                    Ok(resp) => Err(format!("remote: {addr} answered {}", resp.status())),
+                    Err(e) => Err(format!("remote: {addr} unreachable: {e}")),
+                }
+            });
+        }
+        let mut last_err = String::new();
+        let mut connected_base: Option<Url> = None;
+        while let Some(res) = join_set.join_next().await {
+            match res {
+                Ok(Ok(url)) => {
                     connected_base = Some(url);
+                    join_set.abort_all();
                     break;
                 }
-                Ok(resp) => {
-                    last_err = format!("remote: {addr} answered {}", resp.status());
-                }
-                Err(e) => {
-                    last_err = format!("remote: {addr} unreachable: {e}");
-                }
+                Ok(Err(err)) => last_err = err,
+                Err(err) => last_err = format!("remote: probe task failed: {err}"),
             }
         }
         let base_url = connected_base.ok_or_else(|| {
@@ -764,18 +636,8 @@ impl RemoteController {
         path: &str,
         body: Option<&Value>,
     ) -> Result<RemoteControllerResponse, RemoteControllerError> {
-        let client = super::pinned_client::build_pinned_client(
-            self.summary
-                .tls_pin
-                .clone()
-                .ok_or_else(|| RemoteControllerError::Transport {
-                    message: "remote: target has no TLS SPKI pin".to_string(),
-                })?,
-            CANDIDATE_CONNECT_TIMEOUT,
-            Some(Duration::from_secs(30)),
-        )
-        .map_err(|message| RemoteControllerError::Transport { message })?;
-        self.request_with_client(&client, method, path, body).await
+        self.request_with_client(&self.client, method, path, body)
+            .await
     }
 
     /// A long-running request that retains status and body. Git probes may run
@@ -912,67 +774,6 @@ impl RemoteController {
         }
         serde_json::from_str(&text).map_err(|e| format!("remote: POST {path} bad JSON: {e}"))
     }
-}
-
-/// Order candidate addresses by preference: RFC1918 IPv4 first, then IPv6 ULA,
-/// then link-local (both families), then anything else. The order mirrors the
-/// advertisement filter in [`super::lan_addrs`].
-fn order_candidates(addrs: &[String]) -> Vec<String> {
-    let mut rfc1918 = Vec::new();
-    let mut ula = Vec::new();
-    let mut link_local = Vec::new();
-    let mut other = Vec::new();
-    for addr in addrs {
-        // Extract the IP part, handling both `ip:port` (IPv4) and
-        // `[ipv6]:port` (bracketed IPv6) forms.
-        let ip_part = if let Some(rest) = addr.strip_prefix('[') {
-            // Bracketed IPv6: `[fd00::1]:8080` → `fd00::1`
-            match rest.find(']') {
-                Some(end) => &rest[..end],
-                None => addr.as_str(),
-            }
-        } else {
-            // IPv4 with port: `192.168.1.1:8080` → `192.168.1.1`
-            // (split on the LAST colon, not the first, to be safe)
-            match addr.rfind(':') {
-                Some(colon) => &addr[..colon],
-                None => addr.as_str(),
-            }
-        };
-        let Ok(ip) = ip_part.parse::<IpAddr>() else {
-            other.push(addr.clone());
-            continue;
-        };
-        match ip {
-            IpAddr::V4(v4) => {
-                let o = v4.octets();
-                if o[0] == 10
-                    || (o[0] == 172 && (16..=31).contains(&o[1]))
-                    || (o[0] == 192 && o[1] == 168)
-                {
-                    rfc1918.push(addr.clone());
-                } else if o[0] == 169 && o[1] == 254 {
-                    link_local.push(addr.clone());
-                } else {
-                    other.push(addr.clone());
-                }
-            }
-            IpAddr::V6(v6) => {
-                let s = v6.segments();
-                if s[0] & 0xfe00 == 0xfc00 {
-                    ula.push(addr.clone());
-                } else if s[0] & 0xffc0 == 0xfe80 {
-                    link_local.push(addr.clone());
-                } else {
-                    other.push(addr.clone());
-                }
-            }
-        }
-    }
-    rfc1918.extend(ula);
-    rfc1918.extend(link_local);
-    rfc1918.extend(other);
-    rfc1918
 }
 
 /// The maximum bytes buffered for ONE incomplete SSE event before the stream

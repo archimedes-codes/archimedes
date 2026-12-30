@@ -861,6 +861,8 @@ const TAURI_PUBLIC_API = [
   "remoteGetActiveTarget",
   "remoteConnect",
   "remoteDisconnect",
+  "sendSessionToRemote",
+  "RemoteSessionTransferResult",
   "listRemoteTaskSessions",
   "dispatchTaskToRemote",
 ];
@@ -1191,6 +1193,7 @@ const TAURI_RUNTIME_API = [
   "remoteGetActiveTarget",
   "remoteConnect",
   "remoteDisconnect",
+  "sendSessionToRemote",
   "listRemoteTaskSessions",
   "dispatchTaskToRemote",
 ];
@@ -1929,7 +1932,8 @@ describe("the scanner actually reads the tree", () => {
     // expression scanned by this assertion.
     // And 119 -> 121 (spread 112 -> 114) for `ProviderBudgetChip.test.tsx` and
     // `useAttentionAlert.backgroundSound.test.tsx`, both spreading `vi.importActual`.
-    expect(mockers).toHaveLength(121);
+    // And 121 -> 123 for `SessionContextMenu.test.tsx` and `GlobalContextMenu.test.tsx`.
+    expect(mockers).toHaveLength(123);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),

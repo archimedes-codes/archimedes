@@ -2424,10 +2424,10 @@ describe("SpacesList (dragging the session rows, ADR 0075)", () => {
     );
     const plainRow = rowEl("plain");
     const targetRow = rowEl("target");
-    // Same attribute NAMES as the sidebar's row (same base props: a stored row
-    // carries no leading mark either, so the two shells are the same shape).
+    // Same attribute NAMES as the sidebar's row (excluding Radix ContextMenuTrigger's
+    // `data-slot`/`data-state` trigger attributes on the sidebar wrapper).
     expect([...plainRow.attributes].map((a) => a.name).sort().join(",")).toBe(
-      sidebarAttrs,
+      sidebarAttrs.split(",").filter((n) => n !== "data-slot" && n !== "data-state").join(","),
     );
     // And the indicator contributes ONE class token pair to the row's own class,
     // in the same position relative to the base string, at both sites.

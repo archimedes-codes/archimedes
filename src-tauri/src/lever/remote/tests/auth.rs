@@ -180,3 +180,63 @@ async fn managed_verifier_refuses_after_credential_replacement_or_removal() {
         "the old verifier must not authorize after revocation"
     );
 }
+
+#[tokio::test]
+async fn bearer_verifier_caches_verified_tokens_for_p2p_lan_requests() {
+    let server = wiremock::MockServer::start().await;
+    mount_current_device(&server, 200, current_device("owner-1")).await;
+    let verifier = BearerVerifier::new(&verifier_credential(&server, "owner-1")).unwrap();
+
+    assert_eq!(
+        verifier.verify(Some("Bearer caller-token")).await,
+        Verification::Verified {
+            owner_id: "owner-1".to_string()
+        }
+    );
+    assert_eq!(
+        verifier.verify(Some("Bearer caller-token")).await,
+        Verification::Verified {
+            owner_id: "owner-1".to_string()
+        }
+    );
+    let requests = server.received_requests().await.expect("requests recorded");
+    assert_eq!(
+        requests.len(),
+        1,
+        "repeated LAN requests with the same verified bearer reuse the cache instead of hitting lever"
+    );
+}
+
+#[tokio::test]
+async fn bearer_verifier_uncached_check_hits_lever_and_evicts_revoked_tokens() {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/v1/devices/current"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(current_device("owner-1")))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/v1/devices/current"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(401).set_body_json(json!({ "error": "revoked" })),
+        )
+        .mount(&server)
+        .await;
+    let verifier = BearerVerifier::new(&verifier_credential(&server, "owner-1")).unwrap();
+
+    assert!(matches!(
+        verifier.verify(Some("Bearer caller-token")).await,
+        Verification::Verified { .. }
+    ));
+    assert_eq!(
+        verifier.verify_uncached(Some("Bearer caller-token")).await,
+        Verification::Refused(Refusal::Unauthenticated),
+        "periodic uncached re-verification detects revocation immediately"
+    );
+    assert_eq!(
+        verifier.verify(Some("Bearer caller-token")).await,
+        Verification::Refused(Refusal::Unauthenticated),
+        "failed uncached re-verification evicts the cache so HTTP routes refuse too"
+    );
+}

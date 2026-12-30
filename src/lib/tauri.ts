@@ -672,6 +672,7 @@ export {
   remoteGetActiveTarget,
   remoteConnect,
   remoteDisconnect,
+  sendSessionToRemote,
   listRemoteTaskSessions,
   dispatchTaskToRemote,
 } from "./tauri/commands/remote";
@@ -680,6 +681,7 @@ export type {
   RemoteTargetList,
   ActiveTargetInfo,
   RemoteTargetDisconnectedPayload,
+  RemoteSessionTransferResult,
   RemoteTaskSession,
   RemoteTaskDispatchErrorKind,
   RemoteTaskDispatchError,

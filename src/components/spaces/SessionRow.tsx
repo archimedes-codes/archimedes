@@ -10,6 +10,7 @@ import {
 } from "../../hooks/useDragReorder";
 import { useSessionStatus } from "../../hooks/useSessionStatus";
 import { SidebarSessionRow } from "../SidebarSessionRow";
+import { SessionContextMenu } from "./SessionContextMenu";
 
 /**
  * One Spaces session row — binds Spaces' `useSessions` store state to the
@@ -46,6 +47,7 @@ export function SessionRow({
   const storedTitle = useSessions(
     (s) => sessionFieldOf(s, sessionId, "title") ?? null,
   );
+  const cwd = useSessions((s) => sessionFieldOf(s, sessionId, "cwd"));
   const status = useSessionStatus(sessionId);
   const inTurn = useSessions((s) => !!s.inTurn[sessionId]);
   const stopSession = useSessions((s) => s.stopSession);
@@ -53,28 +55,39 @@ export function SessionRow({
   const title = titleFor(messages, spaceName, storedTitle);
   const badge = taskBadgeOf(badgeMap, sessionId);
 
+  const handleStop = () => {
+    void stopSession(sessionId).catch((err) => {
+      console.error("Failed to stop session:", err);
+    });
+  };
+  const handleArchive = () => {
+    void archiveSession(sessionId).catch((err) => {
+      console.error("Failed to archive session:", err);
+    });
+  };
+
   return (
-    <SidebarSessionRow
-      title={title}
-      active={active}
-      time={time}
-      status={status}
+    <SessionContextMenu
+      sessionId={sessionId}
+      cwd={cwd}
       isLive={isLive}
-      inTurn={inTurn}
-      badge={badge}
-      drag={drag}
-      dropEdge={dropEdge}
-      onOpen={() => onOpen(sessionId)}
-      onStop={() => {
-        void stopSession(sessionId).catch((err) => {
-          console.error("Failed to stop session:", err);
-        });
-      }}
-      onArchive={() => {
-        void archiveSession(sessionId).catch((err) => {
-          console.error("Failed to archive session:", err);
-        });
-      }}
-    />
+      onStop={handleStop}
+      onArchive={handleArchive}
+    >
+      <SidebarSessionRow
+        title={title}
+        active={active}
+        time={time}
+        status={status}
+        isLive={isLive}
+        inTurn={inTurn}
+        badge={badge}
+        drag={drag}
+        dropEdge={dropEdge}
+        onOpen={() => onOpen(sessionId)}
+        onStop={handleStop}
+        onArchive={handleArchive}
+      />
+    </SessionContextMenu>
   );
 }

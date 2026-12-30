@@ -905,6 +905,7 @@ pub fn run() {
             commands::remote::remote_get_active_target,
             commands::remote::remote_connect,
             commands::remote::remote_disconnect,
+            commands::remote::send_session_to_remote,
             commands::remote_tasks::dispatch_task_to_remote,
             commands::remote_tasks::list_remote_task_sessions,
             // Portable Space identity commands.

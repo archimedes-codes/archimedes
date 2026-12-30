@@ -29,7 +29,6 @@ const LOCAL_DATA_COMMANDS: &[&str] = &[
     "rewind_session",
     "get_stalled_info",
     "delete_session",
-    "set_session_archived",
     "reorder_sessions",
     // Local Space registry and filesystem-backed agent setup.
     "delete_space",
@@ -68,6 +67,7 @@ const LOCAL_DATA_COMMANDS: &[&str] = &[
     "set_task_tags",
     "list_remote_task_sessions",
     "dispatch_task_to_remote",
+    "send_session_to_remote",
     "lever_list_space_links",
     "lever_set_space_sync_key",
     // Workflows v2 graph, actions, loop runs, and workflow files.
@@ -283,7 +283,6 @@ mod tests {
             "rewind_session",
             "get_stalled_info",
             "delete_session",
-            "set_session_archived",
             "reorder_sessions",
             "delete_space",
             "space_for_path",

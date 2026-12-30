@@ -66,6 +66,28 @@ pub(super) fn remote_route_cases() -> Vec<(reqwest::Method, &'static str, Option
         ),
         (
             reqwest::Method::POST,
+            "/remote/v1/sessions/archive",
+            Some(json!({ "sessionId": "session-1", "archived": true })),
+        ),
+        (
+            reqwest::Method::POST,
+            "/remote/v1/sessions/transfer",
+            Some(json!({
+                "sessionId": "session-1",
+                "spaceSyncKey": null,
+                "sourceCwd": "/tmp",
+                "capabilities": {},
+                "title": null,
+                "archived": false,
+                "contextUsage": null,
+                "costUsd": null,
+                "todosJson": null,
+                "messages": [],
+                "nativeMessages": []
+            })),
+        ),
+        (
+            reqwest::Method::POST,
             "/remote/v1/sessions/compact",
             Some(json!({ "sessionId": "session-1" })),
         ),

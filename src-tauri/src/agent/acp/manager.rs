@@ -241,6 +241,15 @@ impl AcpSessionManager {
             .contains_key(session_id)
     }
 
+    pub fn live_turn_states(&self) -> HashMap<String, bool> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|(id, s)| (id.clone(), s.turn_active.load(Ordering::SeqCst)))
+            .collect()
+    }
+
     pub fn harness_id_of(&self, session_id: &str) -> Option<String> {
         self.sessions
             .lock()
