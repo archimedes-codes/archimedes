@@ -54,10 +54,17 @@ export function summarizeProviderBudget(
     .filter(hasBudgetFigure)
     .sort((a, b) => LEVEL_RANK[a.level] - LEVEL_RANK[b.level]);
   if (visible.length === 0) return null;
+  const teamRows = visible.filter((row) => row.level === "team");
+  const singleBoundedTeam =
+    teamRows.length === 1 && budgetRemainingPercent(teamRows[0]!) !== null
+      ? teamRows[0]!
+      : null;
   const primaryRow =
+    singleBoundedTeam ??
     visible.find(
-      (row) => row.level === "team" && budgetRemainingPercent(row) !== null,
-    ) ?? visible.find((row) => budgetRemainingPercent(row) !== null) ?? visible[0]!;
+      (row) => row.level !== "team" && budgetRemainingPercent(row) !== null,
+    ) ??
+    visible[0]!;
   return {
     remainingPercent: budgetRemainingPercent(primaryRow),
     primaryRow,

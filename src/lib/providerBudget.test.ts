@@ -68,6 +68,32 @@ describe("summarizeProviderBudget", () => {
     expect(summary?.rows.map((row) => row.level)).toEqual(["key", "team"]);
   });
 
+  it("keeps the key summary when multiple team budgets are present", () => {
+    const key = makeRow({ spend: 12.99, maxBudget: null, remaining: null });
+    const teamA = makeRow({
+      level: "team",
+      label: "Team A",
+      spend: 20,
+      maxBudget: 100,
+      remaining: 80,
+    });
+    const teamB = makeRow({
+      level: "team",
+      label: "Team B",
+      spend: 90,
+      maxBudget: 100,
+      remaining: 10,
+    });
+    const summary = summarizeProviderBudget([key, teamA, teamB]);
+    expect(summary?.primaryRow.level).toBe("key");
+    expect(summary?.remainingPercent).toBeNull();
+    expect(summary?.rows.map((row) => row.level)).toEqual([
+      "key",
+      "team",
+      "team",
+    ]);
+  });
+
   it("clamps remaining percentage to [0, 100] and returns null when unlimited", () => {
     expect(
       budgetRemainingPercent(
