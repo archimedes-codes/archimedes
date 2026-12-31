@@ -42,3 +42,8 @@ pub mod settings;
 pub mod store;
 pub mod sync;
 pub mod sync_loop;
+// THE VAULT KEY'S OS-KEYRING SEAM (Task 1): `VaultKeyring`, `OsVaultKeyring`
+// and the save/load/delete helpers that keep the random 32-byte WK in the OS
+// credential store instead of SQLite or the device JSON. Declared here because
+// this file owns the module tree.
+pub mod vault_keyring;

@@ -579,6 +579,7 @@ fn a_pre_feature_file_with_no_lever_key_parses_to_off_and_the_key_round_trips() 
             notify_questions: false,
             notify_finished: true,
             control_enabled: true,
+            remember_vault_key: false,
         },
         ..Settings::default()
     };
@@ -604,8 +605,9 @@ fn a_pre_feature_file_with_no_lever_key_parses_to_off_and_the_key_round_trips() 
             "notifyQuestions": false,
             "notifyFinished": true,
             "controlEnabled": true,
+            "rememberVaultKey": false,
         }),
-        "the local sub-document is exactly these four keys"
+        "the local sub-document is exactly these five keys"
     );
     let back: Settings = serde_json::from_str(&json).unwrap();
     assert_eq!(back, on);

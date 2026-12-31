@@ -130,7 +130,7 @@ const LOCAL_DATA_COMMANDS: &[&str] = &[
     "update_skill_remote",
     "remove_skill_remote",
     // Lever administration reads and writes this installation's credential,
-    // vault, and sync state — all 9 `lever_*` commands are uniformly local-only.
+    // vault, and sync state — all 10 `lever_*` commands are uniformly local-only.
     // Target discovery/connect read the credential internally in Rust and do
     // not call renderer `lever_*` commands while Remote.
     "lever_pair",
@@ -140,6 +140,7 @@ const LOCAL_DATA_COMMANDS: &[&str] = &[
     "lever_replace_corpus",
     "lever_status",
     "lever_unlock",
+    "lever_lock",
     // Local filesystem, repository, clipboard, and path-based OS actions.
     "read_file_bytes",
     "inspect_attached_file",
@@ -343,6 +344,7 @@ mod tests {
             "lever_replace_corpus",
             "lever_status",
             "lever_unlock",
+            "lever_lock",
             "list_models",
         ] {
             assert!(is_local_data_command(command), "{command}");
@@ -387,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn all_nine_lever_commands_are_refused_on_remote() {
+    fn all_ten_lever_commands_are_refused_on_remote() {
         let lever_commands = [
             "lever_pair",
             "lever_enrol",
@@ -396,12 +398,42 @@ mod tests {
             "lever_replace_corpus",
             "lever_status",
             "lever_unlock",
+            "lever_lock",
             "lever_list_space_links",
             "lever_set_space_sync_key",
         ];
-        assert_eq!(lever_commands.len(), 9);
+        assert_eq!(lever_commands.len(), 10);
         for command in lever_commands {
             assert!(is_local_data_command(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn every_lever_command_registered_in_lib_is_refused_on_remote() {
+        let lib = include_str!("../lib.rs");
+        let mut registered = Vec::new();
+        for line in lib.lines() {
+            let line = line.trim();
+            if !line.starts_with("commands::lever::") || !line.ends_with(',') {
+                continue;
+            }
+            let command = line
+                .trim_end_matches(',')
+                .rsplit("::")
+                .next()
+                .expect("a registered command path");
+            registered.push(command);
+        }
+        assert_eq!(
+            registered.len(),
+            10,
+            "lib.rs registers ten lever commands; the policy must cover all of them"
+        );
+        for command in registered {
+            assert!(
+                is_local_data_command(command),
+                "registered command {command} is missing from LOCAL_DATA_COMMANDS"
+            );
         }
     }
 

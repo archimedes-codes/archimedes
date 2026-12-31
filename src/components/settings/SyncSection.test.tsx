@@ -3,14 +3,17 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import {
   leverEnrol,
   leverListSpaceLinks,
+  leverLock,
   leverPair,
   leverReplaceCorpus,
   leverStatus,
   leverSyncNow,
   leverUnlock,
+  getSettings,
   type AppSettings,
 } from "@/lib/tauri";
 import { useRemoteTarget } from "@/store/remoteTarget";
+import { useSettings } from "@/store/settings";
 import { makeSettings } from "@/test/fixtures/settings";
 import SyncSection from "./SyncSection";
 
@@ -44,7 +47,9 @@ vi.mock("@/lib/tauri", async () => {
     leverListSpaceLinks: vi.fn(),
     leverStatus: vi.fn(),
     leverUnlock: vi.fn(),
+    leverLock: vi.fn(),
     leverSyncNow: vi.fn(),
+    getSettings: vi.fn(),
   };
 });
 
@@ -54,7 +59,9 @@ const mockedEnrol = vi.mocked(leverEnrol);
 const mockedListLinks = vi.mocked(leverListSpaceLinks);
 const mockedStatus = vi.mocked(leverStatus);
 const mockedUnlock = vi.mocked(leverUnlock);
+const mockedLock = vi.mocked(leverLock);
 const mockedSync = vi.mocked(leverSyncNow);
+const mockedGetSettings = vi.mocked(getSettings);
 
 /** A settings document with `lever` present — the shape a paired install has. */
 function settingsWith(lever: Partial<NonNullable<AppSettings["lever"]>> = {}) {
@@ -83,6 +90,7 @@ function refusal(kind: string, message: string) {
 afterEach(() => {
   cleanup();
   useRemoteTarget.setState(useRemoteTarget.getInitialState(), true);
+  useSettings.setState({ settings: null, loaded: false });
   vi.clearAllMocks();
   mockedStatus.mockReset();
   mockedStatus.mockResolvedValue({
@@ -93,6 +101,15 @@ afterEach(() => {
   });
   mockedListLinks.mockReset();
   mockedListLinks.mockResolvedValue([]);
+  mockedLock.mockReset();
+  mockedGetSettings.mockReset();
+  mockedGetSettings.mockResolvedValue(makeSettings());
+  mockedLock.mockResolvedValue({
+    locked: true,
+    keyringRemoved: true,
+    rememberDisabled: true,
+    status: "vault locked; memory cleared and rememberVaultKey disabled",
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -223,6 +240,60 @@ describe("SyncSection — the local-only control switch", () => {
     fireEvent.click(toggle);
     expect(onSave).toHaveBeenCalledWith({
       lever: { enabled: false, notifyQuestions: false, notifyFinished: false, controlEnabled: true },
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 1c. the local-only OS-keyring preference
+// ---------------------------------------------------------------------------
+
+describe("SyncSection — the local-only vault-key remember switch", () => {
+  it("defaults off, says it is local only, and does not change synced fields", () => {
+    const onSave = renderSection({
+      enabled: true,
+      notifyQuestions: true,
+      notifyFinished: true,
+      controlEnabled: true,
+      rememberVaultKey: undefined,
+    });
+
+    const card = screen.getByTestId("sync-remember-vault-key-card");
+    expect(card.textContent).toContain("Local only");
+    expect(card.textContent).toContain("Not synced");
+    const toggle = screen.getByRole("switch", {
+      name: "Remember vault key on this device (OS keyring)",
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(toggle);
+    expect(onSave).toHaveBeenCalledWith({
+      lever: {
+        enabled: true,
+        notifyQuestions: true,
+        notifyFinished: true,
+        controlEnabled: true,
+        rememberVaultKey: true,
+      },
+    });
+  });
+
+  it("round-trips an enabled preference without altering the other flags", () => {
+    const onSave = renderSection({ rememberVaultKey: true });
+    const toggle = screen.getByRole("switch", {
+      name: "Remember vault key on this device (OS keyring)",
+    });
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+
+    fireEvent.click(toggle);
+    expect(onSave).toHaveBeenCalledWith({
+      lever: {
+        enabled: false,
+        notifyQuestions: false,
+        notifyFinished: false,
+        controlEnabled: false,
+        rememberVaultKey: false,
+      },
     });
   });
 });
@@ -557,7 +628,7 @@ describe("SyncSection — the enrolment form", () => {
     expect(mockedEnrol.mock.calls[1]).toEqual([""]);
   });
 
-  it("renders each of the ten enrolment refusals as its own sentence", async () => {
+  it("renders each of the eleven enrolment refusals as its own sentence", async () => {
     const cases: Array<[string, string]> = [
       ["lever_bad_password", "That password is too short — at least 8 characters."],
       ["lever_not_paired", "This device is not paired with a lever deployment, so pair it first."],
@@ -577,6 +648,7 @@ describe("SyncSection — the enrolment form", () => {
         "lever_enrol_write_unknown",
         "The upload's outcome is unknown — the server may have stored your encryption password. Retrying finishes the enrolment.",
       ],
+      ["lever_vault_locked", "This vault operation was superseded by a lock or another vault operation. Unlock with the encryption password before trying again."],
       ["lever_unreachable", "The deployment could not be reached."],
     ];
     for (const [kind, heading] of cases) {
@@ -645,7 +717,34 @@ describe("SyncSection — persisted status and vault unlock", () => {
       "Paired with https://lever.example",
     );
     expect(screen.getByTestId("sync-enrolment-card")).toBeTruthy();
-    expect(screen.queryByTestId("sync-unlock-card")).toBeNull();
+    // The Vault card renders for every paired device (Greptile finding #3) so the
+    // local Lock is always reachable — but the password unlock input is gated on
+    // enrolled === true, so an unenrolled device sees Lock + enrolment advice only.
+    expect(await screen.findByTestId("sync-unlock-card")).toBeTruthy();
+    expect(screen.queryByTestId("sync-unlock-password")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Lock & forget vault key" }),
+    ).toBeTruthy();
+  });
+
+  it("shows Lock & forget for a paired device even when enrolled is null (offline)", async () => {
+    mockedStatus.mockResolvedValue({
+      paired: true,
+      baseUrl: "https://lever.example",
+      enrolled: null,
+      unlocked: false,
+    });
+    render(<SyncSection settings={settingsWith()} onSave={vi.fn()} />);
+
+    // The Vault card must render for EVERY paired device, independent of server
+    // enrolment. enrolled === null means Lever is unreachable — the local Lock
+    // must still be available so the user can clear the process key.
+    expect(await screen.findByTestId("sync-unlock-card")).toBeTruthy();
+    const lockButton = await screen.findByRole("button", { name: "Lock & forget vault key" });
+    expect(lockButton).toBeTruthy();
+    expect((lockButton as HTMLButtonElement).disabled).toBe(false);
+    // Password unlock is gated on enrolled === true; offline we cannot know.
+    expect(screen.queryByTestId("sync-unlock-password")).toBeNull();
   });
 
   it("restores paired, enrolled and locked state on mount", async () => {
@@ -702,6 +801,7 @@ describe("SyncSection — persisted status and vault unlock", () => {
     ["lever_bad_password", "Enter a password of at least 8 characters."],
     ["lever_not_enrolled", "This account has not enrolled an encryption password — enrol one above."],
     ["lever_unreachable", "The deployment could not be reached."],
+    ["lever_vault_locked", "This vault operation was superseded by a lock or another vault operation. Unlock with the encryption password again."],
   ])("renders %s distinctly and does not retain the password", async (kind, heading) => {
     mockedStatus.mockResolvedValue({
       paired: true,
@@ -722,6 +822,101 @@ describe("SyncSection — persisted status and vault unlock", () => {
     expect(alert.textContent).toContain(heading);
     expect(field.value).toBe("");
   });
+
+  it("locks through leverLock without saving a stale document and refreshes settings", async () => {
+    mockedStatus
+      .mockResolvedValueOnce({
+        paired: true,
+        baseUrl: "https://lever.example",
+        enrolled: true,
+        unlocked: true,
+      })
+      .mockResolvedValue({
+        paired: true,
+        baseUrl: "https://lever.example",
+        enrolled: true,
+        unlocked: false,
+      });
+    const refreshed = settingsWith({ rememberVaultKey: false });
+    mockedGetSettings.mockResolvedValue(refreshed);
+    const onSave = renderSection({ rememberVaultKey: true });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Lock & forget vault key" }),
+    );
+
+    await waitFor(() => expect(mockedLock).toHaveBeenCalledTimes(1));
+    expect(mockedLock).toHaveBeenCalledWith();
+    expect(mockedStatus).toHaveBeenCalledTimes(2);
+    expect(mockedGetSettings).toHaveBeenCalledTimes(1);
+    expect(onSave).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(useSettings.getState().settings).toEqual(refreshed);
+    });
+    const outcome = await screen.findByTestId("sync-lock-outcome");
+    expect(outcome.getAttribute("role")).toBe("status");
+    expect(outcome.textContent).toContain("removed from this process and the OS keyring");
+  });
+
+  it("reports partial keyring removal honestly instead of claiming full removal", async () => {
+    mockedStatus.mockResolvedValue({
+      paired: true,
+      baseUrl: "https://lever.example",
+      enrolled: true,
+      unlocked: true,
+    });
+    mockedLock.mockResolvedValue({
+      locked: true,
+      keyringRemoved: false,
+      rememberDisabled: true,
+      status:
+        "vault locked in memory and rememberVaultKey disabled; the OS keyring entry may remain",
+    });
+    const onSave = renderSection({ rememberVaultKey: true });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Lock & forget vault key" }),
+    );
+
+    const outcome = await screen.findByTestId("sync-lock-outcome");
+    expect(outcome.getAttribute("role")).toBe("alert");
+    expect(outcome.textContent).toContain("OS keyring entry may remain");
+    expect(outcome.textContent).toContain("OS keyring: removal not confirmed");
+    expect(outcome.textContent).toContain("Memory: key cleared");
+    expect(outcome.textContent).not.toContain(
+      "removed from this process and the OS keyring",
+    );
+    expect(mockedGetSettings).toHaveBeenCalledTimes(1);
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("shows the backend status when disabling the preference failed", async () => {
+    mockedStatus.mockResolvedValue({
+      paired: true,
+      baseUrl: "https://lever.example",
+      enrolled: true,
+      unlocked: true,
+    });
+    mockedLock.mockResolvedValue({
+      locked: true,
+      keyringRemoved: true,
+      rememberDisabled: false,
+      status:
+        "vault locked in memory and the OS keyring entry removed; rememberVaultKey could not be disabled",
+    });
+    const onSave = renderSection({ rememberVaultKey: true });
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Lock & forget vault key" }),
+    );
+
+    const outcome = await screen.findByTestId("sync-lock-outcome");
+    expect(outcome.getAttribute("role")).toBe("alert");
+    expect(outcome.textContent).toContain("rememberVaultKey could not be disabled");
+    expect(outcome.textContent).toContain("Remember vault key: may still be enabled");
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
 });
 
 // ---------------------------------------------------------------------------
@@ -895,7 +1090,7 @@ describe("the trigger card", () => {
     await waitFor(() => expect(mockedSync).toHaveBeenCalledWith("pull"));
     // ⚠ THE RESULT TEXT DISTINGUISHES PULL FROM CYCLE: "0 pushed; N applied over M
     // page(s)." — and it never claims a full restore.
-    const done = screen.getByTestId("sync-now-done");
+    const done = await screen.findByTestId("sync-now-done");
     expect(done.textContent).toContain("0 pushed");
     expect(done.textContent).toContain("5 applied");
     expect(done.textContent).toContain("2 page(s)");
@@ -926,7 +1121,7 @@ describe("the trigger card", () => {
     renderSection();
     fireEvent.click(screen.getByRole("button", { name: /pull now/i }));
     await waitFor(() => expect(mockedSync).toHaveBeenCalledWith("pull"));
-    const done = screen.getByTestId("sync-now-done");
+    const done = await screen.findByTestId("sync-now-done");
     // ⚠ THE PUBLIC OUTCOME HAS FIVE KEYS; the panel must not invent counts the
     // outcome does not carry.
     expect(done.textContent).not.toMatch(/deleted|parked|conflict|skipped|refused/i);

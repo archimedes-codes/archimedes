@@ -81,6 +81,7 @@ use crate::lever::store;
 // `commands::lever::lever_enrol` the path `lib.rs`'s `generate_handler!` names, which
 // is what `scripts/check-commands.sh` extracts on.
 pub mod enrol;
+pub mod keyring;
 
 // THE TRIGGER COMMAND (Task 5), and it is the SAME KIND OF SPLIT the enrolment command
 // above is: this file measured 587 code lines against a production gate of 800 when it
@@ -121,13 +122,17 @@ pub mod unlock;
 // are the SEAM TASK 5 reads (the key store type, its installer and its reader) and
 // the outcome type the renderer's wrapper answers.
 pub use enrol::{
-    install_vaulter, put_vault_key, set_vault_key, take_vault_key, LeverEnrolError,
-    LeverEnrolOutcome, VaultKeyStore,
+    install_keyring, install_vaulter, lock_vault_key, restore_keyring_if_remembered,
+    restore_remembered_key_at_startup, schedule_startup_restore, set_keyring, set_vault_key,
+    take_vault_key, LeverEnrolError, LeverEnrolOutcome, VaultKeyStore,
 };
 // THE TRIGGER'S FACE, on the same rule: a caller names `commands::lever::lever_sync_now`
 // and not the path that happens to declare it.
 pub use sync::{lever_sync_now, LeverSyncError, LeverSyncMode, LeverSyncOutcome, SyncDriver};
-pub use unlock::{lever_status, lever_unlock, LeverStatus, LeverUnlockError, LeverUnlockOutcome};
+pub use unlock::{
+    lever_lock, lever_status, lever_unlock, LeverLockOutcome, LeverStatus, LeverUnlockError,
+    LeverUnlockOutcome,
+};
 
 /// The two notification kinds lever emits, and nothing else.
 ///
@@ -940,11 +945,13 @@ fn pairing_code_is_shaped(code: &str) -> bool {
 /// `archimedes/` component made a paired device answer `NotPaired` and shipped once.
 #[tauri::command]
 pub async fn lever_pair(
-    state: tauri::State<'_, Arc<LeverCredentialDir>>,
+    credential: tauri::State<'_, Arc<LeverCredentialDir>>,
+    config: tauri::State<'_, Arc<LeverConfigDir>>,
     base_url: String,
     code: String,
 ) -> Result<LeverPairOutcome, LeverPairError> {
-    let credential_dir = state.0.clone();
+    let credential_dir = credential.0.clone();
+    let config_dir = config.0.clone();
     let url = Url::parse(&base_url).map_err(|e| LeverPairError::BadUrl(format!("{e}")))?;
     if !pairing_code_is_shaped(&code) {
         return Err(LeverPairError::BadCode);
@@ -985,11 +992,9 @@ pub async fn lever_pair(
             // it found. ⚠ THE ANSWER IS DROPPED rather than logged a second time — `lib.rs`'s
             // startup line is the one place the three declined states stay distinguishable,
             // and a second copy of it beside a pair would read as a different install. The
-            // CONFIG dir is resolved HERE because a command takes ONE managed state (the
-            // credential dir) and the notifier's gate reads `settings.json` from the other.
-            if let Some(config_dir) = notifier_config_dir() {
-                let _ = refresh_notifier_after_pair(&credential_dir, &config_dir);
-            }
+            // both managed directories are resolved once during setup and injected into
+            // this command.
+            let _ = refresh_notifier_after_pair(&credential_dir, &config_dir);
         },
     )
 }
@@ -1037,7 +1042,21 @@ fn pair_with_credential_dir(
     // name; passing a dir with a doubled `archimedes/` component writes a path
     // nothing reads.
     let path = store::credential_path_in(credential_dir);
+    let previous = store::load(&path);
     store::save(&path, &credential).map_err(LeverPairError::WriteFailed)?;
+    if previous.as_ref().is_some_and(|stored| {
+        stored.owner_hint != owner_id
+            || stored.base_url.trim_end_matches('/') != base_url.trim_end_matches('/')
+    }) {
+        // A re-pair to a different owner must not leave the old owner's key available
+        // to the new credential's sync path. Do not delete the old OS keyring entry:
+        // it belongs to that owner's stable identity and may be needed by another
+        // device/profile using this process's keyring. Clear memory only after the new
+        // credential is durably written, so a failed write leaves the old pairing intact.
+        if let Some(stored) = previous {
+            crate::commands::lever::enrol::forget_vault_key_for_pairing(&stored.owner_hint);
+        }
+    }
 
     // The one line this command writes about the outcome, and it carries the OWNER
     // (identity — `auth.Device.UserID`'s own doc says it is safe to log beside ID and
@@ -1161,6 +1180,28 @@ fn claim_through_installed_pairer(
         ))),
     }
 }
+/// The resolved settings directory — `dirs::config_dir()/archimedes` in production.
+///
+/// Managed state keeps enrol, unlock and lock on the same injected directory as the
+/// rest of the app, including headless setup tests.
+#[derive(Debug, Clone)]
+pub struct LeverConfigDir(pub std::path::PathBuf);
+
+/// Manage the resolved lever directories for every setup entry point.
+pub fn manage_dirs<R: tauri::Runtime>(
+    app: &tauri::App<R>,
+    config_dir: &std::path::Path,
+    credential_dir: &std::path::Path,
+) {
+    use tauri::Manager as _;
+    app.manage(std::sync::Arc::new(LeverConfigDir(
+        config_dir.to_path_buf(),
+    )));
+    app.manage(std::sync::Arc::new(LeverCredentialDir(
+        credential_dir.to_path_buf(),
+    )));
+}
+
 /// The managed credential dir — `dirs::data_dir()/archimedes`, resolved ONCE.
 ///
 /// A newtype and not a bare `PathBuf` because Tauri's state registry is keyed by
@@ -1237,7 +1278,7 @@ pub fn has_owner(owner_hint: &str) -> bool {
 // through a `tests/mod.rs`, which is the shape the two `commands/` precedents already
 // carry.
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// THE PRODUCTION "AFTER A PAIR" HOOK, spelled once: re-run `notify::install` over the
 /// credential just written.
@@ -1251,25 +1292,14 @@ mod tests;
 /// (`lever_pair`) has no sentence of its own to write — `lib.rs`'s startup line is where the
 /// three declined states stay distinguishable — and a test wants to assert on it.
 ///
-/// ⚠ **BOTH DIRS COME FROM THE CALL, and the reason is `notify.rs`'s own recorded lesson:
-/// "a path argument removes a race; a lock only schedules it."** The credential dir is the
-/// one `lever_pair` was handed as MANAGED STATE, so the pair writes and the notifier reads
-/// the SAME directory with no second `dirs::data_dir()` call inside a command. The config
-/// dir is resolved here because a command takes ONE managed state and the config dir is not
-/// it — the directory the `enabled` gate reads `settings.json` from, `dirs::config_dir()/
-/// archimedes`, spelled the way `lib.rs`'s `setup()` spells it.
+/// ⚠ **BOTH DIRS COME FROM MANAGED STATE.** The credential dir is the one `lever_pair`
+/// was handed, and the config dir is the same resolved settings directory used by
+/// enrolment, unlock and lock. No command resolves either platform directory again.
 fn refresh_notifier_after_pair(
     credential_dir: &std::path::Path,
     config_dir: &std::path::Path,
 ) -> crate::lever::notify::Install {
     crate::lever::notify::install(credential_dir, config_dir)
-}
-
-/// The CONFIG dir the notifier's gate reads, or `None` on a platform whose config home is
-/// undeterminable — which at startup is a hard error and not a state a running app can be
-/// in (`lib.rs` refuses to boot on it).
-fn notifier_config_dir() -> Option<std::path::PathBuf> {
-    dirs::config_dir().map(|base| base.join("archimedes"))
 }
 
 // THE POST-PAIR NOTIFIER REFRESH'S TESTS LIVE IN `tests/notify_refresh.rs`, attached

@@ -548,6 +548,7 @@ const TAURI_PUBLIC_API = [
   "LeverStatus",
   "LeverUnlockOutcome",
   "LeverUnlockErrorKind",
+  "LeverLockOutcome",
   "LeverSyncAppliedPayload",
   "listAgentDefinitionReports",
   "listAgentDefinitionsForSpace",
@@ -599,6 +600,7 @@ const TAURI_PUBLIC_API = [
   "leverNotify",
   "leverStatus",
   "leverUnlock",
+  "leverLock",
   // (total sync — THE TRIGGER) The RUNTIME wrapper for `lever_sync_now`, so it enters this
   // list AND `TAURI_RUNTIME_API`. Its TWO type names (`LeverSyncOutcome`,
   // `LeverSyncErrorKind`) are TYPE-ONLY and live in `TAURI_PUBLIC_API` alone. The literal
@@ -979,6 +981,7 @@ const TAURI_RUNTIME_API = [
   "leverNotify",
   "leverStatus",
   "leverUnlock",
+  "leverLock",
   // (total sync — THE TRIGGER) The RUNTIME wrapper for `lever_sync_now`, so it enters this
   // list AND `TAURI_PUBLIC_API`. No type name enters this list with it: `LeverSyncOutcome`
   // and `LeverSyncErrorKind` are TYPE-ONLY and live in `TAURI_PUBLIC_API` alone.

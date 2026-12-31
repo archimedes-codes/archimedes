@@ -172,7 +172,7 @@ export interface LeverEnrolOutcome {
 }
 
 /**
- * The nine enrolment refusals, each with the `kind` Rust puts on the wire.
+ * The eleven enrolment refusals, each with the `kind` Rust puts on the wire.
  *
  * A union and not a bare `string`, because the panel renders each state distinctly and
  * collapsing them was a review finding on the notifier: "your password is too short"
@@ -200,6 +200,7 @@ export type LeverEnrolErrorKind =
   | "lever_enrol_unauthenticated"
   | "lever_enrol_forbidden"
   | "lever_enrol_write_unknown"
+  | "lever_vault_locked"
   | "lever_unreachable";
 
 /**
@@ -248,6 +249,18 @@ export interface LeverUnlockOutcome {
   unlocked: boolean;
 }
 
+/** The result of a lock attempt, mirroring Rust's `LeverLockOutcome`. */
+export interface LeverLockOutcome {
+  /** The in-memory key was cleared. */
+  locked: boolean;
+  /** Whether the OS keyring entry was confirmed removed. */
+  keyringRemoved: boolean;
+  /** Whether the persisted `rememberVaultKey` preference was disabled. */
+  rememberDisabled: boolean;
+  /** A UI-ready, secret-free description of a complete or partial lock. */
+  status: string;
+}
+
 /** The structured refusals returned by `lever_unlock`. */
 export type LeverUnlockErrorKind =
   | "lever_bad_password"
@@ -258,6 +271,7 @@ export type LeverUnlockErrorKind =
   | "lever_unlock_kdf_unsupported"
   | "lever_unauthenticated"
   | "lever_forbidden"
+  | "lever_vault_locked"
   | "lever_unreachable";
 
 /** Read pairing, enrolment and process-local unlock state. */
@@ -267,7 +281,14 @@ export async function leverStatus(): Promise<LeverStatus> {
 
 /** Unlock an already-enrolled vault with the typed password. */
 export async function leverUnlock(password: string): Promise<LeverUnlockOutcome> {
+  // `config_dir` is Tauri managed state on the Rust command, not an IPC argument.
   return invoke<LeverUnlockOutcome>("lever_unlock", { password });
+}
+
+/** Lock this device's vault and report exactly which persistent state was removed. */
+export async function leverLock(): Promise<LeverLockOutcome> {
+  // Both directories are Tauri managed state; the renderer sends no payload.
+  return invoke<LeverLockOutcome>("lever_lock");
 }
 
 export interface LeverReplaceOutcome {

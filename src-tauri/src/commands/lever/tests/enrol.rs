@@ -296,6 +296,7 @@ fn clone_enrol_error(error: &LeverEnrolError) -> LeverEnrolError {
         LeverEnrolError::NotPaired => LeverEnrolError::NotPaired,
         LeverEnrolError::Ownerless => LeverEnrolError::Ownerless,
         LeverEnrolError::ShortPassword => LeverEnrolError::ShortPassword,
+        LeverEnrolError::Unreachable(msg) => LeverEnrolError::Unreachable(msg.clone()),
         other => LeverEnrolError::Unreachable(other.to_string()),
     }
 }
@@ -307,15 +308,15 @@ fn clone_enrol_error(error: &LeverEnrolError) -> LeverEnrolError {
 /// credential dir is `dirs::data_dir()/archimedes` in production, so a bare tempdir
 /// would not exercise `store::save`'s "the dir may not exist yet" path, and the nesting
 /// is what makes a DOUBLED component visible.
-struct Fixture {
+pub(crate) struct Fixture {
     /// Keeps the tempdir alive; the credential dir lives inside it.
     _dir: tempfile::TempDir,
     /// The credential dir handed to the enrolment body.
-    credential_dir: PathBuf,
+    pub(crate) credential_dir: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().expect("a temp dir");
         let credential_dir = dir.path().join("archimedes");
         Self {
@@ -325,7 +326,7 @@ impl Fixture {
     }
 
     /// Write a paired credential with `owner_hint` set, the way `lever_pair` does.
-    fn pair(&self, owner_hint: &str) {
+    pub(crate) fn pair(&self, owner_hint: &str) {
         let credential = store::LeverCredential {
             base_url: "https://lever.example".to_string(),
             // A FAKE token, shaped like lever's and never sent: no request in this file
@@ -960,11 +961,10 @@ fn a_write_with_an_unknown_outcome_retains_the_pending_key() {
     set_vault_key(Arc::new(VaultKeyStore::new()));
     let outcome = enrol_through(&fixture.credential_dir, PASSWORD, vaulter.clone());
     let error = outcome.expect_err("an unknown outcome is not a success");
+    assert_eq!(error.kind(), "lever_enrol_write_unknown");
     assert_eq!(
-        error.kind(),
-        "lever_enrol_write_unknown",
-        "its own kind, so the panel can offer \"finish enrolment\" rather than \"already \
-         enrolled\": {error}"
+        error.to_string(),
+        "lever_enrol: the write's outcome is unknown (the server may have committed the wrap): lever could not be reached; the fresh vault key is retained for this session — retry to finish enrolment"
     );
     assert!(
         vaulter.written().is_some(),

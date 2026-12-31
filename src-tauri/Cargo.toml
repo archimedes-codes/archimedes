@@ -304,6 +304,20 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 # `cargo tree -i cipher` and a `Cargo.lock` diff; see the commit message.
 aes-gcm = "0.10"
 pbkdf2 = { version = "0.12", features = ["hmac"] }
+# The lever vault key's OS-credential-store seam (`src/lever/vault_keyring.rs`,
+# ADR 0151): the random 32-byte WK lives in the OS keyring, never in
+# SQLite or the device JSON, and never the password. `default-features = false`
+# keeps the graph to the three backends this app actually uses — Linux through
+# the Secret Service (`sync-secret-service` → `dbus-secret-service` with
+# `crypto-rust`), macOS through the native Keychain (`apple-native` →
+# `security-framework`), Windows through the native Credential Manager
+# (`windows-native` → `windows-sys`). The Secret Service protocol implementation
+# is Rust, but its synchronous D-Bus transport is native `dbus`/`libdbus-sys`;
+# `vendored` makes that native library self-contained instead of requiring a
+# system `libdbus-1` development package. No async runtime or OpenSSL backend is
+# selected. The version is EXACT-pinned: the seam's behaviour (raw
+# `set_secret`/`get_secret`, `NoEntry` handling) was verified against 3.6.3.
+keyring = { version = "=3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust", "vendored", "apple-native", "windows-native"] }
 # The Target LAN server's self-signed certificate and the Controller's exact
 # SPKI pin. Both use the ring backend already selected by reqwest's
 # `rustls-tls` feature; no second crypto provider or unrelated upgrade enters
