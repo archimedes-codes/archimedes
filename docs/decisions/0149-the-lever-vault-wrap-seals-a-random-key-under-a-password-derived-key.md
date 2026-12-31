@@ -207,3 +207,52 @@ key and never asks what the plaintext was. The only thing that separates the two
 the plaintext slot's CONTENT, which is why the round-trip test asserts it by reading the blob
 rather than by trusting the round trip — and why ADR 0149 states the procedure instead of
 leaving it to the implementer.
+
+---
+
+## Addendum: the local copy of `WK` lives in the OS keyring, not in SQLite or the device JSON
+
+**Added with Task 1 of the Lever vault keyring plan.** This addendum records WHERE the random
+32-byte `WK` is kept on this machine, because the decision above specifies the wrap procedure
+but not the local persistence of `WK` itself. The answer is: **the OS credential store**, behind
+a testable seam — and never the password, never a cleartext copy in SQLite or
+`lever-device.json`.
+
+### The seam
+
+`src-tauri/src/lever/vault_keyring.rs` defines a `VaultKeyring` trait with three synchronous
+operations — `save`, `load`, `delete` — and two implementations:
+
+- **`OsVaultKeyring`** (production): backed by the `keyring` crate at `=3.6.3`, with
+  `default-features = false` and exactly three backends — `sync-secret-service` + `crypto-rust`
+  on Linux (pure-Rust Secret Service over D-Bus, no OpenSSL, no async runtime), `apple-native`
+  on macOS (the native Keychain), `windows-native` on Windows (the native Credential Manager).
+  The secret is stored as RAW BYTES via `set_secret`/`get_secret` — no base64 encoding, because
+  none of the selected backends requires it.
+- **Test doubles** (`MemoryVaultKeyring`, `FailingVaultKeyring`, `NoopVaultKeyring`): in-memory
+  or always-failing, so no test needs a real D-Bus secret service, keychain or credential
+  manager.
+
+### Account identity is stable across token rotation
+
+The keyring account name is SHA-256 over the **normalized** Lever base URL (trailing slashes
+stripped) and the **owner hint**, base64url-encoded without padding. The token and `paired_at`
+are deliberately NOT inputs: a re-pair that rotates the token must find the SAME entry, or the
+vault key appears lost. Two different owners on the same host get different entries.
+
+### Failure semantics
+
+- `load` of an absent entry is `Ok(None)` — the ordinary first-run state, mapped from
+  `keyring::Error::NoEntry`.
+- A present entry whose length is NOT exactly 32 bytes is `Err(VaultKeyringError::Invalid)` —
+  refused, never truncated or padded into a valid key.
+- `delete` is **idempotent**: deleting an absent entry is `Ok(())`.
+- No `Debug`/`Display` implementation anywhere in the module can print key bytes: keys travel
+  as `&[u8; VAULT_KEY_SIZE]` and are never formatted, and error messages are built only from
+  the keyring crate's error `Display`, which never includes secret material.
+
+### What this addendum does NOT change
+
+The wrap procedure, the AAD layout, the marker, the framing and the three limits above are all
+UNCHANGED. This addendum only decides where the local copy of `WK` lives and under what account
+name — it adds no new wire format and no new server route.
