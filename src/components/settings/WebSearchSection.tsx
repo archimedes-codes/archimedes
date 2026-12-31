@@ -27,6 +27,8 @@ import {
 } from "./primitives";
 import { TextField } from "./controls";
 import { Input } from "@/components/ui/input";
+import { SettingsPageHeader, SettingsSectionGroup } from "./SettingsLayout";
+import { SECTION_HEADERS } from "./settingsSections";
 
 export interface WebSearchSectionProps {
   settings: AppSettings | null;
@@ -660,135 +662,141 @@ export default function WebSearchSection({
   };
 
   return (
-    <SettingsGroupCard>
-      <div className="border-b border-border px-4 py-3">
-        <div className="text-ui-base font-medium text-foreground">Web Search</div>
-        <div className="mt-1 text-ui-base leading-6 text-foreground-subtle">
-          Configure Search providers and proxy for web_search and fetch_content tools.
-        </div>
-      </div>
-
-      <KeyedProviderRow
-        provider="brave"
-        label="Brave Search"
-        description="API key for Brave Search API"
-        apiKey={settings.web.braveApiKey}
-        inputLabel="Brave API key"
-        placeholder="Brave API key"
-        keyUrl={PROVIDER_KEY_URLS.brave}
-        settings={settings}
-        onCommit={(val) => updateField("braveApiKey", val)}
+    <div className="space-y-6">
+      <SettingsPageHeader
+        title={SECTION_HEADERS["web-search"].title}
+        subtitle={SECTION_HEADERS["web-search"].subtitle}
       />
 
-      <KeyedProviderRow
-        provider="tavily"
-        label="Tavily"
-        description="API key for Tavily Search API"
-        apiKey={settings.web.tavilyApiKey}
-        inputLabel="Tavily API key"
-        placeholder="Tavily API key"
-        keyUrl={PROVIDER_KEY_URLS.tavily}
-        settings={settings}
-        onCommit={(val) => updateField("tavilyApiKey", val)}
-      />
+      <SettingsSectionGroup
+        title="Search providers"
+        description="Configure Search providers and proxy for web_search and fetch_content tools."
+      >
+        <SettingsGroupCard>
+          <KeyedProviderRow
+            provider="brave"
+            label="Brave Search"
+            description="API key for Brave Search API"
+            apiKey={settings.web.braveApiKey}
+            inputLabel="Brave API key"
+            placeholder="Brave API key"
+            keyUrl={PROVIDER_KEY_URLS.brave}
+            settings={settings}
+            onCommit={(val) => updateField("braveApiKey", val)}
+          />
 
-      <KeyedProviderRow
-        provider="perplexity"
-        label="Perplexity"
-        description="API key for Perplexity Sonar API"
-        apiKey={settings.web.perplexityApiKey}
-        inputLabel="Perplexity API key"
-        placeholder="Perplexity API key"
-        keyUrl={PROVIDER_KEY_URLS.perplexity}
-        settings={settings}
-        onCommit={(val) => updateField("perplexityApiKey", val)}
-      />
+          <KeyedProviderRow
+            provider="tavily"
+            label="Tavily"
+            description="API key for Tavily Search API"
+            apiKey={settings.web.tavilyApiKey}
+            inputLabel="Tavily API key"
+            placeholder="Tavily API key"
+            keyUrl={PROVIDER_KEY_URLS.tavily}
+            settings={settings}
+            onCommit={(val) => updateField("tavilyApiKey", val)}
+          />
 
-      <SearxngRow
-        keyUrl={PROVIDER_KEY_URLS.searxng}
-        settings={settings}
-        onCommit={(val) => updateField("searxngUrl", val)}
-      />
+          <KeyedProviderRow
+            provider="perplexity"
+            label="Perplexity"
+            description="API key for Perplexity Sonar API"
+            apiKey={settings.web.perplexityApiKey}
+            inputLabel="Perplexity API key"
+            placeholder="Perplexity API key"
+            keyUrl={PROVIDER_KEY_URLS.perplexity}
+            settings={settings}
+            onCommit={(val) => updateField("perplexityApiKey", val)}
+          />
 
-      <KeyedProviderRow
-        provider="keenable"
-        label="Keenable"
-        description="API key for Keenable Search API — Keenable logs queries with no fixed retention and may use them to train models."
-        apiKey={settings.web.keenableApiKey}
-        inputLabel="Keenable API key"
-        placeholder="Keenable API key"
-        keyUrl={PROVIDER_KEY_URLS.keenable}
-        settings={settings}
-        onCommit={(val) => updateField("keenableApiKey", val)}
-      />
+          <SearxngRow
+            keyUrl={PROVIDER_KEY_URLS.searxng}
+            settings={settings}
+            onCommit={(val) => updateField("searxngUrl", val)}
+          />
 
-      <DuckDuckGoRow settings={settings} />
+          <KeyedProviderRow
+            provider="keenable"
+            label="Keenable"
+            description="API key for Keenable Search API — Keenable logs queries with no fixed retention and may use them to train models."
+            apiKey={settings.web.keenableApiKey}
+            inputLabel="Keenable API key"
+            placeholder="Keenable API key"
+            keyUrl={PROVIDER_KEY_URLS.keenable}
+            settings={settings}
+            onCommit={(val) => updateField("keenableApiKey", val)}
+          />
 
-      {/* The desktop-owned provider sits BELOW the crate-provider group and ABOVE the
-          `Default provider` select — it is not one of the six the select can name
-          (`AVAILABILITY_ORDER` is a crate constant and `WebConfig::from_web_settings`
-          filters an unlisted `defaultProvider` down to `"auto"`, so an option here would
-          be a control that cannot do anything). */}
-      <SpecStreamRow />
+          <DuckDuckGoRow settings={settings} />
 
-      <SettingsRow
-        label="Default provider"
-        description="Primary Search provider to query before fallback"
-        controlLayout="wide"
-        control={
-          <div className="flex w-full items-center justify-end">
-            <Select
-              value={closedSelectValue(
-                settings.web.defaultProvider,
-                ["auto", "brave", "tavily", "perplexity", "searxng", "keenable", "duckduckgo"],
-                "auto",
-              )}
-              onValueChange={(val) => updateField("defaultProvider", val)}
-            >
-              <SelectTrigger aria-label="Default provider" className="w-48 sm:w-64">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="auto">Auto (fallback order)</SelectItem>
-                <SelectItem value="brave">
-                  Brave Search{!settings.web.braveApiKey && " (not configured)"}
-                </SelectItem>
-                <SelectItem value="tavily">
-                  Tavily{!settings.web.tavilyApiKey && " (not configured)"}
-                </SelectItem>
-                <SelectItem value="perplexity">
-                  Perplexity{!settings.web.perplexityApiKey && " (not configured)"}
-                </SelectItem>
-                <SelectItem value="searxng">
-                  SearXNG{!settings.web.searxngUrl && " (not configured)"}
-                </SelectItem>
-                <SelectItem value="keenable">
-                  Keenable{!settings.web.keenableApiKey && " (not configured)"}
-                </SelectItem>
-                <SelectItem value="duckduckgo">DuckDuckGo</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        }
-      />
+          <SpecStreamRow />
+        </SettingsGroupCard>
+      </SettingsSectionGroup>
 
-      <SettingsRow
-        label="Proxy"
-        description="HTTP or HTTPS proxy URL for web requests (empty = HTTPS_PROXY / HTTP_PROXY env)"
-        controlLayout="wide"
-        control={
-          <div className="flex w-full items-center justify-end">
-            <TextField
-              type="text"
-              value={settings.web.proxy}
-              placeholder="http://127.0.0.1:8080"
-              ariaLabel="Proxy URL"
-              className="w-48 sm:w-64"
-              onCommit={(val) => updateField("proxy", val)}
-            />
-          </div>
-        }
-      />
-    </SettingsGroupCard>
+      <SettingsSectionGroup title="Routing & proxy">
+        <SettingsGroupCard>
+          <SettingsRow
+            label="Default provider"
+            description="Primary Search provider to query before fallback"
+            settingId="web-search.defaultProvider"
+            controlLayout="wide"
+            control={
+              <div className="flex w-full items-center justify-end">
+                <Select
+                  value={closedSelectValue(
+                    settings.web.defaultProvider,
+                    ["auto", "brave", "tavily", "perplexity", "searxng", "keenable", "duckduckgo"],
+                    "auto",
+                  )}
+                  onValueChange={(val) => updateField("defaultProvider", val)}
+                >
+                  <SelectTrigger aria-label="Default provider" className="w-48 sm:w-64">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">Auto (fallback order)</SelectItem>
+                    <SelectItem value="brave">
+                      Brave Search{!settings.web.braveApiKey && " (not configured)"}
+                    </SelectItem>
+                    <SelectItem value="tavily">
+                      Tavily{!settings.web.tavilyApiKey && " (not configured)"}
+                    </SelectItem>
+                    <SelectItem value="perplexity">
+                      Perplexity{!settings.web.perplexityApiKey && " (not configured)"}
+                    </SelectItem>
+                    <SelectItem value="searxng">
+                      SearXNG{!settings.web.searxngUrl && " (not configured)"}
+                    </SelectItem>
+                    <SelectItem value="keenable">
+                      Keenable{!settings.web.keenableApiKey && " (not configured)"}
+                    </SelectItem>
+                    <SelectItem value="duckduckgo">DuckDuckGo</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            }
+          />
+
+          <SettingsRow
+            label="Proxy"
+            description="HTTP or HTTPS proxy URL for web requests (empty = HTTPS_PROXY / HTTP_PROXY env)"
+            settingId="web-search.proxy"
+            controlLayout="wide"
+            control={
+              <div className="flex w-full items-center justify-end">
+                <TextField
+                  type="text"
+                  value={settings.web.proxy}
+                  placeholder="http://127.0.0.1:8080"
+                  ariaLabel="Proxy URL"
+                  className="w-48 sm:w-64"
+                  onCommit={(val) => updateField("proxy", val)}
+                />
+              </div>
+            }
+          />
+        </SettingsGroupCard>
+      </SettingsSectionGroup>
+    </div>
   );
 }

@@ -13,10 +13,10 @@ import { SettingsRow } from "./primitives";
  * (ADR 0030) One file-access-policy row: the direction's label + honest
  * copy, and the three-tier select (`sandboxed` / `ask` / `allow`).
  *
- * Shared between `PermissionsSection` (global coding Spaces policy) and
- * `ChatSection` (dedicated Chat policy) so both surfaces carry the identical
- * Landlock `hideSandbox` / `sandboxDisabled` and `"Sandboxed (unavailable here)"`
- * readout logic.
+ * Shared between `PermissionsSection` (global coding Spaces policy + Chat
+ * policy comparison) and `ChatSection` (dedicated Chat policy) so both surfaces
+ * carry the identical Landlock `hideSandbox` / `sandboxDisabled` and
+ * `"Sandboxed (unavailable here)"` readout logic.
  */
 export function PolicyRow({
   label,
@@ -25,6 +25,8 @@ export function PolicyRow({
   onChange,
   hideSandbox = false,
   sandboxDisabled = false,
+  ariaLabel,
+  settingId,
 }: {
   label: "Reads" | "Writes" | "Shell";
   description: ReactNode;
@@ -38,25 +40,22 @@ export function PolicyRow({
    * Landlock: choosing it would make every command fail closed).
    */
   sandboxDisabled?: boolean;
+  /** Optional explicit accessible name when two policy sections appear on one page. */
+  ariaLabel?: string;
+  settingId?: string;
 }): ReactElement {
   return (
     <SettingsRow
       label={label}
       description={description}
+      settingId={settingId}
       control={
         <Select
           value={value}
           onValueChange={(next) => onChange(next as AccessPolicy)}
         >
-          <SelectTrigger aria-label={label} className="w-48">
+          <SelectTrigger aria-label={ariaLabel ?? label} className="w-48">
             <SelectValue>
-              {/* A `sandboxed` written on Linux survives a move to a machine
-                  with no Landlock, where its item is hidden — and Radix
-                  renders an empty trigger for a value with no matching
-                  item. Name the stored value and say it cannot work here.
-                  NOT "Don't ask me": the value still fails every command
-                  closed, and a friendlier label would hide that. The value
-                  itself is untouched on save. */}
               {hideSandbox && value === "sandboxed"
                 ? "Sandboxed (unavailable here)"
                 : undefined}

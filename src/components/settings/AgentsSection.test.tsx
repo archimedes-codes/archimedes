@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type {
   AgentDefinitionReportDto,
   AgentFrontmatterNote,
@@ -7,6 +7,7 @@ import type {
   ModelDto,
 } from "@/lib/tauri";
 import { useSessions } from "@/store/sessions";
+import { useSettingsNavigation } from "@/store/settingsNavigation";
 import AgentsSection from "./AgentsSection";
 
 const mockUseAgentCatalog = vi.fn<() => AgentDefinitionReportDto[]>(() => []);
@@ -117,7 +118,7 @@ describe("AgentsSection", () => {
     const exploreCard = document.querySelector(
       '[data-agent-card="explore"]',
     ) as HTMLElement;
-    expect(within(exploreCard).getByText("Global")).toBeTruthy();
+    expect(within(exploreCard).getAllByText("Global").length).toBeGreaterThan(0);
     expect(within(exploreCard).getByText("Fast local codebase lookup.")).toBeTruthy();
     // Tools picker starts collapsed (no tool chips rendered until expanded).
     expect(
@@ -200,7 +201,7 @@ describe("AgentsSection", () => {
     );
 
     expect(screen.queryByText(/Unknown frontmatter key: mode/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /1 file note/ }));
+    fireEvent.click(screen.getByRole("button", { name: /File notes \(1\)/ }));
     expect(screen.getByText("Unknown frontmatter key: mode")).toBeTruthy();
 
     // Stale override is removable.
@@ -293,34 +294,13 @@ describe("AgentsSection", () => {
       />,
     );
 
-    // Notes are hidden until the disclosure is opened. A REGEX, not the literal
-    // label, so the separator wording can move without reddening an assertion
-    // that is about the sentences.
-    fireEvent.click(screen.getByRole("button", { name: /7 file notes/ }));
+    fireEvent.click(screen.getByRole("button", { name: /File notes \(7\)/ }));
 
-    // ORDER, not membership. Read the note captions out of the DOM in document
-    // order — the renderer maps `frontmatterNotes` straight into sibling `<p>`
-    // captions inside the block the toggle heads, so document order IS fixture
-    // order — and compare the whole array. A SET of `getByText` calls passes with
-    // the arms wired to the wrong variants, and the confusion is not hypothetical:
-    // arms 3 and 4 share a 43-character tail — `"…h pattern rules are parsed but
-    // not enforced"` — differing only in the leading `"Bash"` against `"Path"`,
-    // and arm 5 begins `"Pattern rules…"`, the same three characters arm 4 starts
-    // with before it diverges. One loose `/pattern rules are parsed but not
-    // enforced/i` therefore matches all three, so a membership set cannot tell
-    // them apart. `toEqual` on the array is exact string equality — no regex — and
-    // none of the seven is a substring of another, so the overlap buys nothing it
-    // does not also catch: an array compare is sensitive to ORDER and to
-    // MULTIPLICITY, so a permuted pair, a duplicated row and a dropped row are all
-    // mismatches. `querySelectorAll("p")` cannot silently under-collect either:
-    // `shadowed: []` above empties the one other `.map` in this subtree, and
-    // `<MutedCaption as="p">` renders a bare `<p>` with no wrapper, so `<p>` exists
-    // nowhere else under the toggle's parent.
     const notesBlock = screen
-      .getByRole("button", { name: /7 file notes/ })
+      .getByRole("button", { name: /File notes \(7\)/ })
       .parentElement as HTMLElement;
-    const captions = Array.from(notesBlock.querySelectorAll("p")).map(
-      (p) => p.textContent,
+    const captions = Array.from(notesBlock.querySelectorAll("li")).map(
+      (item) => item.textContent,
     );
 
     expect(captions).toEqual([
@@ -572,5 +552,126 @@ describe("AgentsSection", () => {
     );
 
     expect(screen.queryByTestId("agent-stored-pin-diff")).toBeNull();
+  });
+
+  it("keeps the inline tools drawer open after clearFocusTarget clears reveal='tools'", () => {
+    mockUseAgentCatalog.mockReturnValue([agentRow({ name: "explore" })]);
+    useSettingsNavigation.setState({ focusTarget: null });
+
+    render(
+      <AgentsSection
+        settings={settingsWith()}
+        models={MODELS}
+        tools={["read", "grep", "bash"]}
+        thinkingLevelUnion={["none", "low", "medium", "high"]}
+      />,
+    );
+
+    act(() => {
+      useSettingsNavigation.getState().jumpTo({
+        section: "agents",
+        itemId: "explore",
+        controlId: "agents.tools",
+        reveal: "tools",
+      });
+    });
+
+    expect(
+      screen.getByRole("checkbox", { name: "Override tool bash for explore" }),
+    ).toBeTruthy();
+
+    // Clearing focusTarget (as happens after the 1.8s highlight timer) must NOT slam tools shut.
+    act(() => {
+      useSettingsNavigation.getState().clearFocusTarget();
+    });
+
+    expect(
+      screen.getByRole("checkbox", { name: "Override tool bash for explore" }),
+    ).toBeTruthy();
+  });
+
+  it("reopens the tools drawer and disclosures when repeating the same search jump after closing them", () => {
+    mockUseAgentCatalog.mockReturnValue([
+      agentRow({
+        name: "explore",
+        filePermission: {
+          tools: [
+            [
+              "bash",
+              {
+                patterns: [{ pattern: "*", action: "deny" }],
+                whole_tool: true,
+              },
+            ],
+          ],
+        },
+      }),
+    ]);
+    useSettingsNavigation.setState({ focusTarget: null });
+
+    render(
+      <AgentsSection
+        settings={settingsWith()}
+        models={MODELS}
+        tools={["read", "grep", "bash"]}
+        thinkingLevelUnion={["none", "low", "medium", "high"]}
+      />,
+    );
+
+    // First jump to tools opens the drawer.
+    act(() => {
+      useSettingsNavigation.getState().jumpTo({
+        section: "agents",
+        itemId: "explore",
+        controlId: "agents.tools",
+        reveal: "tools",
+      });
+    });
+    expect(
+      screen.getByRole("checkbox", { name: "Override tool bash for explore" }),
+    ).toBeTruthy();
+
+    // User closes the drawer via Done.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Customize tools for explore" }),
+    );
+    expect(
+      screen.queryByRole("checkbox", { name: "Override tool bash for explore" }),
+    ).toBeNull();
+
+    // Repeating the same search jump (new token) reopens the drawer.
+    act(() => {
+      useSettingsNavigation.getState().jumpTo({
+        section: "agents",
+        itemId: "explore",
+        controlId: "agents.tools",
+        reveal: "tools",
+      });
+    });
+    expect(
+      screen.getByRole("checkbox", { name: "Override tool bash for explore" }),
+    ).toBeTruthy();
+
+    // Same for File permissions disclosure: open -> close -> repeat jump -> reopens.
+    act(() => {
+      useSettingsNavigation.getState().jumpTo({
+        section: "agents",
+        itemId: "explore",
+        reveal: "file-permissions",
+      });
+    });
+    expect(screen.getByText("deny")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /File permissions/ }));
+    expect(screen.queryByText("deny")).toBeNull();
+
+    act(() => {
+      useSettingsNavigation.getState().jumpTo({
+        section: "agents",
+        itemId: "explore",
+        reveal: "file-permissions",
+      });
+    });
+    expect(screen.getByText("deny")).toBeTruthy();
   });
 });

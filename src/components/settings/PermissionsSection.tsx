@@ -1,11 +1,12 @@
 import { useState } from "react";
 import type { ReactElement } from "react";
-import { PencilIcon, TrashIcon } from "lucide-react";
+import { ArrowRightIcon, PencilIcon, PlusIcon, TrashIcon } from "lucide-react";
 import type {
   AccessDirection,
   AccessPolicy,
   AccessRule,
   AppSettings,
+  ChatFilePolicy,
   FilePolicy,
 } from "@/lib/tauri";
 import {
@@ -37,6 +38,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { cn } from "@/components/lib/utils";
 import {
   SettingsBadge,
   SettingsDataRow,
@@ -45,57 +47,32 @@ import {
 } from "./primitives";
 import { Field } from "./controls";
 import { PolicyRow } from "./PolicyRow";
+import {
+  SettingsPageHeader,
+  SettingsSectionGroup,
+  SettingsStatusIndicator,
+} from "./SettingsLayout";
+import { SECTION_HEADERS, type SettingsSection } from "./settingsSections";
 
-/** The Permissions section's props (every piece of state stays in `SettingsPage`). */
 interface PermissionsSectionProps {
   settings: AppSettings | null;
-  /** The add/edit rule dialog draft (`null` = closed). */
   dialog: RuleDraft | null;
   setDialog: (draft: RuleDraft | null) => void;
-  /**
-   * (ADR 0030) Whether the Shell `Sandboxed` tier can be OFFERED at all: the
-   * OS sandbox is Landlock, i.e. Linux only. `false` HIDES the option (there
-   * is nothing to choose). See `shellSandboxSupported` for the Linux case
-   * where the kernel cannot enforce Landlock (the option stays, greyed out).
-   */
   shellSandboxAvailable: boolean;
-  /**
-   * (ADR 0030 Task 5) Whether THIS kernel can confine a shell (the
-   * `shell_sandbox_available` probe). On Linux with `false` the `Sandboxed`
-   * option stays VISIBLE but DISABLED, with the reason stated in the row:
-   * confined commands fail closed, so offering them as a live choice would
-   * be a lie, and hiding it would hide a real (if unusable) tier.
-   */
   shellSandboxSupported: boolean;
-  /** The immediate-save pattern (`SettingsPage`'s `update`). */
   onSave: (patch: Partial<AppSettings>) => void;
-  /** Save one rule (add or edit — the dialog's Save). The second argument is
-   * the rule an EDIT started from (the draft's `original` — there is no rule
-   * id, see `RuleDraft`); an add omits it. */
   onSaveRule: (rule: AccessRule, replaces?: AccessRule) => void;
-  /** Drop one rule (immediate save). */
   onRemoveRule: (rule: AccessRule) => void;
+  onNavigate?: (section: SettingsSection) => void;
 }
 
-/** The add/edit rule draft (the `PermissionsDialog`'s local state).
- *
- * `original` is the plan's "replace by the PRE-EDIT rule" carried to the page:
- * there is no rule id (a rule IS `{path, direction, decision}`), and the
- * dialog's Save builds a FRESH triple from the draft, so the page cannot find
- * the rule an EDIT replaced by comparing that fresh object against the store
- * array. The Edit button therefore remembers the store's own rule object on
- * the draft, and the page's `saveRule` replaces THAT reference; an add leaves
- * it `undefined` (append). It is bookkeeping, not a form field — the dialog
- * renders the three fields and `draftToRule` never copies it. */
 export interface RuleDraft {
   path: string;
   direction: AccessDirection;
   decision: "allow" | "deny";
-  /** The rule this draft EDITS (the store's own object), `undefined` = an add. */
   original?: AccessRule;
 }
 
-/** The rules add/edit form (three fields; Save = the immediate-save pattern). */
 function ruleToDraft(rule: AccessRule): RuleDraft {
   return {
     path: rule.path,
@@ -104,17 +81,11 @@ function ruleToDraft(rule: AccessRule): RuleDraft {
     original: rule,
   };
 }
+
 function draftToRule(d: RuleDraft): AccessRule {
   return { path: d.path.trim(), direction: d.direction, decision: d.decision };
 }
 
-/**
- * One rule row: path + a direction badge (the WIRE value, exactly like the
- * MCP badge shows the wire kind) + the decision as text (the MCP row's
- * summary-as-text pattern). Edit + Remove (an `AlertDialog` confirm, the
- * `McpSection` shape). NO Test action — the spec: "simpler: three fields,
- * no Test action".
- */
 function RuleRow({
   rule,
   onEdit,
@@ -126,62 +97,66 @@ function RuleRow({
 }): ReactElement {
   return (
     <SettingsDataRow>
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="truncate text-ui-base font-medium text-foreground">
+            <span className="truncate font-mono text-ui-sm font-medium text-foreground">
               {rule.path}
             </span>
             <SettingsBadge>{rule.direction}</SettingsBadge>
           </div>
-          <div className="truncate text-ui-sm text-foreground-subtle">
+          <div
+            className={cn(
+              "mt-0.5 text-ui-xs font-medium",
+              rule.decision === "deny"
+                ? "text-warning"
+                : "text-foreground-subtle",
+            )}
+          >
             {rule.decision}
           </div>
         </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label={`Edit rule ${rule.path}`}
-          onClick={onEdit}
-        >
-          <PencilIcon className="size-3.5" />
-        </Button>
-        <AlertDialog>
-          <AlertDialogTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={`Remove rule ${rule.path}`}
-            >
-              <TrashIcon className="size-3.5" />
-            </Button>
-          </AlertDialogTrigger>
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>Remove rule {rule.path}?</AlertDialogTitle>
-              <AlertDialogDescription>
-                The rule stops applying, and the posture selects above decide
-                again.
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction onClick={onRemove}>Remove</AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`Edit rule ${rule.path}`}
+            onClick={onEdit}
+          >
+            <PencilIcon className="size-3.5" />
+          </Button>
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Remove rule ${rule.path}`}
+              >
+                <TrashIcon className="size-3.5" />
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Remove rule {rule.path}?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  The rule stops applying, and the posture selects above decide
+                  again.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction onClick={onRemove}>Remove</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        </div>
       </div>
     </SettingsDataRow>
   );
 }
 
-/**
- * The add/edit form (the `McpDialog`'s model — an uncontrolled draft copy,
- * a `set` partial-patcher, a `valid` gate on Save). Three fields: path,
- * direction, decision.
- */
 function PermissionsDialog({
   initial,
   onSave,
@@ -203,8 +178,8 @@ function PermissionsDialog({
             {initial.path === "" ? "Add rule" : `Edit rule ${initial.path}`}
           </DialogTitle>
           <DialogDescription>
-            Stored in the desktop's settings.json. Deny beats allow on the
-            same path; the more specific path wins. Rules never apply to bash.
+            Stored in settings.json. Deny beats allow on the same path; the more
+            specific path wins. Rules never apply to bash.
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-3">
@@ -265,13 +240,9 @@ function PermissionsDialog({
 }
 
 /**
- * The Permissions section: the three posture selects + the Trust toggle
- * (both MOVED OUT OF General — a UI move only; `defaultTrustNewSpaces` is a
- * top-level `AppSettings` key, not a `FilePolicy` key), the scope copy the
- * bash decision requires, and the `{path, direction, decision}` rules list
- * (the `McpSection` row + dialog model, simpler: three fields, no Test
- * action). Rules persist through the existing whole-document `save_settings`
- * — no new commands, no wire change.
+ * Settings → Permissions: makes Coding Spaces vs Chat policies explicit on one
+ * screen while preserving every ADR 0030 safety disclosure (open default,
+ * protected-dir guard-rail carve-out, bash scope boundary, and Landlock status).
  */
 export default function PermissionsSection({
   settings,
@@ -282,23 +253,13 @@ export default function PermissionsSection({
   onSave,
   onSaveRule,
   onRemoveRule,
+  onNavigate,
 }: PermissionsSectionProps): ReactElement | null {
   if (settings === null) return null;
-  /**
-   * The file-access policy (ADR 0030): the direction's stored policy, or the
-   * documented default (`"allow"`) when the document predates the field — the
-   * select must render the honest default, never an empty value.
-   */
+
   const policy = (direction: "reads" | "writes" | "shell"): AccessPolicy =>
     settings.filePolicy?.[direction] ?? "allow";
-  /**
-   * Save one direction without touching the other two — AND without touching
-   * `rules`: the spread of the stored `filePolicy` (all four keys) is the
-   * fix for the silent-rule-deletion hazard the three-key reconstruction
-   * carried (`skip_serializing_if = "Vec::is_empty"` made the loss invisible
-   * on the wire). The three explicit reads stay so a pre-feature document
-   * with no `filePolicy` still composes cleanly.
-   */
+
   const savePolicy = (
     direction: "reads" | "writes" | "shell",
     value: AccessPolicy,
@@ -312,171 +273,247 @@ export default function PermissionsSection({
     };
     onSave({ filePolicy: { ...current, [direction]: value } });
   };
+
+  const updateChatPolicy = (patch: Partial<ChatFilePolicy>) => {
+    if (!settings.chat) return;
+    onSave({
+      chat: {
+        ...settings.chat,
+        filePolicy: { ...settings.chat.filePolicy, ...patch },
+      },
+    });
+  };
+
   const rules = settings.filePolicy?.rules ?? [];
+
   return (
-    <div className="space-y-3">
-      <SettingsGroupCard>
-        {/* The file-access policy (ADR 0030): three selects — Reads / Writes /
-            Shell — over the SAME three wire values (`sandboxed` / `ask` /
-            `allow`). All three default to `allow` ("Don't ask me"), so the row
-            copy IS the safety story: it states the free pass plainly, and
-            never phrases the default as a restriction. */}
-        <PolicyRow
-          label="Reads"
-          description={
-            <>
-              Reading files outside the boundary (the Space folder and the
-              skill/agent directories). "Don't ask me" = no prompt and no log;
-              "Ask me" prompts for each read outside the boundary; "Sandboxed"
-              refuses it.
-            </>
-          }
-          value={policy("reads")}
-          onChange={(value) => savePolicy("reads", value)}
-        />
-        {/* The file-access policy (ADR 0030). WHY this row carries a disclosure
-            the other two do not: the protected-dir refusal is forbidden from
-            naming the route that bypasses it (issue #33), so this row is the
-            ONLY place a human learns the carve-out is not absolute. It must
-            therefore read as ADR 0030 wrote it — a guard-rail, not a security
-            boundary — and no other surface contradicts it. Note the refusal is
-            scoped to the protected LIST, not to a path: a directory is covered
-            because the list names it, which is what the code actually does.
-            (permissions-section) With the rules layer, a matching `deny` rule
-            turns the refusal into an ASK — the copy states that path instead
-            of claiming an absolute, which the old wording did. */}
-        <PolicyRow
-          label="Writes"
-          description={
-            <>
-              Writing files outside the boundary. The default, "Don't ask me",
-              lets the agent write anywhere on the machine with no prompt. The
-              one carve-out is the protected agent-definition directories (your
-              global skills and agents): while a directory is on this app's
-              protected list and no deny rule covers it, the file tools refuse
-              to rewrite it, and that refusal is a guard-rail against the agent
-              silently rewriting its own instructions — not a security
-              boundary. A matching rule can turn that refusal into a prompt.
-              The shell tool and sudo_exec are governed by their own gates and
-              reach these directories by design, and no setting here closes
-              that; the guard-rail follows that list rather than the folder, so
-              a directory the list does not name is not covered by it.
-            </>
-          }
-          value={policy("writes")}
-          onChange={(value) => savePolicy("writes", value)}
-        />
-        <PolicyRow
-          label="Shell"
-          description={
-            <>
-              The bash tool (sudo_exec and MCP tools have their own gates, not
-              this policy). The default, "Don't ask me", runs commands anywhere
-              on the machine with no prompt.
-              {shellSandboxAvailable && shellSandboxSupported
-                ? " Sandboxed runs them inside an OS sandbox (Landlock) confined to your Space folder and the system temp dirs (/tmp, /var/tmp): writes stay inside those, system files stay readable, and there are no network rules."
-                : null}
-              {/* (ADR 0030 Task 5) Linux without Landlock: the tier is greyed
-                  out and the reason is stated — the honest sentence is that
-                  confined commands CANNOT run here, not that they are unsafe
-                  (they are never run unsandboxed). */}
-              {shellSandboxAvailable && !shellSandboxSupported ? (
-                <>
-                  {" "}
-                  "Sandboxed" cannot run on this machine: this kernel has no
-                  Landlock, so sandboxed commands will fail instead of running
-                  unsandboxed.
-                </>
-              ) : null}
-            </>
-          }
-          value={policy("shell")}
-          onChange={(value) => savePolicy("shell", value)}
-          hideSandbox={!shellSandboxAvailable}
-          sandboxDisabled={!shellSandboxSupported}
-        />
-        <SettingsRow
-          label="Trust new Spaces by default"
-          description="New Spaces start trusted (skip permission prompts). A trusted Space's agent can also write its own instruction directories without asking — deny those paths with a rule above if you want that to still prompt."
-          control={
-            <Switch
-              checked={settings.defaultTrustNewSpaces}
-              aria-label="Trust new Spaces by default"
-              onCheckedChange={(checked) =>
-                onSave({ defaultTrustNewSpaces: checked })
-              }
-            />
-          }
-        />
-        {/* The scope copy the bash decision REQUIRES (not optional prose):
-            the rules panel must not imply bash is covered — it is not, and
-            only the user's own OS permissions stop it. */}
-        <SettingsRow
-          label="Rules apply to the file tools only"
-          description={
-            <>
-              These rules apply to the file tools (`read`, `write`, `edit`,
-              `grep`, `glob`). <b>bash runs with your own user's OS permissions
-              — it is not covered here.</b> To stop the agent reaching
-              something with `bash`, remove your user's access to it.
-            </>
-          }
-          control={null}
-        />
-      </SettingsGroupCard>
-      <SettingsGroupCard>
-        {rules.length === 0 ? (
-          <div className="px-4 py-3 text-ui-base text-foreground-subtle">
-            <div>No rules yet.</div>
-            <div className="mt-1">
-              Three starter rules exist for a clean install: <code>~</code>{" "}
-              read/write <em>allow</em> and <code>/</code> read <em>allow</em>{" "}
-              (both change nothing at the default open posture — they document
-              how open it is), and <code>~/.pi/agent</code> read <em>deny</em>{" "}
-              (the one real restriction: covers{" "}
-              <code>~/.pi/agent/auth.json</code>, which today sits outside the
-              boundary and is refused only under <code>reads: Sandboxed</code>).
-              The deny rule is a default you can delete.
-            </div>
-          </div>
-        ) : (
-          rules.map((rule) => (
-            <RuleRow
-              key={`${rule.path}|${rule.direction}|${rule.decision}`}
-              rule={rule}
-              onEdit={() => setDialog(ruleToDraft(rule))}
-              onRemove={() => onRemoveRule(rule)}
-            />
-          ))
-        )}
-        {/* The default-rules offer (the plan's Decision 2): the spec's "three
-            default rules written only on first write" has NO mechanism —
-            nothing can distinguish "never seeded" from "the user deleted all
-            rules" (empty and absent are byte-identical on the wire) — so the
-            defaults are OFFERED as an explicit user action pre-filling the
-            DRAFT, and no rule is ever written without a click. The offer's
-            gate is the empty list, so it RE-APPEARS after the last rule is
-            removed — chosen (Decision 4) and pinned: the copy labels the deny
-            rule deletable, and one button on an otherwise-empty card is
-            honest, not nagging. */}
-        {rules.length === 0 && (
-          <div className="px-4 py-3">
-            <Button
-              variant="outline"
-              onClick={() =>
-                setDialog({ path: "~/.pi/agent", direction: "read", decision: "deny" })
-              }
-            >
-              Add default rule
-            </Button>
-          </div>
-        )}
-      </SettingsGroupCard>
-      <Button
-        onClick={() => setDialog({ path: "", direction: "read", decision: "deny" })}
+    <div className="space-y-6">
+      <SettingsPageHeader
+        title={SECTION_HEADERS.permissions.title}
+        subtitle={SECTION_HEADERS.permissions.subtitle}
+        actions={
+          <Button
+            type="button"
+            onClick={() =>
+              setDialog({ path: "", direction: "read", decision: "deny" })
+            }
+          >
+            <PlusIcon className="size-4" aria-hidden="true" />
+            Add rule
+          </Button>
+        }
+      />
+
+      {/* Coding Spaces policy */}
+      <SettingsSectionGroup
+        title="Coding Spaces policy"
+        description="Applies to agent file and shell tools inside coding Spaces."
       >
-        Add rule
-      </Button>
+        <SettingsGroupCard>
+          <PolicyRow
+            label="Reads"
+            settingId="permissions.spacesReads"
+            description={
+              <>
+                Reading files outside the boundary (the Space folder and
+                skill/agent directories). "Don't ask me" = no prompt and no log;
+                "Ask me" prompts; "Sandboxed" refuses.
+              </>
+            }
+            value={policy("reads")}
+            onChange={(value) => savePolicy("reads", value)}
+          />
+          <PolicyRow
+            label="Writes"
+            settingId="permissions.spacesWrites"
+            description={
+              <>
+                Writing files outside the boundary. "Don't ask me" lets the
+                agent write anywhere with no prompt. The protected
+                agent-definition directories (global skills and agents) are a
+                guard-rail — not a security boundary — and a matching rule can
+                turn that refusal into a prompt; shell and sudo_exec reach them
+                by design, and the guard-rail follows the protected list rather
+                than the folder.
+              </>
+            }
+            value={policy("writes")}
+            onChange={(value) => savePolicy("writes", value)}
+          />
+          <PolicyRow
+            label="Shell"
+            settingId="permissions.spacesShell"
+            description={
+              <>
+                The bash tool (sudo_exec and MCP tools have their own gates).
+                "Don't ask me" runs commands anywhere with no prompt.
+                {shellSandboxAvailable && shellSandboxSupported
+                  ? " Sandboxed confines writes to your Space and temp dirs (/tmp, /var/tmp) via Landlock with no network rules."
+                  : null}
+                {shellSandboxAvailable && !shellSandboxSupported ? (
+                  <>
+                    {" "}
+                    "Sandboxed" cannot run on this machine: this kernel has no
+                    Landlock, so sandboxed commands will fail instead of running
+                    unsandboxed.
+                  </>
+                ) : null}
+              </>
+            }
+            value={policy("shell")}
+            onChange={(value) => savePolicy("shell", value)}
+            hideSandbox={!shellSandboxAvailable}
+            sandboxDisabled={!shellSandboxSupported}
+          />
+          <SettingsRow
+            label={
+              <span className="flex flex-wrap items-center gap-2">
+                <span>Trust new Spaces by default</span>
+                {settings.defaultTrustNewSpaces ? (
+                  <SettingsStatusIndicator tone="warning">
+                    Auto-trusted
+                  </SettingsStatusIndicator>
+                ) : null}
+              </span>
+            }
+            description="New Spaces start trusted (skip permission prompts). A trusted Space's agent can also write its own instruction directories without asking — deny those paths with a rule below if you want that to still prompt."
+            control={
+              <Switch
+                checked={settings.defaultTrustNewSpaces}
+                aria-label="Trust new Spaces by default"
+                onCheckedChange={(checked) =>
+                  onSave({ defaultTrustNewSpaces: checked })
+                }
+              />
+            }
+          />
+        </SettingsGroupCard>
+      </SettingsSectionGroup>
+
+      {/* Path rules for Spaces */}
+      <SettingsSectionGroup
+        title="File access rules (Spaces)"
+        description="Per-path allow and deny overrides for file tools."
+      >
+        <SettingsGroupCard>
+          <SettingsRow
+            label="Rules apply to the file tools only"
+            settingId="permissions.rules"
+            description={
+              <>
+                These rules apply to the file tools (`read`, `write`, `edit`,
+                `grep`, `glob`).{" "}
+                <b>
+                  bash runs with your own user's OS permissions — it is not
+                  covered here.
+                </b>{" "}
+                To stop the agent reaching something with <code>bash</code>,
+                remove your user's access to it.
+              </>
+            }
+            control={null}
+          />
+          {rules.length === 0 ? (
+            <SettingsDataRow className="px-5 py-4">
+              <div className="space-y-3 text-ui-sm text-foreground-subtle">
+                <div>No rules yet.</div>
+                <div>
+                  Three starter rules exist for a clean install:{" "}
+                  <code>~</code> read/write <em>allow</em> and <code>/</code>{" "}
+                  read <em>allow</em> (both document the open default), and{" "}
+                  <code>~/.pi/agent</code> read <em>deny</em> (covers{" "}
+                  <code>~/.pi/agent/auth.json</code>; a default you can delete).
+                </div>
+                <div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      setDialog({
+                        path: "~/.pi/agent",
+                        direction: "read",
+                        decision: "deny",
+                      })
+                    }
+                  >
+                    Add default rule
+                  </Button>
+                </div>
+              </div>
+            </SettingsDataRow>
+          ) : (
+            rules.map((rule) => (
+              <RuleRow
+                key={`${rule.path}|${rule.direction}|${rule.decision}`}
+                rule={rule}
+                onEdit={() => setDialog(ruleToDraft(rule))}
+                onRemove={() => onRemoveRule(rule)}
+              />
+            ))
+          )}
+        </SettingsGroupCard>
+      </SettingsSectionGroup>
+
+      {/* Dedicated Chat policy — explicit comparison beside Spaces */}
+      {settings.chat ? (
+        <SettingsSectionGroup
+          title="Chat policy"
+          description="Separate policy for Chat mode (applies when file editing or shell commands are enabled in Chat)."
+          action={
+            onNavigate ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => onNavigate("chat")}
+                className="h-7 gap-1 px-2 text-ui-xs text-foreground-subtle hover:text-foreground"
+              >
+                Chat capabilities
+                <ArrowRightIcon className="size-3" aria-hidden="true" />
+              </Button>
+            ) : undefined
+          }
+        >
+          <div data-testid="permissions-chat-policy-card">
+            <SettingsGroupCard>
+              <PolicyRow
+                label="Reads"
+                ariaLabel="Chat reads"
+                settingId="permissions.chatPolicy"
+                description="File reads outside Chat's workspace."
+                value={settings.chat.filePolicy.reads}
+                onChange={(reads) => updateChatPolicy({ reads })}
+              />
+              <PolicyRow
+                label="Writes"
+                ariaLabel="Chat writes"
+                description={
+                  settings.chat.allowFileEdits
+                    ? "File edits outside Chat's workspace."
+                    : "File edits outside Chat's workspace (currently off in Chat capabilities)."
+                }
+                value={settings.chat.filePolicy.writes}
+                onChange={(writes) => updateChatPolicy({ writes })}
+              />
+              <PolicyRow
+                label="Shell"
+                ariaLabel="Chat shell"
+                description={
+                  settings.chat.allowShell
+                    ? "Shell commands run in Chat."
+                    : "Shell commands run in Chat (currently off in Chat capabilities)."
+                }
+                value={settings.chat.filePolicy.shell}
+                onChange={(shell) => updateChatPolicy({ shell })}
+                hideSandbox={!shellSandboxAvailable}
+                sandboxDisabled={!shellSandboxSupported}
+              />
+            </SettingsGroupCard>
+          </div>
+        </SettingsSectionGroup>
+      ) : null}
+
       {dialog !== null && (
         <PermissionsDialog
           initial={dialog}

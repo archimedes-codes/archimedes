@@ -13,7 +13,14 @@ import { detachedSessions, useSessions } from "@/store/sessions";
 import DeleteSessionDialog from "../DeleteSessionDialog";
 import { TaskNumberBadge } from "../TaskNumberBadge";
 import ClearDetachedSessionsDialog from "./ClearDetachedSessionsDialog";
+import { cn } from "@/components/lib/utils";
 import { SettingsBadge, SettingsDataRow, SettingsGroupCard } from "./primitives";
+import {
+  SettingsPageHeader,
+  SettingsSectionGroup,
+  useSettingsHighlight,
+} from "./SettingsLayout";
+import { SECTION_HEADERS } from "./settingsSections";
 
 /**
  * One **Detached** row: the title (the one rule, `titleFor`), the FULL `cwd`,
@@ -179,6 +186,8 @@ export default function SessionsSection({
 
   const [clearOpen, setClearOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<SessionInfo | null>(null);
+  const detachedHighlight =
+    useSettingsHighlight<HTMLDivElement>("sessions.detached");
 
   // The delete confirm's title, from the LIVE row — a title minted by the naming
   // pass while the dialog is open must relabel it, so the frozen `deleteTarget`
@@ -211,40 +220,67 @@ export default function SessionsSection({
   };
 
   return (
-    <div className="space-y-3">
-      <SettingsGroupCard>
-        {detached.length === 0 ? (
-          <div className="px-4 py-3 text-ui-base text-foreground-subtle">
-            No detached sessions. Every stored session belongs to an open Space.
-          </div>
-        ) : (
-          detached.map((row) => (
-            <DetachedSessionRow
-              key={row.sessionId}
-              row={row}
-              recencyMap={sessionRecency}
-              onReopen={() => {
-                // `addSpace` inserts (or re-touches) the Space row and selects
-                // it; `openSession` then finds its owner and loads the
-                // transcript; `onReturnToWorkspace` leaves Settings so the user
-                // lands on the tab they just re-opened. THIS ORDER is the whole
-                // effect.
-                addSpace(row.cwd);
-                openSession(row.sessionId);
-                onReturnToWorkspace();
-              }}
-              onDelete={() => setDeleteTarget(row)}
-            />
-          ))
-        )}
-      </SettingsGroupCard>
-      <Button
-        type="button"
-        disabled={detached.length === 0}
-        onClick={() => setClearOpen(true)}
+    <div className="space-y-6">
+      <SettingsPageHeader
+        title={SECTION_HEADERS.sessions.title}
+        subtitle={SECTION_HEADERS.sessions.subtitle}
+        actions={
+          <Button
+            type="button"
+            variant="outline"
+            disabled={detached.length === 0}
+            onClick={() => setClearOpen(true)}
+          >
+            Clear all
+          </Button>
+        }
+      />
+
+      <SettingsSectionGroup
+        title="Stored sessions"
+        action={
+          detached.length > 0 ? (
+            <span className="text-ui-xs text-foreground-subtle">
+              {detached.length} {detached.length === 1 ? "session" : "sessions"}
+            </span>
+          ) : undefined
+        }
       >
-        Clear all
-      </Button>
+        <div
+          ref={detachedHighlight.ref}
+          data-setting-id="sessions.detached"
+          className={cn(
+            "rounded-[20px]",
+            detachedHighlight.highlighted && "settings-focus-highlight",
+          )}
+        >
+          <SettingsGroupCard>
+            {detached.length === 0 ? (
+              <SettingsDataRow className="px-5 py-4">
+                <div className="text-ui-sm text-foreground-subtle">
+                  No detached sessions. Every stored session belongs to an open
+                  Space.
+                </div>
+              </SettingsDataRow>
+            ) : (
+              detached.map((row) => (
+                <DetachedSessionRow
+                  key={row.sessionId}
+                  row={row}
+                  recencyMap={sessionRecency}
+                  onReopen={() => {
+                    addSpace(row.cwd);
+                    openSession(row.sessionId);
+                    onReturnToWorkspace();
+                  }}
+                  onDelete={() => setDeleteTarget(row)}
+                />
+              ))
+            )}
+          </SettingsGroupCard>
+        </div>
+      </SettingsSectionGroup>
+
       {clearOpen && (
         <ClearDetachedSessionsDialog
           count={detached.length}
@@ -255,17 +291,12 @@ export default function SessionsSection({
       )}
       {deleteTarget && (
         <DeleteSessionDialog
-          // The SAME title rule the row used, so the confirm names exactly the
-          // row it deletes — with the LIVE title winning over the click-time
-          // snapshot (`deleteTargetLiveTitle`).
           title={titleFor(
             messages[deleteTarget.sessionId],
             basenameOfPath(deleteTarget.cwd),
             deleteTargetLiveTitle ?? deleteTarget.title,
           )}
           onConfirm={() => {
-            // Closes on success AND on failure (a stuck-open dialog is worse);
-            // the failure is logged, the row remains listed.
             deleteSession(deleteTarget.sessionId)
               .then(() => setDeleteTarget(null))
               .catch((err) => {

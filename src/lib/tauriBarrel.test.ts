@@ -1933,12 +1933,16 @@ describe("the scanner actually reads the tree", () => {
     // And 119 -> 121 (spread 112 -> 114) for `ProviderBudgetChip.test.tsx` and
     // `useAttentionAlert.backgroundSound.test.tsx`, both spreading `vi.importActual`.
     // And 121 -> 123 for `SessionContextMenu.test.tsx` and `GlobalContextMenu.test.tsx`.
-    expect(mockers).toHaveLength(123);
+    // And 123 -> 125 (spread 114 -> 116) for `SourcesSection.test.tsx` and
+    // `SettingsSearch.test.tsx` (Settings overhaul: Git remotes extracted out of
+    // Skills/Agents into Settings → Sources, plus global search integration tests,
+    // both tested over the barrel with `vi.importActual`).
+    expect(mockers).toHaveLength(125);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(114);
+    ).toBe(116);
   });
 });
 

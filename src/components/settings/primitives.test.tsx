@@ -450,7 +450,7 @@ describe("the settings data-row shell is spelled once (Finding 6b's acceptance)"
     "src/components/settings/ProviderSection.tsx",
     "src/components/settings/McpSection.tsx",
     "src/components/settings/SessionsSection.tsx",
-    "src/components/settings/GeneralSection.tsx",
+    "src/components/settings/ToolsSection.tsx",
     "src/components/settings/UpdateSection.tsx",
   ];
 
@@ -492,17 +492,17 @@ describe("the settings data-row shell is spelled once (Finding 6b's acceptance)"
     // Asserted on the SOURCE because neither file has a test of its own and
     // `SettingsPage.test.tsx` locates rows positionally, not by class list.
     for (const file of [
-      "src/components/settings/GeneralSection.tsx",
+      "src/components/settings/ToolsSection.tsx",
       "src/components/settings/UpdateSection.tsx",
     ]) {
       const source = stripJsComments(readFileSync(file, "utf8"));
       // The primitive is used…
-      expect(source, file).toContain("<SettingsDataRow>");
+      expect(source, file).toMatch(/<SettingsDataRow(\s+settingId="[^"]*")?>/);
       // …and NOT with a `className` override: an override here would be a
       // same-group fight (`px-4`/`py-3` are already the base's) with nothing to
       // win, and a `first:border-t` override would be the one way to RE-ADD the
       // top border these rows never had, silently.
-      expect(source, file).not.toMatch(/<SettingsDataRow\s+className/);
+      expect(source, file).not.toMatch(/<SettingsDataRow[^>]*className/);
     }
   });
 });

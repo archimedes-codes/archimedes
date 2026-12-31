@@ -363,6 +363,27 @@
     animation: m3-floating-pill-out var(--m3-dur-fast-effects) var(--m3-ease-fast-effects) both;
   }
 
+  /* Brief tonal wash for global Settings search jump targets (critically damped
+     effects motion — zero overshoot, falls back cleanly under reduced motion). */
+  @keyframes settings-focus-pulse {
+    0% {
+      background-color: var(--m3-primary-container);
+      box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-primary) 45%, transparent);
+    }
+    70% {
+      background-color: color-mix(in oklab, var(--m3-primary-container) 55%, transparent);
+      box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-primary) 28%, transparent);
+    }
+    100% {
+      background-color: transparent;
+      box-shadow: inset 0 0 0 1px transparent;
+    }
+  }
+
+  .settings-focus-highlight {
+    animation: settings-focus-pulse 1800ms var(--m3-ease-default-effects) both;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .m3-loading-shape {
       animation: none;
@@ -371,6 +392,11 @@
     .m3-floating-pill-enter,
     .m3-floating-pill-exit {
       animation: none;
+    }
+
+    .settings-focus-highlight {
+      animation: none;
+      box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-primary) 45%, transparent);
     }
   }
 }
