@@ -19,7 +19,9 @@
 //! the pairing timestamp — a re-pair that rotates the token must find the same
 //! entry, or the vault key appears lost.
 
+#[cfg(test)]
 use std::collections::HashMap;
+#[cfg(test)]
 use std::sync::Mutex;
 
 use base64::Engine as _;

@@ -751,6 +751,10 @@ async fn a_settings_route_failure_still_runs_the_corpus_cycle() {
 /// The loop's restore fallback runs before a corpus cycle even when startup restore has
 /// not completed. The remembered key is restored into the same store the cycle reads.
 #[tokio::test]
+// Both guards serialize access to the process-global key and keyring slots for the
+// entire test, including the awaits. Dropping them before an await would let another
+// test mutate those slots mid-tick, so keeping them held is intentional.
+#[allow(clippy::await_holding_lock)]
 async fn a_tick_restores_a_remembered_key_before_the_corpus_cycle() {
     let server = MockServer::start().await;
     let dir = tempfile::tempdir().expect("a temp dir");
