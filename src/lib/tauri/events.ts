@@ -66,6 +66,20 @@ export function listenSessionClosed(
 }
 
 
+export interface SessionReceivedPayload {
+  sessionId: string;
+}
+
+export function listenSessionReceived(
+  callback: (payload: SessionReceivedPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<SessionReceivedPayload>(
+    IPC_EVENTS.sessionReceived,
+    (event) => callback(event.payload),
+  );
+}
+
+
 export function listenSessionStalled(
   callback: (payload: StalledPayload) => void,
 ): Promise<UnlistenFn> {

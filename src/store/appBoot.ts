@@ -17,10 +17,34 @@ import {
 // module-scoped deliberately: resetting the Zustand store cannot reach it, and
 // a late response must not write sessions after a target reset.
 let bootGeneration = 0;
+interface BootRun {
+  generation: number;
+  targetGeneration: number;
+  promise: Promise<boolean | null>;
+  pending: boolean;
+}
+let bootInFlight: BootRun | null = null;
+
+function supersededBootResult(
+  generation: number,
+  targetGeneration: number,
+): Promise<boolean | null> | null {
+  if (!isCurrentTargetGeneration(targetGeneration)) return null;
+  const latest = bootInFlight;
+  if (
+    latest !== null &&
+    latest.targetGeneration === targetGeneration &&
+    latest.generation !== generation
+  ) {
+    return latest.promise;
+  }
+  return null;
+}
 
 /** Invalidate every boot read that started before this call. */
 export function invalidateAppBoot(): void {
   bootGeneration += 1;
+  bootInFlight = null;
   clearPendingLiveHistory();
 }
 
@@ -88,16 +112,31 @@ export interface AppBootState {
    *  caught everything always resolves, so `onErr` is unreachable. `App.tsx` was
    *  written against that shape, wrote `bootSpacesLoaded = true` after a FAILED
    *  boot, and let the first-run onboarding gate read an unread Space list as "a
-   *  fresh install". **The resolved boolean is the outcome; `error` is the message.** */
-  retryBoot: () => Promise<boolean | null>;
+   *  fresh install". **The resolved boolean is the outcome; `error` is the message.**
+   *
+   * Concurrent callers for the same target share an in-flight read by default.
+   * Pass `force = true` for an explicit retry or a recovery that needs a fresh
+   * snapshot after the shared read settles.
+   */
+  retryBoot: (force?: boolean) => Promise<boolean | null>;
 }
 
 export const useAppBoot = create<AppBootState>((set) => ({
   error: null,
 
-  retryBoot: async () => {
-    const generation = ++bootGeneration;
+  retryBoot: (force = false): Promise<boolean | null> => {
     const targetGeneration = currentTargetGeneration();
+    if (
+      !force &&
+      bootInFlight !== null &&
+      bootInFlight.pending &&
+      bootInFlight.targetGeneration === targetGeneration &&
+      bootInFlight.generation === bootGeneration
+    ) {
+      return bootInFlight.promise;
+    }
+    const generation = ++bootGeneration;
+    const run = async (): Promise<boolean | null> => {
     // Cleared at the TOP of every run, not only on success, and that is the
     // reason this is not `set({ error: null })` in the success path alone: a
     // second failure with the SAME message would otherwise leave the store
@@ -122,7 +161,7 @@ export const useAppBoot = create<AppBootState>((set) => ({
         generation !== bootGeneration ||
         !isCurrentTargetGeneration(targetGeneration)
       ) {
-        return null;
+        return supersededBootResult(generation, targetGeneration);
       }
       // Hydrate any sessions that are ALREADY live on the target host (e.g. when
       // connecting to a remote Archimedes instance with active/running sessions)
@@ -192,7 +231,7 @@ export const useAppBoot = create<AppBootState>((set) => ({
         generation !== bootGeneration ||
         !isCurrentTargetGeneration(targetGeneration)
       ) {
-        return null;
+        return supersededBootResult(generation, targetGeneration);
       }
       // Captured, never rethrown — the `sessions.ts` command-failure pattern and
       // `tasks.ts`'s board read both do this: an action that throws out of a mount
@@ -203,5 +242,13 @@ export const useAppBoot = create<AppBootState>((set) => ({
       set({ error: describeIpcError(err) });
       return false;
     }
+    };
+    const promise = run();
+    bootInFlight = { generation, targetGeneration, promise, pending: true };
+    const settle = () => {
+      if (bootInFlight?.promise === promise) bootInFlight.pending = false;
+    };
+    void promise.then(settle, settle);
+    return promise;
   },
 }));

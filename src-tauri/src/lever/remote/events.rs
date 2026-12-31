@@ -23,6 +23,8 @@ use tokio::sync::{broadcast, mpsc};
 use crate::agent::EventSink;
 use crate::lever::remote::controller::ActiveTargetState;
 
+pub const SESSION_RECEIVED_EVENT: &str = "session-received";
+
 /// Deliver one OS attention notification only while this installation is Local.
 ///
 /// This intentionally holds the lifecycle lock across the OS delivery so a
@@ -327,6 +329,9 @@ impl TeeEventSink {
     /// it is dropped instead of contaminating the newly selected workspace. The
     /// frame is never echoed onto the local bus.
     pub fn emit_remote(&self, device_id: &str, connection_id: u64, event: &str, payload: Value) {
+        if event == SESSION_RECEIVED_EVENT {
+            return;
+        }
         let Some(active) = self
             .active_target
             .as_ref()
@@ -346,10 +351,35 @@ impl TeeEventSink {
     pub fn emit_local_only(&self, event: &str, payload: Value) {
         self.inner.emit(event, payload);
     }
+
+    /// Emit a transfer notification through the normal local-event path.
+    /// `TeeEventSink` special-cases this event so it never enters the LAN bus.
+    pub fn emit_transfer_received(&self, session_id: &str) {
+        self.emit(
+            SESSION_RECEIVED_EVENT,
+            serde_json::json!({ "sessionId": session_id }),
+        );
+    }
 }
 
 impl EventSink for TeeEventSink {
     fn emit(&self, event: &str, payload: Value) {
+        // A transfer notification belongs only to the receiving app's local
+        // renderer. Never publish it to the LAN bus: another connected remote
+        // could otherwise replay it into the wrong workspace.
+        if event == SESSION_RECEIVED_EVENT {
+            let Some(active) = self
+                .active_target
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade)
+            else {
+                self.inner.emit(event, payload);
+                return;
+            };
+            active.with_local(|| self.inner.emit(event, payload));
+            return;
+        }
+
         // Keep the local control-plane tap in both modes. A Remote workspace is
         // a view of the Target, not permission to stop observing this device's
         // own sessions.
@@ -440,6 +470,25 @@ mod tests {
             receiver.try_recv().is_err(),
             "exactly two frames were published — no more, no fewer"
         );
+    }
+
+    #[test]
+    fn transfer_received_reaches_the_local_sink_without_a_bus_echo() {
+        let recorder = Arc::new(Recorder::default());
+        let bus = RemoteEventBus::new();
+        let mut receiver = bus.subscribe();
+        let tee = TeeEventSink::new(recorder.clone(), bus);
+
+        tee.emit_transfer_received("session-1");
+
+        assert_eq!(
+            recorder.seen(),
+            vec![(
+                "session-received".to_string(),
+                serde_json::json!({ "sessionId": "session-1" }),
+            )]
+        );
+        assert!(receiver.try_recv().is_err());
     }
 
     #[test]

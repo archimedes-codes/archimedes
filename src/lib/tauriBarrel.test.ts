@@ -440,6 +440,7 @@ const TAURI_PUBLIC_API = [
   "FontSettings",
   "GitDiffStat",
   "GitSummary",
+  "SessionReceivedPayload",
   "SessionExecutionDirectoryResult",
   "SessionExecutionDirectoryPayload",
   "SessionWorktreeResult",
@@ -567,6 +568,7 @@ const TAURI_PUBLIC_API = [
   "listenInteractiveRequestClose",
   "listenPermissionRequest",
   "listenSessionClosed",
+  "listenSessionReceived",
   "listenSessionStalled",
   "listenSessionTitled",
   "listenSessionExecutionDirectory",
@@ -1004,6 +1006,7 @@ const TAURI_RUNTIME_API = [
   "listenInteractiveRequestClose",
   "listenPermissionRequest",
   "listenSessionClosed",
+  "listenSessionReceived",
   "listenSessionStalled",
   "listenSessionTitled",
   "listenSessionExecutionDirectory",
@@ -1937,12 +1940,14 @@ describe("the scanner actually reads the tree", () => {
     // `SettingsSearch.test.tsx` (Settings overhaul: Git remotes extracted out of
     // Skills/Agents into Settings → Sources, plus global search integration tests,
     // both tested over the barrel with `vi.importActual`).
-    expect(mockers).toHaveLength(125);
+    // And 125 -> 126 for `useReceivedSessionRecovery.test.ts`, which mocks the
+    // barrel to drive the received-session recovery event.
+    expect(mockers).toHaveLength(126);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(116);
+    ).toBe(117);
   });
 });
 

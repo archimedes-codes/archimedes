@@ -631,6 +631,7 @@ export {
   listenLeverSyncApplied,
   listenSessionUpdate,
   listenSessionClosed,
+  listenSessionReceived,
   listenSessionStalled,
   listenSessionTitled,
   listenSessionExecutionDirectory,
@@ -686,4 +687,7 @@ export type {
   RemoteTaskDispatchErrorKind,
   RemoteTaskDispatchError,
 } from "./tauri/commands/remote";
-export type { LeverSyncAppliedPayload } from "./tauri/events";
+export type {
+  LeverSyncAppliedPayload,
+  SessionReceivedPayload,
+} from "./tauri/events";

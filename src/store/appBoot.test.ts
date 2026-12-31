@@ -308,6 +308,27 @@ describe("useAppBoot (all-or-nothing, and the writes it skips)", () => {
 });
 
 describe("useAppBoot (the store is covered by the shared reset)", () => {
+  it("shares an in-flight read unless a retry explicitly forces a fresh one", async () => {
+    let releaseFirst: (() => void) | undefined;
+    const firstRead = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    vi.mocked(listSessions)
+      .mockReturnValueOnce(firstRead.then(() => []))
+      .mockResolvedValue([]);
+
+    const initial = useAppBoot.getState().retryBoot();
+    const shared = useAppBoot.getState().retryBoot();
+    const forced = useAppBoot.getState().retryBoot(true);
+    releaseFirst?.();
+    await Promise.all([initial, shared, forced]);
+
+    expect(listSessions).toHaveBeenCalledTimes(2);
+    await expect(initial).resolves.toBe(true);
+    await expect(shared).resolves.toBe(true);
+    await expect(forced).resolves.toBe(true);
+  });
+
   it("is restored by resetStores() — the ALL_STORES entry, asserted here because nothing else enforces it", () => {
     // `resetStores.ts`'s "Verified against `grep -rn 'create<' src/store`" is a
     // MANUAL claim with no test behind it, and its list is hand-written — so

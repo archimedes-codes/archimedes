@@ -83,6 +83,65 @@ async fn local_events_stay_on_the_bus_but_leave_the_remote_webview() {
 }
 
 #[tokio::test]
+async fn transfer_received_is_never_delivered_or_published_while_remote() {
+    let addr = spawn_holding_target().await;
+    let recorder = Arc::new(StdRecorder::default());
+    let bus = RemoteEventBus::new();
+    let mut receiver = bus.subscribe();
+    let state = Arc::new(ActiveTargetState::new());
+    let tee = Arc::new(TeeEventSink::new(recorder.clone(), bus).with_active_target(&state));
+    state
+        .connect(loopback_target(addr), dummy_credential(), tee.clone())
+        .await
+        .expect("connect succeeds");
+
+    tee.emit_transfer_received("session-1");
+
+    assert!(
+        recorder
+            .seen()
+            .iter()
+            .all(|(kind, _)| kind != "session-received"),
+        "a local transfer must not enter the Remote renderer"
+    );
+    assert!(
+        receiver.try_recv().is_err(),
+        "session-received must not be published to the LAN bus"
+    );
+    state.disconnect();
+}
+
+#[tokio::test]
+async fn remote_transfer_notifications_are_not_delivered_to_the_local_renderer() {
+    let addr = spawn_holding_target().await;
+    let recorder = Arc::new(StdRecorder::default());
+    let bus = RemoteEventBus::new();
+    let state = Arc::new(ActiveTargetState::new());
+    let tee = Arc::new(TeeEventSink::new(recorder.clone(), bus).with_active_target(&state));
+    state
+        .connect(loopback_target(addr), dummy_credential(), tee.clone())
+        .await
+        .expect("connect succeeds");
+    let current = state.controller().expect("current controller");
+
+    tee.emit_remote(
+        &current.summary.device_id,
+        current.connection_id,
+        "session-received",
+        json!({ "sessionId": "remote-session" }),
+    );
+
+    assert!(
+        recorder
+            .seen()
+            .iter()
+            .all(|(kind, _)| kind != "session-received"),
+        "a remote peer cannot inject the local transfer notification"
+    );
+    state.disconnect();
+}
+
+#[tokio::test]
 async fn stale_remote_frames_cannot_enter_a_replacement_workspace() {
     let first = spawn_holding_target().await;
     let second = spawn_holding_target().await;
