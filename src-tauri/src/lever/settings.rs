@@ -591,7 +591,10 @@ mod tests {
             r#"{"enabled":true,"notifyQuestions":false,"notifyFinished":false}"#,
         )
         .unwrap();
-        assert!(!file.remember_vault_key, "a missing key reads as the default");
+        assert!(
+            !file.remember_vault_key,
+            "a missing key reads as the default"
+        );
         // (b) An explicit ON is honoured and WINS over the `false` default.
         let explicit_on: LeverSettings =
             serde_json::from_str(r#"{"enabled":true,"rememberVaultKey":true}"#).unwrap();

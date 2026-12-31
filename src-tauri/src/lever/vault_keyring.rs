@@ -270,11 +270,15 @@ impl VaultKeyring for FailingVaultKeyring {
     }
 
     fn load(&self, _account: &str) -> Result<Option<[u8; VAULT_KEY_SIZE]>, VaultKeyringError> {
-        Err(VaultKeyringError::Unavailable("store unavailable".to_string()))
+        Err(VaultKeyringError::Unavailable(
+            "store unavailable".to_string(),
+        ))
     }
 
     fn delete(&self, _account: &str) -> Result<(), VaultKeyringError> {
-        Err(VaultKeyringError::Unavailable("store unavailable".to_string()))
+        Err(VaultKeyringError::Unavailable(
+            "store unavailable".to_string(),
+        ))
     }
 }
 
