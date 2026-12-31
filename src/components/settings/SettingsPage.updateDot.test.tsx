@@ -43,7 +43,8 @@ vi.mock("@/lib/tauri", async () => {
 const mockedCheck = vi.mocked(checkUpdate);
 
 /** The Updates nav entry, by its accessible name (the label is the name). */
-const updatesButton = (): HTMLElement => screen.getByRole("button", { name: "Updates" });
+const updatesButton = (): HTMLElement =>
+  screen.getByRole("button", { name: "Updates & about" });
 
 /** The update dot, found through the entry it sits on. */
 const dotIn = (button: HTMLElement): Element | null =>
@@ -137,7 +138,7 @@ describe("SettingsPage — the Updates entry carries the update dot (ADR 0121)",
     await act(async () => {
       await runCheck({ silent: true });
     });
-    expect(updatesButton().getAttribute("aria-label")).toBe("Updates");
+    expect(updatesButton().getAttribute("aria-label")).toBe("Updates & about");
     expect(dotIn(updatesButton())).not.toBeNull();
   });
 });

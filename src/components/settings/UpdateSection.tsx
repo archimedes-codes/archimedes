@@ -25,6 +25,8 @@ import {
   SettingsGroupCard,
   SettingsRow,
 } from "./primitives";
+import { SettingsPageHeader } from "./SettingsLayout";
+import { SECTION_HEADERS } from "./settingsSections";
 
 /** Bytes → a human size (`1.2 MB`, `806 KB`, `4096 B`). */
 function bytes(n: number): string {
@@ -77,47 +79,55 @@ export default function UpdateSection(): ReactElement {
   }, []);
 
   return (
-    <SettingsGroupCard>
-      <SettingsRow
-        label="Version"
-        description="The build you are running."
-        control={<SettingsBadge>{version ?? "unknown"}</SettingsBadge>}
+    <div className="space-y-6">
+      <SettingsPageHeader
+        title={SECTION_HEADERS.updates.title}
+        subtitle={SECTION_HEADERS.updates.subtitle}
       />
-      <SettingsRow
-        label="Updates"
-        description="Archimedes checks for updates in the background. Nothing is downloaded without a click."
-        detail={<UpdateStatus phase={phase} />}
-        control={
-          <UpdateControl
-            phase={phase}
-            onCheck={() => {
-              void runCheck({ silent: false });
-            }}
-            onInstall={(available, notes, releaseUrl) => {
-              void runInstall(available, notes, releaseUrl);
-            }}
-            onRestart={restartApp}
-          />
-        }
-      />
-      {phase.kind === "installing" ? <UpdateProgressRow phase={phase} /> : null}
-      <SettingsRow
-        label="Check for updates automatically"
-        description="Every 12 hours. Updates are never downloaded or installed without your click."
-        control={
-          <Switch
-            checked={autoCheck}
-            aria-label="Check for updates automatically"
-            onCheckedChange={setAutoCheck}
-          />
-        }
-      />
-      <SettingsDataRow>
-        <p className="text-ui-base text-foreground-subtle">
-          {lastCheckedLabel(lastCheckedAt)}
-        </p>
-      </SettingsDataRow>
-    </SettingsGroupCard>
+
+      <SettingsGroupCard>
+        <SettingsRow
+          label="Version"
+          description="The build you are running."
+          control={<SettingsBadge>{version ?? "unknown"}</SettingsBadge>}
+        />
+        <SettingsRow
+          label="Updates"
+          description="Archimedes checks for updates in the background. Nothing is downloaded without a click."
+          settingId="updates.check"
+          detail={<UpdateStatus phase={phase} />}
+          control={
+            <UpdateControl
+              phase={phase}
+              onCheck={() => {
+                void runCheck({ silent: false });
+              }}
+              onInstall={(available, notes, releaseUrl) => {
+                void runInstall(available, notes, releaseUrl);
+              }}
+              onRestart={restartApp}
+            />
+          }
+        />
+        {phase.kind === "installing" ? <UpdateProgressRow phase={phase} /> : null}
+        <SettingsRow
+          label="Check for updates automatically"
+          description="Every 12 hours. Updates are never downloaded or installed without your click."
+          control={
+            <Switch
+              checked={autoCheck}
+              aria-label="Check for updates automatically"
+              onCheckedChange={setAutoCheck}
+            />
+          }
+        />
+        <SettingsDataRow>
+          <p className="text-ui-sm text-foreground-subtle">
+            {lastCheckedLabel(lastCheckedAt)}
+          </p>
+        </SettingsDataRow>
+      </SettingsGroupCard>
+    </div>
   );
 }
 

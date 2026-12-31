@@ -82,7 +82,7 @@ export async function resumeSessionForStore(
 }
 
 /** Reload the transcript without letting an old target's page overwrite a new one. */
-async function reloadResumedHistory(
+export async function reloadResumedHistory(
   store: SessionsStore,
   sessionId: string,
   generation: number,

@@ -60,6 +60,7 @@ export default function LinuxCompatCard({
       <SettingsRow
         label="Display backend"
         description="Run through XWayland instead of native Wayland (GDK_BACKEND=x11). Try this if the window turns invisible on Wayland, common with AMD integrated graphics. Takes effect after restarting Archimedes. A variable already set in your environment wins."
+        settingId="startup.linuxDisplayBackend"
         control={
           <Select
             value={linux.displayBackend}
@@ -85,6 +86,7 @@ export default function LinuxCompatCard({
       <SettingsRow
         label="WebKit renderer"
         description="Workaround for GPU / WebKitGTK DMABUF problems (blank or crashing window). Shared memory keeps hardware acceleration; Disable DMABUF is the heavier fallback. Takes effect after restarting."
+        settingId="startup.linuxWebkitRenderer"
         control={
           <Select
             value={linux.webkitRenderer}
@@ -110,6 +112,7 @@ export default function LinuxCompatCard({
       <SettingsRow
         label="Disable WebKit compositing"
         description="Last-resort fix for a window that paints nothing (WEBKIT_DISABLE_COMPOSITING_MODE=1). Slower. Takes effect after restarting."
+        settingId="startup.linuxDisableCompositing"
         control={
           <Switch
             checked={linux.disableCompositing}

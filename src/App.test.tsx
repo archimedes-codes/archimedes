@@ -565,7 +565,7 @@ describe("App (the Settings door + the settings view swap)", () => {
     // BESIDE the `SpacesList`, which is hoisted out of the view ternary and so
     // renders here too (spec D2) — two nav columns on one page is the accepted
     // cost of a permanent Session list (spec D3).
-    expect(screen.getByText("General")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "General" })).toBeTruthy();
     expect(screen.getByText("Appearance")).toBeTruthy();
     expect(screen.getByText("Models")).toBeTruthy();
     // `SettingsSidebar` replaces `SpacesList` inside `LeftSidebarShell` so
@@ -611,7 +611,7 @@ describe("App (the Settings door + the settings view swap)", () => {
 
     // EXIT ONE — the pressed door toggles its own view off.
     fireEvent.click(settingsDoor());
-    expect(screen.getByText("General")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "General" })).toBeTruthy();
     expect(settingsNav()).toBeTruthy();
     expect(settingsDoor().getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(settingsDoor());
@@ -660,7 +660,7 @@ describe("App (the Settings door + the settings view swap)", () => {
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     expect(screen.getByTestId("mode-switcher").closest("aside")?.contains(nav)).toBe(true);
     expect(screen.getByTestId("settings-content").contains(nav)).toBe(false);
-    expect(screen.getByText("General")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "General" })).toBeTruthy();
   });
 
   it("the Settings and Tasks doors carry aria-pressed", () => {
@@ -865,7 +865,7 @@ describe("App (the child-gate overlay host mounted at the App root)", () => {
     // child parked on a gate holds its `tool_call_id` open, so it is an Active
     // Subagent and `DEFAULT_SUBAGENT_DEAD_BOUND` never runs on it).
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    expect(screen.getByText("General")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "General" })).toBeTruthy();
     expect(screen.getByText("Which color?")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Red" })).toBeTruthy();
   });
@@ -1097,7 +1097,7 @@ describe("App (a child gate renders at EXACTLY ONE site: inline vs overlay)", ()
     expect(screen.queryByTestId("subagent-gate-overlay")).toBeNull();
     // Open Settings: workspace unmounts, selection survives, overlay re-adopts.
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    expect(screen.getByText("General")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "General" })).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "Close subagent transcript" }),
     ).toBeNull();
@@ -1404,7 +1404,7 @@ describe("App (the attention-alert-clicked listener)", () => {
     expect(
       screen.getByRole("navigation", { name: "Settings sections" }),
     ).toBeTruthy();
-    expect(screen.getByText("General")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "General" })).toBeTruthy();
 
     clickAlert("s-live");
     await act(async () => {
@@ -1784,7 +1784,7 @@ describe("App (the accepted settings-view hole for an inline gate)", () => {
     expect(screen.getAllByText("Which color?")).toHaveLength(1);
     // …and the settings view is where the gate falls through both sites.
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    expect(screen.getByText("General")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "General" })).toBeTruthy();
     expect(screen.queryByText("Which color?")).toBeNull();
     expect(screen.queryByTestId("subagent-gate-overlay")).toBeNull();
     // The gate is still PENDING (nothing answered it), and nothing in the Rust
@@ -1948,7 +1948,7 @@ describe("App (the ⌘O chord reaches the dialog from the SETTINGS view)", () =>
     expect(screen.getByText("Sessions")).toBeTruthy();
     // Open Settings the way the door test does.
     fireEvent.click(screen.getByRole("button", { name: "Settings" }));
-    expect(screen.getByText("General")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "General" })).toBeTruthy();
     // `SettingsSidebar` replaces `SpacesList` inside `LeftSidebarShell`, so
     // the ⌘O chord still working here proves it is root-mounted.
     expect(screen.queryByText("Sessions")).toBeNull();

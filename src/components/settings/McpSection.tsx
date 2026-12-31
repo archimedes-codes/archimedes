@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ReactElement } from "react";
-import { KeyIcon, PencilIcon, PlayIcon, TrashIcon } from "lucide-react";
+import { KeyIcon, PencilIcon, PlayIcon, PlusIcon, TrashIcon } from "lucide-react";
 import {
   authMcpServer,
   testMcpServer,
@@ -38,8 +38,15 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { cn } from "@/components/lib/utils";
 import { SettingsBadge, SettingsDataRow, SettingsGroupCard } from "./primitives";
 import { Field } from "./controls";
+import {
+  SettingsPageHeader,
+  SettingsSectionGroup,
+  useSettingsHighlight,
+} from "./SettingsLayout";
+import { SECTION_HEADERS } from "./settingsSections";
 
 /** The MCP section's props (every piece of state stays in `SettingsPage`). */
 interface McpSectionProps {
@@ -121,7 +128,7 @@ function McpRow({
     result !== null && "error" in result && result.needsAuth;
 
   return (
-    <SettingsDataRow>
+    <SettingsDataRow settingId={`mcp.server.${name}`}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-2">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
@@ -480,47 +487,74 @@ export default function McpSection({
   onSave,
   onRemove,
 }: McpSectionProps): ReactElement | null {
+  const serversHighlight = useSettingsHighlight<HTMLDivElement>("mcp.servers");
   if (settings === null) return null;
   // (ADR 0019) The MCP section: the desktop's OWN `mcpServers` entries
   // (pi's `mcp.json` entries stay in their own files — not listed here).
+  const openAddDialog = () =>
+    setDialog({
+      name: "",
+      kind: "http",
+      url: "",
+      headers: "",
+      bearerTokenEnv: "",
+      useOAuth: false,
+      command: "",
+      args: "",
+      env: "",
+      cwd: "",
+      disabled: false,
+    });
+
+  const entries = Object.entries(settings.mcpServers);
+
   return (
-    <div className="space-y-3">
-      <SettingsGroupCard>
-        {Object.keys(settings.mcpServers).length === 0 ? (
-          <div className="px-4 py-3 text-ui-base text-foreground-subtle">
-            No MCP servers yet — add one to connect an MCP server.
-          </div>
-        ) : (
-          Object.entries(settings.mcpServers).map(([name, entry]) => (
-            <McpRow
-              key={name}
-              name={name}
-              entry={entry}
-              onEdit={() => setDialog(entryToDraft(name, entry))}
-              onRemove={() => onRemove(name)}
-            />
-          ))
-        )}
-      </SettingsGroupCard>
-      <Button
-        onClick={() =>
-          setDialog({
-            name: "",
-            kind: "http",
-            url: "",
-            headers: "",
-            bearerTokenEnv: "",
-            useOAuth: false,
-            command: "",
-            args: "",
-            env: "",
-            cwd: "",
-            disabled: false,
-          })
+    <div className="space-y-6">
+      <SettingsPageHeader
+        title={SECTION_HEADERS.mcp.title}
+        subtitle={SECTION_HEADERS.mcp.subtitle}
+        actions={
+          <Button type="button" onClick={openAddDialog}>
+            <PlusIcon className="size-4" aria-hidden="true" />
+            Add server
+          </Button>
         }
+      />
+
+      <SettingsSectionGroup
+        title="Configured servers"
+        description="Desktop-managed servers stored in settings.json. Space configs take precedence."
       >
-        Add server
-      </Button>
+        <div
+          ref={serversHighlight.ref}
+          data-setting-id="mcp.servers"
+          className={cn(
+            "rounded-[20px]",
+            serversHighlight.highlighted && "settings-focus-highlight",
+          )}
+        >
+          <SettingsGroupCard>
+            {entries.length === 0 ? (
+              <SettingsDataRow className="px-5 py-4">
+                <div className="text-ui-sm text-foreground-subtle">
+                  No MCP servers yet — add one to connect an MCP server.
+                </div>
+              </SettingsDataRow>
+            ) : (
+              entries.map(([name, entry]) => (
+                <McpRow
+                  key={name}
+                  name={name}
+                  entry={entry}
+                  onEdit={() => setDialog(entryToDraft(name, entry))}
+                  onRemove={() => onRemove(name)}
+                />
+              ))
+            )}
+          </SettingsGroupCard>
+        </div>
+      </SettingsSectionGroup>
+
       {dialog !== null && (
         <McpDialog
           initial={dialog}

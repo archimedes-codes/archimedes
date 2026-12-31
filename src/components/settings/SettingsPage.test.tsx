@@ -419,25 +419,29 @@ async function loaded(): Promise<void> {
 
 /** Navigate to a section (click its sidebar button) and wait for it. */
 async function go(
-  section: "Appearance" | "Models" | "MCP" | "Web search" | "Spaces",
+  section:
+    | "Appearance"
+    | "Models"
+    | "MCP servers"
+    | "Web search"
+    | "Permissions"
+    | "Notifications"
+    | "Tools",
 ): Promise<void> {
   fireEvent.click(screen.getByRole("button", { name: section }));
   if (section === "Appearance") await screen.findByText("Theme");
-  else if (section === "Models")
-    await screen.findByRole("button", { name: "Custom provider" });
-  else if (section === "Web search")
-    await screen.findByText(
-      "Configure Search providers and proxy for web_search and fetch_content tools.",
-    );
-  // BEFORE the MCP `else`: the fallthrough awaits the MCP section's "Add
-  // server" button, so a `"Permissions"` arm placed after it would never be
-  // reached and a navigation test could pass for the wrong reason (the
-  // Detached-sessions describe documents this exact trap).
-  else if (section === "Spaces")
-    await screen.findByRole("switch", {
-      name: "Trust new Spaces by default",
-    });
-  // The "Add server" button is always in the MCP section (below the card).
+  else if (section === "Models") {
+    await screen.findByRole("button", { name: "Add connection" });
+    const editBtn = screen.queryAllByRole("button", { name: /^Edit provider / })[0];
+    if (editBtn) fireEvent.click(editBtn);
+  } else if (section === "Web search")
+    await screen.findByText("Configure Search providers and proxy for web_search and fetch_content tools.");
+  else if (section === "Permissions")
+    await screen.findByRole("switch", { name: "Trust new Spaces by default" });
+  else if (section === "Notifications")
+    await screen.findByRole("switch", { name: "Alert when the app is waiting on you" });
+  else if (section === "Tools")
+    await screen.findByRole("checkbox", { name: /bash/ });
   else await screen.findByRole("button", { name: "Add server" });
 }
 
@@ -460,8 +464,9 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
     expect(await screen.findByText("Theme")).toBeTruthy();
     expect(screen.getByText("Font size")).toBeTruthy();
 
-    // Models: the provider row (name "Tama").
+    // Models: the scannable connection row ("Tama") opens its editor on click.
     fireEvent.click(screen.getByRole("button", { name: "Models" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit provider Tama" }));
     expect(await screen.findByDisplayValue("Tama")).toBeTruthy();
   }, 15000);
 
@@ -637,14 +642,10 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
     await go("Models");
-    // The existing provider row is loaded (one "Provider name" input).
     await screen.findByDisplayValue("Tama");
+    fireEvent.click(screen.getByRole("button", { name: "Add connection" }));
     fireEvent.click(screen.getByRole("button", { name: "Custom provider" }));
-    // The new empty row: a second "Provider name" input, empty, editable
-    // (a placeholder id until a name is committed).
-    const nameInputs = screen.getAllByPlaceholderText("Provider name");
-    expect(nameInputs).toHaveLength(2);
-    const newInput = nameInputs[1] as HTMLInputElement;
+    const newInput = (await screen.findByPlaceholderText("Provider name")) as HTMLInputElement;
     expect(newInput.value).toBe("");
     // The ADD also pushes the new provider's models into the STORE catalog
     // (#154) — the session config block's Model picker reads that store, so
@@ -930,11 +931,9 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
   it("the_enabled_tools_checkboxes_commit_the_checked_names", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    // One row per native harness tool (the `listTools` fixture).
+    await go("Tools");
     const bash = await screen.findByRole("checkbox", { name: /bash/ });
     const edit = screen.getByRole("checkbox", { name: /edit/ });
-    // Toggle two on (the initial `enabledTools` is `[]`): each toggle
-    // commits the checked names (immediate save — two saves).
     fireEvent.click(bash);
     fireEvent.click(edit);
     await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(2));
@@ -943,14 +942,10 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
   });
 
   it("an_unchecked_all_enabled_tools_list_commits_an_empty_list", async () => {
-    // The loaded document explicitly enables two tools; unchecking both
-    // commits `[]` (= all tools — the backend's convention).
-    vi.mocked(getSettings).mockResolvedValueOnce({
-      ...baseSettings,
-      enabledTools: ["bash", "read"],
-    });
+    vi.mocked(getSettings).mockResolvedValueOnce({ ...baseSettings, enabledTools: ["bash", "read"] });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
+    await go("Tools");
     fireEvent.click(await screen.findByRole("checkbox", { name: /bash/ }));
     fireEvent.click(screen.getByRole("checkbox", { name: /read/ }));
     await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(2));
@@ -970,7 +965,7 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Spaces");
+    await go("Permissions");
     fireEvent.click(await screen.findByRole("combobox", { name: "Reads" }));
     fireEvent.click(await screen.findByRole("option", { name: "Ask me" }));
     await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
@@ -1020,7 +1015,7 @@ describe("SettingsPage (the ZCode port — sections + immediate save)", () => {
     });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("Spaces");
+    await go("Permissions");
     // Change the Reads posture AND save a rule in the same flow. The
     // precedence-table entry a `deny` rule overrides is the Reads policy, so
     // this is the pair that MUST survive together (T03's row-3 ask).
@@ -1220,165 +1215,94 @@ describe("SettingsPage (the session-naming rows)", () => {
   it("the naming rows sit with the model rows, above the enabled-tools list", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    // The layout is the plan's: the session-naming rows lead General (the model
-    // rows moved to Models), and the enabled-tools list stays last in the section.
     const rows = document.querySelectorAll(".border-t");
     const index = (label: string): number =>
-      [...rows].findIndex((r) =>
-        [...r.querySelectorAll("div")].some((d) => d.textContent === label),
-      );
+      [...rows].findIndex((r) => [...r.querySelectorAll("div")].some((d) => d.textContent === label));
     expect(index("Name sessions automatically")).toBeGreaterThanOrEqual(0);
-    expect(index("Name sessions automatically")).toBeLessThan(
-      index("Session naming model"),
-    );
-    expect(index("Session naming model")).toBeLessThan(index("Enabled tools"));
+    expect(index("Name sessions automatically")).toBeLessThan(index("Session naming model"));
   });
 });
-
-// ---------------------------------------------------------------------------
-// The attention-alert rows (ADR 0038/0039): the master switch and the delay.
-// Both live in General, in the block right after the session-naming rows. The
-// switch ships ON and the delay defaults to 15 s (the backend always emits
-// both), and the delay select must render a stored value that is NOT one of
-// its four options rather than an empty control (the failure `PolicyRow`
-// documents — a hand-edited `settings.json` is a real producer).
-// ---------------------------------------------------------------------------
 
 describe("SettingsPage (the attention-alert rows)", () => {
   it("the alert switch renders from the setting (on by default, off when stored)", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    const toggle = await screen.findByRole("switch", {
-      name: "Alert when the app is waiting on you",
-    });
-    // Alerts ship ON, so the loaded document reads as enabled — and opening
-    // the page saves nothing.
+    await go("Notifications");
+    const toggle = await screen.findByRole("switch", { name: "Alert when the app is waiting on you" });
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(saveSettings).not.toHaveBeenCalled();
     cleanup();
 
-    vi.mocked(getSettings).mockResolvedValueOnce({
-      ...baseSettings,
-      attentionAlertsEnabled: false,
-    });
+    vi.mocked(getSettings).mockResolvedValueOnce({ ...baseSettings, attentionAlertsEnabled: false });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    expect(
-      screen
-        .getByRole("switch", { name: "Alert when the app is waiting on you" })
-        .getAttribute("aria-checked"),
-    ).toBe("false");
+    await go("Notifications");
+    expect(screen.getByRole("switch", { name: "Alert when the app is waiting on you" }).getAttribute("aria-checked")).toBe("false");
   });
 
   it("flipping the alert switch saves the complete document with the flag", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    fireEvent.click(
-      await screen.findByRole("switch", {
-        name: "Alert when the app is waiting on you",
-      }),
-    );
+    await go("Notifications");
+    fireEvent.click(await screen.findByRole("switch", { name: "Alert when the app is waiting on you" }));
     await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
     const saved = vi.mocked(saveSettings).mock.calls[0][0] as AppSettings;
-    // ONE save of the COMPLETE document with the FLIPPED flag (alerts ship on,
-    // so the first click turns them OFF — off must persist as `false`, not
-    // vanish as `null`/absent).
     expect(saved.attentionAlertsEnabled).toBe(false);
     expect(saved.attentionAlertDelaySecs).toBe(15);
     expect(saved.theme).toBe("dark");
     expect(saved.providers).toHaveLength(1);
     expect(saved.filePolicy).toEqual(baseSettings.filePolicy);
     expect(saved.font).toEqual(baseSettings.font);
-    // The switch reflects the saved document (optimistic state = what was written).
-    expect(
-      screen
-        .getByRole("switch", { name: "Alert when the app is waiting on you" })
-        .getAttribute("aria-checked"),
-    ).toBe("false");
+    expect(screen.getByRole("switch", { name: "Alert when the app is waiting on you" }).getAttribute("aria-checked")).toBe("false");
   });
 
   it("the delay select shows the stored delay and offers the four options", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    const trigger = await screen.findByRole("combobox", {
-      name: "Delay before alerting",
-    });
-    // The trigger DISPLAYS the stored delay (never a placeholder).
-    expect(trigger.querySelector("[data-slot=select-value]")?.textContent).toBe(
-      "15s",
-    );
+    await go("Notifications");
+    const trigger = await screen.findByRole("combobox", { name: "Delay before alerting" });
+    expect(trigger.querySelector("[data-slot=select-value]")?.textContent).toBe("15s");
     fireEvent.click(trigger);
     await screen.findAllByRole("option");
-    expect(
-      screen.getAllByRole("option").map((o) => o.textContent ?? ""),
-    ).toEqual(["5s", "15s", "30s", "60s"]);
-    // Merely looking saved nothing.
+    expect(screen.getAllByRole("option").map((o) => o.textContent ?? "")).toEqual(["5s", "15s", "30s", "60s"]);
     expect(saveSettings).not.toHaveBeenCalled();
   });
 
   it("choosing a delay saves the complete document with the seconds", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    fireEvent.click(
-      await screen.findByRole("combobox", { name: "Delay before alerting" }),
-    );
+    await go("Notifications");
+    fireEvent.click(await screen.findByRole("combobox", { name: "Delay before alerting" }));
     fireEvent.click(await screen.findByRole("option", { name: "60s" }));
     await waitFor(() => expect(saveSettings).toHaveBeenCalledTimes(1));
     const saved = vi.mocked(saveSettings).mock.calls[0][0] as AppSettings;
-    // The wire value is the NUMBER of seconds (the `s` suffix is UI-only),
-    // and every other field rode along untouched.
     expect(saved.attentionAlertDelaySecs).toBe(60);
     expect(saved.attentionAlertsEnabled).toBe(true);
     expect(saved.theme).toBe("dark");
     expect(saved.providers).toHaveLength(1);
     expect(saved.font).toEqual(baseSettings.font);
-    // The select reloads from the saved document.
-    expect(
-      screen
-        .getByRole("combobox", { name: "Delay before alerting" })
-        .querySelector("[data-slot=select-value]")?.textContent,
-    ).toBe("60s");
+    expect(screen.getByRole("combobox", { name: "Delay before alerting" }).querySelector("[data-slot=select-value]")?.textContent).toBe("60s");
   });
 
   it("a stored delay outside the four options renders instead of an empty select", async () => {
-    // A hand-edited `settings.json` is a real producer and there is NO
-    // clamping layer, so `90` reaches the UI. Radix renders the PLACEHOLDER
-    // for a value with no matching item — an empty control would misrepresent
-    // the saved delay (the failure `PolicyRow` solves the same way).
-    vi.mocked(getSettings).mockResolvedValueOnce({
-      ...baseSettings,
-      attentionAlertDelaySecs: 90,
-    });
+    vi.mocked(getSettings).mockResolvedValueOnce({ ...baseSettings, attentionAlertDelaySecs: 90 });
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    const trigger = await screen.findByRole("combobox", {
-      name: "Delay before alerting",
-    });
-    expect(trigger.querySelector("[data-slot=select-value]")?.textContent).toBe(
-      "90s",
-    );
-    // And the value is untouched: looking saves nothing.
+    await go("Notifications");
+    const trigger = await screen.findByRole("combobox", { name: "Delay before alerting" });
+    expect(trigger.querySelector("[data-slot=select-value]")?.textContent).toBe("90s");
     expect(saveSettings).not.toHaveBeenCalled();
   });
 
   it("the alert rows sit with the session-naming rows, above the enabled-tools list", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
+    await go("Notifications");
     const rows = document.querySelectorAll(".border-t");
     const index = (label: string): number =>
-      [...rows].findIndex((r) =>
-        [...r.querySelectorAll("div")].some((d) => d.textContent === label),
-      );
-    expect(index("Name sessions automatically")).toBeGreaterThanOrEqual(0);
-    expect(index("Name sessions automatically")).toBeLessThan(
-      index("Alert when the app is waiting on you"),
-    );
-    expect(index("Alert when the app is waiting on you")).toBeLessThan(
-      index("Delay before alerting"),
-    );
-    expect(index("Delay before alerting")).toBeLessThan(
-      index("Enabled tools"),
-    );
+      [...rows].findIndex((r) => [...r.querySelectorAll("div")].some((d) => d.textContent === label));
+    expect(index("Alert when the app is waiting on you")).toBeGreaterThanOrEqual(0);
+    expect(index("Alert when the app is waiting on you")).toBeLessThan(index("Delay before alerting"));
   });
 });
 
@@ -1386,67 +1310,38 @@ describe("SettingsPage (the Updates section — ADR 0053)", () => {
   it("the Updates nav button is in the sidebar, after MCP", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    const buttons = [...document.querySelectorAll("nav button")].map(
-      (b) => b.getAttribute("aria-label") ?? "",
-    );
-    // The section list, in sidebar order (the render chain's order is this).
-    // ⚠ `Sync` IS LAST, AFTER `Updates`, which is where `SettingsSidebar.tsx`'s
-    // `SIDEBAR_GROUPS` puts it in the "System" group — the total-sync panel's row.
+    const buttons = [...document.querySelectorAll("nav button")].map((b) => b.getAttribute("aria-label") ?? "");
     expect(buttons).toEqual([
-      "General", "Appearance", "Models", "Agents", "Skills", "MCP", "Web search",
-      "Modes", "Spaces", "Chat", "Detached sessions", "Updates", "Sync",
+      "General", "Appearance", "Notifications", "Startup & behaviour",
+      "Modes", "Spaces", "Chat",
+      "Models", "Agents", "Skills", "Sources",
+      "Tools", "MCP servers", "Web search", "Permissions",
+      "Sync", "Detached sessions", "Updates & about",
     ]);
   });
 
   it("selecting Updates renders the section, and General still renders after going back", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    fireEvent.click(screen.getByRole("button", { name: "Updates" }));
-    // The render arm is live (the section's own behaviour is tested in
-    // `UpdateSection.test.tsx` — this pins only that the page reaches it).
-    expect(
-      await screen.findByRole("button", { name: "Check for updates" }),
-    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Updates & about" }));
+    expect(await screen.findByRole("button", { name: "Check for updates" })).toBeTruthy();
     expect(screen.getByText("Version")).toBeTruthy();
-    // The previous section's content is gone (one arm renders at a time).
     expect(screen.queryByText("Name sessions automatically")).toBeNull();
-    // And the arm switches back out.
     fireEvent.click(screen.getByRole("button", { name: "General" }));
     expect(await screen.findByText("Name sessions automatically")).toBeTruthy();
-    expect(
-      screen.queryByRole("button", { name: "Check for updates" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check for updates" })).toBeNull();
   });
 
   it("selecting Permissions renders the section, and General still renders after going back", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    fireEvent.click(screen.getByRole("button", { name: "Spaces" }));
-    // The render arm is live; the trust row is the first SettingsRow of the
-    // new card (the section's layout) and is unique to the Permissions section.
-    expect(
-      await screen.findByRole("switch", {
-        name: "Trust new Spaces by default",
-      }),
-    ).toBeTruthy();
-    // The previous section's content is gone (one arm renders at a time).
+    fireEvent.click(screen.getByRole("button", { name: "Permissions" }));
+    expect(await screen.findByRole("switch", { name: "Trust new Spaces by default" })).toBeTruthy();
     expect(screen.queryByText("Name sessions automatically")).toBeNull();
-    // THE SECOND LEG (fixes the failure-mode conflation): while Permissions
-    // is selected, the Updates content must NOT render either. Without this,
-    // a nav button that points at the wrong arm — or a ternary that misplaces
-    // the `"permissions"` case — fails only the trust-switch query, which
-    // lumps "nav button missing" and "arm missing" into one indistinguishable
-    // red. The "Check for updates" button is unique to `updatesSection`
-    // (`UpdateSection.tsx`), so it is a reliable Updates-probe.
-    expect(
-      screen.queryByRole("button", { name: "Check for updates" }),
-    ).toBeNull();
-    // And the arm switches back out.
+    expect(screen.queryByRole("button", { name: "Check for updates" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "General" }));
     expect(await screen.findByText("Name sessions automatically")).toBeTruthy();
-    expect(
-      screen.queryByRole("button", { name: "Check for updates" }),
-    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check for updates" })).toBeNull();
   });
 
   it("the_web_search_section_renders_when_clicked", async () => {
@@ -1492,7 +1387,7 @@ describe("SettingsPage (the Detached sessions section — ADR 0016 amended)", ()
     // The previous section's content is gone (one arm renders at a time) — and
     // Updates is still reachable, i.e. the new arm did not swallow it.
     expect(screen.queryByText("Name sessions automatically")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Updates" }));
+    fireEvent.click(screen.getByRole("button", { name: "Updates & about" }));
     expect(
       await screen.findByRole("button", { name: "Check for updates" }),
     ).toBeTruthy();
@@ -1507,7 +1402,7 @@ describe("SettingsPage (the MCP section — ADR 0019)", () => {
   it("the_mcp_section_lists_the_servers_with_their_actions", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("MCP");
+    await go("MCP servers");
     // The server row: the name + a type badge (HTTP) + a one-line summary
     // (the url) + the on-demand Test / Edit / Remove actions.
     expect(await screen.findByText("tama")).toBeTruthy();
@@ -1528,7 +1423,7 @@ describe("SettingsPage (the MCP section — ADR 0019)", () => {
   it("add_mcp_http_server_saves_the_entry_in_pi_shape", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("MCP");
+    await go("MCP servers");
     fireEvent.click(screen.getByRole("button", { name: "Add server" }));
     // The structured form (HTTP is the default kind).
     expect(await screen.findByRole("dialog")).toBeTruthy();
@@ -1562,7 +1457,7 @@ describe("SettingsPage (the MCP section — ADR 0019)", () => {
   it("add_mcp_stdio_server_saves_the_entry", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("MCP");
+    await go("MCP servers");
     fireEvent.click(screen.getByRole("button", { name: "Add server" }));
     await screen.findByRole("dialog");
     // Switch to stdio (the command / args / env / cwd fields appear).
@@ -1598,7 +1493,7 @@ describe("SettingsPage (the MCP section — ADR 0019)", () => {
   it("edit_mcp_server_pre_fills_the_form_and_updates_the_entry", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("MCP");
+    await go("MCP servers");
     await screen.findByText("tama");
     fireEvent.click(
       screen.getByRole("button", { name: "Edit MCP server tama" }),
@@ -1617,7 +1512,7 @@ describe("SettingsPage (the MCP section — ADR 0019)", () => {
   it("remove_mcp_server_confirms_then_saves", async () => {
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("MCP");
+    await go("MCP servers");
     await screen.findByText("tama");
     fireEvent.click(
       screen.getByRole("button", { name: "Remove MCP server tama" }),
@@ -1637,7 +1532,7 @@ describe("SettingsPage (the MCP section — ADR 0019)", () => {
     vi.mocked(testMcpServer).mockResolvedValueOnce(3);
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("MCP");
+    await go("MCP servers");
     await screen.findByText("tama");
     fireEvent.click(
       screen.getByRole("button", { name: "Test MCP server tama" }),
@@ -1654,7 +1549,7 @@ describe("SettingsPage (the MCP section — ADR 0019)", () => {
     vi.mocked(testMcpServer).mockRejectedValueOnce("connect timed out");
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("MCP");
+    await go("MCP servers");
     await screen.findByText("tama");
     fireEvent.click(
       screen.getByRole("button", { name: "Test MCP server tama" }),
@@ -1675,7 +1570,7 @@ describe("SettingsPage (the MCP section — ADR 0019)", () => {
     vi.mocked(testMcpServer).mockResolvedValueOnce(5);
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
-    await go("MCP");
+    await go("MCP servers");
     await screen.findByText("oauth_srv");
     const authBtn = screen.getByRole("button", {
       name: "Authenticate MCP server oauth_srv",
@@ -1698,8 +1593,7 @@ describe("SettingsPage (the known-providers picker + the provider api field — 
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
     await go("Models");
-    // The `Custom provider` button (no quick-add template): an empty row with
-    // the wire defaults (`openai-completions` / `keyUrl: null`).
+    fireEvent.click(screen.getByRole("button", { name: "Add connection" }));
     fireEvent.click(screen.getByRole("button", { name: "Custom provider" }));
     await waitFor(() =>
       expect(saveSettings).toHaveBeenCalledWith(
@@ -2651,6 +2545,7 @@ describe("SettingsPage (the full-width layout + the Models integration — the A
     render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
     await loaded();
     await go("Models");
+    fireEvent.click(screen.getByRole("button", { name: "Add connection" }));
     fireEvent.click(await screen.findByRole("button", { name: "Add DeepSeek" }));
     await waitFor(() =>
       expect(saveSettings).toHaveBeenCalledWith(

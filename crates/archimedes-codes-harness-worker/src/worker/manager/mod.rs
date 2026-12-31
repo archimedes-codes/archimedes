@@ -33,8 +33,12 @@ pub mod registry;
 pub mod subagent_flow;
 
 #[cfg(test)]
+#[path = "tests/compaction_update.rs"]
+mod compaction_update_tests;
+#[cfg(test)]
 #[path = "tests/support.rs"]
 mod support;
+
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -50,6 +54,7 @@ pub(crate) use subagent_flow::{
     SubagentDrive, SubagentLiveness,
 };
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -790,6 +795,46 @@ impl WorkerManager {
         }
         if let Some(o) = agent_overrides {
             entry.env.agent_overrides = o.clone();
+        }
+    }
+
+    /// Send the automatic threshold to every live native Worker, including
+    /// subagent drives. The result is keyed by session id and records actual
+    /// stdin delivery, never a presumed loop application.
+    pub fn send_compaction_update_to_all(
+        &self,
+        threshold_tokens: Option<u32>,
+    ) -> HashMap<String, bool> {
+        let handles: Vec<(String, WorkerHandle)> = {
+            let workers = self.state.workers.lock().unwrap_or_else(|p| p.into_inner());
+            let drives = self.state.drives.lock().unwrap_or_else(|p| p.into_inner());
+            workers
+                .iter()
+                .map(|(id, entry)| (id.clone(), entry.handle.clone()))
+                .chain(drives.iter().filter_map(|(id, drive)| {
+                    drive.handle.clone().map(|handle| (id.clone(), handle))
+                }))
+                .collect()
+        };
+        handles
+            .into_iter()
+            .map(|(id, handle)| {
+                let delivered = handle.send_compaction_update(threshold_tokens).is_ok();
+                (id, delivered)
+            })
+            .collect()
+    }
+
+    /// Mirror an automatically delivered compaction threshold into the stored
+    /// catalog used to construct future child envelopes.
+    pub fn mirror_stored_compaction_threshold(
+        &self,
+        session_id: &str,
+        threshold_tokens: Option<u32>,
+    ) {
+        let mut map = self.state.workers.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = map.get_mut(session_id) {
+            entry.env.catalog.compaction.threshold_tokens = threshold_tokens;
         }
     }
 

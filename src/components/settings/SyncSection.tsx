@@ -32,6 +32,8 @@ import {
   SettingsDataRow,
   SettingsGroupCard,
 } from "./primitives";
+import { SettingsPageHeader } from "./SettingsLayout";
+import { SECTION_HEADERS } from "./settingsSections";
 
 /**
  * Settings → Sync: the one screen that makes total sync reachable from a stock
@@ -145,9 +147,13 @@ export default function SyncSection({
 
   if (activeTarget.kind === "remote") {
     return (
-      <div className="space-y-3" data-testid="sync-remote-notice">
+      <div className="space-y-5" data-testid="sync-remote-notice">
+        <SettingsPageHeader
+          title={SECTION_HEADERS.sync.title}
+          subtitle={SECTION_HEADERS.sync.subtitle}
+        />
         <SettingsGroupCard>
-          <SettingsDataRow>
+          <SettingsDataRow settingId="sync.lever">
             <div className="flex items-center gap-2 text-ui-base font-medium text-foreground">
               <CloudUpload className="size-4 shrink-0 text-foreground-subtle" />
               <span>Sync &amp; Lever (This PC only)</span>
@@ -172,7 +178,11 @@ export default function SyncSection({
   };
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-5">
+      <SettingsPageHeader
+        title={SECTION_HEADERS.sync.title}
+        subtitle={SECTION_HEADERS.sync.subtitle}
+      />
       <SyncStatusProvider>
         <EnableCard lever={lever} onSave={onSave} />
         <ControlCard lever={lever} onSave={onSave} />
@@ -223,7 +233,7 @@ function EnableCard({
   return (
     <div data-testid="sync-enable-card">
       <SettingsGroupCard>
-        <SettingsDataRow>
+        <SettingsDataRow settingId="sync.lever">
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 text-ui-base font-medium text-foreground">

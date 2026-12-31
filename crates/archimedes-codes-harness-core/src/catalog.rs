@@ -152,6 +152,10 @@ pub struct CompactionConfig {
     pub enabled: bool,
     pub reserve_tokens: u32,
     pub keep_recent_tokens: u32,
+    /// An exact automatic-compaction threshold in tokens. `None` preserves the
+    /// reserve-based calculation, including its model output reserve.
+    #[serde(default)]
+    pub threshold_tokens: Option<u32>,
 }
 
 impl Default for CompactionConfig {
@@ -160,6 +164,7 @@ impl Default for CompactionConfig {
             enabled: true,
             reserve_tokens: DEFAULT_RESERVE_TOKENS,
             keep_recent_tokens: DEFAULT_KEEP_RECENT_TOKENS,
+            threshold_tokens: None,
         }
     }
 }

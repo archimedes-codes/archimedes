@@ -74,7 +74,13 @@ impl AgentLoop {
                 will_retry: false,
             });
             let ran = self
-                .run_compaction(t.reason, t.will_retry, None, turn)
+                .run_compaction_with_automatic_flag(
+                    t.reason,
+                    t.will_retry,
+                    None,
+                    turn,
+                    trigger.is_none(),
+                )
                 .await;
             // (issue #90) Only a `Skipped` overflow ends the turn. Its kept tail
             // is ALONE over the window, so the oversized request is exactly what

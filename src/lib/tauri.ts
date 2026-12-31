@@ -48,6 +48,8 @@
  * place belongs in a domain module, not back in this file.
  */
 
+export type { FontSettings } from "./tauri/settingsTypes";
+
 export type {
   SessionConfigSelectOption,
   SessionConfigSelectGroup,
@@ -94,7 +96,6 @@ export type {
   ProviderConfig,
   KnownProvider,
   McpServerEntry,
-  FontSettings,
   AccessPolicy,
   AccessDirection,
   AccessRule,
@@ -634,6 +635,7 @@ export {
   listenLeverSyncApplied,
   listenSessionUpdate,
   listenSessionClosed,
+  listenSessionReceived,
   listenSessionStalled,
   listenSessionTitled,
   listenSessionExecutionDirectory,
@@ -689,4 +691,7 @@ export type {
   RemoteTaskDispatchErrorKind,
   RemoteTaskDispatchError,
 } from "./tauri/commands/remote";
-export type { LeverSyncAppliedPayload } from "./tauri/events";
+export type {
+  LeverSyncAppliedPayload,
+  SessionReceivedPayload,
+} from "./tauri/events";

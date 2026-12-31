@@ -769,7 +769,7 @@ function App() {
         generation = hydratedGeneration;
       }
       if (generation !== currentTargetGeneration()) return;
-      const booted = await useAppBoot.getState().retryBoot();
+      const booted = await useAppBoot.getState().retryBoot(bootRunNonce > 0);
       if (cancelled || generation !== currentTargetGeneration()) return;
       if (booted !== null) setBootSpacesLoaded(booted);
       if (booted === null) return;
