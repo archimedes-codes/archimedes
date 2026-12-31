@@ -427,6 +427,10 @@ pub enum CompactionOutcome {
         /// sink concern and this module holds no sink.
         cost: Option<f64>,
     },
+    /// The summary succeeded, but the exact-threshold candidate did not fit:
+    /// the transcript is unchanged and the caller reports `Skipped`. A
+    /// provider-reported cost travels with this outcome so it is not lost.
+    SkippedWithCost { cost: f64 },
     /// The summary failed: the transcript is UNCHANGED (a failed
     /// compaction is never a lost context).
     Failed { error: String },
@@ -497,7 +501,13 @@ pub async fn run_threshold_compaction(
     };
     let policy = custom_threshold_summary_policy(ctx.model, threshold);
     let output = policy.wire_max_tokens.unwrap_or(0);
-    let budget = custom_threshold_summary_input_budget(threshold, config.reserve_tokens, output);
+    let budget = custom_threshold_summary_input_budget(threshold, config.reserve_tokens, output)
+        .min(
+            ctx.model
+                .context_window
+                .saturating_sub(output)
+                .saturating_sub(config.reserve_tokens.min(4_096)),
+        );
     let keep_recent_tokens = custom_threshold_retention_budget(
         ctx.keep_recent_tokens,
         threshold,
@@ -623,7 +633,10 @@ async fn run_compaction_with_policy(
             if exact_threshold
                 .is_some_and(|threshold| estimate_context(&compacted) >= u64::from(threshold))
             {
-                return CompactionOutcome::Skipped;
+                return match cost {
+                    Some(cost) => CompactionOutcome::SkippedWithCost { cost },
+                    None => CompactionOutcome::Skipped,
+                };
             }
             *messages = compacted;
             ctx.compactor.reestimate(messages);
@@ -2146,6 +2159,10 @@ mod tests {
         assert!(body.contains("Tool result: contents"));
     }
 }
+
+#[cfg(test)]
+#[path = "tests/compact_threshold_regression_tests.rs"]
+mod compact_threshold_regression_tests;
 
 #[cfg(test)]
 #[path = "tests/compact_split_tests.rs"]

@@ -119,6 +119,10 @@ pub struct WorkerCore {
     trust: Option<Arc<StaticTrustSource>>,
     /// The `Start`-built loop's control fields (`None` until `Start`).
     loop_control: Option<LoopControl>,
+    /// The latest compaction update received before `Start` built the loop.
+    /// `Some(None)` explicitly restores Automatic; `None` means no update is
+    /// pending.
+    pending_compaction_threshold: Option<Option<u32>>,
     /// The `Start`-built pump handles (the `events_rx` + the loop's
     /// `JoinHandle` — taken by the `run_worker` pump / crash-watch task
     /// spawn; a second `Start` replaces them — one loop per Worker).
@@ -571,6 +575,7 @@ impl WorkerCore {
             subagent_waiters: subagent_waiters.clone(),
             trust: trust.clone(),
             loop_control: None,
+            pending_compaction_threshold: None,
             pump: None,
             session_id: None,
             closed: false,
@@ -747,6 +752,10 @@ impl WorkerCore {
                 if let Some(dir) = &env.diagnostics_dir {
                     archimedes_codes_harness_core::diagnostics::init(Some(dir.clone()));
                 }
+                let mut env = env;
+                if let Some(threshold_tokens) = self.pending_compaction_threshold.take() {
+                    env.catalog.compaction.threshold_tokens = threshold_tokens;
+                }
                 // The `StaticTrustSource` flag SET (the source is shared
                 // with the `Start`-built loop — a replace would orphan
                 // the loop's `Arc`; the flag is the single source of
@@ -849,6 +858,8 @@ impl WorkerCore {
                     {
                         eprintln!("worker: control send failed: {e}");
                     }
+                } else {
+                    self.pending_compaction_threshold = Some(threshold_tokens);
                 }
                 Vec::new()
             }

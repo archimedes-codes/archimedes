@@ -98,8 +98,8 @@ impl AgentLoop {
         if let Some(context_tokens) = plan.context_tokens {
             self.last_context_tokens = context_tokens;
             self.emit_context_usage();
-            self.emit_cost_update(plan.cost);
         }
+        self.emit_cost_update(plan.cost);
         self.emit(plan.event);
         plan.ran
     }

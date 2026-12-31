@@ -459,6 +459,17 @@ pub fn plan_compaction_end(
                     .to_string()
             }),
         ),
+        compact::CompactionOutcome::SkippedWithCost { cost } => (
+            CompactionRan::Skipped,
+            None,
+            Some(cost),
+            None,
+            false,
+            overflow.then(|| {
+                "Context overflow: not enough older context to compact — try a larger-context model."
+                    .to_string()
+            }),
+        ),
         compact::CompactionOutcome::Compacted {
             context_tokens,
             summary,

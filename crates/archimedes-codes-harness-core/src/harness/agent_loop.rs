@@ -807,8 +807,8 @@ impl CoreAgentLoop {
         if let Some(context_tokens) = plan.context_tokens {
             self.last_context_tokens = context_tokens;
             self.emit_context_usage();
-            self.emit_cost_update(plan.cost);
         }
+        self.emit_cost_update(plan.cost);
         self.emit(plan.event);
         plan.ran
     }
@@ -1174,6 +1174,10 @@ impl CoreAgentLoop {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/agent_loop_compaction_cost.rs"]
+mod agent_loop_compaction_cost_tests;
 
 #[cfg(test)]
 #[path = "tests/agent_loop_tools.rs"]
