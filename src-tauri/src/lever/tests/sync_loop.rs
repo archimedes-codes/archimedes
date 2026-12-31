@@ -7,6 +7,8 @@
 //! class's gate. The subject is unchanged — these are the loop's cases and its fixtures.
 
 use super::*;
+use crate::commands::lever::enrol::with_keyring_async;
+use crate::commands::lever::tests::key_slot_guard;
 use crate::config::{LeverSettings, Settings};
 use crate::lever::crypto::VAULT_KEY_SIZE;
 use crate::lever::sync::events::{LeverSyncApplied, SyncEventSink};
@@ -744,6 +746,83 @@ async fn a_settings_route_failure_still_runs_the_corpus_cycle() {
             .map(|request| request.url.path())
             .collect::<Vec<_>>()
     );
+}
+
+/// The loop's restore fallback runs before a corpus cycle even when startup restore has
+/// not completed. The remembered key is restored into the same store the cycle reads.
+#[tokio::test]
+async fn a_tick_restores_a_remembered_key_before_the_corpus_cycle() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let credential_dir = dir.path().join("credentials");
+    std::fs::create_dir_all(&credential_dir).expect("credential dir");
+    let owner = "usr_loop_restore_fallback";
+    let credential = store::LeverCredential {
+        base_url: server.uri(),
+        token: "test-token".into(),
+        owner_hint: owner.into(),
+        paired_at: 1,
+    };
+    store::save(&store::credential_path_in(&credential_dir), &credential).expect("credential");
+    let key = [7u8; VAULT_KEY_SIZE];
+    let keyring = Arc::new(crate::lever::vault_keyring::MemoryVaultKeyring::new());
+    crate::lever::vault_keyring::save_vault_key(keyring.as_ref(), &credential, &key)
+        .expect("remembered key");
+    crate::config::load_mutate_write(dir.path(), |settings| {
+        settings.lever.enabled = true;
+        settings.lever.remember_vault_key = true;
+    })
+    .expect("enabled settings");
+    let _key_guard = key_slot_guard();
+    let _keyring_guard = crate::commands::lever::tests::keyring_guard();
+    crate::commands::lever::enrol::forget_vault_key(owner);
+
+    Mock::given(method("GET"))
+        .and(path("/v1/settings"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("ETag", "1")
+                .set_body_json(
+                    serde_json::json!({"settings": {"lever": {"enabled": true}}, "version": 1}),
+                ),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/v1/settings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "version": 2
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/sync/records"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "records": [], "next_cursor": 0, "truncated": false
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/sync/records"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "records": []
+        })))
+        .mount(&server)
+        .await;
+
+    let sync_loop = SyncLoop::new(dir.path().to_path_buf(), test_db(dir.path()))
+        .with_credential_dir(credential_dir.clone())
+        .with_restore_fallback(credential_dir);
+    with_keyring_async(keyring, || async {
+        let _tick = sync_loop.tick().await;
+    })
+    .await;
+    assert_eq!(
+        crate::commands::lever::take_vault_key(owner),
+        Some(key),
+        "the pre-cycle fallback restored the key even without a completed startup restore"
+    );
+    crate::commands::lever::enrol::forget_vault_key(owner);
 }
 
 /// A pulled stage on a paired device reaches the loop's sink with the active Space and

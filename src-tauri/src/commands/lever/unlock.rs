@@ -12,7 +12,7 @@ use serde::Serialize;
 use url::Url;
 
 use crate::commands::lever::enrol::{save_keyring_if_remembered, take_vault_key};
-use crate::commands::lever::{put_vault_key, LeverCredentialDir};
+use crate::commands::lever::{put_vault_key, LeverConfigDir, LeverCredentialDir};
 use crate::lever::client::http::LeverClient;
 use crate::lever::client::types::{LeverError, VaultRead};
 use crate::lever::crypto::{VaultError, MIN_PASSWORD_RUNES};
@@ -37,11 +37,21 @@ pub struct LeverUnlockOutcome {
     pub unlocked: bool,
 }
 
-/// The result of a successful lock. No key material is returned.
+/// The result of a lock attempt. No key material is returned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LeverLockOutcome {
+    /// The in-memory key was cleared. Persistent keyring and preference outcomes are
+    /// reported separately by the other flags.
     pub locked: bool,
+    /// Whether the OS keyring entry was confirmed removed. `false` means persistent
+    /// keyring material may remain even though this process no longer holds the key.
+    pub keyring_removed: bool,
+    /// Whether the persisted `rememberVaultKey` preference was disabled. `false` means
+    /// the preference may still allow a later restore even though memory was cleared.
+    pub remember_disabled: bool,
+    /// A UI-ready, secret-free status describing a partial lock.
+    pub status: String,
 }
 
 /// The structured refusals returned by [`lever_unlock`].
@@ -114,41 +124,60 @@ pub async fn lever_status(
 #[tauri::command]
 pub async fn lever_unlock(
     dir: tauri::State<'_, Arc<LeverCredentialDir>>,
+    config: tauri::State<'_, Arc<LeverConfigDir>>,
     password: String,
 ) -> Result<LeverUnlockOutcome, LeverUnlockError> {
-    unlock_with_dir(&dir.0, &password).await
+    let credential_dir = dir.0.clone();
+    let config_dir = config.0.clone();
+    unlock_with_dir(&credential_dir, &config_dir, &password).await
 }
 
-/// Lock the vault: remove the key from process memory AND the OS keyring, and
-/// disable `rememberVaultKey` so the next boot does not silently restore it.
+/// Lock the vault and report whether persistent keyring material was removed.
 #[tauri::command]
 pub async fn lever_lock(
     dir: tauri::State<'_, Arc<LeverCredentialDir>>,
+    config: tauri::State<'_, Arc<LeverConfigDir>>,
 ) -> Result<LeverLockOutcome, String> {
-    lock_with_dirs(&dir.0).await
+    let credential_dir = dir.0.clone();
+    let config_dir = config.0.clone();
+    lock_with_dirs(&credential_dir, &config_dir).await
 }
 
 /// The testable body of [`lever_lock`].
-pub(crate) async fn lock_with_dirs(credential_dir: &Path) -> Result<LeverLockOutcome, String> {
+pub(crate) async fn lock_with_dirs(
+    credential_dir: &Path,
+    config_dir: &Path,
+) -> Result<LeverLockOutcome, String> {
+    let credential_dir = credential_dir.to_path_buf();
+    let config_dir = config_dir.to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        lock_with_dirs_blocking(&credential_dir, &config_dir)
+    })
+    .await
+    .map_err(|error| format!("lever_lock: the lock task failed: {error}"))?
+}
+
+pub(crate) fn lock_with_dirs_blocking(
+    credential_dir: &Path,
+    config_dir: &Path,
+) -> Result<LeverLockOutcome, String> {
     let Some(credential) = store::load(&store::credential_path_in(credential_dir)) else {
         return Err("lever_lock: this device is not paired, so there is no vault to lock".into());
     };
     if !crate::commands::lever::has_owner(&credential.owner_hint) {
         return Err("lever_lock: this device has no owner, so it cannot lock (re-pair it)".into());
     }
-    // The settings document lives in `dirs::config_dir()/archimedes`, which is
-    // DIFFERENT from the credential dir (`dirs::data_dir()/archimedes`) on Linux.
-    // Resolve it here — this is a user-initiated command, not a startup path, so
-    // the "resolve once in setup()" rule does not apply.
-    let config_dir = dirs::config_dir()
-        .map(|p| p.join("archimedes"))
-        .ok_or("could not resolve the platform config dir")?;
-    crate::commands::lever::enrol::lock_vault_key(
-        &config_dir,
+    let result = crate::commands::lever::enrol::lock_vault_key(
+        config_dir,
         credential_dir,
         &credential.owner_hint,
     )?;
-    Ok(LeverLockOutcome { locked: true })
+    Ok(LeverLockOutcome {
+        locked: true,
+        keyring_removed: result.keyring_removed,
+        remember_disabled: result.remember_disabled,
+        status: result.status,
+    })
 }
 
 /// The testable body of [`lever_status`].
@@ -179,9 +208,11 @@ pub(crate) async fn status_with_dir(credential_dir: &Path) -> LeverStatus {
     }
 }
 
-/// The testable body of [`lever_unlock`].
+/// The testable body of [`lever_unlock`]. The caller supplies the injected settings
+/// directory; the synchronous KDF/keyring half runs on a blocking worker.
 pub(crate) async fn unlock_with_dir(
     credential_dir: &Path,
+    config_dir: &Path,
     password: &str,
 ) -> Result<LeverUnlockOutcome, LeverUnlockError> {
     if password.chars().count() < MIN_PASSWORD_RUNES {
@@ -211,30 +242,19 @@ pub(crate) async fn unlock_with_dir(
     };
     let (salt, iterations) = seal::vault_unwrap_inputs(&vault_read).map_err(map_seal_error)?;
     let wrapped_key = read.wrapped_key.expect("checked above");
-    let key = seal::vault_unwrap(
-        &credential.owner_hint,
-        &salt,
-        iterations,
-        password,
-        &wrapped_key,
-    )
-    .map_err(map_seal_error)?;
-
-    put_vault_key(&credential.owner_hint, key);
-    // If `rememberVaultKey` is enabled, save the recovered key to the OS keyring.
-    // A keyring write failure is logged and never raised — the in-memory key is
-    // the source of truth for this process.
-    //
-    // The settings live in `dirs::config_dir()/archimedes/settings.json`, which is
-    // DIFFERENT from the credential dir on Linux. This is a user-initiated command
-    // path, not a startup hot path, so resolving the config dir at the point of
-    // use is acceptable.
-    let remember = dirs::config_dir()
-        .map(|p| p.join("archimedes"))
-        .map(|dir| crate::config::load_settings(&dir).lever.remember_vault_key)
-        .unwrap_or(false);
-    save_keyring_if_remembered(remember, &credential, &key);
-    Ok(LeverUnlockOutcome { unlocked: true })
+    let owner = credential.owner_hint.clone();
+    let config_dir = config_dir.to_path_buf();
+    let password = password.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        let key = seal::vault_unwrap(&owner, &salt, iterations, &password, &wrapped_key)
+            .map_err(map_seal_error)?;
+        put_vault_key(&owner, key);
+        let remember = crate::commands::lever::enrol::remember_vault_key(&config_dir);
+        save_keyring_if_remembered(remember, &credential, &key);
+        Ok(LeverUnlockOutcome { unlocked: true })
+    })
+    .await
+    .map_err(|error| LeverUnlockError::Unreachable(format!("the unlock task failed: {error}")))?
 }
 
 fn client_for(credential: &LeverCredential) -> Result<LeverClient, LeverUnlockError> {

@@ -40,7 +40,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde::Serialize;
 
 use crate::agent::debuglog;
-use crate::commands::lever::LeverCredentialDir;
+use crate::commands::lever::{LeverConfigDir, LeverCredentialDir};
 use crate::lever::client::http::LeverClient;
 use crate::lever::client::types::{LeverError, VaultPut, VaultRead};
 use crate::lever::crypto::{self, MIN_PASSWORD_RUNES, VAULT_KEY_SIZE};
@@ -129,6 +129,20 @@ impl VaultKeyStore {
     /// rule and its rationale.
     pub fn put(&self, user_id: &str, key: [u8; VAULT_KEY_SIZE]) {
         self.keys_locked().insert(user_id.to_string(), key);
+    }
+
+    /// Insert a restored key only when this process does not already hold one.
+    ///
+    /// The check and insert share one lock. A delayed keyring restore therefore cannot
+    /// overwrite a key recovered by password unlock or written by a newer enrolment
+    /// between the caller's check and this insertion.
+    pub fn put_if_missing(&self, user_id: &str, key: [u8; VAULT_KEY_SIZE]) -> bool {
+        let mut keys = self.keys_locked();
+        if keys.contains_key(user_id) {
+            return false;
+        }
+        keys.insert(user_id.to_string(), key);
+        true
     }
 
     /// The key held for `user_id`, if this process still has one.
@@ -338,6 +352,56 @@ pub fn with_keyring<T>(keyring: Arc<dyn VaultKeyring>, body: impl FnOnce() -> T)
     outcome
 }
 
+/// Read `rememberVaultKey` without creating a missing settings document.
+///
+/// `load_settings` writes defaults when the file is absent, which is correct for app
+/// startup but would make a command test touch a real user's config directory. The
+/// keyring preference is opt-in, so an absent document simply means `false`.
+pub(crate) fn remember_vault_key(config_dir: &std::path::Path) -> bool {
+    if !config_dir.join("settings.json").exists() {
+        return false;
+    }
+    crate::config::load_settings(config_dir)
+        .lever
+        .remember_vault_key
+}
+
+/// Install `keyring` for the duration of an async `body`, then restore whatever was there.
+#[cfg(test)]
+pub async fn with_keyring_async<T, F, Fut>(keyring: Arc<dyn VaultKeyring>, body: F) -> T
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = T>,
+{
+    with_keyring_slot_async(Some(keyring), body).await
+}
+
+/// Replace the keyring slot for an async body and restore the exact previous value.
+#[cfg(test)]
+pub async fn with_keyring_slot_async<T, F, Fut>(
+    keyring: Option<Arc<dyn VaultKeyring>>,
+    body: F,
+) -> T
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = T>,
+{
+    let previous = {
+        let mut slot = match KEYRING.lock() {
+            Ok(slot) => slot,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let previous = slot.clone();
+        *slot = keyring;
+        previous
+    };
+    let outcome = body().await;
+    if let Ok(mut slot) = KEYRING.lock() {
+        *slot = previous;
+    }
+    outcome
+}
+
 /// Save `key` to the OS keyring for `credential`, if the keyring is installed and
 /// `remember` is true.
 ///
@@ -392,17 +456,17 @@ pub fn restore_keyring_if_remembered(remember: bool, credential: &store::LeverCr
     if !crate::commands::lever::has_owner(&credential.owner_hint) {
         return;
     }
-    // ⚠ DO NOT OVERWRITE A NEWER IN-MEMORY KEY.
     if vault_keys().get(&credential.owner_hint).is_some() {
         return;
     }
     match vault_keyring::restore_vault_key(kr.as_ref(), credential) {
         Ok(Some(key)) => {
-            vault_keys().put(&credential.owner_hint, key);
-            debuglog::log(&format!(
-                "lever: vault key restored from OS keyring for owner {}",
-                credential.owner_hint
-            ));
+            if vault_keys().put_if_missing(&credential.owner_hint, key) {
+                debuglog::log(&format!(
+                    "lever: vault key restored from OS keyring for owner {}",
+                    credential.owner_hint
+                ));
+            }
         }
         Ok(None) => {
             debuglog::log(&format!(
@@ -423,7 +487,7 @@ pub fn restore_keyring_if_remembered(remember: bool, credential: &store::LeverCr
 /// [`VaultKeyStore`] at app startup.
 ///
 /// This is the `lib.rs` setup hook's entry point. It reads `remember_vault_key`
-/// from settings, loads the credential, and calls
+/// from settings using the app's normal startup loader, loads the credential, and calls
 /// [`restore_keyring_if_remembered`] — all failures are logged and never raised,
 /// so app boot never fails over the keyring.
 pub fn restore_remembered_key_at_startup(
@@ -442,16 +506,35 @@ pub fn restore_remembered_key_at_startup(
     restore_keyring_if_remembered(remember, &credential);
 }
 
-/// Lock the vault for `owner_hint`: remove the key from process memory AND from
-/// the OS keyring, and disable `remember_vault_key` so the next boot does not
-/// silently restore it.
+/// Schedule startup restore without blocking Tauri's setup thread.
+pub fn schedule_startup_restore(config_dir: &std::path::Path, credential_dir: &std::path::Path) {
+    let config_dir = config_dir.to_path_buf();
+    let credential_dir = credential_dir.to_path_buf();
+    let _handle = tauri::async_runtime::spawn_blocking(move || {
+        restore_remembered_key_at_startup(&config_dir, &credential_dir)
+    });
+}
+
+/// The lock's secret-free result. Each flag describes what that part of the lock
+/// actually accomplished; either can be false after a partial failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeverLockResult {
+    pub keyring_removed: bool,
+    pub remember_disabled: bool,
+    pub status: String,
+}
+
+/// Lock the vault for `owner_hint`: attempt to clear memory, disable
+/// `remember_vault_key`, and delete the OS keyring entry. The returned flags describe
+/// which parts succeeded; a failed keyring deletion or settings write does not make
+/// the outcome claim that persistent state was removed.
 ///
 /// ⚠ **PRODUCTION FORGET IS DELIBERATE.** [`VaultKeyStore::forget`] is
 /// `#[cfg(test)]` because production never clears a key — dropping the only
 /// readable copy is a data-loss risk. This command is the explicit, user-initiated
 /// exception: the person asked to lock, and the keyring entry is deleted so a
-/// restart cannot resurrect it. The poison rule is preserved: a poisoned store
-/// lock panics here exactly as it does on `put`/`get`.
+/// restart cannot resurrect it when deletion succeeds. The poison rule is preserved:
+/// a poisoned store lock panics here exactly as it does on `put`/`get`.
 ///
 /// `config_dir` is the settings document's directory — used only to disable
 /// `rememberVaultKey`. The keyring delete uses the credential loaded from
@@ -460,33 +543,50 @@ pub fn lock_vault_key(
     config_dir: &std::path::Path,
     credential_dir: &std::path::Path,
     owner_hint: &str,
-) -> Result<(), String> {
-    // 1. Remove from process memory.
-    vault_keys().forget_production(owner_hint);
-    // 2. Remove from the OS keyring, if installed.
+) -> Result<LeverLockResult, String> {
+    // Attempt deletion first, but never let its failure prevent the local lock.
+    let mut keyring_removed = false;
     if let Some(kr) = keyring() {
         let credential = store::load(&store::credential_path_in(credential_dir));
         if let Some(credential) = credential {
+            keyring_removed = true;
             if let Err(error) = vault_keyring::delete_vault_key(kr.as_ref(), &credential) {
+                keyring_removed = false;
                 debuglog::log(&format!(
-                    "lever: vault keyring delete failed for owner {} — the keyring entry may \
-                     remain: {}",
+                    "lever: vault keyring delete failed for owner {} — persistent keyring \
+                     material may remain: {}",
                     owner_hint, error
                 ));
             }
         }
     }
-    // 3. Disable remember_vault_key so the next boot does not restore.
-    crate::config::load_mutate_write(config_dir, |settings| {
+    // The local lock is unconditional: the process must not retain the key, and the
+    // next boot must not restore it even when the OS entry could not be deleted.
+    vault_keys().forget_production(owner_hint);
+    let preference_disabled = crate::config::load_mutate_write(config_dir, |settings| {
         settings.lever.remember_vault_key = false;
     })
-    .map_err(|e| format!("could not disable rememberVaultKey: {e}"))?;
+    .is_ok();
+    let status = if !preference_disabled {
+        "vault locked in memory; rememberVaultKey could not be disabled and the OS keyring \
+         entry may remain"
+            .to_string()
+    } else if keyring_removed {
+        "vault locked; memory cleared and rememberVaultKey disabled".to_string()
+    } else {
+        "vault locked in memory and rememberVaultKey disabled; the OS keyring entry may remain"
+            .to_string()
+    };
     debuglog::log(&format!(
-        "lever: vault locked for owner {} — key cleared from memory and OS keyring, \
-         rememberVaultKey disabled",
+        "lever: vault locked for owner {} — memory cleared, rememberDisabled={preference_disabled}, \
+         keyringRemoved={keyring_removed}",
         owner_hint
     ));
-    Ok(())
+    Ok(LeverLockResult {
+        keyring_removed,
+        remember_disabled: preference_disabled,
+        status,
+    })
 }
 
 /// ⚠ **THE SEAM TASK 5 READS.** The vault key this process holds for `user_id`, or
@@ -500,6 +600,14 @@ pub fn lock_vault_key(
 /// key is missing rather than guessing one.
 pub fn take_vault_key(user_id: &str) -> Option<[u8; VAULT_KEY_SIZE]> {
     vault_keys().get(user_id)
+}
+
+/// Clear a previous owner's in-memory key when re-pairing changes the owner identity.
+///
+/// This is deliberately separate from the test-only `forget` door: pairing needs a
+/// production transition from one owner's session key to another's.
+pub fn forget_vault_key_for_pairing(user_id: &str) {
+    vault_keys().forget_production(user_id);
 }
 
 /// Store an unwrapped vault key under the owner it was recovered for.
@@ -1007,20 +1115,19 @@ fn is_definitive_write_refusal(error: &LeverEnrolError) -> bool {
 /// hold it, and it is not a field of anything this module declares.
 #[tauri::command]
 pub async fn lever_enrol(
-    state: tauri::State<'_, Arc<LeverCredentialDir>>,
+    credential: tauri::State<'_, Arc<LeverCredentialDir>>,
+    config: tauri::State<'_, Arc<LeverConfigDir>>,
     password: String,
 ) -> Result<LeverEnrolOutcome, LeverEnrolError> {
-    // THE DIR FROM MANAGED STATE, on `lib.rs`'s rule that the on-disk dirs are
-    // resolved ONCE in `setup()`; a command that re-resolved is a second source of
-    // truth for where the credential lives, which is the disagreement that made a
-    // doubled `archimedes/` component ship once.
-    let credential_dir = state.0.clone();
-    // ⚠ THE CLONE IS FOR `Send`, NOT FOR CARELESSNESS. `tauri::State` is not `Send`
-    // across an `await` point and the call below is one, so the `PathBuf` — a few bytes
-    // of directory name, no secret — is what crosses it. The PASSWORD is only ever
-    // BORROWED from here down: it reaches the KDF and nothing else, and no log line, no
-    // error variant and no field of the outcome can hold it.
-    enrol_with_vaulter(&credential_dir, &password, vaulter())
+    let credential_dir = credential.0.clone();
+    let config_dir = config.0.clone();
+    // The password is owned by the blocking task: the KDF and keyring operations are
+    // synchronous, and no log line, error variant or outcome field may carry it.
+    tauri::async_runtime::spawn_blocking(move || {
+        enrol_with_vaulter_in_dirs(&credential_dir, &config_dir, &password, vaulter())
+    })
+    .await
+    .map_err(|error| LeverEnrolError::Unreachable(format!("the enrolment task failed: {error}")))?
 }
 
 /// THE BODY, with the credential dir, the password and the seam taken directly.
@@ -1030,8 +1137,21 @@ pub async fn lever_enrol(
 /// constructed outside a running Tauri app, so a wrapper taking it could only be
 /// driven through `src-tauri/tests/ipc.rs`'s harness — which declares its OWN handler
 /// list and so cannot prove `lib.rs` registers the command either.
+#[cfg(test)]
 pub fn enrol_with_vaulter(
     credential_dir: &std::path::Path,
+    password: &str,
+    installed: Option<SharedVaulter>,
+) -> Result<LeverEnrolOutcome, LeverEnrolError> {
+    // Existing unit tests use a credential-only fixture. Supply a separate temp
+    // settings directory so the compatibility path never reads the real config dir.
+    let config_dir = credential_dir.join("test-config");
+    enrol_with_vaulter_in_dirs(credential_dir, &config_dir, password, installed)
+}
+
+pub fn enrol_with_vaulter_in_dirs(
+    credential_dir: &std::path::Path,
+    config_dir: &std::path::Path,
     password: &str,
     installed: Option<SharedVaulter>,
 ) -> Result<LeverEnrolOutcome, LeverEnrolError> {
@@ -1089,14 +1209,10 @@ pub fn enrol_with_vaulter(
             // A keyring write failure is logged and never raised — the in-memory
             // key is the source of truth for this process.
             //
-            // The settings live in `dirs::config_dir()/archimedes/settings.json`,
-            // which is DIFFERENT from the credential dir on Linux. This is a
-            // user-initiated command path, not a startup hot path, so resolving
-            // the config dir at the point of use is acceptable.
-            let remember = dirs::config_dir()
-                .map(|p| p.join("archimedes"))
-                .map(|dir| crate::config::load_settings(&dir).lever.remember_vault_key)
-                .unwrap_or(false);
+            // Read the preference from the injected settings directory. The file is
+            // read without creating defaults: enrolment must not write a real user's
+            // settings document merely to decide whether to save the key.
+            let remember = remember_vault_key(config_dir);
             save_keyring_if_remembered(remember, &credential, &vault_key);
 
             // THE ONE LINE THIS COMMAND WRITES ABOUT THE OUTCOME. It carries the OWNER

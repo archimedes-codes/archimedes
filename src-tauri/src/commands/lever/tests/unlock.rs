@@ -1,14 +1,24 @@
 //! Command-level tests for vault status and password-based unlock.
 
+use std::sync::Arc;
+
 use base64::Engine as _;
 use wiremock::{MockServer, ResponseTemplate};
 
-use crate::commands::lever::enrol::{forget_vault_key, take_vault_key};
+use crate::commands::lever::enrol::{
+    forget_vault_key, take_vault_key, with_keyring_async, with_keyring_slot_async,
+};
 use crate::commands::lever::store;
 use crate::commands::lever::tests::enrol::key_slot_guard;
-use crate::commands::lever::unlock::{status_with_dir, unlock_with_dir, LeverUnlockError};
+use crate::commands::lever::tests::keyring::keyring_guard;
+use crate::commands::lever::unlock::{
+    lock_with_dirs_blocking, status_with_dir, unlock_with_dir, LeverUnlockError,
+};
 use crate::lever::crypto::{self, VAULT_KEY_SIZE};
 use crate::lever::sync::{seal, SUPPORTED_KDF_VERSION};
+use crate::lever::vault_keyring::{
+    restore_vault_key, FailingVaultKeyring, MemoryVaultKeyring, VaultKeyring, VaultKeyringError,
+};
 
 const PASSWORD: &str = "correct horse battery staple";
 const SALT: &[u8] = b"0123456789abcdef";
@@ -56,10 +66,152 @@ async fn mount_key(server: &MockServer, body: serde_json::Value) {
         .await;
 }
 
+fn enable_remember(config_dir: &std::path::Path) {
+    std::fs::create_dir_all(config_dir).expect("config dir");
+    crate::config::load_mutate_write(config_dir, |settings| {
+        settings.lever.remember_vault_key = true;
+    })
+    .expect("enable rememberVaultKey");
+}
+
+struct DelayedKeyring {
+    entered: std::sync::mpsc::Sender<()>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    key: [u8; VAULT_KEY_SIZE],
+}
+
+impl VaultKeyring for DelayedKeyring {
+    fn save(&self, _account: &str, _key: &[u8; VAULT_KEY_SIZE]) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn load(&self, _account: &str) -> Result<Option<[u8; VAULT_KEY_SIZE]>, VaultKeyringError> {
+        self.entered.send(()).expect("restore entered");
+        self.release
+            .lock()
+            .expect("delayed keyring lock")
+            .recv()
+            .expect("restore released");
+        Ok(Some(self.key))
+    }
+
+    fn delete(&self, _account: &str) -> Result<(), VaultKeyringError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn unlock_uses_the_injected_config_dir_for_keyring_save() {
+    let owner = "usr_unlock_injected_config";
+    let _keyring_guard = keyring_guard();
+    let _guard = key_slot_guard();
+    let server = MockServer::start().await;
+    let dir = fixture(&server, owner);
+    let config = dir.path().join("injected-config");
+    enable_remember(&config);
+    let key = crypto::new_vault_key().expect("vault key");
+    forget_vault_key(owner);
+    mount_key(&server, key_body(&key, owner)).await;
+    let keyring = Arc::new(MemoryVaultKeyring::new());
+
+    with_keyring_async(keyring.clone(), || async {
+        unlock_with_dir(dir.path(), &config, PASSWORD)
+            .await
+            .expect("unlock")
+    })
+    .await;
+
+    let credential = store::load(&store::credential_path_in(dir.path())).expect("credential");
+    assert_eq!(
+        restore_vault_key(keyring.as_ref(), &credential).expect("keyring read"),
+        Some(key),
+        "the injected settings directory enabled the keyring save"
+    );
+    assert!(!dir.path().join("settings.json").exists());
+    forget_vault_key(owner);
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn password_unlock_wins_over_a_delayed_keyring_restore() {
+    let owner = "usr_unlock_delayed_restore";
+    let _keyring_guard = keyring_guard();
+    let server = MockServer::start().await;
+    let dir = fixture(&server, owner);
+    let config = dir.path().join("injected-config");
+    let remembered = [1u8; VAULT_KEY_SIZE];
+    let recovered = crypto::new_vault_key().expect("vault key");
+    forget_vault_key(owner);
+    mount_key(&server, key_body(&recovered, owner)).await;
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let keyring = Arc::new(DelayedKeyring {
+        entered: entered_tx,
+        release: std::sync::Mutex::new(release_rx),
+        key: remembered,
+    });
+    with_keyring_slot_async(Some(keyring), || async {
+        let credential = store::load(&store::credential_path_in(dir.path())).expect("credential");
+        let restore = tokio::task::spawn_blocking(move || {
+            crate::commands::lever::restore_keyring_if_remembered(true, &credential)
+        });
+        entered_rx.recv().expect("the keyring load started");
+
+        unlock_with_dir(dir.path(), &config, PASSWORD)
+            .await
+            .expect("unlock wins while restore is blocked");
+        assert_eq!(take_vault_key(owner), Some(recovered));
+        release_tx.send(()).expect("release the delayed restore");
+        restore.await.expect("restore finishes");
+        assert_eq!(
+            take_vault_key(owner),
+            Some(recovered),
+            "the delayed keyring result did not replace the newer recovered key"
+        );
+        forget_vault_key(owner);
+    })
+    .await;
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn lock_reports_a_partial_keyring_removal() {
+    let owner = "usr_lock_partial";
+    let _keyring_guard = keyring_guard();
+    let _guard = key_slot_guard();
+    let server = MockServer::start().await;
+    let dir = fixture(&server, owner);
+    let config = dir.path().join("injected-config");
+    enable_remember(&config);
+    crate::commands::lever::put_vault_key(owner, [2u8; VAULT_KEY_SIZE]);
+
+    let outcome =
+        crate::commands::lever::enrol::with_keyring(Arc::new(FailingVaultKeyring), || {
+            lock_with_dirs_blocking(dir.path(), &config)
+        })
+        .expect("local lock completes");
+    assert!(outcome.locked);
+    assert!(!outcome.keyring_removed);
+    assert!(outcome.remember_disabled);
+    assert!(outcome.status.contains("may remain"));
+    let wire = serde_json::to_value(&outcome).expect("lock outcome serializes");
+    assert_eq!(wire["locked"], true);
+    assert_eq!(wire["keyringRemoved"], false);
+    assert_eq!(wire["rememberDisabled"], true);
+    assert!(
+        !crate::config::load_settings(&config)
+            .lever
+            .remember_vault_key
+    );
+    assert_eq!(take_vault_key(owner), None);
+}
+
 #[tokio::test]
 #[allow(clippy::await_holding_lock)] // the process-global vault-key slot must stay serialized
 async fn unlock_recovers_the_exact_key_and_status_reports_it() {
     let owner = "usr_unlock_recovery";
+    let _keyring_guard = keyring_guard();
     let _guard = key_slot_guard();
     let server = MockServer::start().await;
     let dir = fixture(&server, owner);
@@ -74,7 +226,9 @@ async fn unlock_recovers_the_exact_key_and_status_reports_it() {
         .mount(&server)
         .await;
 
-    let outcome = unlock_with_dir(dir.path(), PASSWORD).await.expect("unlock");
+    let outcome = unlock_with_dir(dir.path(), &dir.path().join("injected-config"), PASSWORD)
+        .await
+        .expect("unlock");
     assert!(outcome.unlocked);
     assert_eq!(take_vault_key(owner), Some(key));
 
@@ -89,6 +243,7 @@ async fn unlock_recovers_the_exact_key_and_status_reports_it() {
 #[allow(clippy::await_holding_lock)] // the process-global vault-key slot must stay serialized
 async fn wrong_and_short_passwords_are_distinct_and_do_not_populate_the_store() {
     let owner = "usr_unlock_wrong_password";
+    let _keyring_guard = keyring_guard();
     let _guard = key_slot_guard();
     let server = MockServer::start().await;
     let dir = fixture(&server, owner);
@@ -96,14 +251,18 @@ async fn wrong_and_short_passwords_are_distinct_and_do_not_populate_the_store() 
     forget_vault_key(owner);
     mount_key(&server, key_body(&key, owner)).await;
 
-    let error = unlock_with_dir(dir.path(), "wrong password")
-        .await
-        .expect_err("wrong password");
+    let error = unlock_with_dir(
+        dir.path(),
+        &dir.path().join("injected-config"),
+        "wrong password",
+    )
+    .await
+    .expect_err("wrong password");
     assert!(matches!(error, LeverUnlockError::WrongPassword));
     assert_eq!(error.kind(), "lever_wrong_password");
     assert_eq!(take_vault_key(owner), None);
 
-    let error = unlock_with_dir(dir.path(), "short")
+    let error = unlock_with_dir(dir.path(), &dir.path().join("injected-config"), "short")
         .await
         .expect_err("short password");
     assert!(matches!(error, LeverUnlockError::BadPassword));
@@ -114,13 +273,14 @@ async fn wrong_and_short_passwords_are_distinct_and_do_not_populate_the_store() 
 #[allow(clippy::await_holding_lock)] // the process-global vault-key slot must stay serialized
 async fn unenrolled_rows_are_refused() {
     let owner = "usr_unlock_unenrolled";
+    let _keyring_guard = keyring_guard();
     let _guard = key_slot_guard();
     let server = MockServer::start().await;
     let dir = fixture(&server, owner);
     forget_vault_key(owner);
     mount_key(&server, serde_json::json!({"has_vault_key": false})).await;
 
-    let error = unlock_with_dir(dir.path(), PASSWORD)
+    let error = unlock_with_dir(dir.path(), &dir.path().join("injected-config"), PASSWORD)
         .await
         .expect_err("unenrolled");
     assert!(matches!(error, LeverUnlockError::NotEnrolled));
@@ -131,6 +291,7 @@ async fn unenrolled_rows_are_refused() {
 #[allow(clippy::await_holding_lock)] // the process-global vault-key slot must stay serialized
 async fn unsupported_kdf_versions_are_refused_before_unwrapping() {
     let owner = "usr_unlock_unsupported_kdf";
+    let _keyring_guard = keyring_guard();
     let _guard = key_slot_guard();
     let server = MockServer::start().await;
     let dir = fixture(&server, owner);
@@ -144,7 +305,7 @@ async fn unsupported_kdf_versions_are_refused_before_unwrapping() {
     )
     .await;
 
-    let error = unlock_with_dir(dir.path(), PASSWORD)
+    let error = unlock_with_dir(dir.path(), &dir.path().join("injected-config"), PASSWORD)
         .await
         .expect_err("unsupported KDF");
     assert!(matches!(error, LeverUnlockError::KdfUnsupported));
@@ -155,6 +316,7 @@ async fn unsupported_kdf_versions_are_refused_before_unwrapping() {
 #[allow(clippy::await_holding_lock)] // the process-global vault-key slot must stay serialized
 async fn status_is_accurate_when_unpaired_and_offline() {
     let owner = "usr_unlock_offline_status";
+    let _keyring_guard = keyring_guard();
     let _guard = key_slot_guard();
     let dir = tempfile::tempdir().expect("tempdir");
     let status = status_with_dir(dir.path()).await;
