@@ -22,6 +22,7 @@ interface BootRun {
   targetGeneration: number;
   promise: Promise<boolean | null>;
   pending: boolean;
+  autoOpen: boolean;
 }
 let bootInFlight: BootRun | null = null;
 
@@ -116,16 +117,31 @@ export interface AppBootState {
    *
    * Concurrent callers for the same target share an in-flight read by default.
    * Pass `force = true` for an explicit retry or a recovery that needs a fresh
-   * snapshot after the shared read settles.
+   * snapshot after the shared read settles. `autoOpen: false` lets received-session
+   * recovery own the session navigation and its single history reload.
    */
-  retryBoot: (force?: boolean) => Promise<boolean | null>;
+  retryBoot: (
+    force?: boolean,
+    options?: { autoOpen?: boolean },
+  ) => Promise<boolean | null>;
 }
 
 export const useAppBoot = create<AppBootState>((set) => ({
   error: null,
 
-  retryBoot: (force = false): Promise<boolean | null> => {
+  retryBoot: (
+    force = false,
+    options?: { autoOpen?: boolean },
+  ): Promise<boolean | null> => {
     const targetGeneration = currentTargetGeneration();
+    const requestedAutoOpen = options?.autoOpen !== false;
+    const previousRun = bootInFlight;
+    const preserveNoAutoOpen =
+      previousRun?.pending === true &&
+      previousRun.targetGeneration === targetGeneration &&
+      previousRun.generation === bootGeneration &&
+      !previousRun.autoOpen;
+    const autoOpen = requestedAutoOpen && !preserveNoAutoOpen;
     if (
       !force &&
       bootInFlight !== null &&
@@ -133,9 +149,17 @@ export const useAppBoot = create<AppBootState>((set) => ({
       bootInFlight.targetGeneration === targetGeneration &&
       bootInFlight.generation === bootGeneration
     ) {
+      bootInFlight.autoOpen = bootInFlight.autoOpen && autoOpen;
       return bootInFlight.promise;
     }
     const generation = ++bootGeneration;
+    const currentRun: BootRun = {
+      generation,
+      targetGeneration,
+      promise: Promise.resolve(null),
+      pending: true,
+      autoOpen,
+    };
     const run = async (): Promise<boolean | null> => {
     // Cleared at the TOP of every run, not only on success, and that is the
     // reason this is not `set({ error: null })` in the success path alone: a
@@ -219,7 +243,7 @@ export const useAppBoot = create<AppBootState>((set) => ({
         });
       }
       useSessions.getState().setSessionRecency(recency);
-      useSessions.getState().setSpaces(spaces);
+      useSessions.getState().setSpaces(spaces, { autoOpen: currentRun.autoOpen });
       // The outcome, on the success path only. `true` here and `false` in the
       // `catch` below is the ENTIRE contract — see `retryBoot`'s own docblock for
       // why a resolved value and not a rejection carries it.
@@ -244,7 +268,8 @@ export const useAppBoot = create<AppBootState>((set) => ({
     }
     };
     const promise = run();
-    bootInFlight = { generation, targetGeneration, promise, pending: true };
+    currentRun.promise = promise;
+    bootInFlight = currentRun;
     const settle = () => {
       if (bootInFlight?.promise === promise) bootInFlight.pending = false;
     };

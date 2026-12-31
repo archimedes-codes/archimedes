@@ -169,6 +169,10 @@ impl RemoteEventBus {
     /// Publish a frame while the handoff lock is held. The lock makes the
     /// pending snapshot and the live subscription one atomic operation.
     fn publish_locked(&self, frame: RemoteEventFrame) -> usize {
+        // Transfer receipts are renderer-only, never LAN control frames.
+        if frame.kind == SESSION_RECEIVED_EVENT {
+            return 0;
+        }
         self.pending_requests.observe(&frame);
         // `broadcast::Sender::send` fails only when there are no receivers, which
         // is the normal "nobody listening" state — not an error to propagate.
@@ -349,6 +353,10 @@ impl TeeEventSink {
     /// This is the path for controller lifecycle notices, which must still reach
     /// the renderer when Rust has already returned to Local.
     pub fn emit_local_only(&self, event: &str, payload: Value) {
+        if event == SESSION_RECEIVED_EVENT {
+            self.emit(event, payload);
+            return;
+        }
         self.inner.emit(event, payload);
     }
 
@@ -488,6 +496,19 @@ mod tests {
                 serde_json::json!({ "sessionId": "session-1" }),
             )]
         );
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn transfer_received_is_not_published_to_the_lan_bus() {
+        let bus = RemoteEventBus::new();
+        let mut receiver = bus.subscribe();
+
+        bus.publish(RemoteEventFrame::new(
+            SESSION_RECEIVED_EVENT,
+            serde_json::json!({ "sessionId": "session-1" }),
+        ));
+
         assert!(receiver.try_recv().is_err());
     }
 

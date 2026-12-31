@@ -142,6 +142,27 @@ async fn remote_transfer_notifications_are_not_delivered_to_the_local_renderer()
 }
 
 #[tokio::test]
+async fn local_only_transfer_events_cannot_bypass_the_remote_guard() {
+    let addr = spawn_holding_target().await;
+    let recorder = Arc::new(StdRecorder::default());
+    let bus = RemoteEventBus::new();
+    let state = Arc::new(ActiveTargetState::new());
+    let tee = Arc::new(TeeEventSink::new(recorder.clone(), bus).with_active_target(&state));
+    state
+        .connect(loopback_target(addr), dummy_credential(), tee.clone())
+        .await
+        .expect("connect succeeds");
+
+    tee.emit_local_only(
+        crate::lever::remote::events::SESSION_RECEIVED_EVENT,
+        json!({ "sessionId": "session-1" }),
+    );
+
+    assert!(recorder.seen().is_empty());
+    state.disconnect();
+}
+
+#[tokio::test]
 async fn stale_remote_frames_cannot_enter_a_replacement_workspace() {
     let first = spawn_holding_target().await;
     let second = spawn_holding_target().await;
