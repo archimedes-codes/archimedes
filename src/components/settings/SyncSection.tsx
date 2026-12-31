@@ -20,6 +20,7 @@ import { useRemoteTarget } from "@/store/remoteTarget";
 import SpaceSyncLinksCard from "./SpaceSyncLinksCard";
 import ReplaceCorpusDialog from "./ReplaceCorpusDialog";
 import { MutedCaption } from "@/components/MutedCaption";
+import { cn } from "@/components/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -869,7 +870,10 @@ function UnlockCard({
             <p
               data-testid="sync-lock-outcome"
               role={lockComplete ? "status" : "alert"}
-              className={`mt-2 text-ui-sm ${lockComplete ? "text-foreground-subtle" : "text-destructive"}`}
+              className={cn(
+                "mt-2 text-ui-sm",
+                lockComplete ? "text-foreground-subtle" : "text-destructive",
+              )}
             >
               {lockComplete
                 ? "Vault locked. The key was removed from this process and the OS keyring, and Remember vault key was turned off."
