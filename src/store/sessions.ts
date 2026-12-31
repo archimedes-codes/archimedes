@@ -944,9 +944,10 @@ export interface SessionsState {
    * ones never survive a restart), so the `openSession` call loads its
    * transcript and boot lands on CONTENT, not an empty chat (no-op for live /
    * already-loaded sessions; the fetch is self-guarding against a mid-flight
-   * switch).
+   * switch). Pass `autoOpen: false` when another flow owns navigation and the
+   * transcript reload.
    */
-  setSpaces: (rows: SpaceRow[]) => void;
+  setSpaces: (rows: SpaceRow[], options?: { autoOpen?: boolean }) => void;
   /**
    * Single-space upsert after a successful `start_session` (from the dialog):
    * existing row → refresh `lastOpenedAt`; missing row → append with
@@ -1121,7 +1122,8 @@ export interface SessionsState {
   mergeRefreshedSessionRows: (rows: SessionInfo[]) => void;
   /**
    * Open a session (live or stored). For a stored session whose transcript
-   * is not loaded yet, fetch its history first.
+   * is not loaded yet, fetch its history first. `loadHistory: false` keeps
+   * navigation separate from a caller-owned, guarded history reload.
    *
    * A NAVIGATION, and one of the two owners of transcript release: it frees the
    * `messages` + `history` of every session it leaves behind that is not live,
@@ -1132,7 +1134,7 @@ export interface SessionsState {
    * `session-closed` or an `addUserMessage`, and an absence guard short-circuits
    * on a truthy `[]` forever — a blank transcript, permanently.
    */
-  openSession: (sessionId: string) => void;
+  openSession: (sessionId: string, options?: { loadHistory?: boolean }) => void;
   /** Delete a stored session (command + local cleanup). */
   deleteSession: (sessionId: string) => Promise<void>;
   /**
@@ -1475,7 +1477,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
 
   setActiveSession: (sessionId) => set({ activeSessionId: sessionId }),
 
-  setSpaces: (rows) => {
+  setSpaces: (rows, options) => {
     const state = get();
     const selectedId =
       state.activeSessionId === null
@@ -1519,7 +1521,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
     // `autoSelectActive` lands on a stored session (live ones never survive
     // a restart): load its transcript so boot lands on content, not an
     // empty chat. (No-op for live / already-loaded sessions.)
-    if (selectedId) get().openSession(selectedId);
+    if (selectedId && options?.autoOpen !== false) get().openSession(selectedId);
   },
 
   addSpace: (path) => {
@@ -2016,7 +2018,7 @@ export const useSessions = create<SessionsState>((set, get) => ({
       };
     }),
 
-  openSession: (sessionId) => {
+  openSession: (sessionId, options) => {
     // The opened session's space (matched by `cwd` — live, stored, OR
     // archived membership) becomes the selected one (the tab bar follows
     // the session); a session whose cwd is no Space (a legacy row) leaves
@@ -2076,7 +2078,9 @@ export const useSessions = create<SessionsState>((set, get) => ({
     ) {
       return; // already loaded
     }
-    void loadInitialSessionHistory({ setState: set, getState: get }, sessionId);
+    if (options?.loadHistory !== false) {
+      void loadInitialSessionHistory({ setState: set, getState: get }, sessionId);
+    }
   },
 
   deleteSession: async (sessionId) => {
