@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, oneshot, watch, Mutex as TokioMutex};
 use tokio_util::sync::CancellationToken;
 
 use crate::harness::prompt::{build_main_prompt, PromptContext};
-use crate::harness::r#loop::{AgentLoop, ControlCmd, PromptTurn, SudoDeps};
+use crate::harness::r#loop::{thinking_command, AgentLoop, ControlCmd, PromptTurn, SudoDeps};
 use crate::harness::retry::RetryPolicy;
 use crate::harness::store::Store;
 use crate::worker::dispatch::{IpcDispatcher, SubagentWaiters};
@@ -86,18 +86,6 @@ pub struct LoopControl {
     pub cancel: CancellationToken,
 }
 
-/// The loop command a `Config` frame's thinking fields mean (issue #146).
-/// `clear_thinking` wins over `thinking`: a clear is the explicit "no level"
-/// and a caller sending both is asking for it. `None` for both is no command,
-/// so the loop keeps its level. Pure, so the mapping is testable without a loop.
-fn thinking_command(thinking: Option<String>, clear_thinking: bool) -> Option<ControlCmd> {
-    if clear_thinking {
-        Some(ControlCmd::SetThinkingLevel(None))
-    } else {
-        thinking.map(|l| ControlCmd::SetThinkingLevel(Some(l)))
-    }
-}
-
 /// The testable core (NO stdio I/O — a pure message handler so tests
 /// drive it directly): one inbound message → zero or more outbound
 /// frames (the store / sink frames ride the outbound channel).
@@ -131,6 +119,10 @@ pub struct WorkerCore {
     trust: Option<Arc<StaticTrustSource>>,
     /// The `Start`-built loop's control fields (`None` until `Start`).
     loop_control: Option<LoopControl>,
+    /// The latest compaction update received before `Start` built the loop.
+    /// `Some(None)` explicitly restores Automatic; `None` means no update is
+    /// pending.
+    pending_compaction_threshold: Option<Option<u32>>,
     /// The `Start`-built pump handles (the `events_rx` + the loop's
     /// `JoinHandle` — taken by the `run_worker` pump / crash-watch task
     /// spawn; a second `Start` replaces them — one loop per Worker).
@@ -583,6 +575,7 @@ impl WorkerCore {
             subagent_waiters: subagent_waiters.clone(),
             trust: trust.clone(),
             loop_control: None,
+            pending_compaction_threshold: None,
             pump: None,
             session_id: None,
             closed: false,
@@ -759,6 +752,10 @@ impl WorkerCore {
                 if let Some(dir) = &env.diagnostics_dir {
                     archimedes_codes_harness_core::diagnostics::init(Some(dir.clone()));
                 }
+                let mut env = env;
+                if let Some(threshold_tokens) = self.pending_compaction_threshold.take() {
+                    env.catalog.compaction.threshold_tokens = threshold_tokens;
+                }
                 // The `StaticTrustSource` flag SET (the source is shared
                 // with the `Start`-built loop — a replace would orphan
                 // the loop's `Arc`; the flag is the single source of
@@ -849,6 +846,20 @@ impl WorkerCore {
                             eprintln!("worker: control send failed: {e}");
                         }
                     }
+                }
+                Vec::new()
+            }
+            Inbound::CompactionUpdate { threshold_tokens } => {
+                if let Some(ctl) = &self.loop_control {
+                    if let Err(e) = ctl
+                        .control_tx
+                        .send(ControlCmd::CompactionUpdate { threshold_tokens })
+                        .await
+                    {
+                        eprintln!("worker: control send failed: {e}");
+                    }
+                } else {
+                    self.pending_compaction_threshold = Some(threshold_tokens);
                 }
                 Vec::new()
             }
@@ -1020,6 +1031,10 @@ impl WorkerCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[path = "core_compaction_update.rs"]
+    mod compaction_update_tests;
+
     use crate::harness::catalog::Model;
     use crate::harness::provider::{
         FinishReason, ModelRequest, Provider, ProviderError, ProviderEvent,
@@ -1698,26 +1713,6 @@ mod tests {
         assert_eq!(res.status, 200);
         assert_eq!(res.html, "<html><body>Hello Rendered</body></html>");
         assert_eq!(res.final_url, "https://example.com/final");
-    }
-
-    /// Issue #146: a `clear_thinking` frame is an explicit clear, and it wins
-    /// over a level sent alongside it. A bare `thinking: None` is NO command, so
-    /// the loop keeps whatever level it has.
-    #[test]
-    fn thinking_command_maps_clear_and_level_and_leave() {
-        assert!(matches!(
-            thinking_command(None, true),
-            Some(ControlCmd::SetThinkingLevel(None))
-        ));
-        assert!(matches!(
-            thinking_command(Some("high".into()), true),
-            Some(ControlCmd::SetThinkingLevel(None))
-        ));
-        assert!(matches!(
-            thinking_command(Some("high".into()), false),
-            Some(ControlCmd::SetThinkingLevel(Some(ref l))) if l == "high"
-        ));
-        assert!(thinking_command(None, false).is_none());
     }
 
     /// `Config { trusted: Some(true) }` flips the `StaticTrustSource`

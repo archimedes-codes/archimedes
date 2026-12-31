@@ -1588,11 +1588,7 @@ export interface McpServerEntry {
 
 
 /** The font settings (the settings UI's size slider + optional family overrides). */
-export interface FontSettings {
-  sizePx: number;
-  uiFamily: string | null;
-  codeFamily: string | null;
-}
+import type { FontSettings } from "./settingsTypes";
 
 
 /**
@@ -1875,6 +1871,12 @@ export interface AppSettings {
    * drift.
    */
   startAtLogin: boolean;
+  /**
+   * Exact token count at which automatic compaction starts. `null` or an absent
+   * key means Automatic (the existing reserve-based calculation). OPTIONAL so
+   * pre-feature settings documents and hand-written fixtures stay valid.
+   */
+  autoCompactThresholdTokens?: number | null;
   /** Configured external ACP harnesses (e.g. Antigravity via `agy acp`). */
   externalHarnesses?: ExternalHarnessConfig[];
   /**

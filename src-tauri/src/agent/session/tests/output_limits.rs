@@ -2,12 +2,16 @@
 //! metadata refresh, live refresh, and model switch (Task 1).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::mpsc;
 
 use crate::agent::harness::catalog::{CompactionConfig, Model, ModelCatalog};
-use crate::agent::session::tests::{build_worker_manager, temp_config_dir, TestSink};
+use crate::agent::session::tests::{
+    build_worker_manager, native_test_catalog, temp_config_dir, TestSink,
+};
 use crate::agent::EventSink;
+use crate::config::Settings;
 
 /// A catalog `Model` with a known output limit.
 fn model_with_output_limit(provider: &str, id: &str, max_output_tokens: Option<u32>) -> Model {
@@ -25,6 +29,62 @@ fn model_with_output_limit(provider: &str, id: &str, max_output_tokens: Option<u
         thinking_levels: Vec::new(),
         api: Some("openai-completions".to_string()),
     }
+}
+
+/// The global exact-token threshold reaches the catalog used to start and
+/// resume a session, without replacing the other compaction settings.
+#[tokio::test]
+async fn session_start_and_resume_apply_the_global_compaction_threshold() {
+    let dir = temp_config_dir();
+    crate::config::write_settings(
+        dir.path(),
+        &Settings {
+            auto_compact_threshold_tokens: Some(64_000),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(TestSink { tx });
+    let catalog = ModelCatalog {
+        models: vec![model_with_output_limit("fake", "m1", Some(32_768))],
+        default_model: Some("fake/m1".to_string()),
+        compaction: CompactionConfig {
+            enabled: false,
+            reserve_tokens: 123,
+            keep_recent_tokens: 456,
+            threshold_tokens: None,
+        },
+    };
+    let (manager, wm, _db) = build_worker_manager(&dir, catalog, &sink);
+    let info = manager
+        .start_session(dir.to_path_buf(), &sink)
+        .await
+        .expect("the native session started");
+    let started = wm
+        .test_env_for(&info.session_id)
+        .expect("the started Worker envelope");
+    assert_eq!(started.catalog.compaction.threshold_tokens, Some(64_000));
+    assert!(!started.catalog.compaction.enabled);
+    assert_eq!(started.catalog.compaction.reserve_tokens, 123);
+    assert_eq!(started.catalog.compaction.keep_recent_tokens, 456);
+    let _ = manager.close_session(&info.session_id).await;
+
+    let resumed = manager
+        .resume_session(&info.session_id, dir.to_path_buf(), &sink)
+        .await
+        .expect("the native resume succeeded");
+    let resumed_env = wm
+        .test_env_for(&resumed.session_id)
+        .expect("the resumed Worker envelope");
+    assert_eq!(
+        resumed_env.catalog.compaction.threshold_tokens,
+        Some(64_000)
+    );
+    assert!(!resumed_env.catalog.compaction.enabled);
+    assert_eq!(resumed_env.catalog.compaction.reserve_tokens, 123);
+    assert_eq!(resumed_env.catalog.compaction.keep_recent_tokens, 456);
+    let _ = manager.close_session(&resumed.session_id).await;
 }
 
 /// A session start carries the model's `max_output_tokens` into the
@@ -195,6 +255,47 @@ async fn model_switch_carries_the_new_models_output_limit() {
         state.model.max_output_tokens,
         Some(64_000),
         "the switch carries the new model's output limit into the mirror"
+    );
+    let _ = manager.close_session(&info.session_id).await;
+}
+
+/// A Settings save pushes the global threshold to a live Worker and mirrors
+/// the delivered value into the stored envelope used by future children.
+#[tokio::test]
+async fn save_settings_pushes_and_mirrors_the_compaction_threshold() {
+    let dir = temp_config_dir();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(TestSink { tx });
+    let (manager, wm, _db) = build_worker_manager(&dir, native_test_catalog(), &sink);
+    let info = manager
+        .start_session(dir.to_path_buf(), &sink)
+        .await
+        .expect("the native session started");
+
+    let settings = Settings {
+        auto_compact_threshold_tokens: Some(64_000),
+        ..Settings::default()
+    };
+    assert_eq!(manager.push_config_update(&settings).await, 1);
+    let ack = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let value = rx.recv().await.expect("the sink stays open");
+            if value["event"] == "compaction-update-ack" {
+                return value;
+            }
+        }
+    })
+    .await
+    .expect("the fixture acknowledges the threshold frame");
+    assert_eq!(ack["payload"]["thresholdTokens"], 64_000);
+    assert_eq!(
+        wm.test_env_for(&info.session_id)
+            .expect("still attached")
+            .catalog
+            .compaction
+            .threshold_tokens,
+        Some(64_000),
+        "future child envelopes inherit the delivered threshold"
     );
     let _ = manager.close_session(&info.session_id).await;
 }

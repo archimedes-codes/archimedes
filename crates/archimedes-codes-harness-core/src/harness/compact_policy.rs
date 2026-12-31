@@ -22,6 +22,7 @@
 //! current `Model` and the compactor's public config; `Compactor::new` and
 //! `ModelCatalog` are unchanged.
 
+use crate::events::CompactionReason;
 use crate::harness::catalog::{CompactionConfig, Model};
 use crate::harness::compact::Compactor;
 use crate::harness::wire::WireApi;
@@ -75,6 +76,35 @@ pub fn auto_compact_threshold(
     u64::from(context_window).saturating_sub(u64::from(reserve))
 }
 
+/// The automatic threshold with an optional exact-token override. `None`
+/// preserves the original reserve-based calculation.
+pub fn auto_compact_threshold_with_override(
+    context_window: u32,
+    reserve_tokens: u32,
+    max_output_tokens: Option<u32>,
+    threshold_tokens: Option<u32>,
+) -> u64 {
+    threshold_tokens.map_or_else(
+        || auto_compact_threshold(context_window, reserve_tokens, max_output_tokens),
+        u64::from,
+    )
+}
+
+/// Whether an exact-threshold compaction should use the custom summary policy.
+///
+/// A manually/forced `Threshold` trigger is not an automatic crossing: it keeps
+/// the original policy even when an override is configured. The automatic path
+/// passes `automatic_threshold_crossed = true` only after `should_compact()`.
+pub fn should_use_custom_threshold_policy(
+    reason: CompactionReason,
+    automatic_threshold_crossed: bool,
+    threshold_tokens: Option<u32>,
+) -> bool {
+    reason == CompactionReason::Threshold
+        && automatic_threshold_crossed
+        && threshold_tokens.is_some()
+}
+
 impl Compactor {
     /// Construct a `Compactor` seeded with both the model's `context_window`
     /// and its advertised `max_output_tokens`.
@@ -87,10 +117,11 @@ impl Compactor {
     pub(crate) fn should_auto_compact(&self) -> bool {
         self.config().enabled
             && self.context_tokens()
-                > auto_compact_threshold(
+                > auto_compact_threshold_with_override(
                     self.context_window,
                     self.config().reserve_tokens,
                     self.max_output_tokens,
+                    self.config().threshold_tokens,
                 )
     }
 }
@@ -190,6 +221,88 @@ pub fn summary_output_policy(
         input_reserve_tokens,
         reasoning_effort,
     }
+}
+
+/// A bounded summary output cap for an exact-token automatic threshold.
+/// Automatic mode deliberately keeps [`summary_output_policy`] unchanged.
+pub const CUSTOM_THRESHOLD_SUMMARY_OUTPUT_CAP: u32 = 8_192;
+
+/// Bound the summary output to a quarter of the trigger (and the model's
+/// advertised output/window), with a small positive cap for a tiny trigger.
+pub fn custom_threshold_output_cap(
+    max_output_tokens: Option<u32>,
+    context_window: u32,
+    threshold_tokens: u32,
+) -> u32 {
+    if threshold_tokens == 0 || context_window == 0 {
+        return 0;
+    }
+    max_output_tokens
+        .unwrap_or(CUSTOM_THRESHOLD_SUMMARY_OUTPUT_CAP)
+        .min(CUSTOM_THRESHOLD_SUMMARY_OUTPUT_CAP)
+        .min(context_window)
+        .min((threshold_tokens / 4).max(1))
+}
+
+/// Summary policy for a custom automatic trigger. The provider's reasoning
+/// preference is retained, but the full-window output reservation is replaced
+/// by a bounded cap so the summary request can actually carry input.
+pub fn custom_threshold_summary_policy(
+    model: &Model,
+    threshold_tokens: u32,
+) -> SummaryOutputPolicy {
+    let mut policy = summary_output_policy(model, model.context_window, 0);
+    let output = custom_threshold_output_cap(
+        model.max_output_tokens,
+        model.context_window,
+        threshold_tokens,
+    );
+    policy.wire_max_tokens = Some(output);
+    policy.input_reserve_tokens = output;
+    // A bounded summary must leave room for its answer. Providers advertise
+    // only the levels they support, so when every advertised level is medium
+    // or higher there is no lower reasoning preference to select; omitting the
+    // override uses the provider's default instead of forcing an expensive
+    // reasoning pass into the capped output. The ordinary automatic/manual
+    // policy deliberately keeps its existing least-level selection.
+    if policy.reasoning_effort.as_deref().is_some_and(|level| {
+        matches!(
+            level.to_ascii_lowercase().as_str(),
+            "medium" | "high" | "xhigh" | "max"
+        )
+    }) {
+        policy.reasoning_effort = None;
+    }
+    policy
+}
+
+/// Input and retained-tail allocation below an exact trigger. The output and
+/// reserve headroom come out of the same trigger budget; the caller caps the
+/// configured retained tail to this value as well.
+pub fn custom_threshold_summary_input_budget(
+    threshold_tokens: u32,
+    reserve_tokens: u32,
+    output_tokens: u32,
+) -> u32 {
+    let headroom = reserve_tokens.min(4_096).min(threshold_tokens / 4);
+    threshold_tokens
+        .saturating_sub(output_tokens)
+        .saturating_sub(headroom)
+}
+
+/// Cap the retained tail without changing the Automatic/manual/overflow
+/// [`Compactor::keep_budget`] calculation.
+pub fn custom_threshold_retention_budget(
+    configured_budget: u32,
+    threshold_tokens: u32,
+    reserve_tokens: u32,
+    output_tokens: u32,
+) -> u32 {
+    configured_budget.min(custom_threshold_summary_input_budget(
+        threshold_tokens,
+        reserve_tokens,
+        output_tokens,
+    ))
 }
 
 #[cfg(test)]
@@ -636,3 +749,11 @@ mod tests {
         assert!(SUMMARY_SYSTEM_BASE.contains("## Current Hypothesis and Immediate Next Step"));
     }
 }
+
+#[cfg(test)]
+#[path = "tests/compact_policy_threshold_tests.rs"]
+mod compact_policy_threshold_tests;
+
+#[cfg(test)]
+#[path = "tests/compact_threshold_compaction_tests.rs"]
+mod compact_threshold_compaction_tests;

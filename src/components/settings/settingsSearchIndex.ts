@@ -248,6 +248,13 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingIndexEntry[] = [
     keywords: ["thinking", "reasoning", "effort", "depth"],
   },
   {
+    id: "general.autoCompactThresholdTokens",
+    label: "Auto-compact threshold",
+    section: "general",
+    sectionLabel: "General",
+    keywords: ["compaction", "compact", "context", "tokens", "threshold", "automatic"],
+  },
+  {
     id: "models.connections",
     label: "Providers & external harnesses",
     section: "models",

@@ -940,11 +940,9 @@ fn aart_to_meta(route: &Aart) -> DiscoveredMeta {
 
 #[cfg(test)]
 mod tests {
+    #[path = "catalog/catalog_merge.rs"]
+    mod catalog_merge_tests;
     use super::*;
-    // (T5/S4) Moved here from the file head with the split: `ModelKey` is now ONLY
-    // used by these tests (the pure `From<&Model>` impl that used it lives in
-    // `archimedes_codes_harness::catalog`), so the production build no longer imports it.
-    use crate::harness::model_key::ModelKey;
 
     // ── `Model` ───────────────────────────────────────────────────────
 
@@ -1366,81 +1364,6 @@ mod tests {
         .await
         .is_err());
         server.abort();
-    }
-
-    // ── `merge_catalog` (ADR 0014: the effective catalog) ─────────────
-
-    /// A full `Model` literal (the `model` helper above pins `provider` to
-    /// `"p"` — a `provider` field needs the full literal; `Model` has no
-    /// `Default` derive).
-    fn full_model(id: &str, provider: &str) -> Model {
-        Model {
-            id: id.to_string(),
-            provider: provider.to_string(),
-            base_url: "https://x/v1".to_string(),
-            api_key: "k".to_string(),
-            context_window: DEFAULT_CONTEXT_WINDOW,
-            max_output_tokens: None,
-            cost_per_mtok_in: 0.0,
-            cost_per_mtok_out: 0.0,
-            supports_tools: true,
-            supports_thinking: false,
-            thinking_levels: Vec::new(),
-            api: Some("openai-completions".to_string()),
-        }
-    }
-
-    #[test]
-    fn merge_catalog_replaces_shadowed_providers_even_with_zero_models() {
-        let base = ModelCatalog {
-            models: vec![full_model("a", "p"), full_model("b", "q")],
-            default_model: Some("p/a".to_string()),
-            ..Default::default()
-        };
-        // A discovered model under `p` REPLACES the base `p/a` (the user
-        // wins on a provider-id clash); the base default belongs to the
-        // shadowed provider → `None` (the resolution chain degrades).
-        let user = vec![full_model("x", "p")];
-        let merged = merge_catalog(&base, &user, &["p".to_string()]);
-        let mut keys: Vec<String> = merged
-            .models
-            .iter()
-            .map(|m| ModelKey::from(m).to_string())
-            .collect();
-        keys.sort();
-        assert_eq!(keys, vec!["p/x".to_string(), "q/b".to_string()]);
-        assert_eq!(merged.default_model, None);
-
-        // ZERO discovered models STILL shadow: the provider's id is in
-        // `shadowed_provider_ids` with an empty `user_models` → 0 models
-        // for `p` (the stale base `p/a` does NOT resurrect — a
-        // two-argument signature cannot express this, since `p` would be
-        // absent from `user_models` entirely).
-        let merged = merge_catalog(&base, &[], &["p".to_string()]);
-        let keys: Vec<String> = merged
-            .models
-            .iter()
-            .map(|m| ModelKey::from(m).to_string())
-            .collect();
-        assert_eq!(keys, vec!["q/b".to_string()]);
-        assert_eq!(merged.default_model, None);
-        // The `compaction` carries over from the base catalog.
-        assert_eq!(merged.compaction, base.compaction);
-    }
-
-    #[test]
-    fn merge_catalog_with_no_user_providers_is_the_base_catalog() {
-        let base = ModelCatalog {
-            models: vec![full_model("a", "p")],
-            default_model: Some("p/a".to_string()),
-            compaction: CompactionConfig {
-                enabled: false,
-                reserve_tokens: 1,
-                keep_recent_tokens: 2,
-            },
-        };
-        let merged = merge_catalog(&base, &[], &[]);
-        assert_eq!(merged, base);
     }
 
     // ── the multi-deployment reduction (T3a / #130, ADR 0026 amendment) ──

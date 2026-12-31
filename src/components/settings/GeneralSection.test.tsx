@@ -51,6 +51,25 @@ describe("GeneralSection — focused on session naming and onboarding", () => {
     expect(onSave).toHaveBeenCalledWith({ sessionNamingEnabled: false });
   });
 
+  it("edits the global live auto-compaction threshold outside new-session defaults", () => {
+    const onSave = renderSection({ autoCompactThresholdTokens: 64000 });
+    const row = document.querySelector(
+      '[data-setting-id="general.autoCompactThresholdTokens"]',
+    ) as HTMLElement;
+    expect(row).toBeTruthy();
+    expect(screen.getByText("Auto-compact threshold")).toBeTruthy();
+    expect(
+      screen.getByText(/new and running sessions/),
+    ).toBeTruthy();
+    const input = screen.getByRole("textbox", {
+      name: "Auto-compact threshold tokens",
+    }) as HTMLInputElement;
+    expect(input.value).toBe("64000");
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.blur(input);
+    expect(onSave).toHaveBeenCalledWith({ autoCompactThresholdTokens: null });
+  });
+
   it("calls onRunOnboarding when clicking Run onboarding", () => {
     const onRunOnboarding = vi.fn();
     renderSection({}, onRunOnboarding);

@@ -5,6 +5,7 @@ import { modelItemsFromCatalog } from "@/components/ModelPickerDialog";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { SettingsGroupCard, SettingsRow } from "./primitives";
+import AutoCompactThresholdInput from "./AutoCompactThresholdInput";
 import { SettingsPageHeader, SettingsSectionGroup } from "./SettingsLayout";
 import { SECTION_HEADERS } from "./settingsSections";
 
@@ -77,6 +78,24 @@ export default function GeneralSection({
                 ]}
                 onSelect={(value) =>
                   onSave({ sessionNamingModel: value === "" ? null : value })
+                }
+              />
+            }
+          />
+        </SettingsGroupCard>
+      </SettingsSectionGroup>
+
+      <SettingsSectionGroup title="Session behavior">
+        <SettingsGroupCard>
+          <SettingsRow
+            label="Auto-compact threshold"
+            description="Token count that triggers automatic compaction in new and running sessions (Automatic when blank)."
+            settingId="general.autoCompactThresholdTokens"
+            control={
+              <AutoCompactThresholdInput
+                value={settings.autoCompactThresholdTokens}
+                onCommit={(value) =>
+                  onSave({ autoCompactThresholdTokens: value })
                 }
               />
             }

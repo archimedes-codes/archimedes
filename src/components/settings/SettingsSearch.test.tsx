@@ -90,6 +90,26 @@ describe("searchSettings (global Settings search engine)", () => {
     );
   });
 
+  it("finds the auto-compact threshold and jumps to its General control", () => {
+    const groups = searchSettings({
+      query: "compaction threshold tokens",
+      settings: makeSettings(),
+      agents: [],
+      skills: [],
+    });
+    expect(groups.find((g) => g.id === "settings")?.results).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: "Auto-compact threshold",
+          target: expect.objectContaining({
+            section: "general",
+            controlId: "general.autoCompactThresholdTokens",
+          }),
+        }),
+      ]),
+    );
+  });
+
   it("surfaces providers, external harnesses (with Auto-approve warning), MCP servers, and skills", () => {
     const settings = makeSettings({
       providers: [
