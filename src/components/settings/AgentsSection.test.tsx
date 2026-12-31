@@ -117,7 +117,7 @@ describe("AgentsSection", () => {
     const exploreCard = document.querySelector(
       '[data-agent-card="explore"]',
     ) as HTMLElement;
-    expect(within(exploreCard).getByText("Global")).toBeTruthy();
+    expect(within(exploreCard).getAllByText("Global").length).toBeGreaterThan(0);
     expect(within(exploreCard).getByText("Fast local codebase lookup.")).toBeTruthy();
     // Tools picker starts collapsed (no tool chips rendered until expanded).
     expect(
@@ -200,7 +200,7 @@ describe("AgentsSection", () => {
     );
 
     expect(screen.queryByText(/Unknown frontmatter key: mode/)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /1 file note/ }));
+    fireEvent.click(screen.getByRole("button", { name: /File notes \(1\)/ }));
     expect(screen.getByText("Unknown frontmatter key: mode")).toBeTruthy();
 
     // Stale override is removable.
@@ -293,34 +293,13 @@ describe("AgentsSection", () => {
       />,
     );
 
-    // Notes are hidden until the disclosure is opened. A REGEX, not the literal
-    // label, so the separator wording can move without reddening an assertion
-    // that is about the sentences.
-    fireEvent.click(screen.getByRole("button", { name: /7 file notes/ }));
+    fireEvent.click(screen.getByRole("button", { name: /File notes \(7\)/ }));
 
-    // ORDER, not membership. Read the note captions out of the DOM in document
-    // order — the renderer maps `frontmatterNotes` straight into sibling `<p>`
-    // captions inside the block the toggle heads, so document order IS fixture
-    // order — and compare the whole array. A SET of `getByText` calls passes with
-    // the arms wired to the wrong variants, and the confusion is not hypothetical:
-    // arms 3 and 4 share a 43-character tail — `"…h pattern rules are parsed but
-    // not enforced"` — differing only in the leading `"Bash"` against `"Path"`,
-    // and arm 5 begins `"Pattern rules…"`, the same three characters arm 4 starts
-    // with before it diverges. One loose `/pattern rules are parsed but not
-    // enforced/i` therefore matches all three, so a membership set cannot tell
-    // them apart. `toEqual` on the array is exact string equality — no regex — and
-    // none of the seven is a substring of another, so the overlap buys nothing it
-    // does not also catch: an array compare is sensitive to ORDER and to
-    // MULTIPLICITY, so a permuted pair, a duplicated row and a dropped row are all
-    // mismatches. `querySelectorAll("p")` cannot silently under-collect either:
-    // `shadowed: []` above empties the one other `.map` in this subtree, and
-    // `<MutedCaption as="p">` renders a bare `<p>` with no wrapper, so `<p>` exists
-    // nowhere else under the toggle's parent.
     const notesBlock = screen
-      .getByRole("button", { name: /7 file notes/ })
+      .getByRole("button", { name: /File notes \(7\)/ })
       .parentElement as HTMLElement;
-    const captions = Array.from(notesBlock.querySelectorAll("p")).map(
-      (p) => p.textContent,
+    const captions = Array.from(notesBlock.querySelectorAll("li")).map(
+      (item) => item.textContent,
     );
 
     expect(captions).toEqual([

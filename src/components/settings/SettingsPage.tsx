@@ -10,11 +10,11 @@ import {
   listTools,
   shellSandboxAvailable,
   type AccessRule,
+  type KnownProvider,
   type McpServerEntry,
   type ModelDto,
   type ProviderBudgetRowDto,
   type ProviderConfig,
-  type KnownProvider,
 } from "@/lib/tauri";
 import {
   buildAddProviderPatch,
@@ -28,105 +28,36 @@ import { useSessions } from "@/store/sessions";
 import { useModelCatalog } from "@/store/modelCatalog";
 import { useOnboarding } from "@/store/onboarding";
 import { useAppMode } from "@/store/appMode";
+import { useSettingsNavigation } from "@/store/settingsNavigation";
 import GeneralSection from "./GeneralSection";
 import AppearanceSection from "./AppearanceSection";
+import NotificationsSection from "./NotificationsSection";
+import StartupSection from "./StartupSection";
+import ModesSection from "./ModesSection";
+import SpacesSection from "./SpacesSection";
+import ChatSection from "./ChatSection";
 import ProviderSection from "./ProviderSection";
 import AgentsSection from "./AgentsSection";
 import SkillsSection from "./SkillsSection";
-import UpdateSection from "./UpdateSection";
+import SourcesSection from "./SourcesSection";
+import ToolsSection from "./ToolsSection";
 import McpSection, { type McpDraft } from "./McpSection";
-import PermissionsSection, { type RuleDraft } from "./PermissionsSection";
 import WebSearchSection from "./WebSearchSection";
-import SessionsSection from "./SessionsSection";
-import ChatSection from "./ChatSection";
-import ModesSection from "./ModesSection";
+import PermissionsSection, { type RuleDraft } from "./PermissionsSection";
 import SyncSection from "./SyncSection";
+import SessionsSection from "./SessionsSection";
+import UpdateSection from "./UpdateSection";
 import SettingsSidebar, {
   isSettingsSection,
   type SettingsSection,
 } from "./SettingsSidebar";
 
-const SECTION_HEADERS: Record<
-  SettingsSection,
-  { title: string; subtitle: string }
-> = {
-  general: {
-    title: "General settings",
-    subtitle: "Session naming, attention alerts, startup behavior, and tool defaults.",
-  },
-  appearance: {
-    title: "Appearance",
-    subtitle: "Theme mode, color palette, typography, and motion preferences.",
-  },
-  models: {
-    title: "Models",
-    subtitle: "Default models, configured providers, and external ACP harnesses.",
-  },
-  agents: {
-    title: "Agents",
-    subtitle: "Custom agent definitions, system prompts, and model overrides.",
-  },
-  skills: {
-    title: "Agent skills",
-    subtitle: "Installed skills and reusable instruction packs.",
-  },
-  mcp: {
-    title: "MCP",
-    subtitle: "Model Context Protocol servers and external tool integrations.",
-  },
-  "web-search": {
-    title: "Web search",
-    subtitle: "Search provider credentials and web retrieval configuration.",
-  },
-  modes: {
-    title: "Modes",
-    subtitle: "Workspace modes, primary mode order, and Chat availability.",
-  },
-  permissions: {
-    title: "Spaces & permissions",
-    subtitle: "Filesystem access rules, command policies, and shell sandboxing.",
-  },
-  chat: {
-    title: "Chat",
-    subtitle: "Default Chat mode model, thinking depth, and tool access.",
-  },
-  sessions: {
-    title: "Detached sessions",
-    subtitle: "Historical and detached agent sessions stored on disk.",
-  },
-  updates: {
-    title: "Updates",
-    subtitle: "Application version and release update checks.",
-  },
-  // (total sync — Settings → Sync) `SECTION_HEADERS` is a `Record<SettingsSection, …>`,
-  // so this entry is a COMPILE ERROR rather than a missing header: widening the union in
-  // `SettingsSidebar.tsx` without widening this map reddens `tsc` here. ⚠ And it is one
-  // of the four page edits that must move with the sidebar's three — the fourth is the
-  // nested-ternary arm below, which ends in a bare `: updatesSection` and would
-  // silently render Updates for `sync` if the arm were appended after it.
-  sync: {
-    title: "Sync",
-    subtitle: "Pair a lever deployment, enrol an encryption password, and turn sync on.",
-  },
-};
-
 /**
- * The settings page (the approved ZCode-parity design, spec §1/§4): a full
- * content-area view — a 268px **Menu panel** (the eight sections: General /
- * Appearance / Providers / MCP / Permissions / Detached sessions / Web search /
- * Updates) + the active section's content, as TWO islands side by side on the
- * chrome plane (ADR 0097). It is NOT a sidebar and the nav is not a
- * dividered-off column: the 8px frame gap between the two islands is what
- * separates them. Immediate save: a control change → `saveSettings` with the
- * COMPLETE document (text fields commit on blur/Enter; no save button, no dirty
- * state).
- *
- * THE PAGE OWNS NO EXIT. It is a view `App` mounts beside the permanent Session
- * list, and the Session list's command strip is the view switcher (N1): the
- * pressed **Settings** door toggles this view off and any **Session** row leaves it.
- * `onReturnToWorkspace` is therefore NOT a Back handler — it exists for exactly one
- * consumer, `SessionsSection`'s Reopen Space, which must land the user on the tab it
- * just re-opened rather than on a Settings page whose transcript is elsewhere.
+ * The Settings page: full-window layout with the application sidebar
+ * transforming into the 5-group Settings navigation + global search rail, and
+ * a full-width content island hosting the active section. Immediate save: every
+ * control change writes the complete settings document (no save button, no
+ * dirty state).
  */
 export default function SettingsPage({
   onReturnToWorkspace,
@@ -141,14 +72,11 @@ export default function SettingsPage({
    *  `LeftSidebarShell`, so `SettingsPage` renders only the content island. */
   embedded?: boolean;
 }): ReactElement {
-  // THE settings document, from its one owner (`useSettingsDocument`): the store,
-  // loaded on mount, saved + re-applied by `patch`. The page used to keep a second
-  // copy of it in `useState` and mirror it into the store by hand at two sites, so
-  // within this screen two things owned one document (finding 13a).
   const { settings, patch: update } = useSettingsDocument();
   const [localSection, setLocalSection] = useState<SettingsSection>("general");
   const section = controlledSection ?? localSection;
   const selectSection = onSelectSection ?? setLocalSection;
+
   const pendingSettingsSection = useAppMode((s) => s.pendingSettingsSection);
   const clearPendingSettingsSection = useAppMode(
     (s) => s.clearPendingSettingsSection,
@@ -159,44 +87,26 @@ export default function SettingsPage({
       clearPendingSettingsSection();
     }
   }, [pendingSettingsSection, clearPendingSettingsSection, selectSection]);
+
+  const focusTarget = useSettingsNavigation((s) => s.focusTarget);
+  useEffect(() => {
+    if (focusTarget && focusTarget.section !== section) {
+      selectSection(focusTarget.section);
+    }
+  }, [focusTarget, section, selectSection]);
+
   const [models, setModels] = useState<ModelDto[]>([]);
-  // The known-providers catalog (ADR 0024 — the Models section's quick-add
-  // data source; `[]` = not loaded / the load failed).
   const [knownProviders, setKnownProviders] = useState<KnownProvider[]>([]);
-  /**
-   * The spend/budget rows by PROVIDER id (issue #132). `get_provider_budget` is
-   * a BULK read — it answers EVERY provider's rows in one call, so this map is
-   * built from that single response by `providerId`. An id with no entry means
-   * not fetched / fetch failed / that provider has no rows, and the row renders
-   * NOTHING (a missing figure is never `$0.00` — `moneyOf`'s rule).
-   */
   const [budgets, setBudgets] = useState<
     Record<string, ProviderBudgetRowDto[] | undefined>
   >({});
-  // The native harness's tool names (the enabled-tools checkbox list).
   const [tools, setTools] = useState<string[]>([]);
-  // (ADR 0030) The OS the app runs on — the Shell `Sandboxed` tier is
-  // Landlock, i.e. Linux only, so the option is hidden elsewhere. `null`
-  // until the load lands (treated as "not offered": an option is never
-  // shown on an assumption).
   const [platform, setPlatform] = useState<string | null>(null);
-  // (ADR 0030 Task 5) Whether THIS kernel can confine a shell (the
-  // `shell_sandbox_available` probe). On Linux `false` greys the tier out
-  // with the reason (confined commands fail closed here — offering it as a
-  // live choice would be a lie). `null` until the load lands, treated as
-  // unsupported: never advertise a capability on an assumption.
   const [sandboxSupported, setSandboxSupported] = useState<boolean | null>(null);
-  // The MCP add/edit dialog draft (`null` = closed — a fresh draft per open
-  // so a Cancel never leaks the draft into the next open).
   const [mcpDialog, setMcpDialog] = useState<McpDraft | null>(null);
-  // The rules add/edit dialog draft (`null` = closed — a fresh draft per open,
-  // the MCP dialog's pattern).
   const [rulesDialog, setRulesDialog] = useState<RuleDraft | null>(null);
 
   useEffect(() => {
-    // The page's own picker data — NOT the settings document, which
-    // `useSettingsDocument` loads through the store. Each fetch degrades to its
-    // own empty/not-offered value: a section is never built on an assumption.
     listModels()
       .then(setModels)
       .catch(() => {});
@@ -204,8 +114,14 @@ export default function SettingsPage({
       .then(setTools)
       .catch(() => {});
     void getAppInfo()
-      .then((info) => setPlatform(info.platform))
-      .catch(() => setPlatform(null));
+      .then((info) => {
+        setPlatform(info.platform);
+        useSettingsNavigation.getState().setPlatform(info.platform);
+      })
+      .catch(() => {
+        setPlatform(null);
+        useSettingsNavigation.getState().setPlatform(null);
+      });
     void shellSandboxAvailable()
       .then(setSandboxSupported)
       .catch(() => setSandboxSupported(false));
@@ -215,19 +131,11 @@ export default function SettingsPage({
         console.error("loading the known-providers catalog failed", error);
         setKnownProviders([]);
       });
-    // The spend/budget ledger (issue #132) — a PAGE-level fetch, deliberately NOT
-    // an App boot fetch. `src/App.test.tsx` mocks the barrel by spreading
-    // `vi.importActual`, so a boot fetch it does not mock resolves to the REAL
-    // wrapper, rejects, and reddens tests that have nothing to do with budgets (the
-    // AGENTS.md trap). This call is id-less — `get_provider_budget` answers the
-    // WHOLE ledger, so it needs no `providers` dependency — and the `.catch` is
-    // synchronous and total: an absent ledger (or a rejected read) leaves the map
-    // empty and every row renders no figure. The background poller
-    // (`BUDGET_POLL_INTERVAL_MILLIS`) keeps the ledger warm, so a plain read at
-    // mount is the right call — no forced tick.
     getProviderBudget()
       .then((all) =>
-        setBudgets(Object.fromEntries(all.map((dto) => [dto.providerId, dto.rows]))),
+        setBudgets(
+          Object.fromEntries(all.map((dto) => [dto.providerId, dto.rows])),
+        ),
       )
       .catch(() => {});
   }, []);
@@ -237,7 +145,10 @@ export default function SettingsPage({
     [models, settings?.defaultThinkingLevel],
   );
 
-  const commitProviderField = (index: number, patch: Partial<ProviderConfig>) => {
+  const commitProviderField = (
+    index: number,
+    patch: Partial<ProviderConfig>,
+  ) => {
     if (settings === null) return;
     const { nextSettings, providerId } = buildCommitProviderPatch(
       settings,
@@ -257,18 +168,9 @@ export default function SettingsPage({
 
   const removeProvider = (id: string) => {
     if (settings === null) return;
-    // No catalog refresh here, deliberately: the picker filters the store's
-    // `models` against the CONFIGURED providers (`settings.providers`), and
-    // `patch` publishes the new provider list to `useSettings` synchronously — so
-    // the removed provider's rows drop out of every picker on the next render
-    // with no network call. The stale rows the store still holds are never
-    // rendered for an unconfigured provider, and a re-fetch could only return
-    // them again.
     update({ providers: settings.providers.filter((p) => p.id !== id) });
   };
 
-  /** Toggle one tool in the enabled-tools list (immediate save — the CHECKED
-   * names are the saved list; `[]` = all tools). */
   const toggleTool = (name: string) => {
     if (settings === null) return;
     const current = settings.enabledTools;
@@ -278,7 +180,6 @@ export default function SettingsPage({
     update({ enabledTools: next });
   };
 
-  /** Save an MCP server (the dialog's Save — immediate save, the provider pattern). */
   const saveMcpServer = (name: string, entry: McpServerEntry) => {
     if (settings === null) return;
     update({ mcpServers: { ...settings.mcpServers, [name]: entry } });
@@ -292,16 +193,6 @@ export default function SettingsPage({
     update({ mcpServers });
   };
 
-  /** Save one rule (the dialog's Save — immediate save, the provider pattern).
-   * Always composes over `settings.filePolicy` (spread), so an existing `rules`
-   * list is never dropped by an add/edit/remove. (Composes over the RENDERED
-   * `settings`, not a ref — the two-write interleave pin in
-   * `SettingsPage.test.tsx` makes that window observable.)
-   *
-   * `replaces` is the rule an EDIT started from (the store's own object,
-   * carried on the draft — there is no rule id, and the dialog's Save builds a
-   * FRESH `{path, direction, decision}`, so the fresh triple cannot locate the
-   * rule it replaces). An add omits it and appends. */
   const saveRule = (rule: AccessRule, replaces?: AccessRule) => {
     if (settings === null) return;
     const rules = settings.filePolicy?.rules ?? [];
@@ -329,15 +220,6 @@ export default function SettingsPage({
     });
   };
 
-  /**
-   * Ask for a fresh budget read for ONE provider (issue #132).
-   * `get_provider_budget`'s `forceRefresh` parameter carries a PROVIDER ID, not
-   * a boolean — passing the id runs one bounded budget tick for that provider
-   * and then answers the WHOLE ledger, which is re-mapped by `providerId`.
-   * Deliberately fire-and-forget with its own total `.catch`: the row refresh's
-   * contract is the model catalog + the session windows, and a budget hop that
-   * fails must not fail the refresh the user asked for.
-   */
   const refreshBudgetFor = (id: string): void => {
     getProviderBudget(id)
       .then((all) =>
@@ -349,135 +231,140 @@ export default function SettingsPage({
   };
 
   const refreshProvider = (id: string): Promise<void> => {
-    // The budget ledger rides the same refresh (fire-and-forget, own `.catch` —
-    // see `refreshBudgetFor`), so it never joins this promise's outcome.
     refreshBudgetFor(id);
     return listModels(id)
       .then(setModels)
       .then(() =>
-        // (#85) The refreshed window must reach STORED sessions too, not just
-        // this page's list: a closed session's bar reads the row's
-        // `contextUsage`, and `listSessions` is fetched once at boot, so without
-        // this the corrected window would not appear until a restart. The merge
-        // action deliberately touches only the per-id maps (never membership).
         listSessions(true).then((rows) =>
           useSessions.getState().mergeRefreshedSessionRows(rows),
         ),
       )
-      .then(() =>
-        // …and the shared catalog, which is what the subagent card's context %
-        // reads. `forceRefresh` keeps the backend's own bypass in play (it is
-        // what pushes the corrected window to LIVE sessions).
-        useModelCatalog.getState().loadModels(id),
-      )
+      .then(() => useModelCatalog.getState().loadModels(id))
       .catch(() => {});
   };
 
-  const generalSection = (
-    <GeneralSection
-      settings={settings}
-      models={models}
-      tools={tools}
-      onSave={update}
-      platform={platform}
-      onToggleTool={toggleTool}
-      onRunOnboarding={() => {
-        onReturnToWorkspace();
-        useOnboarding.getState().start(0);
-      }}
-    />
-  );
-
-  const appearanceSection = (
-    <AppearanceSection settings={settings} onSave={update} />
-  );
-
-  const modelsSection = (
-    <ProviderSection
-      settings={settings}
-      models={models}
-      knownProviders={knownProviders}
-      onSave={update}
-      thinkingLevelUnion={thinkingLevelUnion}
-      storedLevelOutsideUnion={storedLevelOutsideUnion}
-      onCommitField={commitProviderField}
-      budgets={budgets}
-      onRefresh={refreshProvider}
-      onRemove={removeProvider}
-      onAdd={addProvider}
-    />
-  );
-
-  const agentsSection = (
-    <AgentsSection
-      settings={settings}
-      models={models}
-      tools={tools}
-      thinkingLevelUnion={thinkingLevelUnion}
-    />
-  );
-
-  const skillsSection = <SkillsSection />;
-
-  const mcpSection = (
-    <McpSection
-      settings={settings}
-      dialog={mcpDialog}
-      setDialog={setMcpDialog}
-      onSave={saveMcpServer}
-      onRemove={removeMcpServer}
-    />
-  );
-
-  const permissionsSection = (
-    <PermissionsSection
-      settings={settings}
-      dialog={rulesDialog}
-      setDialog={setRulesDialog}
-      shellSandboxAvailable={platform === "linux"}
-      shellSandboxSupported={sandboxSupported === true}
-      onSave={update}
-      onSaveRule={saveRule}
-      onRemoveRule={removeRule}
-    />
-  );
-
-  const webSearchSection = (
-    <WebSearchSection settings={settings} onSave={update} />
-  );
-
-  const modesSection = <ModesSection settings={settings} onSave={update} />;
-
-  const chatSection = (
-    <ChatSection
-      settings={settings}
-      models={models}
-      thinkingLevelUnion={thinkingLevelUnion}
-      shellSandboxAvailable={platform === "linux"}
-      shellSandboxSupported={sandboxSupported === true}
-      onSave={update}
-    />
-  );
-
-  // The Detached sessions section takes only `onReturnToWorkspace`: it reads the
-  // sessions store directly (no new command, no new fetch — `App` loads the stored
-  // rows at boot and `deleteSession` removes ids from all three lists). Reopen
-  // Space leaves this page, and the page cannot leave itself — its PARENT owns the
-  // view — so the exit is handed down rather than held here.
-  const sessionsSection = (
-    <SessionsSection onReturnToWorkspace={onReturnToWorkspace} />
-  );
-
-  // The Updates section takes no props: its version row reads `getAppInfo`
-  // itself and its state machine is entirely local (no settings document is
-  // involved — an update is not a preference).
-  const updatesSection = <UpdateSection />;
-
-  // (total sync — Settings → Sync) The SAME two props every settings section takes: the
-  // document and the patch writer. The section's own writes go through `onSave`, which
-  // is `useSettingsDocument`'s `patch` — it writes the COMPLETE document, so the enable
-  // switch needs no Rust command of its own.
-  const syncSection = <SyncSection settings={settings} onSave={update} />;
+  const renderSection = (): ReactElement | null => {
+    switch (section) {
+      case "general":
+        return (
+          <GeneralSection
+            settings={settings}
+            models={models}
+            onSave={update}
+            onRunOnboarding={() => {
+              onReturnToWorkspace();
+              useOnboarding.getState().start(0);
+            }}
+          />
+        );
+      case "appearance":
+        return <AppearanceSection settings={settings} onSave={update} />;
+      case "notifications":
+        return <NotificationsSection settings={settings} onSave={update} />;
+      case "startup":
+        return (
+          <StartupSection
+            settings={settings}
+            onSave={update}
+            platform={platform}
+          />
+        );
+      case "modes":
+        return <ModesSection settings={settings} onSave={update} />;
+      case "spaces":
+        return (
+          <SpacesSection
+            settings={settings}
+            onSave={update}
+            onNavigate={selectSection}
+          />
+        );
+      case "chat":
+        return (
+          <ChatSection
+            settings={settings}
+            models={models}
+            thinkingLevelUnion={thinkingLevelUnion}
+            shellSandboxAvailable={platform === "linux"}
+            shellSandboxSupported={sandboxSupported === true}
+            onSave={update}
+            onNavigate={selectSection}
+          />
+        );
+      case "models":
+        return (
+          <ProviderSection
+            settings={settings}
+            models={models}
+            knownProviders={knownProviders}
+            onSave={update}
+            thinkingLevelUnion={thinkingLevelUnion}
+            storedLevelOutsideUnion={storedLevelOutsideUnion}
+            onCommitField={commitProviderField}
+            budgets={budgets}
+            onRefresh={refreshProvider}
+            onRemove={removeProvider}
+            onAdd={addProvider}
+            onNavigate={selectSection}
+          />
+        );
+      case "agents":
+        return (
+          <AgentsSection
+            settings={settings}
+            models={models}
+            tools={tools}
+            thinkingLevelUnion={thinkingLevelUnion}
+            onNavigate={selectSection}
+          />
+        );
+      case "skills":
+        return <SkillsSection onNavigate={selectSection} />;
+      case "sources":
+        return <SourcesSection />;
+      case "tools":
+        return (
+          <ToolsSection
+            settings={settings}
+            tools={tools}
+            onToggleTool={toggleTool}
+            onResetAll={() => update({ enabledTools: [] })}
+          />
+        );
+      case "mcp":
+        return (
+          <McpSection
+            settings={settings}
+            dialog={mcpDialog}
+            setDialog={setMcpDialog}
+            onSave={saveMcpServer}
+            onRemove={removeMcpServer}
+          />
+        );
+      case "web-search":
+        return <WebSearchSection settings={settings} onSave={update} />;
+      case "permissions":
+        return (
+          <PermissionsSection
+            settings={settings}
+            dialog={rulesDialog}
+            setDialog={setRulesDialog}
+            shellSandboxAvailable={platform === "linux"}
+            shellSandboxSupported={sandboxSupported === true}
+            onSave={update}
+            onSaveRule={saveRule}
+            onRemoveRule={removeRule}
+            onNavigate={selectSection}
+          />
+        );
+      case "sync":
+        return <SyncSection settings={settings} onSave={update} />;
+      case "sessions":
+        return <SessionsSection onReturnToWorkspace={onReturnToWorkspace} />;
+      case "updates":
+        return <UpdateSection />;
+    }
+  };
 
   return (
     <div className="flex h-full min-w-0 flex-1">
@@ -487,6 +374,7 @@ export default function SettingsPage({
             <SettingsSidebar
               section={section}
               onSelectSection={selectSection}
+              platform={platform}
             />
           </div>
         </MenuPanel>
@@ -496,45 +384,7 @@ export default function SettingsPage({
         data-testid="settings-content"
       >
         <div className="flex-1 overflow-y-auto">
-          <div className="w-full px-5 pb-10 pt-5">
-            <header className="mb-5 flex flex-col gap-1">
-              <h1 className="m3-headline-small-emph text-foreground">
-                {SECTION_HEADERS[section].title}
-              </h1>
-              <p className="text-ui-sm text-foreground-subtle">
-                {SECTION_HEADERS[section].subtitle}
-              </p>
-            </header>
-            {section === "general"
-              ? generalSection
-              : section === "appearance"
-                ? appearanceSection
-                : section === "models"
-                  ? modelsSection
-                  : section === "agents"
-                    ? agentsSection
-                    : section === "skills"
-                      ? skillsSection
-                      : section === "mcp"
-                        ? mcpSection
-                        : section === "modes"
-                          ? modesSection
-                          : section === "permissions"
-                            ? permissionsSection
-                            : section === "sessions"
-                              ? sessionsSection
-                              : section === "web-search"
-                                ? webSearchSection
-                                : section === "chat"
-                                  ? chatSection
-                                  : // ⚠ THE `sync` ARM SITS BEFORE THE BARE `: updatesSection`
-                                    // FALLTHROUGH, and that position is the whole edit: an arm
-                                    // appended AFTER it would be dead code that `tsc` accepts,
-                                    // and Settings → Sync would silently render Updates.
-                                    section === "sync"
-                                    ? syncSection
-                                    : updatesSection}
-          </div>
+          <div className="w-full px-5 pb-10 pt-5">{renderSection()}</div>
         </div>
       </section>
     </div>

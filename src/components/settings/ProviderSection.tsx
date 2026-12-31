@@ -1,30 +1,22 @@
-import { cn } from "@/components/lib/utils";
-import { useState } from "react";
-import type { ReactElement } from "react";
-import { EyeIcon, EyeOffIcon, RefreshCwIcon, TrashIcon } from "lucide-react";
+import { useEffect, useState, type ReactElement } from "react";
+import {
+  ArrowRightIcon,
+  ChevronRightIcon,
+  PlusIcon,
+  RefreshCwIcon,
+} from "lucide-react";
 import type {
   AppSettings,
+  ExternalHarnessConfig,
   KnownProvider,
   ModelDto,
-  ProviderAuthMode,
   ProviderBudgetRowDto,
   ProviderConfig,
   WireApi,
 } from "@/lib/tauri";
-import { externalOpen } from "@/lib/tauri";
 import ModelPicker from "@/components/ModelPicker";
 import { modelItemsFromCatalog } from "@/components/ModelPickerDialog";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
+import { cn } from "@/components/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -33,43 +25,70 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useSettingsNavigation } from "@/store/settingsNavigation";
 import {
-  SettingsBadge,
   SettingsDataRow,
   SettingsGroupCard,
   SettingsRow,
   closedSelectValue,
 } from "./primitives";
-import { Field, TextField } from "./controls";
-import ProviderAuthSection from "./ProviderAuthSection";
-import ExternalHarnessesPanel from "./ExternalHarnessesPanel";
-import { FEATURED_PROVIDER_IDS, ProviderLogo } from "./providerLogos";
+import {
+  SettingsPageHeader,
+  SettingsSectionGroup,
+  SettingsStatusIndicator,
+} from "./SettingsLayout";
+import { SECTION_HEADERS, type SettingsSection } from "./settingsSections";
+import {
+  API_VALUES,
+  HarnessEditorBody,
+  ProviderEditorBody,
+  apiLabel,
+} from "./ModelConnectionEditor";
+import {
+  AddConnectionChoices,
+  AddConnectionDialog,
+} from "./AddConnectionDialog";
 
-/** The props the Models section takes (every piece of state stays in `SettingsPage`). */
+const ANTIGRAVITY_PRESET: ExternalHarnessConfig = {
+  id: "antigravity",
+  name: "Antigravity",
+  command: "agy",
+  args: ["acp"],
+  env: {},
+  enabled: true,
+  autoApprove: false,
+  models: [],
+};
+
+function makeCustomHarness(
+  existing: ExternalHarnessConfig[],
+): ExternalHarnessConfig {
+  const taken = new Set(existing.map((h) => h.id));
+  let idx = 1;
+  while (taken.has(`acp-${idx}`)) {
+    idx += 1;
+  }
+  return {
+    id: `acp-${idx}`,
+    name: `External ACP ${idx}`,
+    command: "",
+    args: ["acp"],
+    env: {},
+    enabled: true,
+    autoApprove: false,
+    models: [],
+  };
+}
+
 interface ProviderSectionProps {
   providersOnly?: boolean;
   settings: AppSettings | null;
   models: ModelDto[];
-  /** The known-providers catalog (ADR 0024; `[]` = not loaded / failed). */
   knownProviders: KnownProvider[];
-  /** A preference write (immediate save) — the Model defaults card's controls. */
   onSave: (patch: Partial<AppSettings>) => void;
-  /**
-   * The union of the `listModels` results' advertised thinking levels (the
-   * Default thinking level select's options, deduped in first-seen order).
-   */
   thinkingLevelUnion: string[];
-  /** A stored default level the union no longer advertises (`null` = none). */
   storedLevelOutsideUnion: string | null;
-  /** A provider field commit (immediate save + re-run its discovery). */
   onCommitField: (index: number, patch: Partial<ProviderConfig>) => void;
-
-  /**
-   * The spend/budget rows by PROVIDER id (the LiteLLM suite, #132). The page
-   * fetches the whole ledger in ONE bulk `getProviderBudget()` at mount and maps
-   * it by `providerId`; a missing entry means not fetched / fetch failed / no
-   * rows, and the row renders NOTHING (never `$0.00`).
-   */
   budgets: Record<string, ProviderBudgetRowDto[] | undefined>;
   onRefresh: (id: string) => Promise<void>;
   onRemove: (id: string) => void;
@@ -79,277 +98,19 @@ interface ProviderSectionProps {
     api?: WireApi;
     keyUrl?: string;
   }) => void;
-}
-/** The endpoint APIs a provider row can speak (ADR 0024 + 0026: the wire the harness speaks, or a discovery mode — `litellm` routes discovery to `GET /model/info` on the openai-completions wire). */
-const API_VALUES: WireApi[] = [
-  "openai-completions",
-  "anthropic-messages",
-  "openai-responses",
-  "litellm",
-];
-
-/** The api's human label (the provider row's `api` select + the picker's option labels). */
-const API_LABELS: Record<WireApi, string> = {
-  "anthropic-messages": "Anthropic",
-  "openai-responses": "OpenAI Responses",
-  litellm: "LiteLLM",
-  "openai-completions": "OpenAI-compatible",
-};
-
-function apiLabel(api: WireApi): string {
-  return API_LABELS[api];
+  onNavigate?: (section: SettingsSection) => void;
 }
 
 /**
- * The auth modes the provider row offers (the LiteLLM suite, #125–#132). The
- * CLOSED vocabulary of `ProviderAuthMode` — the Rust field is a `String` with a
- * serde default and validates at USE, so an unreadable stored value renders the
- * default through `closedSelectValue` and is never written back.
+ * Settings → Models:
+ * - New sessions defaults card (`Default model`, `Default thinking level`,
+ *   plus a link to Chat settings).
+ * - Unified Connections list (Providers + External ACP harnesses) showing
+ *   what's configured first with status and warnings immediately visible;
+ *   selecting a connection opens its editor panel.
+ * - `+ Add connection` opens the quick-add dialog (or renders inline on empty
+ *   state and during `providersOnly` Onboarding).
  */
-const AUTH_MODE_VALUES: ProviderAuthMode[] = [
-  "api_key",
-  "oauth",
-  "oidc",
-  "gcloud_adc",
-];
-
-/**
- * The mode's human label (the auth-mode select's item text).
- *
- * `api_key` reads "API key (default)" rather than the bare "API key" for a
- * reason that is load-bearing, not cosmetic: Radix renders the SELECTED item's
- * text inside the trigger, and the row already carries an "API key" field label
- * (the key `TextField`). A bare label would give the Models section two
- * elements reading "API key" and break `getByText("API key")` — the pin in
- * `SettingsPage.test.tsx` that proves the key field is visible, not clipped. The
- * suffix also says something true: it is the mode a pre-feature file parses to.
- */
-const AUTH_MODE_LABELS: Record<ProviderAuthMode, string> = {
-  api_key: "API key (default)",
-  oauth: "OAuth",
-  oidc: "OIDC",
-  gcloud_adc: "Google ADC",
-};
-/**
- * One provider row: a labeled field grid (Name / Base URL / API key
- * (masked, an eye toggle) / the discovery status + a refresh + a remove;
- * a third row: the wire `api` select + the `authMode` select) — the
- * `SettingsRow`'s label+control shape can't host three text fields (they
- * overflow the fixed 280px control column and get clipped by the card's
- * `overflow-hidden`), so the row is a full-width `border-t` block (the
- * `SettingsRow`'s `px-4 py-3` / `first:border-t-0` pattern).
- *
- * The grid's last child is the full-width `ProviderAuthSection` (the sign-in /
- * device-flow / paste-token / headers / insecure-HTTP / oidc / spend surface) —
- * a grid child with `sm:col-span-2`, NOT a row, so the `.border-t` count the
- * page's tests locate rows by stays exactly one per provider.
- */
-function ProviderRow({
-  provider,
-  modelCount,
-  budget,
-  onCommitField,
-  onRefresh,
-  onRemove,
-}: {
-  provider: ProviderConfig;
-  modelCount: number;
-  /** THIS provider's budget rows (`undefined` = none / not fetched — renders nothing). */
-  budget: ProviderBudgetRowDto[] | undefined;
-  onCommitField: (patch: Partial<ProviderConfig>) => void;
-  onRefresh: () => Promise<void>;
-  onRemove: () => void;
-}): ReactElement {
-  const [showKey, setShowKey] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  // Captured once so the narrowing from `if (keyUrl)` carries into the click
-  // handler, with no non-null assertion needed on `provider.keyUrl`.
-  const keyUrl = provider.keyUrl;
-  const refresh = async () => {
-    if (refreshing) return;
-    setRefreshing(true);
-    try {
-      await onRefresh();
-    } finally {
-      setRefreshing(false);
-    }
-  };
-  // The discovery status: `{n} models` when the provider's models are
-  // present in the catalog, `unreachable` when it has 0, `checking…`
-  // while a refresh is in flight.
-  const status = refreshing
-    ? "checking…"
-    : modelCount > 0
-      ? `${modelCount} models`
-      : "unreachable";
-  return (
-    <SettingsDataRow>
-      <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
-        <Field label="Name">
-          <TextField
-            value={provider.name}
-            placeholder="Provider name"
-            ariaLabel="Provider name"
-            className="w-full"
-            onCommit={(name) => onCommitField({ name })}
-          />
-        </Field>
-        <Field label="Base URL">
-          <TextField
-            value={provider.baseUrl}
-            placeholder="https://example.com/v1"
-            ariaLabel="Base URL"
-            className="w-full"
-            onCommit={(baseUrl) => onCommitField({ baseUrl })}
-          />
-        </Field>
-        <Field label="API key">
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <TextField
-                value={provider.apiKey}
-                placeholder="No key (local gateway)"
-                ariaLabel="API key"
-                type={showKey ? "text" : "password"}
-                className="w-full pr-8"
-                onCommit={(apiKey) => onCommitField({ apiKey })}
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={showKey ? "Hide API key" : "Show API key"}
-                className="absolute top-1/2 right-1.5 -translate-y-1/2"
-                onClick={() => setShowKey((v) => !v)}
-              >
-                {showKey ? <EyeOffIcon className="size-3.5" /> : <EyeIcon className="size-3.5" />}
-              </Button>
-            </div>
-            {keyUrl ? (
-              // An External open (ADR 0051), NOT a `_blank` target: this app
-              // installs no `on_new_window` handler, so wry denies the
-              // new-window request and the link is a dead control. No cwd is
-              // passed — a `keyUrl` is always absolute (the known-provider
-              // catalog stores absolute base URLs).
-              <a
-                href={keyUrl}
-                className="text-ui-base text-foreground-subtle hover:underline"
-                onClick={(e) => {
-                  e.preventDefault();
-                  void externalOpen(keyUrl);
-                }}
-              >
-                Get key
-              </a>
-            ) : null}
-          </div>
-        </Field>
-        <Field label="API">
-          <Select
-            // A stored `api` outside the wire list (a hand-edited file) leaves
-            // BOTH consumers on the OpenAI-compatible wire — `WireApi::parse`
-            // falls back to it for discovery and for `build_provider` — so that
-            // is the label the trigger shows instead of going blank (Radix
-            // renders no label for a value with no matching item). Nothing is
-            // re-saved for being unreadable.
-            value={closedSelectValue(provider.api, API_VALUES, "openai-completions")}
-            onValueChange={(value) => onCommitField({ api: value as WireApi })}
-          >
-            <SelectTrigger aria-label="API" className="w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {API_VALUES.map((api) => (
-                <SelectItem key={api} value={api}>
-                  {apiLabel(api)}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
-        <div className="flex items-center justify-end gap-2">
-          <SettingsBadge>{status}</SettingsBadge>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label="Refresh models"
-            onClick={() => void refresh()}
-          >
-            <RefreshCwIcon className="size-3.5" />
-          </Button>
-          <AlertDialog>
-            <AlertDialogTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Remove provider"
-              >
-                <TrashIcon className="size-3.5" />
-              </Button>
-            </AlertDialogTrigger>
-            <AlertDialogContent>
-              <AlertDialogHeader>
-                <AlertDialogTitle>
-                  Remove provider {provider.name || "Untitled"}?
-                </AlertDialogTitle>
-                <AlertDialogDescription>
-                  Its {modelCount} models will no longer be selectable.
-                  Existing sessions are unaffected.
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel>Cancel</AlertDialogCancel>
-                <AlertDialogAction onClick={onRemove}>Remove</AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-        </div>
-        <Field label="Auth mode">
-          {/* The auth mode the LiteLLM suite reads at resolve time (#125). A
-              stored value outside the list (a hand-edited file) renders the
-              default — the Rust side is a `String` with a serde default and
-              validates at USE, so nothing here may write a "correction". */}
-          <Select
-            value={closedSelectValue(
-              provider.authMode,
-              AUTH_MODE_VALUES,
-              "api_key",
-            )}
-            onValueChange={(value) =>
-              onCommitField({ authMode: value as ProviderAuthMode })
-            }
-          >
-            <SelectTrigger aria-label="Auth mode" className="w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {AUTH_MODE_VALUES.map((mode) => (
-                <SelectItem key={mode} value={mode}>
-                  {AUTH_MODE_LABELS[mode]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
-        {/* The per-provider auth surface (sign-in / device flow / paste token /
-            headers / insecure-HTTP / oidc / the spend line). It is a GRID CHILD,
-            not a row: the `sm:col-span-2` gives it the grid's full width and it
-            carries NO `border-t` — the page's tests locate provider rows by
-            `.border-t`, so a phantom border would break that signal. */}
-        <ProviderAuthSection
-          provider={provider}
-          budget={budget}
-          onCommitField={onCommitField}
-          className="sm:col-span-2"
-        />
-      </div>
-    </SettingsDataRow>
-  );
-}
-
-/** The Models section: the Model defaults card, the provider rows, and the quick-add block. */
 export default function ProviderSection({
   providersOnly = false,
   settings,
@@ -363,164 +124,563 @@ export default function ProviderSection({
   onRefresh,
   onRemove,
   onAdd,
+  onNavigate,
 }: ProviderSectionProps): ReactElement | null {
-  if (settings === null) return null;
-  const addTemplate = (template: KnownProvider) =>
-    onAdd({
-      name: template.name,
-      baseUrl: template.baseUrl,
-      api: template.api,
-      keyUrl: template.keyUrl,
-    });
-  const featured = FEATURED_PROVIDER_IDS.map((id) =>
-    knownProviders.find((template) => template.id === id),
-  ).filter((template): template is KnownProvider => template !== undefined);
-  const others = knownProviders.filter(
-    (template) => !(FEATURED_PROVIDER_IDS as readonly string[]).includes(template.id),
+  const focusTarget = useSettingsNavigation((s) => s.focusTarget);
+  const [selectedTarget, setSelectedTarget] = useState<
+    | { kind: "provider"; id: string; index: number }
+    | { kind: "harness"; id: string; index: number }
+    | null
+  >(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [refreshingIds, setRefreshingIds] = useState<Record<string, boolean>>(
+    {},
   );
+  const [pendingSelectNewestProvider, setPendingSelectNewestProvider] =
+    useState(false);
+
+  const providers = settings?.providers ?? [];
+  const harnesses = settings?.externalHarnesses ?? [];
+
+  // Auto-open editor when jumping to a specific connection from global search.
+  useEffect(() => {
+    if (focusTarget?.section !== "models" || !focusTarget.itemId) return;
+    if (focusTarget.itemId.startsWith("provider:")) {
+      const id = focusTarget.itemId.slice("provider:".length);
+      const index = providers.findIndex((p) => p.id === id);
+      if (index >= 0) setSelectedTarget({ kind: "provider", id, index });
+    } else if (focusTarget.itemId.startsWith("harness:")) {
+      const id = focusTarget.itemId.slice("harness:".length);
+      const index = harnesses.findIndex((h) => h.id === id);
+      if (index >= 0) setSelectedTarget({ kind: "harness", id, index });
+    }
+  }, [focusTarget, providers, harnesses]);
+
+  // After adding a provider via "+ Add connection", automatically open its editor.
+  useEffect(() => {
+    if (!pendingSelectNewestProvider || providers.length === 0) return;
+    const index = providers.length - 1;
+    const newest = providers[index];
+    if (newest) {
+      setSelectedTarget({ kind: "provider", id: newest.id, index });
+    }
+    setPendingSelectNewestProvider(false);
+  }, [pendingSelectNewestProvider, providers]);
+
+  if (settings === null) return null;
+
+  // Onboarding wizard (`providersOnly`): keep immediate editable cards +
+  // prominent one-click logo buttons with no page header or ACP section.
+  if (providersOnly) {
+    return (
+      <div className="space-y-4">
+        {providers.length > 0 ? (
+          <SettingsGroupCard>
+            {providers.map((provider, index) => (
+              <SettingsDataRow key={provider.id} className="px-5 py-4">
+                <ProviderEditorBody
+                  provider={provider}
+                  modelCount={
+                    models.filter((m) => m.provider === provider.id).length
+                  }
+                  budget={budgets[provider.id]}
+                  onCommitField={(patch) => onCommitField(index, patch)}
+                  onRefresh={() => onRefresh(provider.id)}
+                  onRemove={() => onRemove(provider.id)}
+                />
+              </SettingsDataRow>
+            ))}
+          </SettingsGroupCard>
+        ) : null}
+        <AddConnectionChoices
+          knownProviders={knownProviders}
+          providersOnly
+          onAddProvider={onAdd}
+        />
+      </div>
+    );
+  }
+
+  const hasAntigravity = harnesses.some((h) => h.id === ANTIGRAVITY_PRESET.id);
+  const totalConnections = providers.length + harnesses.length;
+
+  const updateHarnessAt = (
+    index: number,
+    patch: Partial<ExternalHarnessConfig>,
+  ) => {
+    const next = harnesses.map((h, i) =>
+      i === index ? { ...h, ...patch } : h,
+    );
+    onSave({ externalHarnesses: next });
+  };
+
+  const removeHarnessAt = (index: number) => {
+    const removed = harnesses[index];
+    onSave({ externalHarnesses: harnesses.filter((_, i) => i !== index) });
+    if (
+      removed &&
+      selectedTarget?.kind === "harness" &&
+      selectedTarget.id === removed.id
+    ) {
+      setSelectedTarget(null);
+    }
+  };
+
+  const addAntigravity = () => {
+    if (hasAntigravity) return;
+    const next = [...harnesses, { ...ANTIGRAVITY_PRESET }];
+    onSave({ externalHarnesses: next });
+    setSelectedTarget({
+      kind: "harness",
+      id: ANTIGRAVITY_PRESET.id,
+      index: next.length - 1,
+    });
+    void onRefresh(ANTIGRAVITY_PRESET.id);
+  };
+
+  const addCustomHarness = () => {
+    const created = makeCustomHarness(harnesses);
+    const next = [...harnesses, created];
+    onSave({ externalHarnesses: next });
+    setSelectedTarget({
+      kind: "harness",
+      id: created.id,
+      index: next.length - 1,
+    });
+  };
+
+  const handleAddProvider = (template?: {
+    name?: string;
+    baseUrl?: string;
+    api?: WireApi;
+    keyUrl?: string;
+  }) => {
+    setPendingSelectNewestProvider(true);
+    if (template === undefined) {
+      onAdd();
+    } else {
+      onAdd(template);
+    }
+  };
+
+  const handleQuickRefresh = async (id: string) => {
+    if (refreshingIds[id]) return;
+    setRefreshingIds((prev) => ({ ...prev, [id]: true }));
+    try {
+      await onRefresh(id);
+    } finally {
+      setRefreshingIds((prev) => ({ ...prev, [id]: false }));
+    }
+  };
+
+  // Resolve selected provider/harness by id first, falling back to index so
+  // renaming a provider (which derives a new id) keeps its editor open smoothly.
+  const selectedProviderIndex =
+    selectedTarget?.kind === "provider"
+      ? (() => {
+          const byId = providers.findIndex((p) => p.id === selectedTarget.id);
+          if (byId >= 0) return byId;
+          return selectedTarget.index < providers.length
+            ? selectedTarget.index
+            : -1;
+        })()
+      : -1;
+  const selectedProvider =
+    selectedProviderIndex >= 0 ? providers[selectedProviderIndex] : null;
+
+  const selectedHarnessIndex =
+    selectedTarget?.kind === "harness"
+      ? (() => {
+          const byId = harnesses.findIndex((h) => h.id === selectedTarget.id);
+          if (byId >= 0) return byId;
+          return selectedTarget.index < harnesses.length
+            ? selectedTarget.index
+            : -1;
+        })()
+      : -1;
+  const selectedHarness =
+    selectedHarnessIndex >= 0 ? harnesses[selectedHarnessIndex] : null;
+
+  const hasOpenEditor = selectedProvider !== null || selectedHarness !== null;
+
   return (
-    <div className="space-y-4">
-      {/* Model defaults: the two preferences that pick the model new sessions
-          start with. They were rows of General; they live here now because
-          they are about models, and the Models section is where a user goes
-          to choose one. */}
-      {!providersOnly && <div data-testid="model-defaults-card">
-        <SettingsGroupCard>
-          <SettingsRow
-            label="Default model"
-            description="The model new sessions start with (the system default when unset)"
-            control={
-              // The SHARED `ModelPicker` (the one component every model picker
-              // uses — a trigger opening the fuzzy-searched, alphabetical
-              // dialog; the catalog is too long for a Radix dropdown). The
-              // items are the SHARED derivation (the row name is the BARE
-              // model id — the provider prefix is dropped; the provider cue is
-              // the provider's display name — `tama` → `Tama` from the
-              // configured providers) + the "System default" row (value `""`
-              // → `defaultModel: null`).
-              <ModelPicker
-                label="Default model"
-                value={settings.defaultModel ?? ""}
-                placeholder="System default"
-                items={[
-                  ...modelItemsFromCatalog(
-                    models.map((model) => `${model.provider}/${model.id}`),
-                    settings.providers,
-                  ),
-                  { value: "", name: "System default" },
-                ]}
-                onSelect={(value) =>
-                  onSave({ defaultModel: value === "" ? null : value })
-                }
-              />
-            }
-          />
-          <SettingsRow
-            label="Default thinking level"
-            description="The thinking level new sessions start with (the model's own default when unset)"
-            control={
-              <Select
-                value={settings.defaultThinkingLevel ?? ""}
-                onValueChange={(value) =>
-                  onSave({ defaultThinkingLevel: value === "" ? null : value })
-                }
-              >
-                <SelectTrigger aria-label="Default thinking level" className="w-48">
-                  <SelectValue placeholder="Model default" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="">Model default</SelectItem>
-                  {thinkingLevelUnion.map((level) => (
-                    <SelectItem key={level} value={level}>
-                      {level}
-                    </SelectItem>
-                  ))}
-                  {storedLevelOutsideUnion !== null && (
-                    // DISABLED, symmetric with the Agents modal's stale items: the
-                    // control already holds this value, so clicking the item re-fires
-                    // `onValueChange` with the same string and rewrites the same level —
-                    // a control that looks like it does something and only costs a save.
-                    <SelectItem value={storedLevelOutsideUnion} disabled>
-                      {storedLevelOutsideUnion}
-                    </SelectItem>
-                  )}
-                </SelectContent>
-              </Select>
-            }
-          />
-        </SettingsGroupCard>
-      </div>}
-      {(!providersOnly || settings.providers.length > 0) && <SettingsGroupCard>
-        {settings.providers.length === 0 ? (
-          <div className="px-4 py-3 text-ui-base text-foreground-subtle">
-            No providers yet — add one to connect a model provider.
-          </div>
-        ) : (
-          settings.providers.map((provider, index) => (
-            <ProviderRow
-              key={provider.id}
-              provider={provider}
-              modelCount={models.filter((m) => m.provider === provider.id).length}
-              budget={budgets[provider.id]}
-              onCommitField={(patch) => onCommitField(index, patch)}
-              onRefresh={() => onRefresh(provider.id)}
-              onRemove={() => onRemove(provider.id)}
+    <div className="space-y-6">
+      <SettingsPageHeader
+        title={SECTION_HEADERS.models.title}
+        subtitle={SECTION_HEADERS.models.subtitle}
+        actions={
+          <Button type="button" onClick={() => setAddOpen(true)}>
+            <PlusIcon className="size-4" aria-hidden="true" />
+            Add connection
+          </Button>
+        }
+      />
+
+      {/* New sessions defaults */}
+      <SettingsSectionGroup title="New sessions">
+        <div data-testid="model-defaults-card">
+          <SettingsGroupCard>
+            <SettingsRow
+              label="Default model"
+              description="Model new sessions start with (system default when unset)."
+              settingId="models.defaultModel"
+              control={
+                <ModelPicker
+                  label="Default model"
+                  value={settings.defaultModel ?? ""}
+                  placeholder="System default"
+                  items={[
+                    ...modelItemsFromCatalog(
+                      models.map((model) => `${model.provider}/${model.id}`),
+                      providers,
+                    ),
+                    { value: "", name: "System default" },
+                  ]}
+                  onSelect={(value) =>
+                    onSave({ defaultModel: value === "" ? null : value })
+                  }
+                />
+              }
             />
-          ))
-        )}
-      </SettingsGroupCard>}
-      {/* (ADR 0024) The quick-add block. Eight featured providers are one-click
-          logo buttons; the other twelve catalog templates sit behind a "More
-          providers…" select (value is always `""`, so it always shows its
-          placeholder — picking an item appends the row and the control resets);
-          and "Custom provider" appends a blank editable row. Clicking a button
-          appends the pre-filled row at once, so there is no separate Add step. */}
-      <div className="flex flex-wrap items-center gap-2">
-        {featured.map((template) => (
-          <Button
-            key={template.id}
-            variant="outline"
-            aria-label={`Add ${template.name}`}
-            onClick={() => addTemplate(template)}
+            <SettingsRow
+              label="Default thinking level"
+              description="Thinking level new sessions start with (model default when unset)."
+              settingId="models.defaultThinkingLevel"
+              control={
+                <Select
+                  value={settings.defaultThinkingLevel ?? ""}
+                  onValueChange={(value) =>
+                    onSave({
+                      defaultThinkingLevel: value === "" ? null : value,
+                    })
+                  }
+                >
+                  <SelectTrigger
+                    aria-label="Default thinking level"
+                    className="w-48"
+                  >
+                    <SelectValue placeholder="Model default" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="">Model default</SelectItem>
+                    {thinkingLevelUnion.map((level) => (
+                      <SelectItem key={level} value={level}>
+                        {level}
+                      </SelectItem>
+                    ))}
+                    {storedLevelOutsideUnion !== null && (
+                      <SelectItem value={storedLevelOutsideUnion} disabled>
+                        {storedLevelOutsideUnion}
+                      </SelectItem>
+                    )}
+                  </SelectContent>
+                </Select>
+              }
+            />
+            {onNavigate ? (
+              <div className="flex items-center justify-between gap-3 border-t border-border px-5 py-2.5 text-ui-xs text-foreground-subtle">
+                <span>Chat can use a different default model and thinking level.</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => onNavigate("chat")}
+                  className="h-6 gap-1 px-2 text-ui-xs text-foreground-subtle hover:text-foreground"
+                >
+                  Chat settings
+                  <ArrowRightIcon className="size-3" aria-hidden="true" />
+                </Button>
+              </div>
+            ) : null}
+          </SettingsGroupCard>
+        </div>
+      </SettingsSectionGroup>
+
+      {/* Connections */}
+      <SettingsSectionGroup
+        title="Connections"
+        description={
+          totalConnections === 0
+            ? "Add a model provider or external ACP harness to get started."
+            : "Select a connection to edit credentials, endpoints, or harness options."
+        }
+      >
+        {totalConnections === 0 ? (
+          <SettingsGroupCard>
+            <SettingsDataRow
+              settingId="models.connections"
+              className="space-y-4 px-5 py-5"
+            >
+              <div className="text-ui-sm text-foreground-subtle">
+                No providers yet — add one to connect a model provider or
+                external harness.
+              </div>
+              <AddConnectionChoices
+                knownProviders={knownProviders}
+                hasAntigravity={hasAntigravity}
+                onAddProvider={handleAddProvider}
+                onAddAntigravity={addAntigravity}
+                onAddCustomHarness={addCustomHarness}
+              />
+            </SettingsDataRow>
+          </SettingsGroupCard>
+        ) : (
+          <div
             className={cn(
-              "border-m3-outline-variant bg-m3-surface-low hover:bg-m3-secondary-container/70 hover:text-m3-on-secondary-container",
-              providersOnly && "m3-label-large-emph h-12 px-5",
+              "grid gap-4",
+              hasOpenEditor
+                ? "grid-cols-1 xl:grid-cols-[minmax(300px,420px)_minmax(0,1fr)]"
+                : "grid-cols-1",
             )}
           >
-            <ProviderLogo id={template.id} />
-            {template.name}
-          </Button>
-        ))}
-        <Select
-          value=""
-          onValueChange={(id) => {
-            const template = others.find((t) => t.id === id);
-            if (template) addTemplate(template);
-          }}
-        >
-          <SelectTrigger aria-label="More providers" className="w-56 rounded-full">
-            <SelectValue placeholder="More providers…" />
-          </SelectTrigger>
-          <SelectContent>
-            {others.map((template) => (
-              <SelectItem key={template.id} value={template.id}>
-                {`${template.name} — ${apiLabel(template.api)}`}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Button variant="tonal" onClick={() => onAdd()}>
-          Custom provider
-        </Button>
-      </div>
+            <SettingsGroupCard>
+              {providers.map((provider, providerIndex) => {
+                const isSelected = selectedProviderIndex === providerIndex;
+                const modelCount = models.filter(
+                  (m) => m.provider === provider.id,
+                ).length;
+                const isRefreshing = Boolean(refreshingIds[provider.id]);
+                const wire = closedSelectValue(
+                  provider.api,
+                  API_VALUES,
+                  "openai-completions",
+                ) as WireApi;
 
-      {!providersOnly && <ExternalHarnessesPanel
-        settings={settings}
-        models={models}
-        onSave={onSave}
-        onRefresh={onRefresh}
-      />}
+                return (
+                  <SettingsDataRow
+                    key={provider.id}
+                    settingId={
+                      provider === providers[0]
+                        ? "models.connections"
+                        : undefined
+                    }
+                    className={cn(
+                      "px-4 py-3 transition-colors",
+                      isSelected && "bg-m3-secondary-container/50",
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <button
+                        type="button"
+                        aria-expanded={isSelected}
+                        aria-label={`Edit provider ${provider.name || provider.id}`}
+                        onClick={() =>
+                          setSelectedTarget((cur) =>
+                            cur?.kind === "provider" &&
+                            selectedProviderIndex === providerIndex
+                              ? null
+                              : {
+                                  kind: "provider",
+                                  id: provider.id,
+                                  index: providerIndex,
+                                },
+                          )
+                        }
+                        className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="truncate text-ui-base font-medium text-foreground">
+                              {provider.name || "Untitled"}
+                            </span>
+                            <span className="text-ui-xs text-foreground-subtle">
+                              Provider · {apiLabel(wire)}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-3">
+                          {isRefreshing ? (
+                            <SettingsStatusIndicator tone="neutral">
+                              checking…
+                            </SettingsStatusIndicator>
+                          ) : modelCount > 0 ? (
+                            <SettingsStatusIndicator tone="success">
+                              {modelCount}{" "}
+                              {modelCount === 1 ? "model" : "models"}
+                            </SettingsStatusIndicator>
+                          ) : (
+                            <SettingsStatusIndicator tone="warning">
+                              unreachable
+                            </SettingsStatusIndicator>
+                          )}
+                          <ChevronRightIcon
+                            className={cn(
+                              "size-4 text-foreground-subtlest transition-transform",
+                              isSelected && "rotate-90 text-foreground",
+                            )}
+                            aria-hidden="true"
+                          />
+                        </div>
+                      </button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`Refresh ${provider.name || provider.id} models`}
+                        onClick={() => void handleQuickRefresh(provider.id)}
+                      >
+                        <RefreshCwIcon
+                          className={cn(
+                            "size-3.5",
+                            isRefreshing && "animate-spin",
+                          )}
+                          aria-hidden="true"
+                        />
+                      </Button>
+                    </div>
+                  </SettingsDataRow>
+                );
+              })}
+
+              {harnesses.map((harness, idx) => {
+                const isSelected = selectedHarnessIndex === idx;
+                const modelCount = models.filter(
+                  (m) => m.provider === harness.id,
+                ).length;
+                const isRefreshing = Boolean(refreshingIds[harness.id]);
+
+                return (
+                  <SettingsDataRow
+                    key={`${harness.id}-${idx}`}
+                    className={cn(
+                      "px-4 py-3 transition-colors",
+                      isSelected && "bg-m3-secondary-container/50",
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <button
+                        type="button"
+                        aria-expanded={isSelected}
+                        aria-label={`Edit harness ${harness.name || harness.id}`}
+                        onClick={() =>
+                          setSelectedTarget((cur) =>
+                            cur?.kind === "harness" &&
+                            selectedHarnessIndex === idx
+                              ? null
+                              : { kind: "harness", id: harness.id, index: idx },
+                          )
+                        }
+                        className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="truncate text-ui-base font-medium text-foreground">
+                              {harness.name || harness.id}
+                            </span>
+                            <span className="text-ui-xs text-foreground-subtle">
+                              External harness
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 flex-wrap items-center gap-3">
+                          {harness.autoApprove ? (
+                            <SettingsStatusIndicator tone="warning">
+                              Auto-approve on
+                            </SettingsStatusIndicator>
+                          ) : null}
+                          {!harness.enabled ? (
+                            <SettingsStatusIndicator tone="neutral">
+                              Disabled
+                            </SettingsStatusIndicator>
+                          ) : (
+                            <SettingsStatusIndicator
+                              tone={modelCount > 0 ? "success" : "neutral"}
+                            >
+                              {modelCount}{" "}
+                              {modelCount === 1 ? "model" : "models"}
+                            </SettingsStatusIndicator>
+                          )}
+                          <ChevronRightIcon
+                            className={cn(
+                              "size-4 text-foreground-subtlest transition-transform",
+                              isSelected && "rotate-90 text-foreground",
+                            )}
+                            aria-hidden="true"
+                          />
+                        </div>
+                      </button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`Refresh ${harness.name || harness.id} models`}
+                        onClick={() => void handleQuickRefresh(harness.id)}
+                      >
+                        <RefreshCwIcon
+                          className={cn(
+                            "size-3.5",
+                            isRefreshing && "animate-spin",
+                          )}
+                          aria-hidden="true"
+                        />
+                      </Button>
+                    </div>
+                  </SettingsDataRow>
+                );
+              })}
+            </SettingsGroupCard>
+
+            {selectedProvider !== null ? (
+              <SettingsGroupCard>
+                <div
+                  data-testid={`provider-editor-${selectedProvider.id}`}
+                  className="p-5"
+                >
+                  <ProviderEditorBody
+                    provider={selectedProvider}
+                    modelCount={
+                      models.filter((m) => m.provider === selectedProvider.id)
+                        .length
+                    }
+                    budget={budgets[selectedProvider.id]}
+                    onCommitField={(patch) =>
+                      onCommitField(selectedProviderIndex, patch)
+                    }
+                    onRefresh={() => onRefresh(selectedProvider.id)}
+                    onRemove={() => {
+                      onRemove(selectedProvider.id);
+                      setSelectedTarget(null);
+                    }}
+                    onClose={() => setSelectedTarget(null)}
+                  />
+                </div>
+              </SettingsGroupCard>
+            ) : selectedHarness !== null ? (
+              <SettingsGroupCard>
+                <div
+                  data-testid={`harness-editor-${selectedHarness.id}`}
+                  className="p-5"
+                >
+                  <HarnessEditorBody
+                    harness={selectedHarness}
+                    index={selectedHarnessIndex}
+                    modelCount={
+                      models.filter((m) => m.provider === selectedHarness.id)
+                        .length
+                    }
+                    onUpdate={(patch) =>
+                      updateHarnessAt(selectedHarnessIndex, patch)
+                    }
+                    onRefresh={() => onRefresh(selectedHarness.id)}
+                    onRemove={() => removeHarnessAt(selectedHarnessIndex)}
+                    onClose={() => setSelectedTarget(null)}
+                  />
+                </div>
+              </SettingsGroupCard>
+            ) : null}
+          </div>
+        )}
+      </SettingsSectionGroup>
+
+      <AddConnectionDialog
+        open={addOpen}
+        onClose={() => setAddOpen(false)}
+        knownProviders={knownProviders}
+        hasAntigravity={hasAntigravity}
+        onAddProvider={handleAddProvider}
+        onAddAntigravity={addAntigravity}
+        onAddCustomHarness={addCustomHarness}
+      />
     </div>
   );
 }
-

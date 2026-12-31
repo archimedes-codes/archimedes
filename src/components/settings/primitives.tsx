@@ -4,6 +4,7 @@ import type { LucideIcon } from "lucide-react";
 import { cn } from "@/components/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { useSettingsHighlight } from "./SettingsLayout";
 
 /**
  * A settings section card: a rounded-xl card hosting rows (the ZCode
@@ -50,15 +51,26 @@ export function SettingsRow({
   control,
   detail,
   controlLayout = "default",
+  settingId,
 }: {
   label: ReactNode;
   description?: ReactNode;
   control: ReactNode;
   detail?: ReactNode;
   controlLayout?: "default" | "wide";
+  /** Optional stable search-jump target id (scrolls & briefly highlights on jump). */
+  settingId?: string;
 }): ReactElement {
+  const { ref, highlighted } = useSettingsHighlight<HTMLDivElement>(settingId);
   return (
-    <div className="border-t border-border px-5 py-3.5 first:border-t-0">
+    <div
+      ref={ref}
+      data-setting-id={settingId}
+      className={cn(
+        "border-t border-border px-5 py-3.5 first:border-t-0",
+        highlighted && "settings-focus-highlight",
+      )}
+    >
       <div
         className={cn(
           "grid items-center gap-4",
@@ -119,14 +131,20 @@ export function SettingsRow({
 export function SettingsDataRow({
   children,
   className,
+  settingId,
 }: {
   children: ReactNode;
   className?: string;
+  settingId?: string;
 }): ReactElement {
+  const { ref, highlighted } = useSettingsHighlight<HTMLDivElement>(settingId);
   return (
     <div
+      ref={ref}
+      data-setting-id={settingId}
       className={cn(
         "border-t border-border px-4 py-3 first:border-t-0",
+        highlighted && "settings-focus-highlight",
         className,
       )}
     >

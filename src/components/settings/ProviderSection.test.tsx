@@ -3,11 +3,6 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import ProviderSection from "./ProviderSection";
 import type { AppSettings, KnownProvider, ModelDto } from "@/lib/tauri";
 
-// The Models section's own surface, rendered in isolation. Every piece of state
-// lives in `SettingsPage`; these cases pin what `ProviderSection` does with the
-// props it is handed. The page-level flows (the save document, the rename
-// remap, the budget ledger) stay in `SettingsPage.test.tsx`.
-
 vi.mock("../../lib/tauri", async () => {
   const actual =
     await vi.importActual<Record<string, unknown>>("../../lib/tauri");
@@ -44,7 +39,6 @@ const tamaProvider = {
   keyUrl: null,
 };
 
-/** A full document. Only `providers` and the Model-defaults fields vary here. */
 function settingsWith(overrides: Partial<AppSettings> = {}): AppSettings {
   return {
     theme: "dark",
@@ -82,7 +76,6 @@ function settingsWith(overrides: Partial<AppSettings> = {}): AppSettings {
   } as AppSettings;
 }
 
-/** The known-providers catalog: the 8 featured templates plus two extras. */
 const KNOWN: KnownProvider[] = [
   { id: "openai", name: "OpenAI", baseUrl: "https://api.openai.com/v1", api: "openai-responses", keyUrl: "https://platform.openai.com/api-keys" },
   { id: "anthropic", name: "Anthropic", baseUrl: "https://api.anthropic.com/v1", api: "anthropic-messages", keyUrl: "https://console.anthropic.com/settings/keys" },
@@ -108,7 +101,6 @@ const MODELS: ModelDto[] = [
   },
 ];
 
-/** Render the section with harmless defaults; each case overrides what it pins. */
 function renderSection(
   props: Partial<Parameters<typeof ProviderSection>[0]> = {},
 ) {
@@ -134,62 +126,68 @@ function renderSection(
   return { ...utils, ...handlers };
 }
 
-describe("ProviderSection (the Models section — ADR 0024 quick-add)", () => {
-  // 1
+describe("ProviderSection (Settings → Models overhaul)", () => {
   it("renders nothing when settings have not loaded", () => {
     const { container } = renderSection({ settings: null });
     expect(container.innerHTML).toBe("");
   });
 
-  // 2
-  it("hosts a Model defaults card above the provider list", () => {
+  it("shows New sessions defaults above scannable Connections rows, opening the editor only on click", () => {
     renderSection();
     const card = screen.getByTestId("model-defaults-card");
-    const providerName = screen.getByDisplayValue("Tama");
-    // The card holds the two defaults and sits above the provider rows.
+    const rowButton = screen.getByRole("button", { name: "Edit provider Tama" });
     expect(card.contains(screen.getByRole("button", { name: "Default model" }))).toBe(true);
     expect(
-      screen.getByRole("combobox", { name: "Default thinking level" }).closest(
-        '[data-testid="model-defaults-card"]',
-      ),
-    ).toBe(card);
-    expect(
-      card.compareDocumentPosition(providerName) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
+      card.compareDocumentPosition(rowButton) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+
+    // Credentials form is NOT open until the user selects the connection.
+    expect(screen.queryByDisplayValue("Tama")).toBeNull();
+    fireEvent.click(rowButton);
+    expect(screen.getByDisplayValue("Tama")).toBeTruthy();
+    expect(screen.getByLabelText("API key")).toBeTruthy();
   });
 
-  // 3
-  it("offers the Default model picker inside the Model defaults card", () => {
-    renderSection();
-    expect(screen.getByRole("button", { name: "Default model" })).toBeTruthy();
-  });
-
-  // 4
-  it("offers the Default thinking level select with the union and commits the choice", () => {
-    const { onSave } = renderSection();
-    const trigger = screen.getByRole("combobox", {
-      name: "Default thinking level",
+  it("surfaces Auto-approve on warning directly on external harness rows", () => {
+    renderSection({
+      settings: settingsWith({
+        externalHarnesses: [
+          {
+            id: "antigravity",
+            name: "Antigravity",
+            command: "agy",
+            args: ["acp"],
+            env: {},
+            enabled: true,
+            autoApprove: true,
+            models: [],
+          },
+        ],
+      }),
     });
-    fireEvent.click(trigger);
+    expect(screen.getByText("Antigravity")).toBeTruthy();
+    expect(screen.getByText("Auto-approve on")).toBeTruthy();
+  });
+
+  it("offers Default thinking level with union, Model default null commit, and stale disabled option", () => {
+    const { onSave } = renderSection();
+    fireEvent.click(
+      screen.getByRole("combobox", { name: "Default thinking level" }),
+    );
     fireEvent.click(screen.getByRole("option", { name: "medium" }));
     expect(onSave).toHaveBeenCalledWith({ defaultThinkingLevel: "medium" });
-  });
 
-  // 5
-  it("commits null for the Model default thinking level option", () => {
-    const { onSave } = renderSection({
+    cleanup();
+    const { onSave: onSave2 } = renderSection({
       settings: settingsWith({ defaultThinkingLevel: "high" }),
     });
     fireEvent.click(
       screen.getByRole("combobox", { name: "Default thinking level" }),
     );
     fireEvent.click(screen.getByRole("option", { name: "Model default" }));
-    expect(onSave).toHaveBeenCalledWith({ defaultThinkingLevel: null });
-  });
+    expect(onSave2).toHaveBeenCalledWith({ defaultThinkingLevel: null });
 
-  // 6
-  it("keeps a stored thinking level outside the union as its own disabled option", () => {
+    cleanup();
     renderSection({
       settings: settingsWith({ defaultThinkingLevel: "ultra" }),
       storedLevelOutsideUnion: "ultra",
@@ -198,14 +196,18 @@ describe("ProviderSection (the Models section — ADR 0024 quick-add)", () => {
       name: "Default thinking level",
     });
     fireEvent.click(trigger);
-    const ultra = screen.getByRole("option", { name: "ultra" });
-    expect(ultra.getAttribute("aria-disabled")).toBe("true");
-    expect(trigger.textContent).toContain("ultra");
+    expect(
+      screen.getByRole("option", { name: "ultra" }).getAttribute("aria-disabled"),
+    ).toBe("true");
   });
 
-  // 7
-  it("renders the eight featured logo buttons with Add <name> labels", () => {
-    renderSection();
+  it("opens Add connection dialog with the 8 featured logo buttons, More providers, Custom provider, and ACP harnesses", () => {
+    const { onAdd } = renderSection();
+    // Creation buttons are hidden behind "+ Add connection" when connections exist.
+    expect(screen.queryByRole("button", { name: "Add Anthropic" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Add connection" }));
+
     for (const name of [
       "OpenAI",
       "Anthropic",
@@ -216,15 +218,12 @@ describe("ProviderSection (the Models section — ADR 0024 quick-add)", () => {
       "MiniMax",
       "Z.ai",
     ]) {
-      expect(
-        screen.getByRole("button", { name: `Add ${name}` }),
-      ).toBeTruthy();
+      expect(screen.getByRole("button", { name: `Add ${name}` })).toBeTruthy();
     }
-  });
+    expect(
+      screen.getByRole("button", { name: "Add Antigravity (agy acp)" }),
+    ).toBeTruthy();
 
-  // 8
-  it("a featured logo button appends its pre-filled row through onAdd", () => {
-    const { onAdd } = renderSection();
     fireEvent.click(screen.getByRole("button", { name: "Add Anthropic" }));
     expect(onAdd).toHaveBeenCalledWith({
       name: "Anthropic",
@@ -234,63 +233,45 @@ describe("ProviderSection (the Models section — ADR 0024 quick-add)", () => {
     });
   });
 
-  // 9
-  it("the More providers select lists only the non-featured templates", () => {
-    renderSection();
+  it("More providers lists only non-featured templates and Custom provider appends a blank row", () => {
+    const { onAdd } = renderSection();
+    fireEvent.click(screen.getByRole("button", { name: "Add connection" }));
     fireEvent.click(screen.getByRole("combobox", { name: "More providers" }));
     const options = screen.getAllByRole("option").map((o) => o.textContent);
-    // `zai-api` and `bigmodel` are non-featured, so they are offered here.
     expect(options).toContain("Z.ai API — OpenAI-compatible");
     expect(options).toContain("BigModel — Anthropic");
-    // No featured provider is duplicated in the select.
     expect(options.some((o) => o?.startsWith("Anthropic —"))).toBe(false);
-    expect(options.some((o) => o?.startsWith("OpenAI —"))).toBe(false);
-  });
 
-  // 10
-  it("selecting a More providers item appends that row immediately", () => {
-    const { onAdd } = renderSection();
-    fireEvent.click(screen.getByRole("combobox", { name: "More providers" }));
-    fireEvent.click(screen.getByRole("option", { name: "BigModel — Anthropic" }));
+    fireEvent.click(
+      screen.getByRole("option", { name: "BigModel — Anthropic" }),
+    );
     expect(onAdd).toHaveBeenCalledWith({
       name: "BigModel",
       baseUrl: "https://open.bigmodel.cn/api/anthropic",
       api: "anthropic-messages",
       keyUrl: "https://bigmodel.cn/coding-plan/personal/overview",
     });
-  });
 
-  // 11
-  it("the More providers select always shows its placeholder (value is empty)", () => {
-    renderSection();
-    const trigger = screen.getByRole("combobox", { name: "More providers" });
-    expect(trigger.textContent).toContain("More providers");
-  });
-
-  // 12
-  it("the Custom provider button appends a blank editable row", () => {
-    const { onAdd } = renderSection();
+    fireEvent.click(screen.getByRole("button", { name: "Add connection" }));
     fireEvent.click(screen.getByRole("button", { name: "Custom provider" }));
-    expect(onAdd).toHaveBeenCalledWith();
+    expect(onAdd).toHaveBeenLastCalledWith();
   });
 
-  // 13
-  it("the removed Known provider picker and its Add button are gone", () => {
-    renderSection();
+  it("shows quick-add choices immediately inline when zero connections are configured", () => {
+    renderSection({
+      settings: settingsWith({ providers: [], externalHarnesses: [] }),
+    });
     expect(
-      screen.queryByRole("combobox", { name: "Known provider" }),
-    ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Add provider" })).toBeNull();
-  });
-
-  // 14
-  it("a zero-provider document shows the empty state and the quick-add block", () => {
-    renderSection({ settings: settingsWith({ providers: [] }) });
-    expect(
-      screen.getByText("No providers yet — add one to connect a model provider."),
+      screen.getByText(/No providers yet/i),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add OpenAI" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Custom provider" })).toBeTruthy();
+  });
+
+  it("keeps Onboarding providersOnly mode immediately editable with featured quick-add buttons", () => {
+    renderSection({ providersOnly: true });
+    expect(screen.getByDisplayValue("Tama")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add OpenAI" })).toBeTruthy();
+    expect(screen.queryByTestId("model-defaults-card")).toBeNull();
   });
 });

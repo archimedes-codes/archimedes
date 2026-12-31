@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
-import GeneralSection from "./GeneralSection";
+import StartupSection from "./StartupSection";
 import type { AppSettings } from "@/lib/tauri";
 import { makeSettings } from "@/test/fixtures/settings";
 
@@ -11,12 +11,9 @@ const renderSection = (
 ) => {
   const onSave = vi.fn();
   render(
-    <GeneralSection
+    <StartupSection
       settings={makeSettings(settings)}
-      models={[]}
-      tools={[]}
       onSave={onSave}
-      onToggleTool={vi.fn()}
       platform={platform}
     />,
   );
