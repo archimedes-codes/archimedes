@@ -78,12 +78,11 @@ use crate::lever::vault_keyring::{self, OsVaultKeyring, VaultKeyring};
 /// log that rendered it.
 ///
 #[derive(Clone, Copy, Default)]
-struct OwnerState {
-    generation: u64,
-    /// True after an explicit Lock or re-pair cleanup until unlock/enrol writes a key.
-    /// This closes the window where a restore starts after Lock invalidated the old
-    /// generation but before the keyring deletion has finished.
-    restore_blocked: bool,
+pub(super) struct OwnerState {
+    pub(super) generation: u64,
+    /// True after Lock/re-pair cleanup until an explicit operation replaces the
+    /// tombstone. Restores are refused while this is set.
+    pub(super) restore_blocked: bool,
 }
 
 /// A PROCESS RESTART LOSES EVERY KEY AND THE PANEL ASKS FOR THE PASSWORD AGAIN. That is
@@ -93,10 +92,11 @@ struct OwnerState {
 #[derive(Default)]
 pub struct VaultKeyStore {
     keys: Mutex<HashMap<String, [u8; VAULT_KEY_SIZE]>>,
-    /// One generation per owner. A keyring restore captures this value before its
-    /// blocking load and must still hold it when it inserts; Lock, re-pair cleanup and
-    /// ordinary key writes advance it so no stale restore can resurrect cleared memory.
+    /// One generation per owner. Explicit operations capture it before blocking work;
+    /// cleanup advances it so stale operations and restores cannot write afterward.
     states: Mutex<HashMap<String, OwnerState>>,
+    /// Per-owner gates serialize token capture, cleanup, and final operation commits.
+    operations: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 /// ⚠ **HAND-WRITTEN, AND A `#[derive(Debug)]` HERE WOULD BE A LEAK.** A derived
@@ -117,6 +117,24 @@ impl VaultKeyStore {
     /// An empty store.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Advance an owner's generation and set its restore tombstone in one critical section.
+    pub(super) fn advance_owner(
+        states: &mut HashMap<String, OwnerState>,
+        user_id: &str,
+        blocked: bool,
+    ) {
+        states
+            .entry(user_id.to_string())
+            .and_modify(|state| {
+                state.generation = state.generation.wrapping_add(1);
+                state.restore_blocked = blocked;
+            })
+            .or_insert(OwnerState {
+                generation: 1,
+                restore_blocked: blocked,
+            });
     }
 
     /// ⚠ **PUT THE KEY THIS COMMAND JUST SEALED, under the user it sealed it for.**
@@ -145,17 +163,69 @@ impl VaultKeyStore {
         // it. Hold the state guard through the key write so a restore cannot observe the
         // new generation and insert before this newer key is visible.
         let mut states = self.states_locked();
-        states
-            .entry(user_id.to_string())
-            .and_modify(|state| {
-                state.generation = state.generation.wrapping_add(1);
-                state.restore_blocked = false;
-            })
-            .or_insert(OwnerState {
-                generation: 1,
-                restore_blocked: false,
-            });
+        Self::advance_owner(&mut states, user_id, false);
         self.keys_locked().insert(user_id.to_string(), key);
+    }
+
+    /// Capture an explicit unlock/enrolment operation's token before blocking work.
+    /// Returns `None` if Lock/re-pair cleanup is currently holding the owner gate. A
+    /// token captured before cleanup is stale; one captured afterward is fresh.
+    pub fn operation_token(&self, user_id: &str) -> Option<u64> {
+        let gate = self.operation_gate(user_id);
+        let _guard = gate.try_lock().ok()?;
+        Some(
+            self.states_locked()
+                .entry(user_id.to_string())
+                .or_default()
+                .generation,
+        )
+    }
+
+    /// Return the per-owner gate used by token capture, cleanup, and operation commits.
+    pub(super) fn operation_gate(&self, user_id: &str) -> Arc<Mutex<()>> {
+        self.operations
+            .lock()
+            .expect("vault key operation gate mutex poisoned")
+            .entry(user_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    /// Commit an unlock/enrolment key and, when requested, its keyring entry as one
+    /// owner-state critical section. The generation is checked only after acquiring the
+    /// same gate Lock uses for its complete cleanup.
+    pub fn commit_operation(
+        &self,
+        user_id: &str,
+        key: [u8; VAULT_KEY_SIZE],
+        generation: u64,
+        credential: &store::LeverCredential,
+        remember: bool,
+    ) -> bool {
+        let gate = self.operation_gate(user_id);
+        let _guard = gate
+            .lock()
+            .expect("vault key owner operation gate poisoned");
+        let mut states = self.states_locked();
+        let state = states.get(user_id);
+        if state.is_some_and(|state| state.generation != generation)
+            || (state.is_none() && generation != 0)
+        {
+            return false;
+        }
+        if remember {
+            if let Some(kr) = keyring() {
+                if let Err(error) = vault_keyring::save_vault_key(kr.as_ref(), credential, &key) {
+                    debuglog::log(&format!(
+                        "lever: vault keyring save failed for owner {} — the in-memory key is retained: {}",
+                        credential.owner_hint, error
+                    ));
+                }
+            }
+        }
+        Self::advance_owner(&mut states, user_id, false);
+        self.keys_locked().insert(user_id.to_string(), key);
+        true
     }
 
     /// The generation and restore permission an in-flight restore captured.
@@ -166,19 +236,19 @@ impl VaultKeyStore {
         })
     }
 
-    /// Mark Lock/re-pair cleanup before any persistent deletion starts.
+    /// Invalidate restores and clear memory while holding the same owner gate as
+    /// explicit operations. Lock and re-pair cleanup both use this method.
     pub fn block_restores(&self, user_id: &str) {
+        let gate = self.operation_gate(user_id);
+        let _guard = gate
+            .lock()
+            .expect("vault key owner operation gate poisoned");
+        self.block_restores_without_gate(user_id);
+    }
+
+    pub(super) fn block_restores_without_gate(&self, user_id: &str) {
         let mut states = self.states_locked();
-        states
-            .entry(user_id.to_string())
-            .and_modify(|state| {
-                state.generation = state.generation.wrapping_add(1);
-                state.restore_blocked = true;
-            })
-            .or_insert(OwnerState {
-                generation: 1,
-                restore_blocked: true,
-            });
+        Self::advance_owner(&mut states, user_id, true);
         self.keys_locked().remove(user_id);
     }
 
@@ -319,14 +389,16 @@ impl VaultKeyStore {
     /// ⚠ AND THIS IS A PRIVATE HELPER, not a second panic site: the rationale this repo's
     /// rule asks for lives HERE, once, and the message carries it so the sentence a
     /// supporter reads names the resource rather than just "poisoned".
-    fn states_locked(&self) -> std::sync::MutexGuard<'_, HashMap<String, OwnerState>> {
+    pub(super) fn states_locked(&self) -> std::sync::MutexGuard<'_, HashMap<String, OwnerState>> {
         self.states.lock().expect(
             "vault key generation mutex poisoned — a restore may have observed a stale \
              owner generation, so the generation state is refused rather than guessed",
         )
     }
 
-    fn keys_locked(&self) -> std::sync::MutexGuard<'_, HashMap<String, [u8; VAULT_KEY_SIZE]>> {
+    pub(super) fn keys_locked(
+        &self,
+    ) -> std::sync::MutexGuard<'_, HashMap<String, [u8; VAULT_KEY_SIZE]>> {
         self.keys.lock().expect(
             "vault key store mutex poisoned — the map holds this process's ONLY readable copy \
              of the vault key (the sealed row on lever's server is the only other one), and a \
@@ -378,8 +450,8 @@ type SharedVaultKeyStore = Arc<VaultKeyStore>;
 /// the length of one insert or read.
 static VAULT_KEYS: OnceLock<SharedVaultKeyStore> = OnceLock::new();
 
-/// THE store this process holds its keys in, installing an empty one on first call.
-fn vault_keys() -> SharedVaultKeyStore {
+/// The store this process holds its keys in, installing an empty one on first call.
+pub(super) fn vault_keys() -> SharedVaultKeyStore {
     VAULT_KEYS
         .get_or_init(|| Arc::new(VaultKeyStore::new()))
         .clone()
@@ -412,7 +484,7 @@ pub fn set_keyring(keyring: Arc<dyn VaultKeyring>) {
 
 /// The installed keyring, if one is installed. `None` means the feature is
 /// disabled (no keyring was wired at setup).
-fn keyring() -> Option<Arc<dyn VaultKeyring>> {
+pub(super) fn keyring() -> Option<Arc<dyn VaultKeyring>> {
     KEYRING.lock().ok().and_then(|slot| slot.clone())
 }
 
@@ -616,73 +688,15 @@ pub struct LeverLockResult {
     pub status: String,
 }
 
-/// Lock the vault for `owner_hint`: attempt to clear memory, disable
-/// `remember_vault_key`, and delete the OS keyring entry. The returned flags describe
-/// which parts succeeded; a failed keyring deletion or settings write does not make
-/// the outcome claim that persistent state was removed.
-///
-/// ⚠ **PRODUCTION FORGET IS DELIBERATE.** [`VaultKeyStore::forget`] is
-/// `#[cfg(test)]` because production never clears a key — dropping the only
-/// readable copy is a data-loss risk. This command is the explicit, user-initiated
-/// exception: the person asked to lock, and the keyring entry is deleted so a
-/// restart cannot resurrect it when deletion succeeds. The poison rule is preserved:
-/// a poisoned store lock panics here exactly as it does on `put`/`get`.
-///
-/// `config_dir` is the settings document's directory — used only to disable
-/// `rememberVaultKey`. The keyring delete uses the credential loaded from
-/// `credential_dir`.
+/// Lock the vault for `credential`: clear memory, disable `remember_vault_key`, and
+/// delete that same credential's OS keyring entry. The credential is loaded once by the
+/// caller and passed here so a re-pair between the caller's read and this function can
+/// never delete a different owner's keyring identity.
 pub fn lock_vault_key(
     config_dir: &std::path::Path,
-    credential_dir: &std::path::Path,
-    owner_hint: &str,
+    credential: &store::LeverCredential,
 ) -> Result<LeverLockResult, String> {
-    // Invalidate restores and clear memory BEFORE deleting the persistent entry. A
-    // restore that began after this point is refused; one already blocked in its load
-    // fails the generation revalidation when it returns.
-    vault_keys().block_restores(owner_hint);
-    // Attempt deletion first, but never let its failure prevent the local lock.
-    let mut keyring_removed = false;
-    if let Some(kr) = keyring() {
-        let credential = store::load(&store::credential_path_in(credential_dir));
-        if let Some(credential) = credential {
-            keyring_removed = true;
-            if let Err(error) = vault_keyring::delete_vault_key(kr.as_ref(), &credential) {
-                keyring_removed = false;
-                debuglog::log(&format!(
-                    "lever: vault keyring delete failed for owner {} — persistent keyring \
-                     material may remain: {}",
-                    owner_hint, error
-                ));
-            }
-        }
-    }
-    // The local lock was unconditional above: block_restores cleared memory while
-    // holding the same state lock used by restore insertion. Do not advance the
-    // generation a second time here.
-    let preference_disabled = crate::config::load_mutate_write(config_dir, |settings| {
-        settings.lever.remember_vault_key = false;
-    })
-    .is_ok();
-    let status = if !preference_disabled {
-        "vault locked in memory; rememberVaultKey could not be disabled and the OS keyring \
-         entry may remain"
-            .to_string()
-    } else if keyring_removed {
-        "vault locked; memory cleared and rememberVaultKey disabled".to_string()
-    } else {
-        "vault locked in memory and rememberVaultKey disabled; the OS keyring entry may remain"
-            .to_string()
-    };
-    debuglog::log(&format!(
-        "lever: vault locked for owner {} — memory cleared, rememberDisabled={preference_disabled}, \
-         keyringRemoved={keyring_removed}",
-        owner_hint
-    ));
-    Ok(LeverLockResult {
-        keyring_removed,
-        remember_disabled: preference_disabled,
-        status,
-    })
+    crate::commands::lever::unlock::lock_vault_key(config_dir, credential)
 }
 
 /// ⚠ **THE SEAM TASK 5 READS.** The vault key this process holds for `user_id`, or
@@ -713,6 +727,23 @@ pub fn forget_vault_key_for_pairing(user_id: &str) {
 /// persisting it to disk.
 pub fn put_vault_key(user_id: &str, key: [u8; VAULT_KEY_SIZE]) {
     vault_keys().put(user_id, key);
+}
+
+/// Capture the generation for an explicit unlock/enrolment before its blocking work.
+pub fn operation_token(user_id: &str) -> Option<u64> {
+    vault_keys().operation_token(user_id)
+}
+
+/// Commit an explicit unlock/enrolment only if its pre-work generation is still current.
+/// The memory write and optional keyring save share the owner-state lock with Lock.
+pub fn commit_vault_key_operation(
+    user_id: &str,
+    key: [u8; VAULT_KEY_SIZE],
+    generation: u64,
+    credential: &store::LeverCredential,
+    remember: bool,
+) -> bool {
+    vault_keys().commit_operation(user_id, key, generation, credential, remember)
 }
 
 /// Install a store as THE session store, and hand back the one that WON.
@@ -1267,14 +1298,21 @@ pub fn enrol_with_vaulter_in_dirs(
 
     // (2) THE CREDENTIAL AND ITS OWNER.
     let credential = require_credential(credential_dir)?;
+    // Capture this explicit operation before any blocking network/KDF work. A token
+    // captured before Lock is rejected at commit; one captured after Lock can establish
+    // a new explicit state.
+    let generation = operation_token(&credential.owner_hint).ok_or_else(|| {
+        LeverEnrolError::Unreachable(
+            "the vault was locked while this enrolment was starting; try again".into(),
+        )
+    })?;
+    let remember = remember_vault_key(config_dir);
 
     // (3)-(6) THE TWO ROUTES AND THE SEAL, through whatever seam is installed. ⚠ THE
     // CREDENTIAL READ IN STEP (2) IS THREADED THROUGH AND NOT RE-READ PER ROUTE, so the
     // seal's AAD and the PUT's token can never name two different accounts — see
-    // `seal_and_store_wrap`'s doc. ⚠ AND THE KEY'S JOURNEY IS INSIDE THE MATCH AT
-    // (6b)-(7), not after it: the unknown-outcome arm must answer BEFORE the store
-    // write, because the key was retained under its owner inside
-    // `seal_and_store_wrap` already.
+    // `seal_and_store_wrap`'s doc. The key is returned to this caller for one guarded
+    // commit on both success and unknown-outcome retention.
     let Some(vaulter) = installed else {
         debuglog::log(
             "lever: enrolment REFUSED — no vaulter is registered (this build's setup() did \
@@ -1283,33 +1321,41 @@ pub fn enrol_with_vaulter_in_dirs(
         return Err(LeverEnrolError::NotPaired);
     };
 
-    // (6b)-(7) ⚠ THE KEY LEAVES HERE on the success arm, and the UNKNOWN-OUTCOME arm
-    // answers BEFORE the store write — see `lever_enrol`'s doc for why the success
-    // line is the whole reason this file exists, and `seal_and_store_wrap`'s doc for
-    // why the retained key is ALREADY IN THE STORE on the unknown arm (so the store
-    // write below would be a no-op replace at best, and the panel branches on
-    // `lever_enrol_write_unknown` to offer "finish enrolment" instead of the retry's
-    // unanswerable `lever_already_enrolled`).
+    // (6b)-(7) THE KEY GOES THROUGH ONE GUARDED COMMIT on both success and unknown-outcome
+    // retention. A Lock that completed after the operation token was captured rejects the
+    // commit before either memory or keyring is written.
     //
     // ⚠ THE FULL FIX — an idempotent create or a server-side reconcile against the
     // exact wrap — needs a lever capability this client cannot get alone and is NOT
     // done here; the retain + distinct kind IS the client half.
     match seal_and_store_wrap(vaulter.as_ref(), credential_dir, &credential, password) {
-        Ok((mut outcome, vault_key, _key_retained)) => {
-            // (7) Under the user id the wrap was sealed under, so Task 5's reader
-            // finds it by the same key `lever_sync_now` is keyed on.
-            vault_keys().put(&credential.owner_hint, vault_key);
+        Ok((mut outcome, vault_key, key_retained)) => {
+            let committed = commit_vault_key_operation(
+                &credential.owner_hint,
+                vault_key,
+                generation,
+                &credential,
+                remember,
+            );
+            if key_retained {
+                return Err(LeverEnrolError::WriteUnknownOutcome(
+                    if committed {
+                        "the write's outcome is unknown; the fresh vault key is retained for this \
+                         session — finish enrolment by retrying"
+                    } else {
+                        "the write's outcome is unknown, but the vault was locked or enrolled again \
+                         while this enrolment was in flight; no key was retained — retry enrolment"
+                    }
+                    .into(),
+                ));
+            }
+            if !committed {
+                return Err(LeverEnrolError::Unreachable(
+                    "the vault was locked or enrolled again while this enrolment was in flight; try again"
+                        .into(),
+                ));
+            }
             outcome.key_held_in_session = vault_keys().get(&credential.owner_hint).is_some();
-
-            // (7b) IF `rememberVaultKey` IS ENABLED, SAVE THE KEY TO THE OS KEYRING.
-            // A keyring write failure is logged and never raised — the in-memory
-            // key is the source of truth for this process.
-            //
-            // Read the preference from the injected settings directory. The file is
-            // read without creating defaults: enrolment must not write a real user's
-            // settings document merely to decide whether to save the key.
-            let remember = remember_vault_key(config_dir);
-            save_keyring_if_remembered(remember, &credential, &vault_key);
 
             // THE ONE LINE THIS COMMAND WRITES ABOUT THE OUTCOME. It carries the OWNER
             // (identity — `auth.Device.UserID`'s own doc says it is safe to log) and
@@ -1322,22 +1368,7 @@ pub fn enrol_with_vaulter_in_dirs(
             ));
             Ok(outcome)
         }
-        Err(LeverEnrolError::WriteUnknownOutcome(_)) => {
-            // The key was RETAINED under its owner inside `seal_and_store_wrap`
-            // before this error was built; nothing here drops it. The log line naming
-            // the unknown outcome was written there.
-            Err(LeverEnrolError::WriteUnknownOutcome(
-                "the write's outcome is unknown; the fresh vault key is retained for this \
-                 session — finish enrolment by retrying"
-                    .into(),
-            ))
-        }
-        Err(error) => {
-            // A definitive refusal (or any earlier step's failure): the wrap was not
-            // stored (or never attempted), so no key was minted-and-orphaned and the
-            // error travels as-is.
-            Err(error)
-        }
+        Err(error) => Err(error),
     }
 }
 
@@ -1346,7 +1377,8 @@ pub fn enrol_with_vaulter_in_dirs(
 ///
 /// Returns the outcome AND the key rather than writing the store itself, so a reader
 /// of [`enrol_with_vaulter`] can see exactly ONE place the key leaves — and so a test
-/// can assert the store write happened by reading the key back out of it.
+/// can assert the store write happened by reading the key back out of it. The boolean is
+/// true when the write's outcome is unknown and the caller must retain the key.
 ///
 /// ⚠ **THE CREDENTIAL IS AN ARGUMENT AND BOTH ROUTES RUN AGAINST IT, and the reason is
 /// the wrong-account wrap: the seal's AAD is built from `credential.owner_hint`, so if
@@ -1357,12 +1389,10 @@ pub fn enrol_with_vaulter_in_dirs(
 /// read ONCE (step (2), in the caller) and threaded through here; before the PUT, the
 /// disk is re-read and a DIFFERENT credential is a REFUSAL rather than a proceed.**
 ///
-/// ⚠ **THE KEY LEAVES HERE TOO, but not unconditionally.** An `Ok` arm and a
-/// DEFINITIVE write refusal answer the key normally; a write whose outcome is UNKNOWN
-/// (`WriteUnknownOutcome` — a transport failure the server may have committed past)
-/// answers the key ALREADY STORED under its owner, so the caller's single store write
-/// is a no-op replace and the panel can offer "finish enrolment". See
-/// [`enrol_with_vaulter`] step (7).
+/// ⚠ **THE KEY LEAVES HERE TOO, but not unconditionally.** An `Ok` arm answers the key
+/// normally; a write whose outcome is UNKNOWN returns the same key with the retention
+/// marker, and the caller performs the guarded commit before answering
+/// `lever_enrol_write_unknown`.
 fn seal_and_store_wrap(
     vaulter: &dyn Vaulter,
     credential_dir: &std::path::Path,
@@ -1455,19 +1485,22 @@ fn seal_and_store_wrap(
         if is_definitive_write_refusal(&error) {
             return Err(error);
         }
-        // RETAIN: the key goes into the session store HERE, under the owner it was
-        // sealed for, so the caller's single step-(7) write is a no-op replace and
-        // the key survives the refusal. A pending key under this owner can only be
-        // THIS enrolment's — the row was a miss when the body read it, and a key
-        // already in the store under an owner means a wrap was already landed for
-        // that owner, which step (3b) would have refused.
-        vault_keys().put(&credential.owner_hint, vault_key);
+        // The caller performs the guarded retention commit. Returning the key with an
+        // unknown-outcome marker keeps memory and the optional keyring save serialized
+        // with Lock instead of writing here before the generation can be checked.
         debuglog::log(
             "lever: enrolment — the write's outcome is UNKNOWN (the server may have committed \
-             the wrap), so the fresh vault key is RETAINED in this session under its owner and \
-             the refusal names the unknown rather than dropping a key no route can re-mint",
+             the wrap); returning the fresh vault key for one guarded retention commit",
         );
-        return Err(LeverEnrolError::WriteUnknownOutcome(error.to_string()));
+        return Ok((
+            LeverEnrolOutcome {
+                enrolled: false,
+                owner_hint: credential.owner_hint.clone(),
+                key_held_in_session: false,
+            },
+            vault_key,
+            true,
+        ));
     }
 
     Ok((

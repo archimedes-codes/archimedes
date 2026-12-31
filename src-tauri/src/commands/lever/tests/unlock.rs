@@ -3,7 +3,25 @@
 use std::sync::Arc;
 
 use base64::Engine as _;
-use wiremock::{MockServer, ResponseTemplate};
+use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+struct GatedResponse {
+    entered: std::sync::mpsc::Sender<()>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+    body: serde_json::Value,
+}
+
+impl Respond for GatedResponse {
+    fn respond(&self, _request: &Request) -> ResponseTemplate {
+        self.entered.send(()).expect("gated response entered");
+        self.release
+            .lock()
+            .expect("gated response lock")
+            .recv()
+            .expect("gated response released");
+        ResponseTemplate::new(200).set_body_json(self.body.clone())
+    }
+}
 
 use crate::commands::lever::enrol::{
     forget_vault_key, take_vault_key, with_keyring_async, with_keyring_slot_async,
@@ -98,6 +116,58 @@ impl VaultKeyring for DelayedKeyring {
     fn delete(&self, _account: &str) -> Result<(), VaultKeyringError> {
         Ok(())
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::await_holding_lock)]
+async fn lock_before_delayed_unlock_leaves_memory_and_keyring_empty() {
+    let owner = "usr_unlock_lock_before_delayed_commit";
+    let _keyring_guard = keyring_guard();
+    let _guard = key_slot_guard();
+    let server = MockServer::start().await;
+    let dir = fixture(&server, owner);
+    let config = dir.path().join("injected-config");
+    enable_remember(&config);
+    let key = crypto::new_vault_key().expect("vault key");
+    forget_vault_key(owner);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/v1/sync/vault/key"))
+        .respond_with(GatedResponse {
+            entered: entered_tx,
+            release: std::sync::Mutex::new(release_rx),
+            body: key_body(&key, owner),
+        })
+        .mount(&server)
+        .await;
+    let keyring = Arc::new(MemoryVaultKeyring::new());
+    crate::commands::lever::enrol::set_keyring(keyring.clone());
+    let credential = store::load(&store::credential_path_in(dir.path())).expect("credential");
+
+    let unlock_dir = dir.path().to_path_buf();
+    let unlock_config = config.clone();
+    let unlock = tokio::spawn(async move {
+        unlock_with_dir(&unlock_dir, &unlock_config, PASSWORD)
+            .await
+            .expect_err("the stale unlock is refused")
+    });
+    entered_rx.recv().expect("the unlock request started");
+    let lock_config = config.clone();
+    let lock_credential = credential.clone();
+    let lock = std::thread::spawn(move || {
+        crate::commands::lever::enrol::lock_vault_key(&lock_config, &lock_credential)
+            .expect("lock completes before delayed unlock")
+    });
+    lock.join().expect("lock thread finishes");
+    release_tx.send(()).expect("release the delayed unlock");
+    unlock.await.expect("unlock task finishes");
+    assert_eq!(take_vault_key(owner), None);
+    assert_eq!(
+        restore_vault_key(keyring.as_ref(), &credential).expect("keyring read"),
+        None
+    );
+    forget_vault_key(owner);
 }
 
 #[tokio::test]

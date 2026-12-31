@@ -11,13 +11,18 @@ use std::sync::Arc;
 use serde::Serialize;
 use url::Url;
 
-use crate::commands::lever::enrol::{save_keyring_if_remembered, take_vault_key};
-use crate::commands::lever::{put_vault_key, LeverConfigDir, LeverCredentialDir};
+use crate::agent::debuglog;
+use crate::commands::lever::enrol::{
+    commit_vault_key_operation, keyring, operation_token, take_vault_key, vault_keys,
+    LeverLockResult, VaultKeyStore,
+};
+use crate::commands::lever::{LeverConfigDir, LeverCredentialDir};
 use crate::lever::client::http::LeverClient;
 use crate::lever::client::types::{LeverError, VaultRead};
 use crate::lever::crypto::{VaultError, MIN_PASSWORD_RUNES};
 use crate::lever::store::{self, LeverCredential};
 use crate::lever::sync::{seal, SUPPORTED_KDF_VERSION};
+use crate::lever::vault_keyring::{self, VaultKeyring};
 
 /// The persisted pairing and session-key state shown in Settings → Sync.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -35,6 +40,84 @@ pub struct LeverStatus {
 #[serde(rename_all = "camelCase")]
 pub struct LeverUnlockOutcome {
     pub unlocked: bool,
+}
+
+impl VaultKeyStore {
+    /// Atomically Lock one owner: invalidate restores, clear memory, delete the supplied
+    /// credential's keyring entry, disable the preference, and advance the generation.
+    /// Holding the owner gate through all of this excludes operation commits; a token
+    /// captured before Lock is stale, while one captured afterward may establish a new
+    /// explicit unlock/enrolment state.
+    pub fn lock(
+        &self,
+        user_id: &str,
+        credential: &store::LeverCredential,
+        keyring: Option<Arc<dyn VaultKeyring>>,
+        cleanup: impl FnOnce() -> bool,
+    ) -> Result<LeverLockResult, String> {
+        if user_id != credential.owner_hint {
+            return Err("lever_lock: the owner and credential owner must match".into());
+        }
+        let gate = self.operation_gate(user_id);
+        let _guard = gate
+            .lock()
+            .expect("vault key owner operation gate poisoned");
+        let mut states = self.states_locked();
+        Self::advance_owner(&mut states, user_id, true);
+        self.keys_locked().remove(user_id);
+
+        let mut keyring_removed = false;
+        if let Some(kr) = keyring {
+            keyring_removed = true;
+            if let Err(error) = vault_keyring::delete_vault_key(kr.as_ref(), credential) {
+                keyring_removed = false;
+                debuglog::log(&format!(
+                    "lever: vault keyring delete failed for owner {} — persistent keyring \
+                     material may remain: {}",
+                    user_id, error
+                ));
+            }
+        }
+        let preference_disabled = cleanup();
+        let status = match (preference_disabled, keyring_removed) {
+            (true, true) => "vault locked; memory cleared and rememberVaultKey disabled".to_string(),
+            (true, false) => {
+                "vault locked in memory and rememberVaultKey disabled; the OS keyring entry may remain"
+                    .to_string()
+            }
+            (false, true) => {
+                "vault locked in memory and the OS keyring entry removed; rememberVaultKey could not be disabled"
+                    .to_string()
+            }
+            (false, false) => {
+                "vault locked in memory; rememberVaultKey could not be disabled and the OS keyring entry may remain"
+                    .to_string()
+            }
+        };
+        Ok(LeverLockResult {
+            keyring_removed,
+            remember_disabled: preference_disabled,
+            status,
+        })
+    }
+}
+
+pub fn lock_vault_key(
+    config_dir: &Path,
+    credential: &LeverCredential,
+) -> Result<LeverLockResult, String> {
+    let owner = &credential.owner_hint;
+    let result = vault_keys().lock(owner, credential, keyring(), || {
+        crate::config::load_mutate_write(config_dir, |settings| {
+            settings.lever.remember_vault_key = false;
+        })
+        .is_ok()
+    })?;
+    debuglog::log(&format!(
+        "lever: vault locked for owner {} — memory cleared, rememberDisabled={}, keyringRemoved={}",
+        owner, result.remember_disabled, result.keyring_removed
+    ));
+    Ok(result)
 }
 
 /// The result of a lock attempt. No key material is returned.
@@ -167,11 +250,7 @@ pub(crate) fn lock_with_dirs_blocking(
     if !crate::commands::lever::has_owner(&credential.owner_hint) {
         return Err("lever_lock: this device has no owner, so it cannot lock (re-pair it)".into());
     }
-    let result = crate::commands::lever::enrol::lock_vault_key(
-        config_dir,
-        credential_dir,
-        &credential.owner_hint,
-    )?;
+    let result = crate::commands::lever::enrol::lock_vault_key(config_dir, &credential)?;
     Ok(LeverLockOutcome {
         locked: true,
         keyring_removed: result.keyring_removed,
@@ -225,6 +304,16 @@ pub(crate) async fn unlock_with_dir(
         return Err(LeverUnlockError::Ownerless);
     }
 
+    let owner = credential.owner_hint.clone();
+    // Capture the operation before the network request and blocking KDF work. Lock may
+    // complete while either is in flight; the final commit then rejects this token.
+    let generation = operation_token(&owner).ok_or_else(|| {
+        LeverUnlockError::Unreachable(
+            "the vault was locked while this unlock was starting; try again".into(),
+        )
+    })?;
+    let remember = crate::commands::lever::enrol::remember_vault_key(config_dir);
+
     let client = client_for(&credential)?;
     let read = client.get_vault_key().await.map_err(map_remote)?;
     if !read.has_vault_key || read.wrapped_key.is_none() {
@@ -242,15 +331,16 @@ pub(crate) async fn unlock_with_dir(
     };
     let (salt, iterations) = seal::vault_unwrap_inputs(&vault_read).map_err(map_seal_error)?;
     let wrapped_key = read.wrapped_key.expect("checked above");
-    let owner = credential.owner_hint.clone();
-    let config_dir = config_dir.to_path_buf();
     let password = password.to_string();
     tauri::async_runtime::spawn_blocking(move || {
         let key = seal::vault_unwrap(&owner, &salt, iterations, &password, &wrapped_key)
             .map_err(map_seal_error)?;
-        put_vault_key(&owner, key);
-        let remember = crate::commands::lever::enrol::remember_vault_key(&config_dir);
-        save_keyring_if_remembered(remember, &credential, &key);
+        if !commit_vault_key_operation(&owner, key, generation, &credential, remember) {
+            return Err(LeverUnlockError::Unreachable(
+                "the vault was locked or unlocked again while this unlock was in flight; try again"
+                    .into(),
+            ));
+        }
         Ok(LeverUnlockOutcome { unlocked: true })
     })
     .await

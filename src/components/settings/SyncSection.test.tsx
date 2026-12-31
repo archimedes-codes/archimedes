@@ -873,7 +873,7 @@ describe("SyncSection — persisted status and vault unlock", () => {
       keyringRemoved: true,
       rememberDisabled: false,
       status:
-        "vault locked in memory; rememberVaultKey could not be disabled and the OS keyring entry may remain",
+        "vault locked in memory and the OS keyring entry removed; rememberVaultKey could not be disabled",
     });
     const onSave = renderSection({ rememberVaultKey: true });
 

@@ -8,14 +8,19 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use base64::Engine as _;
+
 use crate::commands::lever::enrol::forget_vault_key;
 use crate::commands::lever::enrol::{
-    lock_vault_key, put_vault_key, restore_keyring_if_remembered, save_keyring_if_remembered,
-    take_vault_key, with_keyring, VaultKeyStore,
+    enrol_with_vaulter_in_dirs, lock_vault_key, put_vault_key, restore_keyring_if_remembered,
+    save_keyring_if_remembered, take_vault_key, with_keyring, LeverEnrolError, VaultKeyStore,
+    Vaulter,
 };
 use crate::commands::lever::store;
 use crate::commands::lever::tests::enrol::{key_slot_guard, Fixture};
+use crate::lever::client::types::{VaultPut, VaultRead};
 use crate::lever::crypto::{self, VAULT_KEY_SIZE};
+use crate::lever::sync::SUPPORTED_KDF_VERSION;
 use crate::lever::vault_keyring::{
     restore_vault_key, save_vault_key, FailingVaultKeyring, MemoryVaultKeyring, VaultKeyring,
     VaultKeyringError,
@@ -34,6 +39,53 @@ pub(crate) fn keyring_guard() -> MutexGuard<'static, ()> {
 }
 
 /// Enable `rememberVaultKey` in a temp config dir.
+struct GatedVaulter {
+    entered: std::sync::mpsc::Sender<()>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+    read: VaultRead,
+    unknown: bool,
+}
+
+impl Vaulter for GatedVaulter {
+    fn read_vault(
+        &self,
+        _credential_dir: &std::path::Path,
+        _credential: &store::LeverCredential,
+    ) -> Result<VaultRead, LeverEnrolError> {
+        Ok(self.read.clone())
+    }
+
+    fn write_vault(
+        &self,
+        _credential_dir: &std::path::Path,
+        _credential: &store::LeverCredential,
+        _body: &VaultPut,
+    ) -> Result<(), LeverEnrolError> {
+        self.entered.send(()).expect("enrolment write entered");
+        self.release
+            .lock()
+            .expect("enrolment release lock")
+            .recv()
+            .expect("enrolment write released");
+        if self.unknown {
+            Err(LeverEnrolError::Unreachable(
+                "connection lost after write".into(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn populated_vault_miss() -> VaultRead {
+    VaultRead {
+        kdf_params: serde_json::json!({ "iterations": 4_000 }).to_string(),
+        kdf_version: SUPPORTED_KDF_VERSION,
+        kdf_salt: base64::engine::general_purpose::STANDARD.encode(b"0123456789abcdef"),
+        has_vault_key: false,
+    }
+}
+
 fn enable_remember(config_dir: &std::path::Path) {
     std::fs::create_dir_all(config_dir).expect("config dir");
     crate::config::load_mutate_write(config_dir, |s| {
@@ -100,18 +152,318 @@ impl VaultKeyring for DelayedKeyring {
             .expect("delayed keyring lock")
             .recv()
             .expect("restore released");
-        let deleted = *self.deleted.lock().expect("delayed keyring deleted state");
-        if deleted {
-            Ok(None)
-        } else {
-            Ok(Some(self.key))
-        }
+        // Return the captured key even if Lock deleted the entry while this load was
+        // blocked. The generation check, not keyring deletion, must reject the stale Some.
+        Ok(Some(self.key))
     }
 
     fn delete(&self, _account: &str) -> Result<(), VaultKeyringError> {
         *self.deleted.lock().expect("delayed keyring deleted state") = true;
         Ok(())
     }
+}
+
+#[test]
+fn lock_refuses_a_credential_whose_owner_does_not_match() {
+    const OWNER: &str = "usr_lock_owner_mismatch";
+    let _keyring_guard = keyring_guard();
+    let _key_guard = key_slot_guard();
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    let credential = store::load(&store::credential_path_in(&fixture.credential_dir))
+        .expect("the credential reads");
+    let other = store::LeverCredential {
+        owner_hint: "usr_different_lock_owner".into(),
+        ..credential
+    };
+    let keyring = Arc::new(MemoryVaultKeyring::new());
+    save_vault_key(keyring.as_ref(), &other, &[2u8; VAULT_KEY_SIZE]).expect("save other");
+    let result = with_keyring(keyring.clone(), || {
+        VaultKeyStore::new().lock(OWNER, &other, Some(keyring.clone()), || true)
+    });
+    assert!(result.is_err());
+    assert_eq!(
+        restore_vault_key(keyring.as_ref(), &other).expect("other keyring read"),
+        Some([2u8; VAULT_KEY_SIZE])
+    );
+}
+
+#[test]
+fn operation_token_is_refused_while_lock_owns_the_gate() {
+    const OWNER: &str = "usr_operation_gate_contention";
+    let store = VaultKeyStore::new();
+    let gate = store.operation_gate(OWNER);
+    let guard = gate.lock().expect("hold the owner gate");
+
+    assert_eq!(store.operation_token(OWNER), None);
+
+    drop(guard);
+    let generation = store.operation_token(OWNER).expect("token after the gate");
+    assert!(store.commit_operation(
+        OWNER,
+        [4u8; VAULT_KEY_SIZE],
+        generation,
+        &store::LeverCredential {
+            base_url: "https://lever.example".into(),
+            token: "test-token".into(),
+            owner_hint: OWNER.into(),
+            paired_at: 0,
+        },
+        false,
+    ));
+    assert_eq!(store.get(OWNER), Some([4u8; VAULT_KEY_SIZE]));
+}
+
+#[test]
+fn lock_before_delayed_enrolment_success_leaves_memory_and_keyring_empty() {
+    const OWNER: &str = "usr_enrol_lock_before_success";
+    let _keyring_guard = keyring_guard();
+    let _key_guard = key_slot_guard();
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    let config = ConfigFixture::new();
+    enable_remember(&config.config_dir);
+    let credential = store::load(&store::credential_path_in(&fixture.credential_dir))
+        .expect("the credential reads");
+    let keyring = Arc::new(MemoryVaultKeyring::new());
+    crate::commands::lever::enrol::set_keyring(keyring.clone());
+    forget_vault_key(OWNER);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let vaulter = Arc::new(GatedVaulter {
+        entered: entered_tx,
+        release: Mutex::new(release_rx),
+        read: populated_vault_miss(),
+        unknown: false,
+    });
+
+    let enrol = std::thread::spawn({
+        let credential_dir = fixture.credential_dir.clone();
+        let config_dir = config.config_dir.clone();
+        let vaulter = vaulter.clone();
+        move || {
+            crate::commands::lever::enrol::enrol_with_vaulter_in_dirs(
+                &credential_dir,
+                &config_dir,
+                "correct horse battery staple",
+                Some(vaulter),
+            )
+            .expect_err("the stale enrolment is refused")
+        }
+    });
+    entered_rx.recv().expect("the enrolment write started");
+    let lock_result = lock_vault_key(&config.config_dir, &credential).expect("lock");
+    assert!(lock_result.keyring_removed);
+    release_tx.send(()).expect("release the enrolment write");
+    let error = enrol.join().expect("enrolment finishes");
+    assert!(matches!(error, LeverEnrolError::Unreachable(_)));
+    assert_eq!(take_vault_key(OWNER), None);
+    assert_eq!(
+        restore_vault_key(keyring.as_ref(), &credential).expect("keyring read"),
+        None
+    );
+    forget_vault_key(OWNER);
+}
+
+#[test]
+fn lock_before_delayed_enrolment_unknown_outcome_retains_nothing() {
+    const OWNER: &str = "usr_enrol_lock_before_unknown";
+    let _keyring_guard = keyring_guard();
+    let _key_guard = key_slot_guard();
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    let config = ConfigFixture::new();
+    enable_remember(&config.config_dir);
+    let credential = store::load(&store::credential_path_in(&fixture.credential_dir))
+        .expect("the credential reads");
+    let keyring = Arc::new(MemoryVaultKeyring::new());
+    crate::commands::lever::enrol::set_keyring(keyring.clone());
+    forget_vault_key(OWNER);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let vaulter = Arc::new(GatedVaulter {
+        entered: entered_tx,
+        release: Mutex::new(release_rx),
+        read: populated_vault_miss(),
+        unknown: true,
+    });
+
+    let enrol = std::thread::spawn({
+        let credential_dir = fixture.credential_dir.clone();
+        let config_dir = config.config_dir.clone();
+        let vaulter = vaulter.clone();
+        move || {
+            enrol_with_vaulter_in_dirs(
+                &credential_dir,
+                &config_dir,
+                "correct horse battery staple",
+                Some(vaulter),
+            )
+        }
+    });
+    entered_rx.recv().expect("the enrolment write started");
+    let lock_result = lock_vault_key(&config.config_dir, &credential).expect("lock");
+    assert!(lock_result.keyring_removed);
+    release_tx.send(()).expect("release the enrolment write");
+    let error = enrol.join().expect("enrolment finishes");
+    assert!(matches!(
+        error,
+        Err(LeverEnrolError::WriteUnknownOutcome(_))
+    ));
+    assert_eq!(take_vault_key(OWNER), None);
+    assert_eq!(
+        restore_vault_key(keyring.as_ref(), &credential).expect("keyring read"),
+        None
+    );
+    forget_vault_key(OWNER);
+}
+
+#[test]
+fn stale_unlock_operation_cannot_commit_after_lock() {
+    const OWNER: &str = "usr_unlock_stale_operation";
+    let _keyring_guard = keyring_guard();
+    let _key_guard = key_slot_guard();
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    let config = ConfigFixture::new();
+    enable_remember(&config.config_dir);
+    let credential = store::load(&store::credential_path_in(&fixture.credential_dir))
+        .expect("the credential reads");
+    let keyring = Arc::new(MemoryVaultKeyring::new());
+    save_vault_key(keyring.as_ref(), &credential, &[1u8; VAULT_KEY_SIZE]).expect("seed keyring");
+    forget_vault_key(OWNER);
+
+    let generation = crate::commands::lever::enrol::operation_token(OWNER)
+        .expect("the operation starts before Lock");
+    let outcome = with_keyring(keyring.clone(), || {
+        lock_vault_key(&config.config_dir, &credential).expect("lock")
+    });
+    assert!(outcome.keyring_removed);
+    assert!(!crate::commands::lever::enrol::commit_vault_key_operation(
+        OWNER,
+        [2u8; VAULT_KEY_SIZE],
+        generation,
+        &credential,
+        true,
+    ));
+    assert_eq!(take_vault_key(OWNER), None);
+    assert_eq!(
+        restore_vault_key(keyring.as_ref(), &credential).expect("keyring read"),
+        None
+    );
+
+    // A new explicit operation after Lock captures the new generation and may unlock.
+    let fresh = crate::commands::lever::enrol::operation_token(OWNER)
+        .expect("a new explicit operation after Lock starts");
+    assert!(with_keyring(keyring.clone(), || {
+        crate::commands::lever::enrol::commit_vault_key_operation(
+            OWNER,
+            [3u8; VAULT_KEY_SIZE],
+            fresh,
+            &credential,
+            true,
+        )
+    }));
+    assert_eq!(take_vault_key(OWNER), Some([3u8; VAULT_KEY_SIZE]));
+    assert_eq!(
+        restore_vault_key(keyring.as_ref(), &credential).expect("keyring read"),
+        Some([3u8; VAULT_KEY_SIZE])
+    );
+    forget_vault_key(OWNER);
+}
+
+#[test]
+fn delayed_restore_returns_some_after_delete_but_is_rejected_by_generation() {
+    const OWNER: &str = "usr_restore_stale_some_after_lock";
+    let _keyring_guard = keyring_guard();
+    let _key_guard = key_slot_guard();
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    let config = ConfigFixture::new();
+    enable_remember(&config.config_dir);
+    let credential = store::load(&store::credential_path_in(&fixture.credential_dir))
+        .expect("the credential reads");
+    let remembered = [1u8; VAULT_KEY_SIZE];
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let keyring = Arc::new(DelayedKeyring::new(entered_tx, release_rx, remembered));
+    forget_vault_key(OWNER);
+    crate::commands::lever::enrol::set_keyring(keyring.clone());
+
+    let restore_credential = credential.clone();
+    let restore =
+        std::thread::spawn(move || restore_keyring_if_remembered(true, &restore_credential));
+    entered_rx.recv().expect("the keyring load started");
+    let outcome = lock_vault_key(&config.config_dir, &credential).expect("lock");
+    assert!(outcome.keyring_removed);
+    release_tx.send(()).expect("release the delayed restore");
+    restore.join().expect("restore finishes");
+
+    assert_eq!(take_vault_key(OWNER), None);
+    assert!(keyring.is_deleted());
+    forget_vault_key(OWNER);
+    crate::commands::lever::enrol::set_keyring(Arc::new(MemoryVaultKeyring::new()));
+}
+
+#[test]
+fn lock_uses_the_loaded_credential_not_a_repaired_credential() {
+    const OWNER: &str = "usr_lock_loaded_credential";
+    let _keyring_guard = keyring_guard();
+    let _key_guard = key_slot_guard();
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    let config = ConfigFixture::new();
+    let loaded = store::load(&store::credential_path_in(&fixture.credential_dir))
+        .expect("the loaded credential");
+    let repaired = store::LeverCredential {
+        owner_hint: "usr_repaired_sentinel".into(),
+        ..loaded.clone()
+    };
+    let keyring = Arc::new(MemoryVaultKeyring::new());
+    save_vault_key(keyring.as_ref(), &loaded, &[1u8; VAULT_KEY_SIZE]).expect("save loaded");
+    save_vault_key(keyring.as_ref(), &repaired, &[2u8; VAULT_KEY_SIZE]).expect("save repaired");
+    store::save(
+        &store::credential_path_in(&fixture.credential_dir),
+        &repaired,
+    )
+    .expect("repair the credential after the caller loaded it");
+
+    let outcome = with_keyring(keyring.clone(), || {
+        lock_vault_key(&config.config_dir, &loaded).expect("lock the loaded credential")
+    });
+    assert!(outcome.keyring_removed);
+    assert_eq!(
+        restore_vault_key(keyring.as_ref(), &loaded).expect("loaded identity"),
+        None
+    );
+    assert_eq!(
+        restore_vault_key(keyring.as_ref(), &repaired).expect("repaired identity"),
+        Some([2u8; VAULT_KEY_SIZE]),
+        "Lock must never delete the credential that replaced the loaded one"
+    );
+    forget_vault_key(OWNER);
+    forget_vault_key("usr_repaired_sentinel");
+}
+
+#[test]
+fn lock_status_reports_removed_keyring_when_preference_disable_fails() {
+    const OWNER: &str = "usr_lock_partial_status";
+    let _keyring_guard = keyring_guard();
+    let _key_guard = key_slot_guard();
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    let config = ConfigFixture::new();
+    let credential = store::load(&store::credential_path_in(&fixture.credential_dir))
+        .expect("the credential reads");
+    let keyring = Arc::new(MemoryVaultKeyring::new());
+    let outcome = with_keyring(keyring.clone(), || {
+        lock_vault_key(&config.config_dir, &credential).expect("lock with partial persistence")
+    });
+    assert!(outcome.keyring_removed);
+    assert!(!outcome.remember_disabled);
+    assert!(outcome.status.contains("keyring entry removed"));
+    assert!(outcome.status.contains("could not be disabled"));
+    assert!(!outcome.status.contains("keyring entry may remain"));
 }
 
 #[test]
@@ -199,7 +551,9 @@ fn lock_while_a_delayed_restore_is_blocked_leaves_the_key_absent() {
 
     // Lock runs while load is blocked. It invalidates the owner before deleting the
     // entry; the delayed load is released only after Lock has returned.
-    let outcome = lock_vault_key(&config.config_dir, &fixture.credential_dir, OWNER)
+    let credential = store::load(&store::credential_path_in(&fixture.credential_dir))
+        .expect("the credential reads");
+    let outcome = lock_vault_key(&config.config_dir, &credential)
         .expect("lock succeeds while restore is blocked");
     assert!(outcome.keyring_removed);
     assert!(outcome.remember_disabled);
@@ -414,8 +768,7 @@ fn lock_clears_both_stores_and_disables_remember() {
 
     // Lock.
     let outcome = with_keyring(keyring.clone(), || {
-        lock_vault_key(&config.config_dir, &fixture.credential_dir, OWNER)
-            .expect("the lock succeeds")
+        lock_vault_key(&config.config_dir, &credential).expect("the lock succeeds")
     });
     assert!(outcome.keyring_removed);
     assert!(outcome.status.contains("vault locked"));
@@ -458,8 +811,9 @@ fn lock_with_a_failing_keyring_still_clears_memory_and_disables_the_setting() {
     // Lock with a failing keyring — memory and the preference still lock, but the
     // outcome must say persistent keyring material may remain.
     let outcome = with_keyring(Arc::new(FailingVaultKeyring), || {
-        lock_vault_key(&config.config_dir, &fixture.credential_dir, OWNER)
-            .expect("the local lock still completes")
+        let credential = store::load(&store::credential_path_in(&fixture.credential_dir))
+            .expect("the credential reads");
+        lock_vault_key(&config.config_dir, &credential).expect("the local lock still completes")
     });
     assert!(!outcome.keyring_removed);
     assert!(outcome.status.contains("may remain"));
