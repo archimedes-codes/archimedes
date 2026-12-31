@@ -67,6 +67,25 @@ struct DelayedKeyring {
     entered: std::sync::mpsc::Sender<()>,
     release: Mutex<std::sync::mpsc::Receiver<()>>,
     key: [u8; VAULT_KEY_SIZE],
+    deleted: Mutex<bool>,
+}
+
+impl DelayedKeyring {
+    fn new(
+        entered: std::sync::mpsc::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+        key: [u8; VAULT_KEY_SIZE],
+    ) -> Self {
+        Self {
+            entered,
+            release: Mutex::new(release),
+            key,
+            deleted: Mutex::new(false),
+        }
+    }
+    fn is_deleted(&self) -> bool {
+        *self.deleted.lock().expect("delayed keyring deleted state")
+    }
 }
 
 impl VaultKeyring for DelayedKeyring {
@@ -81,12 +100,27 @@ impl VaultKeyring for DelayedKeyring {
             .expect("delayed keyring lock")
             .recv()
             .expect("restore released");
-        Ok(Some(self.key))
+        let deleted = *self.deleted.lock().expect("delayed keyring deleted state");
+        if deleted {
+            Ok(None)
+        } else {
+            Ok(Some(self.key))
+        }
     }
 
     fn delete(&self, _account: &str) -> Result<(), VaultKeyringError> {
+        *self.deleted.lock().expect("delayed keyring deleted state") = true;
         Ok(())
     }
+}
+
+#[test]
+fn put_if_missing_refuses_an_owner_blocked_by_lock() {
+    let store = VaultKeyStore::new();
+    store.block_restores(OWNER);
+
+    assert!(!store.put_if_missing(OWNER, [1u8; VAULT_KEY_SIZE]));
+    assert_eq!(store.get(OWNER), None);
 }
 
 #[test]
@@ -113,18 +147,14 @@ fn a_delayed_restore_cannot_overwrite_a_newer_in_memory_key() {
     let newer = [2u8; VAULT_KEY_SIZE];
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
-    let keyring = Arc::new(DelayedKeyring {
-        entered: entered_tx,
-        release: Mutex::new(release_rx),
-        key: remembered,
-    });
+    let keyring = Arc::new(DelayedKeyring::new(entered_tx, release_rx, remembered));
     forget_vault_key(OWNER);
 
     let restore = std::thread::spawn({
         let keyring = keyring.clone();
         let credential = credential.clone();
         move || {
-            crate::commands::lever::enrol::set_keyring(keyring);
+            crate::commands::lever::enrol::set_keyring(keyring.clone());
             restore_keyring_if_remembered(true, &credential)
         }
     });
@@ -138,6 +168,58 @@ fn a_delayed_restore_cannot_overwrite_a_newer_in_memory_key() {
         take_vault_key(OWNER),
         Some(newer),
         "the delayed keyring result did not replace the newer key"
+    );
+    forget_vault_key(OWNER);
+    crate::commands::lever::enrol::set_keyring(Arc::new(MemoryVaultKeyring::new()));
+}
+
+#[test]
+fn lock_while_a_delayed_restore_is_blocked_leaves_the_key_absent() {
+    const OWNER: &str = "usr_keyring_lock_during_restore";
+    let _keyring_guard = keyring_guard();
+    let _key_guard = key_slot_guard();
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    let config = ConfigFixture::new();
+    enable_remember(&config.config_dir);
+    let credential = store::load(&store::credential_path_in(&fixture.credential_dir))
+        .expect("the credential reads");
+    let remembered = [1u8; VAULT_KEY_SIZE];
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let keyring = Arc::new(DelayedKeyring::new(entered_tx, release_rx, remembered));
+    forget_vault_key(OWNER);
+    crate::commands::lever::enrol::set_keyring(keyring.clone());
+
+    let restore_credential = credential.clone();
+    let restore = std::thread::spawn(move || {
+        restore_keyring_if_remembered(true, &restore_credential);
+    });
+    entered_rx.recv().expect("the keyring load started");
+
+    // Lock runs while load is blocked. It invalidates the owner before deleting the
+    // entry; the delayed load is released only after Lock has returned.
+    let outcome = lock_vault_key(&config.config_dir, &fixture.credential_dir, OWNER)
+        .expect("lock succeeds while restore is blocked");
+    assert!(outcome.keyring_removed);
+    assert!(outcome.remember_disabled);
+    release_tx.send(()).expect("release the delayed restore");
+    restore.join().expect("restore finishes");
+
+    assert_eq!(
+        take_vault_key(OWNER),
+        None,
+        "a restore that was in flight during Lock must not reinsert the old key"
+    );
+    assert!(
+        keyring.is_deleted(),
+        "Lock deleted the persistent entry before the delayed load returned"
+    );
+    assert!(
+        !crate::config::load_settings(&config.config_dir)
+            .lever
+            .remember_vault_key,
+        "Lock disabled the preference"
     );
     forget_vault_key(OWNER);
     crate::commands::lever::enrol::set_keyring(Arc::new(MemoryVaultKeyring::new()));

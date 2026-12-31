@@ -4,15 +4,20 @@
 //! encryption password, never a cleartext copy in SQLite or the device JSON. The
 //! wrap procedure that consumes `WK` is settled in
 //! `docs/decisions/0149-the-lever-vault-wrap-seals-a-random-key-under-a-password-derived-key.md`;
+//! local OS-keyring persistence and its native D-Bus transport requirement are settled in
+//! `docs/decisions/0151-the-lever-vault-key-is-persisted-in-the-os-credential-store.md`;
 //! THIS module only decides where the local copy lives and under what account name.
 //!
 //! Calls are synchronous and must run on a blocking thread. The storage is the OS
-//! credential store: Linux goes through the pure-Rust Secret Service
+//! credential store: Linux goes through the Secret Service
 //! (`dbus-secret-service` via `keyring`'s `sync-secret-service` feature), macOS
 //! through the native Keychain (`security-framework`), Windows through the native
-//! Windows Credential Manager (`windows-sys`). No D-Bus daemon, keychain or
-//! credential manager is needed to TEST this module: every behaviour is exercised
-//! against the in-memory and failing test doubles below.
+//! Windows Credential Manager (`windows-sys`). The Linux Secret Service protocol
+//! implementation is Rust, but its synchronous D-Bus transport uses native
+//! `libdbus`; the `vendored` feature builds that library from the crate sources so
+//! Linux builds do not require a system `libdbus-1` development package. No D-Bus
+//! daemon, keychain or credential manager is needed to TEST this module: every
+//! behaviour is exercised against the in-memory and failing test doubles below.
 //!
 //! Account identity is STABLE ACROSS TOKEN ROTATION: it is derived from the
 //! normalized Lever base URL plus the owner, hashed, and never from the token or

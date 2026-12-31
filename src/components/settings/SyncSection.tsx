@@ -8,6 +8,7 @@ import {
   leverStatus,
   leverSyncNow,
   leverUnlock,
+  getSettings,
   type AppSettings,
   type LeverPairErrorKind,
   type LeverLockOutcome,
@@ -17,6 +18,7 @@ import {
 } from "@/lib/tauri";
 import { describeIpcError } from "@/lib/ipcError";
 import { useRemoteTarget } from "@/store/remoteTarget";
+import { useSettings } from "@/store/settings";
 import SpaceSyncLinksCard from "./SpaceSyncLinksCard";
 import ReplaceCorpusDialog from "./ReplaceCorpusDialog";
 import { MutedCaption } from "@/components/MutedCaption";
@@ -206,7 +208,7 @@ export default function SyncSection({
         <RememberVaultKeyCard lever={lever} onSave={onSave} />
         <PairingCard />
         <EnrolmentCard />
-        <UnlockCard lever={lever} onSave={onSave} />
+        <UnlockCard lever={lever} />
         <PairedSpaceLinksCard />
         <SyncCard />
       </SyncStatusProvider>
@@ -753,10 +755,8 @@ function PairedSpaceLinksCard(): ReactElement | null {
 
 function UnlockCard({
   lever,
-  onSave,
 }: {
   lever: NonNullable<AppSettings["lever"]>;
-  onSave: (patch: Partial<AppSettings>) => void;
 }): ReactElement | null {
   const { status, refresh } = useContext(SyncStatusContext);
   const password = useRef<HTMLInputElement>(null);
@@ -793,13 +793,18 @@ function UnlockCard({
     try {
       const outcome = await leverLock();
       setLockOutcome(outcome);
-      // Rust disables this preference as part of Lock. Keep the settings document
-      // honest when that write succeeded; if it did not, the outcome says so and
-      // the preference remains visible as enabled.
-      if (outcome.rememberDisabled && (lever.rememberVaultKey ?? false)) {
-        onSave({
-          lever: { ...lever, rememberVaultKey: false },
-        });
+      // Rust disables this preference as part of Lock. Re-read the document through
+      // the existing settings store so the rendered switch reflects that write; do
+      // NOT call onSave here. `onSave` writes the COMPLETE document from the stale
+      // props and can undo Rust's settings update or overwrite a concurrent edit.
+      if (outcome.rememberDisabled) {
+        try {
+          const fresh = await getSettings();
+          useSettings.getState().setSettings(fresh);
+        } catch {
+          // The lock outcome and status refresh still report the backend result. A
+          // failed read must not trigger a stale whole-document save.
+        }
       }
       await refresh();
     } catch (error) {

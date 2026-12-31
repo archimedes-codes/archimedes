@@ -9,9 +9,11 @@ import {
   leverStatus,
   leverSyncNow,
   leverUnlock,
+  getSettings,
   type AppSettings,
 } from "@/lib/tauri";
 import { useRemoteTarget } from "@/store/remoteTarget";
+import { useSettings } from "@/store/settings";
 import { makeSettings } from "@/test/fixtures/settings";
 import SyncSection from "./SyncSection";
 
@@ -47,6 +49,7 @@ vi.mock("@/lib/tauri", async () => {
     leverUnlock: vi.fn(),
     leverLock: vi.fn(),
     leverSyncNow: vi.fn(),
+    getSettings: vi.fn(),
   };
 });
 
@@ -58,6 +61,7 @@ const mockedStatus = vi.mocked(leverStatus);
 const mockedUnlock = vi.mocked(leverUnlock);
 const mockedLock = vi.mocked(leverLock);
 const mockedSync = vi.mocked(leverSyncNow);
+const mockedGetSettings = vi.mocked(getSettings);
 
 /** A settings document with `lever` present — the shape a paired install has. */
 function settingsWith(lever: Partial<NonNullable<AppSettings["lever"]>> = {}) {
@@ -86,6 +90,7 @@ function refusal(kind: string, message: string) {
 afterEach(() => {
   cleanup();
   useRemoteTarget.setState(useRemoteTarget.getInitialState(), true);
+  useSettings.setState({ settings: null, loaded: false });
   vi.clearAllMocks();
   mockedStatus.mockReset();
   mockedStatus.mockResolvedValue({
@@ -97,6 +102,8 @@ afterEach(() => {
   mockedListLinks.mockReset();
   mockedListLinks.mockResolvedValue([]);
   mockedLock.mockReset();
+  mockedGetSettings.mockReset();
+  mockedGetSettings.mockResolvedValue(makeSettings());
   mockedLock.mockResolvedValue({
     locked: true,
     keyringRemoved: true,
@@ -787,7 +794,7 @@ describe("SyncSection — persisted status and vault unlock", () => {
     expect(field.value).toBe("");
   });
 
-  it("locks and forgets through leverLock, refreshes status, and mirrors a disabled preference", async () => {
+  it("locks through leverLock without saving a stale document and refreshes settings", async () => {
     mockedStatus
       .mockResolvedValueOnce({
         paired: true,
@@ -801,6 +808,8 @@ describe("SyncSection — persisted status and vault unlock", () => {
         enrolled: true,
         unlocked: false,
       });
+    const refreshed = settingsWith({ rememberVaultKey: false });
+    mockedGetSettings.mockResolvedValue(refreshed);
     const onSave = renderSection({ rememberVaultKey: true });
 
     fireEvent.click(
@@ -810,14 +819,10 @@ describe("SyncSection — persisted status and vault unlock", () => {
     await waitFor(() => expect(mockedLock).toHaveBeenCalledTimes(1));
     expect(mockedLock).toHaveBeenCalledWith();
     expect(mockedStatus).toHaveBeenCalledTimes(2);
-    expect(onSave).toHaveBeenCalledWith({
-      lever: {
-        enabled: false,
-        notifyQuestions: false,
-        notifyFinished: false,
-        controlEnabled: false,
-        rememberVaultKey: false,
-      },
+    expect(mockedGetSettings).toHaveBeenCalledTimes(1);
+    expect(onSave).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(useSettings.getState().settings).toEqual(refreshed);
     });
     const outcome = await screen.findByTestId("sync-lock-outcome");
     expect(outcome.getAttribute("role")).toBe("status");
@@ -852,15 +857,8 @@ describe("SyncSection — persisted status and vault unlock", () => {
     expect(outcome.textContent).not.toContain(
       "removed from this process and the OS keyring",
     );
-    expect(onSave).toHaveBeenCalledWith({
-      lever: {
-        enabled: false,
-        notifyQuestions: false,
-        notifyFinished: false,
-        controlEnabled: false,
-        rememberVaultKey: false,
-      },
-    });
+    expect(mockedGetSettings).toHaveBeenCalledTimes(1);
+    expect(onSave).not.toHaveBeenCalled();
   });
 
   it("shows the backend status when disabling the preference failed", async () => {

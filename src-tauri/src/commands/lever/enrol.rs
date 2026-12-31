@@ -77,6 +77,15 @@ use crate::lever::vault_keyring::{self, OsVaultKeyring, VaultKeyring};
 /// rather than derived, because a derived one would print 32 raw key bytes into any
 /// log that rendered it.
 ///
+#[derive(Clone, Copy, Default)]
+struct OwnerState {
+    generation: u64,
+    /// True after an explicit Lock or re-pair cleanup until unlock/enrol writes a key.
+    /// This closes the window where a restore starts after Lock invalidated the old
+    /// generation but before the keyring deletion has finished.
+    restore_blocked: bool,
+}
+
 /// A PROCESS RESTART LOSES EVERY KEY AND THE PANEL ASKS FOR THE PASSWORD AGAIN. That is
 /// the honest cost of the shape, it is stated in [`lever_enrol`]'s doc, and it is why
 /// this reader answers `Option` rather than blocking: an already-enrolled device uses
@@ -84,6 +93,10 @@ use crate::lever::vault_keyring::{self, OsVaultKeyring, VaultKeyring};
 #[derive(Default)]
 pub struct VaultKeyStore {
     keys: Mutex<HashMap<String, [u8; VAULT_KEY_SIZE]>>,
+    /// One generation per owner. A keyring restore captures this value before its
+    /// blocking load and must still hold it when it inserts; Lock, re-pair cleanup and
+    /// ordinary key writes advance it so no stale restore can resurrect cleared memory.
+    states: Mutex<HashMap<String, OwnerState>>,
 }
 
 /// ⚠ **HAND-WRITTEN, AND A `#[derive(Debug)]` HERE WOULD BE A LEAK.** A derived
@@ -128,21 +141,84 @@ impl VaultKeyStore {
     /// caller would seal records under no key at all. [`Self::keys_locked`] carries the
     /// rule and its rationale.
     pub fn put(&self, user_id: &str, key: [u8; VAULT_KEY_SIZE]) {
+        // A successful unlock/enrolment is newer than every restore that started before
+        // it. Hold the state guard through the key write so a restore cannot observe the
+        // new generation and insert before this newer key is visible.
+        let mut states = self.states_locked();
+        states
+            .entry(user_id.to_string())
+            .and_modify(|state| {
+                state.generation = state.generation.wrapping_add(1);
+                state.restore_blocked = false;
+            })
+            .or_insert(OwnerState {
+                generation: 1,
+                restore_blocked: false,
+            });
         self.keys_locked().insert(user_id.to_string(), key);
     }
 
-    /// Insert a restored key only when this process does not already hold one.
+    /// The generation and restore permission an in-flight restore captured.
+    /// `None` means Lock/re-pair has blocked restores for this owner.
+    pub fn generation(&self, user_id: &str) -> Option<u64> {
+        self.states_locked().get(user_id).map_or(Some(0), |state| {
+            (!state.restore_blocked).then_some(state.generation)
+        })
+    }
+
+    /// Mark Lock/re-pair cleanup before any persistent deletion starts.
+    pub fn block_restores(&self, user_id: &str) {
+        let mut states = self.states_locked();
+        states
+            .entry(user_id.to_string())
+            .and_modify(|state| {
+                state.generation = state.generation.wrapping_add(1);
+                state.restore_blocked = true;
+            })
+            .or_insert(OwnerState {
+                generation: 1,
+                restore_blocked: true,
+            });
+        self.keys_locked().remove(user_id);
+    }
+
+    /// Insert a restored key only when this process does not already hold one and the
+    /// owner's generation and restore permission are unchanged.
     ///
-    /// The check and insert share one lock. A delayed keyring restore therefore cannot
-    /// overwrite a key recovered by password unlock or written by a newer enrolment
-    /// between the caller's check and this insertion.
-    pub fn put_if_missing(&self, user_id: &str, key: [u8; VAULT_KEY_SIZE]) -> bool {
+    /// The state check, missing-key check and insert share one critical section. Lock
+    /// therefore cannot clear memory between the check and insertion: if Lock ran first,
+    /// it advanced the generation or blocked restores and this method refuses the key.
+    pub fn put_if_missing_at_generation(
+        &self,
+        user_id: &str,
+        key: [u8; VAULT_KEY_SIZE],
+        generation: u64,
+    ) -> bool {
+        let states = self.states_locked();
+        let state = states.get(user_id);
+        if state.is_some_and(|state| state.restore_blocked || state.generation != generation)
+            || (state.is_none() && generation != 0)
+        {
+            return false;
+        }
         let mut keys = self.keys_locked();
         if keys.contains_key(user_id) {
             return false;
         }
         keys.insert(user_id.to_string(), key);
         true
+    }
+
+    /// Insert a restored key only when this process does not already hold one.
+    ///
+    /// The check and insert share one lock. Kept for the store-level invariant test;
+    /// production restores use [`Self::put_if_missing_at_generation`] so Lock can
+    /// invalidate them.
+    pub fn put_if_missing(&self, user_id: &str, key: [u8; VAULT_KEY_SIZE]) -> bool {
+        let Some(generation) = self.generation(user_id) else {
+            return false;
+        };
+        self.put_if_missing_at_generation(user_id, key, generation)
     }
 
     /// The key held for `user_id`, if this process still has one.
@@ -182,6 +258,9 @@ impl VaultKeyStore {
     /// should be allowed to make unrecoverable.
     #[cfg(test)]
     pub fn forget(&self, user_id: &str) {
+        if let Ok(mut states) = self.states.lock() {
+            states.remove(user_id);
+        }
         if let Ok(mut keys) = self.keys.lock() {
             keys.remove(user_id);
         }
@@ -203,7 +282,7 @@ impl VaultKeyStore {
     /// security-relevant operation that must refuse a corrupted store rather
     /// than answer success with the key still held.
     pub fn forget_production(&self, user_id: &str) {
-        self.keys_locked().remove(user_id);
+        self.block_restores(user_id);
     }
 
     /// ⚠ **THE POISON RULE, spelled once because it is a rule about this type and not
@@ -240,6 +319,13 @@ impl VaultKeyStore {
     /// ⚠ AND THIS IS A PRIVATE HELPER, not a second panic site: the rationale this repo's
     /// rule asks for lives HERE, once, and the message carries it so the sentence a
     /// supporter reads names the resource rather than just "poisoned".
+    fn states_locked(&self) -> std::sync::MutexGuard<'_, HashMap<String, OwnerState>> {
+        self.states.lock().expect(
+            "vault key generation mutex poisoned — a restore may have observed a stale \
+             owner generation, so the generation state is refused rather than guessed",
+        )
+    }
+
     fn keys_locked(&self) -> std::sync::MutexGuard<'_, HashMap<String, [u8; VAULT_KEY_SIZE]>> {
         self.keys.lock().expect(
             "vault key store mutex poisoned — the map holds this process's ONLY readable copy \
@@ -456,12 +542,18 @@ pub fn restore_keyring_if_remembered(remember: bool, credential: &store::LeverCr
     if !crate::commands::lever::has_owner(&credential.owner_hint) {
         return;
     }
-    if vault_keys().get(&credential.owner_hint).is_some() {
+    let store = vault_keys();
+    if store.get(&credential.owner_hint).is_some() {
         return;
     }
+    let Some(generation) = store.generation(&credential.owner_hint) else {
+        // Lock/re-pair already invalidated this owner. Do not start another load that
+        // could race with deletion of the persistent entry.
+        return;
+    };
     match vault_keyring::restore_vault_key(kr.as_ref(), credential) {
         Ok(Some(key)) => {
-            if vault_keys().put_if_missing(&credential.owner_hint, key) {
+            if store.put_if_missing_at_generation(&credential.owner_hint, key, generation) {
                 debuglog::log(&format!(
                     "lever: vault key restored from OS keyring for owner {}",
                     credential.owner_hint
@@ -544,6 +636,10 @@ pub fn lock_vault_key(
     credential_dir: &std::path::Path,
     owner_hint: &str,
 ) -> Result<LeverLockResult, String> {
+    // Invalidate restores and clear memory BEFORE deleting the persistent entry. A
+    // restore that began after this point is refused; one already blocked in its load
+    // fails the generation revalidation when it returns.
+    vault_keys().block_restores(owner_hint);
     // Attempt deletion first, but never let its failure prevent the local lock.
     let mut keyring_removed = false;
     if let Some(kr) = keyring() {
@@ -560,9 +656,9 @@ pub fn lock_vault_key(
             }
         }
     }
-    // The local lock is unconditional: the process must not retain the key, and the
-    // next boot must not restore it even when the OS entry could not be deleted.
-    vault_keys().forget_production(owner_hint);
+    // The local lock was unconditional above: block_restores cleared memory while
+    // holding the same state lock used by restore insertion. Do not advance the
+    // generation a second time here.
     let preference_disabled = crate::config::load_mutate_write(config_dir, |settings| {
         settings.lever.remember_vault_key = false;
     })
