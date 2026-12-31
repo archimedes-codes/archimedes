@@ -717,7 +717,34 @@ describe("SyncSection — persisted status and vault unlock", () => {
       "Paired with https://lever.example",
     );
     expect(screen.getByTestId("sync-enrolment-card")).toBeTruthy();
-    expect(screen.queryByTestId("sync-unlock-card")).toBeNull();
+    // The Vault card renders for every paired device (Greptile finding #3) so the
+    // local Lock is always reachable — but the password unlock input is gated on
+    // enrolled === true, so an unenrolled device sees Lock + enrolment advice only.
+    expect(await screen.findByTestId("sync-unlock-card")).toBeTruthy();
+    expect(screen.queryByTestId("sync-unlock-password")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Lock & forget vault key" }),
+    ).toBeTruthy();
+  });
+
+  it("shows Lock & forget for a paired device even when enrolled is null (offline)", async () => {
+    mockedStatus.mockResolvedValue({
+      paired: true,
+      baseUrl: "https://lever.example",
+      enrolled: null,
+      unlocked: false,
+    });
+    render(<SyncSection settings={settingsWith()} onSave={vi.fn()} />);
+
+    // The Vault card must render for EVERY paired device, independent of server
+    // enrolment. enrolled === null means Lever is unreachable — the local Lock
+    // must still be available so the user can clear the process key.
+    expect(await screen.findByTestId("sync-unlock-card")).toBeTruthy();
+    const lockButton = await screen.findByRole("button", { name: "Lock & forget vault key" });
+    expect(lockButton).toBeTruthy();
+    expect((lockButton as HTMLButtonElement).disabled).toBe(false);
+    // Password unlock is gated on enrolled === true; offline we cannot know.
+    expect(screen.queryByTestId("sync-unlock-password")).toBeNull();
   });
 
   it("restores paired, enrolled and locked state on mount", async () => {
@@ -1063,7 +1090,7 @@ describe("the trigger card", () => {
     await waitFor(() => expect(mockedSync).toHaveBeenCalledWith("pull"));
     // ⚠ THE RESULT TEXT DISTINGUISHES PULL FROM CYCLE: "0 pushed; N applied over M
     // page(s)." — and it never claims a full restore.
-    const done = screen.getByTestId("sync-now-done");
+    const done = await screen.findByTestId("sync-now-done");
     expect(done.textContent).toContain("0 pushed");
     expect(done.textContent).toContain("5 applied");
     expect(done.textContent).toContain("2 page(s)");
@@ -1094,7 +1121,7 @@ describe("the trigger card", () => {
     renderSection();
     fireEvent.click(screen.getByRole("button", { name: /pull now/i }));
     await waitFor(() => expect(mockedSync).toHaveBeenCalledWith("pull"));
-    const done = screen.getByTestId("sync-now-done");
+    const done = await screen.findByTestId("sync-now-done");
     // ⚠ THE PUBLIC OUTCOME HAS FIVE KEYS; the panel must not invent counts the
     // outcome does not carry.
     expect(done.textContent).not.toMatch(/deleted|parked|conflict|skipped|refused/i);

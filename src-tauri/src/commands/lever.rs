@@ -81,6 +81,7 @@ use crate::lever::store;
 // `commands::lever::lever_enrol` the path `lib.rs`'s `generate_handler!` names, which
 // is what `scripts/check-commands.sh` extracts on.
 pub mod enrol;
+pub mod keyring;
 
 // THE TRIGGER COMMAND (Task 5), and it is the SAME KIND OF SPLIT the enrolment command
 // above is: this file measured 587 code lines against a production gate of 800 when it

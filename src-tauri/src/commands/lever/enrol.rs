@@ -39,6 +39,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
 
+pub(super) use super::keyring::keyring;
+pub(crate) use super::keyring::remember_vault_key;
 use crate::agent::debuglog;
 use crate::commands::lever::{LeverConfigDir, LeverCredentialDir};
 use crate::lever::client::http::LeverClient;
@@ -46,8 +48,18 @@ use crate::lever::client::types::{LeverError, VaultPut, VaultRead};
 use crate::lever::crypto::{self, MIN_PASSWORD_RUNES, VAULT_KEY_SIZE};
 use crate::lever::store;
 use crate::lever::sync::{seal, VaultInputs, SUPPORTED_KDF_VERSION};
-use crate::lever::vault_keyring::{self, OsVaultKeyring, VaultKeyring};
-
+use crate::lever::vault_keyring;
+// The OS-keyring lifecycle lives in its own subject module. These re-exports keep
+// the existing `commands::lever::enrol::…` paths used by commands and tests stable.
+pub use super::keyring::{
+    install_keyring, lock_vault_key, restore_keyring_if_remembered,
+    restore_keyring_if_remembered_at_token, restore_remembered_key_at_startup,
+    schedule_startup_restore, set_keyring, LeverLockResult,
+};
+#[cfg(test)]
+pub use super::keyring::{
+    save_keyring_if_remembered, with_keyring, with_keyring_async, with_keyring_slot_async,
+};
 // ── the session-scoped vault-key store (the seam Task 5 reads) ───────────────
 
 /// A process-wide operation generation, captured before credential I/O, network or KDF.
@@ -92,6 +104,12 @@ pub struct VaultKeyStore {
     /// ONE process-wide gate for token capture, cleanup and final commits. A token
     /// capture takes and releases it without `try_lock`; it never answers contention.
     operation_gate: Mutex<()>,
+    /// PER-OWNER restore-blocked state (ADR 0151). Lock and re-pair cleanup insert the
+    /// owner here; a successful explicit unlock/enrolment commit removes it. A restore
+    /// whose token was captured AFTER the cleanup — a fresh generation — is still
+    /// refused while the owner is blocked, because the persistent keyring entry may
+    /// remain when Lock's deletion failed.
+    restore_blocked: Mutex<std::collections::HashSet<String>>,
 }
 
 /// ⚠ **HAND-WRITTEN, AND A `#[derive(Debug)]` HERE WOULD BE A LEAK.** A derived
@@ -171,14 +189,20 @@ impl VaultKeyStore {
                 }
             }
         }
+        self.restore_blocked
+            .lock()
+            .expect("vault restore-block mutex poisoned — a vault operation cannot commit safely")
+            .remove(user_id);
         self.keys_locked().insert(user_id.to_string(), key);
         self.advance_generation();
         true
     }
 
-    /// Insert a restored key only when its captured generation is still current and
-    /// this process does not already hold a key for the owner. The gate makes the
-    /// check and insertion atomic with Lock and explicit operation commits.
+    /// Insert a restored key only when its captured generation is still current, the
+    /// owner is not restore-blocked (ADR 0151), and this process does not already hold
+    /// a key for the owner. The gate makes the token revalidation, the restore-block
+    /// check and the insertion one atomic critical section with Lock and explicit
+    /// operation commits.
     pub fn put_restored_at_token(
         &self,
         user_id: &str,
@@ -193,6 +217,14 @@ impl VaultKeyStore {
             "vault operation generation mutex poisoned — a vault restore cannot commit safely",
         );
         if current != token.0 {
+            return false;
+        }
+        if self
+            .restore_blocked
+            .lock()
+            .expect("vault restore-block mutex poisoned — a vault restore cannot commit safely")
+            .contains(user_id)
+        {
             return false;
         }
         let mut keys = self.keys_locked();
@@ -271,8 +303,16 @@ impl VaultKeyStore {
     }
 
     /// Clear memory and invalidate older tokens while the caller holds `cleanup_gate`.
+    /// ADR 0151: Lock and re-pair cleanup also block restores for this owner until a
+    /// successful explicit unlock/enrolment commit clears the block — even a restore
+    /// whose token was captured after the cleanup (a fresh generation) is refused,
+    /// because the persistent keyring entry may remain when deletion failed.
     pub(super) fn clear_for_cleanup(&self, user_id: &str) {
         self.advance_generation();
+        self.restore_blocked
+            .lock()
+            .expect("vault restore-block mutex poisoned — vault cleanup cannot commit safely")
+            .insert(user_id.to_string());
         self.keys_locked().remove(user_id);
     }
 
@@ -352,265 +392,22 @@ impl VaultKeyStore {
 
 type SharedVaultKeyStore = Arc<VaultKeyStore>;
 
-/// THE SLOT. A process-global for the same reason the parent module's `PAIRER` and
-/// `NOTIFIER` are: a `#[tauri::command]` is called by the webview with no
-/// `AppHandle` of its own, and taking a second managed state would mean that state
-/// being managed in every harness that builds an app.
-///
-/// `OnceLock` and not `Mutex<Option<…>>`: unlike the pairer slot this one has ONE
-/// writer for the whole process — the command installs it on first use and every
-/// later enrolment reads the same `Arc` — so there is no per-test install/restore
-/// window to defend against, and the lock is on the `HashMap` inside, held only for
-/// the length of one insert or read.
+/// The process-global store slot. The store type remains in `enrol.rs`; only its
+/// lifecycle slot is shared with the keyring module through this private item.
 static VAULT_KEYS: OnceLock<SharedVaultKeyStore> = OnceLock::new();
 
-/// The store this process holds its keys in, installing an empty one on first call.
 pub(super) fn vault_keys() -> SharedVaultKeyStore {
     VAULT_KEYS
         .get_or_init(|| Arc::new(VaultKeyStore::new()))
         .clone()
 }
 
-// ── the OS keyring seam ──────────────────────────────────────────────────────
-
-/// The OS credential store seam, following the `VAULTER` / `NOTIFIER` / `PAIRER`
-/// slot pattern in this module.
-///
-/// ⚠ **A PROCESS-GLOBAL SLOT, NOT A `OnceLock`.** The production installer
-/// (`install_keyring`) runs once in `lib.rs`'s `setup()`, but tests need to swap in
-/// `MemoryVaultKeyring` / `FailingVaultKeyring` doubles. A `Mutex<Option<…>>`
-/// slot — exactly the shape the parent module's `PAIRER` uses — lets a test
-/// install a double for one synchronous callback and restore afterwards.
-static KEYRING: Mutex<Option<Arc<dyn VaultKeyring>>> = Mutex::new(None);
-
-/// Install the production [`OsVaultKeyring`]. Idempotent: a second call overwrites
-/// the first, so a re-entrant `setup()` on a mock runtime does not panic.
-pub fn install_keyring() {
-    set_keyring(Arc::new(OsVaultKeyring));
+pub fn set_vault_key(store: SharedVaultKeyStore) -> SharedVaultKeyStore {
+    let _ = VAULT_KEYS.set(store);
+    vault_keys()
 }
 
-/// Install a keyring implementation into the slot.
-pub fn set_keyring(keyring: Arc<dyn VaultKeyring>) {
-    if let Ok(mut slot) = KEYRING.lock() {
-        *slot = Some(keyring);
-    }
-}
-
-/// The installed keyring, if one is installed. `None` means the feature is
-/// disabled (no keyring was wired at setup).
-pub(super) fn keyring() -> Option<Arc<dyn VaultKeyring>> {
-    KEYRING.lock().ok().and_then(|slot| slot.clone())
-}
-
-/// Install `keyring` for the duration of `body`, then restore whatever was there.
-///
-/// The test door — the same shape as [`with_vaulter`]. A test that left a double
-/// installed would make every sibling test drive the FAKE.
-#[cfg(test)]
-pub fn with_keyring<T>(keyring: Arc<dyn VaultKeyring>, body: impl FnOnce() -> T) -> T {
-    let previous = {
-        let mut slot = match KEYRING.lock() {
-            Ok(slot) => slot,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let previous = slot.clone();
-        *slot = Some(keyring);
-        previous
-    };
-    let outcome = body();
-    if let Ok(mut slot) = KEYRING.lock() {
-        *slot = previous;
-    }
-    outcome
-}
-
-/// Read `rememberVaultKey` without creating a missing settings document.
-///
-/// `load_settings` writes defaults when the file is absent, which is correct for app
-/// startup but would make a command test touch a real user's config directory. The
-/// keyring preference is opt-in, so an absent document simply means `false`.
-pub(crate) fn remember_vault_key(config_dir: &std::path::Path) -> bool {
-    if !config_dir.join("settings.json").exists() {
-        return false;
-    }
-    crate::config::load_settings(config_dir)
-        .lever
-        .remember_vault_key
-}
-
-/// Install `keyring` for the duration of an async `body`, then restore whatever was there.
-#[cfg(test)]
-pub async fn with_keyring_async<T, F, Fut>(keyring: Arc<dyn VaultKeyring>, body: F) -> T
-where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = T>,
-{
-    with_keyring_slot_async(Some(keyring), body).await
-}
-
-/// Replace the keyring slot for an async body and restore the exact previous value.
-#[cfg(test)]
-pub async fn with_keyring_slot_async<T, F, Fut>(
-    keyring: Option<Arc<dyn VaultKeyring>>,
-    body: F,
-) -> T
-where
-    F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = T>,
-{
-    let previous = {
-        let mut slot = match KEYRING.lock() {
-            Ok(slot) => slot,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let previous = slot.clone();
-        *slot = keyring;
-        previous
-    };
-    let outcome = body().await;
-    if let Ok(mut slot) = KEYRING.lock() {
-        *slot = previous;
-    }
-    outcome
-}
-
-/// Save `key` to the OS keyring for `credential`, if the keyring is installed and
-/// `remember` is true.
-///
-/// ⚠ **FAILURES ARE LOGGED, NEVER RAISED.** Keyring unavailability, a rejected
-/// write, or a malformed entry must never fail enrolment or unlock — the in-memory
-/// key is the source of truth for this process, and the keyring is a convenience
-/// for restart restore. The log line carries NO key bytes.
-///
-/// The `remember` flag is read by the CALLER from settings — this keeps the function
-/// pure and testable without touching the filesystem or the real config dir.
-#[cfg(test)]
-pub fn save_keyring_if_remembered(
-    remember: bool,
-    credential: &store::LeverCredential,
-    key: &[u8; VAULT_KEY_SIZE],
-) {
-    if !remember {
-        return;
-    }
-    let Some(kr) = keyring() else {
-        return;
-    };
-    if let Err(error) = vault_keyring::save_vault_key(kr.as_ref(), credential, key) {
-        debuglog::log(&format!(
-            "lever: vault keyring save failed for owner {} — the in-memory key is retained: {}",
-            credential.owner_hint, error
-        ));
-    }
-}
-
-/// Restore a remembered vault key from the OS keyring into the process-global
-/// [`VaultKeyStore`], if one exists and `remember` is true.
-///
-/// ⚠ **NEVER OVERWRITES A NEWER IN-MEMORY KEY.** If the process already holds a
-/// key for `credential.owner_hint` (recovered by password unlock or a fresh
-/// enrolment), the keyring copy is NOT written over it — the in-memory key is
-/// newer and authoritative.
-///
-/// ⚠ **FAILURES ARE LOGGED, NEVER RAISED.** A missing entry (`Ok(None)`), a
-/// malformed entry (`Err(Invalid)`), or an unavailable store (`Err(Unavailable)`)
-/// all leave the process in its current state. Boot must not fail over the
-/// keyring.
-///
-/// The `remember` flag is read by the CALLER from settings — this keeps the
-/// function pure and testable without touching the filesystem.
-pub fn restore_keyring_if_remembered(remember: bool, credential: &store::LeverCredential) {
-    if !remember {
-        return;
-    }
-    let Some(kr) = keyring() else {
-        return;
-    };
-    if !crate::commands::lever::has_owner(&credential.owner_hint) {
-        return;
-    }
-    let store = vault_keys();
-    if store.get(&credential.owner_hint).is_some() {
-        return;
-    }
-    let token = store.operation_token();
-    match vault_keyring::restore_vault_key(kr.as_ref(), credential) {
-        Ok(Some(key)) => {
-            if store.put_restored_at_token(&credential.owner_hint, key, token) {
-                debuglog::log(&format!(
-                    "lever: vault key restored from OS keyring for owner {}",
-                    credential.owner_hint
-                ));
-            }
-        }
-        Ok(None) => {
-            debuglog::log(&format!(
-                "lever: no remembered vault key in OS keyring for owner {}",
-                credential.owner_hint
-            ));
-        }
-        Err(error) => {
-            debuglog::log(&format!(
-                "lever: vault keyring restore failed for owner {} — the vault stays locked: {}",
-                credential.owner_hint, error
-            ));
-        }
-    }
-}
-
-/// Restore a remembered vault key from the OS keyring into the process-global
-/// [`VaultKeyStore`] at app startup.
-///
-/// This is the `lib.rs` setup hook's entry point. It reads `remember_vault_key`
-/// from settings using the app's normal startup loader, loads the credential, and calls
-/// [`restore_keyring_if_remembered`] — all failures are logged and never raised,
-/// so app boot never fails over the keyring.
-pub fn restore_remembered_key_at_startup(
-    config_dir: &std::path::Path,
-    credential_dir: &std::path::Path,
-) {
-    let remember = crate::config::load_settings(config_dir)
-        .lever
-        .remember_vault_key;
-    if !remember {
-        return;
-    }
-    let Some(credential) = store::load(&store::credential_path_in(credential_dir)) else {
-        return;
-    };
-    restore_keyring_if_remembered(remember, &credential);
-}
-
-/// Schedule startup restore without blocking Tauri's setup thread.
-pub fn schedule_startup_restore(config_dir: &std::path::Path, credential_dir: &std::path::Path) {
-    let config_dir = config_dir.to_path_buf();
-    let credential_dir = credential_dir.to_path_buf();
-    let _handle = tauri::async_runtime::spawn_blocking(move || {
-        restore_remembered_key_at_startup(&config_dir, &credential_dir)
-    });
-}
-
-/// The lock's secret-free result. Each flag describes what that part of the lock
-/// actually accomplished; either can be false after a partial failure.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LeverLockResult {
-    pub keyring_removed: bool,
-    pub remember_disabled: bool,
-    pub status: String,
-}
-
-/// Lock the vault for `credential`: clear memory, disable `remember_vault_key`, and
-/// delete that same credential's OS keyring entry. The credential is loaded once by the
-/// caller and passed here so a re-pair between the caller's read and this function can
-/// never delete a different owner's keyring identity.
-pub fn lock_vault_key(
-    config_dir: &std::path::Path,
-    credential: &store::LeverCredential,
-) -> Result<LeverLockResult, String> {
-    crate::commands::lever::unlock::lock_vault_key(config_dir, credential)
-}
-
-/// ⚠ **THE SEAM TASK 5 READS.** The vault key this process holds for `user_id`, or
+/// THE SEAM TASK 5 READS. The vault key this process holds for `user_id`, or
 /// `None` when it holds none — which is every key before an enrolment in this
 /// session, and every key after a restart.
 ///
@@ -652,18 +449,6 @@ pub fn commit_vault_key_operation(
     config_dir: &std::path::Path,
 ) -> bool {
     vault_keys().commit_operation(user_id, key, token, credential, config_dir)
-}
-
-/// Install a store as THE session store, and hand back the one that WON.
-///
-/// ⚠ **`OnceLock` REFUSES A SECOND INSTALL, and the refusal is the reason this returns
-/// anything at all.** A caller that kept the `Arc` it passed in would be holding a store
-/// nobody writes the moment it lost the race, and reading THAT would answer `None` for a
-/// key it had just written — silently, which is the shape a seam test must not be able to
-/// land in. So the winner is read back out of the `OnceLock` either way and handed back.
-pub fn set_vault_key(store: SharedVaultKeyStore) -> SharedVaultKeyStore {
-    let _ = VAULT_KEYS.set(store);
-    vault_keys()
 }
 
 // ── the seam the two routes go through ───────────────────────────────────────

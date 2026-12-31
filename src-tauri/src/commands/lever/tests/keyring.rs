@@ -526,6 +526,128 @@ fn delayed_restore_returns_some_after_delete_but_is_rejected_by_generation() {
     forget_vault_key(OWNER);
 }
 
+/// ⚠ **REGRESSION (Greptile finding #1):** `restore_remembered_key_at_startup` reads
+/// `rememberVaultKey` and loads the credential BEFORE capturing the operation token
+/// (which happens inside `restore_keyring_if_remembered`). A Lock that lands between
+/// the settings read / credential load and the token capture advances the generation,
+/// so the restore captures a FRESH token and reinserts the stale keyring entry after
+/// Lock — especially when Lock's keyring deletion failed and the entry remains.
+///
+/// This test drives the exact window: a DelayedKeyring blocks the keyring load, Lock
+/// runs while the load is blocked (advancing the generation and deleting the entry),
+/// then the load returns the stale key. The generation check at insertion must refuse
+/// the reinsert. The same shape is driven through `restore_remembered_key_at_startup`
+/// so the test covers the startup path's own ordering, not only the helper's.
+#[test]
+fn startup_restore_cannot_reinsert_after_lock_during_keyring_load() {
+    const OWNER: &str = "usr_startup_restore_lock_window";
+    let _keyring_guard = keyring_guard();
+    let _key_guard = key_slot_guard();
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    let config = ConfigFixture::new();
+    enable_remember(&config.config_dir);
+    let credential = store::load(&store::credential_path_in(&fixture.credential_dir))
+        .expect("the credential reads");
+    let remembered = [9u8; VAULT_KEY_SIZE];
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let keyring = Arc::new(DelayedKeyring::new(entered_tx, release_rx, remembered));
+    forget_vault_key(OWNER);
+
+    with_keyring(keyring.clone(), || {
+        let credential_dir = fixture.credential_dir.clone();
+        let config_dir = config.config_dir.clone();
+        let restore = std::thread::spawn(move || {
+            crate::commands::lever::enrol::restore_remembered_key_at_startup(
+                &config_dir,
+                &credential_dir,
+            );
+        });
+        entered_rx.recv().expect("the keyring load started");
+        // Lock runs while the keyring load is blocked. It advances the generation and
+        // deletes the entry; the delayed load is released only after Lock returns.
+        let outcome = lock_vault_key(&config.config_dir, &credential).expect("lock");
+        assert!(outcome.keyring_removed);
+        release_tx.send(()).expect("release the delayed restore");
+        restore.join().expect("startup restore finishes");
+    });
+
+    assert_eq!(
+        take_vault_key(OWNER),
+        None,
+        "a restore that was in flight during Lock must not reinsert the old key"
+    );
+    assert!(
+        keyring.is_deleted(),
+        "Lock deleted the persistent entry before the delayed load returned"
+    );
+    forget_vault_key(OWNER);
+}
+
+/// ⚠ **REGRESSION (Greptile finding #1, fresh token after Lock):** even when a restore
+/// captures a token AFTER Lock completed (a fresh generation), the ADR 0151
+/// restore-permission invariant must still block the reinsert: Lock/re-pair cleanup
+/// blocks restores until a successful explicit unlock/enrolment commit clears the
+/// block. This test proves a restore attempted with a fresh token after Lock — with
+/// the keyring entry still present because Lock's deletion failed — cannot reinsert.
+#[test]
+fn restore_after_lock_with_fresh_token_is_blocked_until_explicit_unlock() {
+    const OWNER: &str = "usr_restore_after_lock_fresh_token";
+    let _keyring_guard = keyring_guard();
+    let _key_guard = key_slot_guard();
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    let config = ConfigFixture::new();
+    enable_remember(&config.config_dir);
+    let credential = store::load(&store::credential_path_in(&fixture.credential_dir))
+        .expect("the credential reads");
+    let remembered = [5u8; VAULT_KEY_SIZE];
+
+    // Seed the keyring with a key, then Lock with a FAILING keyring so the entry
+    // remains in the persistent store while memory is cleared and the preference is
+    // disabled.
+    let keyring = Arc::new(MemoryVaultKeyring::new());
+    save_vault_key(keyring.as_ref(), &credential, &remembered).expect("seed keyring");
+    forget_vault_key(OWNER);
+    let outcome = with_keyring(Arc::new(FailingVaultKeyring), || {
+        lock_vault_key(&config.config_dir, &credential).expect("lock with failing keyring")
+    });
+    assert!(
+        !outcome.keyring_removed,
+        "the failing keyring could not delete"
+    );
+    assert_eq!(take_vault_key(OWNER), None, "memory was cleared by Lock");
+
+    // Re-enable the preference (as a user would) and install a keyring whose entry
+    // still holds the old key. A restore with a FRESH token captured after Lock must
+    // still be refused until an explicit unlock/enrolment commit clears the block.
+    enable_remember(&config.config_dir);
+    with_keyring(keyring.clone(), || {
+        restore_keyring_if_remembered(true, &credential);
+    });
+    assert_eq!(
+        take_vault_key(OWNER),
+        None,
+        "a restore after Lock must not reinsert until an explicit unlock/enrolment commit"
+    );
+
+    // A successful explicit commit (the unlock/enrolment path) clears the block and
+    // advances the generation; only then may a restore insert.
+    let fresh = crate::commands::lever::enrol::operation_token();
+    assert!(with_keyring(keyring.clone(), || {
+        crate::commands::lever::enrol::commit_vault_key_operation(
+            OWNER,
+            [6u8; VAULT_KEY_SIZE],
+            fresh,
+            &credential,
+            &config.config_dir,
+        )
+    }));
+    assert_eq!(take_vault_key(OWNER), Some([6u8; VAULT_KEY_SIZE]));
+    forget_vault_key(OWNER);
+}
+
 #[test]
 fn lock_uses_the_loaded_credential_not_a_repaired_credential() {
     const OWNER: &str = "usr_lock_loaded_credential";

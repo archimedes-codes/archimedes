@@ -11,18 +11,13 @@ use std::sync::Arc;
 use serde::Serialize;
 use url::Url;
 
-use crate::agent::debuglog;
-use crate::commands::lever::enrol::{
-    commit_vault_key_operation, keyring, operation_token, take_vault_key, vault_keys,
-    LeverLockResult, VaultKeyStore,
-};
+use crate::commands::lever::enrol::{commit_vault_key_operation, operation_token, take_vault_key};
 use crate::commands::lever::{LeverConfigDir, LeverCredentialDir};
 use crate::lever::client::http::LeverClient;
 use crate::lever::client::types::{LeverError, VaultRead};
 use crate::lever::crypto::{VaultError, MIN_PASSWORD_RUNES};
 use crate::lever::store::{self, LeverCredential};
 use crate::lever::sync::{seal, SUPPORTED_KDF_VERSION};
-use crate::lever::vault_keyring::{self, VaultKeyring};
 
 /// The persisted pairing and session-key state shown in Settings → Sync.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -40,77 +35,6 @@ pub struct LeverStatus {
 #[serde(rename_all = "camelCase")]
 pub struct LeverUnlockOutcome {
     pub unlocked: bool,
-}
-
-impl VaultKeyStore {
-    /// Atomically Lock one owner: invalidate restores, clear memory, delete the supplied
-    /// credential's keyring entry, and disable the preference. The process-wide gate is
-    /// held through all cleanup so an older operation cannot commit afterward.
-    pub fn lock(
-        &self,
-        user_id: &str,
-        credential: &store::LeverCredential,
-        keyring: Option<Arc<dyn VaultKeyring>>,
-        cleanup: impl FnOnce() -> bool,
-    ) -> Result<LeverLockResult, String> {
-        if user_id != credential.owner_hint {
-            return Err("lever_lock: the owner and credential owner must match".into());
-        }
-        let _gate = self.cleanup_gate();
-        self.clear_for_cleanup(user_id);
-
-        let mut keyring_removed = false;
-        if let Some(kr) = keyring {
-            keyring_removed = true;
-            if let Err(error) = vault_keyring::delete_vault_key(kr.as_ref(), credential) {
-                keyring_removed = false;
-                debuglog::log(&format!(
-                    "lever: vault keyring delete failed for owner {} — persistent keyring \
-                     material may remain: {}",
-                    user_id, error
-                ));
-            }
-        }
-        let preference_disabled = cleanup();
-        let status = match (preference_disabled, keyring_removed) {
-            (true, true) => "vault locked; memory cleared and rememberVaultKey disabled".to_string(),
-            (true, false) => {
-                "vault locked in memory and rememberVaultKey disabled; the OS keyring entry may remain"
-                    .to_string()
-            }
-            (false, true) => {
-                "vault locked in memory and the OS keyring entry removed; rememberVaultKey could not be disabled"
-                    .to_string()
-            }
-            (false, false) => {
-                "vault locked in memory; rememberVaultKey could not be disabled and the OS keyring entry may remain"
-                    .to_string()
-            }
-        };
-        Ok(LeverLockResult {
-            keyring_removed,
-            remember_disabled: preference_disabled,
-            status,
-        })
-    }
-}
-
-pub fn lock_vault_key(
-    config_dir: &Path,
-    credential: &LeverCredential,
-) -> Result<LeverLockResult, String> {
-    let owner = &credential.owner_hint;
-    let result = vault_keys().lock(owner, credential, keyring(), || {
-        crate::config::load_mutate_write(config_dir, |settings| {
-            settings.lever.remember_vault_key = false;
-        })
-        .is_ok()
-    })?;
-    debuglog::log(&format!(
-        "lever: vault locked for owner {} — memory cleared, rememberDisabled={}, keyringRemoved={}",
-        owner, result.remember_disabled, result.keyring_removed
-    ));
-    Ok(result)
 }
 
 /// The result of a lock attempt. No key material is returned.

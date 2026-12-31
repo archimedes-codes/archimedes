@@ -1,29 +1,29 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 import { CloudUpload, KeyRound, Link2, RefreshCw } from "lucide-react";
 import {
   leverEnrol,
-  leverLock,
   leverPair,
   leverStatus,
   leverSyncNow,
-  leverUnlock,
-  getSettings,
   type AppSettings,
   type LeverPairErrorKind,
-  type LeverLockOutcome,
   type LeverReplaceOutcome,
   type LeverStatus as LeverStatusState,
   type LeverSyncOutcome,
 } from "@/lib/tauri";
-import { describeIpcError } from "@/lib/ipcError";
 import { useRemoteTarget } from "@/store/remoteTarget";
-import { useSettings } from "@/store/settings";
 import SpaceSyncLinksCard from "./SpaceSyncLinksCard";
 import RememberVaultKeyCard from "./RememberVaultKeyCard";
 import ReplaceCorpusDialog from "./ReplaceCorpusDialog";
+import { UnlockCard, UnlockRefusal } from "./VaultCard";
+import {
+  SyncStatusContext,
+  readRefusal,
+  type IpcRefusal,
+} from "./syncShared";
+export { SyncStatusContext, readRefusal, type IpcRefusal } from "./syncShared";
 import { MutedCaption } from "@/components/MutedCaption";
-import { cn } from "@/components/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -127,37 +127,6 @@ const SYNC_KINDS: ReadonlySet<string> = new Set<string>([
   "lever_unknown_mode",
 ]);
 
-/**
- * What a failed call produced, already read off the wire.
- *
- * `kind` is Rust's discriminator and `message` is its sentence; BOTH come from the
- * rejection, and `describeIpcError` reads the `message` out of the `{kind, message}`
- * envelope the hand-written `impl From<…> for InvokeError` builds (ADR 0063).
- */
-interface IpcRefusal {
-  /** Rust's `kind()`, verbatim — the panel's branch key. */
-  kind: string | null;
-  /** The sentence to render when `kind` is not one this file knows. */
-  message: string;
-}
-
-/** Read `{kind, message}` off an `unknown` rejection, defensively. */
-function readRefusal(error: unknown): IpcRefusal {
-  if (error !== null && typeof error === "object") {
-    const record = error as Record<string, unknown>;
-    const kind = record["kind"];
-    const message = record["message"];
-    return {
-      kind: typeof kind === "string" ? kind : null,
-      message:
-        typeof message === "string" && message.length > 0
-          ? message
-          : describeIpcError(error),
-    };
-  }
-  return { kind: null, message: describeIpcError(error) };
-}
-
 export interface SyncSectionProps {
   settings: AppSettings | null;
   onSave: (patch: Partial<AppSettings>) => void;
@@ -242,11 +211,6 @@ function SyncStatusProvider({ children }: { children: ReactNode }): ReactElement
     </SyncStatusContext.Provider>
   );
 }
-
-const SyncStatusContext = createContext<{
-  status: LeverStatusState | null;
-  refresh: () => Promise<void>;
-}>({ status: null, refresh: async () => {} });
 
 /** The enable switch — the only write path this section needs. */
 function EnableCard({
@@ -704,173 +668,6 @@ const ENROLMENT_HEADINGS: Record<string, string> = {
 function PairedSpaceLinksCard(): ReactElement | null {
   const { status } = useContext(SyncStatusContext);
   return status?.paired ? <SpaceSyncLinksCard /> : null;
-}
-
-function UnlockCard({
-  lever,
-}: {
-  lever: NonNullable<AppSettings["lever"]>;
-}): ReactElement | null {
-  const { status, refresh } = useContext(SyncStatusContext);
-  const password = useRef<HTMLInputElement>(null);
-  const [unlockBusy, setUnlockBusy] = useState(false);
-  const [lockBusy, setLockBusy] = useState(false);
-  const [refusal, setRefusal] = useState<IpcRefusal | null>(null);
-  const [lockOutcome, setLockOutcome] = useState<LeverLockOutcome | null>(null);
-  const [lockError, setLockError] = useState<IpcRefusal | null>(null);
-
-  if (!status?.paired || status.enrolled !== true) return null;
-
-  const unlock = async () => {
-    const typed = password.current?.value ?? "";
-    if (password.current) password.current.value = "";
-    setUnlockBusy(true);
-    setRefusal(null);
-    setLockOutcome(null);
-    setLockError(null);
-    try {
-      await leverUnlock(typed);
-      await refresh();
-    } catch (error) {
-      setRefusal(readRefusal(error));
-    } finally {
-      setUnlockBusy(false);
-    }
-  };
-
-  const lock = async () => {
-    setLockBusy(true);
-    setRefusal(null);
-    setLockOutcome(null);
-    setLockError(null);
-    try {
-      const outcome = await leverLock();
-      setLockOutcome(outcome);
-      // Rust disables this preference as part of Lock. Re-read the document through
-      // the existing settings store so the rendered switch reflects that write; do
-      // NOT call onSave here. `onSave` writes the COMPLETE document from the stale
-      // props and can undo Rust's settings update or overwrite a concurrent edit.
-      if (outcome.rememberDisabled) {
-        try {
-          const fresh = await getSettings();
-          useSettings.getState().setSettings(fresh);
-        } catch {
-          // The lock outcome and status refresh still report the backend result. A
-          // failed read must not trigger a stale whole-document save.
-        }
-      }
-      await refresh();
-    } catch (error) {
-      setLockError(readRefusal(error));
-    } finally {
-      setLockBusy(false);
-    }
-  };
-
-  const lockComplete =
-    lockOutcome !== null &&
-    lockOutcome.locked &&
-    lockOutcome.keyringRemoved &&
-    lockOutcome.rememberDisabled;
-
-  return (
-    <div data-testid="sync-unlock-card">
-      <SettingsGroupCard>
-        <SettingsDataRow>
-          <div className="flex items-center gap-2 text-ui-base font-medium text-foreground">
-            <KeyRound className="size-4 shrink-0 text-foreground-subtle" />
-            <span>Vault</span>
-            <SettingsBadge>{status.unlocked ? "Unlocked" : "Locked"}</SettingsBadge>
-          </div>
-          <MutedCaption as="p" className="mt-1">
-            Paired with {status.baseUrl}. {status.unlocked
-              ? lever.rememberVaultKey
-                ? "The vault key is held for this session and this device is configured to remember it in the local OS keyring."
-                : "The vault key is held for this session only; restarting requires your encryption password."
-              : "Enter the encryption password to unlock this device. The local OS-keyring preference above controls whether this device remembers the key after unlock."}
-          </MutedCaption>
-          {!status.unlocked && (
-            <div className="mt-3 flex flex-col gap-2">
-              <Input
-                type="password"
-                ref={password}
-                defaultValue=""
-                autoComplete="current-password"
-                spellCheck={false}
-                aria-label="Vault password"
-                data-testid="sync-unlock-password"
-              />
-              <div>
-                <Button type="button" size="sm" disabled={unlockBusy || lockBusy} onClick={() => void unlock()}>
-                  {unlockBusy ? "Unlocking…" : "Unlock vault"}
-                </Button>
-              </div>
-            </div>
-          )}
-          <div className="mt-3">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={unlockBusy || lockBusy}
-              onClick={() => void lock()}
-            >
-              {lockBusy ? "Locking…" : "Lock & forget vault key"}
-            </Button>
-          </div>
-          {refusal !== null && <UnlockRefusal refusal={refusal} />}
-          {lockError !== null && (
-            <p role="alert" data-testid="sync-lock-error" className="mt-2 text-ui-sm text-destructive">
-              {lockError.message}
-            </p>
-          )}
-          {lockOutcome !== null && (
-            <p
-              data-testid="sync-lock-outcome"
-              role={lockComplete ? "status" : "alert"}
-              className={cn(
-                "mt-2 text-ui-sm",
-                lockComplete ? "text-foreground-subtle" : "text-destructive",
-              )}
-            >
-              {lockComplete
-                ? "Vault locked. The key was removed from this process and the OS keyring, and Remember vault key was turned off."
-                : `${lockOutcome.status} Memory: ${lockOutcome.locked ? "key cleared" : "key may remain"}. OS keyring: ${lockOutcome.keyringRemoved ? "entry removed" : "removal not confirmed; an entry may remain"}. Remember vault key: ${lockOutcome.rememberDisabled ? "turned off" : "may still be enabled"}.`}
-            </p>
-          )}
-        </SettingsDataRow>
-      </SettingsGroupCard>
-    </div>
-  );
-}
-
-function UnlockRefusal({
-  refusal,
-  locked = false,
-}: {
-  refusal: IpcRefusal;
-  /** Whether the refusal describes an enrolled device whose key is not held. */
-  locked?: boolean;
-}): ReactElement {
-  const headings: Record<string, string> = {
-    lever_wrong_password: "That password does not open this vault.",
-    lever_bad_password: "Enter a password of at least 8 characters.",
-    lever_not_enrolled: locked
-      ? "This device is locked. Unlock the vault above."
-      : "This account has not enrolled an encryption password — enrol one above.",
-    lever_vault_locked:
-      "This vault operation was superseded by a lock or another vault operation. Unlock with the encryption password again.",
-    lever_unreachable: "The deployment could not be reached.",
-  };
-  const kind = refusal.kind ?? "";
-  return (
-    <div role="alert" data-testid="sync-unlock-error" data-kind={kind || undefined} className="mt-2">
-      <p className="text-ui-sm font-medium text-destructive">
-        {headings[kind] ?? "The vault could not be unlocked."}
-      </p>
-      <p className="mt-0.5 text-ui-sm text-foreground-subtle">{refusal.message}</p>
-    </div>
-  );
 }
 
 /**

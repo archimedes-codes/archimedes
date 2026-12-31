@@ -777,8 +777,8 @@ async fn a_tick_restores_a_remembered_key_before_the_corpus_cycle() {
         settings.lever.remember_vault_key = true;
     })
     .expect("enabled settings");
-    let _key_guard = key_slot_guard();
     let _keyring_guard = crate::commands::lever::tests::keyring_guard();
+    let _key_guard = key_slot_guard();
     crate::commands::lever::enrol::forget_vault_key(owner);
 
     Mock::given(method("GET"))
