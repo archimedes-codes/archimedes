@@ -30,7 +30,7 @@ use tokio::sync::{mpsc, watch, Mutex as TokioMutex};
 use tokio_util::sync::CancellationToken;
 
 use crate::harness::catalog::{Model, ModelCatalog};
-use crate::harness::compact::{self, Compactor};
+use crate::harness::compact::Compactor;
 use crate::harness::dispatch::SubagentDispatcher;
 use crate::harness::model_key::ModelKey;
 use crate::harness::provider::{
@@ -56,52 +56,15 @@ use archimedes_codes_harness_core::todo::TodoStore;
 use archimedes_codes_harness_core::ClientIdentity;
 use archimedes_codes_harness_mcp::{McpManager, OpenRequester};
 
+#[cfg(test)]
+use crate::harness::compact;
+#[cfg(test)]
+pub(crate) use crate::harness::turn_primitives::CompactionRan;
 pub(crate) use crate::harness::turn_primitives::{
-    next_refusal_run_count, plan_compaction_end, replace_leading_system_message, CompactionRan,
-    CompactionTrigger, TurnControl, MAX_IDENTICAL_REFUSAL_RUNS,
+    next_refusal_run_count, replace_leading_system_message, CompactionTrigger, TurnControl,
+    MAX_IDENTICAL_REFUSAL_RUNS,
 };
 pub use crate::harness::turn_primitives::{Prompt, PromptTurn};
-
-/// A control command to the loop (the `control_queue` item — the
-/// `set_config_option` native branch routes the model / thinking-level
-/// changes here; the loop applies them via `set_model` /
-/// `set_thinking_level` when idle).
-#[derive(Debug, Clone)]
-pub enum ControlCmd {
-    /// Switch the model (the `Compactor` is rebuilt — the context window
-    /// is per-model).
-    SetModel(Model),
-    /// Set the thinking level (`None` = the model's default).
-    SetThinkingLevel(Option<String>),
-    /// Compact NOW (the `/compact` Composer command — ADR 0044). Applied when
-    /// IDLE — a command sent mid-turn queues behind the turn, the same rule as
-    /// `SetModel`. `instructions` are the user's extra summary instructions.
-    Compact { instructions: Option<String> },
-    /// (Fulcrum T3) Replace the loop's PACKAGED desktop config — the
-    /// `config-update` push's landing point.
-    ///
-    /// Each field is an `Option` and `None` means "leave that one alone", so a
-    /// partial push cannot wipe a knob the Supervisor did not intend to change.
-    /// `file_policy` / `web` are applied to the permission cluster immediately
-    /// (so a mid-turn push is seen by the NEXT tool call's `to_tool_ctx`, and
-    /// certainly by the next turn's `refresh`); `agent_overrides` is the
-    /// dispatch-time layer and is simply stored for the next
-    /// `resolve_launch`.
-    ConfigUpdate {
-        file_policy: Option<archimedes_codes_harness_coding::policy::FilePolicy>,
-        web: Option<archimedes_codes_harness_web::config::WebSettings>,
-        agent_overrides: Option<
-            std::collections::HashMap<
-                String,
-                archimedes_codes_harness_core::config_types::AgentOverrideFields,
-            >,
-        >,
-        // (ADR 0140) The tool allowlist and the rendered prompt, the two
-        // Settings knobs a running session must see without a restart.
-        enabled_tools: Option<Vec<String>>,
-        system_prompt: Option<String>,
-    },
-}
 
 /// The suite's `sudo_exec` state (the frame-free core's dependencies —
 /// `runner` / `pending_sudo` / `sudo_password`, mirroring the
@@ -1377,6 +1340,9 @@ impl AgentLoop {
                         self.run_compaction(CompactionReason::Manual, false, instructions, &turn)
                             .await;
                     }
+                    ControlCmd::CompactionUpdate { threshold_tokens } => {
+                        self.apply_compaction_threshold_update(threshold_tokens);
+                    }
                     ControlCmd::ConfigUpdate {
                         file_policy,
                         web,
@@ -1483,6 +1449,9 @@ impl AgentLoop {
                     // as the per-turn `settings.json` re-read it replaces could
                     // only ever be seen at the next prompt (ADR 0030 Deviation
                     // 4's bound).
+                    Some(ControlCmd::CompactionUpdate { threshold_tokens }) => {
+                        self.apply_compaction_threshold_update(threshold_tokens);
+                    }
                     Some(ControlCmd::ConfigUpdate {
                         file_policy,
                         web,
@@ -1959,79 +1928,6 @@ impl AgentLoop {
         }
     }
 
-    /// The compaction (the `compact.rs` orchestration — the OLDER messages
-    /// summarized and replaced by the summary, the transcript REWRITTEN) +
-    /// the `compaction_start` / `compaction_end` `RpcEvent` emission (which
-    /// needs the loop's `normalize` / display-persistence pipeline), the
-    /// post-compaction `context_usage_update` frame, and the summary call's
-    /// own `cost_update` frame (issue #106 — the summariser's provider figure
-    /// goes through `emit_cost_update`, so a priced summary call reaches the
-    /// cost channel like any other priced call, and a `None` emits nothing).
-    ///
-    /// `reason` is the TRIGGER ([`CompactionReason`] — `Manual` for `/compact`,
-    /// `Threshold` for the context-pressure check, `Overflow` for a provider
-    /// context-overflow recovery; the wire spellings `"manual"` / `"threshold"`
-    /// / `"overflow"` are the enum's serde contract) — it rides both events and
-    /// the renderer's `compaction_update` state frame. `will_retry` is the
-    /// event's "the turn continues on the other side of this compaction" flag.
-    /// `instructions` are the user's extra summary instructions
-    /// (`/compact <args>`); the automatic paths (threshold / overflow) pass
-    /// `None`.
-    ///
-    /// Returns [`CompactionRan`] — the three-way outcome, because a caller
-    /// recovering from an overflow must NOT read "shrunk nothing" as one fact:
-    /// `Skipped` means the kept tail alone is over the window (a second request
-    /// is doomed), `Failed` means the SUMMARY call errored (which says nothing
-    /// about the turn's own request, so the turn is re-issued).
-    ///
-    /// For [`CompactionReason::Overflow`] the SAME `compaction_end` also carries
-    /// an ACTIONABLE `error_message` when the transcript did not shrink (ADR
-    /// 0045): the one event the user sees must say what to do (a larger window,
-    /// or that the summary call failed and the transcript is unchanged). It is
-    /// composed HERE rather than by the caller because this is the only place
-    /// that emits `compaction_end` — a second one would double the transcript
-    /// line and the state frame.
-    ///
-    /// `will_retry` is reconciled with the outcome HERE for the same reason: it
-    /// is a promise about what the loop does next, and the only party that
-    /// knows both halves is this function. An overflow recovery that lands on
-    /// `Skipped` settles the turn, so it must not promise a retry.
-    async fn run_compaction(
-        &mut self,
-        reason: CompactionReason,
-        will_retry: bool,
-        instructions: Option<String>,
-        turn: &CancellationToken,
-    ) -> CompactionRan {
-        self.emit(RpcEvent::compaction_start { reason });
-        // The keep-recent budget comes from the COMPACTOR (its config copy +
-        // THIS model's window), not from `catalog.compaction` directly: the
-        // catalog budget is catalog-wide while the window is per-model, and an
-        // uncapped budget can cover the whole transcript of a small-window
-        // model — a compaction that shrinks nothing (see `keep_budget`).
-        // Computed BEFORE the ctx: `keep_budget(&self)` must not overlap the
-        // `compactor: &mut self.compactor` borrow.
-        let keep_recent_tokens = self.compactor.keep_budget();
-        let mut ctx = compact::CompactionCtx {
-            session_id: &self.session_id,
-            model: &self.model,
-            provider: &*self.provider,
-            store: &self.store,
-            keep_recent_tokens,
-            instructions,
-            compactor: &mut self.compactor,
-        };
-        let outcome = compact::run_compaction(&mut ctx, &mut self.messages, turn).await;
-        let plan = plan_compaction_end(reason, will_retry, outcome);
-        if let Some(context_tokens) = plan.context_tokens {
-            self.last_context_tokens = context_tokens;
-            self.emit_context_usage();
-            self.emit_cost_update(plan.cost);
-        }
-        self.emit(plan.event);
-        plan.ran
-    }
-
     /// The model request (the `messages` vec + the tool specs + the
     /// sampling options — `reasoning_effort` from `set_thinking_level`).
     /// The advertised specs are FILTERED (finding B): `tool_specs()`
@@ -2219,11 +2115,15 @@ impl AgentLoop {
 pub use super::tool_specs::tool_specs;
 
 mod codemode;
+mod control;
 mod emit;
 mod gate;
 mod params;
 mod tools;
 mod turn;
+
+pub(crate) use control::thinking_command;
+pub use control::ControlCmd;
 
 use emit::TurnAccumulator;
 pub use params::LoopParams;

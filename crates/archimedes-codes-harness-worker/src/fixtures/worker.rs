@@ -1319,39 +1319,20 @@ pub fn worker_main() {
             // sends a `config-update` the fixture cannot decode would silently
             // no-op, and the parity test would pass while the real Worker and
             // the fixture disagreed about the wire.
-            Inbound::ConfigUpdate {
-                file_policy,
-                web,
-                agent_overrides,
-                enabled_tools,
-                system_prompt,
-            } => {
-                let mut payload = serde_json::json!({ "sessionId": sid });
-                if let Some(p) = file_policy {
-                    payload["filePolicy"] = serde_json::to_value(&p).unwrap_or_default();
-                }
-                if let Some(w) = web {
-                    payload["web"] = serde_json::to_value(&w).unwrap_or_default();
-                }
-                if let Some(o) = agent_overrides {
-                    payload["agentOverrides"] = serde_json::to_value(&o).unwrap_or_default();
-                }
-                // (ADR 0140) The two new fields are ECHOED, not just
-                // destructured: the fixture's whole job is to prove the frame
-                // is encoded and decoded compatibly across a real pipe, and a
-                // field it ignores is a field a parity test cannot see.
-                if let Some(t) = enabled_tools {
-                    payload["enabledTools"] = serde_json::to_value(&t).unwrap_or_default();
-                }
-                if let Some(sp) = system_prompt {
-                    payload["systemPrompt"] = serde_json::to_value(&sp).unwrap_or_default();
-                }
-                emit(
+            message @ Inbound::ConfigUpdate { .. } => {
+                super::compaction_update::emit_config_update_ack(
                     &mut stdout,
-                    &Outbound::SinkFrame {
-                        event: "config-update-ack".to_string(),
-                        payload,
-                    },
+                    &FRAME_SEQ,
+                    &sid,
+                    message,
+                );
+            }
+            Inbound::CompactionUpdate { threshold_tokens } => {
+                super::compaction_update::emit_compaction_update_ack(
+                    &mut stdout,
+                    &FRAME_SEQ,
+                    &sid,
+                    threshold_tokens,
                 );
             }
             // `abort` / a `permission-response` to an unknown id / an

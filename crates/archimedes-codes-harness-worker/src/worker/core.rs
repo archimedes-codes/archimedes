@@ -21,7 +21,7 @@ use tokio::sync::{mpsc, oneshot, watch, Mutex as TokioMutex};
 use tokio_util::sync::CancellationToken;
 
 use crate::harness::prompt::{build_main_prompt, PromptContext};
-use crate::harness::r#loop::{AgentLoop, ControlCmd, PromptTurn, SudoDeps};
+use crate::harness::r#loop::{thinking_command, AgentLoop, ControlCmd, PromptTurn, SudoDeps};
 use crate::harness::retry::RetryPolicy;
 use crate::harness::store::Store;
 use crate::worker::dispatch::{IpcDispatcher, SubagentWaiters};
@@ -84,18 +84,6 @@ pub struct LoopControl {
     pub control_tx: mpsc::Sender<ControlCmd>,
     pub turn_cancel: Arc<StdMutex<CancellationToken>>,
     pub cancel: CancellationToken,
-}
-
-/// The loop command a `Config` frame's thinking fields mean (issue #146).
-/// `clear_thinking` wins over `thinking`: a clear is the explicit "no level"
-/// and a caller sending both is asking for it. `None` for both is no command,
-/// so the loop keeps its level. Pure, so the mapping is testable without a loop.
-fn thinking_command(thinking: Option<String>, clear_thinking: bool) -> Option<ControlCmd> {
-    if clear_thinking {
-        Some(ControlCmd::SetThinkingLevel(None))
-    } else {
-        thinking.map(|l| ControlCmd::SetThinkingLevel(Some(l)))
-    }
 }
 
 /// The testable core (NO stdio I/O — a pure message handler so tests
@@ -852,6 +840,18 @@ impl WorkerCore {
                 }
                 Vec::new()
             }
+            Inbound::CompactionUpdate { threshold_tokens } => {
+                if let Some(ctl) = &self.loop_control {
+                    if let Err(e) = ctl
+                        .control_tx
+                        .send(ControlCmd::CompactionUpdate { threshold_tokens })
+                        .await
+                    {
+                        eprintln!("worker: control send failed: {e}");
+                    }
+                }
+                Vec::new()
+            }
             Inbound::Abort => {
                 // The existing turn-cancel semantics (`NativeHandle::
                 // cancel`): cancel the CURRENT turn token (the in-flight
@@ -1020,6 +1020,10 @@ impl WorkerCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[path = "core_compaction_update.rs"]
+    mod compaction_update_tests;
+
     use crate::harness::catalog::Model;
     use crate::harness::provider::{
         FinishReason, ModelRequest, Provider, ProviderError, ProviderEvent,
@@ -1698,26 +1702,6 @@ mod tests {
         assert_eq!(res.status, 200);
         assert_eq!(res.html, "<html><body>Hello Rendered</body></html>");
         assert_eq!(res.final_url, "https://example.com/final");
-    }
-
-    /// Issue #146: a `clear_thinking` frame is an explicit clear, and it wins
-    /// over a level sent alongside it. A bare `thinking: None` is NO command, so
-    /// the loop keeps whatever level it has.
-    #[test]
-    fn thinking_command_maps_clear_and_level_and_leave() {
-        assert!(matches!(
-            thinking_command(None, true),
-            Some(ControlCmd::SetThinkingLevel(None))
-        ));
-        assert!(matches!(
-            thinking_command(Some("high".into()), true),
-            Some(ControlCmd::SetThinkingLevel(None))
-        ));
-        assert!(matches!(
-            thinking_command(Some("high".into()), false),
-            Some(ControlCmd::SetThinkingLevel(Some(ref l))) if l == "high"
-        ));
-        assert!(thinking_command(None, false).is_none());
     }
 
     /// `Config { trusted: Some(true) }` flips the `StaticTrustSource`

@@ -19,6 +19,7 @@
 //! owns the thresholds + the message split.
 
 use crate::core_types::ContentBlock;
+use crate::events::CompactionReason;
 use crate::harness::catalog::CompactionConfig;
 use crate::harness::provider::{ChatMessage, ChatRole, MessageContent, Usage};
 
@@ -57,6 +58,10 @@ impl Compactor {
 
     pub fn config(&self) -> CompactionConfig {
         self.config
+    }
+
+    pub fn set_threshold_tokens(&mut self, threshold_tokens: Option<u32>) {
+        self.config.threshold_tokens = threshold_tokens;
     }
 
     /// The tracked context size (tokens).
@@ -348,7 +353,10 @@ use futures_util::StreamExt;
 use tokio_util::sync::CancellationToken;
 
 use crate::harness::catalog::Model;
-use crate::harness::compact_policy::{summary_output_policy, SummaryOutputPolicy};
+use crate::harness::compact_policy::{
+    custom_threshold_retention_budget, custom_threshold_summary_input_budget,
+    custom_threshold_summary_policy, summary_output_policy, SummaryOutputPolicy,
+};
 use crate::harness::provider::{
     FinishReason, ModelOptions, ModelRequest, Provider, ProviderError, ProviderEvent,
 };
@@ -430,10 +438,111 @@ pub enum CompactionOutcome {
 /// system message is prompt state, not conversation, so it is excluded
 /// from the compaction target and re-prepended to the compacted
 /// transcript.
+pub use crate::harness::compact_policy::should_use_custom_threshold_policy;
+
+pub async fn run_compaction_for_reason(
+    ctx: &mut CompactionCtx<'_>,
+    messages: &mut Vec<ChatMessage>,
+    turn: &CancellationToken,
+    reason: CompactionReason,
+    automatic_threshold_crossed: bool,
+) -> CompactionOutcome {
+    if should_use_custom_threshold_policy(
+        reason,
+        automatic_threshold_crossed,
+        ctx.compactor.config().threshold_tokens,
+    ) {
+        run_threshold_compaction(ctx, messages, turn).await
+    } else {
+        run_compaction(ctx, messages, turn).await
+    }
+}
+
 pub async fn run_compaction(
     ctx: &mut CompactionCtx<'_>,
     messages: &mut Vec<ChatMessage>,
     turn: &CancellationToken,
+) -> CompactionOutcome {
+    let reserve_tokens = ctx.compactor.config().reserve_tokens;
+    let policy = summary_output_policy(ctx.model, ctx.model.context_window, reserve_tokens);
+    let budget = ctx
+        .model
+        .context_window
+        .saturating_sub(policy.input_reserve_tokens)
+        .saturating_sub(reserve_tokens.min(4096));
+    run_compaction_with_policy(
+        ctx,
+        messages,
+        turn,
+        policy,
+        budget,
+        ctx.keep_recent_tokens,
+        None,
+    )
+    .await
+}
+
+/// Exact-token automatic compaction. Unlike the Automatic/manual/overflow
+/// path, this uses a bounded summary output and a retained tail that fits
+/// below the custom trigger, so a full-window output advertisement cannot
+/// leave the summary with no input budget.
+pub async fn run_threshold_compaction(
+    ctx: &mut CompactionCtx<'_>,
+    messages: &mut Vec<ChatMessage>,
+    turn: &CancellationToken,
+) -> CompactionOutcome {
+    let config = ctx.compactor.config();
+    let Some(threshold) = config.threshold_tokens else {
+        return run_compaction(ctx, messages, turn).await;
+    };
+    let policy = custom_threshold_summary_policy(ctx.model, threshold);
+    let output = policy.wire_max_tokens.unwrap_or(0);
+    let budget = custom_threshold_summary_input_budget(threshold, config.reserve_tokens, output);
+    let keep_recent_tokens = custom_threshold_retention_budget(
+        ctx.keep_recent_tokens,
+        threshold,
+        config.reserve_tokens,
+        output,
+    );
+    let system_head = messages.first().filter(|message| {
+        message.role == ChatRole::System && !crate::harness::compact::is_compaction_summary(message)
+    });
+    let compactable = system_head.map_or(messages.as_slice(), |_| &messages[1..]);
+    if compactable.len() > 1 {
+        let (_, recent) = split_for_compaction(compactable, keep_recent_tokens);
+        // The summary always carries at least the prefix and a newline. If
+        // that unavoidable message plus the retained tail cannot fit below
+        // the exact trigger, rewriting the transcript would immediately make
+        // compaction due again; leave it unchanged instead.
+        let minimum_summary_tokens = ((SUMMARY_PREFIX.len() + 1) / 4 + 1) as u64;
+        let prompt_tokens = system_head.map(estimate_message_tokens).unwrap_or(0) as u64;
+        let minimum_after_compaction = estimate_context(&recent)
+            .saturating_add(prompt_tokens)
+            .saturating_add(minimum_summary_tokens);
+        if minimum_after_compaction >= u64::from(threshold) {
+            return CompactionOutcome::Skipped;
+        }
+    }
+    run_compaction_with_policy(
+        ctx,
+        messages,
+        turn,
+        policy,
+        budget,
+        keep_recent_tokens,
+        Some(threshold),
+    )
+    .await
+}
+
+async fn run_compaction_with_policy(
+    ctx: &mut CompactionCtx<'_>,
+    messages: &mut Vec<ChatMessage>,
+    turn: &CancellationToken,
+    policy: SummaryOutputPolicy,
+    budget: u32,
+    keep_recent_tokens: u32,
+    exact_threshold: Option<u32>,
 ) -> CompactionOutcome {
     // The leading system message (if any) is prompt state, not
     // conversation (pi's compaction: "System messages are prompt
@@ -453,7 +562,7 @@ pub async fn run_compaction(
         Some(_) => &messages[1..],
         None => &messages[..],
     };
-    let (older, recent) = split_for_compaction(compactable, ctx.keep_recent_tokens);
+    let (older, recent) = split_for_compaction(compactable, keep_recent_tokens);
     if older.is_empty() {
         return CompactionOutcome::Skipped;
     }
@@ -462,18 +571,11 @@ pub async fn run_compaction(
     // advertised output limit, and the summarized range is trimmed to the
     // input budget this window affords after that reserve — the trim is
     // RECORDED, an unmarked summary would be a fabricated memory.
-    let reserve_tokens = ctx.compactor.config().reserve_tokens;
-    let policy = summary_output_policy(ctx.model, ctx.model.context_window, reserve_tokens);
     if policy.wire_max_tokens == Some(0) {
         // The window cannot afford a positive summary. Preserve the existing
         // `Skipped` path rather than sending a zero output cap.
         return CompactionOutcome::Skipped;
     }
-    let budget = ctx
-        .model
-        .context_window
-        .saturating_sub(policy.input_reserve_tokens)
-        .saturating_sub(reserve_tokens.min(4096));
     let (summarized, dropped) = trim_for_summary_budget(&older, budget);
     if summarized.is_empty() {
         // The budget fits nothing, so there is no honest summary to ask for
@@ -518,6 +620,11 @@ pub async fn run_compaction(
             }
             compacted.push(summary_msg);
             compacted.extend(recent);
+            if exact_threshold
+                .is_some_and(|threshold| estimate_context(&compacted) >= u64::from(threshold))
+            {
+                return CompactionOutcome::Skipped;
+            }
             *messages = compacted;
             ctx.compactor.reestimate(messages);
             let context_tokens = ctx.compactor.context_tokens();
@@ -1009,6 +1116,7 @@ mod tests {
                 enabled: true,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
+                threshold_tokens: None,
             },
             1000,
         );
@@ -1041,6 +1149,7 @@ mod tests {
                 enabled: true,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
+                threshold_tokens: None,
             },
             1000,
         );
@@ -1087,6 +1196,7 @@ mod tests {
                 enabled: false,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
+                threshold_tokens: None,
             },
             1000,
         );
@@ -1110,6 +1220,7 @@ mod tests {
                 enabled: true,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
+                threshold_tokens: None,
             },
             50,
         );
@@ -1141,6 +1252,7 @@ mod tests {
                 enabled: true,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
+                threshold_tokens: None,
             },
             1000,
         );
@@ -1210,6 +1322,7 @@ mod tests {
                 enabled: true,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
+                threshold_tokens: None,
             },
             1000,
         );
@@ -1269,6 +1382,7 @@ mod tests {
                 enabled: true,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
+                threshold_tokens: None,
             },
             1000,
         );
@@ -1316,6 +1430,7 @@ mod tests {
                 enabled: true,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
+                threshold_tokens: None,
             },
             1000,
         );
@@ -1344,6 +1459,7 @@ mod tests {
                 enabled: true,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
+                threshold_tokens: None,
             },
             1000,
         );
@@ -1397,189 +1513,6 @@ mod tests {
             1,
             "a configured budget below what the window affords is left alone"
         );
-    }
-
-    #[test]
-    fn split_keeps_the_recent_tail() {
-        let msgs = vec![
-            text_msg("aaaaaaaaaa"),
-            text_msg("bbbbbbbbbb"),
-            text_msg("cccccccccc"),
-        ];
-        let (older, recent) = split_for_compaction(&msgs, 3);
-        assert_eq!(older.len(), 2, "the older messages are summarized");
-        assert_eq!(recent.len(), 1, "the recent tail is kept");
-    }
-
-    #[test]
-    fn split_keeps_at_least_the_last_message() {
-        // A zero budget must not drop the latest user message (the
-        // model would have no context at all).
-        let msgs = vec![text_msg("a"), text_msg("b"), text_msg("c")];
-        let (older, recent) = split_for_compaction(&msgs, 0);
-        assert_eq!(older.len(), 2);
-        assert_eq!(recent.len(), 1);
-        assert_eq!(recent[0].content, MessageContent::Text("c".to_string()));
-    }
-
-    #[test]
-    fn split_of_a_single_message_keeps_it() {
-        let msgs = vec![text_msg("only")];
-        let (older, recent) = split_for_compaction(&msgs, 5);
-        assert!(older.is_empty());
-        assert_eq!(recent.len(), 1);
-    }
-
-    /// (finding 5) The kept tail must NEVER start on a `tool` message:
-    /// with a tail of `[assistant(tool_calls), tool]`, the token budget
-    /// may land the boundary ON the `tool` message — the boundary must
-    /// snap back so the assistant `tool_calls` parent is kept with its
-    /// result (an orphaned `tool` message whose `tool_call_id` has no
-    /// assistant `tool_calls` parent 400s on conformant APIs).
-    #[test]
-    fn split_never_starts_the_kept_tail_on_a_tool_message() {
-        let asst = ChatMessage {
-            role: ChatRole::Assistant,
-            content: MessageContent::Text(String::new()),
-            tool_call_id: None,
-            tool_calls: Some(vec![crate::harness::provider::ToolCall {
-                id: "t1".to_string(),
-                name: "bash".to_string(),
-                arguments: serde_json::json!({ "command": "ls" }),
-                defect: None,
-            }]),
-        };
-        let tool = ChatMessage {
-            role: ChatRole::Tool,
-            content: MessageContent::Text("result".to_string()),
-            tool_call_id: Some("t1".to_string()),
-            tool_calls: None,
-        };
-        let msgs = vec![
-            text_msg("a".repeat(40000).as_str()),
-            text_msg("b".repeat(40000).as_str()),
-            asst,
-            tool,
-        ];
-        let (older, recent) = split_for_compaction(&msgs, 10);
-        assert_eq!(older.len(), 2, "the older messages are summarized");
-        assert_eq!(
-            recent.len(),
-            2,
-            "the assistant `tool_calls` message is kept with its result"
-        );
-        assert!(
-            matches!(recent[0].role, ChatRole::Assistant),
-            "the kept tail starts on the assistant message, not an orphaned tool"
-        );
-        assert!(matches!(recent[1].role, ChatRole::Tool));
-    }
-
-    /// (ADR 0047) The recent END of the summarized range is what a summary
-    /// must not lose, so the trim drops from the OLD end.
-    #[test]
-    fn the_trim_keeps_the_newest_slice_that_fits() {
-        // Each message: "m{i}" + 3 999 x's = 4 001 chars → 4 001/4 + 1 = 1_001.
-        let msgs: Vec<ChatMessage> = (0..4)
-            .map(|i| text_msg(&format!("m{i}{}", "x".repeat(3_999))))
-            .collect();
-        // 2_100 fits two (2_002) but not three (3_003).
-        let (kept, dropped) = trim_for_summary_budget(&msgs, 2_100);
-        assert_eq!(dropped, 2, "the two oldest are dropped");
-        assert_eq!(kept.len(), 2, "the newest two are summarized");
-        assert!(
-            matches!(&kept[0].content, MessageContent::Text(t) if t.starts_with("m2")),
-            "the slice starts at the newest end, got {:?}",
-            kept[0].content
-        );
-    }
-
-    /// The kept slice never STARTS on a `tool` result — the boundary snaps
-    /// FORWARD past it, and the snapped-past message still counts as dropped
-    /// (an orphaned `tool` message 400s on conformant APIs).
-    #[test]
-    fn the_trim_never_starts_the_kept_slice_on_a_tool_message() {
-        let asst = ChatMessage {
-            role: ChatRole::Assistant,
-            content: MessageContent::Text(String::new()),
-            tool_call_id: None,
-            tool_calls: Some(vec![crate::harness::provider::ToolCall {
-                id: "t1".to_string(),
-                name: "bash".to_string(),
-                arguments: serde_json::json!({ "command": "ls" }),
-                defect: None,
-            }]),
-        };
-        let tool = ChatMessage {
-            role: ChatRole::Tool,
-            content: MessageContent::Text("result".to_string()),
-            tool_call_id: Some("t1".to_string()),
-            tool_calls: None,
-        };
-        // Estimates: "oldest" 2, `asst` 21 (one tool_call = 20, + 1), `tool` 2,
-        // "newest" 2. Budget 10 takes newest (2) + tool (4), stops at `asst`
-        // (25 > 10), so the RAW boundary lands on the tool result at index 2.
-        let msgs = vec![text_msg("oldest"), asst, tool, text_msg("newest")];
-        let (kept, dropped) = trim_for_summary_budget(&msgs, 10);
-        assert_eq!(dropped, 3, "the snapped-past tool result is still dropped");
-        assert_eq!(kept.len(), 1, "only the newest message is summarized");
-        assert!(
-            !matches!(kept[0].role, ChatRole::Tool),
-            "the summarized slice does not start on an orphaned tool result"
-        );
-    }
-
-    /// (ADR 0047) The budget measures the request `summarize` ACTUALLY sends,
-    /// and that request carries the tool-call `arguments` IN FULL. The shared
-    /// context estimate charges a flat ~20 per call and ignores them, so a
-    /// file-writing call — thousands of tokens of `content` — passes a budget
-    /// it cannot fit, and the summary overflows the very window compaction
-    /// exists to recover (the failure ADR 0047 was written to end).
-    #[test]
-    fn the_trim_charges_the_tool_call_arguments_the_summary_sends() {
-        use crate::harness::provider::ToolCall;
-        // ~10 000 tokens of argument — a large `write`, the call that drives
-        // compaction in the first place.
-        let big = "x".repeat(40_000);
-        let writer = ChatMessage {
-            role: ChatRole::Assistant,
-            content: MessageContent::Text(String::new()),
-            tool_call_id: None,
-            tool_calls: Some(vec![ToolCall {
-                id: "t1".to_string(),
-                name: "write".to_string(),
-                arguments: serde_json::json!({ "path": "a.rs", "content": big }),
-                defect: None,
-            }]),
-        };
-        // The shared estimate sees ONE tool call here: 21 tokens, which fits
-        // 500. The serialized arguments alone are ~10 000, so nothing fits.
-        let (kept, dropped) = trim_for_summary_budget(std::slice::from_ref(&writer), 500);
-        assert!(
-            kept.is_empty(),
-            "a call whose arguments alone dwarf the budget is not summarized"
-        );
-        assert_eq!(dropped, 1, "the unaffordable call counts as dropped");
-
-        // A budget that DOES afford the arguments still keeps the call: the
-        // trim measures the payload, it does not veto tool calls.
-        let (kept, dropped) = trim_for_summary_budget(&[writer], 20_000);
-        assert_eq!(
-            kept.len(),
-            1,
-            "a budget that affords the arguments keeps the call"
-        );
-        assert_eq!(dropped, 0);
-    }
-
-    /// A budget that fits nothing summarizes nothing: the caller must NOT send
-    /// a doomed call, so the empty slice is the signal.
-    #[test]
-    fn a_budget_that_fits_nothing_trims_everything() {
-        let msgs = vec![text_msg("a"), text_msg("b")];
-        let (kept, dropped) = trim_for_summary_budget(&msgs, 0);
-        assert!(kept.is_empty(), "nothing fits a zero budget");
-        assert_eq!(dropped, 2);
     }
 
     // ── (finding 4) a truncated summary stream is NOT a good summary ──
@@ -2213,3 +2146,7 @@ mod tests {
         assert!(body.contains("Tool result: contents"));
     }
 }
+
+#[cfg(test)]
+#[path = "tests/compact_split_tests.rs"]
+mod compact_split_tests;
