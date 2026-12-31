@@ -589,4 +589,89 @@ describe("AgentsSection", () => {
       screen.getByRole("checkbox", { name: "Override tool bash for explore" }),
     ).toBeTruthy();
   });
+
+  it("reopens the tools drawer and disclosures when repeating the same search jump after closing them", () => {
+    mockUseAgentCatalog.mockReturnValue([
+      agentRow({
+        name: "explore",
+        filePermission: {
+          tools: [
+            [
+              "bash",
+              {
+                patterns: [{ pattern: "*", action: "deny" }],
+                whole_tool: true,
+              },
+            ],
+          ],
+        },
+      }),
+    ]);
+    useSettingsNavigation.setState({ focusTarget: null });
+
+    render(
+      <AgentsSection
+        settings={settingsWith()}
+        models={MODELS}
+        tools={["read", "grep", "bash"]}
+        thinkingLevelUnion={["none", "low", "medium", "high"]}
+      />,
+    );
+
+    // First jump to tools opens the drawer.
+    act(() => {
+      useSettingsNavigation.getState().jumpTo({
+        section: "agents",
+        itemId: "explore",
+        controlId: "agents.tools",
+        reveal: "tools",
+      });
+    });
+    expect(
+      screen.getByRole("checkbox", { name: "Override tool bash for explore" }),
+    ).toBeTruthy();
+
+    // User closes the drawer via Done.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Customize tools for explore" }),
+    );
+    expect(
+      screen.queryByRole("checkbox", { name: "Override tool bash for explore" }),
+    ).toBeNull();
+
+    // Repeating the same search jump (new token) reopens the drawer.
+    act(() => {
+      useSettingsNavigation.getState().jumpTo({
+        section: "agents",
+        itemId: "explore",
+        controlId: "agents.tools",
+        reveal: "tools",
+      });
+    });
+    expect(
+      screen.getByRole("checkbox", { name: "Override tool bash for explore" }),
+    ).toBeTruthy();
+
+    // Same for File permissions disclosure: open -> close -> repeat jump -> reopens.
+    act(() => {
+      useSettingsNavigation.getState().jumpTo({
+        section: "agents",
+        itemId: "explore",
+        reveal: "file-permissions",
+      });
+    });
+    expect(screen.getByText("deny")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /File permissions/ }));
+    expect(screen.queryByText("deny")).toBeNull();
+
+    act(() => {
+      useSettingsNavigation.getState().jumpTo({
+        section: "agents",
+        itemId: "explore",
+        reveal: "file-permissions",
+      });
+    });
+    expect(screen.getByText("deny")).toBeTruthy();
+  });
 });

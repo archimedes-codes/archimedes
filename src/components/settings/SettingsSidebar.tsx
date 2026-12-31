@@ -5,9 +5,9 @@ import { SearchIcon, XIcon } from "lucide-react";
 import { MutedCaption } from "@/components/MutedCaption";
 import { cn } from "@/components/lib/utils";
 import {
-  listAgentDefinitionsForSpace,
+  listAgentDefinitionReports,
   listSkills,
-  type AgentDefinitionDto,
+  type AgentDefinitionReportDto,
   type SkillInfo,
 } from "@/lib/tauri";
 import {
@@ -63,7 +63,7 @@ export default function SettingsSidebar({
   const storePlatform = useSettingsNavigation((s) => s.platform);
   const resolvedPlatform = platform ?? storePlatform;
 
-  const [agents, setAgents] = useState<AgentDefinitionDto[]>([]);
+  const [agents, setAgents] = useState<AgentDefinitionReportDto[]>([]);
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [activeIndex, setActiveIndex] = useState(0);
 
@@ -80,7 +80,7 @@ export default function SettingsSidebar({
   useEffect(() => {
     if (!isSearching) return;
     let cancelled = false;
-    listAgentDefinitionsForSpace(activeSpacePath)
+    listAgentDefinitionReports(activeSpacePath)
       .then((rows) => {
         if (!cancelled) setAgents(rows);
       })

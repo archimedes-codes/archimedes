@@ -65,6 +65,7 @@ export function AgentDetailPane({
   enabledTools,
   edited = NO_KEYS,
   reveal,
+  revealToken,
   onPatch,
   onReset,
 }: {
@@ -78,6 +79,7 @@ export function AgentDetailPane({
   enabledTools: string[] | null;
   edited?: ReadonlySet<string>;
   reveal?: string;
+  revealToken?: number;
   onPatch: (
     name: string,
     field: keyof AgentOverride,
@@ -99,7 +101,7 @@ export function AgentDetailPane({
   // Auto-open tools drawer on search reveal without slamming shut when reveal clears.
   useEffect(() => {
     if (reveal === "tools") setToolsOpen(true);
-  }, [row.path, reveal]);
+  }, [row.path, reveal, revealToken]);
 
   const hasModelOverride = stored?.model !== undefined;
   const hasThinkingOverride = stored?.thinking !== undefined;
@@ -477,6 +479,7 @@ export function AgentDetailPane({
             label="File permissions"
             summary={`${declaredPermissions.length} ${declaredPermissions.length === 1 ? "tool" : "tools"}`}
             forceOpen={reveal === "file-permissions"}
+            forceOpenToken={revealToken}
           >
             <div className="space-y-1.5">
               {declaredPermissions.map(([tool, rules], toolIndex) => {
@@ -531,6 +534,7 @@ export function AgentDetailPane({
               : scopeLabel
           }
           forceOpen={reveal === "definition"}
+          forceOpenToken={revealToken}
         >
           <dl className="grid grid-cols-1 gap-y-2 text-ui-xs sm:grid-cols-[110px_minmax(0,1fr)]">
             <dt className="text-foreground-subtle">File path</dt>
@@ -561,6 +565,7 @@ export function AgentDetailPane({
           <SettingsDisclosure
             label={`File notes (${notes.length})`}
             forceOpen={reveal === "file-notes"}
+            forceOpenToken={revealToken}
           >
             <ul className="space-y-1.5 text-ui-xs text-foreground-subtle">
               {notes.map((note, idx) => (

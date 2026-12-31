@@ -6,6 +6,7 @@ export interface SearchableAgent {
   name: string;
   description: string;
   scope: "user" | "space";
+  file?: { model: string | null; thinking: string | null };
   effective?: { model: string | null; thinking: string | null };
   filePermission?: { tools: readonly unknown[] } | null;
 }
@@ -149,18 +150,25 @@ export function searchSettings({
 
   for (const agent of agents) {
     if (seenAgents.has(agent.name.toLowerCase())) continue;
+    const modelText = agent.effective?.model ?? agent.file?.model ?? "";
+    const thinkingText = agent.effective?.thinking ?? agent.file?.thinking ?? "";
+    const hasFilePermissions = Boolean(
+      agent.filePermission && agent.filePermission.tools.length > 0,
+    );
     const haystack = [
       agent.name,
       agent.description,
-      agent.effective?.model ?? "",
-      agent.effective?.thinking ?? "",
-      agent.filePermission && agent.filePermission.tools.length > 0
-        ? "file permissions"
-        : "",
+      modelText,
+      agent.file?.model ?? "",
+      thinkingText,
+      agent.file?.thinking ?? "",
+      thinkingText ? "thinking reasoning" : "",
+      hasFilePermissions ? "file permissions" : "",
     ].join(" ");
     if (!matchesTerms(haystack, terms)) continue;
 
-    const wantsPermissions = terms.some((t) => "permissions".includes(t));
+    const wantsPermissions =
+      hasFilePermissions && terms.some((t) => "permissions".includes(t));
     agentResults.push({
       key: `agent:${agent.name}`,
       group: "agent-overrides",

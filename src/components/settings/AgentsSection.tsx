@@ -112,6 +112,7 @@ export default function AgentsSection({
   const [revealedTarget, setRevealedTarget] = useState<{
     agentName: string;
     reveal: string;
+    token: number;
   } | null>(null);
   const [edits, setEdits] = useState<{ rolls: number; keys: Set<string> }>(
     () => ({ rolls: 0, keys: new Set() }),
@@ -132,7 +133,11 @@ export default function AgentsSection({
       setFilter("all");
       setRevealedTarget(
         focusTarget.reveal
-          ? { agentName: match.name, reveal: focusTarget.reveal }
+          ? {
+              agentName: match.name,
+              reveal: focusTarget.reveal,
+              token: focusTarget.token,
+            }
           : null,
       );
       if (!focusTarget.controlId) {
@@ -231,17 +236,18 @@ export default function AgentsSection({
     void patchAgentOverrides(next);
   };
 
-  const revealForActive =
+  const activeReveal =
     activeRow &&
     revealedTarget &&
     foldAscii(revealedTarget.agentName) === foldAscii(activeRow.name)
-      ? revealedTarget.reveal
+      ? { reveal: revealedTarget.reveal, token: revealedTarget.token }
       : focusTarget?.section === "agents" &&
           activeRow &&
           focusTarget.itemId &&
-          foldAscii(focusTarget.itemId) === foldAscii(activeRow.name)
-        ? focusTarget.reveal
-        : undefined;
+          foldAscii(focusTarget.itemId) === foldAscii(activeRow.name) &&
+          focusTarget.reveal
+        ? { reveal: focusTarget.reveal, token: focusTarget.token }
+        : null;
 
   return (
     <div className="space-y-5" data-testid="agents-section">
@@ -407,7 +413,8 @@ export default function AgentsSection({
                 tools={tools}
                 enabledTools={enabledTools}
                 edited={edited}
-                reveal={revealForActive}
+                reveal={activeReveal?.reveal}
+                revealToken={activeReveal?.token}
                 onPatch={handlePatch}
                 onReset={handleReset}
               />

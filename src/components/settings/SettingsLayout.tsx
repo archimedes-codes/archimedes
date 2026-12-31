@@ -121,6 +121,7 @@ export function SettingsDisclosure({
   summary,
   defaultOpen = false,
   forceOpen,
+  forceOpenToken,
   settingId,
   children,
   className,
@@ -128,8 +129,10 @@ export function SettingsDisclosure({
   label: ReactNode;
   summary?: ReactNode;
   defaultOpen?: boolean;
-  /** Incrementing token or boolean forcing the disclosure open (e.g. search jump). */
+  /** Forces the disclosure open (e.g. search jump). */
   forceOpen?: boolean;
+  /** Monotonic token so repeating the same search jump reopens a closed disclosure. */
+  forceOpenToken?: number;
   settingId?: string;
   children: ReactNode;
   className?: string;
@@ -139,7 +142,7 @@ export function SettingsDisclosure({
 
   useEffect(() => {
     if (forceOpen) setOpen(true);
-  }, [forceOpen]);
+  }, [forceOpen, forceOpenToken]);
 
   return (
     <div

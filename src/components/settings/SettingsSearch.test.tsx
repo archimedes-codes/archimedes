@@ -19,7 +19,7 @@ vi.mock("@/lib/tauri", async () => {
     listKnownProviders: vi.fn().mockResolvedValue([]),
     getProviderBudget: vi.fn().mockResolvedValue([]),
     shellSandboxAvailable: vi.fn().mockResolvedValue(false),
-    listAgentDefinitionsForSpace: vi.fn().mockResolvedValue([]),
+    listAgentDefinitionReports: vi.fn().mockResolvedValue([]),
     listSkills: vi.fn().mockResolvedValue([]),
     listSkillRemotes: vi.fn().mockResolvedValue([]),
   };
@@ -29,7 +29,7 @@ vi.mock("@/lib/version", () => ({
   getAppInfo: vi.fn().mockResolvedValue({ version: "0.0.0", platform: "linux" }),
 }));
 
-import { getSettings } from "@/lib/tauri";
+import { getSettings, listAgentDefinitionReports } from "@/lib/tauri";
 
 describe("searchSettings (global Settings search engine)", () => {
   it("returns empty results for blank queries", () => {
@@ -356,5 +356,89 @@ describe("Settings navigation & search regressions", () => {
         delete (Element.prototype as Partial<Element>).scrollIntoView;
       }
     }
+  });
+
+  it("loads full agent reports in SettingsSidebar so file-defined model, thinking, and permissions are searchable", async () => {
+    vi.mocked(listAgentDefinitionReports).mockResolvedValue([
+      {
+        name: "auditor",
+        description: "Checks invariants",
+        scope: "space",
+        path: "/repo/.agents/auditor.md",
+        file: {
+          model: "anthropic/claude-opus-4",
+          thinking: "high",
+          tools: ["read"],
+          permission: null,
+        },
+        override: { model: null, thinking: null, tools: null, permission: null },
+        effective: {
+          model: "anthropic/claude-opus-4",
+          thinking: "high",
+          tools: ["read"],
+          permission: null,
+        },
+        source: {
+          model: "file",
+          thinking: "file",
+          tools: "file",
+          permission: "parent",
+        },
+        toolsRefused: [],
+        filePermission: {
+          tools: [
+            [
+              "bash",
+              {
+                patterns: [{ pattern: "*", action: "deny" }],
+                whole_tool: true,
+              },
+            ],
+          ],
+        },
+        frontmatterNotes: [],
+        shadowed: [],
+      },
+    ]);
+    useSettings.setState({ settings: makeSettings(), loaded: true });
+    const onSelectSection = vi.fn();
+
+    render(
+      <SettingsSidebar
+        section="general"
+        onSelectSection={onSelectSection}
+        platform="linux"
+      />,
+    );
+
+    const input = screen.getByRole("combobox", { name: "Search settings" });
+
+    // Match by file-defined model (absent from name and description).
+    fireEvent.change(input, { target: { value: "claude-opus-4" } });
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: /auditor/i })).toBeTruthy();
+    });
+
+    // Match by file-defined thinking level.
+    fireEvent.change(input, { target: { value: "high" } });
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: /auditor/i })).toBeTruthy();
+    });
+
+    // Match by file-defined permissions and jump with reveal="file-permissions".
+    fireEvent.change(input, { target: { value: "file permissions" } });
+    const permOption = await waitFor(() =>
+      screen.getByRole("option", { name: /auditor/i }),
+    );
+    fireEvent.click(permOption);
+
+    expect(onSelectSection).toHaveBeenCalledWith("agents");
+    expect(useSettingsNavigation.getState().focusTarget).toEqual(
+      expect.objectContaining({
+        section: "agents",
+        itemId: "auditor",
+        reveal: "file-permissions",
+      }),
+    );
   });
 });
