@@ -91,9 +91,14 @@ export function AgentDetailPane({
   const thinkingHighlight = useSettingsHighlight<HTMLDivElement>("agents.thinking");
   const toolsHighlight = useSettingsHighlight<HTMLDivElement>("agents.tools");
 
-  // Reset inline tools drawer when switching agents; auto-open on search reveal.
+  // Reset inline tools drawer when switching agents.
   useEffect(() => {
-    setToolsOpen(reveal === "tools");
+    setToolsOpen(false);
+  }, [row.path]);
+
+  // Auto-open tools drawer on search reveal without slamming shut when reveal clears.
+  useEffect(() => {
+    if (reveal === "tools") setToolsOpen(true);
   }, [row.path, reveal]);
 
   const hasModelOverride = stored?.model !== undefined;

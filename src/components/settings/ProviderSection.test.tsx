@@ -274,4 +274,95 @@ describe("ProviderSection (Settings → Models overhaul)", () => {
     expect(screen.getByRole("button", { name: "Add OpenAI" })).toBeTruthy();
     expect(screen.queryByTestId("model-defaults-card")).toBeNull();
   });
+
+  it("resets API key visibility when switching between providers", () => {
+    const secondProvider = {
+      id: "beta",
+      name: "Beta",
+      baseUrl: "https://beta.example/v1",
+      apiKey: "secret-beta",
+      api: "openai-completions" as const,
+      keyUrl: null,
+    };
+    renderSection({
+      settings: settingsWith({ providers: [tamaProvider, secondProvider] }),
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit provider Tama" }));
+    const tamaKeyInput = screen.getByLabelText("API key") as HTMLInputElement;
+    expect(tamaKeyInput.type).toBe("password");
+    fireEvent.click(screen.getByRole("button", { name: "Show API key" }));
+    expect(tamaKeyInput.type).toBe("text");
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit provider Beta" }));
+    const betaKeyInput = screen.getByLabelText("API key") as HTMLInputElement;
+    expect(betaKeyInput.type).toBe("password");
+  });
+
+  it("does not select an old provider if onAdd does not synchronously append, then selects the new one on arrival", () => {
+    const { rerender, onAdd } = renderSection();
+    fireEvent.click(screen.getByRole("button", { name: "Add connection" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add Anthropic" }));
+    expect(onAdd).toHaveBeenCalledTimes(1);
+
+    // Editor must not open for the old provider Tama before the new provider lands.
+    expect(screen.queryByTestId("provider-editor-tama")).toBeNull();
+
+    const anthropicProvider = {
+      id: "anthropic",
+      name: "Anthropic",
+      baseUrl: "https://api.anthropic.com/v1",
+      apiKey: "",
+      api: "anthropic-messages" as const,
+      keyUrl: "https://console.anthropic.com/settings/keys",
+    };
+    rerender(
+      <ProviderSection
+        settings={settingsWith({ providers: [tamaProvider, anthropicProvider] })}
+        models={MODELS}
+        knownProviders={KNOWN}
+        budgets={{}}
+        thinkingLevelUnion={["high", "medium", "low"]}
+        storedLevelOutsideUnion={null}
+        onCommitField={vi.fn()}
+        onRefresh={vi.fn().mockResolvedValue(undefined)}
+        onRemove={vi.fn()}
+        onAdd={onAdd}
+        onSave={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("provider-editor-anthropic")).toBeTruthy();
+  });
+
+  it("requires confirmation before removing an external harness", () => {
+    const { onSave } = renderSection({
+      settings: settingsWith({
+        externalHarnesses: [
+          {
+            id: "antigravity",
+            name: "Antigravity",
+            command: "agy",
+            args: ["acp"],
+            env: {},
+            enabled: true,
+            autoApprove: false,
+            models: [],
+          },
+        ],
+      }),
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Edit harness Antigravity" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove Antigravity" }),
+    );
+    // Not removed yet — confirmation dialog is shown.
+    expect(onSave).not.toHaveBeenCalled();
+    expect(screen.getByText("Remove external harness Antigravity?")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(onSave).toHaveBeenCalledWith({ externalHarnesses: [] });
+  });
 });

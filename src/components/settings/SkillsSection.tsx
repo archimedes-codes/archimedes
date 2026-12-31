@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactElement } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import {
   AlertTriangleIcon,
   ArrowUpRightIcon,
@@ -65,6 +65,8 @@ export default function SkillsSection({
   const activeSpacePath = useSessions((s) => s.activeSpacePath);
   const focusTarget = useSettingsNavigation((s) => s.focusTarget);
   const jumpTo = useSettingsNavigation((s) => s.jumpTo);
+  const clearFocusTarget = useSettingsNavigation((s) => s.clearFocusTarget);
+  const lastHandledTokenRef = useRef<number | null>(null);
 
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [remotes, setRemotes] = useState<SkillRemoteDto[]>([]);
@@ -93,16 +95,21 @@ export default function SkillsSection({
   // Honor search jump targeting a specific skill name.
   useEffect(() => {
     if (focusTarget?.section !== "skills" || !focusTarget.itemId) return;
+    if (lastHandledTokenRef.current === focusTarget.token) return;
     const match = skills.find(
       (s) => s.name.toLowerCase() === focusTarget.itemId!.toLowerCase(),
     );
     if (match) {
+      lastHandledTokenRef.current = focusTarget.token;
       setSelectedPath(match.path);
       setMobileDetailOpen(true);
       setQuery("");
       setScopeFilter("all");
+      if (!focusTarget.controlId) {
+        clearFocusTarget();
+      }
     }
-  }, [focusTarget, skills]);
+  }, [focusTarget, skills, clearFocusTarget]);
 
   const remoteBySkill = useMemo(() => {
     const map = new Map<string, SkillRemoteDto>();
@@ -252,7 +259,9 @@ export default function SkillsSection({
               <div className="flex max-h-[540px] flex-1 flex-col divide-y divide-m3-outline-variant/40 overflow-y-auto">
                 {filteredSkills.length === 0 ? (
                   <div className="px-4 py-6 text-center text-ui-sm text-foreground-subtle">
-                    No skills match "{query}".
+                    {query.trim() !== ""
+                      ? `No skills match "${query}".`
+                      : "No skills in this filter."}
                   </div>
                 ) : (
                   filteredSkills.map((skill) => {

@@ -7,6 +7,8 @@ export interface SettingIndexEntry {
   sectionLabel: string;
   keywords: readonly string[];
   reveal?: string;
+  /** Pure section-level entry with no specific control to highlight. */
+  sectionOnly?: boolean;
   /** Restrict entry to a specific OS platform (`"linux"`). */
   platform?: "linux";
 }
@@ -260,6 +262,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingIndexEntry[] = [
     section: "agents",
     sectionLabel: "Agents",
     keywords: ["subagent", "agent", "override", "system prompt", "file permissions"],
+    sectionOnly: true,
   },
   {
     id: "skills.list",
@@ -267,6 +270,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingIndexEntry[] = [
     section: "skills",
     sectionLabel: "Skills",
     keywords: ["skill", "mention", "manual only", "shadowed"],
+    sectionOnly: true,
   },
   {
     id: "sources.list",
@@ -274,6 +278,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingIndexEntry[] = [
     section: "sources",
     sectionLabel: "Sources",
     keywords: ["git", "remote", "repository", "starter kit", "workflows", "install", "update"],
+    sectionOnly: true,
   },
 
   // TOOLS & ACCESS -> Tools

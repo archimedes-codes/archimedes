@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import {
   ChevronRightIcon,
   ExternalLinkIcon,
@@ -66,6 +66,8 @@ export default function SourcesSection({
   onMutated,
 }: SourcesSectionProps): ReactElement {
   const focusTarget = useSettingsNavigation((s) => s.focusTarget);
+  const clearFocusTarget = useSettingsNavigation((s) => s.clearFocusTarget);
+  const lastHandledTokenRef = useRef<number | null>(null);
   const [remotes, setRemotes] = useState<SkillRemoteDto[]>([]);
   const [loading, setLoading] = useState(true);
   const [listFailed, setListFailed] = useState(false);
@@ -106,14 +108,19 @@ export default function SourcesSection({
   // Honor search / cross-section jump target (e.g. "View in Sources" from Skills).
   useEffect(() => {
     if (focusTarget?.section !== "sources" || !focusTarget.itemId) return;
+    if (lastHandledTokenRef.current === focusTarget.token) return;
     const match = remotes.find(
       (r) => r.id === focusTarget.itemId || r.name === focusTarget.itemId,
     );
     if (match) {
+      lastHandledTokenRef.current = focusTarget.token;
       setSelectedId(match.id);
       setMobileDetailOpen(true);
+      if (!focusTarget.controlId) {
+        clearFocusTarget();
+      }
     }
-  }, [focusTarget, remotes]);
+  }, [focusTarget, remotes, clearFocusTarget]);
 
   const activeRemote =
     remotes.find((r) => r.id === selectedId) ?? remotes[0] ?? null;
@@ -420,7 +427,10 @@ export default function SourcesSection({
         showOfficialQuickInstall={!hasOfficialKit && !listFailed}
         error={addOpen ? error : null}
         onInstall={installFrom}
-        onClose={() => setAddOpen(false)}
+        onClose={() => {
+          setAddOpen(false);
+          setError(null);
+        }}
       />
     </div>
   );
@@ -496,7 +506,7 @@ function SourceDetailPane({
                 type="button"
                 variant="ghost"
                 size="icon-sm"
-                disabled={isRemoving}
+                disabled={isRemoving || updatingAll}
                 aria-label={`Remove ${remote.name}`}
               >
                 <TrashIcon className="size-3.5" aria-hidden="true" />

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
 
 import { getAppInfo } from "@/lib/version";
@@ -89,11 +89,25 @@ export default function SettingsPage({
   }, [pendingSettingsSection, clearPendingSettingsSection, selectSection]);
 
   const focusTarget = useSettingsNavigation((s) => s.focusTarget);
+  const lastHandledTokenRef = useRef<number | null>(null);
   useEffect(() => {
-    if (focusTarget && focusTarget.section !== section) {
+    if (!focusTarget) return;
+    if (lastHandledTokenRef.current === focusTarget.token) return;
+    lastHandledTokenRef.current = focusTarget.token;
+    if (focusTarget.section !== section) {
       selectSection(focusTarget.section);
     }
+    if (!focusTarget.controlId && !focusTarget.itemId && !focusTarget.reveal) {
+      useSettingsNavigation.getState().clearFocusTarget();
+    }
   }, [focusTarget, section, selectSection]);
+
+  useEffect(
+    () => () => {
+      useSettingsNavigation.getState().clearFocusTarget();
+    },
+    [],
+  );
 
   const [models, setModels] = useState<ModelDto[]>([]);
   const [knownProviders, setKnownProviders] = useState<KnownProvider[]>([]);

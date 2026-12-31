@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type {
   AgentDefinitionReportDto,
   AgentFrontmatterNote,
@@ -7,6 +7,7 @@ import type {
   ModelDto,
 } from "@/lib/tauri";
 import { useSessions } from "@/store/sessions";
+import { useSettingsNavigation } from "@/store/settingsNavigation";
 import AgentsSection from "./AgentsSection";
 
 const mockUseAgentCatalog = vi.fn<() => AgentDefinitionReportDto[]>(() => []);
@@ -551,5 +552,41 @@ describe("AgentsSection", () => {
     );
 
     expect(screen.queryByTestId("agent-stored-pin-diff")).toBeNull();
+  });
+
+  it("keeps the inline tools drawer open after clearFocusTarget clears reveal='tools'", () => {
+    mockUseAgentCatalog.mockReturnValue([agentRow({ name: "explore" })]);
+    useSettingsNavigation.setState({ focusTarget: null });
+
+    render(
+      <AgentsSection
+        settings={settingsWith()}
+        models={MODELS}
+        tools={["read", "grep", "bash"]}
+        thinkingLevelUnion={["none", "low", "medium", "high"]}
+      />,
+    );
+
+    act(() => {
+      useSettingsNavigation.getState().jumpTo({
+        section: "agents",
+        itemId: "explore",
+        controlId: "agents.tools",
+        reveal: "tools",
+      });
+    });
+
+    expect(
+      screen.getByRole("checkbox", { name: "Override tool bash for explore" }),
+    ).toBeTruthy();
+
+    // Clearing focusTarget (as happens after the 1.8s highlight timer) must NOT slam tools shut.
+    act(() => {
+      useSettingsNavigation.getState().clearFocusTarget();
+    });
+
+    expect(
+      screen.getByRole("checkbox", { name: "Override tool bash for explore" }),
+    ).toBeTruthy();
   });
 });

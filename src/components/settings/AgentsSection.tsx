@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import {
   AlertTriangleIcon,
   ArrowUpRightIcon,
@@ -100,6 +100,8 @@ export default function AgentsSection({
 }: AgentsSectionProps): ReactElement | null {
   const activeSpacePath = useSessions((s) => s.activeSpacePath);
   const focusTarget = useSettingsNavigation((s) => s.focusTarget);
+  const clearFocusTarget = useSettingsNavigation((s) => s.clearFocusTarget);
+  const lastHandledTokenRef = useRef<number | null>(null);
   const rows = useAgentCatalog(activeSpacePath);
   const { rolledBackWrites, patchAgentOverrides } = useAgentOverridesWrites();
 
@@ -107,6 +109,10 @@ export default function AgentsSection({
   const [filter, setFilter] = useState<AgentFilter>("all");
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [revealedTarget, setRevealedTarget] = useState<{
+    agentName: string;
+    reveal: string;
+  } | null>(null);
   const [edits, setEdits] = useState<{ rolls: number; keys: Set<string> }>(
     () => ({ rolls: 0, keys: new Set() }),
   );
@@ -114,16 +120,26 @@ export default function AgentsSection({
   // Honor search jump targeting a specific agent name.
   useEffect(() => {
     if (focusTarget?.section !== "agents" || !focusTarget.itemId) return;
+    if (lastHandledTokenRef.current === focusTarget.token) return;
     const match = rows.find(
       (r) => foldAscii(r.name) === foldAscii(focusTarget.itemId!),
     );
     if (match) {
+      lastHandledTokenRef.current = focusTarget.token;
       setSelectedName(match.name);
       setMobileDetailOpen(true);
       setQuery("");
       setFilter("all");
+      setRevealedTarget(
+        focusTarget.reveal
+          ? { agentName: match.name, reveal: focusTarget.reveal }
+          : null,
+      );
+      if (!focusTarget.controlId) {
+        clearFocusTarget();
+      }
     }
-  }, [focusTarget, rows]);
+  }, [focusTarget, rows, clearFocusTarget]);
 
   if (settings === null) return null;
 
@@ -216,12 +232,16 @@ export default function AgentsSection({
   };
 
   const revealForActive =
-    focusTarget?.section === "agents" &&
     activeRow &&
-    focusTarget.itemId &&
-    foldAscii(focusTarget.itemId) === foldAscii(activeRow.name)
-      ? focusTarget.reveal
-      : undefined;
+    revealedTarget &&
+    foldAscii(revealedTarget.agentName) === foldAscii(activeRow.name)
+      ? revealedTarget.reveal
+      : focusTarget?.section === "agents" &&
+          activeRow &&
+          focusTarget.itemId &&
+          foldAscii(focusTarget.itemId) === foldAscii(activeRow.name)
+        ? focusTarget.reveal
+        : undefined;
 
   return (
     <div className="space-y-5" data-testid="agents-section">
@@ -313,7 +333,9 @@ export default function AgentsSection({
               <div className="flex flex-1 flex-col overflow-y-auto py-1">
                 {filtered.length === 0 ? (
                   <div className="px-4 py-6 text-center text-ui-sm text-foreground-subtle">
-                    No agents match "{query}".
+                    {query.trim() !== ""
+                      ? `No agents match "${query}".`
+                      : "No agents in this filter."}
                   </div>
                 ) : (
                   filtered.map((row) => {
@@ -327,6 +349,7 @@ export default function AgentsSection({
                         aria-pressed={isSelected}
                         onClick={() => {
                           setSelectedName(row.name);
+                          setRevealedTarget(null);
                           setMobileDetailOpen(true);
                         }}
                         className={cn(

@@ -254,6 +254,7 @@ export function SettingsSidebarButton({
       variant="link"
       size="lg"
       aria-label={label}
+      aria-current={active ? "page" : undefined}
       onClick={onClick}
       className={cn(
         NAV_BUTTON_WALL,

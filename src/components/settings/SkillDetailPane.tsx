@@ -44,7 +44,11 @@ export function SkillDetailPane({
         </h2>
         <p className="text-ui-xs text-foreground-subtle">
           <span>{scopeLabel}</span>
-          {sourceRemote ? ` · ${sourceRemote.name}` : " · Local"}
+          {sourceRemote
+            ? ` · ${sourceRemote.name}`
+            : skill.scope === "space"
+              ? ""
+              : " · Local"}
           {skill.disableModelInvocation ? " · Manual only" : ""}
         </p>
 

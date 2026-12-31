@@ -13,8 +13,13 @@ import { detachedSessions, useSessions } from "@/store/sessions";
 import DeleteSessionDialog from "../DeleteSessionDialog";
 import { TaskNumberBadge } from "../TaskNumberBadge";
 import ClearDetachedSessionsDialog from "./ClearDetachedSessionsDialog";
+import { cn } from "@/components/lib/utils";
 import { SettingsBadge, SettingsDataRow, SettingsGroupCard } from "./primitives";
-import { SettingsPageHeader, SettingsSectionGroup } from "./SettingsLayout";
+import {
+  SettingsPageHeader,
+  SettingsSectionGroup,
+  useSettingsHighlight,
+} from "./SettingsLayout";
 import { SECTION_HEADERS } from "./settingsSections";
 
 /**
@@ -181,6 +186,8 @@ export default function SessionsSection({
 
   const [clearOpen, setClearOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<SessionInfo | null>(null);
+  const detachedHighlight =
+    useSettingsHighlight<HTMLDivElement>("sessions.detached");
 
   // The delete confirm's title, from the LIVE row — a title minted by the naming
   // pass while the dialog is open must relabel it, so the frozen `deleteTarget`
@@ -239,30 +246,39 @@ export default function SessionsSection({
           ) : undefined
         }
       >
-        <SettingsGroupCard>
-          {detached.length === 0 ? (
-            <SettingsDataRow settingId="sessions.detached" className="px-5 py-4">
-              <div className="text-ui-sm text-foreground-subtle">
-                No detached sessions. Every stored session belongs to an open
-                Space.
-              </div>
-            </SettingsDataRow>
-          ) : (
-            detached.map((row) => (
-              <DetachedSessionRow
-                key={row.sessionId}
-                row={row}
-                recencyMap={sessionRecency}
-                onReopen={() => {
-                  addSpace(row.cwd);
-                  openSession(row.sessionId);
-                  onReturnToWorkspace();
-                }}
-                onDelete={() => setDeleteTarget(row)}
-              />
-            ))
+        <div
+          ref={detachedHighlight.ref}
+          data-setting-id="sessions.detached"
+          className={cn(
+            "rounded-[20px]",
+            detachedHighlight.highlighted && "settings-focus-highlight",
           )}
-        </SettingsGroupCard>
+        >
+          <SettingsGroupCard>
+            {detached.length === 0 ? (
+              <SettingsDataRow className="px-5 py-4">
+                <div className="text-ui-sm text-foreground-subtle">
+                  No detached sessions. Every stored session belongs to an open
+                  Space.
+                </div>
+              </SettingsDataRow>
+            ) : (
+              detached.map((row) => (
+                <DetachedSessionRow
+                  key={row.sessionId}
+                  row={row}
+                  recencyMap={sessionRecency}
+                  onReopen={() => {
+                    addSpace(row.cwd);
+                    openSession(row.sessionId);
+                    onReturnToWorkspace();
+                  }}
+                  onDelete={() => setDeleteTarget(row)}
+                />
+              ))
+            )}
+          </SettingsGroupCard>
+        </div>
       </SettingsSectionGroup>
 
       {clearOpen && (

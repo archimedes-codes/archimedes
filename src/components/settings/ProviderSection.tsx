@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useRef, useState, type ReactElement } from "react";
 import {
   ArrowRightIcon,
   ChevronRightIcon,
@@ -127,6 +127,8 @@ export default function ProviderSection({
   onNavigate,
 }: ProviderSectionProps): ReactElement | null {
   const focusTarget = useSettingsNavigation((s) => s.focusTarget);
+  const clearFocusTarget = useSettingsNavigation((s) => s.clearFocusTarget);
+  const lastHandledTokenRef = useRef<number | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<
     | { kind: "provider"; id: string; index: number }
     | { kind: "harness"; id: string; index: number }
@@ -136,8 +138,9 @@ export default function ProviderSection({
   const [refreshingIds, setRefreshingIds] = useState<Record<string, boolean>>(
     {},
   );
-  const [pendingSelectNewestProvider, setPendingSelectNewestProvider] =
-    useState(false);
+  const [pendingMinProviderCount, setPendingMinProviderCount] = useState<
+    number | null
+  >(null);
 
   const providers = settings?.providers ?? [];
   const harnesses = settings?.externalHarnesses ?? [];
@@ -145,27 +148,41 @@ export default function ProviderSection({
   // Auto-open editor when jumping to a specific connection from global search.
   useEffect(() => {
     if (focusTarget?.section !== "models" || !focusTarget.itemId) return;
+    if (lastHandledTokenRef.current === focusTarget.token) return;
     if (focusTarget.itemId.startsWith("provider:")) {
       const id = focusTarget.itemId.slice("provider:".length);
       const index = providers.findIndex((p) => p.id === id);
-      if (index >= 0) setSelectedTarget({ kind: "provider", id, index });
+      if (index >= 0) {
+        lastHandledTokenRef.current = focusTarget.token;
+        setSelectedTarget({ kind: "provider", id, index });
+        if (!focusTarget.controlId) clearFocusTarget();
+      }
     } else if (focusTarget.itemId.startsWith("harness:")) {
       const id = focusTarget.itemId.slice("harness:".length);
       const index = harnesses.findIndex((h) => h.id === id);
-      if (index >= 0) setSelectedTarget({ kind: "harness", id, index });
+      if (index >= 0) {
+        lastHandledTokenRef.current = focusTarget.token;
+        setSelectedTarget({ kind: "harness", id, index });
+        if (!focusTarget.controlId) clearFocusTarget();
+      }
     }
-  }, [focusTarget, providers, harnesses]);
+  }, [focusTarget, providers, harnesses, clearFocusTarget]);
 
   // After adding a provider via "+ Add connection", automatically open its editor.
   useEffect(() => {
-    if (!pendingSelectNewestProvider || providers.length === 0) return;
+    if (
+      pendingMinProviderCount === null ||
+      providers.length < pendingMinProviderCount
+    ) {
+      return;
+    }
     const index = providers.length - 1;
     const newest = providers[index];
     if (newest) {
       setSelectedTarget({ kind: "provider", id: newest.id, index });
     }
-    setPendingSelectNewestProvider(false);
-  }, [pendingSelectNewestProvider, providers]);
+    setPendingMinProviderCount(null);
+  }, [pendingMinProviderCount, providers]);
 
   if (settings === null) return null;
 
@@ -255,7 +272,7 @@ export default function ProviderSection({
     api?: WireApi;
     keyUrl?: string;
   }) => {
-    setPendingSelectNewestProvider(true);
+    setPendingMinProviderCount(providers.length + 1);
     if (template === undefined) {
       onAdd();
     } else {
@@ -542,6 +559,11 @@ export default function ProviderSection({
                 return (
                   <SettingsDataRow
                     key={`${harness.id}-${idx}`}
+                    settingId={
+                      providers.length === 0 && idx === 0
+                        ? "models.connections"
+                        : undefined
+                    }
                     className={cn(
                       "px-4 py-3 transition-colors",
                       isSelected && "bg-m3-secondary-container/50",
@@ -627,6 +649,7 @@ export default function ProviderSection({
                   className="p-5"
                 >
                   <ProviderEditorBody
+                    key={selectedProviderIndex}
                     provider={selectedProvider}
                     modelCount={
                       models.filter((m) => m.provider === selectedProvider.id)

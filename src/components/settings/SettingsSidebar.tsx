@@ -59,6 +59,7 @@ export default function SettingsSidebar({
   const searchQuery = useSettingsNavigation((s) => s.searchQuery);
   const setSearchQuery = useSettingsNavigation((s) => s.setSearchQuery);
   const jumpTo = useSettingsNavigation((s) => s.jumpTo);
+  const clearFocusTarget = useSettingsNavigation((s) => s.clearFocusTarget);
   const storePlatform = useSettingsNavigation((s) => s.platform);
   const resolvedPlatform = platform ?? storePlatform;
 
@@ -67,6 +68,12 @@ export default function SettingsSidebar({
   const [activeIndex, setActiveIndex] = useState(0);
 
   const isSearching = searchQuery.trim() !== "";
+
+  // Drop stale discovery catalogs when switching spaces even if search is closed.
+  useEffect(() => {
+    setAgents([]);
+    setSkills([]);
+  }, [activeSpacePath]);
 
   // Lazy-fetch dynamic discovery catalogs ONLY once the user actually starts
   // searching so mounting Settings fires zero extra IPC calls.
@@ -105,9 +112,25 @@ export default function SettingsSidebar({
     [searchGroups],
   );
 
+  const clampedActiveIndex =
+    flatResults.length === 0
+      ? 0
+      : Math.min(activeIndex, flatResults.length - 1);
+  const activeOptionId =
+    isSearching && flatResults.length > 0
+      ? `settings-search-option-${clampedActiveIndex}`
+      : undefined;
+
   useEffect(() => {
     setActiveIndex(0);
   }, [searchQuery]);
+
+  useEffect(() => {
+    if (!isSearching || !activeOptionId) return;
+    document
+      .getElementById(activeOptionId)
+      ?.scrollIntoView?.({ block: "nearest" });
+  }, [isSearching, activeOptionId]);
 
   const activateResult = (result: SettingsSearchResult) => {
     jumpTo(result.target);
@@ -126,15 +149,20 @@ export default function SettingsSidebar({
     if (!isSearching || flatResults.length === 0) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex((idx) => (idx + 1) % flatResults.length);
+      setActiveIndex(
+        (idx) =>
+          (Math.min(idx, flatResults.length - 1) + 1) % flatResults.length,
+      );
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       setActiveIndex(
-        (idx) => (idx - 1 + flatResults.length) % flatResults.length,
+        (idx) =>
+          (Math.min(idx, flatResults.length - 1) - 1 + flatResults.length) %
+          flatResults.length,
       );
     } else if (event.key === "Enter") {
       event.preventDefault();
-      const target = flatResults[activeIndex] ?? flatResults[0];
+      const target = flatResults[clampedActiveIndex] ?? flatResults[0];
       if (target) activateResult(target);
     }
   };
@@ -155,6 +183,10 @@ export default function SettingsSidebar({
         />
         <input
           type="search"
+          role="combobox"
+          aria-expanded={isSearching}
+          aria-controls="settings-search-results"
+          aria-activedescendant={activeOptionId}
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.currentTarget.value)}
           onKeyDown={handleSearchKeyDown}
@@ -176,6 +208,8 @@ export default function SettingsSidebar({
 
       {isSearching ? (
         <div
+          id="settings-search-results"
+          role="listbox"
           data-testid="settings-search-results"
           className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-0.5"
         >
@@ -191,10 +225,13 @@ export default function SettingsSidebar({
                 </MutedCaption>
                 {group.results.map((result) => {
                   const idx = runningIndex++;
-                  const selected = idx === activeIndex;
+                  const selected = idx === clampedActiveIndex;
                   return (
                     <button
                       key={result.key}
+                      id={`settings-search-option-${idx}`}
+                      role="option"
+                      aria-selected={selected}
                       type="button"
                       onMouseEnter={() => setActiveIndex(idx)}
                       onClick={() => activateResult(result)}
@@ -239,7 +276,10 @@ export default function SettingsSidebar({
                   label={item.label}
                   active={section === item.id}
                   indicator={item.id === "updates" ? updatePending : false}
-                  onClick={() => onSelectSection(item.id)}
+                  onClick={() => {
+                    clearFocusTarget();
+                    onSelectSection(item.id);
+                  }}
                 />
               ))}
             </div>

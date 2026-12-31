@@ -335,15 +335,33 @@ export function HarnessEditorBody({
           >
             <RefreshCwIcon className="size-3.5" />
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-sm"
-            aria-label={`Remove ${harness.name || harness.id}`}
-            onClick={onRemove}
-          >
-            <TrashIcon className="size-3.5" />
-          </Button>
+          <AlertDialog>
+            <AlertDialogTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={`Remove ${harness.name || harness.id}`}
+              >
+                <TrashIcon className="size-3.5" />
+              </Button>
+            </AlertDialogTrigger>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>
+                  Remove external harness {harness.name || harness.id}?
+                </AlertDialogTitle>
+                <AlertDialogDescription>
+                  Its {modelCount} models will no longer be selectable. Existing
+                  sessions are unaffected.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Cancel</AlertDialogCancel>
+                <AlertDialogAction onClick={onRemove}>Remove</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
           {onClose ? (
             <Button
               type="button"

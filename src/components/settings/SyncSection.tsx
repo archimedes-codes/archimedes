@@ -200,7 +200,7 @@ export default function SyncSection({
   };
 
   return (
-    <div className="space-y-5" data-setting-id="sync.lever">
+    <div className="space-y-5">
       <SettingsPageHeader
         title={SECTION_HEADERS.sync.title}
         subtitle={SECTION_HEADERS.sync.subtitle}
@@ -259,7 +259,7 @@ function EnableCard({
   return (
     <div data-testid="sync-enable-card">
       <SettingsGroupCard>
-        <SettingsDataRow>
+        <SettingsDataRow settingId="sync.lever">
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 text-ui-base font-medium text-foreground">

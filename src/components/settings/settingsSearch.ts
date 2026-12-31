@@ -83,7 +83,7 @@ export function searchSettings({
       meta: entry.sectionLabel,
       target: {
         section: entry.section,
-        controlId: entry.id,
+        ...(entry.sectionOnly ? {} : { controlId: entry.id }),
         reveal: entry.reveal,
       },
     });

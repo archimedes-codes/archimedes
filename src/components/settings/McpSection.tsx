@@ -38,9 +38,14 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { cn } from "@/components/lib/utils";
 import { SettingsBadge, SettingsDataRow, SettingsGroupCard } from "./primitives";
 import { Field } from "./controls";
-import { SettingsPageHeader, SettingsSectionGroup } from "./SettingsLayout";
+import {
+  SettingsPageHeader,
+  SettingsSectionGroup,
+  useSettingsHighlight,
+} from "./SettingsLayout";
 import { SECTION_HEADERS } from "./settingsSections";
 
 /** The MCP section's props (every piece of state stays in `SettingsPage`). */
@@ -482,6 +487,7 @@ export default function McpSection({
   onSave,
   onRemove,
 }: McpSectionProps): ReactElement | null {
+  const serversHighlight = useSettingsHighlight<HTMLDivElement>("mcp.servers");
   if (settings === null) return null;
   // (ADR 0019) The MCP section: the desktop's OWN `mcpServers` entries
   // (pi's `mcp.json` entries stay in their own files — not listed here).
@@ -519,25 +525,34 @@ export default function McpSection({
         title="Configured servers"
         description="Desktop-managed servers stored in settings.json. Space configs take precedence."
       >
-        <SettingsGroupCard>
-          {entries.length === 0 ? (
-            <SettingsDataRow settingId="mcp.servers" className="px-5 py-4">
-              <div className="text-ui-sm text-foreground-subtle">
-                No MCP servers yet — add one to connect an MCP server.
-              </div>
-            </SettingsDataRow>
-          ) : (
-            entries.map(([name, entry]) => (
-              <McpRow
-                key={name}
-                name={name}
-                entry={entry}
-                onEdit={() => setDialog(entryToDraft(name, entry))}
-                onRemove={() => onRemove(name)}
-              />
-            ))
+        <div
+          ref={serversHighlight.ref}
+          data-setting-id="mcp.servers"
+          className={cn(
+            "rounded-[20px]",
+            serversHighlight.highlighted && "settings-focus-highlight",
           )}
-        </SettingsGroupCard>
+        >
+          <SettingsGroupCard>
+            {entries.length === 0 ? (
+              <SettingsDataRow className="px-5 py-4">
+                <div className="text-ui-sm text-foreground-subtle">
+                  No MCP servers yet — add one to connect an MCP server.
+                </div>
+              </SettingsDataRow>
+            ) : (
+              entries.map(([name, entry]) => (
+                <McpRow
+                  key={name}
+                  name={name}
+                  entry={entry}
+                  onEdit={() => setDialog(entryToDraft(name, entry))}
+                  onRemove={() => onRemove(name)}
+                />
+              ))
+            )}
+          </SettingsGroupCard>
+        </div>
       </SettingsSectionGroup>
 
       {dialog !== null && (
