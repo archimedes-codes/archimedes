@@ -50,6 +50,12 @@ use crate::lever::vault_keyring::{self, OsVaultKeyring, VaultKeyring};
 
 // ── the session-scoped vault-key store (the seam Task 5 reads) ───────────────
 
+/// A process-wide operation generation, captured before credential I/O, network or KDF.
+/// Cleanup advances it while holding the operation gate so an older operation cannot
+/// commit after Lock or re-pair cleanup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VaultOperationToken(u64);
+
 /// The unwrapped vault keys this process is willing to hold, keyed on the lever
 /// **user id**.
 ///
@@ -77,26 +83,15 @@ use crate::lever::vault_keyring::{self, OsVaultKeyring, VaultKeyring};
 /// rather than derived, because a derived one would print 32 raw key bytes into any
 /// log that rendered it.
 ///
-#[derive(Clone, Copy, Default)]
-pub(super) struct OwnerState {
-    pub(super) generation: u64,
-    /// True after Lock/re-pair cleanup until an explicit operation replaces the
-    /// tombstone. Restores are refused while this is set.
-    pub(super) restore_blocked: bool,
-}
-
-/// A PROCESS RESTART LOSES EVERY KEY AND THE PANEL ASKS FOR THE PASSWORD AGAIN. That is
-/// the honest cost of the shape, it is stated in [`lever_enrol`]'s doc, and it is why
-/// this reader answers `Option` rather than blocking: an already-enrolled device uses
-/// the unlock flow, while a device with no stored wrap still needs first-time enrolment.
 #[derive(Default)]
 pub struct VaultKeyStore {
     keys: Mutex<HashMap<String, [u8; VAULT_KEY_SIZE]>>,
-    /// One generation per owner. Explicit operations capture it before blocking work;
-    /// cleanup advances it so stale operations and restores cannot write afterward.
-    states: Mutex<HashMap<String, OwnerState>>,
-    /// Per-owner gates serialize token capture, cleanup, and final operation commits.
-    operations: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// ONE process-wide generation for the process-global store. Every explicit operation
+    /// and restore captures it at entry; every cleanup and successful explicit commit advances it.
+    generation: Mutex<u64>,
+    /// ONE process-wide gate for token capture, cleanup and final commits. A token
+    /// capture takes and releases it without `try_lock`; it never answers contention.
+    operation_gate: Mutex<()>,
 }
 
 /// ⚠ **HAND-WRITTEN, AND A `#[derive(Debug)]` HERE WOULD BE A LEAK.** A derived
@@ -119,101 +114,54 @@ impl VaultKeyStore {
         Self::default()
     }
 
-    /// Advance an owner's generation and set its restore tombstone in one critical section.
-    pub(super) fn advance_owner(
-        states: &mut HashMap<String, OwnerState>,
-        user_id: &str,
-        blocked: bool,
-    ) {
-        states
-            .entry(user_id.to_string())
-            .and_modify(|state| {
-                state.generation = state.generation.wrapping_add(1);
-                state.restore_blocked = blocked;
-            })
-            .or_insert(OwnerState {
-                generation: 1,
-                restore_blocked: blocked,
-            });
+    /// Capture the process-wide generation with a blocking gate acquisition. This is
+    /// deliberately infallible: contention makes the caller wait, not fail.
+    pub fn operation_token(&self) -> VaultOperationToken {
+        let _gate = self.operation_gate.lock().expect(
+            "vault operation gate mutex poisoned — vault operations must not guess a generation",
+        );
+        let generation = *self.generation.lock().expect(
+            "vault operation generation mutex poisoned — a vault operation cannot commit safely",
+        );
+        VaultOperationToken(generation)
     }
 
-    /// ⚠ **PUT THE KEY THIS COMMAND JUST SEALED, under the user it sealed it for.**
-    ///
-    /// This is the write ADR 0149 requires and the reason this file exists: the key's
-    /// ONLY other copy is ciphertext on lever's server, and this process is the one
-    /// that can still read it. Replaces any key already held for `user_id`, because
-    /// a re-enrol at a new password seals a NEW `WK` and the old one is then the
-    /// wrong key for every record this install seals from now on.
-    ///
-    /// ⚠ THE LOCK IS TAKEN ON A `&self` AND NOT A `&mut self`, and that is the shape
-    /// the parent module's `NOTIFIER` / `PAIRER` slots use rather than decoration:
-    /// the store is shared through an `Arc` and a `#[tauri::command]` body is async,
-    /// so a `MutexGuard` (not `Send`) cannot be held across an `await`. The critical
-    /// section is one `HashMap` insert, which is why a plain mutex is enough and an
-    /// `RwLock` would only add a type.
-    ///
-    /// ⚠ **AND A POISONED LOCK IS A PANIC, NOT A SILENTLY-DROPPED WRITE.** The old shape
-    /// was `if let Ok(mut keys) = self.keys.lock() { insert }`, so a poisoned map made
-    /// this return with the key NOT stored and the enrolment answered `Ok` — the one
-    /// place in the process that could still read the key would hold nothing, and the
-    /// caller would seal records under no key at all. [`Self::keys_locked`] carries the
-    /// rule and its rationale.
+    fn advance_generation(&self) {
+        let mut generation = self.generation.lock().expect(
+            "vault operation generation mutex poisoned — a vault operation cannot commit safely",
+        );
+        *generation = generation.wrapping_add(1);
+    }
+
+    /// Test-only direct insertion for the sync-loop fixture. Production writes use the
+    /// gated operation commit.
+    #[cfg(test)]
     pub fn put(&self, user_id: &str, key: [u8; VAULT_KEY_SIZE]) {
-        // A successful unlock/enrolment is newer than every restore that started before
-        // it. Hold the state guard through the key write so a restore cannot observe the
-        // new generation and insert before this newer key is visible.
-        let mut states = self.states_locked();
-        Self::advance_owner(&mut states, user_id, false);
         self.keys_locked().insert(user_id.to_string(), key);
     }
 
-    /// Capture an explicit unlock/enrolment operation's token before blocking work.
-    /// Returns `None` if Lock/re-pair cleanup is currently holding the owner gate. A
-    /// token captured before cleanup is stale; one captured afterward is fresh.
-    pub fn operation_token(&self, user_id: &str) -> Option<u64> {
-        let gate = self.operation_gate(user_id);
-        let _guard = gate.try_lock().ok()?;
-        Some(
-            self.states_locked()
-                .entry(user_id.to_string())
-                .or_default()
-                .generation,
-        )
-    }
-
-    /// Return the per-owner gate used by token capture, cleanup, and operation commits.
-    pub(super) fn operation_gate(&self, user_id: &str) -> Arc<Mutex<()>> {
-        self.operations
-            .lock()
-            .expect("vault key operation gate mutex poisoned")
-            .entry(user_id.to_string())
-            .or_insert_with(|| Arc::new(Mutex::new(())))
-            .clone()
-    }
-
-    /// Commit an unlock/enrolment key and, when requested, its keyring entry as one
-    /// owner-state critical section. The generation is checked only after acquiring the
-    /// same gate Lock uses for its complete cleanup.
+    /// Commit an explicit unlock/enrolment while holding the process-wide gate. The
+    /// caller supplies the current preference read from its injected `config_dir` at
+    /// this point, never an earlier snapshot.
     pub fn commit_operation(
         &self,
         user_id: &str,
         key: [u8; VAULT_KEY_SIZE],
-        generation: u64,
+        token: VaultOperationToken,
         credential: &store::LeverCredential,
-        remember: bool,
+        config_dir: &std::path::Path,
     ) -> bool {
-        let gate = self.operation_gate(user_id);
-        let _guard = gate
+        let _gate = self
+            .operation_gate
             .lock()
-            .expect("vault key owner operation gate poisoned");
-        let mut states = self.states_locked();
-        let state = states.get(user_id);
-        if state.is_some_and(|state| state.generation != generation)
-            || (state.is_none() && generation != 0)
-        {
+            .expect("vault operation gate mutex poisoned — a vault operation cannot commit safely");
+        let current = *self.generation.lock().expect(
+            "vault operation generation mutex poisoned — a vault operation cannot commit safely",
+        );
+        if current != token.0 {
             return false;
         }
-        if remember {
+        if remember_vault_key(config_dir) {
             if let Some(kr) = keyring() {
                 if let Err(error) = vault_keyring::save_vault_key(kr.as_ref(), credential, &key) {
                     debuglog::log(&format!(
@@ -223,52 +171,28 @@ impl VaultKeyStore {
                 }
             }
         }
-        Self::advance_owner(&mut states, user_id, false);
         self.keys_locked().insert(user_id.to_string(), key);
+        self.advance_generation();
         true
     }
 
-    /// The generation and restore permission an in-flight restore captured.
-    /// `None` means Lock/re-pair has blocked restores for this owner.
-    pub fn generation(&self, user_id: &str) -> Option<u64> {
-        self.states_locked().get(user_id).map_or(Some(0), |state| {
-            (!state.restore_blocked).then_some(state.generation)
-        })
-    }
-
-    /// Invalidate restores and clear memory while holding the same owner gate as
-    /// explicit operations. Lock and re-pair cleanup both use this method.
-    pub fn block_restores(&self, user_id: &str) {
-        let gate = self.operation_gate(user_id);
-        let _guard = gate
-            .lock()
-            .expect("vault key owner operation gate poisoned");
-        self.block_restores_without_gate(user_id);
-    }
-
-    pub(super) fn block_restores_without_gate(&self, user_id: &str) {
-        let mut states = self.states_locked();
-        Self::advance_owner(&mut states, user_id, true);
-        self.keys_locked().remove(user_id);
-    }
-
-    /// Insert a restored key only when this process does not already hold one and the
-    /// owner's generation and restore permission are unchanged.
-    ///
-    /// The state check, missing-key check and insert share one critical section. Lock
-    /// therefore cannot clear memory between the check and insertion: if Lock ran first,
-    /// it advanced the generation or blocked restores and this method refuses the key.
-    pub fn put_if_missing_at_generation(
+    /// Insert a restored key only when its captured generation is still current and
+    /// this process does not already hold a key for the owner. The gate makes the
+    /// check and insertion atomic with Lock and explicit operation commits.
+    pub fn put_restored_at_token(
         &self,
         user_id: &str,
         key: [u8; VAULT_KEY_SIZE],
-        generation: u64,
+        token: VaultOperationToken,
     ) -> bool {
-        let states = self.states_locked();
-        let state = states.get(user_id);
-        if state.is_some_and(|state| state.restore_blocked || state.generation != generation)
-            || (state.is_none() && generation != 0)
-        {
+        let _gate = self
+            .operation_gate
+            .lock()
+            .expect("vault operation gate mutex poisoned — a vault restore cannot commit safely");
+        let current = *self.generation.lock().expect(
+            "vault operation generation mutex poisoned — a vault restore cannot commit safely",
+        );
+        if current != token.0 {
             return false;
         }
         let mut keys = self.keys_locked();
@@ -279,16 +203,12 @@ impl VaultKeyStore {
         true
     }
 
-    /// Insert a restored key only when this process does not already hold one.
-    ///
-    /// The check and insert share one lock. Kept for the store-level invariant test;
-    /// production restores use [`Self::put_if_missing_at_generation`] so Lock can
-    /// invalidate them.
+    /// Test-only restore insertion fixture. Production restores use the token-checked
+    /// method above so Lock can invalidate an in-flight keyring load.
+    #[cfg(test)]
     pub fn put_if_missing(&self, user_id: &str, key: [u8; VAULT_KEY_SIZE]) -> bool {
-        let Some(generation) = self.generation(user_id) else {
-            return false;
-        };
-        self.put_if_missing_at_generation(user_id, key, generation)
+        let token = self.operation_token();
+        self.put_restored_at_token(user_id, key, token)
     }
 
     /// The key held for `user_id`, if this process still has one.
@@ -328,31 +248,32 @@ impl VaultKeyStore {
     /// should be allowed to make unrecoverable.
     #[cfg(test)]
     pub fn forget(&self, user_id: &str) {
-        if let Ok(mut states) = self.states.lock() {
-            states.remove(user_id);
-        }
         if let Ok(mut keys) = self.keys.lock() {
             keys.remove(user_id);
         }
     }
 
-    /// Forget `user_id`'s key in PRODUCTION — the explicit Lock command's door.
-    ///
-    /// ⚠ **THIS IS THE PRODUCTION COUNTERPART OF [`Self::forget`], and it exists for
-    /// ONE reason: the `lever_lock` command.** The person explicitly asked to lock
-    /// the vault, which means they want the key gone from memory AND from the OS
-    /// keyring so a restart cannot silently restore it. This is the deliberate,
-    /// user-initiated exception to "production never clears a key".
-    ///
-    /// ⚠ **THE POISON RULE IS PRESERVED.** Unlike the test-only `forget`, this
-    /// production verb uses `keys_locked()` — a poisoned lock PANICS, exactly as
-    /// `put` and `get` do. The reason is the same: the map holds the process's
-    /// ONLY readable copy of the vault key, and a panic mid-remove could leave
-    /// it half-mutated. The Lock command is not a diagnostic path; it is a
-    /// security-relevant operation that must refuse a corrupted store rather
-    /// than answer success with the key still held.
+    /// Clear one owner's key and advance the global generation for re-pair cleanup.
+    /// The gate is held for the whole cleanup so an older operation cannot commit.
     pub fn forget_production(&self, user_id: &str) {
-        self.block_restores(user_id);
+        let _gate = self
+            .operation_gate
+            .lock()
+            .expect("vault operation gate mutex poisoned — vault cleanup cannot commit safely");
+        self.clear_for_cleanup(user_id);
+    }
+
+    /// Acquire the process-wide gate for Lock's complete cleanup.
+    pub(super) fn cleanup_gate(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.operation_gate
+            .lock()
+            .expect("vault operation gate mutex poisoned — vault cleanup cannot commit safely")
+    }
+
+    /// Clear memory and invalidate older tokens while the caller holds `cleanup_gate`.
+    pub(super) fn clear_for_cleanup(&self, user_id: &str) {
+        self.advance_generation();
+        self.keys_locked().remove(user_id);
     }
 
     /// ⚠ **THE POISON RULE, spelled once because it is a rule about this type and not
@@ -389,13 +310,6 @@ impl VaultKeyStore {
     /// ⚠ AND THIS IS A PRIVATE HELPER, not a second panic site: the rationale this repo's
     /// rule asks for lives HERE, once, and the message carries it so the sentence a
     /// supporter reads names the resource rather than just "poisoned".
-    pub(super) fn states_locked(&self) -> std::sync::MutexGuard<'_, HashMap<String, OwnerState>> {
-        self.states.lock().expect(
-            "vault key generation mutex poisoned — a restore may have observed a stale \
-             owner generation, so the generation state is refused rather than guessed",
-        )
-    }
-
     pub(super) fn keys_locked(
         &self,
     ) -> std::sync::MutexGuard<'_, HashMap<String, [u8; VAULT_KEY_SIZE]>> {
@@ -570,6 +484,7 @@ where
 ///
 /// The `remember` flag is read by the CALLER from settings — this keeps the function
 /// pure and testable without touching the filesystem or the real config dir.
+#[cfg(test)]
 pub fn save_keyring_if_remembered(
     remember: bool,
     credential: &store::LeverCredential,
@@ -618,14 +533,10 @@ pub fn restore_keyring_if_remembered(remember: bool, credential: &store::LeverCr
     if store.get(&credential.owner_hint).is_some() {
         return;
     }
-    let Some(generation) = store.generation(&credential.owner_hint) else {
-        // Lock/re-pair already invalidated this owner. Do not start another load that
-        // could race with deletion of the persistent entry.
-        return;
-    };
+    let token = store.operation_token();
     match vault_keyring::restore_vault_key(kr.as_ref(), credential) {
         Ok(Some(key)) => {
-            if store.put_if_missing_at_generation(&credential.owner_hint, key, generation) {
+            if store.put_restored_at_token(&credential.owner_hint, key, token) {
                 debuglog::log(&format!(
                     "lever: vault key restored from OS keyring for owner {}",
                     credential.owner_hint
@@ -720,30 +631,27 @@ pub fn forget_vault_key_for_pairing(user_id: &str) {
     vault_keys().forget_production(user_id);
 }
 
-/// Store an unwrapped vault key under the owner it was recovered for.
-///
-/// The unlock command uses this same process-global store as enrolment, so a
-/// successful unlock immediately makes the key available to sync without
-/// persisting it to disk.
+/// Test-only direct key insertion fixture. Production writes use the gated commit.
+#[cfg(test)]
 pub fn put_vault_key(user_id: &str, key: [u8; VAULT_KEY_SIZE]) {
     vault_keys().put(user_id, key);
 }
 
-/// Capture the generation for an explicit unlock/enrolment before its blocking work.
-pub fn operation_token(user_id: &str) -> Option<u64> {
-    vault_keys().operation_token(user_id)
+/// Capture the process-wide generation before an explicit operation's blocking work.
+pub fn operation_token() -> VaultOperationToken {
+    vault_keys().operation_token()
 }
 
-/// Commit an explicit unlock/enrolment only if its pre-work generation is still current.
-/// The memory write and optional keyring save share the owner-state lock with Lock.
+/// Commit an explicit unlock/enrolment only if its captured generation is still current.
+/// The preference is read from the injected config directory while the global gate is held.
 pub fn commit_vault_key_operation(
     user_id: &str,
     key: [u8; VAULT_KEY_SIZE],
-    generation: u64,
+    token: VaultOperationToken,
     credential: &store::LeverCredential,
-    remember: bool,
+    config_dir: &std::path::Path,
 ) -> bool {
-    vault_keys().commit_operation(user_id, key, generation, credential, remember)
+    vault_keys().commit_operation(user_id, key, token, credential, config_dir)
 }
 
 /// Install a store as THE session store, and hand back the one that WON.
@@ -1103,10 +1011,18 @@ pub enum LeverEnrolError {
     /// [`remote`] names) still means the wrap was NOT stored, and those arms keep
     /// dropping the key.
     #[error(
-        "lever_enrol: the write's outcome is unknown (the server may have committed the wrap), \
-         so the fresh vault key is retained for this session — retry to finish enrolment"
+        "lever_enrol: the write's outcome is unknown (the server may have committed the wrap): {0}; \
+         the fresh vault key is retained for this session — retry to finish enrolment"
     )]
     WriteUnknownOutcome(String),
+
+    /// Another vault operation or Lock superseded this enrolment before its commit.
+    /// The fresh key is not retained; recovery is an explicit password unlock.
+    #[error(
+        "lever_enrol: this vault operation was superseded by a lock or another vault operation; \
+         unlock with the encryption password before trying again"
+    )]
+    OperationSuperseded,
 }
 
 impl LeverEnrolError {
@@ -1136,6 +1052,7 @@ impl LeverEnrolError {
             LeverEnrolError::AlreadyEnrolled => "lever_already_enrolled",
             LeverEnrolError::Unreachable(_) => "lever_unreachable",
             LeverEnrolError::WriteUnknownOutcome(_) => "lever_enrol_write_unknown",
+            LeverEnrolError::OperationSuperseded => "lever_vault_locked",
         }
     }
 }
@@ -1282,6 +1199,7 @@ pub fn enrol_with_vaulter_in_dirs(
     password: &str,
     installed: Option<SharedVaulter>,
 ) -> Result<LeverEnrolOutcome, LeverEnrolError> {
+    let token = vault_keys().operation_token();
     // (1) THE RUNE COUNT, BEFORE ANYTHING ELSE. A `String` is not a rune count, so
     // the floor is counted in `chars()` — `derive_vault_key`'s own rule, and the
     // reason a multi-byte password is the interesting test case for this arm.
@@ -1298,15 +1216,6 @@ pub fn enrol_with_vaulter_in_dirs(
 
     // (2) THE CREDENTIAL AND ITS OWNER.
     let credential = require_credential(credential_dir)?;
-    // Capture this explicit operation before any blocking network/KDF work. A token
-    // captured before Lock is rejected at commit; one captured after Lock can establish
-    // a new explicit state.
-    let generation = operation_token(&credential.owner_hint).ok_or_else(|| {
-        LeverEnrolError::Unreachable(
-            "the vault was locked while this enrolment was starting; try again".into(),
-        )
-    })?;
-    let remember = remember_vault_key(config_dir);
 
     // (3)-(6) THE TWO ROUTES AND THE SEAL, through whatever seam is installed. ⚠ THE
     // CREDENTIAL READ IN STEP (2) IS THREADED THROUGH AND NOT RE-READ PER ROUTE, so the
@@ -1329,31 +1238,19 @@ pub fn enrol_with_vaulter_in_dirs(
     // exact wrap — needs a lever capability this client cannot get alone and is NOT
     // done here; the retain + distinct kind IS the client half.
     match seal_and_store_wrap(vaulter.as_ref(), credential_dir, &credential, password) {
-        Ok((mut outcome, vault_key, key_retained)) => {
+        Ok((mut outcome, vault_key, key_retained, write_error)) => {
             let committed = commit_vault_key_operation(
                 &credential.owner_hint,
                 vault_key,
-                generation,
+                token,
                 &credential,
-                remember,
+                config_dir,
             );
-            if key_retained {
-                return Err(LeverEnrolError::WriteUnknownOutcome(
-                    if committed {
-                        "the write's outcome is unknown; the fresh vault key is retained for this \
-                         session — finish enrolment by retrying"
-                    } else {
-                        "the write's outcome is unknown, but the vault was locked or enrolled again \
-                         while this enrolment was in flight; no key was retained — retry enrolment"
-                    }
-                    .into(),
-                ));
-            }
             if !committed {
-                return Err(LeverEnrolError::Unreachable(
-                    "the vault was locked or enrolled again while this enrolment was in flight; try again"
-                        .into(),
-                ));
+                return Err(LeverEnrolError::OperationSuperseded);
+            }
+            if key_retained {
+                return Err(LeverEnrolError::WriteUnknownOutcome(write_error));
             }
             outcome.key_held_in_session = vault_keys().get(&credential.owner_hint).is_some();
 
@@ -1402,7 +1299,8 @@ fn seal_and_store_wrap(
     (
         LeverEnrolOutcome,
         [u8; VAULT_KEY_SIZE],
-        bool, /* whether the key was already stored under an unknown outcome */
+        bool,   /* whether the key was already stored under an unknown outcome */
+        String, /* the unknown write error's display payload */
     ),
     LeverEnrolError,
 > {
@@ -1500,6 +1398,10 @@ fn seal_and_store_wrap(
             },
             vault_key,
             true,
+            match error {
+                LeverEnrolError::Unreachable(message) => message,
+                other => other.to_string(),
+            },
         ));
     }
 
@@ -1511,6 +1413,7 @@ fn seal_and_store_wrap(
         },
         vault_key,
         false,
+        String::new(),
     ))
 }
 

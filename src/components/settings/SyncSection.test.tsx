@@ -628,7 +628,7 @@ describe("SyncSection — the enrolment form", () => {
     expect(mockedEnrol.mock.calls[1]).toEqual([""]);
   });
 
-  it("renders each of the ten enrolment refusals as its own sentence", async () => {
+  it("renders each of the eleven enrolment refusals as its own sentence", async () => {
     const cases: Array<[string, string]> = [
       ["lever_bad_password", "That password is too short — at least 8 characters."],
       ["lever_not_paired", "This device is not paired with a lever deployment, so pair it first."],
@@ -648,6 +648,7 @@ describe("SyncSection — the enrolment form", () => {
         "lever_enrol_write_unknown",
         "The upload's outcome is unknown — the server may have stored your encryption password. Retrying finishes the enrolment.",
       ],
+      ["lever_vault_locked", "This vault operation was superseded by a lock or another vault operation. Unlock with the encryption password before trying again."],
       ["lever_unreachable", "The deployment could not be reached."],
     ];
     for (const [kind, heading] of cases) {
@@ -773,6 +774,7 @@ describe("SyncSection — persisted status and vault unlock", () => {
     ["lever_bad_password", "Enter a password of at least 8 characters."],
     ["lever_not_enrolled", "This account has not enrolled an encryption password — enrol one above."],
     ["lever_unreachable", "The deployment could not be reached."],
+    ["lever_vault_locked", "This vault operation was superseded by a lock or another vault operation. Unlock with the encryption password again."],
   ])("renders %s distinctly and does not retain the password", async (kind, heading) => {
     mockedStatus.mockResolvedValue({
       paired: true,

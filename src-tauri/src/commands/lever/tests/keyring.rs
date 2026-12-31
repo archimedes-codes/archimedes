@@ -86,6 +86,14 @@ fn populated_vault_miss() -> VaultRead {
     }
 }
 
+fn disable_remember(config_dir: &std::path::Path) {
+    std::fs::create_dir_all(config_dir).expect("config dir");
+    crate::config::load_mutate_write(config_dir, |s| {
+        s.lever.remember_vault_key = false;
+    })
+    .expect("disable rememberVaultKey");
+}
+
 fn enable_remember(config_dir: &std::path::Path) {
     std::fs::create_dir_all(config_dir).expect("config dir");
     crate::config::load_mutate_write(config_dir, |s| {
@@ -189,29 +197,59 @@ fn lock_refuses_a_credential_whose_owner_does_not_match() {
 }
 
 #[test]
-fn operation_token_is_refused_while_lock_owns_the_gate() {
+fn operation_token_waits_for_the_gate_instead_of_rejecting_contention() {
     const OWNER: &str = "usr_operation_gate_contention";
-    let store = VaultKeyStore::new();
-    let gate = store.operation_gate(OWNER);
-    let guard = gate.lock().expect("hold the owner gate");
-
-    assert_eq!(store.operation_token(OWNER), None);
-
-    drop(guard);
-    let generation = store.operation_token(OWNER).expect("token after the gate");
+    let store = Arc::new(VaultKeyStore::new());
+    let config = ConfigFixture::new();
+    let credential = store::LeverCredential {
+        base_url: "https://lever.example".into(),
+        token: "test-token".into(),
+        owner_hint: OWNER.into(),
+        paired_at: 0,
+    };
+    let _gate = store.cleanup_gate();
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (token_tx, token_rx) = std::sync::mpsc::channel();
+    let capture_store = store.clone();
+    let capture = std::thread::spawn(move || {
+        entered_tx.send(()).expect("capture started");
+        let token = capture_store.operation_token();
+        token_tx.send(token).expect("capture returns a token");
+    });
+    entered_rx.recv().expect("capture thread started");
+    assert!(
+        token_rx.try_recv().is_err(),
+        "capture must wait for the gate, not answer contention"
+    );
+    drop(_gate);
+    let token = token_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("capture completes after the gate is released");
+    capture.join().expect("capture finishes");
     assert!(store.commit_operation(
         OWNER,
         [4u8; VAULT_KEY_SIZE],
-        generation,
-        &store::LeverCredential {
-            base_url: "https://lever.example".into(),
-            token: "test-token".into(),
-            owner_hint: OWNER.into(),
-            paired_at: 0,
-        },
-        false,
+        token,
+        &credential,
+        &config.config_dir,
     ));
     assert_eq!(store.get(OWNER), Some([4u8; VAULT_KEY_SIZE]));
+}
+
+#[test]
+fn superseded_enrolment_error_has_the_exact_locked_kind_and_recovery_message() {
+    let error = LeverEnrolError::OperationSuperseded;
+    assert_eq!(error.kind(), "lever_vault_locked");
+    assert_eq!(
+        error.to_string(),
+        "lever_enrol: this vault operation was superseded by a lock or another vault operation; unlock with the encryption password before trying again"
+    );
+    let wire = tauri::ipc::InvokeError::from(error).0;
+    assert_eq!(wire["kind"], "lever_vault_locked");
+    assert_eq!(
+        wire["message"],
+        "lever_enrol: this vault operation was superseded by a lock or another vault operation; unlock with the encryption password before trying again"
+    );
 }
 
 #[test]
@@ -226,7 +264,6 @@ fn lock_before_delayed_enrolment_success_leaves_memory_and_keyring_empty() {
     let credential = store::load(&store::credential_path_in(&fixture.credential_dir))
         .expect("the credential reads");
     let keyring = Arc::new(MemoryVaultKeyring::new());
-    crate::commands::lever::enrol::set_keyring(keyring.clone());
     forget_vault_key(OWNER);
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -237,30 +274,92 @@ fn lock_before_delayed_enrolment_success_leaves_memory_and_keyring_empty() {
         unknown: false,
     });
 
-    let enrol = std::thread::spawn({
-        let credential_dir = fixture.credential_dir.clone();
-        let config_dir = config.config_dir.clone();
-        let vaulter = vaulter.clone();
-        move || {
-            crate::commands::lever::enrol::enrol_with_vaulter_in_dirs(
-                &credential_dir,
-                &config_dir,
-                "correct horse battery staple",
-                Some(vaulter),
-            )
-            .expect_err("the stale enrolment is refused")
-        }
+    with_keyring(keyring.clone(), || {
+        let enrol = std::thread::spawn({
+            let credential_dir = fixture.credential_dir.clone();
+            let config_dir = config.config_dir.clone();
+            let vaulter = vaulter.clone();
+            move || {
+                crate::commands::lever::enrol::enrol_with_vaulter_in_dirs(
+                    &credential_dir,
+                    &config_dir,
+                    "correct horse battery staple",
+                    Some(vaulter),
+                )
+                .expect_err("the stale enrolment is refused")
+            }
+        });
+        entered_rx.recv().expect("the enrolment write started");
+        let lock_result = lock_vault_key(&config.config_dir, &credential).expect("lock");
+        assert!(lock_result.keyring_removed);
+        release_tx.send(()).expect("release the enrolment write");
+        let error = enrol.join().expect("enrolment finishes");
+        assert!(matches!(error, LeverEnrolError::OperationSuperseded));
+        assert_eq!(error.kind(), "lever_vault_locked");
+        assert_eq!(
+            error.to_string(),
+            "lever_enrol: this vault operation was superseded by a lock or another vault operation; unlock with the encryption password before trying again"
+        );
     });
-    entered_rx.recv().expect("the enrolment write started");
-    let lock_result = lock_vault_key(&config.config_dir, &credential).expect("lock");
-    assert!(lock_result.keyring_removed);
-    release_tx.send(()).expect("release the enrolment write");
-    let error = enrol.join().expect("enrolment finishes");
-    assert!(matches!(error, LeverEnrolError::Unreachable(_)));
     assert_eq!(take_vault_key(OWNER), None);
     assert_eq!(
         restore_vault_key(keyring.as_ref(), &credential).expect("keyring read"),
         None
+    );
+    forget_vault_key(OWNER);
+}
+
+#[test]
+fn enrol_reads_remember_at_commit_not_before_the_network_write() {
+    const OWNER: &str = "usr_enrol_commit_time_preference";
+    let _keyring_guard = keyring_guard();
+    let _key_guard = key_slot_guard();
+    let fixture = Fixture::new();
+    fixture.pair(OWNER);
+    let config = ConfigFixture::new();
+    enable_remember(&config.config_dir);
+    let credential = store::load(&store::credential_path_in(&fixture.credential_dir))
+        .expect("the credential reads");
+    let keyring = Arc::new(MemoryVaultKeyring::new());
+    forget_vault_key(OWNER);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let vaulter = Arc::new(GatedVaulter {
+        entered: entered_tx,
+        release: Mutex::new(release_rx),
+        read: populated_vault_miss(),
+        unknown: false,
+    });
+
+    with_keyring(keyring.clone(), || {
+        let enrol = std::thread::spawn({
+            let credential_dir = fixture.credential_dir.clone();
+            let config_dir = config.config_dir.clone();
+            let vaulter = vaulter.clone();
+            move || {
+                enrol_with_vaulter_in_dirs(
+                    &credential_dir,
+                    &config_dir,
+                    "correct horse battery staple",
+                    Some(vaulter),
+                )
+                .expect("enrolment commits with the current preference")
+            }
+        });
+        entered_rx.recv().expect("the enrolment write started");
+        disable_remember(&config.config_dir);
+        release_tx.send(()).expect("release the enrolment write");
+        enrol.join().expect("enrolment finishes");
+    });
+
+    assert!(
+        take_vault_key(OWNER).is_some(),
+        "the key is retained in memory"
+    );
+    assert_eq!(
+        restore_vault_key(keyring.as_ref(), &credential).expect("keyring read"),
+        None,
+        "the commit reads the preference changed while the write was paused"
     );
     forget_vault_key(OWNER);
 }
@@ -277,7 +376,6 @@ fn lock_before_delayed_enrolment_unknown_outcome_retains_nothing() {
     let credential = store::load(&store::credential_path_in(&fixture.credential_dir))
         .expect("the credential reads");
     let keyring = Arc::new(MemoryVaultKeyring::new());
-    crate::commands::lever::enrol::set_keyring(keyring.clone());
     forget_vault_key(OWNER);
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -288,28 +386,33 @@ fn lock_before_delayed_enrolment_unknown_outcome_retains_nothing() {
         unknown: true,
     });
 
-    let enrol = std::thread::spawn({
-        let credential_dir = fixture.credential_dir.clone();
-        let config_dir = config.config_dir.clone();
-        let vaulter = vaulter.clone();
-        move || {
-            enrol_with_vaulter_in_dirs(
-                &credential_dir,
-                &config_dir,
-                "correct horse battery staple",
-                Some(vaulter),
-            )
-        }
+    with_keyring(keyring.clone(), || {
+        let enrol = std::thread::spawn({
+            let credential_dir = fixture.credential_dir.clone();
+            let config_dir = config.config_dir.clone();
+            let vaulter = vaulter.clone();
+            move || {
+                enrol_with_vaulter_in_dirs(
+                    &credential_dir,
+                    &config_dir,
+                    "correct horse battery staple",
+                    Some(vaulter),
+                )
+            }
+        });
+        entered_rx.recv().expect("the enrolment write started");
+        let lock_result = lock_vault_key(&config.config_dir, &credential).expect("lock");
+        assert!(lock_result.keyring_removed);
+        release_tx.send(()).expect("release the enrolment write");
+        let error = enrol.join().expect("enrolment finishes");
+        let error = error.expect_err("a stale unknown PUT must not claim key retention");
+        assert!(matches!(error, LeverEnrolError::OperationSuperseded));
+        assert_eq!(error.kind(), "lever_vault_locked");
+        assert_eq!(
+            error.to_string(),
+            "lever_enrol: this vault operation was superseded by a lock or another vault operation; unlock with the encryption password before trying again"
+        );
     });
-    entered_rx.recv().expect("the enrolment write started");
-    let lock_result = lock_vault_key(&config.config_dir, &credential).expect("lock");
-    assert!(lock_result.keyring_removed);
-    release_tx.send(()).expect("release the enrolment write");
-    let error = enrol.join().expect("enrolment finishes");
-    assert!(matches!(
-        error,
-        Err(LeverEnrolError::WriteUnknownOutcome(_))
-    ));
     assert_eq!(take_vault_key(OWNER), None);
     assert_eq!(
         restore_vault_key(keyring.as_ref(), &credential).expect("keyring read"),
@@ -333,8 +436,7 @@ fn stale_unlock_operation_cannot_commit_after_lock() {
     save_vault_key(keyring.as_ref(), &credential, &[1u8; VAULT_KEY_SIZE]).expect("seed keyring");
     forget_vault_key(OWNER);
 
-    let generation = crate::commands::lever::enrol::operation_token(OWNER)
-        .expect("the operation starts before Lock");
+    let token = crate::commands::lever::enrol::operation_token();
     let outcome = with_keyring(keyring.clone(), || {
         lock_vault_key(&config.config_dir, &credential).expect("lock")
     });
@@ -342,9 +444,9 @@ fn stale_unlock_operation_cannot_commit_after_lock() {
     assert!(!crate::commands::lever::enrol::commit_vault_key_operation(
         OWNER,
         [2u8; VAULT_KEY_SIZE],
-        generation,
+        token,
         &credential,
-        true,
+        &config.config_dir,
     ));
     assert_eq!(take_vault_key(OWNER), None);
     assert_eq!(
@@ -353,21 +455,40 @@ fn stale_unlock_operation_cannot_commit_after_lock() {
     );
 
     // A new explicit operation after Lock captures the new generation and may unlock.
-    let fresh = crate::commands::lever::enrol::operation_token(OWNER)
-        .expect("a new explicit operation after Lock starts");
+    // Lock disabled the preference, so this commit retains memory but does not save.
+    let fresh = crate::commands::lever::enrol::operation_token();
     assert!(with_keyring(keyring.clone(), || {
         crate::commands::lever::enrol::commit_vault_key_operation(
             OWNER,
             [3u8; VAULT_KEY_SIZE],
             fresh,
             &credential,
-            true,
+            &config.config_dir,
         )
     }));
     assert_eq!(take_vault_key(OWNER), Some([3u8; VAULT_KEY_SIZE]));
     assert_eq!(
         restore_vault_key(keyring.as_ref(), &credential).expect("keyring read"),
-        Some([3u8; VAULT_KEY_SIZE])
+        None,
+        "the current preference was read at commit and Lock disabled it"
+    );
+
+    // Re-enabling the preference makes a later fresh commit save at commit time.
+    enable_remember(&config.config_dir);
+    let fresh = crate::commands::lever::enrol::operation_token();
+    assert!(with_keyring(keyring.clone(), || {
+        crate::commands::lever::enrol::commit_vault_key_operation(
+            OWNER,
+            [4u8; VAULT_KEY_SIZE],
+            fresh,
+            &credential,
+            &config.config_dir,
+        )
+    }));
+    assert_eq!(take_vault_key(OWNER), Some([4u8; VAULT_KEY_SIZE]));
+    assert_eq!(
+        restore_vault_key(keyring.as_ref(), &credential).expect("keyring read"),
+        Some([4u8; VAULT_KEY_SIZE])
     );
     forget_vault_key(OWNER);
 }
@@ -388,21 +509,21 @@ fn delayed_restore_returns_some_after_delete_but_is_rejected_by_generation() {
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let keyring = Arc::new(DelayedKeyring::new(entered_tx, release_rx, remembered));
     forget_vault_key(OWNER);
-    crate::commands::lever::enrol::set_keyring(keyring.clone());
 
-    let restore_credential = credential.clone();
-    let restore =
-        std::thread::spawn(move || restore_keyring_if_remembered(true, &restore_credential));
-    entered_rx.recv().expect("the keyring load started");
-    let outcome = lock_vault_key(&config.config_dir, &credential).expect("lock");
-    assert!(outcome.keyring_removed);
-    release_tx.send(()).expect("release the delayed restore");
-    restore.join().expect("restore finishes");
+    with_keyring(keyring.clone(), || {
+        let restore_credential = credential.clone();
+        let restore =
+            std::thread::spawn(move || restore_keyring_if_remembered(true, &restore_credential));
+        entered_rx.recv().expect("the keyring load started");
+        let outcome = lock_vault_key(&config.config_dir, &credential).expect("lock");
+        assert!(outcome.keyring_removed);
+        release_tx.send(()).expect("release the delayed restore");
+        restore.join().expect("restore finishes");
+    });
 
     assert_eq!(take_vault_key(OWNER), None);
     assert!(keyring.is_deleted());
     forget_vault_key(OWNER);
-    crate::commands::lever::enrol::set_keyring(Arc::new(MemoryVaultKeyring::new()));
 }
 
 #[test]
@@ -467,11 +588,12 @@ fn lock_status_reports_removed_keyring_when_preference_disable_fails() {
 }
 
 #[test]
-fn put_if_missing_refuses_an_owner_blocked_by_lock() {
+fn put_if_missing_refuses_a_restore_with_a_stale_generation() {
     let store = VaultKeyStore::new();
-    store.block_restores(OWNER);
+    let stale = store.operation_token();
+    store.forget_production(OWNER);
 
-    assert!(!store.put_if_missing(OWNER, [1u8; VAULT_KEY_SIZE]));
+    assert!(!store.put_restored_at_token(OWNER, [1u8; VAULT_KEY_SIZE], stale,));
     assert_eq!(store.get(OWNER), None);
 }
 
@@ -502,19 +624,17 @@ fn a_delayed_restore_cannot_overwrite_a_newer_in_memory_key() {
     let keyring = Arc::new(DelayedKeyring::new(entered_tx, release_rx, remembered));
     forget_vault_key(OWNER);
 
-    let restore = std::thread::spawn({
-        let keyring = keyring.clone();
-        let credential = credential.clone();
-        move || {
-            crate::commands::lever::enrol::set_keyring(keyring.clone());
-            restore_keyring_if_remembered(true, &credential)
-        }
+    with_keyring(keyring.clone(), || {
+        let restore = std::thread::spawn({
+            let credential = credential.clone();
+            move || restore_keyring_if_remembered(true, &credential)
+        });
+        entered_rx.recv().expect("the keyring load started");
+        // This is the write unlock/enrolment performs while the old keyring load is blocked.
+        put_vault_key(OWNER, newer);
+        release_tx.send(()).expect("release the delayed restore");
+        restore.join().expect("restore finishes");
     });
-    entered_rx.recv().expect("the keyring load started");
-    // This is the write unlock/enrolment performs while the old keyring load is blocked.
-    put_vault_key(OWNER, newer);
-    release_tx.send(()).expect("release the delayed restore");
-    restore.join().expect("restore finishes");
 
     assert_eq!(
         take_vault_key(OWNER),
@@ -522,7 +642,6 @@ fn a_delayed_restore_cannot_overwrite_a_newer_in_memory_key() {
         "the delayed keyring result did not replace the newer key"
     );
     forget_vault_key(OWNER);
-    crate::commands::lever::enrol::set_keyring(Arc::new(MemoryVaultKeyring::new()));
 }
 
 #[test]
@@ -541,24 +660,25 @@ fn lock_while_a_delayed_restore_is_blocked_leaves_the_key_absent() {
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let keyring = Arc::new(DelayedKeyring::new(entered_tx, release_rx, remembered));
     forget_vault_key(OWNER);
-    crate::commands::lever::enrol::set_keyring(keyring.clone());
 
-    let restore_credential = credential.clone();
-    let restore = std::thread::spawn(move || {
-        restore_keyring_if_remembered(true, &restore_credential);
+    with_keyring(keyring.clone(), || {
+        let restore_credential = credential.clone();
+        let restore = std::thread::spawn(move || {
+            restore_keyring_if_remembered(true, &restore_credential);
+        });
+        entered_rx.recv().expect("the keyring load started");
+
+        // Lock runs while load is blocked. It invalidates the owner before deleting the
+        // entry; the delayed load is released only after Lock has returned.
+        let credential = store::load(&store::credential_path_in(&fixture.credential_dir))
+            .expect("the credential reads");
+        let outcome = lock_vault_key(&config.config_dir, &credential)
+            .expect("lock succeeds while restore is blocked");
+        assert!(outcome.keyring_removed);
+        assert!(outcome.remember_disabled);
+        release_tx.send(()).expect("release the delayed restore");
+        restore.join().expect("restore finishes");
     });
-    entered_rx.recv().expect("the keyring load started");
-
-    // Lock runs while load is blocked. It invalidates the owner before deleting the
-    // entry; the delayed load is released only after Lock has returned.
-    let credential = store::load(&store::credential_path_in(&fixture.credential_dir))
-        .expect("the credential reads");
-    let outcome = lock_vault_key(&config.config_dir, &credential)
-        .expect("lock succeeds while restore is blocked");
-    assert!(outcome.keyring_removed);
-    assert!(outcome.remember_disabled);
-    release_tx.send(()).expect("release the delayed restore");
-    restore.join().expect("restore finishes");
 
     assert_eq!(
         take_vault_key(OWNER),
@@ -576,7 +696,6 @@ fn lock_while_a_delayed_restore_is_blocked_leaves_the_key_absent() {
         "Lock disabled the preference"
     );
     forget_vault_key(OWNER);
-    crate::commands::lever::enrol::set_keyring(Arc::new(MemoryVaultKeyring::new()));
 }
 
 /// ⚠ **OPT-IN SAVE:** when `remember` is true and the keyring is installed,

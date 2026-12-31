@@ -919,7 +919,7 @@ async fn a_pulled_stage_emits_the_loop_applied_event() {
         },
     )
     .expect("the credential writes");
-    crate::commands::lever::put_vault_key(owner, key);
+    crate::commands::lever::enrol::put_vault_key(owner, key);
     std::fs::write(
         dir.path().join("settings.json"),
         serde_json::to_string_pretty(&Settings {

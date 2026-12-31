@@ -20,6 +20,7 @@ import { describeIpcError } from "@/lib/ipcError";
 import { useRemoteTarget } from "@/store/remoteTarget";
 import { useSettings } from "@/store/settings";
 import SpaceSyncLinksCard from "./SpaceSyncLinksCard";
+import RememberVaultKeyCard from "./RememberVaultKeyCard";
 import ReplaceCorpusDialog from "./ReplaceCorpusDialog";
 import { MutedCaption } from "@/components/MutedCaption";
 import { cn } from "@/components/lib/utils";
@@ -88,7 +89,7 @@ const PAIRING_KINDS: ReadonlySet<LeverPairErrorKind> = new Set<LeverPairErrorKin
 ]);
 
 /**
- * The ten enrolment refusals, in the wire's own spelling.
+ * The eleven enrolment refusals, in the wire's own spelling.
  *
  * A local copy rather than an import of `LeverEnrolErrorKind`, because a `Set` of a
  * type union is a runtime VALUE and the union is only a compile-time one — the set is
@@ -106,6 +107,7 @@ const ENROLMENT_KINDS: ReadonlySet<string> = new Set<string>([
   "lever_enrol_forbidden",
   "lever_already_enrolled",
   "lever_enrol_write_unknown",
+  "lever_vault_locked",
   "lever_unreachable",
 ]);
 
@@ -330,57 +332,6 @@ function ControlCard({
               aria-label="Remote control (this device only)"
               onCheckedChange={(checked) =>
                 onSave({ lever: { ...lever, controlEnabled: checked } })
-              }
-            />
-          </div>
-        </SettingsDataRow>
-      </SettingsGroupCard>
-    </div>
-  );
-}
-
-/**
- * LOCAL-ONLY OS-keyring preference for this device's vault key.
- *
- * This field is deliberately outside Lever's synced settings projection. Saving
- * it changes only `settings.json`; it must not change `enabled`, the notification
- * flags, or `controlEnabled`, and it must not be presented as a corpus sync
- * preference. The backend ships it off and enrol/unlock read it when deciding
- * whether to save or restore the key.
- */
-function RememberVaultKeyCard({
-  lever,
-  onSave,
-}: {
-  lever: NonNullable<AppSettings["lever"]>;
-  onSave: (patch: Partial<AppSettings>) => void;
-}): ReactElement {
-  const remembered = lever.rememberVaultKey ?? false;
-  const label = "Remember vault key on this device (OS keyring)";
-  return (
-    <div data-testid="sync-remember-vault-key-card">
-      <SettingsGroupCard>
-        <SettingsDataRow>
-          <div className="flex items-center justify-between gap-4">
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 text-ui-base font-medium text-foreground">
-                <KeyRound className="size-4 shrink-0 text-foreground-subtle" />
-                <span>{label}</span>
-                {!remembered && <SettingsBadge>Off</SettingsBadge>}
-              </div>
-              <MutedCaption as="p" className="mt-1">
-                Local only: enrolment and password unlock store this device&apos;s vault
-                key in the OS credential store so restart can restore it without your
-                password. Not synced and does not change synced settings. Off by default;
-                anyone with access to this device&apos;s credential store may access the
-                key. Lock &amp; forget removes it when keyring removal succeeds.
-              </MutedCaption>
-            </div>
-            <Switch
-              checked={remembered}
-              aria-label={label}
-              onCheckedChange={(checked) =>
-                onSave({ lever: { ...lever, rememberVaultKey: checked } })
               }
             />
           </div>
@@ -745,6 +696,8 @@ const ENROLMENT_HEADINGS: Record<string, string> = {
   // user into a retry the panel cannot distinguish from a fresh enrolment.
   lever_enrol_write_unknown:
     "The upload's outcome is unknown — the server may have stored your encryption password. Retrying finishes the enrolment.",
+  lever_vault_locked:
+    "This vault operation was superseded by a lock or another vault operation. Unlock with the encryption password before trying again.",
   lever_unreachable: "The deployment could not be reached.",
 };
 
@@ -905,6 +858,8 @@ function UnlockRefusal({
     lever_not_enrolled: locked
       ? "This device is locked. Unlock the vault above."
       : "This account has not enrolled an encryption password — enrol one above.",
+    lever_vault_locked:
+      "This vault operation was superseded by a lock or another vault operation. Unlock with the encryption password again.",
     lever_unreachable: "The deployment could not be reached.",
   };
   const kind = refusal.kind ?? "";

@@ -1,6 +1,6 @@
 //! Command-level tests for vault status and password-based unlock.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
@@ -92,6 +92,71 @@ fn enable_remember(config_dir: &std::path::Path) {
     .expect("enable rememberVaultKey");
 }
 
+fn disable_remember(config_dir: &std::path::Path) {
+    std::fs::create_dir_all(config_dir).expect("config dir");
+    crate::config::load_mutate_write(config_dir, |settings| {
+        settings.lever.remember_vault_key = false;
+    })
+    .expect("disable rememberVaultKey");
+}
+
+struct RecordingKeyring {
+    saves: Mutex<Vec<[u8; VAULT_KEY_SIZE]>>,
+    values: Mutex<std::collections::HashMap<String, [u8; VAULT_KEY_SIZE]>>,
+}
+
+impl RecordingKeyring {
+    fn new() -> Self {
+        Self {
+            saves: Mutex::new(Vec::new()),
+            values: Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+
+    fn save_count(&self) -> usize {
+        self.saves.lock().expect("recording keyring saves").len()
+    }
+}
+
+impl VaultKeyring for RecordingKeyring {
+    fn save(&self, account: &str, key: &[u8; VAULT_KEY_SIZE]) -> Result<(), String> {
+        self.saves
+            .lock()
+            .expect("recording keyring saves")
+            .push(*key);
+        self.values
+            .lock()
+            .expect("recording keyring values")
+            .insert(account.to_string(), *key);
+        Ok(())
+    }
+
+    fn load(&self, account: &str) -> Result<Option<[u8; VAULT_KEY_SIZE]>, VaultKeyringError> {
+        Ok(self
+            .values
+            .lock()
+            .expect("recording keyring values")
+            .get(account)
+            .copied())
+    }
+
+    fn delete(&self, account: &str) -> Result<(), VaultKeyringError> {
+        self.values
+            .lock()
+            .expect("recording keyring values")
+            .remove(account);
+        Ok(())
+    }
+}
+
+fn save_keyring_for_test(
+    keyring: &dyn VaultKeyring,
+    credential: &store::LeverCredential,
+    key: &[u8; VAULT_KEY_SIZE],
+) {
+    crate::lever::vault_keyring::save_vault_key(keyring, credential, key).expect("seed keyring");
+}
+
 struct DelayedKeyring {
     entered: std::sync::mpsc::Sender<()>,
     release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
@@ -141,31 +206,128 @@ async fn lock_before_delayed_unlock_leaves_memory_and_keyring_empty() {
         })
         .mount(&server)
         .await;
-    let keyring = Arc::new(MemoryVaultKeyring::new());
-    crate::commands::lever::enrol::set_keyring(keyring.clone());
+    let keyring = Arc::new(RecordingKeyring::new());
     let credential = store::load(&store::credential_path_in(dir.path())).expect("credential");
 
-    let unlock_dir = dir.path().to_path_buf();
-    let unlock_config = config.clone();
-    let unlock = tokio::spawn(async move {
-        unlock_with_dir(&unlock_dir, &unlock_config, PASSWORD)
-            .await
-            .expect_err("the stale unlock is refused")
-    });
-    entered_rx.recv().expect("the unlock request started");
-    let lock_config = config.clone();
-    let lock_credential = credential.clone();
-    let lock = std::thread::spawn(move || {
-        crate::commands::lever::enrol::lock_vault_key(&lock_config, &lock_credential)
-            .expect("lock completes before delayed unlock")
-    });
-    lock.join().expect("lock thread finishes");
-    release_tx.send(()).expect("release the delayed unlock");
-    unlock.await.expect("unlock task finishes");
+    let error = with_keyring_async(keyring.clone(), || async {
+        let unlock_dir = dir.path().to_path_buf();
+        let unlock_config = config.clone();
+        let unlock = tokio::spawn(async move {
+            unlock_with_dir(&unlock_dir, &unlock_config, PASSWORD)
+                .await
+                .expect_err("the stale unlock is refused")
+        });
+        entered_rx.recv().expect("the unlock request started");
+        let lock_config = config.clone();
+        let lock_credential = credential.clone();
+        let lock = std::thread::spawn(move || {
+            crate::commands::lever::enrol::lock_vault_key(&lock_config, &lock_credential)
+                .expect("lock completes before delayed unlock")
+        });
+        lock.join().expect("lock thread finishes");
+        release_tx.send(()).expect("release the delayed unlock");
+        unlock.await.expect("unlock task finishes")
+    })
+    .await;
+    assert!(matches!(error, LeverUnlockError::OperationSuperseded));
+    assert_eq!(error.kind(), "lever_vault_locked");
+    assert_eq!(
+        error.to_string(),
+        "lever_unlock: this vault operation was superseded by a lock or another vault operation; unlock with the encryption password again"
+    );
+    assert_eq!(keyring.save_count(), 0, "no post-lock keyring save");
     assert_eq!(take_vault_key(owner), None);
     assert_eq!(
         restore_vault_key(keyring.as_ref(), &credential).expect("keyring read"),
         None
+    );
+    forget_vault_key(owner);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::await_holding_lock)]
+async fn unlock_reads_remember_at_commit_not_before_the_network_response() {
+    let owner = "usr_unlock_commit_time_preference";
+    let _keyring_guard = keyring_guard();
+    let _guard = key_slot_guard();
+    let server = MockServer::start().await;
+    let dir = fixture(&server, owner);
+    let config = dir.path().join("injected-config");
+    enable_remember(&config);
+    let key = crypto::new_vault_key().expect("vault key");
+    forget_vault_key(owner);
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/v1/sync/vault/key"))
+        .respond_with(GatedResponse {
+            entered: entered_tx,
+            release: std::sync::Mutex::new(release_rx),
+            body: key_body(&key, owner),
+        })
+        .mount(&server)
+        .await;
+    let keyring = Arc::new(MemoryVaultKeyring::new());
+    let credential = store::load(&store::credential_path_in(dir.path())).expect("credential");
+
+    with_keyring_async(keyring.clone(), || async {
+        let unlock_dir = dir.path().to_path_buf();
+        let unlock_config = config.clone();
+        let unlock = tokio::spawn(async move {
+            unlock_with_dir(&unlock_dir, &unlock_config, PASSWORD)
+                .await
+                .expect("unlock commits with the current preference")
+        });
+        entered_rx.recv().expect("the unlock request started");
+        disable_remember(&config);
+        release_tx.send(()).expect("release the delayed unlock");
+        unlock.await.expect("unlock task finishes");
+    })
+    .await;
+
+    assert!(
+        take_vault_key(owner).is_some(),
+        "the key is retained in memory"
+    );
+    assert_eq!(
+        restore_vault_key(keyring.as_ref(), &credential).expect("keyring read"),
+        None,
+        "the commit reads the preference changed while the response was paused"
+    );
+    forget_vault_key(owner);
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn unlock_after_lock_starts_a_fresh_operation_and_succeeds() {
+    let owner = "usr_unlock_after_lock";
+    let _keyring_guard = keyring_guard();
+    let _guard = key_slot_guard();
+    let server = MockServer::start().await;
+    let dir = fixture(&server, owner);
+    let config = dir.path().join("injected-config");
+    enable_remember(&config);
+    let key = crypto::new_vault_key().expect("vault key");
+    forget_vault_key(owner);
+    mount_key(&server, key_body(&key, owner)).await;
+    let credential = store::load(&store::credential_path_in(dir.path())).expect("credential");
+    let keyring = Arc::new(MemoryVaultKeyring::new());
+    save_keyring_for_test(keyring.as_ref(), &credential, &[1u8; VAULT_KEY_SIZE]);
+
+    let outcome = with_keyring_async(keyring.clone(), || async {
+        crate::commands::lever::enrol::lock_vault_key(&config, &credential).expect("lock");
+        unlock_with_dir(dir.path(), &config, PASSWORD)
+            .await
+            .expect("a fresh unlock after Lock succeeds")
+    })
+    .await;
+
+    assert!(outcome.unlocked);
+    assert_eq!(take_vault_key(owner), Some(key));
+    assert_eq!(
+        restore_vault_key(keyring.as_ref(), &credential).expect("keyring read"),
+        None,
+        "Lock disabled rememberVaultKey, so the fresh commit does not save"
     );
     forget_vault_key(owner);
 }
@@ -254,7 +416,7 @@ async fn lock_reports_a_partial_keyring_removal() {
     let dir = fixture(&server, owner);
     let config = dir.path().join("injected-config");
     enable_remember(&config);
-    crate::commands::lever::put_vault_key(owner, [2u8; VAULT_KEY_SIZE]);
+    crate::commands::lever::enrol::put_vault_key(owner, [2u8; VAULT_KEY_SIZE]);
 
     let outcome =
         crate::commands::lever::enrol::with_keyring(Arc::new(FailingVaultKeyring), || {

@@ -296,6 +296,7 @@ fn clone_enrol_error(error: &LeverEnrolError) -> LeverEnrolError {
         LeverEnrolError::NotPaired => LeverEnrolError::NotPaired,
         LeverEnrolError::Ownerless => LeverEnrolError::Ownerless,
         LeverEnrolError::ShortPassword => LeverEnrolError::ShortPassword,
+        LeverEnrolError::Unreachable(msg) => LeverEnrolError::Unreachable(msg.clone()),
         other => LeverEnrolError::Unreachable(other.to_string()),
     }
 }
@@ -960,11 +961,10 @@ fn a_write_with_an_unknown_outcome_retains_the_pending_key() {
     set_vault_key(Arc::new(VaultKeyStore::new()));
     let outcome = enrol_through(&fixture.credential_dir, PASSWORD, vaulter.clone());
     let error = outcome.expect_err("an unknown outcome is not a success");
+    assert_eq!(error.kind(), "lever_enrol_write_unknown");
     assert_eq!(
-        error.kind(),
-        "lever_enrol_write_unknown",
-        "its own kind, so the panel can offer \"finish enrolment\" rather than \"already \
-         enrolled\": {error}"
+        error.to_string(),
+        "lever_enrol: the write's outcome is unknown (the server may have committed the wrap): lever could not be reached; the fresh vault key is retained for this session — retry to finish enrolment"
     );
     assert!(
         vaulter.written().is_some(),

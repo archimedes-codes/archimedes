@@ -399,8 +399,8 @@ fn re_pairing_to_a_different_owner_clears_only_the_old_in_memory_key() {
     let new_owner = "usr_pair_new_owner";
     let old_key = [1u8; crate::lever::crypto::VAULT_KEY_SIZE];
     let new_key = [2u8; crate::lever::crypto::VAULT_KEY_SIZE];
-    crate::commands::lever::put_vault_key(old_owner, old_key);
-    crate::commands::lever::put_vault_key(new_owner, new_key);
+    crate::commands::lever::enrol::put_vault_key(old_owner, old_key);
+    crate::commands::lever::enrol::put_vault_key(new_owner, new_key);
 
     pair_with_credential_dir(
         &fixture.credential_dir,
@@ -439,7 +439,7 @@ fn same_owner_token_rotation_preserves_the_in_memory_key() {
     let _key_guard = key_slot_guard();
     let fixture = Fixture::new();
     let key = [3u8; crate::lever::crypto::VAULT_KEY_SIZE];
-    crate::commands::lever::put_vault_key(OWNER, key);
+    crate::commands::lever::enrol::put_vault_key(OWNER, key);
     pair_with_credential_dir(
         &fixture.credential_dir,
         "https://lever.example",

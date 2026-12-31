@@ -172,7 +172,7 @@ export interface LeverEnrolOutcome {
 }
 
 /**
- * The nine enrolment refusals, each with the `kind` Rust puts on the wire.
+ * The eleven enrolment refusals, each with the `kind` Rust puts on the wire.
  *
  * A union and not a bare `string`, because the panel renders each state distinctly and
  * collapsing them was a review finding on the notifier: "your password is too short"
@@ -200,6 +200,7 @@ export type LeverEnrolErrorKind =
   | "lever_enrol_unauthenticated"
   | "lever_enrol_forbidden"
   | "lever_enrol_write_unknown"
+  | "lever_vault_locked"
   | "lever_unreachable";
 
 /**
@@ -270,6 +271,7 @@ export type LeverUnlockErrorKind =
   | "lever_unlock_kdf_unsupported"
   | "lever_unauthenticated"
   | "lever_forbidden"
+  | "lever_vault_locked"
   | "lever_unreachable";
 
 /** Read pairing, enrolment and process-local unlock state. */

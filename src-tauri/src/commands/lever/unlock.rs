@@ -44,10 +44,8 @@ pub struct LeverUnlockOutcome {
 
 impl VaultKeyStore {
     /// Atomically Lock one owner: invalidate restores, clear memory, delete the supplied
-    /// credential's keyring entry, disable the preference, and advance the generation.
-    /// Holding the owner gate through all of this excludes operation commits; a token
-    /// captured before Lock is stale, while one captured afterward may establish a new
-    /// explicit unlock/enrolment state.
+    /// credential's keyring entry, and disable the preference. The process-wide gate is
+    /// held through all cleanup so an older operation cannot commit afterward.
     pub fn lock(
         &self,
         user_id: &str,
@@ -58,13 +56,8 @@ impl VaultKeyStore {
         if user_id != credential.owner_hint {
             return Err("lever_lock: the owner and credential owner must match".into());
         }
-        let gate = self.operation_gate(user_id);
-        let _guard = gate
-            .lock()
-            .expect("vault key owner operation gate poisoned");
-        let mut states = self.states_locked();
-        Self::advance_owner(&mut states, user_id, true);
-        self.keys_locked().remove(user_id);
+        let _gate = self.cleanup_gate();
+        self.clear_for_cleanup(user_id);
 
         let mut keyring_removed = false;
         if let Some(kr) = keyring {
@@ -161,6 +154,11 @@ pub enum LeverUnlockError {
     Forbidden,
     #[error("lever_unlock: the vault request did not complete: {0}")]
     Unreachable(String),
+    #[error(
+        "lever_unlock: this vault operation was superseded by a lock or another vault operation; \
+         unlock with the encryption password again"
+    )]
+    OperationSuperseded,
 }
 
 impl LeverUnlockError {
@@ -176,6 +174,7 @@ impl LeverUnlockError {
             Self::Unauthenticated => "lever_unauthenticated",
             Self::Forbidden => "lever_forbidden",
             Self::Unreachable(_) => "lever_unreachable",
+            Self::OperationSuperseded => "lever_vault_locked",
         }
     }
 }
@@ -294,6 +293,9 @@ pub(crate) async fn unlock_with_dir(
     config_dir: &Path,
     password: &str,
 ) -> Result<LeverUnlockOutcome, LeverUnlockError> {
+    // Capture before password validation, credential I/O, network and KDF. Capture is a
+    // blocking gate acquisition plus a generation read; contention is never a refusal.
+    let token = operation_token();
     if password.chars().count() < MIN_PASSWORD_RUNES {
         return Err(LeverUnlockError::BadPassword);
     }
@@ -305,14 +307,6 @@ pub(crate) async fn unlock_with_dir(
     }
 
     let owner = credential.owner_hint.clone();
-    // Capture the operation before the network request and blocking KDF work. Lock may
-    // complete while either is in flight; the final commit then rejects this token.
-    let generation = operation_token(&owner).ok_or_else(|| {
-        LeverUnlockError::Unreachable(
-            "the vault was locked while this unlock was starting; try again".into(),
-        )
-    })?;
-    let remember = crate::commands::lever::enrol::remember_vault_key(config_dir);
 
     let client = client_for(&credential)?;
     let read = client.get_vault_key().await.map_err(map_remote)?;
@@ -332,14 +326,12 @@ pub(crate) async fn unlock_with_dir(
     let (salt, iterations) = seal::vault_unwrap_inputs(&vault_read).map_err(map_seal_error)?;
     let wrapped_key = read.wrapped_key.expect("checked above");
     let password = password.to_string();
+    let config_dir = config_dir.to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
         let key = seal::vault_unwrap(&owner, &salt, iterations, &password, &wrapped_key)
             .map_err(map_seal_error)?;
-        if !commit_vault_key_operation(&owner, key, generation, &credential, remember) {
-            return Err(LeverUnlockError::Unreachable(
-                "the vault was locked or unlocked again while this unlock was in flight; try again"
-                    .into(),
-            ));
+        if !commit_vault_key_operation(&owner, key, token, &credential, &config_dir) {
+            return Err(LeverUnlockError::OperationSuperseded);
         }
         Ok(LeverUnlockOutcome { unlocked: true })
     })
