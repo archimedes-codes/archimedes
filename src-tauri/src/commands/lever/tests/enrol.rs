@@ -307,15 +307,15 @@ fn clone_enrol_error(error: &LeverEnrolError) -> LeverEnrolError {
 /// credential dir is `dirs::data_dir()/archimedes` in production, so a bare tempdir
 /// would not exercise `store::save`'s "the dir may not exist yet" path, and the nesting
 /// is what makes a DOUBLED component visible.
-struct Fixture {
+pub(crate) struct Fixture {
     /// Keeps the tempdir alive; the credential dir lives inside it.
     _dir: tempfile::TempDir,
     /// The credential dir handed to the enrolment body.
-    credential_dir: PathBuf,
+    pub(crate) credential_dir: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().expect("a temp dir");
         let credential_dir = dir.path().join("archimedes");
         Self {
@@ -325,7 +325,7 @@ impl Fixture {
     }
 
     /// Write a paired credential with `owner_hint` set, the way `lever_pair` does.
-    fn pair(&self, owner_hint: &str) {
+    pub(crate) fn pair(&self, owner_hint: &str) {
         let credential = store::LeverCredential {
             base_url: "https://lever.example".to_string(),
             // A FAKE token, shaped like lever's and never sent: no request in this file

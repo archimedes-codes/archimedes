@@ -866,6 +866,7 @@ pub fn run() {
             // nothing else: no log line, no error variant, no field of the outcome.
             commands::lever::enrol::lever_enrol,
             commands::lever::unlock::lever_unlock,
+            commands::lever::unlock::lever_lock,
             commands::lever::unlock::lever_status,
             // ⚠ THE TRIGGER (Task 5), and the reason a paired device ever syncs at all:
             // `"seed"` pushes the whole corpus and does NOT move the cursor, `"cycle"`
@@ -983,6 +984,11 @@ pub fn run() {
             // `Mutex<Option<…>>` and the second registration overwrites the first, so
             // a re-entrant `setup()` on a mock runtime does not panic.
             commands::lever::install_vaulter();
+            // THE OS KEYRING SEAM (Task 3), and its ONLY construction site. The
+            // keyring stores the remembered vault key `WK` in the OS credential
+            // store so a restart does not ask for the password again. An install
+            // is IDEMPOTENT and cannot fail — same slot shape as the vaulter.
+            commands::lever::install_keyring();
 
             #[cfg(target_os = "linux")]
             commands::window_state::install_gtk_bridge(app);
@@ -1025,6 +1031,11 @@ pub fn run() {
             if let Err(r) = lever::remote::install_presence(app) {
                 crate::agent::debuglog::log(&format!("lever remote: not started ({r})"));
             }
+            // RESTORE THE REMEMBERED VAULT KEY (Task 3) BEFORE THE SYNC LOOP STARTS.
+            commands::lever::restore_remembered_key_at_startup(
+                &lever_config_dir,
+                &lever_notify_credential_dir,
+            );
             if let Err(reason) = lever::sync_loop::install_tauri(lever_config_dir, lever_db, app) {
                 crate::agent::debuglog::log(&format!(
                     "lever sync: not started ({reason}) — the app is unaffected"

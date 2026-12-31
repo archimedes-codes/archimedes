@@ -23,6 +23,10 @@
 //! `commands/tasks/tests/board.rs` precedent states the same rule).
 
 mod enrol;
+/// THE OS KEYRING SEAM's tests (Task 3) — opt-in save, restart restore,
+/// no-overwrite, Lock/Forget, and failing-keyring graceful fallback. Split into
+/// its own file because `tests/enrol.rs` was at its 1000-line hard gate.
+mod keyring;
 pub(crate) mod pair;
 /// THE REPLACE command's tests — `lever_replace_corpus`, the destructive
 /// confirmation-only recovery's refusals and outcome contract.

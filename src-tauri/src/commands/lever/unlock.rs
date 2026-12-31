@@ -11,7 +11,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use url::Url;
 
-use crate::commands::lever::enrol::take_vault_key;
+use crate::commands::lever::enrol::{save_keyring_if_remembered, take_vault_key};
 use crate::commands::lever::{put_vault_key, LeverCredentialDir};
 use crate::lever::client::http::LeverClient;
 use crate::lever::client::types::{LeverError, VaultRead};
@@ -35,6 +35,13 @@ pub struct LeverStatus {
 #[serde(rename_all = "camelCase")]
 pub struct LeverUnlockOutcome {
     pub unlocked: bool,
+}
+
+/// The result of a successful lock. No key material is returned.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LeverLockOutcome {
+    pub locked: bool,
 }
 
 /// The structured refusals returned by [`lever_unlock`].
@@ -112,6 +119,38 @@ pub async fn lever_unlock(
     unlock_with_dir(&dir.0, &password).await
 }
 
+/// Lock the vault: remove the key from process memory AND the OS keyring, and
+/// disable `rememberVaultKey` so the next boot does not silently restore it.
+#[tauri::command]
+pub async fn lever_lock(
+    dir: tauri::State<'_, Arc<LeverCredentialDir>>,
+) -> Result<LeverLockOutcome, String> {
+    lock_with_dirs(&dir.0).await
+}
+
+/// The testable body of [`lever_lock`].
+pub(crate) async fn lock_with_dirs(credential_dir: &Path) -> Result<LeverLockOutcome, String> {
+    let Some(credential) = store::load(&store::credential_path_in(credential_dir)) else {
+        return Err("lever_lock: this device is not paired, so there is no vault to lock".into());
+    };
+    if !crate::commands::lever::has_owner(&credential.owner_hint) {
+        return Err("lever_lock: this device has no owner, so it cannot lock (re-pair it)".into());
+    }
+    // The settings document lives in `dirs::config_dir()/archimedes`, which is
+    // DIFFERENT from the credential dir (`dirs::data_dir()/archimedes`) on Linux.
+    // Resolve it here — this is a user-initiated command, not a startup path, so
+    // the "resolve once in setup()" rule does not apply.
+    let config_dir = dirs::config_dir()
+        .map(|p| p.join("archimedes"))
+        .ok_or("could not resolve the platform config dir")?;
+    crate::commands::lever::enrol::lock_vault_key(
+        &config_dir,
+        credential_dir,
+        &credential.owner_hint,
+    )?;
+    Ok(LeverLockOutcome { locked: true })
+}
+
 /// The testable body of [`lever_status`].
 pub(crate) async fn status_with_dir(credential_dir: &Path) -> LeverStatus {
     let Some(credential) = store::load(&store::credential_path_in(credential_dir)) else {
@@ -182,6 +221,19 @@ pub(crate) async fn unlock_with_dir(
     .map_err(map_seal_error)?;
 
     put_vault_key(&credential.owner_hint, key);
+    // If `rememberVaultKey` is enabled, save the recovered key to the OS keyring.
+    // A keyring write failure is logged and never raised — the in-memory key is
+    // the source of truth for this process.
+    //
+    // The settings live in `dirs::config_dir()/archimedes/settings.json`, which is
+    // DIFFERENT from the credential dir on Linux. This is a user-initiated command
+    // path, not a startup hot path, so resolving the config dir at the point of
+    // use is acceptable.
+    let remember = dirs::config_dir()
+        .map(|p| p.join("archimedes"))
+        .map(|dir| crate::config::load_settings(&dir).lever.remember_vault_key)
+        .unwrap_or(false);
+    save_keyring_if_remembered(remember, &credential, &key);
     Ok(LeverUnlockOutcome { unlocked: true })
 }
 
