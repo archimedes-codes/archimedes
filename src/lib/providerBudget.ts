@@ -4,7 +4,8 @@ export interface ProviderBudgetSummary {
   /** Remaining budget percentage (0–100) for the primary hop, or `null` when
    *  the hop is unlimited (`maxBudget` absent/non-positive) or `remaining` is unknown. */
   remainingPercent: number | null;
-  /** The primary row driving the compact chip (prefers the `"key"` hop). */
+  /** The primary row driving the compact chip: a bounded shared team budget
+   * takes precedence over an unlimited key's spend-only display. */
   primaryRow: ProviderBudgetRowDto;
   /** Every budget row that carries at least one figure, ordered key → user → team. */
   rows: ProviderBudgetRowDto[];
@@ -53,7 +54,17 @@ export function summarizeProviderBudget(
     .filter(hasBudgetFigure)
     .sort((a, b) => LEVEL_RANK[a.level] - LEVEL_RANK[b.level]);
   if (visible.length === 0) return null;
-  const primaryRow = visible[0]!;
+  const teamRows = visible.filter((row) => row.level === "team");
+  const singleBoundedTeam =
+    teamRows.length === 1 && budgetRemainingPercent(teamRows[0]!) !== null
+      ? teamRows[0]!
+      : null;
+  const primaryRow =
+    singleBoundedTeam ??
+    visible.find(
+      (row) => row.level !== "team" && budgetRemainingPercent(row) !== null,
+    ) ??
+    visible[0]!;
   return {
     remainingPercent: budgetRemainingPercent(primaryRow),
     primaryRow,

@@ -2,6 +2,7 @@ import { create } from "zustand";
 import {
   cancelSession,
   loadHistory,
+  listSessions,
   scratchpadClearSession,
   scratchpadPromoteSession,
   scratchpadEnsureSession,
@@ -515,6 +516,33 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
               : {}),
           };
         });
+        // A title generated while the Scratchpad was hidden may have been
+        // ignored by `titleSession` because the id was not in a session list
+        // yet. Recover it after promotion without making navigation wait for
+        // the optional read. `promotedRow` is the exact object inserted above:
+        // identity, rather than title equality, tells us whether another writer
+        // has replaced the row in the meantime.
+        const promotedRow = existing;
+        void (async () => {
+          try {
+            if (!isCurrentTargetGeneration(generation)) return;
+            const rows = await listSessions(true);
+            if (!isCurrentTargetGeneration(generation)) return;
+            const stored = rows.find(
+              (row) => row.sessionId === promotedRow.sessionId,
+            );
+            if (!stored?.title) return;
+            const current = useSessions
+              .getState()
+              .sessions.find((row) => row.sessionId === promotedRow.sessionId);
+            if (current === promotedRow) {
+              useSessions.getState().titleSession(promotedRow.sessionId, stored.title);
+            }
+          } catch {
+            // The refresh is best-effort; promotion and navigation have already
+            // succeeded, so a failed read must not undo either one.
+          }
+        })();
         return existing.sessionId;
       } catch (err) {
         if (isCurrentTargetGeneration(generation)) {

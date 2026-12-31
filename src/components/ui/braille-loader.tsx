@@ -43,7 +43,7 @@ function usePrefersReducedMotion() {
 }
 
 function BrailleLoader({
-  variant = "breathe",
+  variant = "pulse",
   speed = "normal",
   className,
   label = "Loading",

@@ -22,7 +22,10 @@ import {
   SpinnerStylePicker,
 } from "./controls";
 import PalettePicker from "./PalettePicker";
-import { RANDOM_SPINNER_STYLE } from "@/lib/braille-loader";
+import {
+  normalizeVariant,
+  RANDOM_SPINNER_STYLE,
+} from "@/lib/braille-loader";
 import { SettingsPageHeader, SettingsSectionGroup } from "./SettingsLayout";
 import { SECTION_HEADERS } from "./settingsSections";
 
@@ -212,7 +215,18 @@ export default function AppearanceSection({
             className="px-5 py-4"
           >
             <SpinnerStylePicker
-              value={settings.spinnerStyle ?? RANDOM_SPINNER_STYLE}
+              // `?? RANDOM_SPINNER_STYLE` mirrors the hook's own fallback: an unset
+              // setting IS random, so the picker shows Random as selected without
+              // writing anything to disk. Defaulting the DISPLAY here must not be
+              // what decides the behaviour — `useSpinnerStyle` is the single source.
+              // Retired and unknown fixed values use the same display fallback as
+              // playback, so a visible radio matches the spinner actually running.
+              value={
+                settings.spinnerStyle == null ||
+                settings.spinnerStyle === RANDOM_SPINNER_STYLE
+                  ? RANDOM_SPINNER_STYLE
+                  : normalizeVariant(settings.spinnerStyle)
+              }
               onChange={(spinnerStyle) => onSave({ spinnerStyle })}
               header={
                 <div>

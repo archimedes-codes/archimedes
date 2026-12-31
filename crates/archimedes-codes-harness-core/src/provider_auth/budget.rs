@@ -40,12 +40,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use serde::Deserialize;
-
 use super::key_helper::{self, KeyHelperRunner};
 use super::resolve_bearer_at_with_runner;
 use super::store;
 use crate::debuglog;
+
+mod wire;
+pub use wire::{
+    poll_all, poll_key_info, poll_team_info, poll_user_info, BudgetFacts, KeyBudget, TeamBudget,
+    UserBudget,
+};
 
 /// The default budget poll interval (15 s). Long enough that a forbidden
 /// endpoint costs one request per interval (the denial-memory bound), short
@@ -199,377 +203,6 @@ impl DenialMemory {
 /// request, so a denied endpoint emits NO request AND NO log line.
 pub fn should_probe(denied: &DenialMemory, base_url: &str, endpoint: BudgetEndpoint) -> bool {
     !denied.is_denied(base_url, endpoint)
-}
-
-// ── the wire-parse types ────────────────────────────────────────────────────
-//
-// Lenient by design: `#[serde(default)]` on every field and NO
-// `deny_unknown_fields` — the LiteLLM JSON is the authority and it carries many
-// fields this task ignores. Two eras of `/key/info` are accepted (the
-// documented `info` sub-object and the modern top-level keys), because proxies
-// in the wild serve both.
-
-/// `/key/info` (see the module docs for the two accepted eras).
-///
-/// THE WIRE IS SNAKE_CASE (LiteLLM is a FastAPI app and its models are
-/// snake_case), so these INBOUND types carry the field names as the wire spells
-/// them and add camelCase `alias`es for a proxy that camelCases. DEVIATION from
-/// the plan, which put `#[serde(rename_all = "camelCase")]` on the parse types:
-/// that would have rejected every documented LiteLLM response body (`max_budget`
-/// would only match a `maxBudget` key) and silently produced `None` facts for a
-/// perfectly readable endpoint. camelCase belongs on the OUTBOUND DTO
-/// (`commands::settings::ProviderBudgetDto`) and only there.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-struct KeyInfoResponse {
-    #[serde(default)]
-    info: Option<KeyInfoBody>,
-    #[serde(default)]
-    spend: Option<f64>,
-    #[serde(default, alias = "maxBudget")]
-    max_budget: Option<f64>,
-    #[serde(default, alias = "budgetResetAt")]
-    budget_reset_at: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-struct KeyInfoBody {
-    #[serde(default)]
-    spend: Option<f64>,
-}
-
-/// `/v2/user/info` (or the `/user/info` fallback): the user's own
-/// spend/max_budget plus the team memberships.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-struct UserInfoResponse {
-    #[serde(default, alias = "userId")]
-    user_id: Option<String>,
-    #[serde(default)]
-    spend: Option<f64>,
-    #[serde(default, alias = "maxBudget")]
-    max_budget: Option<f64>,
-    #[serde(default, alias = "budgetResetAt")]
-    budget_reset_at: Option<String>,
-    /// The older era carries the user's spend nested here.
-    #[serde(default, alias = "userInfo")]
-    user_info: Option<UserInfoBody>,
-    /// The team fan-out source; each row carries the member-scoped budget.
-    #[serde(default)]
-    teams: Vec<UserTeamRow>,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-struct UserInfoBody {
-    #[serde(default)]
-    spend: Option<f64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-struct UserTeamRow {
-    #[serde(default, alias = "teamId")]
-    team_id: Option<String>,
-    #[serde(default, alias = "teamAlias")]
-    team_alias: Option<String>,
-    #[serde(default)]
-    spend: Option<f64>,
-    #[serde(default, alias = "maxBudget")]
-    max_budget: Option<f64>,
-    #[serde(default, alias = "budgetResetAt")]
-    budget_reset_at: Option<String>,
-    // `team_memberships[].max_budget_in_team` (the MEMBER-scoped cap inside a
-    // team) is deliberately NOT parsed: the row T8 renders for a team is the
-    // SHARED team budget from `/team/info`, and a second, differently-scoped
-    // number on the same row would be indistinguishable from it in the UI.
-    // Parsing a field nothing renders would be dead code with a wire contract.
-}
-
-/// `/team/info?team_id={id}`: the SHARED team budget.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-struct TeamInfoResponse {
-    #[serde(default, alias = "teamId")]
-    team_id: Option<String>,
-    #[serde(default, alias = "teamAlias")]
-    team_alias: Option<String>,
-    #[serde(default)]
-    spend: Option<f64>,
-    #[serde(default, alias = "maxBudget")]
-    max_budget: Option<f64>,
-    #[serde(default, alias = "budgetResetAt")]
-    budget_reset_at: Option<String>,
-}
-
-/// `remaining = max_budget - spend`, and ONLY when both are numbers and the
-/// budget is positive — an unlimited key (`max_budget` absent or `0`) has no
-/// "remaining" to show, and inventing one would render a fake cap.
-fn remaining_of(spend: Option<f64>, max_budget: Option<f64>) -> Option<f64> {
-    match (spend, max_budget) {
-        (Some(spend), Some(max)) if max > 0.0 => Some(max - spend),
-        _ => None,
-    }
-}
-
-/// The key-level budget row (`/key/info`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct KeyBudget {
-    pub spend: Option<f64>,
-    pub max_budget: Option<f64>,
-    pub remaining: Option<f64>,
-    pub budget_reset_at: Option<String>,
-}
-
-/// The user-level budget row (`/v2/user/info`), plus the team ids the fan-out
-/// runs on (extracted from the SAME response — never a second lookup).
-#[derive(Debug, Clone, PartialEq)]
-pub struct UserBudget {
-    pub user_id: Option<String>,
-    pub spend: Option<f64>,
-    pub max_budget: Option<f64>,
-    pub remaining: Option<f64>,
-    pub budget_reset_at: Option<String>,
-    pub team_ids: Vec<String>,
-}
-
-/// One team-level budget row (`/team/info?team_id=…`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct TeamBudget {
-    pub team_id: Option<String>,
-    pub team_alias: Option<String>,
-    pub spend: Option<f64>,
-    pub max_budget: Option<f64>,
-    pub remaining: Option<f64>,
-    pub budget_reset_at: Option<String>,
-}
-
-/// One provider's budget facts for one tick. A `None`/empty member means "this
-/// key cannot read that endpoint (or it did not answer)" — which is exactly the
-/// row the DTO omits, never an error.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct BudgetFacts {
-    pub key: Option<KeyBudget>,
-    pub user: Option<UserBudget>,
-    pub teams: Vec<TeamBudget>,
-}
-
-// ── the pollers ─────────────────────────────────────────────────────────────
-
-/// The management root for one provider base (the SAME rule
-/// `catalog::discover_litellm_models` applies to `{base}/model/info`: the base
-/// as configured, only the trailing slash trimmed — no `/v1` retwist, no
-/// `/v1` strip).
-fn management_root(base_url: &str) -> &str {
-    base_url.trim_end_matches('/')
-}
-
-/// What one HTTP probe produced (the pollers' shared decision input).
-enum Probe {
-    /// 2xx with a JSON body.
-    Answered(serde_json::Value),
-    /// A denial-class status (see [`classify_status`]).
-    Denied,
-    /// 429 — transient, never remembered.
-    Transient,
-    /// A transport failure, an unparseable 2xx body, or an unclassified status:
-    /// neither a denial nor an answer, so NO memory entry.
-    Inconclusive,
-}
-
-/// One bounded GET with the bearer. NEVER errors and NEVER logs (the loop owns
-/// the logging discipline — a denied hop must stay silent).
-async fn probe(
-    client: &reqwest::Client,
-    url: &str,
-    bearer: &str,
-    query: &[(&str, String)],
-) -> Probe {
-    let mut request = client.get(url).bearer_auth(bearer);
-    if !query.is_empty() {
-        request = request.query(query);
-    }
-    let Ok(response) = request.send().await else {
-        return Probe::Inconclusive;
-    };
-    match classify_status(response.status().as_u16()) {
-        PollStatus::Ok => match response.json::<serde_json::Value>().await {
-            Ok(body) => Probe::Answered(body),
-            // A 2xx that will not parse is not an answer and not a denial.
-            Err(_) => Probe::Inconclusive,
-        },
-        PollStatus::Denied => Probe::Denied,
-        PollStatus::Transient => Probe::Transient,
-        PollStatus::Unknown => Probe::Inconclusive,
-    }
-}
-
-/// `GET {base}/key/info` — the key's own spend/budget.
-///
-/// Effective spend = the documented nested `info.spend`, falling back to the
-/// modern top-level `spend`; max budget = the top-level `max_budget`. A denial
-/// records the `key_info` hop straight away (this hop has no fallback).
-pub async fn poll_key_info(
-    client: &reqwest::Client,
-    base_url: &str,
-    bearer: &str,
-    memory: &mut DenialMemory,
-) -> Option<KeyBudget> {
-    if !should_probe(memory, base_url, BudgetEndpoint::KeyInfo) {
-        return None;
-    }
-    let url = format!("{}/key/info", management_root(base_url));
-    match probe(client, &url, bearer, &[]).await {
-        Probe::Answered(body) => {
-            let parsed: KeyInfoResponse = serde_json::from_value(body).ok()?;
-            let spend = parsed
-                .info
-                .as_ref()
-                .and_then(|info| info.spend)
-                .or(parsed.spend);
-            Some(KeyBudget {
-                spend,
-                max_budget: parsed.max_budget,
-                remaining: remaining_of(spend, parsed.max_budget),
-                budget_reset_at: parsed.budget_reset_at,
-            })
-        }
-        Probe::Denied => {
-            memory.deny(base_url, BudgetEndpoint::KeyInfo);
-            None
-        }
-        Probe::Transient | Probe::Inconclusive => None,
-    }
-}
-
-/// `GET {base}/v2/user/info`, falling back to `GET {base}/user/info`.
-///
-/// The fallback ordering rule (made explicit because a 500 could go either
-/// way): a denial-class status on `/v2` is a fallback trigger FIRST. A 2xx from
-/// the fallback serves this tick and records NO memory at all — a hop that just
-/// answered is never in the scoreboard. The `user_info` entry is written only
-/// when the fallback ALSO fails denied-or-5xx, and it is keyed to the `user_info`
-/// hop alone (which suppresses both shapes, since the fallback is only ever
-/// reached through the primary). A 429 on `/v2` is transient and takes NO
-/// fallback (it is a rate limit on that endpoint, not evidence it is absent).
-pub async fn poll_user_info(
-    client: &reqwest::Client,
-    base_url: &str,
-    bearer: &str,
-    memory: &mut DenialMemory,
-) -> Option<UserBudget> {
-    if !should_probe(memory, base_url, BudgetEndpoint::UserInfo) {
-        return None;
-    }
-    let root = management_root(base_url);
-    let primary = format!("{root}/v2/user/info");
-    match probe(client, &primary, bearer, &[]).await {
-        Probe::Answered(body) => user_budget_from(body),
-        Probe::Transient | Probe::Inconclusive => None,
-        Probe::Denied => {
-            let fallback = format!("{root}/user/info");
-            match probe(client, &fallback, bearer, &[]).await {
-                // The fallback answered: serve it, remember nothing (the `/v2`
-                // hop is merely absent here, which the fallback already papers
-                // over — and a memory entry would silence the pair for an
-                // interval for nothing).
-                Probe::Answered(body) => user_budget_from(body),
-                // BOTH hops failed denied-class (or the fallback denied and the
-                // primary already did): only now is the hop worth quieting.
-                Probe::Denied => {
-                    memory.deny(base_url, BudgetEndpoint::UserInfo);
-                    None
-                }
-                Probe::Transient | Probe::Inconclusive => None,
-            }
-        }
-    }
-}
-
-fn user_budget_from(body: serde_json::Value) -> Option<UserBudget> {
-    let parsed: UserInfoResponse = serde_json::from_value(body).ok()?;
-    let spend = parsed
-        .spend
-        .or_else(|| parsed.user_info.as_ref().and_then(|nested| nested.spend));
-    let team_ids = parsed
-        .teams
-        .iter()
-        .filter_map(|row| row.team_id.clone())
-        .collect();
-    Some(UserBudget {
-        user_id: parsed.user_id,
-        spend,
-        max_budget: parsed.max_budget,
-        remaining: remaining_of(spend, parsed.max_budget),
-        budget_reset_at: parsed.budget_reset_at,
-        team_ids,
-    })
-}
-
-/// `GET {base}/team/info?team_id={id}` — one team's SHARED budget.
-pub async fn poll_team_info(
-    client: &reqwest::Client,
-    base_url: &str,
-    bearer: &str,
-    team_id: &str,
-    memory: &mut DenialMemory,
-) -> Option<TeamBudget> {
-    if !should_probe(memory, base_url, BudgetEndpoint::TeamInfo) {
-        return None;
-    }
-    let url = format!("{}/team/info", management_root(base_url));
-    let query = [("team_id", team_id.to_string())];
-    match probe(client, &url, bearer, &query).await {
-        Probe::Answered(body) => {
-            let parsed: TeamInfoResponse = serde_json::from_value(body).ok()?;
-            Some(TeamBudget {
-                // The response is authoritative for the id, but a proxy that
-                // omits it must not lose the row it just answered for.
-                team_id: Some(
-                    parsed
-                        .team_id
-                        .clone()
-                        .unwrap_or_else(|| team_id.to_string()),
-                ),
-                team_alias: parsed.team_alias,
-                spend: parsed.spend,
-                max_budget: parsed.max_budget,
-                remaining: remaining_of(parsed.spend, parsed.max_budget),
-                budget_reset_at: parsed.budget_reset_at,
-            })
-        }
-        Probe::Denied => {
-            memory.deny(base_url, BudgetEndpoint::TeamInfo);
-            None
-        }
-        Probe::Transient | Probe::Inconclusive => None,
-    }
-}
-
-/// One provider's budget tick: probe the entitled hops, collect the facts.
-///
-/// Order matters: the user hop names the team ids the team fan-out runs on, so
-/// a denied user hop means NO team hops this tick (nothing was named). Per
-/// hop: a denial-class verdict enters `deny_memory`, a 429 does NOT, a transport
-/// failure does NOT. Never `Err` — a failed poll is a `None` fact, never a
-/// panicking tick, and never a log line from here (the caller logs the
-/// newly-recorded denials, so a suppressed hop logs nothing at all).
-pub async fn poll_all(
-    client: &reqwest::Client,
-    base_url: &str,
-    bearer: &str,
-    deny_memory: &mut DenialMemory,
-) -> BudgetFacts {
-    let key = poll_key_info(client, base_url, bearer, deny_memory).await;
-    let user = poll_user_info(client, base_url, bearer, deny_memory).await;
-    let mut teams = Vec::new();
-    if let Some(user) = &user {
-        for team_id in &user.team_ids {
-            // The team hop shares the scoreboard (one `TeamInfo` entry per
-            // base): a proxy that refuses `/team/info` refuses it for every id,
-            // so the second id is not worth a request either.
-            if let Some(team) = poll_team_info(client, base_url, bearer, team_id, deny_memory).await
-            {
-                teams.push(team);
-            }
-        }
-    }
-    BudgetFacts { key, user, teams }
 }
 
 // ── the shared ledger (the loop's add-on writes it, the command reads it) ───
@@ -976,6 +609,7 @@ pub async fn run_budget_tick(
 
 #[cfg(test)]
 mod tests {
+    use super::wire::remaining_of;
     use super::*;
 
     // ── the `ProviderSource` seam ───────────────────────────────────────────
@@ -1231,6 +865,110 @@ mod tests {
         // A spend over budget is a NEGATIVE remaining, not a hidden row (the
         // UI shows an overrun; `moneyOf` renders the sign).
         assert_eq!(remaining_of(Some(12.0), Some(10.0)), Some(-2.0));
+    }
+
+    #[tokio::test]
+    async fn litellm_115_team_response_shapes_are_accepted() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let team_id = "95d0804a-2c27-46a4-98cc-5f88ab6873f5";
+        Mock::given(method("GET"))
+            .and(path("/v2/user/info"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "user_id": "u1",
+                "spend": 514.28,
+                "max_budget": null,
+                "teams": [team_id]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/team/info"))
+            .and(query_param("team_id", team_id))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "team_id": team_id,
+                "team_info": {
+                    "team_alias": "Family",
+                    "team_id": team_id,
+                    "spend": 514.325018,
+                    "max_budget": 562.325018
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let client = reqwest::Client::new();
+        let base = server.uri();
+        let mut memory = DenialMemory::default();
+        let facts = poll_all(&client, &base, "sk-test", &mut memory).await;
+        assert_eq!(
+            facts.user.as_ref().map(|u| u.team_ids.as_slice()),
+            Some(&[team_id.to_string()][..])
+        );
+        let team = facts.teams.first().expect("nested team_info is parsed");
+        assert_eq!(team.team_alias.as_deref(), Some("Family"));
+        assert_eq!(team.spend, Some(514.325018));
+        assert_eq!(team.max_budget, Some(562.325018));
+        assert_eq!(team.remaining, Some(48.0));
+    }
+
+    #[tokio::test]
+    async fn poll_all_matches_the_keys_own_team_when_user_belongs_to_several_teams() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/key/info"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "info": {
+                    "spend": 5.0,
+                    "team_id": "team-b"
+                }
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v2/user/info"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "user_id": "u1",
+                "spend": 25.0,
+                "teams": ["team-a", "team-b"]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/team/info"))
+            .and(query_param("team_id", "team-a"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "team_id": "team-a",
+                "team_alias": "Other Team",
+                "spend": 10.0,
+                "max_budget": 100.0
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/team/info"))
+            .and(query_param("team_id", "team-b"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "team_id": "team-b",
+                "team_alias": "Key Team",
+                "spend": 80.0,
+                "max_budget": 100.0
+            })))
+            .mount(&server)
+            .await;
+
+        let client = reqwest::Client::new();
+        let base = server.uri();
+        let mut memory = DenialMemory::default();
+        let facts = poll_all(&client, &base, "sk-test", &mut memory).await;
+        assert_eq!(facts.teams.len(), 1);
+        assert_eq!(facts.teams[0].team_id.as_deref(), Some("team-b"));
+        assert_eq!(facts.teams[0].team_alias.as_deref(), Some("Key Team"));
     }
 
     #[tokio::test]

@@ -1,6 +1,9 @@
 //! Tests for the external ACP session routing (moved from `mod.rs` inline
 //! tests to keep the file-size ledger happy — plan §4.9).
 
+mod subagent;
+mod subagent_guards;
+
 use super::*;
 use crate::agent::harness::{Model, DEFAULT_CONTEXT_WINDOW};
 use crate::storage::Db;

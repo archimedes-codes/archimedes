@@ -37,9 +37,12 @@ function installMatchMediaStub(reduced: boolean) {
 }
 
 describe("braille-loader lib", () => {
-  it("exposes 25 variants including typing", () => {
-    expect(brailleLoaderVariants).toHaveLength(25);
+  it("exposes 21 variants including typing and omits the retired animations", () => {
+    expect(brailleLoaderVariants).toHaveLength(21);
     expect(brailleLoaderVariants).toContain("typing");
+    expect(brailleLoaderVariants).not.toEqual(
+      expect.arrayContaining(["breathe", "orbit", "braille", "chase"]),
+    );
   });
 
   it("generateFrames is deterministic via the frameCache", () => {
@@ -60,10 +63,13 @@ describe("braille-loader lib", () => {
     expect(frames[0]).not.toContain(" ");
   });
 
-  it("normalizeVariant maps unknown/absent variants to breathe", () => {
-    expect(normalizeVariant("bogus")).toBe("breathe");
+  it("normalizeVariant maps unknown, absent, and retired variants to pulse", () => {
+    expect(normalizeVariant("bogus")).toBe("pulse");
     expect(normalizeVariant("typing")).toBe("typing");
-    expect(normalizeVariant(undefined)).toBe("breathe");
+    expect(normalizeVariant(undefined)).toBe("pulse");
+    for (const retired of ["breathe", "orbit", "braille", "chase"]) {
+      expect(normalizeVariant(retired)).toBe("pulse");
+    }
   });
 });
 

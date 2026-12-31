@@ -27,6 +27,7 @@
 //! are `tokio::spawn`ed (`'static`), so they own clones of the `Arc`
 //! — the `&self` methods delegate to the `Arc`-backed free functions.
 
+pub mod external_subagent;
 pub mod pump;
 pub mod registry;
 pub mod subagent_flow;
@@ -37,6 +38,7 @@ mod support;
 #[cfg(test)]
 pub(super) mod tests;
 
+pub use external_subagent::ExternalSubagentRequest;
 pub use subagent_flow::SubagentCapture;
 
 use subagent_flow::SubagentOutcomeSink;
@@ -100,6 +102,16 @@ pub trait WorkerHooks: Send + Sync {
     fn sink_for(&self, parent_session_id: &str) -> Option<Arc<dyn EventSink>>;
     fn register_child_cwd(&self, session_id: &str, cwd: &str);
     fn attach_cwd_registrar(&self, _registrar: CwdRegistrar) {}
+    /// Optional desktop-side seam for subagents whose resolved model targets an
+    /// external harness (e.g. `base_url` starting with `acp://`). Returning
+    /// `Some(rx)` hands execution to the external runtime; `None` falls through
+    /// to the native Fulcrum Worker path.
+    fn try_dispatch_external_subagent(
+        &self,
+        _req: ExternalSubagentRequest,
+    ) -> Option<tokio::sync::oneshot::Receiver<SubagentOutcome>> {
+        None
+    }
 }
 
 /// A `WorkerHooks` implementation wrapping individual closures with a late-bound
@@ -627,6 +639,28 @@ impl WorkerManager {
             self.state.clone(),
             self.dead_bound,
             parent_session_id.to_string(),
+            wire,
+            SubagentOutcomeSink::Oneshot(std::sync::Arc::new(std::sync::Mutex::new(Some(outcome)))),
+            Some(child_session_id),
+        );
+    }
+
+    /// Dispatch a subagent using an explicit parent [`StartEnv`] (used when the
+    /// parent session is hosted by an external ACP harness and therefore has no
+    /// native `WorkerEntry` in `state.workers`).
+    pub fn dispatch_subagent_with_env(
+        &self,
+        parent_session_id: &str,
+        parent_env: StartEnv,
+        wire: SubagentDispatchWire,
+        child_session_id: String,
+        outcome: tokio::sync::oneshot::Sender<SubagentOutcome>,
+    ) {
+        subagent_flow::dispatch_subagent_with_env(
+            self.state.clone(),
+            self.dead_bound,
+            parent_session_id.to_string(),
+            parent_env,
             wire,
             SubagentOutcomeSink::Oneshot(std::sync::Arc::new(std::sync::Mutex::new(Some(outcome)))),
             Some(child_session_id),

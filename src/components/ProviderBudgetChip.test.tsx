@@ -83,6 +83,77 @@ describe("ProviderBudgetChip", () => {
     expect(vi.mocked(getProviderBudget).mock.calls[2]).toEqual([undefined]);
   });
 
+  it("shows the shared team budget when the key itself is unlimited", async () => {
+    vi.mocked(getProviderBudget).mockResolvedValue([
+      {
+        providerId: "litellm",
+        rows: [
+          {
+            level: "key",
+            entitled: true,
+            label: null,
+            spend: 12.99,
+            maxBudget: null,
+            remaining: null,
+            budgetResetAt: null,
+          },
+          {
+            level: "team",
+            entitled: true,
+            label: "Family",
+            spend: 514.325018,
+            maxBudget: 562.325018,
+            remaining: 48,
+            budgetResetAt: null,
+          },
+        ],
+      },
+    ]);
+
+    render(<ProviderBudgetChip providerId="litellm" providerName="RIP Tokens" />);
+
+    expect((await screen.findByTestId("provider-budget")).textContent).toBe("9%");
+    expect(screen.getByTestId("provider-budget-bar").getAttribute("aria-label")).toBe(
+      "9% budget left — click to refresh",
+    );
+  });
+
+  it("shows an explicit over-budget message in the tooltip when a shared team exceeds its budget", async () => {
+    vi.mocked(getProviderBudget).mockResolvedValue([
+      {
+        providerId: "litellm",
+        rows: [
+          {
+            level: "key",
+            entitled: true,
+            label: null,
+            spend: 12.99,
+            maxBudget: null,
+            remaining: null,
+            budgetResetAt: null,
+          },
+          {
+            level: "team",
+            entitled: true,
+            label: "Family",
+            spend: 112.5,
+            maxBudget: 100,
+            remaining: -12.5,
+            budgetResetAt: null,
+          },
+        ],
+      },
+    ]);
+
+    render(<ProviderBudgetChip providerId="litellm" providerName="RIP Tokens" />);
+
+    expect((await screen.findByTestId("provider-budget")).textContent).toBe("0%");
+    fireEvent.focus(screen.getByTestId("provider-budget-bar"));
+    expect(
+      (await screen.findAllByText("$12.50 over the shared team budget")).length,
+    ).toBeGreaterThan(0);
+  });
+
   it("shows dollar spend when maxBudget is unlimited", async () => {
     vi.mocked(getProviderBudget).mockResolvedValue([
       {

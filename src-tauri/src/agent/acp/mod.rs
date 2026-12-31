@@ -7,9 +7,11 @@
 
 pub mod client;
 pub mod discovery;
+pub mod elicitation;
 pub mod handoff;
 pub mod manager;
 pub mod mcp_bridge;
+pub(crate) mod permissions;
 pub mod protocol;
 pub(crate) mod restart;
 pub mod translate;

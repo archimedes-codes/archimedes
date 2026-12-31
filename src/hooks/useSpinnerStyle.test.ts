@@ -7,8 +7,8 @@ import {
 } from "../lib/braille-loader";
 import { useSpinnerStyle } from "./useSpinnerStyle";
 
-// rand: () => 0 always lands on index 0 ("breathe"), and on re-roll (when
-// "breathe" is excluded) lands on index 0 of the filtered pool ("pulse").
+// rand: () => 0 always lands on index 0 ("pulse"), and on re-roll (when
+// "pulse" is excluded) lands on index 0 of the filtered pool ("snake").
 const zeroRand = { rand: () => 0 };
 const V0 = brailleLoaderVariants[0]!;
 const V1 = brailleLoaderVariants[1]!;
@@ -55,7 +55,7 @@ describe("useSpinnerStyle", () => {
     // rule lives HERE at the use site, because the backend stores the string
     // verbatim.
     rerender({ style: "unknown-variant", quip: "Q4" });
-    expect(result.current).toBe("breathe");
+    expect(result.current).toBe("pulse");
   });
 
   it("changes to a different random variant every time the thinking text changes", () => {

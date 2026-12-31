@@ -141,6 +141,44 @@ describe("AppearanceSection — Thinking spinner row", () => {
     expect(onSave).toHaveBeenCalledWith({ spinnerStyle: "random" });
   });
 
+  it("omits retired animations and gives Random the same card styling", () => {
+    renderSection({ spinnerStyle: "pendulum" });
+    const group = spinnerGroup();
+    for (const name of ["Breathe", "Orbit", "Braille", "Chase"]) {
+      expect(within(group).queryByRole("radio", { name })).toBeNull();
+    }
+    const random = within(group).getByRole("radio", { name: "Random" });
+    const pulse = within(group).getByRole("radio", { name: "Pulse" });
+    expect(random.className).toBe(pulse.className);
+  });
+
+  it.each(["breathe", "braille"])(
+    "checks Pulse for the retired %s value without saving",
+    (spinnerStyle) => {
+      const { onSave } = renderSection({ spinnerStyle });
+      const group = spinnerGroup();
+      expect(
+        within(group).getByRole("radio", { name: "Pulse" }).getAttribute("aria-checked"),
+      ).toBe("true");
+      expect(
+        within(group).getByRole("radio", { name: "Random" }).getAttribute("aria-checked"),
+      ).toBe("false");
+      expect(onSave).not.toHaveBeenCalled();
+    },
+  );
+
+  it("checks Pulse for an unknown value without saving", () => {
+    const { onSave } = renderSection({ spinnerStyle: "unknown-spinner" });
+    const group = spinnerGroup();
+    expect(
+      within(group).getByRole("radio", { name: "Pulse" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(
+      within(group).getByRole("radio", { name: "Random" }).getAttribute("aria-checked"),
+    ).toBe("false");
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
   it("checks Random and unchecks fixed variants when spinnerStyle is 'random'", () => {
     renderSection({ spinnerStyle: "random" });
     const group = spinnerGroup();

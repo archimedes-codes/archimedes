@@ -386,7 +386,11 @@ impl AcpClient {
     pub async fn initialize(&self) -> Result<InitializeResult, AcpError> {
         let params = InitializeParams {
             protocol_version: ACP_PROTOCOL_VERSION,
-            client_capabilities: serde_json::json!({}),
+            client_capabilities: serde_json::json!({
+                "elicitation": {
+                    "form": {}
+                }
+            }),
             client_info: ClientInfo {
                 name: "archimedes".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),

@@ -41,8 +41,8 @@ pub use host_tools::{
     host_entries_attached, HostToolChannel, HostToolCleanup, PendingHostToolCalls,
 };
 pub use manager::{
-    ClosureHooks, SubagentCapture, WorkerFactory, WorkerHooks, WorkerManager,
-    DEFAULT_SUBAGENT_DEAD_BOUND,
+    ClosureHooks, ExternalSubagentRequest, SubagentCapture, WorkerFactory, WorkerHooks,
+    WorkerManager, DEFAULT_SUBAGENT_DEAD_BOUND,
 };
 pub use protocol::{
     decode_inbound, decode_outbound, encode_inbound, encode_outbound, stamp_outbound, Inbound,

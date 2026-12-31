@@ -15,7 +15,7 @@ import {
  *   default and the picker's Random option cannot drift into two behaviours.
  * - For any fixed variant, returns the normalized variant deterministically. A
  *   value outside the vocabulary (a hand-edited `settings.json`) normalizes to
- *   `breathe` via `normalizeVariant` — the no-clamping-on-read rule: the
+ *   `pulse` via `normalizeVariant` — the no-clamping-on-read rule: the
  *   backend stores the string verbatim, so the fallback lives HERE, at the use
  *   site.
  * - For `"random"` (or unset), holds a randomly selected variant and picks a

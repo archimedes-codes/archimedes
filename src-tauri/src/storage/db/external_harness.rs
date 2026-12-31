@@ -25,6 +25,15 @@ pub struct SessionHarnessBinding {
 }
 
 impl Db {
+    /// Whether this session is bound to an external ACP harness.
+    ///
+    /// Native rows also have a binding record, but their `harness_id` is NULL.
+    pub fn session_uses_external_harness(&self, id: &str) -> Result<bool, DbError> {
+        Ok(self
+            .session_harness(id)?
+            .is_some_and(|binding| binding.harness_id.is_some()))
+    }
+
     /// Read a session's persisted external harness binding (`None` if the
     /// session row does not exist).
     pub fn session_harness(&self, id: &str) -> Result<Option<SessionHarnessBinding>, DbError> {
