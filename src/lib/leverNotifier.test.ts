@@ -470,6 +470,7 @@ describe("the command is reached only through the barrel", () => {
     expect(Object.keys(barrel).filter((k) => /lever/i.test(k)).sort()).toEqual([
       "leverEnrol",
       "leverListSpaceLinks",
+      "leverLock",
       "leverNotify",
       "leverPair",
       "leverReplaceCorpus",

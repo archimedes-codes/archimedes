@@ -557,13 +557,16 @@ export type {
   LeverReplaceError,
   LeverReplaceErrorKind,
 } from "./tauri/commands/lever";
-// (total sync — persisted status and password-based vault unlock) Runtime wrappers
-// enter both pinned lists; their types enter `TAURI_PUBLIC_API` alone.
-export { leverStatus, leverUnlock } from "./tauri/commands/lever";
+// (total sync — persisted status, password-based vault unlock, and explicit lock)
+// Runtime wrappers enter both pinned lists; their types enter `TAURI_PUBLIC_API` alone.
+// The config/credential directories are Tauri managed state, so `leverUnlock` sends
+// only `{ password }` and `leverLock` sends no payload.
+export { leverStatus, leverUnlock, leverLock } from "./tauri/commands/lever";
 export type {
   LeverStatus,
   LeverUnlockOutcome,
   LeverUnlockErrorKind,
+  LeverLockOutcome,
 } from "./tauri/commands/lever";
 
 export {

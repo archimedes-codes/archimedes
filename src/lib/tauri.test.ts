@@ -38,6 +38,7 @@ import {
   leverListSpaceLinks,
   leverSetSpaceSyncKey,
   leverUnlock,
+  leverLock,
   listenAttentionAlertClicked,
   listenSessionExecutionDirectory,
   listenWindowState,
@@ -1388,7 +1389,7 @@ describe("Space sync-link IPC wrappers", () => {
   });
 });
 
-describe("leverStatus / leverUnlock (the vault unlock IPC boundary)", () => {
+describe("leverStatus / leverUnlock / leverLock (the vault IPC boundary)", () => {
   beforeEach(() => {
     mockedInvoke.mockReset();
   });
@@ -1400,11 +1401,35 @@ describe("leverStatus / leverUnlock (the vault unlock IPC boundary)", () => {
     expect(mockedInvoke).toHaveBeenCalledWith("lever_status");
   });
 
-  it("invokes `lever_unlock` with the password argument key", async () => {
+  it("invokes `lever_enrol` and `lever_unlock` with only the password argument", async () => {
     mockedInvoke.mockResolvedValue({ unlocked: true });
     await expect(leverUnlock("correct horse battery staple")).resolves.toEqual({ unlocked: true });
     expect(mockedInvoke).toHaveBeenCalledWith("lever_unlock", {
       password: "correct horse battery staple",
     });
+
+    mockedInvoke.mockResolvedValue({
+      enrolled: true,
+      ownerHint: "usr_1",
+      keyHeldInSession: true,
+    });
+    const { leverEnrol } = await import("./tauri");
+    await leverEnrol("correct horse battery staple");
+    expect(mockedInvoke).toHaveBeenLastCalledWith("lever_enrol", {
+      password: "correct horse battery staple",
+    });
+  });
+
+  it("invokes `lever_lock` with no payload and returns the complete outcome", async () => {
+    const outcome = {
+      locked: true,
+      keyringRemoved: false,
+      rememberDisabled: true,
+      status: "vault locked in memory; the OS keyring entry may remain",
+    };
+    mockedInvoke.mockResolvedValue(outcome);
+    await expect(leverLock()).resolves.toBe(outcome);
+    expect(mockedInvoke).toHaveBeenCalledWith("lever_lock");
+    expect(mockedInvoke).toHaveBeenCalledTimes(1);
   });
 });

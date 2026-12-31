@@ -3,12 +3,14 @@ import type { ReactElement, ReactNode } from "react";
 import { CloudUpload, KeyRound, Link2, RefreshCw } from "lucide-react";
 import {
   leverEnrol,
+  leverLock,
   leverPair,
   leverStatus,
   leverSyncNow,
   leverUnlock,
   type AppSettings,
   type LeverPairErrorKind,
+  type LeverLockOutcome,
   type LeverReplaceOutcome,
   type LeverStatus as LeverStatusState,
   type LeverSyncOutcome,
@@ -59,7 +61,9 @@ import {
  * failure of the `useState` and controlled-field shapes this replaces. A password in the
  * React tree for as long as the panel is mounted would be a different secret lifetime from
  * the one ADR 0149 settled on ("typed once, at enrolment, and it never leaves the command
- * that seals").
+ * that seals"). Unless the separate local-only OS-keyring preference is enabled, the
+ * recovered key remains process-memory only; with that preference enabled, the backend
+ * also stores it in this device&apos;s OS credential store for restart restore.
  *
  * ⚠ **AND THE ERROR STATES ARE RENDERED DISTINCTLY, each with Rust's own `kind()`
  * verbatim.** Collapsing them was a review finding on the notifier: "already claimed"
@@ -198,9 +202,10 @@ export default function SyncSection({
       <SyncStatusProvider>
         <EnableCard lever={lever} onSave={onSave} />
         <ControlCard lever={lever} onSave={onSave} />
+        <RememberVaultKeyCard lever={lever} onSave={onSave} />
         <PairingCard />
         <EnrolmentCard />
-        <UnlockCard />
+        <UnlockCard lever={lever} onSave={onSave} />
         <PairedSpaceLinksCard />
         <SyncCard />
       </SyncStatusProvider>
@@ -322,6 +327,57 @@ function ControlCard({
               aria-label="Remote control (this device only)"
               onCheckedChange={(checked) =>
                 onSave({ lever: { ...lever, controlEnabled: checked } })
+              }
+            />
+          </div>
+        </SettingsDataRow>
+      </SettingsGroupCard>
+    </div>
+  );
+}
+
+/**
+ * LOCAL-ONLY OS-keyring preference for this device's vault key.
+ *
+ * This field is deliberately outside Lever's synced settings projection. Saving
+ * it changes only `settings.json`; it must not change `enabled`, the notification
+ * flags, or `controlEnabled`, and it must not be presented as a corpus sync
+ * preference. The backend ships it off and enrol/unlock read it when deciding
+ * whether to save or restore the key.
+ */
+function RememberVaultKeyCard({
+  lever,
+  onSave,
+}: {
+  lever: NonNullable<AppSettings["lever"]>;
+  onSave: (patch: Partial<AppSettings>) => void;
+}): ReactElement {
+  const remembered = lever.rememberVaultKey ?? false;
+  const label = "Remember vault key on this device (OS keyring)";
+  return (
+    <div data-testid="sync-remember-vault-key-card">
+      <SettingsGroupCard>
+        <SettingsDataRow>
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-2 text-ui-base font-medium text-foreground">
+                <KeyRound className="size-4 shrink-0 text-foreground-subtle" />
+                <span>{label}</span>
+                {!remembered && <SettingsBadge>Off</SettingsBadge>}
+              </div>
+              <MutedCaption as="p" className="mt-1">
+                Local only: enrolment and password unlock store this device&apos;s vault
+                key in the OS credential store so restart can restore it without your
+                password. Not synced and does not change synced settings. Off by default;
+                anyone with access to this device&apos;s credential store may access the
+                key. Lock &amp; forget removes it when keyring removal succeeds.
+              </MutedCaption>
+            </div>
+            <Switch
+              checked={remembered}
+              aria-label={label}
+              onCheckedChange={(checked) =>
+                onSave({ lever: { ...lever, rememberVaultKey: checked } })
               }
             />
           </div>
@@ -546,8 +602,11 @@ function EnrolmentCard(): ReactElement | null {
           <MutedCaption as="p" className="mt-1">
             Archimedes generates a random vault key and seals it under a key derived from
             this password. <strong>The password is never saved</strong> — it is used once,
-            to unwrap the key, and Archimedes keeps the key in memory for this session
-            only. If you forget it, the sealed data cannot be recovered.
+            to unwrap the key, and Archimedes keeps the key in memory for this session.
+            Unless you enable the local-only OS-keyring preference above and then unlock
+            again, the key is not stored in that store and a restart requires unlocking
+            with your password. If you forget the password and no key is remembered, the
+            sealed data cannot be recovered.
           </MutedCaption>
           <div className="mt-3 flex flex-col gap-2">
             <label className="flex flex-col gap-1">
@@ -587,7 +646,9 @@ function EnrolmentCard(): ReactElement | null {
               role="status"
               className="mt-2 text-ui-sm text-foreground-subtle"
             >
-              Enrolled. Your vault key is sealed and held for this session.
+              Enrolled. Your vault key is sealed and held for this session. Enable the
+              local-only OS-keyring preference above if you want this device to remember
+              it across restarts.
             </p>
           )}
         </SettingsDataRow>
@@ -689,28 +750,69 @@ function PairedSpaceLinksCard(): ReactElement | null {
   return status?.paired ? <SpaceSyncLinksCard /> : null;
 }
 
-function UnlockCard(): ReactElement | null {
+function UnlockCard({
+  lever,
+  onSave,
+}: {
+  lever: NonNullable<AppSettings["lever"]>;
+  onSave: (patch: Partial<AppSettings>) => void;
+}): ReactElement | null {
   const { status, refresh } = useContext(SyncStatusContext);
   const password = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
+  const [unlockBusy, setUnlockBusy] = useState(false);
+  const [lockBusy, setLockBusy] = useState(false);
   const [refusal, setRefusal] = useState<IpcRefusal | null>(null);
+  const [lockOutcome, setLockOutcome] = useState<LeverLockOutcome | null>(null);
+  const [lockError, setLockError] = useState<IpcRefusal | null>(null);
 
   if (!status?.paired || status.enrolled !== true) return null;
 
   const unlock = async () => {
     const typed = password.current?.value ?? "";
     if (password.current) password.current.value = "";
-    setBusy(true);
+    setUnlockBusy(true);
     setRefusal(null);
+    setLockOutcome(null);
+    setLockError(null);
     try {
       await leverUnlock(typed);
       await refresh();
     } catch (error) {
       setRefusal(readRefusal(error));
     } finally {
-      setBusy(false);
+      setUnlockBusy(false);
     }
   };
+
+  const lock = async () => {
+    setLockBusy(true);
+    setRefusal(null);
+    setLockOutcome(null);
+    setLockError(null);
+    try {
+      const outcome = await leverLock();
+      setLockOutcome(outcome);
+      // Rust disables this preference as part of Lock. Keep the settings document
+      // honest when that write succeeded; if it did not, the outcome says so and
+      // the preference remains visible as enabled.
+      if (outcome.rememberDisabled && (lever.rememberVaultKey ?? false)) {
+        onSave({
+          lever: { ...lever, rememberVaultKey: false },
+        });
+      }
+      await refresh();
+    } catch (error) {
+      setLockError(readRefusal(error));
+    } finally {
+      setLockBusy(false);
+    }
+  };
+
+  const lockComplete =
+    lockOutcome !== null &&
+    lockOutcome.locked &&
+    lockOutcome.keyringRemoved &&
+    lockOutcome.rememberDisabled;
 
   return (
     <div data-testid="sync-unlock-card">
@@ -723,8 +825,10 @@ function UnlockCard(): ReactElement | null {
           </div>
           <MutedCaption as="p" className="mt-1">
             Paired with {status.baseUrl}. {status.unlocked
-              ? "The vault key is held for this session."
-              : "Enter the encryption password to unlock this device."}
+              ? lever.rememberVaultKey
+                ? "The vault key is held for this session and this device is configured to remember it in the local OS keyring."
+                : "The vault key is held for this session only; restarting requires your encryption password."
+              : "Enter the encryption password to unlock this device. The local OS-keyring preference above controls whether this device remembers the key after unlock."}
           </MutedCaption>
           {!status.unlocked && (
             <div className="mt-3 flex flex-col gap-2">
@@ -738,13 +842,40 @@ function UnlockCard(): ReactElement | null {
                 data-testid="sync-unlock-password"
               />
               <div>
-                <Button type="button" size="sm" disabled={busy} onClick={() => void unlock()}>
-                  {busy ? "Unlocking…" : "Unlock vault"}
+                <Button type="button" size="sm" disabled={unlockBusy || lockBusy} onClick={() => void unlock()}>
+                  {unlockBusy ? "Unlocking…" : "Unlock vault"}
                 </Button>
               </div>
             </div>
           )}
+          <div className="mt-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={unlockBusy || lockBusy}
+              onClick={() => void lock()}
+            >
+              {lockBusy ? "Locking…" : "Lock & forget vault key"}
+            </Button>
+          </div>
           {refusal !== null && <UnlockRefusal refusal={refusal} />}
+          {lockError !== null && (
+            <p role="alert" data-testid="sync-lock-error" className="mt-2 text-ui-sm text-destructive">
+              {lockError.message}
+            </p>
+          )}
+          {lockOutcome !== null && (
+            <p
+              data-testid="sync-lock-outcome"
+              role={lockComplete ? "status" : "alert"}
+              className={`mt-2 text-ui-sm ${lockComplete ? "text-foreground-subtle" : "text-destructive"}`}
+            >
+              {lockComplete
+                ? "Vault locked. The key was removed from this process and the OS keyring, and Remember vault key was turned off."
+                : `${lockOutcome.status} Memory: ${lockOutcome.locked ? "key cleared" : "key may remain"}. OS keyring: ${lockOutcome.keyringRemoved ? "entry removed" : "removal not confirmed; an entry may remain"}. Remember vault key: ${lockOutcome.rememberDisabled ? "turned off" : "may still be enabled"}.`}
+            </p>
+          )}
         </SettingsDataRow>
       </SettingsGroupCard>
     </div>
