@@ -49,6 +49,7 @@ fn on() -> LeverSettings {
         notify_questions: true,
         notify_finished: false,
         control_enabled: false,
+        remember_vault_key: false,
     }
 }
 
@@ -111,6 +112,39 @@ fn a_control_enabled_toggle_is_not_a_sync_change() {
     let notify_on = LeverSettings {
         notify_finished: true,
         ..control_on
+    };
+    assert!(
+        watcher.note(&document(&notify_on)),
+        "a synced flag moving is still the change that matters"
+    );
+}
+
+/// ⚠ **THE SIBLING OF `a_control_enabled_toggle_is_not_a_sync_change`, FOR THE FIELD
+/// THAT TASK 2 ADDS.** `remember_vault_key` is a LOCAL-ONLY, opt-in preference for
+/// this device's vault keyring: it is excluded from [`SettingsSync::project`] on
+/// purpose, so toggling ONLY it must not count as a Lever sync change and must not
+/// trigger a `PUT /v1/settings`. Pinned through the watcher (the production
+/// change-detection seam) rather than asserted against a constant, because the claim
+/// is about the DOCUMENT comparison `lever_changed` performs — a comparison over the
+/// raw `lever` sub-document would redden here.
+#[test]
+fn a_remember_vault_key_toggle_is_not_a_sync_change() {
+    let mut watcher = SettingsWatcher::new();
+    assert!(!watcher.note(&document(&on())));
+
+    let remember_on = LeverSettings {
+        remember_vault_key: true,
+        ..on()
+    };
+    assert!(
+        !watcher.note(&document(&remember_on)),
+        "toggling the local-only keyring preference must not push the lever document"
+    );
+
+    // And a change to a SYNCED flag still is one, beside it.
+    let notify_on = LeverSettings {
+        notify_finished: true,
+        ..remember_on
     };
     assert!(
         watcher.note(&document(&notify_on)),

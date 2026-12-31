@@ -104,6 +104,22 @@ pub struct LeverSettings {
     /// every other local preference.
     #[serde(default)]
     pub control_enabled: bool,
+    /// LOCAL-ONLY opt-in for this device's vault keyring: whether the vault key
+    /// derived at enrolment is REMEMBERED in the OS credential store
+    /// ([`crate::lever::vault_keyring`]) so a restart does not ask for it again.
+    /// **`false` by default**, like [`Self::enabled`]: keeping key material on disk
+    /// is a security-relevant choice the person must make explicitly, and the
+    /// in-memory-only default (ADR 0149) is what a fresh install ships.
+    ///
+    /// ⚠ **NOT SYNCED.** This field is excluded from [`SettingsSync::project`] on
+    /// purpose: it configures THIS device's keyring, not the corpus a second device
+    /// receives, and a document that carried it would leak a local security
+    /// preference to the far side. [`crate::lever::sync_loop::lever_changed`]
+    /// compares only the three projected keys, so toggling it is not a sync change
+    /// and never triggers a `PUT /v1/settings`. The field still round-trips through
+    /// `settings.json` like every other local preference.
+    #[serde(default)]
+    pub remember_vault_key: bool,
 }
 
 /// HAND-WRITTEN (do NOT `#[derive(Default)]`).
@@ -123,6 +139,7 @@ impl Default for LeverSettings {
             notify_questions: false,
             notify_finished: false,
             control_enabled: false,
+            remember_vault_key: false,
         }
     }
 }
@@ -488,6 +505,7 @@ mod tests {
             notify_questions: true,
             notify_finished: false,
             control_enabled: false,
+            remember_vault_key: false,
         }
     }
 
@@ -556,6 +574,69 @@ mod tests {
         );
         assert!(
             !document.to_string().contains("controlEnabled"),
+            "no spelling of the field may leak: {document}"
+        );
+    }
+
+    /// ⚠ `remember_vault_key` SHIPS OFF and is LOCAL-ONLY, in the same two senses
+    /// `control_enabled` is: the serde default is `false` (a pre-feature file reads
+    /// as OFF), and the hand-written [`SettingsSync::project`] never carries it —
+    /// so toggling it cannot push a document and cannot read as a sync change.
+    #[test]
+    fn remember_vault_key_ships_off_and_round_trips_through_the_camel_case_wire() {
+        // (a) The shipped default: OFF, both from `Default` and from a pre-feature
+        //     file that has no `rememberVaultKey` key at all.
+        assert!(!LeverSettings::default().remember_vault_key);
+        let file: LeverSettings = serde_json::from_str(
+            r#"{"enabled":true,"notifyQuestions":false,"notifyFinished":false}"#,
+        )
+        .unwrap();
+        assert!(!file.remember_vault_key, "a missing key reads as the default");
+        // (b) An explicit ON is honoured and WINS over the `false` default.
+        let explicit_on: LeverSettings =
+            serde_json::from_str(r#"{"enabled":true,"rememberVaultKey":true}"#).unwrap();
+        assert!(explicit_on.remember_vault_key);
+        // (c) The WIRE KEY is camelCase and the opt-in is WRITTEN, asserted against
+        //     the bytes — an in-memory round trip would also pass under a
+        //     `skip_serializing_if` and prove nothing about `settings.json`.
+        let opted_in = LeverSettings {
+            remember_vault_key: true,
+            ..on()
+        };
+        let json = serde_json::to_string(&opted_in).unwrap();
+        assert!(
+            json.contains("\"rememberVaultKey\":true"),
+            "the opt-in must reach the file, not just the in-memory document: {json}"
+        );
+        let back: LeverSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, opted_in);
+        assert!(back.remember_vault_key);
+    }
+
+    /// ⚠ `remember_vault_key` NEVER REACHES THE WIRE, EVEN WHEN SET — the sibling
+    /// of `control_enabled_is_excluded_from_the_projection_even_when_set`. The
+    /// vault key is a SECRET material preference for THIS device's keyring; a
+    /// document that carried it would leak a local choice to the far side, and the
+    /// hand-written `json!` projection is what keeps it out.
+    #[test]
+    fn remember_vault_key_is_excluded_from_the_projection_even_when_set() {
+        let lever = LeverSettings {
+            remember_vault_key: true,
+            ..on()
+        };
+        let document = SettingsSync::project(&lever);
+        assert_eq!(
+            document.as_object().map_or(0, serde_json::Map::len),
+            3,
+            "the projection stays at three keys no matter what the struct carries"
+        );
+        assert!(
+            document.get("rememberVaultKey").is_none()
+                && document.get("remember_vault_key").is_none(),
+            "the local-only switch must not appear on the wire: {document}"
+        );
+        assert!(
+            !document.to_string().contains("rememberVaultKey"),
             "no spelling of the field may leak: {document}"
         );
     }

@@ -1915,7 +1915,9 @@ export interface AppSettings {
  * client. `controlEnabled` is a FOURTH field of the interface but is LOCAL-ONLY —
  * it configures this device's control plane (the remote event stream and the
  * control routes) and is deliberately NOT part of the synced projection, so
- * toggling it never pushes a document.
+ * toggling it never pushes a document. `rememberVaultKey` is a FIFTH, also
+ * LOCAL-ONLY: it remembers this device's vault key in the OS keyring and likewise
+ * never reaches the wire projection.
  *
  * The Rust mirror's every field is `#[serde(default)]` and its `impl Default` is
  * HAND-WRITTEN rather than derived, so `enabled: false` survives a field reorder;
@@ -1942,6 +1944,17 @@ export interface LeverSettings {
    * still round-trips through `settings.json` like every other local preference.
    */
   controlEnabled: boolean;
+  /**
+   * LOCAL-ONLY opt-in for this device's vault keyring: whether the vault key
+   * derived at enrolment is REMEMBERED in the OS credential store so a restart
+   * does not ask for it again. `false` by default — keeping key material on disk
+   * is a security-relevant choice the person must make explicitly.
+   *
+   * NOT SYNCED: excluded from the wire projection on purpose; toggling only this
+   * field is not a Lever sync change and never triggers `PUT /v1/settings`. It
+   * still round-trips through `settings.json` like every other local preference.
+   */
+  rememberVaultKey?: boolean;
 }
 
 /** Configuration for an external Agent Client Protocol (ACP) harness. */
