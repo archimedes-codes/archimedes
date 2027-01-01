@@ -22,6 +22,8 @@ mod mapping;
 mod memories;
 mod search;
 mod session_context;
+mod session_fixture;
+mod session_history;
 mod shape;
 mod surface;
 mod tags;

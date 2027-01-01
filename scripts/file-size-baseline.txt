@@ -37,7 +37,7 @@
 936	crates/archimedes-codes-harness-coding/src/definition_permission.rs
 905	src-tauri/src/commands/tray.rs
 875	crates/archimedes-codes-harness-coding/src/harness/prompt.rs
-849	src/App.tsx
+852	src/App.tsx
 835	crates/archimedes-codes-harness-coding/src/skills.rs
 818	crates/archimedes-codes-harness-worker/src/harness/loop.rs
 815	crates/archimedes-codes-harness-worker/src/fixtures/worker.rs

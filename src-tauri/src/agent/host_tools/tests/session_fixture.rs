@@ -1,0 +1,72 @@
+//! Shared fixtures for the session-context and session-history host-tool tests.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use serde_json::json;
+
+use crate::agent::host_tools::{HostToolContext, SessionContextFacade};
+use crate::storage::Db;
+
+/// A context carrying the facade — the shape `host_dispatch.rs` builds for a
+/// native frame with a live `SessionManager`.
+pub(super) fn facaded(db: &Arc<Db>, facade: SessionContextFacade) -> HostToolContext {
+    HostToolContext {
+        db: db.clone(),
+        workspace_key: None,
+        session: Some(facade),
+    }
+}
+
+pub(super) fn record_session(db: &Db, id: &str, cwd: &Path, subagent: bool) {
+    db.record_session(&crate::types::SessionInfo {
+        session_id: id.to_string(),
+        cwd: cwd.to_path_buf(),
+        capabilities: json!({ "loadSession": true }),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: subagent,
+    })
+    .expect("record session");
+}
+
+pub(super) fn details_of(result: &crate::agent::tools::ToolResult) -> serde_json::Value {
+    result.details.clone().expect("structured details")
+}
+
+/// Seed a temp db with one ordinary session whose identity cwd is a real dir.
+pub(super) fn session_db(
+    tag: &str,
+    id: &str,
+    cwd: &Path,
+) -> (crate::test_support::ScratchDir, Arc<Db>) {
+    let dir = crate::test_support::ScratchDir::in_env_temp(tag, "db");
+    let db = Arc::new(Db::open(&dir.join("db.sqlite")).expect("a temp db opens"));
+    db.record_session(&crate::types::SessionInfo {
+        session_id: id.to_string(),
+        cwd: cwd.to_path_buf(),
+        capabilities: json!({ "loadSession": true }),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("record session");
+    (dir, db)
+}
+
+pub(super) fn dir_identity() -> std::path::PathBuf {
+    // A unique real directory for the identity cwd. Each test gets its own
+    // directory so parallel tests don't race on `git init` in a shared path.
+    let dir = std::env::temp_dir().join(format!(
+        "archimedes-ht-context-identity-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).expect("identity dir");
+    dir
+}
