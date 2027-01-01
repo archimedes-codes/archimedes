@@ -21,11 +21,12 @@
 //!
 //! # Ordering and cursors
 //!
-//! Rows come back in ASCENDING transcript order (by message id). `has_more`
-//! comes from `messages_page`'s own `has_more` — it is NOT inferred from
-//! `collected.len() >= limit`. The `next_cursor` is the id of the LAST row in
-//! the returned page, suitable for the next `before_id` call to page older
-//! rows.
+//! Rows come back in ASCENDING transcript order (by message id). `hasMore`
+//! describes rows outside the returned page. For `before_id` and `tail`,
+//! `nextCursor` is the FIRST returned row's id and can be passed as the next
+//! `before_id`; `nextStart` is null in those modes. For `start`/`offset`,
+//! `nextStart` is the forward continuation offset and `nextCursor` is null.
+//! An empty page has null continuation metadata.
 //!
 //! `created_at` is write-time and re-stamped on upsert, so this tool does NOT
 //! support arbitrary timestamp filtering. Ordering is by transcript id only.
@@ -36,7 +37,7 @@ use crate::agent::host_tools::HostToolContext;
 use crate::agent::tools::ToolResult;
 use crate::storage::HostToolError;
 
-use super::{ordinary_identity, spawn_host_call};
+use super::{classify_caller, ordinary_identity, spawn_host_call, to_details, CallerTenant};
 
 /// The default page size when `limit` is omitted.
 const DEFAULT_HISTORY_LIMIT: u32 = 50;
@@ -115,9 +116,15 @@ pub(super) async fn get_session_history(
 
     let start_offset: Option<u32> = match params.get("start").or_else(|| params.get("offset")) {
         None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_u64().ok_or_else(|| HostToolError::Invalid {
-            message: "invalid `start`/`offset` — it must be a non-negative integer".to_string(),
-        })? as u32),
+        Some(v) => {
+            let value = v.as_u64().ok_or_else(|| HostToolError::Invalid {
+                message: "invalid `start`/`offset` — it must be a non-negative integer".to_string(),
+            })?;
+            let value = u32::try_from(value).map_err(|_| HostToolError::Invalid {
+                message: "invalid `start`/`offset` — it is too large".to_string(),
+            })?;
+            Some(value)
+        }
     };
 
     let tail: Option<u32> = match params.get("tail") {
@@ -140,20 +147,31 @@ pub(super) async fn get_session_history(
     let db = ctx.db.clone();
     let target_for_check = target_id.clone();
     let caller_cwd_for_check = caller_cwd.clone();
+    let app_data_dir = ctx
+        .session
+        .as_ref()
+        .and_then(|facade| facade.app_data_dir.clone());
+    let mail_workspace_cwd_keys = ctx
+        .session
+        .as_ref()
+        .and_then(|facade| facade.mail_workspace_cwd_keys.clone());
     let target_row = spawn_host_call::<_, HostToolError, _>("get_session_history", move || {
         let row = db.session(&target_for_check)?;
         let Some(row) = row else {
             return Ok(None);
         };
-        // Refuse subagent targets.
         if row.is_subagent {
             return Ok(Some((row, "subagent")));
         }
-        // Refuse narrowed tenants.
-        let narrowed = db.chat_session_ids()?.contains(&target_for_check)
-            || db.scratchpad_session_ids()?.contains(&target_for_check)
-            || db.task_assistant_session_ids()?.contains(&target_for_check);
-        if narrowed {
+        let tenant = classify_caller(
+            &db,
+            &target_for_check,
+            std::path::Path::new(&row.cwd),
+            app_data_dir.as_deref(),
+            mail_workspace_cwd_keys,
+        )
+        .map_err(HostToolError::from)?;
+        if !matches!(tenant, CallerTenant::Ordinary) {
             return Ok(Some((row, "narrowed")));
         }
         // Refuse archived/hidden targets (list_sessions(false) excludes them).
@@ -215,53 +233,75 @@ pub(super) async fn get_session_history(
         _ => {}
     }
 
-    // Fetch the page. `tail` takes precedence: return the last N rows. Otherwise
-    // use `before_id` + `limit` (with optional `start`/`offset` as a bounded
-    // start into the page).
+    // Fetch the page. The modes are deliberately not mixed: `tail` is the newest
+    // page, `before_id` pages older rows, and `start`/`offset` is a forward
+    // window. Supplying conflicting modes is refused instead of silently
+    // choosing one and losing the caller's intent.
+    if tail.is_some() && (before_id.is_some() || start_offset.is_some()) {
+        return Err(HostToolError::Invalid {
+            message: "`tail` cannot be combined with `before_id`, `start`, or `offset` — \
+                      choose one history mode"
+                .to_string(),
+        });
+    }
+    if start_offset.is_some() && before_id.is_some() {
+        return Err(HostToolError::Invalid {
+            message: "`start`/`offset` cannot be combined with `before_id` — choose one \
+                      history mode"
+                .to_string(),
+        });
+    }
     let db = ctx.db.clone();
     let target_for_page = target_id.clone();
     let page = spawn_host_call::<_, HostToolError, _>("get_session_history", move || {
         if let Some(n) = tail {
-            // Tail: get the last N rows (newest page), returned ascending.
-            let (mut messages, has_more) =
-                db.messages_page(&target_for_page, before_id, Some(n))?;
-            // messages_page returns newest-first internally then reverses to
-            // ascending. For tail semantics we want the LAST N rows overall.
-            // When before_id is None, this IS the tail.
-            let next_cursor = messages.last().map(|m| m.id);
-            messages.shrink_to_fit();
-            return Ok((messages, has_more, next_cursor));
+            let (messages, has_more) = db.messages_page(&target_for_page, None, Some(n))?;
+            let next_cursor = messages.first().map(|m| m.id);
+            return Ok((messages, has_more, next_cursor, None));
         }
-        // Bounded page with optional start offset.
-        let (mut messages, has_more) =
-            db.messages_page(&target_for_page, before_id, Some(limit))?;
         if let Some(off) = start_offset {
-            let off = off as usize;
-            if off >= messages.len() {
-                messages.clear();
-            } else {
-                messages = messages.split_off(off);
-            }
+            let (messages, has_more) =
+                db.messages_window(&target_for_page, Some(off), None, Some(limit))?;
+            let next_start = has_more.then_some(off + messages.len() as u32);
+            return Ok((messages, has_more, None, next_start));
         }
-        let next_cursor = messages.last().map(|m| m.id);
-        Ok((messages, has_more, next_cursor))
+        let (messages, has_more) = db.messages_page(&target_for_page, before_id, Some(limit))?;
+        let next_cursor = messages.first().map(|m| m.id);
+        Ok((messages, has_more, next_cursor, None))
     })
     .await?;
 
-    let (messages, has_more, _next_cursor) = page;
+    let (messages, has_more, next_cursor, next_start) = page;
+    let rows: Vec<serde_json::Value> = messages
+        .iter()
+        .map(|message| {
+            serde_json::json!({
+                "id": message.id,
+                "sessionId": message.session_id,
+                "kind": message.kind,
+                "messageKey": message.message_key,
+                "payload": message.payload_json,
+                "createdAt": message.created_at,
+            })
+        })
+        .collect();
+    let details = serde_json::json!({
+        "sessionId": target_id,
+        "rows": rows,
+        "hasMore": has_more,
+        "nextCursor": next_cursor,
+        "nextStart": next_start,
+    });
     Ok(ToolResult::ok_text(
         format!(
             "{} message(s) from session `{target_id}` in ascending transcript order{}",
             messages.len(),
             if has_more {
-                " — more rows exist before this page"
+                " — more rows exist outside this page"
             } else {
                 ""
             }
         ),
-        // No `details` payload: the new `sessionHistory` key is not in the frozen
-        // 51-key producer registry. The text answer carries the count and has_more
-        // status; the full rows would need a registry change to ride in `details`.
-        None,
+        Some(to_details("sessionHistory", &details)?),
     ))
 }

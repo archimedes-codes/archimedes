@@ -18,8 +18,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::json;
+use tokio::sync::mpsc;
 
 use super::verbs::text_of;
+use crate::agent::events::EventSink;
 use crate::agent::host_tools::{run, run_with_ctx, HostToolContext, SessionContextFacade};
 use crate::storage::Db;
 
@@ -30,6 +32,37 @@ fn facaded(db: &Arc<Db>, facade: SessionContextFacade) -> HostToolContext {
         db: db.clone(),
         workspace_key: None,
         session: Some(facade),
+    }
+}
+
+fn record_session(db: &Db, id: &str, cwd: &Path, subagent: bool) {
+    db.record_session(&crate::types::SessionInfo {
+        session_id: id.to_string(),
+        cwd: cwd.to_path_buf(),
+        capabilities: json!({ "loadSession": true }),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: subagent,
+    })
+    .expect("record session");
+}
+
+fn details_of(result: &crate::agent::tools::ToolResult) -> serde_json::Value {
+    result.details.clone().expect("structured details")
+}
+
+struct RecordingSink {
+    tx: mpsc::UnboundedSender<serde_json::Value>,
+}
+
+impl EventSink for RecordingSink {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        self.tx
+            .send(json!({ "event": event, "payload": payload }))
+            .expect("record emitted event");
     }
 }
 
@@ -173,6 +206,237 @@ async fn change_session_directory_refuses_without_a_facade_or_origin() {
 }
 
 // ── create_session_worktree / list_session_worktrees ──────────────────────
+
+#[tokio::test]
+async fn space_scratchpad_can_use_context_and_worktree_operations() {
+    let identity = dir_identity();
+    init_git_repo(&identity);
+    let (dir, db) = session_db("ht-ctx-space-scratchpad-", "space-sp", &identity);
+    // Scratchpad startup skips the Space upsert, so a valid Space Scratchpad
+    // need not have a `spaces` row. Do not add one here: this is the production
+    // shape the access change must support.
+    db.record_scratchpad_session("space-sp", identity.to_str().unwrap())
+        .expect("mark Space Scratchpad");
+    let context = dir.path().join("context-target");
+    std::fs::create_dir_all(&context).expect("context dir");
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+    let facade = SessionContextFacade::for_test(db.clone(), data);
+
+    let changed = run_with_ctx(
+        &facaded(&db, facade.clone()),
+        Some("space-sp"),
+        false,
+        "change_session_directory",
+        json!({ "cwd": context.to_str().unwrap() }),
+    )
+    .await
+    .expect("a Space Scratchpad may set context metadata");
+    assert!(!changed.is_error);
+    assert!(db
+        .session_context_dir("space-sp")
+        .expect("context read")
+        .is_some());
+
+    let created = run_with_ctx(
+        &facaded(&db, facade.clone()),
+        Some("space-sp"),
+        false,
+        "create_session_worktree",
+        json!({ "name": "from-scratchpad", "branch": "feature/scratchpad" }),
+    )
+    .await
+    .expect("a Space Scratchpad may create a worktree");
+    let worktree = details_of(&created)["sessionWorktree"].clone();
+    assert_eq!(worktree["sessionId"], "space-sp");
+    assert_eq!(worktree["branch"], "feature/scratchpad");
+    assert!(worktree["cwd"].is_string());
+
+    let listed = run_with_ctx(
+        &facaded(&db, facade),
+        Some("space-sp"),
+        false,
+        "list_session_worktrees",
+        json!({}),
+    )
+    .await
+    .expect("a Space Scratchpad may list worktrees");
+    let listed_details = details_of(&listed);
+    let entries = listed_details["sessionWorktrees"]
+        .as_array()
+        .expect("actual worktree entries");
+    assert!(entries.len() >= 2);
+    assert!(entries.iter().any(|entry| entry["path"].as_str().is_some()));
+}
+
+#[tokio::test]
+async fn narrowed_tenants_are_refused_by_context_and_worktree_operations() {
+    let identity = dir_identity();
+    init_git_repo(&identity);
+    let (dir, db) = session_db("ht-ctx-narrowed-", "chat", &identity);
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+    let context = dir.path().join("context-target");
+    std::fs::create_dir_all(&context).expect("context dir");
+
+    db.record_chat_session("chat").expect("mark Chat");
+    let chat_facade = SessionContextFacade::for_test(db.clone(), data.clone());
+    for (tool, params) in [
+        (
+            "change_session_directory",
+            json!({ "cwd": context.to_str().unwrap() }),
+        ),
+        (
+            "create_session_worktree",
+            json!({ "name": "chat", "branch": "feature/chat" }),
+        ),
+        ("list_session_worktrees", json!({})),
+    ] {
+        let err = run_with_ctx(
+            &facaded(&db, chat_facade.clone()),
+            Some("chat"),
+            false,
+            tool,
+            params,
+        )
+        .await
+        .expect_err("Chat callers remain narrowed");
+        assert!(err.contains("narrowed") || err.contains("Chat"));
+    }
+
+    record_session(&db, "assistant", &identity, false);
+    db.record_task_assistant_session("assistant", identity.to_str().unwrap())
+        .expect("mark Task Assistant");
+    let err = run_with_ctx(
+        &facaded(&db, chat_facade.clone()),
+        Some("assistant"),
+        false,
+        "list_session_worktrees",
+        json!({}),
+    )
+    .await
+    .expect_err("Task Assistant callers remain narrowed");
+    assert!(!err.is_empty());
+
+    record_session(&db, "mail", &identity, false);
+    let mail_workspace = data.join("mail-workspace");
+    std::fs::create_dir_all(&mail_workspace).expect("mail workspace");
+    record_session(&db, "mail", &mail_workspace, false);
+    let facade = SessionContextFacade {
+        app_data_dir: Some(data.clone()),
+        sink: None,
+        manager: None,
+        mail_workspace_cwd_keys: Some(vec![mail_workspace.to_string_lossy().to_string()]),
+    };
+    let err = run_with_ctx(
+        &facaded(&db, facade),
+        Some("mail"),
+        false,
+        "list_session_worktrees",
+        json!({}),
+    )
+    .await
+    .expect_err("Mail workspace callers remain narrowed");
+    assert!(!err.is_empty());
+
+    record_session(&db, "child", &identity, true);
+    let err = run_with_ctx(
+        &facaded(&db, chat_facade),
+        Some("child"),
+        true,
+        "list_session_worktrees",
+        json!({}),
+    )
+    .await
+    .expect_err("true subagent frames remain refused");
+    assert!(err.contains("Subagent"));
+}
+
+#[tokio::test]
+async fn scratchpad_marker_without_workspace_evidence_is_refused() {
+    let identity = dir_identity();
+    init_git_repo(&identity);
+    let (_dir, db) = session_db("ht-ctx-ambiguous-scratchpad-", "unknown-sp", &identity);
+    db.record_scratchpad_session("unknown-sp", identity.to_str().unwrap())
+        .expect("mark an ambiguous Scratchpad");
+
+    let facade = SessionContextFacade {
+        app_data_dir: None,
+        sink: None,
+        manager: None,
+        mail_workspace_cwd_keys: None,
+    };
+    let err = run_with_ctx(
+        &facaded(&db, facade),
+        Some("unknown-sp"),
+        false,
+        "list_session_worktrees",
+        json!({}),
+    )
+    .await
+    .expect_err("an unverifiable Scratchpad must not be treated as a Space Scratchpad");
+    assert!(err.contains("ambiguous") || err.contains("unverifiable"));
+}
+
+#[tokio::test]
+async fn chat_scratchpad_is_not_treated_as_a_space_scratchpad() {
+    let identity = dir_identity();
+    init_git_repo(&identity);
+    let (dir, db) = session_db("ht-ctx-chat-scratchpad-", "chat-sp", &identity);
+    let data = dir.path().join("data");
+    let chat_workspace = data.join("chat-workspace");
+    std::fs::create_dir_all(&chat_workspace).expect("chat workspace");
+    record_session(&db, "chat-sp", &chat_workspace, false);
+    db.record_scratchpad_session("chat-sp", chat_workspace.to_str().unwrap())
+        .expect("mark Chat Scratchpad");
+    let facade = SessionContextFacade {
+        app_data_dir: Some(data),
+        sink: None,
+        manager: None,
+        mail_workspace_cwd_keys: None,
+    };
+    let err = run_with_ctx(
+        &facaded(&db, facade),
+        Some("chat-sp"),
+        false,
+        "list_session_worktrees",
+        json!({}),
+    )
+    .await
+    .expect_err("a Scratchpad marker without a registered Space is not enough");
+    assert!(!err.is_empty());
+}
+
+#[tokio::test]
+async fn chat_scratchpad_is_refused_even_when_its_marker_path_is_registered() {
+    let identity = dir_identity();
+    init_git_repo(&identity);
+    let (dir, db) = session_db("ht-ctx-chat-scratchpad-registered-", "chat-sp", &identity);
+    let data = dir.path().join("data");
+    let chat_workspace = data.join("chat-workspace");
+    std::fs::create_dir_all(&chat_workspace).expect("chat workspace");
+    record_session(&db, "chat-sp", &chat_workspace, false);
+    db.upsert_space(chat_workspace.to_str().unwrap(), true)
+        .expect("a misleading registered path does not make this a Space Scratchpad");
+    db.record_scratchpad_session("chat-sp", chat_workspace.to_str().unwrap())
+        .expect("mark Chat Scratchpad");
+    let facade = SessionContextFacade {
+        app_data_dir: Some(data),
+        sink: None,
+        manager: None,
+        mail_workspace_cwd_keys: None,
+    };
+    let err = run_with_ctx(
+        &facaded(&db, facade),
+        Some("chat-sp"),
+        false,
+        "list_session_worktrees",
+        json!({}),
+    )
+    .await
+    .expect_err("Chat workspace evidence wins over marker evidence");
+    assert!(!err.is_empty());
+}
 
 #[tokio::test]
 async fn create_session_worktree_returns_a_path_without_changing_session_metadata() {
@@ -420,13 +684,14 @@ async fn get_session_history_returns_bounded_single_session_rows() {
     .expect("get_session_history over the host-tool path");
 
     assert!(!result.is_error);
-    // No `details` payload (new keys are not in the frozen registry); the text
-    // answer carries the information.
-    let text = text_of(&result);
-    assert!(
-        text.contains("message(s)") || text.contains("session"),
-        "the text answer names the session and row count, got: {text}"
-    );
+    let history = details_of(&result)["sessionHistory"].clone();
+    assert_eq!(history["sessionId"], "s2");
+    let rows = history["rows"].as_array().expect("actual transcript rows");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["messageKey"], "msg-3");
+    assert_eq!(rows[0]["payload"], "{\"text\":\"msg-3\"}");
+    assert!(history["hasMore"].as_bool().expect("hasMore"));
+    assert!(history["nextCursor"].is_number());
 }
 
 #[tokio::test]
@@ -471,11 +736,16 @@ async fn get_session_history_tail_returns_last_n_rows() {
     .expect("get_session_history tail over the host-tool path");
 
     assert!(!result.is_error);
-    let text = text_of(&result);
-    assert!(
-        text.contains("3 message(s)") || text.contains("message(s)"),
-        "the text answer names the row count, got: {text}"
-    );
+    let history = details_of(&result)["sessionHistory"].clone();
+    let rows = history["rows"].as_array().expect("actual transcript rows");
+    assert_eq!(rows.len(), 3);
+    let keys: Vec<&str> = rows
+        .iter()
+        .map(|row| row["messageKey"].as_str().expect("message key"))
+        .collect();
+    assert_eq!(keys, ["msg-7", "msg-8", "msg-9"]);
+    assert!(history["hasMore"].as_bool().expect("hasMore"));
+    assert_eq!(history["nextCursor"], rows[0]["id"]);
 }
 
 #[tokio::test]
@@ -520,26 +790,187 @@ async fn get_session_history_before_id_cursor_pages_older_rows() {
     .await
     .expect("first page");
     assert!(!first.is_error);
-    // No `details` payload; the text answer is sufficient. We verify the cursor
-    // behavior by checking the DB directly.
-    let all_messages = db.messages_for("s2").expect("all messages");
-    assert_eq!(all_messages.len(), 10);
+    let first_history = details_of(&first)["sessionHistory"].clone();
+    let first_rows = first_history["rows"].as_array().expect("first page rows");
+    assert_eq!(first_rows.len(), 3);
+    assert_eq!(first_rows[0]["messageKey"], "msg-7");
+    assert_eq!(first_rows[2]["messageKey"], "msg-9");
+    assert_eq!(first_history["nextCursor"], first_rows[0]["id"]);
+    assert!(first_history["hasMore"].as_bool().expect("hasMore"));
 
-    // Second page: use a cursor to get older rows (simulate with before_id).
-    let cursor_id = all_messages[6].id; // 7th message (0-indexed)
     let second = run_with_ctx(
         &facaded(&db, facade),
         Some("s1"),
         false,
         "get_session_history",
-        json!({ "session_id": "s2", "limit": 3, "before_id": cursor_id }),
+        json!({ "session_id": "s2", "limit": 3, "before_id": first_history["nextCursor"] }),
     )
     .await
     .expect("second page");
     assert!(!second.is_error);
+    let second_history = details_of(&second)["sessionHistory"].clone();
+    let second_rows = second_history["rows"].as_array().expect("second page rows");
+    assert_eq!(second_rows.len(), 3);
+    assert_eq!(second_rows[0]["messageKey"], "msg-4");
+    assert_eq!(second_rows[2]["messageKey"], "msg-6");
+    assert_eq!(second_history["nextCursor"], second_rows[0]["id"]);
 }
 
 // ── save_session ──────────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn get_session_history_start_windows_forward_and_reports_next_start() {
+    let identity = dir_identity();
+    let (dir, db) = session_db("ht-hist-start-", "s1", &identity);
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+    record_session(&db, "s2", &identity, false);
+    for i in 0..5 {
+        db.record_message("s2", "agent-text", Some(&format!("msg-{i}")), "{}")
+            .expect("record message");
+    }
+    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let result = run_with_ctx(
+        &facaded(&db, facade),
+        Some("s1"),
+        false,
+        "get_session_history",
+        json!({ "session_id": "s2", "start": 1, "limit": 2 }),
+    )
+    .await
+    .expect("forward window");
+    let history = details_of(&result)["sessionHistory"].clone();
+    let rows = history["rows"].as_array().expect("window rows");
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["messageKey"], "msg-1");
+    assert_eq!(rows[1]["messageKey"], "msg-2");
+    assert_eq!(history["nextStart"], 3);
+    assert!(history["nextCursor"].is_null());
+    assert!(history["hasMore"].as_bool().expect("hasMore"));
+}
+
+#[tokio::test]
+async fn get_session_history_refuses_conflicting_paging_modes() {
+    let identity = dir_identity();
+    let (dir, db) = session_db("ht-hist-modes-", "s1", &identity);
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+    record_session(&db, "s2", &identity, false);
+    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let err = run_with_ctx(
+        &facaded(&db, facade),
+        Some("s1"),
+        false,
+        "get_session_history",
+        json!({ "session_id": "s2", "tail": 2, "before_id": 10 }),
+    )
+    .await
+    .expect_err("conflicting modes must be refused");
+    assert!(err.contains("choose one history mode"));
+}
+
+#[tokio::test]
+async fn save_session_promotes_only_a_space_scratchpad_and_emits_once() {
+    let identity = dir_identity();
+    std::fs::create_dir_all(&identity).expect("identity dir");
+    let (dir, db) = session_db("ht-save-promote-", "space-sp", &identity);
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+    db.record_scratchpad_session("space-sp", identity.to_str().unwrap())
+        .expect("mark Space Scratchpad");
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(RecordingSink { tx });
+    let mut manager = crate::agent::session::SessionManager::new(dir.path().to_path_buf());
+    manager.attach_db(db.clone());
+    manager.set_sink(sink.clone());
+    manager.set_app_data_dir(data.clone());
+    manager.attach_chat_workspace(data.clone());
+    let manager = Arc::new(manager);
+    let facade = SessionContextFacade {
+        app_data_dir: Some(data.clone()),
+        sink: Some(sink.clone()),
+        manager: Some(manager.clone()),
+        mail_workspace_cwd_keys: None,
+    };
+
+    let result = run_with_ctx(
+        &facaded(&db, facade.clone()),
+        Some("space-sp"),
+        false,
+        "save_session",
+        json!({}),
+    )
+    .await
+    .expect("a verified Space Scratchpad can be saved");
+    assert!(!result.is_error);
+    assert!(db
+        .scratchpad_session_space("space-sp")
+        .expect("marker read")
+        .is_none());
+    assert!(db
+        .find_space(identity.to_str().unwrap())
+        .expect("space read")
+        .is_some());
+
+    let event = rx.try_recv().expect("session-saved event");
+    assert_eq!(event["event"], "session-saved");
+    assert_eq!(event["payload"]["sessionId"], "space-sp");
+    assert_eq!(
+        event["payload"]["spacePath"].as_str(),
+        Some(identity.to_string_lossy().as_ref())
+    );
+    assert!(rx.try_recv().is_err(), "promotion emits exactly one event");
+
+    let err = run_with_ctx(
+        &facaded(&db, facade),
+        Some("space-sp"),
+        false,
+        "save_session",
+        json!({}),
+    )
+    .await
+    .expect_err("an already promoted session is not a Scratchpad again");
+    assert!(err.contains("not a Space Scratchpad"));
+}
+
+#[tokio::test]
+async fn save_session_refuses_chat_scratchpad_without_promoting_it() {
+    let identity = dir_identity();
+    std::fs::create_dir_all(&identity).expect("identity dir");
+    let (dir, db) = session_db("ht-save-chat-", "chat-sp", &identity);
+    let data = dir.path().join("data");
+    let chat_workspace = data.join("chat-workspace");
+    std::fs::create_dir_all(&chat_workspace).expect("chat workspace");
+    record_session(&db, "chat-sp", &chat_workspace, false);
+    db.record_scratchpad_session("chat-sp", chat_workspace.to_str().unwrap())
+        .expect("mark Chat Scratchpad");
+    let mut manager = crate::agent::session::SessionManager::new(dir.path().to_path_buf());
+    manager.attach_db(db.clone());
+    manager.set_app_data_dir(data.clone());
+    manager.attach_chat_workspace(data.clone());
+    let facade = SessionContextFacade {
+        app_data_dir: Some(data),
+        sink: None,
+        manager: Some(Arc::new(manager)),
+        mail_workspace_cwd_keys: None,
+    };
+
+    let err = run_with_ctx(
+        &facaded(&db, facade),
+        Some("chat-sp"),
+        false,
+        "save_session",
+        json!({}),
+    )
+    .await
+    .expect_err("Chat Scratchpad uses its own promotion lifecycle");
+    assert!(err.contains("Chat"));
+    assert!(db
+        .scratchpad_session_space("chat-sp")
+        .expect("marker read")
+        .is_some());
+}
 
 #[tokio::test]
 async fn save_session_refuses_a_non_scratchpad_caller() {

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import type { GitSummary } from "../lib/tauri";
 import { resetStores } from "../test/resetStores";
+import { useRemoteTarget } from "../store/remoteTarget";
 import { SidePaneGitSection } from "./SidePaneGitSection";
 
 const cleanSummary = (repoRoot = "/tmp/repo"): GitSummary => ({
@@ -17,6 +18,57 @@ const cleanSummary = (repoRoot = "/tmp/repo"): GitSummary => ({
 describe("SidePaneGitSection", () => {
   beforeEach(() => {
     resetStores();
+    useRemoteTarget.setState({ activeTarget: { kind: "local" } });
+  });
+
+  it("uses the path summary only for a persisted local context directory", async () => {
+    const fetchSummary = vi.fn().mockResolvedValue(cleanSummary("/tmp/execution"));
+    const fetchPathSummary = vi.fn().mockResolvedValue(cleanSummary("/tmp/context"));
+    render(
+      <SidePaneGitSection
+        cwd="/tmp/context"
+        sessionId="s-1"
+        contextCwd
+        fetchSummary={fetchSummary}
+        fetchPathSummary={fetchPathSummary}
+      />,
+    );
+    await waitFor(() => expect(fetchPathSummary).toHaveBeenCalledWith("/tmp/context"));
+    expect(fetchSummary).not.toHaveBeenCalled();
+  });
+
+  it("keeps the session summary fallback for execution and remote directories", async () => {
+    const fetchSummary = vi.fn().mockResolvedValue(cleanSummary("/tmp/execution"));
+    const fetchPathSummary = vi.fn().mockResolvedValue(cleanSummary("/tmp/context"));
+    render(
+      <SidePaneGitSection
+        cwd="/tmp/execution"
+        sessionId="s-1"
+        fetchSummary={fetchSummary}
+        fetchPathSummary={fetchPathSummary}
+      />,
+    );
+    await waitFor(() => expect(fetchSummary).toHaveBeenCalledWith("s-1"));
+    expect(fetchPathSummary).not.toHaveBeenCalled();
+  });
+
+  it("does not apply a local context path to a remote target", async () => {
+    useRemoteTarget.setState({
+      activeTarget: { kind: "remote", deviceId: "dev-1", name: "Workstation" },
+    });
+    const fetchSummary = vi.fn().mockResolvedValue(cleanSummary("/remote/repo"));
+    const fetchPathSummary = vi.fn().mockResolvedValue(cleanSummary("/tmp/context"));
+    render(
+      <SidePaneGitSection
+        cwd="/tmp/context"
+        sessionId="s-1"
+        contextCwd
+        fetchSummary={fetchSummary}
+        fetchPathSummary={fetchPathSummary}
+      />,
+    );
+    await waitFor(() => expect(fetchSummary).toHaveBeenCalledWith("s-1"));
+    expect(fetchPathSummary).not.toHaveBeenCalled();
   });
 
   it("renders the worktree name above the branch when the repo is a linked worktree", async () => {

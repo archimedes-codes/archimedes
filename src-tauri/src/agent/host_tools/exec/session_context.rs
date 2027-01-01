@@ -16,7 +16,7 @@ use crate::agent::host_tools::HostToolContext;
 use crate::agent::tools::ToolResult;
 use crate::storage::HostToolError;
 
-use super::{opt_str, ordinary_identity, spawn_host_call};
+use super::{classify_caller, opt_str, ordinary_identity, spawn_host_call, CallerTenant};
 
 /// `change_session_directory` — persist a metadata-only context directory for the
 ///
@@ -80,10 +80,10 @@ pub(super) async fn change_session_directory(
              execution directory, the ACP process cwd, and the shell cwd all keep their \
              current values"
         ),
-        // No `details` payload: the new `sessionContextDirectory` key is not in the
-        // frozen 51-key producer registry (`toolDetailsRegistry.test.ts`). The text
-        // answer carries the full information; adding a new details key would require
-        // a registry change, which is out of scope for this corrective commit.
+        // No `details` payload: the new `sessionContextDirectory` key is not in
+        // the frozen producer registry (`toolDetailsRegistry.test.ts`). The text
+        // answer carries the full information; adding a new details key would
+        // require a registry change, which is out of scope for this commit.
         None,
     ))
 }
@@ -135,29 +135,50 @@ pub(super) async fn save_session(
                 .to_string(),
         })?;
 
-    // The caller must be a Space Scratchpad — check the marker BEFORE promoting.
+    // The caller must be a verified Space Scratchpad — check the marker BEFORE
+    // promoting. Keep the classified tenant for the refusal reason so a Chat
+    // Scratchpad or an ambiguous marker is not reported as an ordinary Session.
+    let app_data_dir = facade.app_data_dir.clone();
+    let mail_workspace_cwd_keys = facade.mail_workspace_cwd_keys.clone();
     let db = ctx.db.clone();
     let id = session_id.to_string();
-    let space = spawn_host_call::<_, HostToolError, _>("save_session", move || {
-        Ok(db.scratchpad_session_space(&id)?)
+    let (space, tenant) = spawn_host_call::<_, HostToolError, _>("save_session", move || {
+        let row = db.session(&id)?.ok_or_else(|| HostToolError::NotFound {
+            message: format!("no Session row for `{id}`"),
+        })?;
+        let tenant = classify_caller(
+            &db,
+            &id,
+            std::path::Path::new(&row.cwd),
+            app_data_dir.as_deref(),
+            mail_workspace_cwd_keys,
+        )
+        .map_err(HostToolError::from)?;
+        let space = if matches!(tenant, CallerTenant::SpaceScratchpad) {
+            db.scratchpad_session_space(&id)?
+        } else {
+            None
+        };
+        Ok((space, tenant))
     })
     .await?;
     let Some(_space_path) = space else {
-        // Not a Scratchpad marker: either a normal session (already promoted or
-        // never a Scratchpad) or a Chat Scratchpad. Both are refused — the Chat
-        // Scratchpad promotion uses a different chat-marker lifecycle.
-        let db = ctx.db.clone();
-        let id = session_id.to_string();
-        let is_chat = spawn_host_call::<_, HostToolError, _>("save_session", move || {
-            Ok(db.chat_session_ids()?.contains(&id))
-        })
-        .await?;
-        let reason = if is_chat {
-            "a Chat Scratchpad uses a different promotion lifecycle (the chat-marker flow), \
-             so `save_session` refuses it — use the Chat Save flow instead"
-        } else {
-            "this Session is not a Space Scratchpad (it is already promoted or was never a \
-             Scratchpad), so there is nothing to save"
+        let reason = match tenant {
+            CallerTenant::Chat | CallerTenant::ChatScratchpad => {
+                "Chat and Chat Scratchpad Sessions use a different promotion lifecycle, \
+                 so `save_session` refuses them — use the Chat Save flow instead"
+            }
+            CallerTenant::UnknownScratchpad => {
+                "the Scratchpad tenant could not be verified without the app-data workspace \
+                 context, so `save_session` refuses it"
+            }
+            CallerTenant::TaskAssistant | CallerTenant::Mail => {
+                "this narrowed tenant cannot be promoted by `save_session`"
+            }
+            CallerTenant::Ordinary | CallerTenant::SpaceScratchpad => {
+                "this Session is not a Space Scratchpad (it is already promoted or was never a \
+                 Scratchpad), so there is nothing to save"
+            }
         };
         return Err(HostToolError::Invalid {
             message: format!("`save_session` refuses: {reason}"),
@@ -188,9 +209,10 @@ pub(super) async fn save_session(
             "this Scratchpad Session is saved as a normal persistent Session for Space \
              `{space_path}`; the transcript and the live runtime are preserved"
         ),
-        // No `details` payload: the new `sessionSaved` key is not in the frozen
-        // 51-key producer registry. The `session-saved` event carries the structured
-        // data for the frontend; the text answer is sufficient for the model.
+        // No `details` payload: `sessionSaved` is not in the frozen producer
+        // registry (`toolDetailsRegistry.test.ts`). The `session-saved` event
+        // carries the structured data for the frontend; the text answer is
+        // sufficient for the model.
         None,
     ))
 }

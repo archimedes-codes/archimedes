@@ -756,13 +756,14 @@ mod tests {
     fn every_chat_session_tool_exists_and_excludes_forbidden_verbs() {
         // Composed the way the ENGINE composes it (`builtins() ++
         // host_entries(env.host_tools)`), which is what
-        // `host_tools/tests/surface.rs` pins at 30 names: the 19 engine specs
-        // plus the 11 desktop host verbs.
+        // `host_tools/tests/surface.rs` pins at 35 names: the 19 engine specs
+        // plus the 16 desktop host verbs. Chat advertises a separate allowlist;
+        // the five session-context verbs are deliberately absent from it.
         let mut surface: HashSet<String> = tool_specs().into_iter().map(|s| s.name).collect();
         surface.extend(host_tool_specs().into_iter().map(|s| s.name));
         assert_eq!(
             surface.len(),
-            30,
+            35,
             "the composed advertised set moved — this test's premise is the surface \
              `host_tools/tests/surface.rs` pins"
         );

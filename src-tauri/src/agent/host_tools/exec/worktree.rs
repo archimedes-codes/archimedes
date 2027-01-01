@@ -13,7 +13,7 @@ use crate::agent::host_tools::HostToolContext;
 use crate::agent::tools::ToolResult;
 use crate::storage::HostToolError;
 
-use super::{ordinary_identity, req_str, spawn_host_call};
+use super::{ordinary_identity, req_str, spawn_host_call, to_details};
 
 /// `create_session_worktree` — create or reuse a Git worktree for the calling
 /// Session's repository, under the app-data worktree root.
@@ -33,16 +33,14 @@ pub(super) async fn create_session_worktree(
                   was created"
             .to_string(),
     })?;
-    let app_data_dir = facade
-        .app_data_dir
-        .clone()
-        .ok_or_else(|| HostToolError::Invalid {
-            message: "`create_session_worktree` needs the Supervisor's app-data root, and this \
-                  context carried none — nothing was created"
-                .to_string(),
-        })?;
+    let app_data_dir = facade.app_data_dir.clone();
     let (session_id, identity) =
         ordinary_identity(ctx, origin, is_subagent, "create_session_worktree").await?;
+    let app_data_dir = app_data_dir.ok_or_else(|| HostToolError::Invalid {
+        message: "`create_session_worktree` needs the Supervisor's app-data root, and this \
+              context carried none — nothing was created"
+            .to_string(),
+    })?;
     let name = req_str(params, "name")?.to_string();
     let branch = req_str(params, "branch")?.to_string();
 
@@ -73,10 +71,7 @@ pub(super) async fn create_session_worktree(
              entered; the Session's execution directory and context metadata are unchanged",
             name, result.cwd, result.branch
         ),
-        // No `details` payload: the new `sessionWorktree` key is not in the frozen
-        // 51-key producer registry. The text answer carries the path, branch, and
-        // created flag; adding a new details key would require a registry change.
-        None,
+        Some(to_details("sessionWorktree", &result)?),
     ))
 }
 
@@ -108,9 +103,6 @@ pub(super) async fn list_session_worktrees(
 
     Ok(ToolResult::ok_text(
         format!("{} worktree(s) in this Session's repository", entries.len()),
-        // No `details` payload: the new `sessionWorktrees` key is not in the frozen
-        // 51-key producer registry. The text answer carries the count; the full list
-        // would need a registry change to ride in `details`.
-        None,
+        Some(to_details("sessionWorktrees", &entries)?),
     ))
 }

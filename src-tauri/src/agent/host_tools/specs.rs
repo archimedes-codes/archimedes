@@ -399,6 +399,10 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                     "session_id": { "type": "string", "description": "The TARGET session id whose transcript to load (required)" },
                     "limit": { "type": "integer", "description": "How many rows to return, 1 to 100 (default 50; unbounded pulls are refused)" },
                     "before_id": { "type": "integer", "description": "Optional transcript id cursor: return rows before this id" },
+                    "end": { "type": "integer", "description": "Alias for before_id" },
+                    "before": { "type": "integer", "description": "Alias for before_id" },
+                    "start": { "type": "integer", "description": "Optional zero-based forward window offset; cannot be combined with before_id/end/before or tail" },
+                    "offset": { "type": "integer", "description": "Alias for start" },
                     "tail": { "type": "integer", "description": "Optional: return the last N rows (newest page)" }
                 },
                 "required": ["session_id"]

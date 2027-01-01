@@ -92,6 +92,7 @@ impl SessionManager {
             app_data_dir: self.app_data_dir.get().cloned(),
             sink: self.sink.get().cloned(),
             manager: Some(Arc::new(self.clone())),
+            mail_workspace_cwd_keys: self.mail_workspace_cwd_keys(),
         };
         tokio::spawn(async move {
             // The executors answer `Result<ToolResult, String>` and the frame

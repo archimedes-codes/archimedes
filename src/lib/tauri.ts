@@ -138,6 +138,8 @@ export type {
   SessionTitledPayload,
   SessionExecutionDirectoryResult,
   SessionExecutionDirectoryPayload,
+  SessionContextDirectoryPayload,
+  SessionSavedPayload,
   InteractiveRequestClosePayload,
   WindowFrameState,
   // (attention-alert click route, T2) The `attention-alert-clicked` payload.

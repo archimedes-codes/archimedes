@@ -318,17 +318,94 @@ pub(super) fn opt_str<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str
 
 // ── Shared caller-identity resolution ────────────────────────────────────────
 
-/// Resolve the caller's ordinary visible Session identity cwd, or refuse.
+/// The tenant evidence available to the session-context host tools.
 ///
-/// This is the SHARED implementation for the session-context verbs
+/// `SpaceScratchpad` requires a marker whose stored Space path is outside the
+/// Chat workspace. An `UnknownScratchpad` marker is deliberately not treated as
+/// a Space Scratchpad: without the app-data workspace context, a Chat
+/// Scratchpad and a Space Scratchpad cannot be distinguished safely.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallerTenant {
+    Ordinary,
+    SpaceScratchpad,
+    UnknownScratchpad,
+    Chat,
+    ChatScratchpad,
+    TaskAssistant,
+    Mail,
+}
+
+pub(super) fn classify_caller(
+    db: &crate::storage::Db,
+    session_id: &str,
+    caller_cwd: &std::path::Path,
+    app_data_dir: Option<&std::path::Path>,
+    mail_workspace_cwd_keys: Option<Vec<String>>,
+) -> Result<CallerTenant, crate::storage::DbError> {
+    if db.chat_session_ids()?.contains(session_id) {
+        return Ok(CallerTenant::Chat);
+    }
+    if db.task_assistant_session_ids()?.contains(session_id) {
+        return Ok(CallerTenant::TaskAssistant);
+    }
+    let matches_mail = mail_workspace_cwd_keys.is_some_and(|keys| {
+        keys.iter()
+            .any(|key| std::path::Path::new(key) == caller_cwd)
+    });
+    if matches_mail {
+        return Ok(CallerTenant::Mail);
+    }
+
+    let chat_workspace_keys = app_data_dir.map(|app_data| {
+        let raw = app_data.join("chat-workspace");
+        let canonical = std::fs::canonicalize(&raw).unwrap_or_else(|_| raw.clone());
+        [raw, canonical]
+    });
+    let is_chat_workspace = chat_workspace_keys.as_ref().is_some_and(|keys| {
+        keys.iter()
+            .any(|key| std::path::Path::new(key) == caller_cwd)
+    });
+    if is_chat_workspace {
+        return Ok(CallerTenant::Chat);
+    }
+
+    let scratchpad_space = db.scratchpad_session_space(session_id)?;
+    let Some(scratchpad_space) = scratchpad_space else {
+        return Ok(CallerTenant::Ordinary);
+    };
+
+    // Chat Scratchpads claim the same marker table with the Chat workspace as
+    // their Space path. The production facade carries the app-data root; without
+    // it this marker is ambiguous, not evidence of a Space Scratchpad.
+    let is_chat_scratchpad = chat_workspace_keys.as_ref().is_some_and(|keys| {
+        keys.iter()
+            .any(|key| std::path::Path::new(&scratchpad_space) == key)
+    });
+    if is_chat_scratchpad {
+        return Ok(CallerTenant::ChatScratchpad);
+    }
+    if app_data_dir.is_none() {
+        return Ok(CallerTenant::UnknownScratchpad);
+    }
+    Ok(CallerTenant::SpaceScratchpad)
+}
+
+/// Resolve the caller's Session identity cwd, or refuse.
+///
+/// This is the shared implementation for the session-context verbs
 /// (`change_session_directory`, `create_session_worktree`,
-/// `list_session_worktrees`). It refuses subagent frames, frames with no origin
-/// id, unknown sessions, subagent sessions, and narrowed tenants (Chat /
-/// Scratchpad / Task Assistant markers). The identity cwd is `sessions.cwd` —
-/// the context directory is metadata only and never changes it.
+/// `list_session_worktrees`, and `get_session_history`). It refuses subagent
+/// frames, frames with no origin id, unknown sessions, subagent sessions, and
+/// narrowed tenants other than a verified Space Scratchpad. A Space Scratchpad
+/// runs in a real Space and has the full coding toolset, so its context and
+/// worktree tools are meaningful; Chat Scratchpad, Chat, Task Assistant, Mail,
+/// and ambiguous Scratchpad callers are still refused. The identity cwd is
+/// `sessions.cwd` — the context directory is metadata only and never changes it.
 ///
 /// The subject comes from the FRAME (`origin` / `is_subagent`), never from
-/// `params` — a session id in model JSON is a session id the model chose.
+/// `params` — a session id in model JSON is a session id the model chose. A
+/// valid Space Scratchpad does not need a `spaces` row: Scratchpad startup
+/// deliberately skips the Space upsert.
 pub(super) async fn ordinary_identity(
     ctx: &HostToolContext,
     origin: Option<&str>,
@@ -368,22 +445,38 @@ pub(super) async fn ordinary_identity(
             ),
         });
     }
-    // Narrowed tenants (Chat / Scratchpad / Task Assistant) keep their identity
-    // execution directory; the context directory is an ordinary-Session surface.
     let db = ctx.db.clone();
     let id = session_id.to_string();
-    let narrowed = spawn_host_call::<_, HostToolError, _>(verb, move || {
-        let ids = db.chat_session_ids()?;
-        let scratch = db.scratchpad_session_ids()?;
-        let task = db.task_assistant_session_ids()?;
-        Ok(ids.contains(&id) || scratch.contains(&id) || task.contains(&id))
+    let app_data_dir = ctx
+        .session
+        .as_ref()
+        .and_then(|facade| facade.app_data_dir.clone());
+    let mail_workspace_cwd_keys = ctx
+        .session
+        .as_ref()
+        .and_then(|facade| facade.mail_workspace_cwd_keys.clone());
+    let caller_cwd = std::path::PathBuf::from(row.cwd.clone());
+    let tenant = spawn_host_call::<_, HostToolError, _>(verb, move || {
+        classify_caller(
+            &db,
+            &id,
+            &caller_cwd,
+            app_data_dir.as_deref(),
+            mail_workspace_cwd_keys,
+        )
+        .map_err(HostToolError::from)
     })
     .await?;
-    if narrowed {
+    if !matches!(
+        tenant,
+        CallerTenant::Ordinary | CallerTenant::SpaceScratchpad
+    ) {
         return Err(HostToolError::Invalid {
             message: format!(
-                "`{verb}` is not available to a narrowed tenant Session (Chat, Scratchpad, \
-                 or Task Assistant): those keep their identity execution directory."
+                "`{verb}` is not available to this narrowed or unverifiable tenant Session (Chat, Chat \
+                 Scratchpad, Task Assistant, Mail, or an ambiguous Scratchpad): those keep their \
+                 identity execution directory. A verified Space Scratchpad may use context and \
+                 worktree operations."
             ),
         });
     }

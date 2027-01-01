@@ -151,6 +151,8 @@ pub struct SessionContextFacade {
     pub app_data_dir: Option<std::path::PathBuf>,
     /// The UI event sink, for `session-saved` and `session-context-directory`.
     pub sink: Option<std::sync::Arc<dyn crate::agent::events::EventSink>>,
+    /// The retired Mail workspace's `cwd` spellings, used for the same reason.
+    pub mail_workspace_cwd_keys: Option<Vec<String>>,
     /// The live manager, for `promote_scratchpad_session` and the narrowed-tenant
     /// check. `None` in test contexts that cannot build one.
     pub manager: Option<std::sync::Arc<crate::agent::session::SessionManager>>,
@@ -168,6 +170,7 @@ impl SessionContextFacade {
             app_data_dir: Some(app_data_dir),
             sink: None,
             manager: None,
+            mail_workspace_cwd_keys: None,
         }
     }
 }

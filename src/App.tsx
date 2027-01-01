@@ -23,6 +23,7 @@ import { onSessionClosed } from "./store/sessionLifecycle";
 import { consumeAdvanceAdvice } from "./store/taskLaunch";
 import { noteBoardWriteFrame } from "./store/boardWriteSignal";
 import { discardSessionMessages, useSessions } from "./store/sessions";
+import { useScratchpad } from "./store/scratchpad";
 import { useSettings } from "./store/settings";
 import { useOnboarding } from "./store/onboarding";
 import {

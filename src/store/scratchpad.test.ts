@@ -531,6 +531,29 @@ describe("useScratchpad", () => {
     await flushAsyncWork();
   });
 
+  it("promotes and navigates on session-saved without a second scratchpadPromoteSession call", async () => {
+    const info = makeSession("sp-event", "/space-a");
+    useScratchpad.setState({ sessionsBySpace: { "/space-a": info } });
+    useSessions.setState({
+      sessions: [],
+      activeSessionId: null,
+      messages: { "sp-event": [{ kind: "user", text: "keep me", at: 1 }] },
+    });
+    vi.mocked(loadHistory).mockResolvedValue(
+      historyPage(userRow("sp-event", 1, "keep me")),
+    );
+
+    await expect(
+      useScratchpad.getState().promoteSpaceFromEvent("sp-event", "/space-a"),
+    ).resolves.toBe("sp-event");
+
+    expect(scratchpadPromoteSession).not.toHaveBeenCalled();
+    expect(useScratchpad.getState().sessionsBySpace["/space-a"]).toBeUndefined();
+    expect(useSessions.getState().activeSessionId).toBe("sp-event");
+    expect(useSessions.getState().sessions[0].sessionId).toBe("sp-event");
+    expect(useSessions.getState().messages["sp-event"]).toHaveLength(1);
+  });
+
   it("loads stored history on cold ensureSession when Rust resumes a persisted Scratchpad after restart", async () => {
     const info = makeSession("sp-cold-resume", "/space-a");
     mockEnsure.mockResolvedValueOnce(info);

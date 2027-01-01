@@ -251,6 +251,7 @@ export default function SidePane({
   // execution directory — it is a display/metadata concern only.
   const contextDirectory = useSessionContextDirectory(activeSessionId);
   const gitCwd = contextDirectory ?? executionCwd;
+  const hasContextDirectory = contextDirectory !== null;
 
   if (!open) return null;
 
@@ -321,7 +322,11 @@ export default function SidePane({
               staged, unstaged, untracked). Uses the session CONTEXT directory
               (metadata-only) first, then falls back to the execution directory.
               Renders nothing outside a git repo. */}
-          <SidePaneGitSection cwd={gitCwd} sessionId={activeSessionId} />
+          <SidePaneGitSection
+            cwd={gitCwd}
+            sessionId={activeSessionId}
+            contextCwd={hasContextDirectory}
+          />
           {/* The CALLER's own controls (a surface's `Save` / `Clear` pair, say),
               rendered BARE and after the cost line: the pane decides nothing about
               what they are or whether they apply — `undefined` (the default)
