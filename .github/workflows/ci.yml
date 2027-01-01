@@ -76,10 +76,10 @@ jobs:
   lint-test-build:
     name: Lint, test, and build (${{ matrix.os }})
     # The dedicated macOS workflow is `.github/workflows/macos-ci.yml`; Ubuntu uses
-    # GitHub-hosted runners and Windows uses Depot's supported evergreen label.
+    # GitHub-hosted runners and Windows uses Depot's 4-CPU, 16 GB runner.
     # `matrix.os` keeps the required check names and step conditions unchanged.
     # `release.yml` independently builds all shipping platforms on release tags.
-    runs-on: ${{ matrix.os == 'windows-latest' && 'depot-windows-latest' || matrix.os }}
+    runs-on: ${{ matrix.os == 'windows-latest' && 'depot-windows-2025-4' || matrix.os }}
     strategy:
       # One platform's red must not cancel the other: a Windows-only compile
       # error hiding an Ubuntu-only one costs a second full round-trip to
