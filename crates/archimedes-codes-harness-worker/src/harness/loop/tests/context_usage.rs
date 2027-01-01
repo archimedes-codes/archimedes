@@ -194,14 +194,11 @@ async fn a_usage_less_turn_never_lowers_the_context_accounting() {
     );
 }
 
-/// A model whose compaction threshold is exactly `context_window -
-/// 16384` (the DEFAULT reserve the `Compactor` is built with — the
-/// config is fixed at `AgentLoop::new`, so the knob a test can turn
-/// AFTER construction is the window): a threshold of `t` is a window of
-/// `16384 + t`.
+/// A model whose default 32k headroom puts the automatic trigger at
+/// `threshold` tokens.
 fn model_with_threshold(id: &str, threshold: u32) -> Model {
     Model {
-        context_window: 16_384 + threshold,
+        context_window: 32_000 + threshold,
         ..fake_model(id)
     }
 }
@@ -218,11 +215,11 @@ fn model_with_threshold(id: &str, threshold: u32) -> Model {
 /// whole batch, and one batch of huge output could blow past the window
 /// undetected so the provider 400s instead of compacting.
 ///
-/// The arithmetic: threshold 100 (window `16384 + 100`, the default
-/// 16384 reserve). Prompt `"go"` = 2/4 + 1 = `1`, the assistant's `"ok"`
-/// + one tool call = 0 + 20 + 1 = `21` → 22 measured at the top of the
-/// next iteration: under the threshold. The `read` result is 1200 chars =
-/// 300 + 1 = `301` → the batch takes the context to 323, clearly over it.
+/// The arithmetic: threshold 100 (window `32000 + 100`, the default
+/// 32000 headroom). Prompt = 25 tokens, the assistant's `"ok"`
+/// + one tool call = 0 + 20 + 1 = `21` → 46 measured at the top of the
+/// next iteration: under the threshold. The `read` result is 240 chars =
+/// 60 + 1 = `61` → the batch takes the context to 107, clearly over it.
 /// So the SECOND iteration must see the compaction due — which it can
 /// only do if the batch was measured when it was appended.
 #[tokio::test]
@@ -269,11 +266,17 @@ async fn a_tool_batch_is_measured_before_the_next_compaction_check() {
     );
     // Keep only 1 token of tail, so the compaction is a REAL one (the
     // older messages are summarized) rather than a skip.
-    loop_.catalog.compaction.keep_recent_tokens = 1;
-    // The tool's input: a 1200-char file (300 tokens by the local
+    loop_.compactor = Compactor::for_model(
+        CompactionConfig {
+            keep_recent_tokens: 1,
+            ..loop_.compactor.config()
+        },
+        &loop_.model,
+    );
+    // The tool's input: a 240-char file (60 tokens by the local
     // estimate) the `read` returns verbatim.
-    std::fs::write(loop_.space_cwd.join("big.txt"), "x".repeat(1200)).unwrap();
-    loop_.handle_prompt(&text_prompt("go")).await;
+    std::fs::write(loop_.space_cwd.join("big.txt"), "x".repeat(240)).unwrap();
+    loop_.handle_prompt(&text_prompt(&"x".repeat(96))).await;
 
     let kinds = event_kinds(&mut events_rx);
     assert!(
@@ -290,14 +293,21 @@ async fn a_tool_batch_is_measured_before_the_next_compaction_check() {
         kinds.contains(&"agent_settled".to_string()),
         "the turn still settles, got {kinds:?}"
     );
-    // The batch is ALSO what the display saw: the frames recorded it
-    // (the prompt alone would have been a ~1-token bar).
-    let frame =
-        last_context_usage_frame(&updates).expect("a context_usage_update frame was emitted");
+    // The batch is ALSO what the display saw: at least one context frame
+    // records the pre-compaction measurement (the final frame is after the
+    // transcript was compacted and is therefore below the threshold).
+    let frames: Vec<Value> = updates
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .iter()
+        .filter(|u| u["sessionUpdate"] == "context_usage_update")
+        .cloned()
+        .collect();
     assert!(
-        frame["usedTokens"].as_u64().unwrap_or(0) > 100,
-        "the batch is above the threshold in the frame too, got {}",
-        frame["usedTokens"]
+        frames
+            .iter()
+            .any(|f| f["usedTokens"].as_u64().unwrap_or(0) > 100),
+        "the batch is above the threshold in a frame too, got {frames:?}"
     );
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -634,11 +644,10 @@ impl Provider for CancelAfterUsageProvider {
 /// The arithmetic: threshold 300 (`model_with_threshold`), prompt `"go"`
 /// = 1, the failed call reports `input 90 + output 50` = a 140 anchor over
 /// a 1-message transcript, so the watermark claims 2 messages. The NEXT
-/// prompt is 4000 chars = 1001. Left unreconciled the snapshot is the bare
-/// 140 — under the 300 threshold, so no compaction and the oversized
-/// context goes to the provider. Reconciled it is `90 + 1001 = 1091`
-/// (the discarded 50 of output is gone with the reply) and the SECOND
-/// turn's first threshold check is due.
+/// prompt is 848 chars = 213. Left unreconciled the snapshot is the bare
+/// 140 — under the 300 threshold, so no compaction. Reconciled it is
+/// `90 + 213 = 303`, which crosses the target and makes the SECOND
+/// turn's first threshold check due.
 #[tokio::test]
 async fn a_failed_turn_still_measures_the_next_prompt() {
     let (events_tx, mut events_rx) = mpsc::unbounded_channel();
@@ -649,9 +658,8 @@ async fn a_failed_turn_still_measures_the_next_prompt() {
     // Call 1 (turn 1): a usage report, then `Done(Error)` — with a
     // ONE-attempt budget the turn settles FAILED after that single call,
     // never pushing a reply. Call 2 (turn 2): the compaction SUMMARY (the
-    // window is 16 684 against the default 16 384 reserve, so the derived
-    // keep-recent budget is 0 and the due compaction is a REAL one — see
-    // `Compactor::keep_budget`). Call 3 (turn 2): an ordinary usage-less
+    // target leaves room for the mandatory retained message and summary,
+    // so the due compaction is a REAL one. Call 3 (turn 2): an ordinary usage-less
     // reply.
     let (provider, calls) = ScriptedProvider::new(vec![
         Some(vec![
@@ -697,17 +705,17 @@ async fn a_failed_turn_still_measures_the_next_prompt() {
         "a failed turn persists the prompt ONLY — no assistant reply"
     );
 
-    loop_.handle_prompt(&text_prompt(&"x".repeat(4000))).await;
+    loop_.handle_prompt(&text_prompt(&"x".repeat(848))).await;
 
     let kinds = event_kinds(&mut events_rx);
     assert!(
         kinds.contains(&"compaction_start".to_string()),
         "the SECOND turn must measure the prompt its predecessor's watermark \
-         swallowed — an abandoned reply must not make a 1091-token context look \
+         swallowed — an abandoned reply must not make a 303-token context look \
          like a 140-token one, got {kinds:?}"
     );
     let prompt_estimate = compact::estimate_context(&loop_.messages[1..2]);
-    assert_eq!(prompt_estimate, 1001, "the prompt alone is 1001 tokens");
+    assert_eq!(prompt_estimate, 213, "the prompt alone is 213 tokens");
     assert!(
         compact::is_compaction_summary(&loop_.messages[0]),
         "the due compaction SHRANK the transcript — the summary leads, and the prompt \

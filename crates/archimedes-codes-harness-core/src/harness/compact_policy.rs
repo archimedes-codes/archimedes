@@ -23,7 +23,7 @@
 //! `ModelCatalog` are unchanged.
 
 use crate::events::CompactionReason;
-use crate::harness::catalog::{CompactionConfig, Model};
+use crate::harness::catalog::{CompactionConfig, Model, DEFAULT_AUTO_COMPACT_HEADROOM_TOKENS};
 use crate::harness::compact::Compactor;
 use crate::harness::wire::WireApi;
 
@@ -76,33 +76,52 @@ pub fn auto_compact_threshold(
     u64::from(context_window).saturating_sub(u64::from(reserve))
 }
 
-/// The automatic threshold with an optional exact-token override. `None`
-/// preserves the original reserve-based calculation.
-pub fn auto_compact_threshold_with_override(
-    context_window: u32,
-    reserve_tokens: u32,
-    max_output_tokens: Option<u32>,
-    threshold_tokens: Option<u32>,
-) -> u64 {
-    threshold_tokens.map_or_else(
-        || auto_compact_threshold(context_window, reserve_tokens, max_output_tokens),
-        u64::from,
-    )
+/// The minimum post-compaction target, in tokens. A configured headroom that
+/// would leave less than this is clamped so the target stays viable: a target
+/// of 0 saturates the summary output cap to 0 and the mandatory-message check
+/// always skips, so automatic compaction would never make progress. 100 tokens
+/// still allows a positive output cap (target/4 = 25) and a positive input
+/// budget on any realistic window.
+pub const MIN_AUTO_COMPACT_TARGET_TOKENS: u32 = 100;
+
+/// Clamp a configured headroom so the post-compaction target
+/// (`context_window - headroom`) stays viable. A headroom that meets or
+/// exceeds the window saturates the target to 0, which cannot hold a summary
+/// plus retained tail; the clamp keeps at least `MIN_AUTO_COMPACT_TARGET_TOKENS`
+/// (or half the window for tiny windows, so the target is never the whole
+/// window and the trigger is never "always due").
+pub fn clamp_auto_compact_headroom(context_window: u32, headroom: u32) -> u32 {
+    let min_target = MIN_AUTO_COMPACT_TARGET_TOKENS
+        .min(context_window / 2)
+        .max(1);
+    let max_headroom = context_window.saturating_sub(min_target);
+    headroom.min(max_headroom)
 }
 
-/// Whether an exact-threshold compaction should use the custom summary policy.
+/// The absolute context size at which automatic compaction is due.
+/// `threshold_tokens` is tokens of HEADROOM remaining, not an absolute size.
+/// `None` selects the shared 32k default; equality at that headroom is due.
+/// The headroom is clamped so the target never saturates to 0 (see
+/// [`clamp_auto_compact_headroom`]).
+pub fn auto_compact_threshold_with_override(
+    context_window: u32,
+    threshold_tokens: Option<u32>,
+) -> u64 {
+    let headroom = threshold_tokens.unwrap_or(DEFAULT_AUTO_COMPACT_HEADROOM_TOKENS);
+    let effective = clamp_auto_compact_headroom(context_window, headroom);
+    u64::from(context_window).saturating_sub(u64::from(effective))
+}
+
+/// Whether an automatic threshold crossing should use the custom summary policy.
 ///
 /// A manually/forced `Threshold` trigger is not an automatic crossing: it keeps
-/// the original policy even when an override is configured. The automatic path
+/// the original policy even when a headroom is configured. The automatic path
 /// passes `automatic_threshold_crossed = true` only after `should_compact()`.
 pub fn should_use_custom_threshold_policy(
     reason: CompactionReason,
     automatic_threshold_crossed: bool,
-    threshold_tokens: Option<u32>,
 ) -> bool {
-    reason == CompactionReason::Threshold
-        && automatic_threshold_crossed
-        && threshold_tokens.is_some()
+    reason == CompactionReason::Threshold && automatic_threshold_crossed
 }
 
 impl Compactor {
@@ -116,11 +135,10 @@ impl Compactor {
 
     pub(crate) fn should_auto_compact(&self) -> bool {
         self.config().enabled
+            && self.context_tokens() > 0
             && self.context_tokens()
-                > auto_compact_threshold_with_override(
+                >= auto_compact_threshold_with_override(
                     self.context_window,
-                    self.config().reserve_tokens,
-                    self.max_output_tokens,
                     self.config().threshold_tokens,
                 )
     }
@@ -223,12 +241,12 @@ pub fn summary_output_policy(
     }
 }
 
-/// A bounded summary output cap for an exact-token automatic threshold.
-/// Automatic mode deliberately keeps [`summary_output_policy`] unchanged.
+/// A bounded summary output cap for an automatic threshold crossing.
+/// Ordinary automatic/manual/overflow modes keep [`summary_output_policy`].
 pub const CUSTOM_THRESHOLD_SUMMARY_OUTPUT_CAP: u32 = 8_192;
 
-/// Bound the summary output to a quarter of the trigger (and the model's
-/// advertised output/window), with a small positive cap for a tiny trigger.
+/// Bound the summary output to a quarter of the absolute target (and the model's
+/// advertised output/window), with a small positive cap for a tiny target.
 pub fn custom_threshold_output_cap(
     max_output_tokens: Option<u32>,
     context_window: u32,
@@ -712,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn compactor_for_model_does_not_compact_1m_window_at_256k() {
+    fn compactor_for_model_compacts_a_1m_window_at_32k_headroom() {
         let model = model_with(Some(65_536), 1_048_576, Some("openai-completions"), &[]);
         let mut c = Compactor::for_model(CompactionConfig::default(), &model);
 
@@ -730,14 +748,14 @@ mod tests {
 
         c.record_usage(
             &crate::harness::provider::Usage {
-                input_tokens: 1_015_000,
-                output_tokens: 900,
+                input_tokens: 1_016_576,
+                output_tokens: 0,
             },
             &[],
         );
         assert!(
             c.should_compact(),
-            "exceeding context_window - max_output/2 must compact"
+            "exactly 32k tokens of headroom must compact"
         );
     }
 

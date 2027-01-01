@@ -1,6 +1,6 @@
 use super::*;
 use crate::events::CompactionReason;
-use crate::harness::catalog::Model;
+use crate::harness::catalog::{CompactionConfig, Model};
 
 fn model_with(
     max_output_tokens: Option<u32>,
@@ -64,37 +64,166 @@ fn forced_threshold_compaction_does_not_opt_into_the_custom_policy() {
     assert!(!should_use_custom_threshold_policy(
         CompactionReason::Threshold,
         false,
-        Some(64_000),
     ));
     assert!(should_use_custom_threshold_policy(
         CompactionReason::Threshold,
         true,
-        Some(64_000),
     ));
     assert!(!should_use_custom_threshold_policy(
         CompactionReason::Manual,
         true,
-        Some(64_000),
-    ));
-    assert!(!should_use_custom_threshold_policy(
-        CompactionReason::Threshold,
-        false,
-        None,
     ));
 }
 
 #[test]
-fn auto_compact_threshold_supports_an_exact_token_override() {
+fn auto_compact_threshold_treats_the_setting_as_context_headroom() {
     assert_eq!(
-        auto_compact_threshold_with_override(512_000, 16_384, Some(512_000), Some(64_000)),
-        64_000
+        auto_compact_threshold_with_override(512_000, Some(64_000)),
+        448_000
     );
     assert_eq!(
-        auto_compact_threshold_with_override(128_000, 16_384, None, Some(96_000)),
-        96_000
+        auto_compact_threshold_with_override(128_000, Some(96_000)),
+        32_000
+    );
+    assert_eq!(auto_compact_threshold_with_override(512_000, None), 480_000);
+}
+
+#[test]
+fn compactor_compacts_at_exactly_the_configured_headroom() {
+    let model = model_with(Some(8_192), 128_000, None, &[]);
+    let mut compactor = Compactor::for_model(
+        CompactionConfig {
+            threshold_tokens: Some(32_000),
+            ..CompactionConfig::default()
+        },
+        &model,
+    );
+
+    compactor.record_usage(
+        &crate::harness::provider::Usage {
+            input_tokens: 96_000,
+            output_tokens: 0,
+        },
+        &[],
+    );
+    assert!(compactor.should_compact());
+
+    compactor.record_usage(
+        &crate::harness::provider::Usage {
+            input_tokens: 95_999,
+            output_tokens: 0,
+        },
+        &[],
+    );
+    assert!(!compactor.should_compact());
+}
+
+#[test]
+fn compactor_defaults_to_32k_tokens_of_headroom() {
+    let model = model_with(Some(8_192), 128_000, None, &[]);
+    let mut compactor = Compactor::for_model(CompactionConfig::default(), &model);
+    assert_eq!(compactor.config().threshold_tokens, Some(32_000));
+
+    compactor.record_usage(
+        &crate::harness::provider::Usage {
+            input_tokens: 96_000,
+            output_tokens: 0,
+        },
+        &[],
+    );
+    assert!(compactor.should_compact());
+
+    compactor.record_usage(
+        &crate::harness::provider::Usage {
+            input_tokens: 95_999,
+            output_tokens: 0,
+        },
+        &[],
+    );
+    assert!(!compactor.should_compact());
+}
+
+#[test]
+fn a_headroom_larger_than_the_window_clamps_the_target_to_a_viable_minimum() {
+    // A 1,000-token window with a 32,000-token headroom would saturate the
+    // target to 0. The clamp keeps the target at MIN_AUTO_COMPACT_TARGET_TOKENS
+    // (100), so the trigger is context >= 100.
+    let model = model_with(Some(8_192), 1_000, None, &[]);
+    let mut compactor = Compactor::for_model(
+        CompactionConfig {
+            threshold_tokens: Some(32_000),
+            ..CompactionConfig::default()
+        },
+        &model,
+    );
+
+    assert_eq!(compactor.context_tokens(), 0);
+    assert!(!compactor.should_compact());
+
+    compactor.record_usage(
+        &crate::harness::provider::Usage {
+            input_tokens: 1,
+            output_tokens: 0,
+        },
+        &[],
+    );
+    assert_eq!(compactor.context_tokens(), 1);
+    assert!(!compactor.should_compact(), "1 < 100 (the clamped target)");
+
+    compactor.record_usage(
+        &crate::harness::provider::Usage {
+            input_tokens: 100,
+            output_tokens: 0,
+        },
+        &[],
+    );
+    assert_eq!(compactor.context_tokens(), 100);
+    assert!(
+        compactor.should_compact(),
+        "100 >= 100 (the clamped target)"
+    );
+}
+
+#[test]
+fn a_null_threshold_means_the_default_headroom_not_no_compaction() {
+    assert_eq!(auto_compact_threshold_with_override(128_000, None), 96_000);
+}
+
+#[test]
+fn clamp_auto_compact_headroom_keeps_the_target_viable() {
+    use crate::harness::compact_policy::{
+        clamp_auto_compact_headroom, MIN_AUTO_COMPACT_TARGET_TOKENS,
+    };
+
+    // Large window: headroom within bounds is untouched.
+    assert_eq!(clamp_auto_compact_headroom(128_000, 32_000), 32_000);
+    // Large window: headroom at the boundary is untouched.
+    assert_eq!(clamp_auto_compact_headroom(128_000, 127_900), 127_900);
+    // Large window: headroom above the boundary is clamped to leave
+    // MIN_AUTO_COMPACT_TARGET_TOKENS (100).
+    assert_eq!(clamp_auto_compact_headroom(128_000, 128_000), 127_900);
+    assert_eq!(clamp_auto_compact_headroom(128_000, 999_999), 127_900);
+
+    // Small window (1,000 > 2 * 100): the minimum target is MIN_TARGET
+    // (100), so the maximum headroom is 900.
+    assert_eq!(clamp_auto_compact_headroom(1_000, 32_000), 900);
+    assert_eq!(clamp_auto_compact_headroom(1_000, 900), 900);
+    assert_eq!(clamp_auto_compact_headroom(1_000, 899), 899);
+
+    // Degenerate window (50 tokens): minimum target is half (25).
+    assert_eq!(clamp_auto_compact_headroom(50, 50), 25);
+    assert_eq!(clamp_auto_compact_headroom(50, 25), 25);
+
+    // The minimum target constant.
+    assert_eq!(MIN_AUTO_COMPACT_TARGET_TOKENS, 100);
+    assert_eq!(
+        clamp_auto_compact_headroom(512_000, 511_900),
+        511_900,
+        "a 100-token target on a 512k window is viable, no clamping"
     );
     assert_eq!(
-        auto_compact_threshold_with_override(512_000, 16_384, Some(512_000), None),
-        256_000
+        clamp_auto_compact_headroom(512_000, 511_901),
+        511_900,
+        "one token more is clamped to leave exactly 100"
     );
 }

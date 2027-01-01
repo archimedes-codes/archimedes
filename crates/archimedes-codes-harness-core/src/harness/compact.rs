@@ -61,7 +61,7 @@ impl Compactor {
     }
 
     pub fn set_threshold_tokens(&mut self, threshold_tokens: Option<u32>) {
-        self.config.threshold_tokens = threshold_tokens;
+        self.config.threshold_tokens = normalize_auto_compact_threshold(threshold_tokens);
     }
 
     /// The tracked context size (tokens).
@@ -352,9 +352,11 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 use tokio_util::sync::CancellationToken;
 
-use crate::harness::catalog::Model;
+use crate::harness::catalog::{
+    normalize_auto_compact_threshold, Model, DEFAULT_AUTO_COMPACT_HEADROOM_TOKENS,
+};
 use crate::harness::compact_policy::{
-    custom_threshold_retention_budget, custom_threshold_summary_input_budget,
+    clamp_auto_compact_headroom, custom_threshold_retention_budget,
     custom_threshold_summary_policy, summary_output_policy, SummaryOutputPolicy,
 };
 use crate::harness::provider::{
@@ -451,11 +453,7 @@ pub async fn run_compaction_for_reason(
     reason: CompactionReason,
     automatic_threshold_crossed: bool,
 ) -> CompactionOutcome {
-    if should_use_custom_threshold_policy(
-        reason,
-        automatic_threshold_crossed,
-        ctx.compactor.config().threshold_tokens,
-    ) {
+    if should_use_custom_threshold_policy(reason, automatic_threshold_crossed) {
         run_threshold_compaction(ctx, messages, turn).await
     } else {
         run_compaction(ctx, messages, turn).await
@@ -486,31 +484,38 @@ pub async fn run_compaction(
     .await
 }
 
-/// Exact-token automatic compaction. Unlike the Automatic/manual/overflow
-/// path, this uses a bounded summary output and a retained tail that fits
-/// below the custom trigger, so a full-window output advertisement cannot
-/// leave the summary with no input budget.
+/// Automatic compaction. Unlike the manual/overflow path, this uses a bounded
+/// summary output and a retained tail that fits below the configured headroom
+/// target, so a full-window output advertisement cannot leave the summary with
+/// no input budget.
 pub async fn run_threshold_compaction(
     ctx: &mut CompactionCtx<'_>,
     messages: &mut Vec<ChatMessage>,
     turn: &CancellationToken,
 ) -> CompactionOutcome {
     let config = ctx.compactor.config();
-    let Some(threshold) = config.threshold_tokens else {
-        return run_compaction(ctx, messages, turn).await;
-    };
-    let policy = custom_threshold_summary_policy(ctx.model, threshold);
+    let headroom = config
+        .threshold_tokens
+        .unwrap_or(DEFAULT_AUTO_COMPACT_HEADROOM_TOKENS);
+    // Clamp the headroom so the target never saturates to 0: a headroom that
+    // meets or exceeds the window would make the output cap 0 and the
+    // mandatory-message check always skip, so compaction would never run.
+    let effective_headroom = clamp_auto_compact_headroom(ctx.model.context_window, headroom);
+    let target = ctx.model.context_window.saturating_sub(effective_headroom);
+    let policy = custom_threshold_summary_policy(ctx.model, target);
     let output = policy.wire_max_tokens.unwrap_or(0);
-    let budget = custom_threshold_summary_input_budget(threshold, config.reserve_tokens, output)
-        .min(
-            ctx.model
-                .context_window
-                .saturating_sub(output)
-                .saturating_sub(config.reserve_tokens.min(4_096)),
-        );
+    // The summary INPUT budget uses the model's available window (window -
+    // output - reserve), not the post-compaction target: history that fits in
+    // the window is summarized, and the target only bounds the retained tail
+    // and the final compacted size.
+    let budget = ctx
+        .model
+        .context_window
+        .saturating_sub(output)
+        .saturating_sub(config.reserve_tokens.min(4_096));
     let keep_recent_tokens = custom_threshold_retention_budget(
         ctx.keep_recent_tokens,
-        threshold,
+        target,
         config.reserve_tokens,
         output,
     );
@@ -522,14 +527,14 @@ pub async fn run_threshold_compaction(
         let (_, recent) = split_for_compaction(compactable, keep_recent_tokens);
         // The summary always carries at least the prefix and a newline. If
         // that unavoidable message plus the retained tail cannot fit below
-        // the exact trigger, rewriting the transcript would immediately make
+        // the target, rewriting the transcript would immediately make
         // compaction due again; leave it unchanged instead.
         let minimum_summary_tokens = ((SUMMARY_PREFIX.len() + 1) / 4 + 1) as u64;
         let prompt_tokens = system_head.map(estimate_message_tokens).unwrap_or(0) as u64;
         let minimum_after_compaction = estimate_context(&recent)
             .saturating_add(prompt_tokens)
             .saturating_add(minimum_summary_tokens);
-        if minimum_after_compaction >= u64::from(threshold) {
+        if minimum_after_compaction >= u64::from(target) {
             return CompactionOutcome::Skipped;
         }
     }
@@ -540,7 +545,7 @@ pub async fn run_threshold_compaction(
         policy,
         budget,
         keep_recent_tokens,
-        Some(threshold),
+        Some(target),
     )
     .await
 }
@@ -987,6 +992,15 @@ mod tests {
         )
     }
 
+    #[test]
+    fn setting_a_null_threshold_stores_the_32k_default() {
+        let model = fake_model("m1");
+        let mut compactor = Compactor::new(CompactionConfig::default(), model.context_window);
+        compactor.set_threshold_tokens(Some(64_000));
+        compactor.set_threshold_tokens(None);
+        assert_eq!(compactor.config().threshold_tokens, Some(32_000));
+    }
+
     /// The summary system prompt, byte for byte (`/compact <args>` APPENDS a
     /// line to it — the base text must never move).
     const SUMMARY_SYSTEM: &str = super::super::compact_policy::SUMMARY_SYSTEM_BASE;
@@ -1129,7 +1143,7 @@ mod tests {
                 enabled: true,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
-                threshold_tokens: None,
+                threshold_tokens: Some(100),
             },
             1000,
         );
@@ -1162,7 +1176,7 @@ mod tests {
                 enabled: true,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
-                threshold_tokens: None,
+                threshold_tokens: Some(100),
             },
             1000,
         );
@@ -1209,7 +1223,7 @@ mod tests {
                 enabled: false,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
-                threshold_tokens: None,
+                threshold_tokens: Some(100),
             },
             1000,
         );
@@ -1224,16 +1238,17 @@ mod tests {
     }
 
     #[test]
-    fn a_window_below_the_reserve_saturates_the_threshold() {
-        // `saturating_sub` (no underflow): a 50-token window with a
-        // 100-token reserve is a threshold of 0 — any positive usage
-        // trips it (the arithmetic must not wrap).
+    fn a_window_smaller_than_the_headroom_clamps_the_target_to_a_viable_minimum() {
+        // A 50-token window with a 50-token headroom would saturate the
+        // target to 0 (any positive usage trips it, but the output cap is 0
+        // and compaction always skips). The clamp keeps the target at half
+        // the window (25 tokens), so the trigger is context >= 25.
         let mut c = Compactor::new(
             CompactionConfig {
                 enabled: true,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
-                threshold_tokens: None,
+                threshold_tokens: Some(50),
             },
             50,
         );
@@ -1244,9 +1259,16 @@ mod tests {
             },
             &[],
         );
-        assert!(c.should_compact(), "20 > 0 (the saturated threshold)");
+        assert!(!c.should_compact(), "20 < 25 (the clamped target)");
+        c.record_usage(
+            &Usage {
+                input_tokens: 20,
+                output_tokens: 10,
+            },
+            &[],
+        );
+        assert!(c.should_compact(), "30 >= 25 (the clamped target)");
     }
-
     /// pi's `estimateContextTokens`: the anchor (the last reported usage)
     /// plus the estimate of the messages AFTER it. A call that reports NO
     /// usage must never drop the metric below the anchor — the anchor only
@@ -1265,7 +1287,7 @@ mod tests {
                 enabled: true,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
-                threshold_tokens: None,
+                threshold_tokens: Some(100),
             },
             1000,
         );
@@ -1335,7 +1357,7 @@ mod tests {
                 enabled: true,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
-                threshold_tokens: None,
+                threshold_tokens: Some(100),
             },
             1000,
         );
@@ -1395,7 +1417,7 @@ mod tests {
                 enabled: true,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
-                threshold_tokens: None,
+                threshold_tokens: Some(100),
             },
             1000,
         );
@@ -1443,7 +1465,7 @@ mod tests {
                 enabled: true,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
-                threshold_tokens: None,
+                threshold_tokens: Some(100),
             },
             1000,
         );
@@ -1472,7 +1494,7 @@ mod tests {
                 enabled: true,
                 reserve_tokens: 100,
                 keep_recent_tokens: 10,
-                threshold_tokens: None,
+                threshold_tokens: Some(100),
             },
             1000,
         );

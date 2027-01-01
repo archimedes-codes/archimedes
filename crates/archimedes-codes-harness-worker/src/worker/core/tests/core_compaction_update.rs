@@ -19,7 +19,7 @@ async fn compaction_update_before_start_is_carried_into_the_start_envelope() {
     })
     .await;
     core.handle(Inbound::CompactionUpdate {
-        threshold_tokens: Some(32_000),
+        threshold_tokens: None,
     })
     .await;
     let mut env = test_env(StartMode::Fresh, None, None);

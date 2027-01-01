@@ -7,8 +7,11 @@ use tokio_util::sync::CancellationToken;
 
 impl AgentLoop {
     /// Patch only the automatic threshold, preserving the running compaction
-    /// policy and the provider usage anchor. `None` restores Automatic.
+    /// policy and the provider usage anchor. `None` restores the 32k default.
     pub fn apply_compaction_threshold_update(&mut self, threshold_tokens: Option<u32>) {
+        let threshold_tokens = Some(threshold_tokens.unwrap_or(
+            archimedes_codes_harness_core::catalog::DEFAULT_AUTO_COMPACT_HEADROOM_TOKENS,
+        ));
         self.catalog.compaction.threshold_tokens = threshold_tokens;
         self.compactor.set_threshold_tokens(threshold_tokens);
     }
@@ -129,8 +132,8 @@ pub enum ControlCmd {
         enabled_tools: Option<Vec<String>>,
         system_prompt: Option<String>,
     },
-    /// Update only the automatic compaction threshold; `None` restores
-    /// Automatic without resetting the other compaction settings.
+    /// Update only the automatic compaction threshold; `None` selects the
+    /// 32k default without resetting the other compaction settings.
     CompactionUpdate { threshold_tokens: Option<u32> },
 }
 

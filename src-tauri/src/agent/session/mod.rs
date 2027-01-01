@@ -573,7 +573,9 @@ impl EffectiveCatalog {
         )
         .await;
         let mut catalog = merge_catalog(&self.base, &user_models, &shadowed);
-        catalog.compaction.threshold_tokens = settings.auto_compact_threshold_tokens;
+        catalog
+            .compaction
+            .set_threshold(settings.auto_compact_threshold_tokens);
         catalog
     }
 }

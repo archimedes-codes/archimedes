@@ -16,8 +16,9 @@ use serde::Deserialize;
 use crate::harness::wire::WireApi;
 
 pub use crate::catalog::{
-    CompactionConfig, DiscoveredMeta, Model, ModelCatalog, ProviderDiscovery,
-    DEFAULT_CONTEXT_WINDOW,
+    default_auto_compact_threshold, deserialize_auto_compact_threshold,
+    normalize_auto_compact_threshold, CompactionConfig, DiscoveredMeta, Model, ModelCatalog,
+    ProviderDiscovery, DEFAULT_AUTO_COMPACT_HEADROOM_TOKENS, DEFAULT_CONTEXT_WINDOW,
 };
 
 pub use crate::catalog::merge_catalog;
@@ -1044,6 +1045,30 @@ mod tests {
         assert!(c.enabled);
         assert_eq!(c.reserve_tokens, 16384);
         assert_eq!(c.keep_recent_tokens, 20000);
+        assert_eq!(c.threshold_tokens, Some(32_000));
+    }
+
+    #[test]
+    fn compaction_config_normalizes_missing_and_null_thresholds_to_32k() {
+        let missing: CompactionConfig = serde_json::from_str(
+            r#"{"enabled":true,"reserve_tokens":16384,"keep_recent_tokens":20000}"#,
+        )
+        .unwrap();
+        assert_eq!(missing.threshold_tokens, Some(32_000));
+
+        let explicit_null: CompactionConfig = serde_json::from_str(
+            r#"{"enabled":true,"reserve_tokens":16384,"keep_recent_tokens":20000,"thresholdTokens":null}"#,
+        )
+        .unwrap();
+        assert_eq!(explicit_null.threshold_tokens, Some(32_000));
+    }
+
+    #[test]
+    fn compaction_config_set_threshold_normalizes_none_to_32k() {
+        let mut config = CompactionConfig::default();
+        config.set_threshold(Some(64_000));
+        config.set_threshold(None);
+        assert_eq!(config.threshold_tokens, Some(32_000));
     }
 
     // ── live `/v1/models` discovery (the endpoint "supplies everything") ──

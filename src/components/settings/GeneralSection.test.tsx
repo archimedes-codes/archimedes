@@ -67,7 +67,7 @@ describe("GeneralSection — focused on session naming and onboarding", () => {
     expect(input.value).toBe("64000");
     fireEvent.change(input, { target: { value: "" } });
     fireEvent.blur(input);
-    expect(onSave).toHaveBeenCalledWith({ autoCompactThresholdTokens: null });
+    expect(onSave).toHaveBeenCalledWith({ autoCompactThresholdTokens: 32000 });
   });
 
   it("calls onRunOnboarding when clicking Run onboarding", () => {

@@ -1872,9 +1872,9 @@ export interface AppSettings {
    */
   startAtLogin: boolean;
   /**
-   * Exact token count at which automatic compaction starts. `null` or an absent
-   * key means Automatic (the existing reserve-based calculation). OPTIONAL so
-   * pre-feature settings documents and hand-written fixtures stay valid.
+   * Tokens remaining before the context window is full when automatic compaction
+   * starts. `null` or an absent key means the 32,000-token default. OPTIONAL for
+   * compatibility with older settings documents and hand-written fixtures.
    */
   autoCompactThresholdTokens?: number | null;
   /** Configured external ACP harnesses (e.g. Antigravity via `agy acp`). */
