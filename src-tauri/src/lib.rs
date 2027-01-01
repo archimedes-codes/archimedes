@@ -556,6 +556,7 @@ pub fn run() {
             // plugin permissions only and never enumerates `#[tauri::command]`s).
             commands::settings::get_provider_budget,
             commands::acp::get_external_harness_usage,
+            commands::acp::prepare_codex,
             commands::settings::save_settings,
             commands::settings::list_models,
             commands::settings::list_tools,

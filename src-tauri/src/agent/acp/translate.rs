@@ -87,6 +87,39 @@ impl AcpTurnAccumulator {
         let kind = obj.get("sessionUpdate").and_then(Value::as_str)?;
 
         match kind {
+            "usage_update" => {
+                let used = obj.get("used")?.as_u64()?;
+                let size = obj.get("size")?.as_u64().filter(|size| *size > 0)?;
+                Some(TranslatedUpdate {
+                    ui_payload: json!({"sessionId": archimedes_session_id, "update": {
+                        "sessionUpdate": "context_usage_update", "usedTokens": used, "windowTokens": size
+                    }}),
+                    db_row: None,
+                })
+            }
+            "plan" => {
+                // ACP sends replacement snapshots. Keep one completed board operation
+                // per turn, even when some of its individual steps remain open.
+                let steps = obj.get("entries")?.as_array()?;
+                let id = format!("acp:{}:t{}:plan", self.incarnation, self.turn_seq);
+                let update = if self.tool_calls.contains_key(&id) {
+                    "tool_call_update"
+                } else {
+                    "tool_call"
+                };
+                self.translate_update(
+                    archimedes_session_id,
+                    &json!({
+                        "sessionUpdate": update, "toolCallId": id, "title": "manage_todo_list",
+                        "status": "completed", "rawInput": {"steps": steps},
+                        "rawOutput": {"content": steps.iter().filter_map(|step| {
+                            let text = step.get("content")?.as_str()?;
+                            let status = step.get("status")?.as_str().unwrap_or("pending");
+                            Some(json!({"type":"text","text": format!("{status}: {text}")}))
+                        }).collect::<Vec<_>>()}
+                    }),
+                )
+            }
             "agent_message_chunk" => {
                 // Closing any open thought block when visible text begins.
                 self.active_thought_id = None;
@@ -624,5 +657,33 @@ mod tests {
         assert_eq!(map_stop_reason("cancelled"), StopReason::Cancelled);
         assert_eq!(map_stop_reason("refusal"), StopReason::Refusal);
         assert_eq!(map_stop_reason("unknown_err"), StopReason::Error);
+    }
+
+    #[test]
+    fn codex_context_and_plan_reach_the_transcript() {
+        let mut acc = AcpTurnAccumulator::default();
+        let usage = acc
+            .translate_update(
+                "s",
+                &json!({"sessionUpdate":"usage_update","used":42,"size":100}),
+            )
+            .unwrap();
+        assert_eq!(
+            usage.ui_payload["update"],
+            json!({"sessionUpdate":"context_usage_update","usedTokens":42,"windowTokens":100})
+        );
+        let plan =
+            json!({"sessionUpdate":"plan","entries":[{"content":"Check","status":"in_progress"}]});
+        let first = acc.translate_update("s", &plan).unwrap();
+        let second = acc.translate_update("s", &plan).unwrap();
+        assert_eq!(first.ui_payload["update"]["title"], "manage_todo_list");
+        assert_eq!(
+            second.ui_payload["update"]["sessionUpdate"],
+            "tool_call_update"
+        );
+        assert_eq!(
+            first.db_row.unwrap().message_key,
+            second.db_row.unwrap().message_key
+        );
     }
 }

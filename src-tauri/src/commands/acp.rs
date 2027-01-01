@@ -32,3 +32,14 @@ pub async fn get_external_harness_usage(
         }
     }
 }
+
+/// Explicit, local-only setup. The renderer cannot supply a URL or executable.
+#[tauri::command]
+pub async fn prepare_codex(
+    progress: tauri::ipc::Channel<String>,
+) -> Result<crate::config::ExternalHarnessConfig, String> {
+    crate::agent::acp::managed_codex::prepare(|stage| {
+        let _ = progress.send(stage.to_owned());
+    })
+    .await
+}

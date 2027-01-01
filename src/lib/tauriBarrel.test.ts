@@ -472,6 +472,7 @@ const TAURI_PUBLIC_API = [
   // the flag `move_task` enforces. Returns a primitive `boolean`, so no type name.
   "getBoardStrict",
   "getExternalHarnessUsage",
+  "prepareCodex",
   "getProviderBudget",
   // (ADR 0121, Task 5) The desktop-owned Search-provider key's STATE read — a RUNTIME
   // wrapper, so it is here AND in `TAURI_RUNTIME_API`. The one TYPE name it answers
@@ -948,6 +949,7 @@ const TAURI_RUNTIME_API = [
   "getBoard",
   "getBoardStrict",
   "getExternalHarnessUsage",
+  "prepareCodex",
   // (ADR 0121, Task 5) The desktop-owned Search-provider key STATE read — a RUNTIME
   // value, so it enters BOTH lists in the same commit as its `generate_handler!` entry
   // and its `src/lib/tauri.ts` re-export line. The one TYPE name it answers with,
@@ -1945,7 +1947,8 @@ describe("the scanner actually reads the tree", () => {
     // both tested over the barrel with `vi.importActual`).
     // And 125 -> 126 for `useReceivedSessionRecovery.test.ts`, which mocks the
     // barrel to drive the received-session recovery event.
-    expect(mockers).toHaveLength(126);
+    // ExternalHarnessesPanel exercises managed Codex setup through the barrel.
+    expect(mockers).toHaveLength(127);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
