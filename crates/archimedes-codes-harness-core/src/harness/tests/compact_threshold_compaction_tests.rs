@@ -275,3 +275,124 @@ async fn a_custom_threshold_caps_an_oversized_retained_tail_and_compacts() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(requests.lock().unwrap()[0].options.max_tokens, Some(8_192));
 }
+
+/// Greptile P1: a model whose window is at or below the default headroom
+/// (32k) must still auto-compact. The headroom is clamped so the target
+/// never saturates to 0 (which would make the output cap 0 and the
+/// mandatory-message check always skip).
+#[tokio::test]
+async fn a_small_model_with_default_headroom_still_compacts() {
+    // 32,000-token window with the default 32,000-token headroom: the raw
+    // target would be 0. The clamp keeps it at MIN_AUTO_COMPACT_TARGET_TOKENS
+    // (100), so the trigger is context >= 100.
+    let model = model_with(Some(8_192), 32_000, Some("openai-completions"), &[]);
+    let calls = Arc::new(AtomicU32::new(0));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let provider = RequestRecordingProvider {
+        calls: calls.clone(),
+        requests: requests.clone(),
+    };
+    let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
+    let mut compactor = Compactor::for_model(CompactionConfig::default(), &model);
+    // The default headroom is 32k, which meets the 32k window.
+    assert_eq!(compactor.config().threshold_tokens, Some(32_000));
+
+    // Four small messages (~51 tokens each, ~204 total). The retained tail
+    // (last message, ~51 tokens) fits below the clamped 100-token target,
+    // so the early "mandatory tail cannot fit" skip does not trigger.
+    let mut messages: Vec<ChatMessage> = (0..4)
+        .map(|i| message(&format!("{}{}", "x".repeat(200), i)))
+        .collect();
+    compactor.reestimate(&messages);
+    assert!(
+        compactor.should_compact(),
+        "~204 tokens on a 32k window with a clamped 100 target must be due"
+    );
+
+    let mut ctx = CompactionCtx {
+        session_id: "s1",
+        model: &model,
+        provider: &provider,
+        store: &store,
+        keep_recent_tokens: compactor.keep_budget(),
+        instructions: None,
+        compactor: &mut compactor,
+    };
+    let outcome =
+        run_threshold_compaction(&mut ctx, &mut messages, &CancellationToken::new()).await;
+
+    assert!(
+        matches!(outcome, CompactionOutcome::Compacted { .. }),
+        "a small model with default headroom must compact, not skip"
+    );
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "the summary request was sent"
+    );
+    assert!(
+        compactor.context_tokens() < 32_000,
+        "the compacted transcript must shrink below the window"
+    );
+}
+
+/// Greptile P1: the summary INPUT budget uses the model's available window
+/// (window - output - reserve), not the post-compaction target. History that
+/// fits in the window is summarized; the target only bounds the retained
+/// tail and the final compacted size.
+#[tokio::test]
+async fn the_summary_input_budget_uses_the_full_window_not_the_target() {
+    // 128k window, 8,192 output, 40k headroom -> target = 88,000.
+    // The old budget was capped at ~75,712 (target-based: 88,000 - 8,192 -
+    // 4,096); the new budget is 128,000 - 8,192 - 4,096 = 115,712
+    // (window-based).
+    let model = model_with(Some(8_192), 128_000, Some("openai-completions"), &[]);
+    let calls = Arc::new(AtomicU32::new(0));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let provider = RequestRecordingProvider {
+        calls: calls.clone(),
+        requests: requests.clone(),
+    };
+    let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
+    let mut compactor = Compactor::for_model(
+        CompactionConfig {
+            threshold_tokens: Some(40_000),
+            ..CompactionConfig::default()
+        },
+        &model,
+    );
+
+    // One large "older" message (~90k tokens) and one "recent" message.
+    // The older message fits in the window-based budget (115,712) but NOT in
+    // the old target-based budget (~75,712).
+    let mut messages = vec![
+        message(&"o".repeat(360_000)), // ~90,000 tokens
+        message(&"r".repeat(4_000)),   // ~1,000 tokens (retained tail)
+    ];
+    compactor.reestimate(&messages);
+    // ~91,000 tokens >= target 88,000 → due.
+    assert!(compactor.should_compact());
+
+    let mut ctx = CompactionCtx {
+        session_id: "s1",
+        model: &model,
+        provider: &provider,
+        store: &store,
+        keep_recent_tokens: 1, // keep only the last message as the retained tail
+        instructions: None,
+        compactor: &mut compactor,
+    };
+    let outcome =
+        run_threshold_compaction(&mut ctx, &mut messages, &CancellationToken::new()).await;
+
+    assert!(
+        matches!(outcome, CompactionOutcome::Compacted { .. }),
+        "the large older message must be summarized, not dropped"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    // The output cap is bounded by target/4 = 88,000/4 = 22,000, capped at
+    // the model's advertised 8,192.
+    assert_eq!(requests[0].options.max_tokens, Some(8_192));
+}

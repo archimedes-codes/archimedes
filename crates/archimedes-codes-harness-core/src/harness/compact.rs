@@ -356,7 +356,7 @@ use crate::harness::catalog::{
     normalize_auto_compact_threshold, Model, DEFAULT_AUTO_COMPACT_HEADROOM_TOKENS,
 };
 use crate::harness::compact_policy::{
-    custom_threshold_retention_budget, custom_threshold_summary_input_budget,
+    clamp_auto_compact_headroom, custom_threshold_retention_budget,
     custom_threshold_summary_policy, summary_output_policy, SummaryOutputPolicy,
 };
 use crate::harness::provider::{
@@ -497,15 +497,22 @@ pub async fn run_threshold_compaction(
     let headroom = config
         .threshold_tokens
         .unwrap_or(DEFAULT_AUTO_COMPACT_HEADROOM_TOKENS);
-    let target = ctx.model.context_window.saturating_sub(headroom);
+    // Clamp the headroom so the target never saturates to 0: a headroom that
+    // meets or exceeds the window would make the output cap 0 and the
+    // mandatory-message check always skip, so compaction would never run.
+    let effective_headroom = clamp_auto_compact_headroom(ctx.model.context_window, headroom);
+    let target = ctx.model.context_window.saturating_sub(effective_headroom);
     let policy = custom_threshold_summary_policy(ctx.model, target);
     let output = policy.wire_max_tokens.unwrap_or(0);
-    let budget = custom_threshold_summary_input_budget(target, config.reserve_tokens, output).min(
-        ctx.model
-            .context_window
-            .saturating_sub(output)
-            .saturating_sub(config.reserve_tokens.min(4_096)),
-    );
+    // The summary INPUT budget uses the model's available window (window -
+    // output - reserve), not the post-compaction target: history that fits in
+    // the window is summarized, and the target only bounds the retained tail
+    // and the final compacted size.
+    let budget = ctx
+        .model
+        .context_window
+        .saturating_sub(output)
+        .saturating_sub(config.reserve_tokens.min(4_096));
     let keep_recent_tokens = custom_threshold_retention_budget(
         ctx.keep_recent_tokens,
         target,
@@ -1231,10 +1238,11 @@ mod tests {
     }
 
     #[test]
-    fn a_window_below_the_reserve_saturates_the_threshold() {
-        // `saturating_sub` (no underflow): a 50-token window with a
-        // 100-token reserve is a threshold of 0 — any positive usage
-        // trips it (the arithmetic must not wrap).
+    fn a_window_smaller_than_the_headroom_clamps_the_target_to_a_viable_minimum() {
+        // A 50-token window with a 50-token headroom would saturate the
+        // target to 0 (any positive usage trips it, but the output cap is 0
+        // and compaction always skips). The clamp keeps the target at half
+        // the window (25 tokens), so the trigger is context >= 25.
         let mut c = Compactor::new(
             CompactionConfig {
                 enabled: true,
@@ -1251,9 +1259,16 @@ mod tests {
             },
             &[],
         );
-        assert!(c.should_compact(), "20 > 0 (the saturated threshold)");
+        assert!(!c.should_compact(), "20 < 25 (the clamped target)");
+        c.record_usage(
+            &Usage {
+                input_tokens: 20,
+                output_tokens: 10,
+            },
+            &[],
+        );
+        assert!(c.should_compact(), "30 >= 25 (the clamped target)");
     }
-
     /// pi's `estimateContextTokens`: the anchor (the last reported usage)
     /// plus the estimate of the messages AFTER it. A call that reports NO
     /// usage must never drop the metric below the anchor — the anchor only

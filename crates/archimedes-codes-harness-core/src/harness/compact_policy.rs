@@ -76,15 +76,40 @@ pub fn auto_compact_threshold(
     u64::from(context_window).saturating_sub(u64::from(reserve))
 }
 
+/// The minimum post-compaction target, in tokens. A configured headroom that
+/// would leave less than this is clamped so the target stays viable: a target
+/// of 0 saturates the summary output cap to 0 and the mandatory-message check
+/// always skips, so automatic compaction would never make progress. 100 tokens
+/// still allows a positive output cap (target/4 = 25) and a positive input
+/// budget on any realistic window.
+pub const MIN_AUTO_COMPACT_TARGET_TOKENS: u32 = 100;
+
+/// Clamp a configured headroom so the post-compaction target
+/// (`context_window - headroom`) stays viable. A headroom that meets or
+/// exceeds the window saturates the target to 0, which cannot hold a summary
+/// plus retained tail; the clamp keeps at least `MIN_AUTO_COMPACT_TARGET_TOKENS`
+/// (or half the window for tiny windows, so the target is never the whole
+/// window and the trigger is never "always due").
+pub fn clamp_auto_compact_headroom(context_window: u32, headroom: u32) -> u32 {
+    let min_target = MIN_AUTO_COMPACT_TARGET_TOKENS
+        .min(context_window / 2)
+        .max(1);
+    let max_headroom = context_window.saturating_sub(min_target);
+    headroom.min(max_headroom)
+}
+
 /// The absolute context size at which automatic compaction is due.
 /// `threshold_tokens` is tokens of HEADROOM remaining, not an absolute size.
 /// `None` selects the shared 32k default; equality at that headroom is due.
+/// The headroom is clamped so the target never saturates to 0 (see
+/// [`clamp_auto_compact_headroom`]).
 pub fn auto_compact_threshold_with_override(
     context_window: u32,
     threshold_tokens: Option<u32>,
 ) -> u64 {
     let headroom = threshold_tokens.unwrap_or(DEFAULT_AUTO_COMPACT_HEADROOM_TOKENS);
-    u64::from(context_window).saturating_sub(u64::from(headroom))
+    let effective = clamp_auto_compact_headroom(context_window, headroom);
+    u64::from(context_window).saturating_sub(u64::from(effective))
 }
 
 /// Whether an automatic threshold crossing should use the custom summary policy.
