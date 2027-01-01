@@ -98,7 +98,7 @@ Archimedes is model- and gateway-agnostic. Bring your own API keys, corporate ga
 | **Skills, Agents & Workflow Packs** | Install, update, and remove skill/agent/workflow repositories straight from Git URLs in **Settings → Skills** and **Settings → Agents** — onboarding offers the [Archimedes starter kit](https://github.com/archimedes-codes/workflows), whose managed kit can include skills, agents, and workflow documents |
 | **MCP Servers** | Connect local stdio or remote HTTP Model Context Protocol servers in **Settings → MCP** — config is also read from `~/.pi/agent/mcp.json` and `<project>/.pi/mcp.json`, project winning |
 | **Web Search & Fetch** | Built-in keyless web search (DuckDuckGo) plus Brave, Tavily, Perplexity, SearXNG and Keenable in **Settings → Web search** |
-| **External Harnesses** | Prefer an outside agent? Add any ACP-speaking CLI (an `agy acp` preset ships ready) in **Settings → Models** — its models join the same picker and its permission requests land in the same UI |
+| **External Harnesses** | Prefer an outside agent? Add any ACP-speaking CLI (presets for `agy acp` and `codex-acp`) in **Settings → Models** — its models join the same picker and its permission requests land in the same UI |
 
 ---
 
@@ -476,6 +476,15 @@ Start-Process Archimedes
 </details>
 
 ---
+
+## Codex via ACP
+
+Install both CLIs with `npm install -g @openai/codex @agentclientprotocol/codex-acp`.
+Run `codex login` and check that `codex --version` and `codex-acp --version` work
+on the desktop app’s PATH. In **Settings → Models**, open **Add connection** if you already have connections, then
+select **Add Codex (codex-acp)**. Pick a `codex-acp/<model>` in the session.
+The adapter launches Codex itself. Leave Arguments empty. If no models appear,
+check the login and PATH, then refresh Codex models. Auto-approval starts off.
 
 ## Releasing
 

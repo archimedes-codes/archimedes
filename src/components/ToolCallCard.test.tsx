@@ -1113,3 +1113,15 @@ describe("the transcript names the Search engine that answered", () => {
     expect(within(header).getByText("brave")).toBeTruthy();
   });
 });
+
+it("expands every file in a single Codex patch", async () => {
+  const { applySessionUpdate } = await import("../lib/transcript/reducer");
+  const [call] = applySessionUpdate([], {
+    sessionUpdate: "tool_call", toolCallId: "patch", title: "Editing files", kind: "edit",
+    content: ["a", "b"].map(path => ({ type: "diff", path, oldText: "", newText: path })),
+  }, 1);
+  if (call.kind !== "tool-call") throw new Error("missing patch");
+  render(<ToolCallCard {...call} />);
+  fireEvent.click(screen.getByRole("button", { name: /^Edit/ }));
+  expect(screen.getAllByTestId("diff-block")).toHaveLength(2);
+});

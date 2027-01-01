@@ -7,6 +7,7 @@ import type {
   ToolCallContent,
 } from "../tauri";
 import type { DiffRef, Message, ToolCallUiStatus } from "../sessionTypes";
+import { mapCodexFrame } from "./codexTool";
 import { canonicalizeToolCall, type ToolCallWireFrame } from "./canonicalTool";
 import { diffMessages } from "./identity";
 import { tagMessageRowId } from "./unitKeys";
@@ -303,6 +304,19 @@ function appendToMessage(
   return [...messages.slice(0, idx), merged, ...messages.slice(idx + 1)];
 }
 
+// Keep per-file summary messages flat while the expandable card owns every patch.
+function toolDiff(diffs: DiffRef[]): DiffRef | undefined {
+  return diffs.length > 1 ? { ...diffs[0], additional: diffs.slice(1) } : diffs[0];
+}
+
+// Apply the same mapping to live, batched, and persisted reports. Codex can
+// supply a classification and display title without an external tool name.
+function mapToolCallFrame(update: ToolCallWireFrame): ToolCallWireFrame {
+  const canonical = canonicalizeToolCall(update);
+  if (canonical === undefined) return mapCodexFrame(update);
+  return { ...update, title: canonical.title, rawInput: canonical.rawInput };
+}
+
 /**
  * Pure reducer for `session-update` events: returns a NEW message array.
  *
@@ -321,26 +335,6 @@ function appendToMessage(
  *   SHRINK the array, and it returns the SAME reference when nothing matched.
  * - unknown update types: ignored (forward-compat).
  */
-/**
- * Map an external-harness tool frame onto the house vocabulary (see
- * `canonicalTool.ts` for the wire facts this rests on). Returns a shallow clone
- * with the house `title` + `rawInput` when the frame carries a mapped `name`,
- * and the ORIGINAL frame untouched otherwise — native frames (which never carry
- * `name`), house-titled frames, and unmapped future tools are all no-ops, so
- * this is safe on every session in the store.
- *
- * The settle frame is covered too, and that is not redundancy: an external
- * harness can settle a call it announced in an earlier turn (or the announce
- * row can predate this map), and the settle frame carries the same `name` +
- * `args` — mapping it here is what keeps a RESUMED transcript's rows housed
- * instead of only the live ones.
- */
-function mapToolCallFrame(update: ToolCallWireFrame): ToolCallWireFrame {
-  const canonical = canonicalizeToolCall(update);
-  if (canonical === undefined) return update;
-  return { ...update, title: canonical.title, rawInput: canonical.rawInput };
-}
-
 export function applySessionUpdate(
   messages: Message[],
   update: AcpSessionUpdate,
@@ -402,7 +396,7 @@ export function applySessionUpdate(
         id: mapped.toolCallId,
         title: mapped.title ?? mapped.toolCallId,
         status: mapStatus(mapped.status),
-        diff: diffs[0],
+        diff: toolDiff(diffs),
         rawInput: mapped.rawInput,
         rawOutput: mapped.rawOutput,
         startedAt: readStartedAt(mapped.tool_started_at),
@@ -428,7 +422,7 @@ export function applySessionUpdate(
           id: mapped.toolCallId,
           title: mapped.title ?? mapped.toolCallId,
           status: mapStatus(mapped.status),
-          diff: diffs[0],
+          diff: toolDiff(diffs),
           rawInput: mapped.rawInput,
           rawOutput: mapped.rawOutput,
           startedAt: readStartedAt(mapped.tool_started_at),
@@ -449,7 +443,7 @@ export function applySessionUpdate(
         ...prev,
         title: mapped.title ?? prev.title,
         status: mapped.status ? mapStatus(mapped.status) : prev.status,
-        diff: diffs[0] ?? prev.diff,
+        diff: toolDiff(diffs) ?? prev.diff,
         rawInput: mapped.rawInput ?? prev.rawInput,
         rawOutput: mapped.rawOutput ?? prev.rawOutput,
         // THE END. `at` is the announce instant and this spread never re-stamps it, so without
@@ -571,7 +565,7 @@ export function applySessionUpdateBatch(
           id: update.toolCallId,
           title: update.title ?? update.toolCallId,
           status: mapStatus(update.status),
-          diff: diffs[0],
+          diff: toolDiff(diffs),
           rawInput: update.rawInput,
           rawOutput: update.rawOutput,
           startedAt: readStartedAt(update.tool_started_at),
@@ -595,7 +589,7 @@ export function applySessionUpdateBatch(
             id: update.toolCallId,
             title: update.title ?? update.toolCallId,
             status: mapStatus(update.status),
-            diff: diffs[0],
+            diff: toolDiff(diffs),
             rawInput: update.rawInput,
             rawOutput: update.rawOutput,
             startedAt: readStartedAt(update.tool_started_at),
@@ -614,7 +608,7 @@ export function applySessionUpdateBatch(
           ...prev,
           title: update.title ?? prev.title,
           status: update.status ? mapStatus(update.status) : prev.status,
-          diff: diffs[0] ?? prev.diff,
+          diff: toolDiff(diffs) ?? prev.diff,
           rawInput: update.rawInput ?? prev.rawInput,
           rawOutput: update.rawOutput ?? prev.rawOutput,
           // The batch twin of the line above. ONE `at` for the whole batch, so this is the
@@ -729,6 +723,7 @@ function hydrateRow(row: MessageRow): Message[] {
       const persistedFrame: ToolCallWireFrame = {
         sessionUpdate: "tool_call",
         toolCallId: id,
+        ...(typeof payload.kind === "string" ? { kind: payload.kind } : {}),
         ...(typeof payload.title === "string" ? { title: payload.title } : {}),
         ...(typeof payload.name === "string" ? { name: payload.name } : {}),
         ...(payload.args !== undefined ? { args: payload.args } : {}),
@@ -751,9 +746,9 @@ function hydrateRow(row: MessageRow): Message[] {
         id,
         title,
         status: mapPersistedStatus(payload.status as AcpToolCallStatus | undefined),
-        diff: diffs[0],
+        diff: toolDiff(diffs),
         rawInput: mapped.rawInput ?? payload.rawInput,
-        rawOutput: payload.rawOutput,
+        rawOutput: mapped.rawOutput,
         // The engine's announce stamp, read off the persisted payload. `payloadJson` is disk
         // bytes parsed defensively, so this goes through `readStartedAt` rather than a cast.
         //

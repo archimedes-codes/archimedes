@@ -435,7 +435,7 @@ export function HarnessEditorBody({
           <TextField
             ariaLabel={`Harness ${index + 1} args`}
             value={formatShellArgs(harness.args)}
-            placeholder="acp"
+            placeholder={harness.command === "codex-acp" ? "No arguments" : "acp"}
             onCommit={(raw) => onUpdate({ args: parseShellArgs(raw) })}
           />
         </Field>

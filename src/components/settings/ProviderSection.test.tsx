@@ -366,3 +366,15 @@ describe("ProviderSection (Settings → Models overhaul)", () => {
     expect(onSave).toHaveBeenCalledWith({ externalHarnesses: [] });
   });
 });
+
+it("adds Codex from the connection dialog and discovers models after saving", () => {
+  const { onSave, onRefresh } = renderSection();
+  fireEvent.click(screen.getByRole("button", { name: "Add connection" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add Codex (codex-acp)" }));
+  expect(onSave.mock.calls[0][0].externalHarnesses).toEqual([
+    expect.objectContaining({ id: "codex-acp", command: "codex-acp", args: [], autoApprove: false }),
+  ]);
+  expect(onRefresh).not.toHaveBeenCalled();
+  onSave.mock.calls[0][1](true);
+  expect(onRefresh).toHaveBeenCalledWith("codex-acp");
+});

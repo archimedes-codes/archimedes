@@ -139,6 +139,7 @@ export function pickUsageForModel(
   const group = usage.groups.find((g) => {
     const gname = g.name.toLowerCase();
     const gdesc = (g.description ?? "").toLowerCase();
+    if (gname === "codex") return true;
     if (lower.includes("gemini") || lower.includes("orchestrator")) {
       return gname.includes("gemini") || gdesc.includes("gemini");
     }

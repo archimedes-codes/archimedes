@@ -22,6 +22,8 @@ import { apiLabel } from "./ModelConnectionEditor";
 export interface AddConnectionChoicesProps {
   knownProviders: KnownProvider[];
   providersOnly?: boolean;
+  hasCodex?: boolean;
+  onAddCodex?: () => void;
   hasAntigravity?: boolean;
   onAddProvider: (template?: {
     name?: string;
@@ -42,6 +44,8 @@ export interface AddConnectionChoicesProps {
 export function AddConnectionChoices({
   knownProviders,
   providersOnly = false,
+  hasCodex = false,
+  onAddCodex,
   hasAntigravity = false,
   onAddProvider,
   onAddAntigravity,
@@ -126,8 +130,8 @@ export function AddConnectionChoices({
             External harnesses (ACP)
           </div>
           <p className="text-ui-xs text-foreground-subtle">
-            Connect external Agent Client Protocol CLIs so their models appear
-            directly in the session picker.
+            For Codex, install both <code>codex</code> and <code>codex-acp</code> on PATH,
+            then run <code>codex login</code>.
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -138,6 +142,11 @@ export function AddConnectionChoices({
             >
               Add Antigravity (agy acp)
             </Button>
+            {onAddCodex && (
+              <Button type="button" variant="tonal" disabled={hasCodex} onClick={onAddCodex}>
+                Add Codex (codex-acp)
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"
@@ -187,6 +196,14 @@ export function AddConnectionDialog({
             choicesProps.onAddAntigravity
               ? () => {
                   choicesProps.onAddAntigravity?.();
+                  onClose();
+                }
+              : undefined
+          }
+          onAddCodex={
+            choicesProps.onAddCodex
+              ? () => {
+                  choicesProps.onAddCodex?.();
                   onClose();
                 }
               : undefined

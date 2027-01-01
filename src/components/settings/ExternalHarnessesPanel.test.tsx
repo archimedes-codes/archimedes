@@ -23,7 +23,7 @@ describe("ExternalHarnessesPanel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Add Antigravity (agy acp)" }));
 
-    expect(onSave).toHaveBeenCalledWith({
+    expect(onSave.mock.calls[0][0]).toEqual({
       externalHarnesses: [
         {
           id: "antigravity",
@@ -37,6 +37,8 @@ describe("ExternalHarnessesPanel", () => {
         },
       ],
     });
+    expect(onRefresh).not.toHaveBeenCalled();
+    onSave.mock.calls[0][1](true);
     expect(onRefresh).toHaveBeenCalledWith("antigravity");
   });
 
@@ -80,6 +82,25 @@ describe("ExternalHarnessesPanel", () => {
     ).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Remove Antigravity" }));
-    expect(onSave).toHaveBeenCalledWith({ externalHarnesses: [] });
+    expect(onSave.mock.calls[0][0]).toEqual({ externalHarnesses: [] });
   });
+});
+
+it("adds Codex ACP once, without agy's subcommand or automatic approval", () => {
+  const onSave = vi.fn();
+  const onRefresh = vi.fn();
+  const props = { models: [], onSave, onRefresh };
+  const view = render(<ExternalHarnessesPanel {...props} settings={makeMinimalSettings()} />);
+  const add = () => screen.getByRole("button", { name: /Add Codex/ });
+  fireEvent.click(add());
+  const saved = onSave.mock.calls[0][0];
+  expect(saved.externalHarnesses).toEqual([{
+    id: "codex-acp", name: "Codex", command: "codex-acp", args: [],
+    enabled: true, autoApprove: false, models: [], env: {},
+  }]);
+  expect(onRefresh).not.toHaveBeenCalled();
+  onSave.mock.calls[0][1](true);
+  expect(onRefresh).toHaveBeenCalledWith("codex-acp");
+  view.rerender(<ExternalHarnessesPanel {...props} settings={makeMinimalSettings(saved.externalHarnesses)} />);
+  expect((add() as HTMLButtonElement).disabled).toBe(true);
 });

@@ -1084,6 +1084,23 @@ export type ToolCallContent =
   | { type: "diff"; path: string; oldText?: string | null; newText: string };
 
 
+interface AcpToolReport<T extends "tool_call" | "tool_call_update"> {
+  sessionUpdate: T;
+  toolCallId: string;
+  /** ACP classification, e.g. Codex reports a file read as a read even for exec_command. */
+  kind?: string;
+  title?: string;
+  status?: AcpToolCallStatus;
+  rawInput?: unknown;
+  rawOutput?: unknown;
+  content?: ToolCallContent[];
+  /** External tool name and arguments, when supplied by the adapter. */
+  name?: string;
+  args?: unknown;
+  /** Unix ms stamped on native announcements and retained in merged history. */
+  tool_started_at?: number;
+}
+
 /**
  * A `session/update` notification body. The eight update types the desktop
  * handles are modelled; anything else (unknown/future types) falls through
@@ -1104,61 +1121,8 @@ export type AcpSessionUpdate =
       content?: ContentBlock;
       messageId?: string;
     }
-  | {
-      sessionUpdate: "tool_call";
-      toolCallId: string;
-      title?: string;
-      status?: AcpToolCallStatus;
-      rawInput?: unknown;
-      rawOutput?: unknown;
-      content?: ToolCallContent[];
-      /**
-       * The EXTERNAL-harness tool name (agy: `run_command`, `read_file`,
-       * `edit_file`, …). ABSENT on every native frame (measured: present on
-       * 100% of persisted agy announces, 0% of native rows), which is what
-       * makes its presence a safe gate for `canonicalTool.ts`'s vocabulary map
-       * — and a map that only fires on a name it knows makes native frames,
-       * house-titled frames, and unmapped future tools byte-identical no-ops.
-       * Carried verbatim from the harness; the desktop never mints it.
-       */
-      name?: string;
-      /**
-       * The external harness's raw arguments in ITS casing (`Path`,
-       * `CommandLine`, `StartLine`/`EndLine`, `Target`/`Replacement`, …).
-       * Measured identical to `rawInput` on every named agy frame; read by
-       * `canonicalTool.ts` as the arg vocabulary to remap. Native frames never
-       * carry it.
-       */
-      args?: unknown;
-      /**
-       * The instant this call was ANNOUNCED, unix ms — stamped by the engine's `normalize` on the
-       * announce frame only. Absent on a row written before that release, and absent on an orphan
-       * whose announce never arrived. `undefined` means "no START", never "zero".
-       */
-      tool_started_at?: number;
-    }
-  | {
-      sessionUpdate: "tool_call_update";
-      toolCallId: string;
-      title?: string;
-      status?: AcpToolCallStatus;
-      rawInput?: unknown;
-      rawOutput?: unknown;
-      content?: ToolCallContent[];
-      /** See the `tool_call` variant: the external-harness tool name, native frames absent. */
-      name?: string;
-      /** See the `tool_call` variant: the external harness's raw arguments, native frames absent. */
-      args?: unknown;
-      /**
-       * The instant this call was ANNOUNCED, unix ms — stamped by the engine's `normalize` on the
-       * announce frame only. Absent on a row written before that release, and absent on an orphan
-       * whose announce never arrived. `undefined` means "no START", never "zero".
-       *
-       * Present on this variant only because the engine's `merge_json` carries the announce's key
-       * into the merged row; the settle frame itself carries none today.
-       */
-      tool_started_at?: number;
-    }
+  | AcpToolReport<"tool_call">
+  | AcpToolReport<"tool_call_update">
   | { sessionUpdate: "config_option_update"; configOptions: SessionConfigOption[] }
   | {
       sessionUpdate: "context_usage_update";
