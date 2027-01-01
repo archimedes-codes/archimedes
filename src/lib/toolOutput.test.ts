@@ -118,6 +118,39 @@ describe("fileSummaries", () => {
     expect(out).toHaveLength(1);
     expect(out[0]).toEqual({ path: "/a/b/c.ts", fileName: "c.ts" });
   });
+  it("returns every changed path for a multi-file `edit` without duplicates", () => {
+    expect(fileSummaries("edit", {
+      path: "/repo/a.ts",
+      edits: [
+        { path: "/repo/a.ts", oldText: "a", newText: "b" },
+        { path: "/repo/b.ts", oldText: "b", newText: "c" },
+        { path: "/repo/c.ts", oldText: "c", newText: "d" },
+      ],
+    })).toEqual([
+      { path: "/repo/a.ts", fileName: "a.ts" },
+      { path: "/repo/b.ts", fileName: "b.ts" },
+      { path: "/repo/c.ts", fileName: "c.ts" },
+    ]);
+  });
+  it("uses explicit changed paths for an edit without a primary path", () => {
+    expect(fileSummaries("edit", {
+      paths: ["a.ts", "b.ts"],
+      edits: [{ path: "b.ts", oldText: "b", newText: "c" }],
+    })).toEqual([
+      { path: "a.ts", fileName: "a.ts" },
+      { path: "b.ts", fileName: "b.ts" },
+    ]);
+  });
+  it("keeps `read` and `write` summaries on their primary path", () => {
+    expect(fileSummaries("read", {
+      path: "a.ts",
+      paths: ["a.ts", "b.ts"],
+    })).toEqual([{ path: "a.ts", fileName: "a.ts" }]);
+    expect(fileSummaries("write", {
+      path: "a.ts",
+      edits: [{ path: "b.ts", oldText: "a", newText: "b" }],
+    })).toEqual([{ path: "a.ts", fileName: "a.ts" }]);
+  });
   it("returns [] for tools that do not carry a path", () => {
     expect(fileSummaries("bash", { command: "ls" })).toEqual([]);
   });

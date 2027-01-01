@@ -87,7 +87,7 @@ describe("WebSearchSection", () => {
     // hides a real fetch failure.
     await screen.findByText("SpecStream");
 
-    expect(screen.getByText("Web Search")).toBeTruthy();
+    expect(screen.getByText("Web search")).toBeTruthy();
     expect(
       screen.getByText(
         "Configure Search providers and proxy for web_search and fetch_content tools.",

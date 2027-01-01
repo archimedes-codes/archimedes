@@ -98,7 +98,7 @@ Archimedes is model- and gateway-agnostic. Bring your own API keys, corporate ga
 | **Skills, Agents & Workflow Packs** | Install, update, and remove skill/agent/workflow repositories straight from Git URLs in **Settings → Skills** and **Settings → Agents** — onboarding offers the [Archimedes starter kit](https://github.com/archimedes-codes/workflows), whose managed kit can include skills, agents, and workflow documents |
 | **MCP Servers** | Connect local stdio or remote HTTP Model Context Protocol servers in **Settings → MCP** — config is also read from `~/.pi/agent/mcp.json` and `<project>/.pi/mcp.json`, project winning |
 | **Web Search & Fetch** | Built-in keyless web search (DuckDuckGo) plus Brave, Tavily, Perplexity, SearXNG and Keenable in **Settings → Web search** |
-| **External Harnesses** | Prefer an outside agent? Add any ACP-speaking CLI (an `agy acp` preset ships ready) in **Settings → Models** — its models join the same picker and its permission requests land in the same UI |
+| **External Harnesses** | Prefer an outside agent? Add any ACP-speaking CLI (presets for `agy acp` and `codex-acp`) in **Settings → Models** — its models join the same picker and its permission requests land in the same UI |
 
 ---
 
@@ -476,6 +476,23 @@ Start-Process Archimedes
 </details>
 
 ---
+
+## Codex via ACP
+
+In **Settings → Models**, open **Add connection** if you already have connections,
+then choose **Add Codex (codex-acp)**. Archimedes downloads and verifies pinned
+copies of Node.js, the ACP adapter and Codex CLI in its local app data directory.
+No global Node.js, npm or Codex installation is required. The first setup needs
+internet access and several hundred MB of disk space.
+
+Archimedes reuses your Codex login or starts browser sign-in. Once setup finishes,
+pick a `codex-acp/<model>` in the session. Auto-approval starts off.
+
+Select **Update or sign in to Codex** in the connection editor to install the
+versions pinned by your current Archimedes release or sign in again. The same
+version is reused. To use your own CLI, enter its absolute path in **Codex
+executable override** (`CODEX_PATH`). Clear the field to restore the managed CLI.
+Existing custom ACP connections keep their own commands.
 
 ## Releasing
 

@@ -440,6 +440,7 @@ const TAURI_PUBLIC_API = [
   "FontSettings",
   "GitDiffStat",
   "GitSummary",
+  "SessionReceivedPayload",
   "SessionExecutionDirectoryResult",
   "SessionExecutionDirectoryPayload",
   "SessionContextDirectoryPayload",
@@ -473,6 +474,7 @@ const TAURI_PUBLIC_API = [
   // the flag `move_task` enforces. Returns a primitive `boolean`, so no type name.
   "getBoardStrict",
   "getExternalHarnessUsage",
+  "prepareCodex",
   "getProviderBudget",
   // (ADR 0121, Task 5) The desktop-owned Search-provider key's STATE read — a RUNTIME
   // wrapper, so it is here AND in `TAURI_RUNTIME_API`. The one TYPE name it answers
@@ -549,6 +551,7 @@ const TAURI_PUBLIC_API = [
   "LeverStatus",
   "LeverUnlockOutcome",
   "LeverUnlockErrorKind",
+  "LeverLockOutcome",
   "LeverSyncAppliedPayload",
   "listAgentDefinitionReports",
   "listAgentDefinitionsForSpace",
@@ -569,6 +572,7 @@ const TAURI_PUBLIC_API = [
   "listenInteractiveRequestClose",
   "listenPermissionRequest",
   "listenSessionClosed",
+  "listenSessionReceived",
   "listenSessionStalled",
   "listenSessionTitled",
   "listenSessionExecutionDirectory",
@@ -601,6 +605,7 @@ const TAURI_PUBLIC_API = [
   "leverNotify",
   "leverStatus",
   "leverUnlock",
+  "leverLock",
   // (total sync — THE TRIGGER) The RUNTIME wrapper for `lever_sync_now`, so it enters this
   // list AND `TAURI_RUNTIME_API`. Its TWO type names (`LeverSyncOutcome`,
   // `LeverSyncErrorKind`) are TYPE-ONLY and live in `TAURI_PUBLIC_API` alone. The literal
@@ -949,6 +954,7 @@ const TAURI_RUNTIME_API = [
   "getBoard",
   "getBoardStrict",
   "getExternalHarnessUsage",
+  "prepareCodex",
   // (ADR 0121, Task 5) The desktop-owned Search-provider key STATE read — a RUNTIME
   // value, so it enters BOTH lists in the same commit as its `generate_handler!` entry
   // and its `src/lib/tauri.ts` re-export line. The one TYPE name it answers with,
@@ -982,6 +988,7 @@ const TAURI_RUNTIME_API = [
   "leverNotify",
   "leverStatus",
   "leverUnlock",
+  "leverLock",
   // (total sync — THE TRIGGER) The RUNTIME wrapper for `lever_sync_now`, so it enters this
   // list AND `TAURI_PUBLIC_API`. No type name enters this list with it: `LeverSyncOutcome`
   // and `LeverSyncErrorKind` are TYPE-ONLY and live in `TAURI_PUBLIC_API` alone.
@@ -1009,6 +1016,7 @@ const TAURI_RUNTIME_API = [
   "listenInteractiveRequestClose",
   "listenPermissionRequest",
   "listenSessionClosed",
+  "listenSessionReceived",
   "listenSessionStalled",
   "listenSessionTitled",
   "listenSessionExecutionDirectory",
@@ -1941,12 +1949,19 @@ describe("the scanner actually reads the tree", () => {
     // And 119 -> 121 (spread 112 -> 114) for `ProviderBudgetChip.test.tsx` and
     // `useAttentionAlert.backgroundSound.test.tsx`, both spreading `vi.importActual`.
     // And 121 -> 123 for `SessionContextMenu.test.tsx` and `GlobalContextMenu.test.tsx`.
-    expect(mockers).toHaveLength(123);
+    // And 123 -> 125 (spread 114 -> 116) for `SourcesSection.test.tsx` and
+    // `SettingsSearch.test.tsx` (Settings overhaul: Git remotes extracted out of
+    // Skills/Agents into Settings → Sources, plus global search integration tests,
+    // both tested over the barrel with `vi.importActual`).
+    // And 125 -> 126 for `useReceivedSessionRecovery.test.ts`, which mocks the
+    // barrel to drive the received-session recovery event.
+    // ExternalHarnessesPanel exercises managed Codex setup through the barrel.
+    expect(mockers).toHaveLength(127);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(114);
+    ).toBe(117);
   });
 });
 

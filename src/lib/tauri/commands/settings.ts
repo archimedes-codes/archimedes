@@ -12,10 +12,11 @@
  * `test_search_provider`, not a private of this module.
  */
 
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
   ExternalHarnessUsageDto,
+  ExternalHarnessConfig,
   KnownProvider,
   McpServerEntry,
   ModelDto,
@@ -228,4 +229,11 @@ export async function getExternalHarnessUsage(
   harnessId: string,
 ): Promise<ExternalHarnessUsageDto | null> {
   return invoke("get_external_harness_usage", { harnessId });
+}
+
+/** Install the pinned local runtime and sign in if needed. */
+export async function prepareCodex(onProgress: (stage: string) => void): Promise<ExternalHarnessConfig> {
+  const progress = new Channel<string>();
+  progress.onmessage = onProgress;
+  return invoke("prepare_codex", { progress });
 }

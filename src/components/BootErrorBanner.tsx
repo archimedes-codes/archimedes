@@ -57,7 +57,7 @@ import { Button } from "./ui/button";
  * healthy and a launch that resolves gains no permanent element.
  */
 export default function BootErrorBanner({
-  onRetry = () => void useAppBoot.getState().retryBoot(),
+  onRetry = () => void useAppBoot.getState().retryBoot(true),
 }: {
   /** Re-run the boot fetch. Defaults to the store's own `retryBoot`; `App` passes
    *  one that ALSO re-arms its mount effect. */

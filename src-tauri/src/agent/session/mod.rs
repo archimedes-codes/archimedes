@@ -581,7 +581,11 @@ impl EffectiveCatalog {
             &mut shadowed,
         )
         .await;
-        merge_catalog(&self.base, &user_models, &shadowed)
+        let mut catalog = merge_catalog(&self.base, &user_models, &shadowed);
+        catalog
+            .compaction
+            .set_threshold(settings.auto_compact_threshold_tokens);
+        catalog
     }
 }
 

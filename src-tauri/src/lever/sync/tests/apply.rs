@@ -225,6 +225,7 @@ fn a_pulled_record_reaches_its_corpus_table_and_reads_back() {
     let card = db
         .create_task(SPACE, "Local card", None, Some("todo"))
         .expect("a task writes");
+    pin_local_clock(&db, &card.id, 1_000);
     let task = sealed(
         &key,
         RecordKind::Task,
@@ -913,6 +914,7 @@ fn a_missing_parent_is_parked_and_a_later_cycle_applies_it() {
             )
             .expect("the task id moves to the artifact's parent");
     }
+    pin_local_clock(&db, task_id, 1_000);
     let task = sealed(
         &key,
         RecordKind::Task,

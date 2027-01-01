@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 import { CloudUpload, KeyRound, Link2, RefreshCw } from "lucide-react";
 import {
@@ -6,17 +6,23 @@ import {
   leverPair,
   leverStatus,
   leverSyncNow,
-  leverUnlock,
   type AppSettings,
   type LeverPairErrorKind,
   type LeverReplaceOutcome,
   type LeverStatus as LeverStatusState,
   type LeverSyncOutcome,
 } from "@/lib/tauri";
-import { describeIpcError } from "@/lib/ipcError";
 import { useRemoteTarget } from "@/store/remoteTarget";
 import SpaceSyncLinksCard from "./SpaceSyncLinksCard";
+import RememberVaultKeyCard from "./RememberVaultKeyCard";
 import ReplaceCorpusDialog from "./ReplaceCorpusDialog";
+import { UnlockCard, UnlockRefusal } from "./VaultCard";
+import {
+  SyncStatusContext,
+  readRefusal,
+  type IpcRefusal,
+} from "./syncShared";
+export { SyncStatusContext, readRefusal, type IpcRefusal } from "./syncShared";
 import { MutedCaption } from "@/components/MutedCaption";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,6 +32,8 @@ import {
   SettingsDataRow,
   SettingsGroupCard,
 } from "./primitives";
+import { SettingsPageHeader } from "./SettingsLayout";
+import { SECTION_HEADERS } from "./settingsSections";
 
 /**
  * Settings → Sync: the one screen that makes total sync reachable from a stock
@@ -59,7 +67,9 @@ import {
  * failure of the `useState` and controlled-field shapes this replaces. A password in the
  * React tree for as long as the panel is mounted would be a different secret lifetime from
  * the one ADR 0149 settled on ("typed once, at enrolment, and it never leaves the command
- * that seals").
+ * that seals"). Unless the separate local-only OS-keyring preference is enabled, the
+ * recovered key remains process-memory only; with that preference enabled, the backend
+ * also stores it in this device&apos;s OS credential store for restart restore.
  *
  * ⚠ **AND THE ERROR STATES ARE RENDERED DISTINCTLY, each with Rust's own `kind()`
  * verbatim.** Collapsing them was a review finding on the notifier: "already claimed"
@@ -81,7 +91,7 @@ const PAIRING_KINDS: ReadonlySet<LeverPairErrorKind> = new Set<LeverPairErrorKin
 ]);
 
 /**
- * The ten enrolment refusals, in the wire's own spelling.
+ * The eleven enrolment refusals, in the wire's own spelling.
  *
  * A local copy rather than an import of `LeverEnrolErrorKind`, because a `Set` of a
  * type union is a runtime VALUE and the union is only a compile-time one — the set is
@@ -99,6 +109,7 @@ const ENROLMENT_KINDS: ReadonlySet<string> = new Set<string>([
   "lever_enrol_forbidden",
   "lever_already_enrolled",
   "lever_enrol_write_unknown",
+  "lever_vault_locked",
   "lever_unreachable",
 ]);
 
@@ -118,37 +129,6 @@ const SYNC_KINDS: ReadonlySet<string> = new Set<string>([
   "lever_unknown_mode",
 ]);
 
-/**
- * What a failed call produced, already read off the wire.
- *
- * `kind` is Rust's discriminator and `message` is its sentence; BOTH come from the
- * rejection, and `describeIpcError` reads the `message` out of the `{kind, message}`
- * envelope the hand-written `impl From<…> for InvokeError` builds (ADR 0063).
- */
-interface IpcRefusal {
-  /** Rust's `kind()`, verbatim — the panel's branch key. */
-  kind: string | null;
-  /** The sentence to render when `kind` is not one this file knows. */
-  message: string;
-}
-
-/** Read `{kind, message}` off an `unknown` rejection, defensively. */
-function readRefusal(error: unknown): IpcRefusal {
-  if (error !== null && typeof error === "object") {
-    const record = error as Record<string, unknown>;
-    const kind = record["kind"];
-    const message = record["message"];
-    return {
-      kind: typeof kind === "string" ? kind : null,
-      message:
-        typeof message === "string" && message.length > 0
-          ? message
-          : describeIpcError(error),
-    };
-  }
-  return { kind: null, message: describeIpcError(error) };
-}
-
 export interface SyncSectionProps {
   settings: AppSettings | null;
   onSave: (patch: Partial<AppSettings>) => void;
@@ -167,9 +147,13 @@ export default function SyncSection({
 
   if (activeTarget.kind === "remote") {
     return (
-      <div className="space-y-3" data-testid="sync-remote-notice">
+      <div className="space-y-5" data-testid="sync-remote-notice">
+        <SettingsPageHeader
+          title={SECTION_HEADERS.sync.title}
+          subtitle={SECTION_HEADERS.sync.subtitle}
+        />
         <SettingsGroupCard>
-          <SettingsDataRow>
+          <SettingsDataRow settingId="sync.lever">
             <div className="flex items-center gap-2 text-ui-base font-medium text-foreground">
               <CloudUpload className="size-4 shrink-0 text-foreground-subtle" />
               <span>Sync &amp; Lever (This PC only)</span>
@@ -194,13 +178,18 @@ export default function SyncSection({
   };
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-5">
+      <SettingsPageHeader
+        title={SECTION_HEADERS.sync.title}
+        subtitle={SECTION_HEADERS.sync.subtitle}
+      />
       <SyncStatusProvider>
         <EnableCard lever={lever} onSave={onSave} />
         <ControlCard lever={lever} onSave={onSave} />
+        <RememberVaultKeyCard lever={lever} onSave={onSave} />
         <PairingCard />
         <EnrolmentCard />
-        <UnlockCard />
+        <UnlockCard lever={lever} />
         <PairedSpaceLinksCard />
         <SyncCard />
       </SyncStatusProvider>
@@ -233,11 +222,6 @@ function SyncStatusProvider({ children }: { children: ReactNode }): ReactElement
   );
 }
 
-const SyncStatusContext = createContext<{
-  status: LeverStatusState | null;
-  refresh: () => Promise<void>;
-}>({ status: null, refresh: async () => {} });
-
 /** The enable switch — the only write path this section needs. */
 function EnableCard({
   lever,
@@ -249,7 +233,7 @@ function EnableCard({
   return (
     <div data-testid="sync-enable-card">
       <SettingsGroupCard>
-        <SettingsDataRow>
+        <SettingsDataRow settingId="sync.lever">
           <div className="flex items-center justify-between gap-4">
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2 text-ui-base font-medium text-foreground">
@@ -546,8 +530,11 @@ function EnrolmentCard(): ReactElement | null {
           <MutedCaption as="p" className="mt-1">
             Archimedes generates a random vault key and seals it under a key derived from
             this password. <strong>The password is never saved</strong> — it is used once,
-            to unwrap the key, and Archimedes keeps the key in memory for this session
-            only. If you forget it, the sealed data cannot be recovered.
+            to unwrap the key, and Archimedes keeps the key in memory for this session.
+            Unless you enable the local-only OS-keyring preference above and then unlock
+            again, the key is not stored in that store and a restart requires unlocking
+            with your password. If you forget the password and no key is remembered, the
+            sealed data cannot be recovered.
           </MutedCaption>
           <div className="mt-3 flex flex-col gap-2">
             <label className="flex flex-col gap-1">
@@ -587,7 +574,9 @@ function EnrolmentCard(): ReactElement | null {
               role="status"
               className="mt-2 text-ui-sm text-foreground-subtle"
             >
-              Enrolled. Your vault key is sealed and held for this session.
+              Enrolled. Your vault key is sealed and held for this session. Enable the
+              local-only OS-keyring preference above if you want this device to remember
+              it across restarts.
             </p>
           )}
         </SettingsDataRow>
@@ -681,101 +670,14 @@ const ENROLMENT_HEADINGS: Record<string, string> = {
   // user into a retry the panel cannot distinguish from a fresh enrolment.
   lever_enrol_write_unknown:
     "The upload's outcome is unknown — the server may have stored your encryption password. Retrying finishes the enrolment.",
+  lever_vault_locked:
+    "This vault operation was superseded by a lock or another vault operation. Unlock with the encryption password before trying again.",
   lever_unreachable: "The deployment could not be reached.",
 };
 
 function PairedSpaceLinksCard(): ReactElement | null {
   const { status } = useContext(SyncStatusContext);
   return status?.paired ? <SpaceSyncLinksCard /> : null;
-}
-
-function UnlockCard(): ReactElement | null {
-  const { status, refresh } = useContext(SyncStatusContext);
-  const password = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
-  const [refusal, setRefusal] = useState<IpcRefusal | null>(null);
-
-  if (!status?.paired || status.enrolled !== true) return null;
-
-  const unlock = async () => {
-    const typed = password.current?.value ?? "";
-    if (password.current) password.current.value = "";
-    setBusy(true);
-    setRefusal(null);
-    try {
-      await leverUnlock(typed);
-      await refresh();
-    } catch (error) {
-      setRefusal(readRefusal(error));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div data-testid="sync-unlock-card">
-      <SettingsGroupCard>
-        <SettingsDataRow>
-          <div className="flex items-center gap-2 text-ui-base font-medium text-foreground">
-            <KeyRound className="size-4 shrink-0 text-foreground-subtle" />
-            <span>Vault</span>
-            <SettingsBadge>{status.unlocked ? "Unlocked" : "Locked"}</SettingsBadge>
-          </div>
-          <MutedCaption as="p" className="mt-1">
-            Paired with {status.baseUrl}. {status.unlocked
-              ? "The vault key is held for this session."
-              : "Enter the encryption password to unlock this device."}
-          </MutedCaption>
-          {!status.unlocked && (
-            <div className="mt-3 flex flex-col gap-2">
-              <Input
-                type="password"
-                ref={password}
-                defaultValue=""
-                autoComplete="current-password"
-                spellCheck={false}
-                aria-label="Vault password"
-                data-testid="sync-unlock-password"
-              />
-              <div>
-                <Button type="button" size="sm" disabled={busy} onClick={() => void unlock()}>
-                  {busy ? "Unlocking…" : "Unlock vault"}
-                </Button>
-              </div>
-            </div>
-          )}
-          {refusal !== null && <UnlockRefusal refusal={refusal} />}
-        </SettingsDataRow>
-      </SettingsGroupCard>
-    </div>
-  );
-}
-
-function UnlockRefusal({
-  refusal,
-  locked = false,
-}: {
-  refusal: IpcRefusal;
-  /** Whether the refusal describes an enrolled device whose key is not held. */
-  locked?: boolean;
-}): ReactElement {
-  const headings: Record<string, string> = {
-    lever_wrong_password: "That password does not open this vault.",
-    lever_bad_password: "Enter a password of at least 8 characters.",
-    lever_not_enrolled: locked
-      ? "This device is locked. Unlock the vault above."
-      : "This account has not enrolled an encryption password — enrol one above.",
-    lever_unreachable: "The deployment could not be reached.",
-  };
-  const kind = refusal.kind ?? "";
-  return (
-    <div role="alert" data-testid="sync-unlock-error" data-kind={kind || undefined} className="mt-2">
-      <p className="text-ui-sm font-medium text-destructive">
-        {headings[kind] ?? "The vault could not be unlocked."}
-      </p>
-      <p className="mt-0.5 text-ui-sm text-foreground-subtle">{refusal.message}</p>
-    </div>
-  );
 }
 
 /**

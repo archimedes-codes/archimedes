@@ -662,6 +662,7 @@ async fn context_threshold_triggers_compaction() {
             enabled: true,
             reserve_tokens: 10,
             keep_recent_tokens: 1,
+            threshold_tokens: Some(10),
         },
         // (context-controls Task 5 integration fix, DEVIATION) The fixture
         // predates Task 2's provider-aware output policy: with an UNKNOWN

@@ -139,6 +139,8 @@ fn init_dir_deps<R: tauri::Runtime>(
     // accumulated transcripts nothing could open. `Db::purge_scratchpad_sessions`
     // stays defined and tested as a verb production no longer calls.
 
+    commands::lever::manage_dirs(app, &config_dir, &app_data_dir);
+
     // The event sink (TauriSink) is managed state so commands — and the
     // headless IPC test — can obtain it without an `AppHandle` parameter.
     //
@@ -555,6 +557,7 @@ pub fn run() {
             // plugin permissions only and never enumerates `#[tauri::command]`s).
             commands::settings::get_provider_budget,
             commands::acp::get_external_harness_usage,
+            commands::acp::prepare_codex,
             commands::settings::save_settings,
             commands::settings::list_models,
             commands::settings::list_tools,
@@ -867,6 +870,7 @@ pub fn run() {
             // nothing else: no log line, no error variant, no field of the outcome.
             commands::lever::enrol::lever_enrol,
             commands::lever::unlock::lever_unlock,
+            commands::lever::unlock::lever_lock,
             commands::lever::unlock::lever_status,
             // ⚠ THE TRIGGER (Task 5), and the reason a paired device ever syncs at all:
             // `"seed"` pushes the whole corpus and does NOT move the cursor, `"cycle"`
@@ -953,19 +957,8 @@ pub fn run() {
             // path appends only the filename and a second `archimedes` would send
             // `install` to a path nothing writes.
             let lever_notify_credential_dir = app_data_dir.clone();
-            // The CREDENTIAL DIR as MANAGED STATE, for the commands that write and
-            // read `lever-device.json` rather than being handed to it at startup:
-            // `lever_pair` takes it as `State<Arc<LeverCredentialDir>>` because
-            // pairing CREATES the credential, so it cannot be given to an installer at
-            // setup time the way the notifier is. Same value as the clone above — one
-            // resolution, no second `dirs::data_dir()` call — and a newtype so the
-            // TypeId is unambiguous beside the bare `PathBuf`s this file manages.
-            let lever_credential_dir =
-                commands::lever::LeverCredentialDir(lever_notify_credential_dir.clone());
-            app.manage(std::sync::Arc::new(lever_credential_dir));
-            // The production entry: the shared core WITH the credential
-            // refresher (`setup_dirs_with_factory` is the test-facing entry
-            // and starts NO loop — see the seam's docs).
+            // `LeverCredentialDir` is now managed by `init_dir_deps` from the same
+            // resolved `app_data_dir`, for both production and the test setup seam.
             setup_dirs_with_factory_refresher(app, config_dir, app_data_dir, None)?;
             window_title::sync_main_window_title(app);
 
@@ -984,6 +977,11 @@ pub fn run() {
             // `Mutex<Option<…>>` and the second registration overwrites the first, so
             // a re-entrant `setup()` on a mock runtime does not panic.
             commands::lever::install_vaulter();
+            // THE OS KEYRING SEAM (Task 3), and its ONLY construction site. The
+            // keyring stores the remembered vault key `WK` in the OS credential
+            // store so a restart does not ask for the password again. An install
+            // is IDEMPOTENT and cannot fail — same slot shape as the vaulter.
+            commands::lever::install_keyring();
 
             #[cfg(target_os = "linux")]
             commands::window_state::install_gtk_bridge(app);
@@ -1026,7 +1024,12 @@ pub fn run() {
             if let Err(r) = lever::remote::install_presence(app) {
                 crate::agent::debuglog::log(&format!("lever remote: not started ({r})"));
             }
-            if let Err(reason) = lever::sync_loop::install_tauri(lever_config_dir, lever_db, app) {
+            if let Err(reason) = lever::sync_loop::install_tauri(
+                lever_config_dir,
+                lever_db,
+                app,
+                lever_notify_credential_dir.clone(),
+            ) {
                 crate::agent::debuglog::log(&format!(
                     "lever sync: not started ({reason}) — the app is unaffected"
                 ));

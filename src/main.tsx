@@ -6,6 +6,7 @@ import { loadAndApplySettings } from "./lib/settings";
 import { applyThemeToDocument } from "./lib/theme";
 import { DEFAULT_PALETTE_ID } from "./lib/palettes";
 import { useOnboarding } from "./store/onboarding";
+import { useReceivedSessionRecovery } from "./hooks/useReceivedSessionRecovery";
 import { useSettings } from "./store/settings";
 import "./index.css";
 
@@ -21,8 +22,14 @@ void loadAndApplySettings((settings) => {
   useSettings.getState().setSettings(settings);
 });
 
+function ReceivedSessionRecoveryRoot() {
+  useReceivedSessionRecovery();
+  return null;
+}
+
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
+    <ReceivedSessionRecoveryRoot />
     <App />
     <GlobalContextMenu />
   </React.StrictMode>,

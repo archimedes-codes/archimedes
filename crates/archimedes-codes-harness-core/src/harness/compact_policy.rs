@@ -22,7 +22,8 @@
 //! current `Model` and the compactor's public config; `Compactor::new` and
 //! `ModelCatalog` are unchanged.
 
-use crate::harness::catalog::{CompactionConfig, Model};
+use crate::events::CompactionReason;
+use crate::harness::catalog::{CompactionConfig, Model, DEFAULT_AUTO_COMPACT_HEADROOM_TOKENS};
 use crate::harness::compact::Compactor;
 use crate::harness::wire::WireApi;
 
@@ -75,6 +76,54 @@ pub fn auto_compact_threshold(
     u64::from(context_window).saturating_sub(u64::from(reserve))
 }
 
+/// The minimum post-compaction target, in tokens. A configured headroom that
+/// would leave less than this is clamped so the target stays viable: a target
+/// of 0 saturates the summary output cap to 0 and the mandatory-message check
+/// always skips, so automatic compaction would never make progress. 100 tokens
+/// still allows a positive output cap (target/4 = 25) and a positive input
+/// budget on any realistic window.
+pub const MIN_AUTO_COMPACT_TARGET_TOKENS: u32 = 100;
+
+/// Clamp a configured headroom so the post-compaction target
+/// (`context_window - headroom`) stays viable. A headroom that meets or
+/// exceeds the window saturates the target to 0, which cannot hold a summary
+/// plus retained tail; the clamp keeps at least `MIN_AUTO_COMPACT_TARGET_TOKENS`
+/// (or half the window for tiny windows, so the target is never the whole
+/// window and the trigger is never "always due").
+pub fn clamp_auto_compact_headroom(context_window: u32, headroom: u32) -> u32 {
+    let min_target = MIN_AUTO_COMPACT_TARGET_TOKENS
+        .min(context_window / 2)
+        .max(1);
+    let max_headroom = context_window.saturating_sub(min_target);
+    headroom.min(max_headroom)
+}
+
+/// The absolute context size at which automatic compaction is due.
+/// `threshold_tokens` is tokens of HEADROOM remaining, not an absolute size.
+/// `None` selects the shared 32k default; equality at that headroom is due.
+/// The headroom is clamped so the target never saturates to 0 (see
+/// [`clamp_auto_compact_headroom`]).
+pub fn auto_compact_threshold_with_override(
+    context_window: u32,
+    threshold_tokens: Option<u32>,
+) -> u64 {
+    let headroom = threshold_tokens.unwrap_or(DEFAULT_AUTO_COMPACT_HEADROOM_TOKENS);
+    let effective = clamp_auto_compact_headroom(context_window, headroom);
+    u64::from(context_window).saturating_sub(u64::from(effective))
+}
+
+/// Whether an automatic threshold crossing should use the custom summary policy.
+///
+/// A manually/forced `Threshold` trigger is not an automatic crossing: it keeps
+/// the original policy even when a headroom is configured. The automatic path
+/// passes `automatic_threshold_crossed = true` only after `should_compact()`.
+pub fn should_use_custom_threshold_policy(
+    reason: CompactionReason,
+    automatic_threshold_crossed: bool,
+) -> bool {
+    reason == CompactionReason::Threshold && automatic_threshold_crossed
+}
+
 impl Compactor {
     /// Construct a `Compactor` seeded with both the model's `context_window`
     /// and its advertised `max_output_tokens`.
@@ -86,11 +135,11 @@ impl Compactor {
 
     pub(crate) fn should_auto_compact(&self) -> bool {
         self.config().enabled
+            && self.context_tokens() > 0
             && self.context_tokens()
-                > auto_compact_threshold(
+                >= auto_compact_threshold_with_override(
                     self.context_window,
-                    self.config().reserve_tokens,
-                    self.max_output_tokens,
+                    self.config().threshold_tokens,
                 )
     }
 }
@@ -190,6 +239,88 @@ pub fn summary_output_policy(
         input_reserve_tokens,
         reasoning_effort,
     }
+}
+
+/// A bounded summary output cap for an automatic threshold crossing.
+/// Ordinary automatic/manual/overflow modes keep [`summary_output_policy`].
+pub const CUSTOM_THRESHOLD_SUMMARY_OUTPUT_CAP: u32 = 8_192;
+
+/// Bound the summary output to a quarter of the absolute target (and the model's
+/// advertised output/window), with a small positive cap for a tiny target.
+pub fn custom_threshold_output_cap(
+    max_output_tokens: Option<u32>,
+    context_window: u32,
+    threshold_tokens: u32,
+) -> u32 {
+    if threshold_tokens == 0 || context_window == 0 {
+        return 0;
+    }
+    max_output_tokens
+        .unwrap_or(CUSTOM_THRESHOLD_SUMMARY_OUTPUT_CAP)
+        .min(CUSTOM_THRESHOLD_SUMMARY_OUTPUT_CAP)
+        .min(context_window)
+        .min((threshold_tokens / 4).max(1))
+}
+
+/// Summary policy for a custom automatic trigger. The provider's reasoning
+/// preference is retained, but the full-window output reservation is replaced
+/// by a bounded cap so the summary request can actually carry input.
+pub fn custom_threshold_summary_policy(
+    model: &Model,
+    threshold_tokens: u32,
+) -> SummaryOutputPolicy {
+    let mut policy = summary_output_policy(model, model.context_window, 0);
+    let output = custom_threshold_output_cap(
+        model.max_output_tokens,
+        model.context_window,
+        threshold_tokens,
+    );
+    policy.wire_max_tokens = Some(output);
+    policy.input_reserve_tokens = output;
+    // A bounded summary must leave room for its answer. Providers advertise
+    // only the levels they support, so when every advertised level is medium
+    // or higher there is no lower reasoning preference to select; omitting the
+    // override uses the provider's default instead of forcing an expensive
+    // reasoning pass into the capped output. The ordinary automatic/manual
+    // policy deliberately keeps its existing least-level selection.
+    if policy.reasoning_effort.as_deref().is_some_and(|level| {
+        matches!(
+            level.to_ascii_lowercase().as_str(),
+            "medium" | "high" | "xhigh" | "max"
+        )
+    }) {
+        policy.reasoning_effort = None;
+    }
+    policy
+}
+
+/// Input and retained-tail allocation below an exact trigger. The output and
+/// reserve headroom come out of the same trigger budget; the caller caps the
+/// configured retained tail to this value as well.
+pub fn custom_threshold_summary_input_budget(
+    threshold_tokens: u32,
+    reserve_tokens: u32,
+    output_tokens: u32,
+) -> u32 {
+    let headroom = reserve_tokens.min(4_096).min(threshold_tokens / 4);
+    threshold_tokens
+        .saturating_sub(output_tokens)
+        .saturating_sub(headroom)
+}
+
+/// Cap the retained tail without changing the Automatic/manual/overflow
+/// [`Compactor::keep_budget`] calculation.
+pub fn custom_threshold_retention_budget(
+    configured_budget: u32,
+    threshold_tokens: u32,
+    reserve_tokens: u32,
+    output_tokens: u32,
+) -> u32 {
+    configured_budget.min(custom_threshold_summary_input_budget(
+        threshold_tokens,
+        reserve_tokens,
+        output_tokens,
+    ))
 }
 
 #[cfg(test)]
@@ -599,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn compactor_for_model_does_not_compact_1m_window_at_256k() {
+    fn compactor_for_model_compacts_a_1m_window_at_32k_headroom() {
         let model = model_with(Some(65_536), 1_048_576, Some("openai-completions"), &[]);
         let mut c = Compactor::for_model(CompactionConfig::default(), &model);
 
@@ -617,14 +748,14 @@ mod tests {
 
         c.record_usage(
             &crate::harness::provider::Usage {
-                input_tokens: 1_015_000,
-                output_tokens: 900,
+                input_tokens: 1_016_576,
+                output_tokens: 0,
             },
             &[],
         );
         assert!(
             c.should_compact(),
-            "exceeding context_window - max_output/2 must compact"
+            "exactly 32k tokens of headroom must compact"
         );
     }
 
@@ -636,3 +767,11 @@ mod tests {
         assert!(SUMMARY_SYSTEM_BASE.contains("## Current Hypothesis and Immediate Next Step"));
     }
 }
+
+#[cfg(test)]
+#[path = "tests/compact_policy_threshold_tests.rs"]
+mod compact_policy_threshold_tests;
+
+#[cfg(test)]
+#[path = "tests/compact_threshold_compaction_tests.rs"]
+mod compact_threshold_compaction_tests;

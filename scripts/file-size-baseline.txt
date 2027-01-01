@@ -45,7 +45,7 @@
 792	src-tauri/src/storage/db/space_sync.rs
 789	crates/archimedes-codes-harness-core/src/provider_auth/budget.rs
 788	crates/archimedes-codes-harness-core/src/provider_auth/gcloud.rs
-769	src-tauri/src/config/settings_types.rs
+771	src-tauri/src/config/settings_types.rs
 767	src-tauri/src/storage/db/workflow_v2.rs
 765	src/components/workflows/WorkflowsCanvas.tsx
 756	src/components/chat/MessageList.tsx
@@ -57,11 +57,11 @@
 735	src-tauri/src/commands/tasks.rs
 733	src-tauri/src/commands/update.rs
 730	src-tauri/src/lever/remote/server.rs
+728	src-tauri/src/lib.rs
 725	src/store/taskLaunch.ts
-724	src-tauri/src/lib.rs
 721	src-tauri/src/agent/session/chat_session.rs
 719	crates/archimedes-codes-harness-web/src/providers/duckduckgo.rs
 719	src-tauri/src/lever/remote/controller.rs
-711	src/lib/tauri/types.ts
 708	src/store/chat.ts
 706	src-tauri/src/commands/worktree/mod.rs
+700	src/lib/tauri/types.ts

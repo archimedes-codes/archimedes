@@ -24,6 +24,8 @@ export type ToolCallUiStatus = "pending" | "completed" | "failed";
 
 /** One file **Diff** attached to a **Tool Call**. */
 export interface DiffRef {
+  /** Other files changed by the same ACP tool call. */
+  additional?: DiffRef[];
   path: string;
   patch: string;
 }

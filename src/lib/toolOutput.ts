@@ -757,17 +757,35 @@ export interface ToolFileSummary {
 }
 
 /**
- * The file a tool call touches (the header chip). `read` / `write` /
- * `edit` carry `path`; every other tool → `[]`. `fileName` is the
- * basename (the full path is the chip's `title` tooltip).
+ * The files a tool call touches (the header chips). `read` / `write` /
+ * `edit` carry `path`; multi-file `edit` also carries every changed path in
+ * `edits[]` / `paths`. Every other tool → `[]`. `fileName` is the basename
+ * (the full path is the chip's `title` tooltip).
  */
 export function fileSummaries(title: string, rawInput: unknown): ToolFileSummary[] {
   if (title !== "read" && title !== "write" && title !== "edit") return [];
   if (typeof rawInput !== "object" || rawInput === null) return [];
-  const path = (rawInput as Record<string, unknown>).path;
-  if (typeof path !== "string" || path === "") return [];
-  const fileName = basenameOfPath(path);
-  return [{ path, fileName: fileName !== "" ? fileName : path }];
+  const input = rawInput as Record<string, unknown>;
+  const editPaths = title === "edit" && Array.isArray(input.edits)
+    ? input.edits
+        .map((edit) => (typeof edit === "object" && edit !== null
+          ? (edit as Record<string, unknown>).path
+          : undefined))
+        .filter((path): path is string => typeof path === "string" && path !== "")
+    : [];
+  const additionalPaths = title === "edit" && Array.isArray(input.paths)
+    ? input.paths.filter((path): path is string => typeof path === "string" && path !== "")
+    : [];
+  const primary = typeof input.path === "string" && input.path !== "" ? input.path : undefined;
+  const candidates = primary === undefined
+    ? [...additionalPaths, ...editPaths]
+    : [primary, ...editPaths, ...additionalPaths];
+  const allPaths = candidates.filter((path, index) => candidates.indexOf(path) === index);
+  if (allPaths.length === 0) return [];
+  return allPaths.map((path) => {
+    const fileName = basenameOfPath(path);
+    return { path, fileName: fileName !== "" ? fileName : path };
+  });
 }
 
 /**

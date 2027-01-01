@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::client::{AcpClient, AcpClientCallbacks};
 use crate::agent::childproc::command as childproc_command;
 use crate::config::ExternalHarnessConfig;
 
@@ -119,10 +120,88 @@ pub fn parse_usage_json(harness_id: &str, raw: &str) -> Result<ExternalHarnessUs
     })
 }
 
-/// Invoke `<harness.command> usage --json` and parse its quota groups.
+// codex-acp exposes account limits through ACP without opening a conversation.
+fn parse_quota(harness_id: &str, pools: &[Value]) -> ExternalHarnessUsageDto {
+    let mut groups = Vec::new();
+    for pool in pools {
+        let Some(id) = pool["poolId"].as_str() else {
+            continue;
+        };
+        let mut buckets = Vec::new();
+        for meter in pool["meters"].as_array().into_iter().flatten() {
+            let (Some(key), Some(used)) =
+                (meter["meterId"].as_str(), meter["usedPercent"].as_f64())
+            else {
+                continue;
+            };
+            let duration = meter["window"].as_str().unwrap_or_default();
+            let window = match duration {
+                "P7D" => "weekly".to_owned(),
+                d if d.starts_with("PT") => d[2..].to_ascii_lowercase(),
+                d => d.trim_start_matches('P').to_ascii_lowercase(),
+            };
+            buckets.push(ExternalUsageBucketDto {
+                id: key.to_owned(),
+                name: meter["label"].as_str().unwrap_or(key).to_owned(),
+                window,
+                remaining_fraction: (1. - used / 100.).clamp(0., 1.),
+                reset_time: meter["resetsAt"].as_str().map(str::to_owned),
+                description: None,
+            });
+        }
+        if !buckets.is_empty() {
+            groups.push(ExternalUsageGroupDto {
+                name: if id == "codex" {
+                    "Codex"
+                } else {
+                    pool["label"].as_str().unwrap_or(id)
+                }
+                .to_owned(),
+                description: pool["description"].as_str().map(str::to_owned),
+                buckets,
+            });
+        }
+    }
+    ExternalHarnessUsageDto {
+        harness_id: harness_id.to_owned(),
+        groups,
+    }
+}
+
+async fn fetch_quota(harness: &ExternalHarnessConfig) -> Result<ExternalHarnessUsageDto, String> {
+    let client = AcpClient::spawn(
+        &harness.command,
+        &harness.args,
+        &harness.env,
+        &std::env::temp_dir(),
+        AcpClientCallbacks::default(),
+    )
+    .map_err(|e| e.to_string())?;
+    let result = tokio::time::timeout(USAGE_TIMEOUT, async {
+        client.initialize().await?;
+        client
+            .request::<_, Value>("quota/status", &serde_json::json!({}))
+            .await
+    })
+    .await;
+    client.close_and_kill(None).await;
+    let value = result
+        .map_err(|_| format!("timed out fetching quota for '{}'", harness.id))?
+        .map_err(|e| e.to_string())?;
+    let pools = value["pools"].as_array().ok_or("missing quota pools")?;
+    Ok(parse_quota(&harness.id, pools))
+}
+
 pub async fn fetch_acp_usage(
     harness: &ExternalHarnessConfig,
 ) -> Result<ExternalHarnessUsageDto, String> {
+    let executable = std::path::Path::new(&harness.command)
+        .file_stem()
+        .and_then(|s| s.to_str());
+    if harness.id == "codex-acp" || executable.is_some_and(|s| s.eq_ignore_ascii_case("codex-acp"))
+    {
+        return fetch_quota(harness).await;
+    }
     let mut cmd = childproc_command(&harness.command);
     cmd.args(["usage", "--json"])
         .envs(&harness.env)
@@ -194,5 +273,39 @@ mod tests {
         assert_eq!(parsed.groups[0].buckets.len(), 2);
         assert_eq!(parsed.groups[0].buckets[1].window, "5h");
         assert!((parsed.groups[0].buckets[1].remaining_fraction - 0.805).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires codex login and codex-acp on PATH"]
+    async fn installed_codex_acp_discovers_models_and_reads_quota_without_a_prompt() {
+        let harness: ExternalHarnessConfig = serde_json::from_value(serde_json::json!({
+            "id":"codex-acp", "name":"Codex", "command":"codex-acp"
+        }))
+        .unwrap();
+        let models = crate::agent::acp::discovery::probe_acp_harness(&harness)
+            .await
+            .unwrap();
+        assert!(models
+            .iter()
+            .any(|m| !m.id.is_empty() && !m.thinking_levels.is_empty()));
+        let usage = fetch_acp_usage(&harness).await.unwrap();
+        assert!(usage
+            .groups
+            .iter()
+            .any(|g| g.name == "Codex" && !g.buckets.is_empty()));
+    }
+
+    #[test]
+    fn codex_quota_converts_percent_and_iso_windows() {
+        let dto = parse_quota("codex-acp", serde_json::json!([{"poolId":"codex","meters":[
+            {"meterId":"primary","window":"PT5H","usedPercent":35,"resetsAt":"2027-01-02T00:00:00Z"},
+            {"meterId":"secondary","window":"P7D","usedPercent":102}
+        ]}]).as_array().unwrap());
+        let b = &dto.groups[0].buckets;
+        assert_eq!(b[0].remaining_fraction, 0.65);
+        assert_eq!(b[0].window, "5h");
+        assert_eq!(b[0].reset_time.as_deref(), Some("2027-01-02T00:00:00Z"));
+        assert_eq!(b[1].window, "weekly");
+        assert_eq!(b[1].remaining_fraction, 0.);
     }
 }

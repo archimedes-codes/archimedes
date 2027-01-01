@@ -374,6 +374,8 @@ pub struct SyncLoop {
     credential_dir: std::path::PathBuf,
     /// Where a completed corpus cycle reports its UI refresh payload.
     sink: Arc<dyn SyncEventSink>,
+    /// The credential directory used by the startup-restore fallback.
+    restore_credential_dir: Option<std::path::PathBuf>,
 }
 
 impl SyncLoop {
@@ -389,6 +391,7 @@ impl SyncLoop {
             // `the_default_credential_dir_is_what_credential_path_reads`.
             credential_dir: store::credential_dir().unwrap_or_default(),
             sink: Arc::new(NoopSyncEventSink),
+            restore_credential_dir: None,
         }
     }
 
@@ -398,13 +401,17 @@ impl SyncLoop {
         self
     }
 
-    /// Override WHERE the loop reads the credential from — the test seam.
+    /// Enable the startup-restore fallback using this loop's credential directory.
+    pub fn with_restore_fallback(mut self, credential_dir: std::path::PathBuf) -> Self {
+        self.restore_credential_dir = Some(credential_dir);
+        self
+    }
+
+    /// Override WHERE the loop reads the credential from.
     ///
-    /// A builder rather than an `install` parameter because `install`'s signature is
-    /// the one `lib.rs`'s `.setup()` calls, and the production answer is always the
-    /// default: only a test hands a tempdir over. Consumes `self` so no partially
-    /// built loop escapes.
-    #[cfg(test)]
+    /// Production passes the directory resolved during setup so the loop and the startup
+    /// restore fallback use one path. Tests use the same builder with a tempdir. Consumes
+    /// `self` so no partially built loop escapes.
     pub fn with_credential_dir(mut self, credential_dir: std::path::PathBuf) -> Self {
         self.credential_dir = credential_dir;
         self
@@ -523,6 +530,25 @@ impl SyncLoop {
         // file's header says the corpus side must not engage. The failure count and
         // the opt-in / credential gating above are unchanged: this is about what
         // runs, not about what is counted.
+        // A startup restore is asynchronous. Before this cycle can use the key, give
+        // the same restore one blocking-worker attempt; `put_if_missing` makes a late
+        // startup result unable to overwrite a newer in-memory key.
+        if crate::commands::lever::take_vault_key(&stored.owner_hint).is_none() {
+            if let Some(credential_dir) = self.restore_credential_dir.clone() {
+                let config_dir = self.config_dir.clone();
+                if tauri::async_runtime::spawn_blocking(move || {
+                    crate::commands::lever::restore_remembered_key_at_startup(
+                        &config_dir,
+                        &credential_dir,
+                    )
+                })
+                .await
+                .is_err()
+                {
+                    debuglog::log("lever sync: the restore fallback task failed");
+                }
+            }
+        }
         let cycle = self.corpus_cycle(&stored, &client).await;
         match pushed {
             Ok(outcome) => match cycle {
@@ -694,19 +720,31 @@ pub fn install_with_sink(
     db: Arc<crate::storage::Db>,
     sink: Arc<dyn SyncEventSink>,
 ) -> Result<tokio::task::JoinHandle<()>, String> {
-    let handle = spawn_on_runtime(
-        loop_runtime(),
-        sync_loop_for(config_dir, db).with_sink(sink),
-    )
-    // ⚠ THE SENTENCE IS WRITTEN HERE AND ONCE, and it names BOTH probes rather than
-    // the current one alone: the old sentence ("no tokio runtime is current") was
-    // true of every production start, because the setup thread never has a current
-    // runtime — which is how a declined loop shipped as a working feature.
-    .ok_or_else(|| {
-        "no tokio runtime is current and Tauri's async runtime has no handle to spawn on, \
+    install_with_sink_and_restore(config_dir, db, sink, None)
+}
+
+/// Install the loop with an optional credential directory for restore fallback.
+pub fn install_with_sink_and_restore(
+    config_dir: std::path::PathBuf,
+    db: Arc<crate::storage::Db>,
+    sink: Arc<dyn SyncEventSink>,
+    restore_credential_dir: Option<std::path::PathBuf>,
+) -> Result<tokio::task::JoinHandle<()>, String> {
+    let mut sync_loop = sync_loop_for(config_dir, db).with_sink(sink);
+    if let Some(credential_dir) = restore_credential_dir.clone() {
+        sync_loop = sync_loop.with_credential_dir(credential_dir);
+    }
+    sync_loop.restore_credential_dir = restore_credential_dir;
+    let handle = spawn_on_runtime(loop_runtime(), sync_loop)
+        // ⚠ THE SENTENCE IS WRITTEN HERE AND ONCE, and it names BOTH probes rather than
+        // the current one alone: the old sentence ("no tokio runtime is current") was
+        // true of every production start, because the setup thread never has a current
+        // runtime — which is how a declined loop shipped as a working feature.
+        .ok_or_else(|| {
+            "no tokio runtime is current and Tauri's async runtime has no handle to spawn on, \
               so the loop cannot be started"
-            .to_string()
-    })?;
+                .to_string()
+        })?;
     // ⚠ THE WITNESS IS A TEST-ONLY SEAM and it exists so a test can prove the handle it
     // was handed really carries a running task: `run` never returns, so a finished
     // handle means the spawn never happened, and that is the one question a test cannot
@@ -723,12 +761,16 @@ pub fn install_tauri<R: tauri::Runtime>(
     config_dir: std::path::PathBuf,
     db: Arc<crate::storage::Db>,
     app: &tauri::App<R>,
+    restore_credential_dir: std::path::PathBuf,
 ) -> Result<tokio::task::JoinHandle<()>, String> {
-    install_with_sink(
-        config_dir,
+    let handle = install_with_sink_and_restore(
+        config_dir.clone(),
         db,
         crate::lever::sync::events::tauri_sink(app.handle()),
-    )
+        Some(restore_credential_dir.clone()),
+    )?;
+    crate::commands::lever::schedule_startup_restore(&config_dir, &restore_credential_dir);
+    Ok(handle)
 }
 
 /// The loop, built from a config dir — the half [`install`] and the tests share, so

@@ -45,6 +45,31 @@ describe("ChangesGroupCard", () => {
     expect(screen.getAllByText("d.ts").length).toBeGreaterThanOrEqual(1);
   });
 
+  it("counts every path in a multi-file edit toward the group summary", () => {
+    render(
+      <ChangesGroupCard
+        messages={[
+          tool("t1", "edit", 1, "completed", {
+            path: "/repo/a.ts",
+            paths: ["/repo/a.ts", "/repo/b.ts"],
+            edits: [
+              { path: "/repo/a.ts", oldText: "a", newText: "b" },
+              { path: "/repo/b.ts", oldText: "b", newText: "c" },
+            ],
+          }),
+          tool("t2", "edit", 2, "completed", {
+            path: "/repo/c.ts",
+            edits: [{ path: "/repo/c.ts", oldText: "c", newText: "d" }],
+          }),
+        ]}
+      />,
+    );
+    expect(screen.getByText("3 files")).toBeTruthy();
+    expect(screen.getAllByText("a.ts").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("b.ts").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("c.ts").length).toBeGreaterThanOrEqual(1);
+  });
+
   it("renders total edit stats", () => {
     const { container } = render(
       <ChangesGroupCard

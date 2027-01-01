@@ -12,6 +12,7 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::events::SESSION_RECEIVED_EVENT;
 use crate::agent::SessionInfo;
 use crate::lever::store::LeverCredential;
 use crate::types::ContextUsage;
@@ -224,7 +225,13 @@ pub(super) async fn transfer(
         .resume_session(&body.session_id, PathBuf::from(target_cwd), &state.sink)
         .await
     {
-        Ok(info) => Json(serde_json::to_value(info).unwrap_or(Value::Null)).into_response(),
+        Ok(info) => {
+            state.sink.emit(
+                SESSION_RECEIVED_EVENT,
+                serde_json::json!({ "sessionId": body.session_id }),
+            );
+            Json(serde_json::to_value(info).unwrap_or(Value::Null)).into_response()
+        }
         Err(e) => bad_request(&e.to_string()),
     }
 }

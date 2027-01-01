@@ -36,6 +36,8 @@ use crate::commands::lever::{
     LeverPairError, LeverPairOutcome, Pairer, PAIRING_CODE_LEN, PAIRING_CODE_PREFIX,
 };
 
+use crate::commands::lever::tests::key_slot_guard;
+
 // ── the three fixtures every test below reads ─────────────────────────────────
 
 /// A well-shaped pairing code: `lever_pair_` plus 43 unpadded URL-safe base64
@@ -388,6 +390,77 @@ impl Pairer for CountingPairer {
 }
 
 // ── the four claims ───────────────────────────────────────────────────────────
+
+#[test]
+fn re_pairing_to_a_different_owner_clears_only_the_old_in_memory_key() {
+    let _key_guard = key_slot_guard();
+    let fixture = Fixture::new();
+    let old_owner = "usr_pair_old_owner";
+    let new_owner = "usr_pair_new_owner";
+    let old_key = [1u8; crate::lever::crypto::VAULT_KEY_SIZE];
+    let new_key = [2u8; crate::lever::crypto::VAULT_KEY_SIZE];
+    crate::commands::lever::enrol::put_vault_key(old_owner, old_key);
+    crate::commands::lever::enrol::put_vault_key(new_owner, new_key);
+
+    pair_with_credential_dir(
+        &fixture.credential_dir,
+        "https://lever.example",
+        old_owner,
+        &None,
+        TOKEN,
+        || {},
+    )
+    .expect("initial pair");
+    pair_with_credential_dir(
+        &fixture.credential_dir,
+        "https://lever.example",
+        new_owner,
+        &None,
+        TOKEN,
+        || {},
+    )
+    .expect("re-pair to another owner");
+
+    assert_eq!(
+        crate::commands::lever::take_vault_key(old_owner),
+        None,
+        "the previous owner's key must not remain usable after re-pairing"
+    );
+    assert_eq!(
+        crate::commands::lever::take_vault_key(new_owner),
+        Some(new_key),
+        "an unrelated owner's in-memory key is not touched"
+    );
+    crate::commands::lever::enrol::forget_vault_key_for_pairing(new_owner);
+}
+
+#[test]
+fn same_owner_token_rotation_preserves_the_in_memory_key() {
+    let _key_guard = key_slot_guard();
+    let fixture = Fixture::new();
+    let key = [3u8; crate::lever::crypto::VAULT_KEY_SIZE];
+    crate::commands::lever::enrol::put_vault_key(OWNER, key);
+    pair_with_credential_dir(
+        &fixture.credential_dir,
+        "https://lever.example",
+        OWNER,
+        &None,
+        TOKEN,
+        || {},
+    )
+    .expect("initial pair");
+    pair_with_credential_dir(
+        &fixture.credential_dir,
+        "https://lever.example",
+        OWNER,
+        &None,
+        "rotated-token",
+        || {},
+    )
+    .expect("same-owner token rotation");
+    assert_eq!(crate::commands::lever::take_vault_key(OWNER), Some(key));
+    crate::commands::lever::enrol::forget_vault_key_for_pairing(OWNER);
+}
 
 /// ⚠ **THE OWNERLESS REFUSAL, AND IT WRITES NO CREDENTIAL.**
 ///

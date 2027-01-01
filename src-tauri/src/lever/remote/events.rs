@@ -23,6 +23,8 @@ use tokio::sync::{broadcast, mpsc};
 use crate::agent::EventSink;
 use crate::lever::remote::controller::ActiveTargetState;
 
+pub const SESSION_RECEIVED_EVENT: &str = "session-received";
+
 /// Deliver one OS attention notification only while this installation is Local.
 ///
 /// This intentionally holds the lifecycle lock across the OS delivery so a
@@ -167,6 +169,10 @@ impl RemoteEventBus {
     /// Publish a frame while the handoff lock is held. The lock makes the
     /// pending snapshot and the live subscription one atomic operation.
     fn publish_locked(&self, frame: RemoteEventFrame) -> usize {
+        // Transfer receipts are renderer-only, never LAN control frames.
+        if frame.kind == SESSION_RECEIVED_EVENT {
+            return 0;
+        }
         self.pending_requests.observe(&frame);
         // `broadcast::Sender::send` fails only when there are no receivers, which
         // is the normal "nobody listening" state — not an error to propagate.
@@ -327,6 +333,9 @@ impl TeeEventSink {
     /// it is dropped instead of contaminating the newly selected workspace. The
     /// frame is never echoed onto the local bus.
     pub fn emit_remote(&self, device_id: &str, connection_id: u64, event: &str, payload: Value) {
+        if event == SESSION_RECEIVED_EVENT {
+            return;
+        }
         let Some(active) = self
             .active_target
             .as_ref()
@@ -344,12 +353,41 @@ impl TeeEventSink {
     /// This is the path for controller lifecycle notices, which must still reach
     /// the renderer when Rust has already returned to Local.
     pub fn emit_local_only(&self, event: &str, payload: Value) {
+        if event == SESSION_RECEIVED_EVENT {
+            self.emit(event, payload);
+            return;
+        }
         self.inner.emit(event, payload);
+    }
+
+    /// Emit a transfer notification through the normal local-event path.
+    /// `TeeEventSink` special-cases this event so it never enters the LAN bus.
+    pub fn emit_transfer_received(&self, session_id: &str) {
+        self.emit(
+            SESSION_RECEIVED_EVENT,
+            serde_json::json!({ "sessionId": session_id }),
+        );
     }
 }
 
 impl EventSink for TeeEventSink {
     fn emit(&self, event: &str, payload: Value) {
+        // A transfer notification belongs only to the receiving app's local
+        // renderer. Never publish it to the LAN bus: another connected remote
+        // could otherwise replay it into the wrong workspace.
+        if event == SESSION_RECEIVED_EVENT {
+            let Some(active) = self
+                .active_target
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade)
+            else {
+                self.inner.emit(event, payload);
+                return;
+            };
+            active.with_local(|| self.inner.emit(event, payload));
+            return;
+        }
+
         // Keep the local control-plane tap in both modes. A Remote workspace is
         // a view of the Target, not permission to stop observing this device's
         // own sessions.
@@ -440,6 +478,38 @@ mod tests {
             receiver.try_recv().is_err(),
             "exactly two frames were published — no more, no fewer"
         );
+    }
+
+    #[test]
+    fn transfer_received_reaches_the_local_sink_without_a_bus_echo() {
+        let recorder = Arc::new(Recorder::default());
+        let bus = RemoteEventBus::new();
+        let mut receiver = bus.subscribe();
+        let tee = TeeEventSink::new(recorder.clone(), bus);
+
+        tee.emit_transfer_received("session-1");
+
+        assert_eq!(
+            recorder.seen(),
+            vec![(
+                "session-received".to_string(),
+                serde_json::json!({ "sessionId": "session-1" }),
+            )]
+        );
+        assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn transfer_received_is_not_published_to_the_lan_bus() {
+        let bus = RemoteEventBus::new();
+        let mut receiver = bus.subscribe();
+
+        bus.publish(RemoteEventFrame::new(
+            SESSION_RECEIVED_EVENT,
+            serde_json::json!({ "sessionId": "session-1" }),
+        ));
+
+        assert!(receiver.try_recv().is_err());
     }
 
     #[test]

@@ -7,6 +7,8 @@
 //! class's gate. The subject is unchanged — these are the loop's cases and its fixtures.
 
 use super::*;
+use crate::commands::lever::enrol::with_keyring_async;
+use crate::commands::lever::tests::key_slot_guard;
 use crate::config::{LeverSettings, Settings};
 use crate::lever::crypto::VAULT_KEY_SIZE;
 use crate::lever::sync::events::{LeverSyncApplied, SyncEventSink};
@@ -49,6 +51,7 @@ fn on() -> LeverSettings {
         notify_questions: true,
         notify_finished: false,
         control_enabled: false,
+        remember_vault_key: false,
     }
 }
 
@@ -111,6 +114,39 @@ fn a_control_enabled_toggle_is_not_a_sync_change() {
     let notify_on = LeverSettings {
         notify_finished: true,
         ..control_on
+    };
+    assert!(
+        watcher.note(&document(&notify_on)),
+        "a synced flag moving is still the change that matters"
+    );
+}
+
+/// ⚠ **THE SIBLING OF `a_control_enabled_toggle_is_not_a_sync_change`, FOR THE FIELD
+/// THAT TASK 2 ADDS.** `remember_vault_key` is a LOCAL-ONLY, opt-in preference for
+/// this device's vault keyring: it is excluded from [`SettingsSync::project`] on
+/// purpose, so toggling ONLY it must not count as a Lever sync change and must not
+/// trigger a `PUT /v1/settings`. Pinned through the watcher (the production
+/// change-detection seam) rather than asserted against a constant, because the claim
+/// is about the DOCUMENT comparison `lever_changed` performs — a comparison over the
+/// raw `lever` sub-document would redden here.
+#[test]
+fn a_remember_vault_key_toggle_is_not_a_sync_change() {
+    let mut watcher = SettingsWatcher::new();
+    assert!(!watcher.note(&document(&on())));
+
+    let remember_on = LeverSettings {
+        remember_vault_key: true,
+        ..on()
+    };
+    assert!(
+        !watcher.note(&document(&remember_on)),
+        "toggling the local-only keyring preference must not push the lever document"
+    );
+
+    // And a change to a SYNCED flag still is one, beside it.
+    let notify_on = LeverSettings {
+        notify_finished: true,
+        ..remember_on
     };
     assert!(
         watcher.note(&document(&notify_on)),
@@ -712,6 +748,87 @@ async fn a_settings_route_failure_still_runs_the_corpus_cycle() {
     );
 }
 
+/// The loop's restore fallback runs before a corpus cycle even when startup restore has
+/// not completed. The remembered key is restored into the same store the cycle reads.
+#[tokio::test]
+// Both guards serialize access to the process-global key and keyring slots for the
+// entire test, including the awaits. Dropping them before an await would let another
+// test mutate those slots mid-tick, so keeping them held is intentional.
+#[allow(clippy::await_holding_lock)]
+async fn a_tick_restores_a_remembered_key_before_the_corpus_cycle() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let credential_dir = dir.path().join("credentials");
+    std::fs::create_dir_all(&credential_dir).expect("credential dir");
+    let owner = "usr_loop_restore_fallback";
+    let credential = store::LeverCredential {
+        base_url: server.uri(),
+        token: "test-token".into(),
+        owner_hint: owner.into(),
+        paired_at: 1,
+    };
+    store::save(&store::credential_path_in(&credential_dir), &credential).expect("credential");
+    let key = [7u8; VAULT_KEY_SIZE];
+    let keyring = Arc::new(crate::lever::vault_keyring::MemoryVaultKeyring::new());
+    crate::lever::vault_keyring::save_vault_key(keyring.as_ref(), &credential, &key)
+        .expect("remembered key");
+    crate::config::load_mutate_write(dir.path(), |settings| {
+        settings.lever.enabled = true;
+        settings.lever.remember_vault_key = true;
+    })
+    .expect("enabled settings");
+    let _keyring_guard = crate::commands::lever::tests::keyring_guard();
+    let _key_guard = key_slot_guard();
+    crate::commands::lever::enrol::forget_vault_key(owner);
+
+    Mock::given(method("GET"))
+        .and(path("/v1/settings"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("ETag", "1")
+                .set_body_json(
+                    serde_json::json!({"settings": {"lever": {"enabled": true}}, "version": 1}),
+                ),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/v1/settings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "version": 2
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/sync/records"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "records": [], "next_cursor": 0, "truncated": false
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/sync/records"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "records": []
+        })))
+        .mount(&server)
+        .await;
+
+    let sync_loop = SyncLoop::new(dir.path().to_path_buf(), test_db(dir.path()))
+        .with_credential_dir(credential_dir.clone())
+        .with_restore_fallback(credential_dir);
+    with_keyring_async(keyring, || async {
+        let _tick = sync_loop.tick().await;
+    })
+    .await;
+    assert_eq!(
+        crate::commands::lever::take_vault_key(owner),
+        Some(key),
+        "the pre-cycle fallback restored the key even without a completed startup restore"
+    );
+    crate::commands::lever::enrol::forget_vault_key(owner);
+}
+
 /// A pulled stage on a paired device reaches the loop's sink with the active Space and
 /// both UI domains. The fixture uses the same credential and key seams as the existing
 /// corpus-cycle test, but drives the sink explicitly instead of relying on counts.
@@ -802,7 +919,7 @@ async fn a_pulled_stage_emits_the_loop_applied_event() {
         },
     )
     .expect("the credential writes");
-    crate::commands::lever::put_vault_key(owner, key);
+    crate::commands::lever::enrol::put_vault_key(owner, key);
     std::fs::write(
         dir.path().join("settings.json"),
         serde_json::to_string_pretty(&Settings {
