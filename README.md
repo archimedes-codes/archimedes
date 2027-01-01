@@ -479,12 +479,20 @@ Start-Process Archimedes
 
 ## Codex via ACP
 
-Install both CLIs with `npm install -g @openai/codex @agentclientprotocol/codex-acp`.
-Run `codex login` and check that `codex --version` and `codex-acp --version` work
-on the desktop app’s PATH. In **Settings → Models**, open **Add connection** if you already have connections, then
-select **Add Codex (codex-acp)**. Pick a `codex-acp/<model>` in the session.
-The adapter launches Codex itself. Leave Arguments empty. If no models appear,
-check the login and PATH, then refresh Codex models. Auto-approval starts off.
+In **Settings → Models**, open **Add connection** if you already have connections,
+then choose **Add Codex (codex-acp)**. Archimedes downloads and verifies pinned
+copies of Node.js, the ACP adapter and Codex CLI in its local app data directory.
+No global Node.js, npm or Codex installation is required. The first setup needs
+internet access and several hundred MB of disk space.
+
+Archimedes reuses your Codex login or starts browser sign-in. Once setup finishes,
+pick a `codex-acp/<model>` in the session. Auto-approval starts off.
+
+Select **Update or sign in to Codex** in the connection editor to install the
+versions pinned by your current Archimedes release or sign in again. The same
+version is reused. To use your own CLI, enter its absolute path in **Codex
+executable override** (`CODEX_PATH`). Clear the field to restore the managed CLI.
+Existing custom ACP connections keep their own commands.
 
 ## Releasing
 

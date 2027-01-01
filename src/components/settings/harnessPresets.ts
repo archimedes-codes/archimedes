@@ -10,14 +10,3 @@ export const ANTIGRAVITY_PRESET: ExternalHarnessConfig = {
   autoApprove: false,
   models: [],
 };
-
-export const CODEX_PRESET: ExternalHarnessConfig = {
-  id: "codex-acp",
-  name: "Codex",
-  command: "codex-acp",
-  args: [],
-  env: {},
-  enabled: true,
-  autoApprove: false,
-  models: [],
-};

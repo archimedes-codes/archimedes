@@ -1,4 +1,5 @@
-import { ANTIGRAVITY_PRESET, CODEX_PRESET } from "./harnessPresets";
+import { ANTIGRAVITY_PRESET } from "./harnessPresets";
+import { CODEX_ID, CodexPathField, isManagedCodex, useCodexSetup } from "./useCodexSetup";
 import type { ReactElement } from "react";
 import { RefreshCwIcon, TrashIcon } from "lucide-react";
 import type { AppSettings, ExternalHarnessConfig, ModelDto } from "@/lib/tauri";
@@ -105,7 +106,10 @@ export default function ExternalHarnessesPanel({
   onRefresh,
 }: ExternalHarnessesPanelProps): ReactElement {
   const harnesses = settings?.externalHarnesses ?? [];
-  const hasCodex = harnesses.some((h) => h.id === CODEX_PRESET.id);
+  const setup = useCodexSetup({
+    harnesses, onSave, onRefresh,
+  });
+  const hasCodex = setup.busy || harnesses.some((h) => h.id === CODEX_ID);
   const hasAntigravity = harnesses.some((h) => h.id === ANTIGRAVITY_PRESET.id);
 
   const commit = (next: ExternalHarnessConfig[]) => {
@@ -138,10 +142,10 @@ export default function ExternalHarnessesPanel({
       <div className="space-y-1 px-0.5">
         <h3 className="m3-title-medium-emph text-foreground">External harnesses (ACP)</h3>
         <p className="text-ui-sm text-foreground-subtle">
-          External agents appear in the session model picker. For Codex, install both{" "}
-          <code>codex</code> and <code>codex-acp</code> on PATH, then run <code>codex login</code>.
+          Adding Codex downloads a private copy of Node.js, Codex and its ACP adapter. Sign in through your browser if prompted.
         </p>
       </div>
+      {setup.notice}
       <SettingsGroupCard>
         {harnesses.length === 0 ? (
           <SettingsRow
@@ -200,6 +204,7 @@ export default function ExternalHarnessesPanel({
                   </div>
                 </div>
 
+                {setup.manage(harness)}
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <Field label="Name">
                     <TextField
@@ -215,26 +220,32 @@ export default function ExternalHarnessesPanel({
                       onCommit={(id) => updateAt(idx, { id: id.trim() })}
                     />
                   </Field>
-                  <Field label="Command">
-                    <TextField
-                      ariaLabel={`Harness ${idx + 1} command`}
-                      value={harness.command}
-                      placeholder="agy"
-                      onCommit={(command) => updateAt(idx, { command: command.trim() })}
-                    />
-                  </Field>
-                  <Field label="Arguments">
-                    <TextField
-                      ariaLabel={`Harness ${idx + 1} args`}
-                      value={formatShellArgs(harness.args)}
-                      placeholder={harness.command === "codex-acp" ? "No arguments" : "acp"}
-                      onCommit={(raw) =>
-                        updateAt(idx, {
-                          args: parseShellArgs(raw),
-                        })
-                      }
-                    />
-                  </Field>
+                  {isManagedCodex(harness) ? (
+                    <CodexPathField harness={harness} onUpdate={patch => updateAt(idx, patch)} />
+                  ) : (
+                    <>
+                      <Field label="Command">
+                        <TextField
+                          ariaLabel={`Harness ${idx + 1} command`}
+                          value={harness.command}
+                          placeholder="agy"
+                          onCommit={(command) => updateAt(idx, { command: command.trim() })}
+                        />
+                      </Field>
+                      <Field label="Arguments">
+                        <TextField
+                          ariaLabel={`Harness ${idx + 1} args`}
+                          value={formatShellArgs(harness.args)}
+                          placeholder={harness.command === "codex-acp" ? "No arguments" : "acp"}
+                          onCommit={(raw) =>
+                            updateAt(idx, {
+                              args: parseShellArgs(raw),
+                            })
+                          }
+                        />
+                      </Field>
+                    </>
+                  )}
                 </div>
               </div>
             );
@@ -250,7 +261,7 @@ export default function ExternalHarnessesPanel({
         >
           Add Antigravity (agy acp)
         </Button>
-        <Button variant="tonal" disabled={hasCodex} onClick={() => addPreset(CODEX_PRESET)}>
+        <Button variant="tonal" disabled={hasCodex} onClick={setup.add}>
           Add Codex (codex-acp)
         </Button>
         <Button variant="outline" onClick={addCustom}>

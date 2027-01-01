@@ -130,8 +130,8 @@ export function AddConnectionChoices({
             External harnesses (ACP)
           </div>
           <p className="text-ui-xs text-foreground-subtle">
-            For Codex, install both <code>codex</code> and <code>codex-acp</code> on PATH,
-            then run <code>codex login</code>.
+            Adding Codex downloads a private copy of Node.js, Codex and its ACP adapter.
+            Sign in through your browser if prompted.
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <Button

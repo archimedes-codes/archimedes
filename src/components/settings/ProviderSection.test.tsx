@@ -1,12 +1,15 @@
+const managed = vi.hoisted(() => vi.fn());
+
+
 import { describe, expect, it, vi, beforeAll, afterEach } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, waitFor, fireEvent, render, screen } from "@testing-library/react";
 import ProviderSection from "./ProviderSection";
 import type { AppSettings, KnownProvider, ModelDto } from "@/lib/tauri";
 
 vi.mock("../../lib/tauri", async () => {
   const actual =
     await vi.importActual<Record<string, unknown>>("../../lib/tauri");
-  return { ...actual, externalOpen: vi.fn() };
+  return { ...actual, externalOpen: vi.fn(), prepareCodex: managed };
 });
 
 beforeAll(() => {
@@ -367,14 +370,29 @@ describe("ProviderSection (Settings → Models overhaul)", () => {
   });
 });
 
-it("adds Codex from the connection dialog and discovers models after saving", () => {
+it("adds Codex from the connection dialog and discovers models after saving", async () => {
+  managed.mockResolvedValueOnce({
+    id: "codex-acp", name: "Codex", enabled: true, autoApprove: false, models: [],
+    command: "/local/node", args: ["/local/codex-acp.mjs"], env: { CODEX_PATH: "/local/bin/codex" },
+  });
   const { onSave, onRefresh } = renderSection();
   fireEvent.click(screen.getByRole("button", { name: "Add connection" }));
   fireEvent.click(screen.getByRole("button", { name: "Add Codex (codex-acp)" }));
+  expect(onSave).not.toHaveBeenCalled();
+  await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
   expect(onSave.mock.calls[0][0].externalHarnesses).toEqual([
-    expect.objectContaining({ id: "codex-acp", command: "codex-acp", args: [], autoApprove: false }),
+    expect.objectContaining({ id: "codex-acp", command: "/local/node", args: ["/local/codex-acp.mjs"], autoApprove: false }),
   ]);
   expect(onRefresh).not.toHaveBeenCalled();
   onSave.mock.calls[0][1](true);
   expect(onRefresh).toHaveBeenCalledWith("codex-acp");
+});
+
+it("reports installation failure without saving a broken connection", async () => {
+  managed.mockRejectedValueOnce(new Error("Could not download Node.js"));
+  const { onSave, onRefresh } = renderSection({ settings: settingsWith({ providers: [] }) });
+  fireEvent.click(screen.getByRole("button", { name: /Add Codex/ }));
+  expect((await screen.findByRole("alert")).textContent).toContain("Could not download Node.js");
+  expect(onSave).not.toHaveBeenCalled();
+  expect(onRefresh).not.toHaveBeenCalled();
 });

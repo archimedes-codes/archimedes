@@ -49,7 +49,8 @@ import {
   AddConnectionDialog,
 } from "./AddConnectionDialog";
 
-import { ANTIGRAVITY_PRESET, CODEX_PRESET } from "./harnessPresets";
+import { ANTIGRAVITY_PRESET } from "./harnessPresets";
+import { CODEX_ID, useCodexSetup } from "./useCodexSetup";
 
 function makeCustomHarness(
   existing: ExternalHarnessConfig[],
@@ -135,6 +136,10 @@ export default function ProviderSection({
 
   const providers = settings?.providers ?? [];
   const harnesses = settings?.externalHarnesses ?? [];
+  const setup = useCodexSetup({
+    harnesses, onSave, onRefresh,
+    select: index => setSelectedTarget({ kind: "harness", id: CODEX_ID, index }),
+  });
 
   // Auto-open editor when jumping to a specific connection from global search.
   useEffect(() => {
@@ -209,7 +214,7 @@ export default function ProviderSection({
     );
   }
 
-  const hasCodex = harnesses.some((h) => h.id === CODEX_PRESET.id);
+  const hasCodex = setup.busy || harnesses.some((h) => h.id === CODEX_ID);
   const hasAntigravity = harnesses.some((h) => h.id === ANTIGRAVITY_PRESET.id);
   const totalConnections = providers.length + harnesses.length;
 
@@ -322,6 +327,7 @@ export default function ProviderSection({
         }
       />
 
+      {setup.notice}
       {/* New sessions defaults */}
       <SettingsSectionGroup title="New sessions">
         <div data-testid="model-defaults-card">
@@ -427,7 +433,7 @@ export default function ProviderSection({
                 onAddProvider={handleAddProvider}
                 onAddAntigravity={() => addPreset(ANTIGRAVITY_PRESET)}
                 hasCodex={hasCodex}
-                onAddCodex={() => addPreset(CODEX_PRESET)}
+                onAddCodex={setup.add}
                 onAddCustomHarness={addCustomHarness}
               />
             </SettingsDataRow>
@@ -665,6 +671,7 @@ export default function ProviderSection({
                   data-testid={`harness-editor-${selectedHarness.id}`}
                   className="p-5"
                 >
+                  {setup.manage(selectedHarness)}
                   <HarnessEditorBody
                     harness={selectedHarness}
                     index={selectedHarnessIndex}
@@ -694,7 +701,7 @@ export default function ProviderSection({
         onAddProvider={handleAddProvider}
         onAddAntigravity={() => addPreset(ANTIGRAVITY_PRESET)}
         hasCodex={hasCodex}
-        onAddCodex={() => addPreset(CODEX_PRESET)}
+        onAddCodex={setup.add}
         onAddCustomHarness={addCustomHarness}
       />
     </div>

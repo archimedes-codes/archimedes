@@ -1,3 +1,4 @@
+import { CodexPathField, isManagedCodex } from "./useCodexSetup";
 import { useState, type ReactElement } from "react";
 import {
   AlertTriangleIcon,
@@ -423,22 +424,28 @@ export function HarnessEditorBody({
             onCommit={(id) => onUpdate({ id: id.trim() })}
           />
         </Field>
-        <Field label="Command">
-          <TextField
-            ariaLabel={`Harness ${index + 1} command`}
-            value={harness.command}
-            placeholder="agy"
-            onCommit={(command) => onUpdate({ command: command.trim() })}
-          />
-        </Field>
-        <Field label="Arguments">
-          <TextField
-            ariaLabel={`Harness ${index + 1} args`}
-            value={formatShellArgs(harness.args)}
-            placeholder={harness.command === "codex-acp" ? "No arguments" : "acp"}
-            onCommit={(raw) => onUpdate({ args: parseShellArgs(raw) })}
-          />
-        </Field>
+        {isManagedCodex(harness) ? (
+          <CodexPathField harness={harness} onUpdate={onUpdate} />
+        ) : (
+          <>
+            <Field label="Command">
+              <TextField
+                ariaLabel={`Harness ${index + 1} command`}
+                value={harness.command}
+                placeholder="agy"
+                onCommit={(command) => onUpdate({ command: command.trim() })}
+              />
+            </Field>
+            <Field label="Arguments">
+              <TextField
+                ariaLabel={`Harness ${index + 1} args`}
+                value={formatShellArgs(harness.args)}
+                placeholder={harness.command === "codex-acp" ? "No arguments" : "acp"}
+                onCommit={(raw) => onUpdate({ args: parseShellArgs(raw) })}
+              />
+            </Field>
+          </>
+        )}
       </div>
     </div>
   );

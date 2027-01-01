@@ -311,6 +311,7 @@ export {
   providerLoginPasteToken,
   getProviderBudget,
   getExternalHarnessUsage,
+  prepareCodex,
 } from "./tauri/commands/settings";
 
 export {

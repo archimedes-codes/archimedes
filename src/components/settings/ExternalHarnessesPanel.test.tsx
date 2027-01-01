@@ -1,7 +1,12 @@
+const managed = vi.hoisted(() => vi.fn());
+
+
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { waitFor, fireEvent, render, screen } from "@testing-library/react";
 import ExternalHarnessesPanel from "./ExternalHarnessesPanel";
 import type { AppSettings, ExternalHarnessConfig } from "@/lib/tauri";
+
+vi.mock("@/lib/tauri", () => ({ prepareCodex: managed }));
 
 function makeMinimalSettings(externalHarnesses: ExternalHarnessConfig[] = []): AppSettings {
   return { externalHarnesses } as unknown as AppSettings;
@@ -86,21 +91,45 @@ describe("ExternalHarnessesPanel", () => {
   });
 });
 
-it("adds Codex ACP once, without agy's subcommand or automatic approval", () => {
+it("adds Codex ACP once, without agy's subcommand or automatic approval", async () => {
+  managed.mockResolvedValueOnce({
+    id: "codex-acp", name: "Codex", enabled: true, autoApprove: false, models: [],
+    command: "/local/node", args: ["/local/codex-acp.mjs"], env: { CODEX_PATH: "/local/bin/codex" },
+  });
   const onSave = vi.fn();
   const onRefresh = vi.fn();
   const props = { models: [], onSave, onRefresh };
   const view = render(<ExternalHarnessesPanel {...props} settings={makeMinimalSettings()} />);
   const add = () => screen.getByRole("button", { name: /Add Codex/ });
   fireEvent.click(add());
+  expect(onSave).not.toHaveBeenCalled();
+  await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
   const saved = onSave.mock.calls[0][0];
   expect(saved.externalHarnesses).toEqual([{
-    id: "codex-acp", name: "Codex", command: "codex-acp", args: [],
-    enabled: true, autoApprove: false, models: [], env: {},
+    id: "codex-acp", name: "Codex", command: "/local/node", args: ["/local/codex-acp.mjs"],
+    enabled: true, autoApprove: false, models: [], env: { CODEX_PATH: "/local/bin/codex" },
   }]);
   expect(onRefresh).not.toHaveBeenCalled();
   onSave.mock.calls[0][1](true);
   expect(onRefresh).toHaveBeenCalledWith("codex-acp");
   view.rerender(<ExternalHarnessesPanel {...props} settings={makeMinimalSettings(saved.externalHarnesses)} />);
   expect((add() as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("updates a managed runtime without losing preferences or a custom Codex path", async () => {
+  const existing = {
+    id: "codex-acp", name: "My Codex", command: "/old/node", args: ["/old/codex-acp.mjs"],
+    enabled: false, autoApprove: true, models: ["custom"], env: { CODEX_PATH: "/custom/codex" },
+  };
+  const onSave = vi.fn();
+  managed.mockResolvedValueOnce({
+    command: "/new/node", args: ["/new/codex-acp.mjs"], env: { CODEX_PATH: "/new/bin/codex" },
+  });
+  render(<ExternalHarnessesPanel settings={makeMinimalSettings([existing])}
+    models={[]} onSave={onSave} onRefresh={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: "Update or sign in to Codex" }));
+  await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+  expect(onSave.mock.calls[0][0].externalHarnesses).toEqual([{
+    ...existing, command: "/new/node", args: ["/new/codex-acp.mjs"],
+  }]);
 });
