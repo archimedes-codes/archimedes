@@ -75,18 +75,11 @@ concurrency:
 jobs:
   lint-test-build:
     name: Lint, test, and build (${{ matrix.os }})
-    # The dedicated macOS workflow is `.github/workflows/macos-ci.yml`; Ubuntu uses
-    # GitHub-hosted runners and Windows uses Depot's 4-CPU, 16 GB runner.
-    # `matrix.os` keeps the required check names and step conditions unchanged.
-    # `release.yml` independently builds all shipping platforms on release tags.
-    runs-on: ${{ matrix.os == 'windows-latest' && 'depot-windows-2025-4' || matrix.os }}
+    # Paid Windows and macOS runs have separate workflows and review triggers.
+    runs-on: ${{ matrix.os }}
     strategy:
-      # One platform's red must not cancel the other: a Windows-only compile
-      # error hiding an Ubuntu-only one costs a second full round-trip to
-      # discover, which is the slowest possible way to read the list.
-      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest]
 
     steps:
       - name: Checkout
@@ -605,6 +598,9 @@ jobs:
 
       # jq is preinstalled on the ubuntu runners — asserting it here would be
       # the job testing its own runner image.
+      - name: Check Windows runner and review policy
+        run: bash scripts/windows-ci.test.sh
+
       - name: Test the version check
         run: bash scripts/check-versions.test.sh
 

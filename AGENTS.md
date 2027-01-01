@@ -39,22 +39,20 @@ green:
 
 `make check` runs exactly this bar, in that order, fast-fail.
 
-### Manually running the paid macOS CI leg
+### Manually running paid Windows and macOS CI
 
-Ubuntu and Windows run on normal PR events. The dedicated
-`.github/workflows/macos-ci.yml` workflow runs macOS automatically when a PR is
-opened and on main pushes; later PR commits skip it. The new workflow must reach
-main before its `pull_request_review` trigger is dependable. To start macOS
-manually, open the PR's **Files changed** tab, choose **Review changes → Comment**,
-enter exactly `/run-macos`, and submit the review. Do not use **Approve** or an
-ordinary conversation comment.
+Ubuntu and Shell scripts run on normal PR events. Windows and macOS run on
+PR open and on pushes to main. Later PR commits skip both paid jobs.
+To test the current head, use **Files changed → Review changes → Comment**
+and submit exactly `/run-windows` or `/run-macos`. Use separate reviews to
+request both. The workflow must be on main for review triggers to work.
 
-The workflow runs only for an `OWNER`, `MEMBER`, or `COLLABORATOR` reviewing the
+Each manual job runs only for an `OWNER`, `MEMBER`, or `COLLABORATOR` reviewing the
 current PR head in the same repository. As a named-operator exception,
 `danielcherubini` may also trigger it with a `CONTRIBUTOR` association when the
 review user login is exactly `danielcherubini`; no other `CONTRIBUTOR` user is
 allowed. An approval, an old-head review, a fork PR, or another comment body
-does not start it. A skipped macOS check is not proof that the macOS tests ran.
+does not start it. A skipped check provides no platform verification.
 Paid-runner prerequisites remain a human-admin responsibility.
 
 `pnpm build` is `tsc && vite build`, and `tsconfig.json` sets `noUnusedLocals:
