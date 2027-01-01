@@ -454,6 +454,48 @@ describe("ToolCallCard (rendering)", () => {
     expect(container.querySelector(".bg-panel")).toBeNull();
   });
 
+  it("renders each patch with its own file context-menu target", () => {
+    const { container } = render(
+      <SpaceCwdProvider cwd="/repo">
+        <ToolCallCard
+          title="edit"
+          status="completed"
+          rawInput={{
+            path: "/repo/a.ts",
+            paths: ["/repo/a.ts", "/repo/b.ts"],
+            edits: [
+              { path: "/repo/a.ts", oldText: "a", newText: "b" },
+              { path: "/repo/b.ts", oldText: "b", newText: "c" },
+            ],
+          }}
+          diff={{
+            path: "/repo/a.ts",
+            patch: "--- a.ts\n+++ a.ts\n@@ -1 +1 @@\n-a\n+b",
+            additional: [{
+              path: "/repo/b.ts",
+              patch: "--- b.ts\n+++ b.ts\n@@ -1 +1 @@\n-b\n+c",
+            }],
+          }}
+        />
+      </SpaceCwdProvider>,
+    );
+    fireEvent.click(screen.getByRole("button"));
+    const patches = screen.getAllByTestId("diff-block");
+    expect(patches).toHaveLength(2);
+    const targets = Array.from(patches).map((patch) => {
+      const target = patch.closest("[data-file-path]");
+      return {
+        path: target?.getAttribute("data-file-path"),
+        cwd: target?.getAttribute("data-file-cwd"),
+      };
+    });
+    expect(targets).toEqual([
+      { path: "/repo/a.ts", cwd: "/repo" },
+      { path: "/repo/b.ts", cwd: "/repo" },
+    ]);
+    expect(container.querySelectorAll("[data-file-path='/repo/b.ts']")).toHaveLength(1);
+  });
+
   it("renders file chip row with min-w-0 overflow-hidden when expanded", () => {
     render(
       <ToolCallCard

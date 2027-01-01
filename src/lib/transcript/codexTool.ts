@@ -47,6 +47,7 @@ function codexTool(frame: ToolCallWireFrame): CanonicalToolCall | undefined {
             oldText: d.oldText ?? "",
             newText: d.newText,
           })),
+          paths: diffs.map(d => d.path),
         },
       };
     }

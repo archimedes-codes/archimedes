@@ -108,7 +108,13 @@ export default function ToolCallCard({
         >
           {resolvedDiff ? (
             [resolvedDiff, ...(resolvedDiff.additional ?? [])].map((file, index) => (
-              <DiffBlock key={`${index}:${file.path}`} path={file.path} patch={file.patch} />
+              <div
+                key={`${index}:${file.path}`}
+                data-file-path={file.path}
+                data-file-cwd={cwd ?? undefined}
+              >
+                <DiffBlock path={file.path} patch={file.patch} />
+              </div>
             ))
           ) : (
             <>

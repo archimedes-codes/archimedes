@@ -19,6 +19,32 @@ describe("codex-acp v1 tool reports", () => {
     expect(rowToMessages({ id: 1, sessionId: "s", kind: "tool-call", messageKey: "t", payloadJson: JSON.stringify(frame), createdAt: 1 })[0]).toMatchObject(expected);
   });
 
+  it("carries every changed path in a multi-file edit", () => {
+    const frame = {
+      sessionUpdate: "tool_call" as const,
+      toolCallId: "edit",
+      kind: "edit",
+      title: "Editing files",
+      content: [
+        { type: "diff" as const, path: "a.ts", oldText: "a", newText: "b" },
+        { type: "diff" as const, path: "b.ts", oldText: "b", newText: "c" },
+      ],
+    };
+    const [message] = applySessionUpdate([], frame, 1);
+    expect(message).toMatchObject({
+      title: "edit",
+      rawInput: {
+        path: "a.ts",
+        paths: ["a.ts", "b.ts"],
+        edits: [
+          { path: "a.ts", oldText: "a", newText: "b" },
+          { path: "b.ts", oldText: "b", newText: "c" },
+        ],
+      },
+    });
+    expect(message.kind === "tool-call" && message.diff?.additional?.[0].path).toBe("b.ts");
+  });
+
   it("retains the command and displays ACP text alongside exit metadata", () => {
     const start = { sessionUpdate: "tool_call" as const, toolCallId: "c", name: "exec_command", title: "pwd", rawInput: { command: "pwd", cwd: "/tmp" } };
     const end = { sessionUpdate: "tool_call_update", toolCallId: "c", status: "completed", rawOutput: { exit_code: 0 }, content: [{ type: "content", content: { type: "text", text: "/tmp" } }] } as const;
