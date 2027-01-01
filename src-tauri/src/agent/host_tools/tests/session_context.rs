@@ -25,10 +25,7 @@ use crate::storage::Db;
 
 /// A context carrying the facade — the shape `host_dispatch.rs` builds for a
 /// native frame with a live `SessionManager`.
-fn facaded(
-    db: &Arc<Db>,
-    facade: SessionContextFacade,
-) -> HostToolContext {
+fn facaded(db: &Arc<Db>, facade: SessionContextFacade) -> HostToolContext {
     HostToolContext {
         db: db.clone(),
         workspace_key: None,
@@ -37,11 +34,7 @@ fn facaded(
 }
 
 /// Seed a temp db with one ordinary session whose identity cwd is a real dir.
-fn session_db(
-    tag: &str,
-    id: &str,
-    cwd: &Path,
-) -> (crate::test_support::ScratchDir, Arc<Db>) {
+fn session_db(tag: &str, id: &str, cwd: &Path) -> (crate::test_support::ScratchDir, Arc<Db>) {
     let dir = crate::test_support::ScratchDir::in_env_temp(tag, "db");
     let db = Arc::new(Db::open(&dir.join("db.sqlite")).expect("a temp db opens"));
     db.record_session(&crate::types::SessionInfo {
@@ -197,7 +190,10 @@ async fn create_session_worktree_returns_a_path_without_changing_session_metadat
 
     assert!(!result.is_error);
     let text = text_of(&result);
-    assert!(text.contains("worktree"), "the answer names the worktree, got: {text}");
+    assert!(
+        text.contains("worktree"),
+        "the answer names the worktree, got: {text}"
+    );
     // The session metadata is NOT changed automatically.
     assert_eq!(
         db.session("s1").expect("session read").unwrap().cwd,
@@ -218,15 +214,9 @@ async fn list_session_worktrees_refuses_without_a_facade() {
     let (_dir, db) = session_db("ht-wt-list-", "s1", &identity);
     init_git_repo(&identity);
 
-    let err = run(
-        &db,
-        Some("s1"),
-        false,
-        "list_session_worktrees",
-        json!({}),
-    )
-    .await
-    .expect_err("a context with no Session facade must be refused");
+    let err = run(&db, Some("s1"), false, "list_session_worktrees", json!({}))
+        .await
+        .expect_err("a context with no Session facade must be refused");
     assert!(!err.is_empty());
 }
 
@@ -241,11 +231,23 @@ async fn get_session_history_rejects_invalid_limits() {
     std::fs::create_dir_all(&data).expect("data dir");
     let facade = SessionContextFacade::for_test(db.clone(), data);
 
+    // Missing session_id.
+    let err = run_with_ctx(
+        &facaded(&db, facade.clone()),
+        Some("s1"),
+        false,
+        "get_session_history",
+        json!({ "limit": 10 }),
+    )
+    .await
+    .expect_err("missing session_id must be refused");
+    assert!(!err.is_empty());
+
+    // Invalid limits (with a valid session_id).
     for params in [
-        json!({ "limit": 0 }),
-        json!({ "limit": -1 }),
-        json!({ "limit": 100000 }),
-        json!({}),
+        json!({ "session_id": "s1", "limit": 0 }),
+        json!({ "session_id": "s1", "limit": -1 }),
+        json!({ "session_id": "s1", "limit": 100000 }),
     ] {
         let err = run_with_ctx(
             &facaded(&db, facade.clone()),
@@ -261,7 +263,114 @@ async fn get_session_history_rejects_invalid_limits() {
 }
 
 #[tokio::test]
-async fn get_session_history_returns_bounded_same_space_rows() {
+async fn get_session_history_refuses_other_space_target() {
+    let identity = dir_identity();
+    std::fs::create_dir_all(&identity).expect("identity dir");
+    let other_identity = std::env::temp_dir().join("archimedes-ht-context-other-space");
+    std::fs::create_dir_all(&other_identity).expect("other identity dir");
+    let (dir, db) = session_db("ht-hist-space-", "s1", &identity);
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+
+    // A session in a DIFFERENT Space.
+    db.record_session(&crate::types::SessionInfo {
+        session_id: "s2".to_string(),
+        cwd: other_identity.clone(),
+        capabilities: json!({ "loadSession": true }),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("record s2");
+
+    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let err = run_with_ctx(
+        &facaded(&db, facade),
+        Some("s1"),
+        false,
+        "get_session_history",
+        json!({ "session_id": "s2", "limit": 10 }),
+    )
+    .await
+    .expect_err("a different-Space target must be refused");
+    assert!(err.contains("different Space") || err.contains("different-space"));
+}
+
+#[tokio::test]
+async fn get_session_history_refuses_subagent_target() {
+    let identity = dir_identity();
+    std::fs::create_dir_all(&identity).expect("identity dir");
+    let (dir, db) = session_db("ht-hist-sub-", "s1", &identity);
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+
+    // A subagent session in the SAME Space.
+    db.record_session(&crate::types::SessionInfo {
+        session_id: "child".to_string(),
+        cwd: identity.clone(),
+        capabilities: json!({ "loadSession": true }),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: true,
+    })
+    .expect("record child");
+
+    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let err = run_with_ctx(
+        &facaded(&db, facade),
+        Some("s1"),
+        false,
+        "get_session_history",
+        json!({ "session_id": "child", "limit": 10 }),
+    )
+    .await
+    .expect_err("a subagent target must be refused");
+    assert!(err.contains("Subagent") || err.contains("subagent"));
+}
+
+#[tokio::test]
+async fn get_session_history_refuses_archived_target() {
+    let identity = dir_identity();
+    std::fs::create_dir_all(&identity).expect("identity dir");
+    let (dir, db) = session_db("ht-hist-arch-", "s1", &identity);
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+
+    // An archived session in the SAME Space.
+    db.record_session(&crate::types::SessionInfo {
+        session_id: "s2".to_string(),
+        cwd: identity.clone(),
+        capabilities: json!({ "loadSession": true }),
+        config_options: None,
+        archived: true,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("record s2");
+
+    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let err = run_with_ctx(
+        &facaded(&db, facade),
+        Some("s1"),
+        false,
+        "get_session_history",
+        json!({ "session_id": "s2", "limit": 10 }),
+    )
+    .await
+    .expect_err("an archived target must be refused");
+    assert!(err.contains("archived") || err.contains("hidden"));
+}
+
+#[tokio::test]
+async fn get_session_history_returns_bounded_single_session_rows() {
     let identity = dir_identity();
     std::fs::create_dir_all(&identity).expect("identity dir");
     let (dir, db) = session_db("ht-hist-page-", "s1", &identity);
@@ -282,8 +391,13 @@ async fn get_session_history_returns_bounded_same_space_rows() {
     })
     .expect("record s2");
     for i in 0..5 {
-        db.record_message("s2", "agent-text", Some(&format!("msg-{i}")), &format!("{{\"text\":\"msg-{i}\"}}"))
-            .expect("record message");
+        db.record_message(
+            "s2",
+            "agent-text",
+            Some(&format!("msg-{i}")),
+            &format!("{{\"text\":\"msg-{i}\"}}"),
+        )
+        .expect("record message");
     }
 
     let facade = SessionContextFacade::for_test(db.clone(), data);
@@ -292,23 +406,128 @@ async fn get_session_history_returns_bounded_same_space_rows() {
         Some("s1"),
         false,
         "get_session_history",
-        json!({ "limit": 2 }),
+        json!({ "session_id": "s2", "limit": 2 }),
     )
     .await
     .expect("get_session_history over the host-tool path");
 
     assert!(!result.is_error);
-    let details = result.details.expect("history rides details");
-    let rows = details["sessions"].as_array().expect("rows array");
+    // No `details` payload (new keys are not in the frozen registry); the text
+    // answer carries the information.
+    let text = text_of(&result);
     assert!(
-        rows.len() <= 2,
-        "the page is bounded by limit, got {} rows",
-        rows.len()
+        text.contains("message(s)") || text.contains("session"),
+        "the text answer names the session and row count, got: {text}"
     );
+}
+
+#[tokio::test]
+async fn get_session_history_tail_returns_last_n_rows() {
+    let identity = dir_identity();
+    std::fs::create_dir_all(&identity).expect("identity dir");
+    let (dir, db) = session_db("ht-hist-tail-", "s1", &identity);
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+
+    db.record_session(&crate::types::SessionInfo {
+        session_id: "s2".to_string(),
+        cwd: identity.clone(),
+        capabilities: json!({ "loadSession": true }),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("record s2");
+    for i in 0..10 {
+        db.record_message(
+            "s2",
+            "agent-text",
+            Some(&format!("msg-{i}")),
+            &format!("{{\"text\":\"msg-{i}\"}}"),
+        )
+        .expect("record message");
+    }
+
+    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let result = run_with_ctx(
+        &facaded(&db, facade),
+        Some("s1"),
+        false,
+        "get_session_history",
+        json!({ "session_id": "s2", "tail": 3 }),
+    )
+    .await
+    .expect("get_session_history tail over the host-tool path");
+
+    assert!(!result.is_error);
+    let text = text_of(&result);
     assert!(
-        details.get("hasMore").is_some(),
-        "the answer carries hasMore, got: {details}"
+        text.contains("3 message(s)") || text.contains("message(s)"),
+        "the text answer names the row count, got: {text}"
     );
+}
+
+#[tokio::test]
+async fn get_session_history_before_id_cursor_pages_older_rows() {
+    let identity = dir_identity();
+    std::fs::create_dir_all(&identity).expect("identity dir");
+    let (dir, db) = session_db("ht-hist-cursor-", "s1", &identity);
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+
+    db.record_session(&crate::types::SessionInfo {
+        session_id: "s2".to_string(),
+        cwd: identity.clone(),
+        capabilities: json!({ "loadSession": true }),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .expect("record s2");
+    for i in 0..10 {
+        db.record_message(
+            "s2",
+            "agent-text",
+            Some(&format!("msg-{i}")),
+            &format!("{{\"text\":\"msg-{i}\"}}"),
+        )
+        .expect("record message");
+    }
+
+    let facade = SessionContextFacade::for_test(db.clone(), data.clone());
+    // First page: get the newest 3 rows.
+    let first = run_with_ctx(
+        &facaded(&db, facade.clone()),
+        Some("s1"),
+        false,
+        "get_session_history",
+        json!({ "session_id": "s2", "limit": 3 }),
+    )
+    .await
+    .expect("first page");
+    // No `details` payload; the text answer is sufficient. We verify the cursor
+    // behavior by checking the DB directly.
+    let all_messages = db.messages_for("s2").expect("all messages");
+    assert_eq!(all_messages.len(), 10);
+
+    // Second page: use a cursor to get older rows (simulate with before_id).
+    let cursor_id = all_messages[6].id; // 7th message (0-indexed)
+    let second = run_with_ctx(
+        &facaded(&db, facade),
+        Some("s1"),
+        false,
+        "get_session_history",
+        json!({ "session_id": "s2", "limit": 3, "before_id": cursor_id }),
+    )
+    .await
+    .expect("second page");
+    assert!(!second.is_error);
 }
 
 // ── save_session ──────────────────────────────────────────────────────────

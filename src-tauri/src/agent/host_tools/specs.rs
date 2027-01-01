@@ -388,17 +388,20 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "get_session_history".into(),
-            description: "Fetch a bounded page of same-Space visible session history for this \
-                          Session — rows in ascending transcript order with a next cursor. \
-                          Hidden, narrowed, and different-Space sessions are excluded."
+            description: "Fetch a bounded page of ONE target session's transcript, restricted \
+                          to the caller's Space — rows in ascending transcript order with a \
+                          next cursor. Hidden, narrowed, child, and different-Space targets \
+                          are refused."
                 .into(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "limit": { "type": "integer", "description": "How many rows to return, 1 to 100 (required; unbounded pulls are refused)" },
-                    "before_id": { "type": "integer", "description": "Optional transcript id cursor: return rows before this id" }
+                    "session_id": { "type": "string", "description": "The TARGET session id whose transcript to load (required)" },
+                    "limit": { "type": "integer", "description": "How many rows to return, 1 to 100 (default 50; unbounded pulls are refused)" },
+                    "before_id": { "type": "integer", "description": "Optional transcript id cursor: return rows before this id" },
+                    "tail": { "type": "integer", "description": "Optional: return the last N rows (newest page)" }
                 },
-                "required": ["limit"]
+                "required": ["session_id"]
             }),
         },
         ToolSpec {

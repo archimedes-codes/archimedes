@@ -278,9 +278,17 @@ fn every_host_tool_spec_advertises_the_keys_its_executor_reads() {
         // (from the frame), so the advertised keys are exactly what the executors
         // read from `params` — no session id is ever advertised.
         ("change_session_directory", &["cwd"], &["cwd"]),
-        ("create_session_worktree", &["name", "branch"], &["name", "branch"]),
+        (
+            "create_session_worktree",
+            &["name", "branch"],
+            &["name", "branch"],
+        ),
         ("list_session_worktrees", &[] as &[&str], &[] as &[&str]),
-        ("get_session_history", &["limit", "before_id"], &["limit"]),
+        (
+            "get_session_history",
+            &["session_id", "limit", "before_id", "tail"],
+            &["session_id"],
+        ),
         ("save_session", &[] as &[&str], &[] as &[&str]),
     ];
     let specs = host_tool_specs();

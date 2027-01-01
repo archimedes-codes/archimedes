@@ -123,6 +123,13 @@ export interface ScratchpadStore {
   clearSpace: (spacePath: string) => Promise<void>;
   /** Promote the Scratchpad session for `spacePath` into a normal persistent Session. */
   promoteSpace: (spacePath: string) => Promise<string | null>;
+  /** Complete the store promotion/navigation after the native `save_session`
+   *  host tool already promoted the Scratchpad exactly once. The frontend does
+   *  NOT call `scratchpadPromoteSession` again — the native manager did it. */
+  promoteSpaceFromEvent: (
+    sessionId: string,
+    spacePath: string,
+  ) => Promise<string | null>;
   /** Clear any transient error banner. */
   clearError: () => void;
 }
@@ -135,6 +142,86 @@ let inFlightStarts = new Map<
 /** Replace the in-flight start map on target switch so stale starts cannot dedupe or delete post-reset entries. */
 export function resetScratchpadAsyncState(): void {
   inFlightStarts = new Map();
+}
+
+/**
+ * The shared post-promotion store transition. Both `promoteSpace` (the Save
+ * Session button, which calls `scratchpadPromoteSession` first) and
+ * `promoteSpaceFromEvent` (the `session-saved` event, where the native manager
+ * already promoted) run this SAME logic: remove the Scratchpad marker from the
+ * store, merge the transcript, navigate to the promoted session, and recover
+ * any title generated while hidden. This is the "reuse existing frontend
+ * promotion logic rather than duplicating it" requirement.
+ */
+async function completePromotion(
+  existing: SessionInfo,
+  spacePath: string,
+  generation: number,
+): Promise<string | null> {
+  const prevResumed = useScratchpad.getState().resumedHistory[existing.sessionId];
+  useScratchpad.setState((state) => {
+    const next = { ...state.sessionsBySpace };
+    delete next[spacePath];
+    const nextHistory = { ...state.resumedHistory };
+    delete nextHistory[existing.sessionId];
+    const nextResumed = { ...state.resumedForSpace };
+    delete nextResumed[spacePath];
+    return {
+      sessionsBySpace: next,
+      resumedHistory: nextHistory,
+      resumedForSpace: nextResumed,
+      loadingHistoryFor:
+        state.loadingHistoryFor === existing.sessionId
+          ? null
+          : state.loadingHistoryFor,
+      promoting: false,
+    };
+  });
+  useSessions.setState((state) => {
+    const live = state.messages[existing.sessionId];
+    const mergedMessages =
+      prevResumed && prevResumed.length > 0
+        ? mergeScratchpadTranscript(prevResumed, live ?? [])
+        : live;
+    return {
+      sessions: [
+        existing,
+        ...state.sessions.filter((s) => s.sessionId !== existing.sessionId),
+      ],
+      activeSessionId: existing.sessionId,
+      ...(mergedMessages !== undefined
+        ? {
+            messages: {
+              ...state.messages,
+              [existing.sessionId]: mergedMessages,
+            },
+          }
+        : {}),
+    };
+  });
+  // A title generated while the Scratchpad was hidden may have been ignored by
+  // `titleSession` because the id was not in a session list yet. Recover it
+  // after promotion without making navigation wait for the optional read.
+  const promotedRow = existing;
+  void (async () => {
+    try {
+      if (!isCurrentTargetGeneration(generation)) return;
+      const rows = await listSessions(true);
+      if (!isCurrentTargetGeneration(generation)) return;
+      const stored = rows.find((row) => row.sessionId === promotedRow.sessionId);
+      if (!stored?.title) return;
+      const current = useSessions
+        .getState()
+        .sessions.find((row) => row.sessionId === promotedRow.sessionId);
+      if (current === promotedRow) {
+        useSessions.getState().titleSession(promotedRow.sessionId, stored.title);
+      }
+    } catch {
+      // The refresh is best-effort; promotion and navigation have already
+      // succeeded, so a failed read must not undo either one.
+    }
+  })();
+  return existing.sessionId;
 }
 
 export const useScratchpad = create<ScratchpadStore>((set, get) => {
@@ -475,75 +562,47 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
         }
         await scratchpadPromoteSession(existing.sessionId);
         if (!isCurrentTargetGeneration(generation)) return null;
-        const prevResumed = get().resumedHistory[existing.sessionId];
-        set((state) => {
-          const next = { ...state.sessionsBySpace };
-          delete next[spacePath];
-          const nextHistory = { ...state.resumedHistory };
-          delete nextHistory[existing.sessionId];
-          const nextResumed = { ...state.resumedForSpace };
-          delete nextResumed[spacePath];
-          return {
-            sessionsBySpace: next,
-            resumedHistory: nextHistory,
-            resumedForSpace: nextResumed,
-            loadingHistoryFor:
-              state.loadingHistoryFor === existing.sessionId
-                ? null
-                : state.loadingHistoryFor,
-            promoting: false,
-          };
-        });
-        useSessions.setState((state) => {
-          const live = state.messages[existing.sessionId];
-          const mergedMessages =
-            prevResumed && prevResumed.length > 0
-              ? mergeScratchpadTranscript(prevResumed, live ?? [])
-              : live;
-          return {
-            sessions: [
-              existing,
-              ...state.sessions.filter((s) => s.sessionId !== existing.sessionId),
-            ],
-            activeSessionId: existing.sessionId,
-            ...(mergedMessages !== undefined
-              ? {
-                  messages: {
-                    ...state.messages,
-                    [existing.sessionId]: mergedMessages,
-                  },
-                }
-              : {}),
-          };
-        });
-        // A title generated while the Scratchpad was hidden may have been
-        // ignored by `titleSession` because the id was not in a session list
-        // yet. Recover it after promotion without making navigation wait for
-        // the optional read. `promotedRow` is the exact object inserted above:
-        // identity, rather than title equality, tells us whether another writer
-        // has replaced the row in the meantime.
-        const promotedRow = existing;
-        void (async () => {
-          try {
-            if (!isCurrentTargetGeneration(generation)) return;
-            const rows = await listSessions(true);
-            if (!isCurrentTargetGeneration(generation)) return;
-            const stored = rows.find(
-              (row) => row.sessionId === promotedRow.sessionId,
-            );
-            if (!stored?.title) return;
-            const current = useSessions
-              .getState()
-              .sessions.find((row) => row.sessionId === promotedRow.sessionId);
-            if (current === promotedRow) {
-              useSessions.getState().titleSession(promotedRow.sessionId, stored.title);
-            }
-          } catch {
-            // The refresh is best-effort; promotion and navigation have already
-            // succeeded, so a failed read must not undo either one.
+        return await completePromotion(existing, spacePath, generation);
+      } catch (err) {
+        if (isCurrentTargetGeneration(generation)) {
+          set({ promoting: false, error: describeIpcError(err) });
+        }
+        return null;
+      }
+    },
+
+    promoteSpaceFromEvent: async (sessionId, spacePath) => {
+      // The native `save_session` host tool ALREADY promoted this session
+      // through SessionManager::promote_scratchpad_session exactly once and
+      // emitted `session-saved`. The frontend performs the SAME store
+      // promotion/navigation as the Save Session button, WITHOUT calling
+      // `scratchpadPromoteSession` a second time.
+      const generation = currentTargetGeneration();
+      set({ promoting: true, error: null });
+      try {
+        const existing = get().sessionsBySpace[spacePath];
+        if (!existing || existing.sessionId !== sessionId) {
+          // The scratchpad session is not tracked under this space path — the
+          // promotion already happened natively, so just refresh the session
+          // list and navigate.
+          if (!isCurrentTargetGeneration(generation)) return null;
+          const rows = await listSessions(true);
+          if (!isCurrentTargetGeneration(generation)) return null;
+          const stored = rows.find((row) => row.sessionId === sessionId);
+          if (stored) {
+            useSessions.setState((state) => ({
+              sessions: [
+                stored,
+                ...state.sessions.filter((s) => s.sessionId !== sessionId),
+              ],
+              activeSessionId: sessionId,
+            }));
           }
-        })();
-        return existing.sessionId;
+          set({ promoting: false });
+          return sessionId;
+        }
+        if (!isCurrentTargetGeneration(generation)) return null;
+        return await completePromotion(existing, spacePath, generation);
       } catch (err) {
         if (isCurrentTargetGeneration(generation)) {
           set({ promoting: false, error: describeIpcError(err) });

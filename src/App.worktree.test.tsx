@@ -148,8 +148,9 @@ describe("App — the worktree side-pane action is hidden (backlog #144)", () =>
       useSidePane.getState().setOpen(true);
     });
 
-    // The old Enter worktree action is GONE from the App. Its files and the
-    // backend commands are retained for backlog #144, but no button renders.
+    // The old Enter worktree action is HIDDEN from the App. Its files, the
+    // EnterWorktreeDialog wiring and the backend commands are retained for
+    // backlog #144, but no button renders.
     expect(screen.queryByRole("button", { name: "Enter worktree" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Change execution directory" })).toBeNull();
     // No worktree dialog can be opened from the side pane either.

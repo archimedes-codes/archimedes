@@ -5,6 +5,8 @@ import {
   listenInteractiveRequestClose,
   listenPermissionRequest,
   listenSessionClosed,
+  listenSessionContextDirectory,
+  listenSessionSaved,
   listenSessionStalled,
   listenSessionTitled,
   listenSessionExecutionDirectory,
@@ -95,10 +97,20 @@ import {
   retireAcceptedExecutionDirectories,
   subscribeAcceptedExecutionDirectoryRetirement,
 } from "./store/executionDirectoryCleanup";
-// WorktreeSidePaneAction and EnterWorktreeDialog are intentionally NOT imported
-// here — the Enter-worktree sidebar action is hidden from the App (backlog #144
-// owns permanent removal; its files and the backend commands remain).
-import { getSessionExecutionDirectory } from "./lib/tauri";
+import EnterWorktreeDialog from "./components/EnterWorktreeDialog";
+// WorktreeSidePaneAction is intentionally NOT imported here — the Enter-worktree
+// sidebar action is HIDDEN from the App for now (backlog #144 owns permanent
+// removal; its files and the backend commands remain). EnterWorktreeDialog stays
+// wired: the dialog implementation is retained, only the button that opens it is
+// hidden.
+import {
+  acceptSessionContextDirectory,
+  SessionContextDirectoryContext,
+  type SessionContextDirectories,
+} from "./store/sessionContextDirectory";import {
+  getSessionContextDirectory,
+  getSessionExecutionDirectory,
+} from "./lib/tauri";
 import { useSessionTitleRecovery } from "./hooks/useSessionTitleRecovery";
 import { useWindowMaximized } from "./hooks/useWindowMaximized";
 import type { AppView } from "./lib/appView";
@@ -107,6 +119,12 @@ import { viewAfterSettings, viewForTarget } from "./store/targetNavigation";
 function App() {
   const [acceptedExecutionDirectories, setAcceptedExecutionDirectories] =
     useState<AcceptedExecutionDirectories>({});
+  // Session context directories (metadata-only Git/Sidebar context).
+  const [sessionContextDirectories, setSessionContextDirectories] =
+    useState<SessionContextDirectories>({});
+  // Retained dialog state (the EnterWorktreeDialog wiring is kept; only the
+  // WorktreeSidePaneAction button that opens it is hidden — backlog #144).
+  const [worktreeSessionId, setWorktreeSessionId] = useState<string | null>(null);
   const activeSessionId = useSessions((s) => s.activeSessionId);
   const acceptedSessionIds = useRef(new Set<string>());
 
@@ -115,6 +133,9 @@ function App() {
       for (const sessionId of sessionIds) acceptedSessionIds.current.delete(sessionId);
       setAcceptedExecutionDirectories((current) =>
         removeAcceptedExecutionDirectories(current, sessionIds),
+      );
+      setWorktreeSessionId((current) =>
+        current && sessionIds.includes(current) ? null : current,
       );
     });
   }, []);
@@ -261,6 +282,28 @@ function App() {
         setAcceptedExecutionDirectories((current) =>
           acceptExecutionDirectory(current, payload),
         );
+      }),
+    );
+    // The session CONTEXT directory (metadata-only Git/Sidebar context). This
+    // is DISTINCT from the execution directory event: it never changes the
+    // shell execution directory. The PULL form (`getSessionContextDirectory`)
+    // is the reload backstop.
+    unlistenPromises.push(
+      listenSessionContextDirectory((payload) => {
+        setSessionContextDirectories((current) =>
+          acceptSessionContextDirectory(current, payload.sessionId, payload.cwd),
+        );
+      }),
+    );
+    // A Space Scratchpad was promoted via the `save_session` host tool. The
+    // native manager ALREADY promoted it exactly once — the frontend performs
+    // the existing store promotion/navigation WITHOUT calling
+    // `scratchpadPromoteSession` again.
+    unlistenPromises.push(
+      listenSessionSaved((payload) => {
+        void useScratchpad
+          .getState()
+          .promoteSpaceFromEvent(payload.sessionId, payload.spacePath);
       }),
     );
     unlistenPromises.push(
@@ -638,6 +681,8 @@ function App() {
       previousSwitchNonce.current = switchNonce;
       acceptedSessionIds.current.clear();
       setAcceptedExecutionDirectories({});
+      setSessionContextDirectories({});
+      setWorktreeSessionId(null);
       setRemoteDropNotice((notice) =>
         notice !== null && notice.switchNonce < switchNonce ? null : notice,
       );
@@ -662,6 +707,30 @@ function App() {
           acceptedSessionIds.current.add(activeSessionId);
           setAcceptedExecutionDirectories((current) =>
             acceptExecutionDirectory(current, result),
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSessionId, switchNonce]);
+  // Hydrate the session CONTEXT directory (metadata-only) on session switch.
+  // This is the PULL backstop for the `session-context-directory` event — the
+  // event is the instant push, this is the reload/switch backstop.
+  useEffect(() => {
+    if (!activeSessionId) return;
+    const generation = currentTargetGeneration();
+    let cancelled = false;
+    void getSessionContextDirectory(activeSessionId)
+      .then((cwd) => {
+        if (
+          !cancelled &&
+          generation === currentTargetGeneration() &&
+          cwd !== null
+        ) {
+          setSessionContextDirectories((current) =>
+            acceptSessionContextDirectory(current, activeSessionId, cwd),
           );
         }
       })
@@ -1069,6 +1138,7 @@ function App() {
             ternary for the subagent reasons above; the override belongs to the
             surface that knows its own folder. */}
         <ExecutionDirectoryContext.Provider value={acceptedExecutionDirectories}>
+          <SessionContextDirectoryContext.Provider value={sessionContextDirectories}>
           <SpaceCwdProvider cwd={spaceCwd}>
           {onboardingOpen ? (
             <OnboardingFlow onFinish={() => setView("workspace")} />
@@ -1232,12 +1302,14 @@ function App() {
                 {!hasSelectedSubagent && <ChatStream />}
                 <SubagentDetailHost />
               </div>
-              {/* WorktreeSidePaneAction is HIDDEN here (backlog #144 owns permanent
-                  removal; its files and the backend commands are retained). The
-                  native host tools `create_session_worktree` /
-                  `list_session_worktrees` / `change_session_directory` are the
-                  replacement surface — they manage Git context metadata without
-                  coupling worktree creation to execution-directory relocation. */}
+              {/* WorktreeSidePaneAction is HIDDEN here for now (backlog #144 owns
+                  permanent removal; its files and the backend commands are
+                  retained). EnterWorktreeDialog stays wired below — only the
+                  button that opens it is hidden. The native host tools
+                  `create_session_worktree` / `list_session_worktrees` /
+                  `change_session_directory` are the replacement surface — they
+                  manage Git context metadata without coupling worktree creation
+                  to execution-directory relocation. */}
               <SidePane />
             </>
           )}
@@ -1294,7 +1366,24 @@ function App() {
           {newSpaceDialogOpen && (
             <NewSpaceDialog onClose={() => setNewSpaceDialogOpen(false)} />
           )}
+          {/* EnterWorktreeDialog stays wired (backlog #144 hides only the sidebar
+              button, not the dialog implementation). It cannot be opened from the
+              side pane while WorktreeSidePaneAction is hidden, but the wiring and
+              state are retained. */}
+          {worktreeSessionId && (
+            <EnterWorktreeDialog
+              sessionId={worktreeSessionId}
+              onAccepted={(result) => {
+                acceptedSessionIds.current.add(result.sessionId);
+                setAcceptedExecutionDirectories((current) =>
+                  acceptExecutionDirectory(current, result),
+                );
+              }}
+              onClose={() => setWorktreeSessionId(null)}
+            />
+          )}
           </SpaceCwdProvider>
+          </SessionContextDirectoryContext.Provider>
         </ExecutionDirectoryContext.Provider>
       </div>
     </div>

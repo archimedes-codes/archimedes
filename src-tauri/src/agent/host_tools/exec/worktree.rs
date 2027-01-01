@@ -13,71 +13,7 @@ use crate::agent::host_tools::HostToolContext;
 use crate::agent::tools::ToolResult;
 use crate::storage::HostToolError;
 
-use super::{req_str, spawn_host_call, to_details};
-
-/// Resolve the caller's ordinary visible Session identity cwd, or refuse.
-/// Shared shape with `session_context::ordinary_identity` — subagent frames,
-/// missing origin, unknown sessions, and narrowed tenants are all refused.
-async fn ordinary_identity(
-    ctx: &HostToolContext,
-    origin: Option<&str>,
-    is_subagent: bool,
-    verb: &'static str,
-) -> Result<(String, std::path::PathBuf), HostToolError> {
-    if is_subagent {
-        return Err(HostToolError::Invalid {
-            message: format!(
-                "`{verb}` is not available to a Subagent: its subject is the calling \
-                 Session's own repository. Use the Session that launched the work."
-            ),
-        });
-    }
-    let Some(session_id) = origin else {
-        return Err(HostToolError::Invalid {
-            message: format!(
-                "`{verb}` needs the calling Session's id from the frame, and this frame \
-                 carried none — a delivery id is not a substitute. Nothing was written."
-            ),
-        });
-    };
-    let db = ctx.db.clone();
-    let id = session_id.to_string();
-    let row = spawn_host_call::<_, HostToolError, _>(verb, move || {
-        Ok(db.session(&id)?)
-    })
-    .await?;
-    let Some(row) = row else {
-        return Err(HostToolError::NotFound {
-            message: format!("no Session row for `{session_id}` — nothing was written"),
-        });
-    };
-    if row.is_subagent {
-        return Err(HostToolError::Invalid {
-            message: format!(
-                "`{verb}` is not available to a Subagent session: its subject is the \
-                 calling Session's own repository."
-            ),
-        });
-    }
-    let db = ctx.db.clone();
-    let id = session_id.to_string();
-    let narrowed = spawn_host_call::<_, HostToolError, _>(verb, move || {
-        let ids = db.chat_session_ids()?;
-        let scratch = db.scratchpad_session_ids()?;
-        let task = db.task_assistant_session_ids()?;
-        Ok(ids.contains(&id) || scratch.contains(&id) || task.contains(&id))
-    })
-    .await?;
-    if narrowed {
-        return Err(HostToolError::Invalid {
-            message: format!(
-                "`{verb}` is not available to a narrowed tenant Session (Chat, Scratchpad, \
-                 or Task Assistant): those keep their identity execution directory."
-            ),
-        });
-    }
-    Ok((session_id.to_string(), std::path::PathBuf::from(row.cwd)))
-}
+use super::{ordinary_identity, req_str, spawn_host_call};
 
 /// `create_session_worktree` — create or reuse a Git worktree for the calling
 /// Session's repository, under the app-data worktree root.
@@ -97,21 +33,29 @@ pub(super) async fn create_session_worktree(
                   was created"
             .to_string(),
     })?;
-    let app_data_dir = facade.app_data_dir.clone().ok_or_else(|| HostToolError::Invalid {
-        message: "`create_session_worktree` needs the Supervisor's app-data root, and this \
+    let app_data_dir = facade
+        .app_data_dir
+        .clone()
+        .ok_or_else(|| HostToolError::Invalid {
+            message: "`create_session_worktree` needs the Supervisor's app-data root, and this \
                   context carried none — nothing was created"
-            .to_string(),
-    })?;
-    let (_session_id, identity) =
+                .to_string(),
+        })?;
+    let (session_id, identity) =
         ordinary_identity(ctx, origin, is_subagent, "create_session_worktree").await?;
     let name = req_str(params, "name")?.to_string();
     let branch = req_str(params, "branch")?.to_string();
 
+    // PRESERVE THE ACTUAL CALLER ORIGIN SESSION ID. The previous code passed the
+    // hard-coded `"host-session"` to `create_or_reuse_pub`, which meant the DTO's
+    // `session_id` field was wrong — it did not reflect the real calling Session.
+    // The origin session id comes from the frame (`origin`), never from `params`.
     let name_for_call = name.clone();
     let branch_for_call = branch.clone();
+    let session_id_for_call = session_id.clone();
     let result = spawn_host_call::<_, HostToolError, _>("create_session_worktree", move || {
         crate::commands::worktree::create_or_reuse_pub(
-            "host-session",
+            &session_id_for_call,
             &identity,
             &name_for_call,
             &branch_for_call,
@@ -129,14 +73,10 @@ pub(super) async fn create_session_worktree(
              entered; the Session's execution directory and context metadata are unchanged",
             name, result.cwd, result.branch
         ),
-        Some(to_details(
-            "sessionWorktree",
-            &serde_json::json!({
-                "path": result.cwd,
-                "branch": result.branch,
-                "created": result.created,
-            }),
-        )?),
+        // No `details` payload: the new `sessionWorktree` key is not in the frozen
+        // 51-key producer registry. The text answer carries the path, branch, and
+        // created flag; adding a new details key would require a registry change.
+        None,
     ))
 }
 
@@ -160,25 +100,17 @@ pub(super) async fn list_session_worktrees(
         ordinary_identity(ctx, origin, is_subagent, "list_session_worktrees").await?;
 
     let entries = spawn_host_call::<_, HostToolError, _>("list_session_worktrees", move || {
-        crate::commands::worktree::list_worktrees(&identity)
-            .map_err(|e| HostToolError::Invalid {
-                message: e.to_string(),
-            })
+        crate::commands::worktree::list_worktrees(&identity).map_err(|e| HostToolError::Invalid {
+            message: e.to_string(),
+        })
     })
     .await?;
 
-    let rows: Vec<serde_json::Value> = entries
-        .iter()
-        .map(|e| {
-            serde_json::json!({
-                "path": e.path,
-                "branch": e.branch,
-                "detached": e.detached,
-            })
-        })
-        .collect();
     Ok(ToolResult::ok_text(
-        format!("{} worktree(s) in this Session's repository", rows.len()),
-        Some(to_details("sessionWorktrees", &rows)?),
+        format!("{} worktree(s) in this Session's repository", entries.len()),
+        // No `details` payload: the new `sessionWorktrees` key is not in the frozen
+        // 51-key producer registry. The text answer carries the count; the full list
+        // would need a registry change to ride in `details`.
+        None,
     ))
 }

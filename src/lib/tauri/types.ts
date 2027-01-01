@@ -113,6 +113,23 @@ export interface SessionExecutionDirectoryResult {
 export type SessionExecutionDirectoryPayload = SessionExecutionDirectoryResult;
 
 
+/** The session CONTEXT directory payload (`session-context-directory` event).
+ *  Metadata only — this never changes the shell execution directory. */
+export interface SessionContextDirectoryPayload {
+  sessionId: string;
+  cwd: string;
+}
+
+
+/** The `session-saved` event payload (the `save_session` host tool promoted a
+ *  Space Scratchpad). The frontend runs the existing store promotion/navigation
+ *  without calling `scratchpadPromoteSession` a second time. */
+export interface SessionSavedPayload {
+  sessionId: string;
+  spacePath: string;
+}
+
+
 /** A space bookkeeping row (camelCase over IPC). */
 export interface SpaceRow {
   path: string;

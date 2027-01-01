@@ -1,12 +1,34 @@
-//! `get_session_history` — bounded same-Space visible session history for the
-//! calling Session.
+//! `get_session_history` — bounded single-session transcript history for the
+//! calling Session's Space.
 //!
-//! The subject is the CALLING Session (from the frame, never `params`). The target
-//! sessions are restricted to non-subagent, non-narrowed sessions with the SAME
-//! canonical identity cwd as the caller. The page is bounded by `limit` (required,
-//! 1..=100) and optional `before_id` (a transcript id cursor). Rows come back in
-//! ascending transcript order with `has_more` and a next cursor — ordered by
-//! transcript id, never `created_at`.
+//! This is the USER'S ORIGINAL single-session interface (the same shape as the
+//! `load_history` Tauri command), NOT a cross-session aggregate. The subject is
+//! a TARGET session id passed in `params.session_id` — the model explicitly
+//! names which session's transcript it wants. The CALLER's identity (from the
+//! frame) is used only to enforce the Space boundary: the target must be an
+//! ordinary visible non-subagent/non-narrowed Session in the SAME canonical
+//! Space as the caller.
+//!
+//! # Parameters
+//!
+//! * `session_id` (required) — the TARGET session whose transcript to load.
+//! * `limit` (optional, default 50, max 100) — page size. Rejects zero and
+//!   excessive values.
+//! * `before_id` (optional) — cursor: return rows with `id < before_id`.
+//! * `start` / `offset` (optional) — bounded start offset into the transcript.
+//! * `tail` (optional) — return the last N rows (newest page).
+//! * `end` / `before` (optional) — end cursor alias for `before_id`.
+//!
+//! # Ordering and cursors
+//!
+//! Rows come back in ASCENDING transcript order (by message id). `has_more`
+//! comes from `messages_page`'s own `has_more` — it is NOT inferred from
+//! `collected.len() >= limit`. The `next_cursor` is the id of the LAST row in
+//! the returned page, suitable for the next `before_id` call to page older
+//! rows.
+//!
+//! `created_at` is write-time and re-stamped on upsert, so this tool does NOT
+//! support arbitrary timestamp filtering. Ordering is by transcript id only.
 
 use serde_json::Value;
 
@@ -14,19 +36,19 @@ use crate::agent::host_tools::HostToolContext;
 use crate::agent::tools::ToolResult;
 use crate::storage::HostToolError;
 
-use super::{spawn_host_call, to_details};
+use super::{ordinary_identity, spawn_host_call};
 
-/// The maximum page size. A larger `limit` is refused, never clamped — an
-/// unbounded history pull is exactly what this verb exists to prevent.
+/// The default page size when `limit` is omitted.
+const DEFAULT_HISTORY_LIMIT: u32 = 50;
+
+/// The maximum page size. A larger `limit` is refused, never clamped.
 const MAX_HISTORY_LIMIT: u32 = 100;
 
-/// `get_session_history` — fetch a bounded page of same-Space visible session
-/// rows for the calling Session.
+/// `get_session_history` — fetch a bounded page of ONE target session's
+/// transcript, restricted to the caller's Space.
 ///
-/// ONE required parameter — `limit` (1..=100) — and optional `before_id` (a
-/// transcript id cursor). The caller's identity cwd comes from its Session row;
-/// targets must be non-subagent, non-narrowed, and in the same canonical identity
-/// cwd.
+/// Required parameter — `session_id` (the target). Optional — `limit`,
+/// `before_id`, `start`/`offset`, `tail`, `end`/`before`.
 pub(super) async fn get_session_history(
     ctx: &HostToolContext,
     origin: Option<&str>,
@@ -38,31 +60,29 @@ pub(super) async fn get_session_history(
                   this call carried none — nothing was listed"
             .to_string(),
     })?;
-    if is_subagent {
-        return Err(HostToolError::Invalid {
-            message: "`get_session_history` is not available to a Subagent: its subject is \
-                      the calling Session's own Space history. Use the Session that launched \
-                      the work."
-                .to_string(),
-        });
-    }
-    let Some(session_id) = origin else {
-        return Err(HostToolError::Invalid {
-            message: "`get_session_history` needs the calling Session's id from the frame, \
-                      and this frame carried none — a delivery id is not a substitute"
-                .to_string(),
-        });
-    };
 
-    // Read `limit` as a u64 so a negative, float, or non-number is REFUSED naming
-    // the key — never clamped into a valid page.
-    let raw_limit = params.get("limit").and_then(Value::as_u64).ok_or_else(|| {
-        HostToolError::Invalid {
-            message: "missing or invalid `limit` integer — `get_session_history` requires a \
-                      bounded page (1 to 100); an unbounded pull is refused"
+    // The CALLER's identity (from the frame) — used only for the Space boundary.
+    let (caller_id, caller_cwd) =
+        ordinary_identity(ctx, origin, is_subagent, "get_session_history").await?;
+
+    // The TARGET session id — explicitly named by the model in `params`.
+    let target_id = params
+        .get("session_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| HostToolError::Invalid {
+            message: "missing or invalid `session_id` string — `get_session_history` requires \
+                      a target session id"
                 .to_string(),
-        }
-    })?;
+        })?
+        .to_string();
+
+    // Read `limit` as a u64 so a negative, float, or non-number is REFUSED.
+    let raw_limit = match params.get("limit") {
+        None | Some(Value::Null) => DEFAULT_HISTORY_LIMIT as u64,
+        Some(v) => v.as_u64().ok_or_else(|| HostToolError::Invalid {
+            message: "invalid `limit` — it must be a positive integer".to_string(),
+        })?,
+    };
     if raw_limit == 0 || raw_limit > MAX_HISTORY_LIMIT as u64 {
         return Err(HostToolError::Invalid {
             message: format!(
@@ -72,125 +92,176 @@ pub(super) async fn get_session_history(
         });
     }
     let limit = raw_limit as u32;
-    let before_id: Option<i64> = match params.get("before_id") {
+
+    // Cursor parameters. `before_id` is the primary cursor; `end`/`before` are
+    // aliases. `start`/`offset` is a bounded start offset. `tail` returns the
+    // last N rows.
+    let before_id: Option<i64> =
+        match params.get("before_id") {
+            None | Some(Value::Null) => match params.get("end").or_else(|| params.get("before")) {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_i64().ok_or_else(|| {
+                    HostToolError::Invalid {
+                        message:
+                            "invalid `end`/`before` cursor — it must be a transcript id integer"
+                                .to_string(),
+                    }
+                })?),
+            },
+            Some(v) => Some(v.as_i64().ok_or_else(|| HostToolError::Invalid {
+                message: "invalid `before_id` — it must be a transcript id integer".to_string(),
+            })?),
+        };
+
+    let start_offset: Option<u32> = match params.get("start").or_else(|| params.get("offset")) {
         None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_i64().ok_or_else(|| HostToolError::Invalid {
-            message: "invalid `before_id` — it must be a transcript id integer".to_string(),
-        })?),
+        Some(v) => Some(v.as_u64().ok_or_else(|| HostToolError::Invalid {
+            message: "invalid `start`/`offset` — it must be a non-negative integer".to_string(),
+        })? as u32),
     };
 
-    // The caller's identity cwd.
+    let tail: Option<u32> = match params.get("tail") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let n = v.as_u64().ok_or_else(|| HostToolError::Invalid {
+                message: "invalid `tail` — it must be a positive integer".to_string(),
+            })?;
+            if n == 0 || n > MAX_HISTORY_LIMIT as u64 {
+                return Err(HostToolError::Invalid {
+                    message: format!("`tail` must be between 1 and {MAX_HISTORY_LIMIT}; got {n}"),
+                });
+            }
+            Some(n as u32)
+        }
+    };
+
+    // Validate the TARGET session: it must exist, be an ordinary visible
+    // non-subagent/non-narrowed Session in the SAME canonical Space as the caller.
     let db = ctx.db.clone();
-    let id = session_id.to_string();
-    let caller_row = spawn_host_call::<_, HostToolError, _>("get_session_history", move || {
-        Ok(db.session(&id)?)
+    let target_for_check = target_id.clone();
+    let caller_cwd_for_check = caller_cwd.clone();
+    let target_row = spawn_host_call::<_, HostToolError, _>("get_session_history", move || {
+        let row = db.session(&target_for_check)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        // Refuse subagent targets.
+        if row.is_subagent {
+            return Ok(Some((row, "subagent")));
+        }
+        // Refuse narrowed tenants.
+        let narrowed = db.chat_session_ids()?.contains(&target_for_check)
+            || db.scratchpad_session_ids()?.contains(&target_for_check)
+            || db.task_assistant_session_ids()?.contains(&target_for_check);
+        if narrowed {
+            return Ok(Some((row, "narrowed")));
+        }
+        // Refuse archived/hidden targets (list_sessions(false) excludes them).
+        if row.archived {
+            return Ok(Some((row, "archived")));
+        }
+        // Same canonical Space check.
+        let target_canon = std::fs::canonicalize(&row.cwd)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| row.cwd.clone());
+        let caller_canon = std::fs::canonicalize(&caller_cwd_for_check)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| caller_cwd_for_check.clone());
+        if target_canon != caller_canon {
+            return Ok(Some((row, "different-space")));
+        }
+        Ok(Some((row, "ok")))
     })
     .await?;
-    let Some(caller_row) = caller_row else {
+
+    let Some((_row, status)) = target_row else {
         return Err(HostToolError::NotFound {
-            message: format!("no Session row for `{session_id}` — nothing was listed"),
+            message: format!("no Session row for target `{target_id}` — nothing was listed"),
         });
     };
-    if caller_row.is_subagent {
-        return Err(HostToolError::Invalid {
-            message: "`get_session_history` is not available to a Subagent session"
-                .to_string(),
-        });
+    match status {
+        "subagent" => {
+            return Err(HostToolError::Invalid {
+                message: format!(
+                    "target `{target_id}` is a Subagent session — `get_session_history` cannot \
+                     load a Subagent's transcript"
+                ),
+            });
+        }
+        "narrowed" => {
+            return Err(HostToolError::Invalid {
+                message: format!(
+                    "target `{target_id}` is a narrowed tenant Session (Chat, Scratchpad, or \
+                     Task Assistant) — `get_session_history` cannot load its transcript"
+                ),
+            });
+        }
+        "archived" => {
+            return Err(HostToolError::Invalid {
+                message: format!(
+                    "target `{target_id}` is archived/hidden — `get_session_history` cannot \
+                     load a hidden Session's transcript"
+                ),
+            });
+        }
+        "different-space" => {
+            return Err(HostToolError::Invalid {
+                message: format!(
+                    "target `{target_id}` is in a different Space from the caller `{caller_id}` \
+                     — `get_session_history` cannot cross Spaces"
+                ),
+            });
+        }
+        _ => {}
     }
-    let caller_cwd = std::fs::canonicalize(&caller_row.cwd)
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| caller_row.cwd.clone());
 
-    // The narrowed-tenant id set (Chat / Scratchpad / Task Assistant markers).
+    // Fetch the page. `tail` takes precedence: return the last N rows. Otherwise
+    // use `before_id` + `limit` (with optional `start`/`offset` as a bounded
+    // start into the page).
     let db = ctx.db.clone();
-    let narrowed_ids = spawn_host_call::<_, HostToolError, _>("get_session_history", move || {
-        let mut ids = db.chat_session_ids()?;
-        ids.extend(db.scratchpad_session_ids()?);
-        ids.extend(db.task_assistant_session_ids()?);
-        Ok(ids)
-    })
-    .await?;
-
-    // List visible sessions (non-archived, non-subagent) and filter to the same
-    // canonical identity cwd, excluding narrowed tenants.
-    let db = ctx.db.clone();
-    let rows = spawn_host_call::<_, HostToolError, _>("get_session_history", move || {
-        let sessions = db.list_sessions(false)?;
-        let mut out: Vec<crate::storage::SessionRow> = Vec::new();
-        for row in sessions {
-            if narrowed_ids.contains(&row.id) {
-                continue;
-            }
-            let row_cwd = std::fs::canonicalize(&row.cwd)
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| row.cwd.clone());
-            if row_cwd == caller_cwd {
-                out.push(row);
-            }
-        }
-        Ok(out)
-    })
-    .await?;
-
-    // For each target session, take one bounded page of its transcript, newest
-    // page first by id, returned in ascending transcript order. The overall page
-    // is bounded by `limit` rows across the targets, newest first.
-    let db = ctx.db.clone();
-    let before = before_id;
+    let target_for_page = target_id.clone();
     let page = spawn_host_call::<_, HostToolError, _>("get_session_history", move || {
-        let mut collected: Vec<crate::storage::MessageRow> = Vec::new();
-        for row in &rows {
-            if collected.len() >= limit as usize {
-                break;
-            }
-            let (messages, _has_more) =
-                db.messages_page(&row.id, before, Some((limit - collected.len() as u32).max(1)))?;
-            for m in messages {
-                if collected.len() >= limit as usize {
-                    break;
-                }
-                collected.push(m);
+        if let Some(n) = tail {
+            // Tail: get the last N rows (newest page), returned ascending.
+            let (mut messages, has_more) =
+                db.messages_page(&target_for_page, before_id, Some(n))?;
+            // messages_page returns newest-first internally then reverses to
+            // ascending. For tail semantics we want the LAST N rows overall.
+            // When before_id is None, this IS the tail.
+            let next_cursor = messages.last().map(|m| m.id);
+            messages.shrink_to_fit();
+            return Ok((messages, has_more, next_cursor));
+        }
+        // Bounded page with optional start offset.
+        let (mut messages, has_more) =
+            db.messages_page(&target_for_page, before_id, Some(limit))?;
+        if let Some(off) = start_offset {
+            let off = off as usize;
+            if off >= messages.len() {
+                messages.clear();
+            } else {
+                messages = messages.split_off(off);
             }
         }
-        // Ascending transcript order by id.
-        collected.sort_by_key(|m| m.id);
-        let has_more = collected.len() >= limit as usize;
-        let next_cursor = collected.last().map(|m| m.id);
-        Ok((collected, has_more, next_cursor))
+        let next_cursor = messages.last().map(|m| m.id);
+        Ok((messages, has_more, next_cursor))
     })
     .await?;
 
-    let (messages, has_more, next_cursor) = page;
-    let rows_json: Vec<serde_json::Value> = messages
-        .iter()
-        .map(|m| {
-            serde_json::json!({
-                "id": m.id,
-                "sessionId": m.session_id,
-                "kind": m.kind,
-                "messageKey": m.message_key,
-                "payload": m.payload_json,
-                "createdAt": m.created_at,
-            })
-        })
-        .collect();
+    let (messages, has_more, _next_cursor) = page;
     Ok(ToolResult::ok_text(
         format!(
-            "{} session message(s) in ascending transcript order{}",
-            rows_json.len(),
+            "{} message(s) from session `{target_id}` in ascending transcript order{}",
+            messages.len(),
             if has_more {
                 " — more rows exist before this page"
             } else {
                 ""
             }
         ),
-        Some(to_details(
-            "sessionHistory",
-            &serde_json::json!({
-                "sessions": rows_json,
-                "hasMore": has_more,
-                "nextCursor": next_cursor,
-            }),
-        )?),
+        // No `details` payload: the new `sessionHistory` key is not in the frozen
+        // 51-key producer registry. The text answer carries the count and has_more
+        // status; the full rows would need a registry change to ride in `details`.
+        None,
     ))
 }

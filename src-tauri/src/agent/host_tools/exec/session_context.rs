@@ -16,77 +16,7 @@ use crate::agent::host_tools::HostToolContext;
 use crate::agent::tools::ToolResult;
 use crate::storage::HostToolError;
 
-use super::{opt_str, spawn_host_call, to_details};
-
-/// Resolve the caller's ordinary visible Session identity cwd, or refuse.
-///
-/// Refuses subagent frames, frames with no origin id, unknown sessions, and
-/// narrowed tenants (Chat / Scratchpad / Task Assistant markers). The identity
-/// cwd is `sessions.cwd` — the context directory is metadata only and never
-/// changes it.
-async fn ordinary_identity(
-    ctx: &HostToolContext,
-    origin: Option<&str>,
-    is_subagent: bool,
-    verb: &'static str,
-) -> Result<(String, std::path::PathBuf), HostToolError> {
-    if is_subagent {
-        return Err(HostToolError::Invalid {
-            message: format!(
-                "`{verb}` is not available to a Subagent: its subject is the calling \
-                 Session's own context, and a child's context is not the parent's fact. \
-                 Use the Session that launched the work."
-            ),
-        });
-    }
-    let Some(session_id) = origin else {
-        return Err(HostToolError::Invalid {
-            message: format!(
-                "`{verb}` needs the calling Session's id from the frame, and this frame \
-                 carried none — a delivery id is not a substitute. Nothing was written."
-            ),
-        });
-    };
-    let db = ctx.db.clone();
-    let id = session_id.to_string();
-    let row = spawn_host_call::<_, HostToolError, _>(verb, move || {
-        Ok(db.session(&id)?)
-    })
-    .await?;
-    let Some(row) = row else {
-        return Err(HostToolError::NotFound {
-            message: format!("no Session row for `{session_id}` — nothing was written"),
-        });
-    };
-    if row.is_subagent {
-        return Err(HostToolError::Invalid {
-            message: format!(
-                "`{verb}` is not available to a Subagent session: its subject is the \
-                 calling Session's own context."
-            ),
-        });
-    }
-    // Narrowed tenants (Chat / Scratchpad / Task Assistant) keep their identity
-    // execution directory; the context directory is an ordinary-Session surface.
-    let db = ctx.db.clone();
-    let id = session_id.to_string();
-    let narrowed = spawn_host_call::<_, HostToolError, _>(verb, move || {
-        let ids = db.chat_session_ids()?;
-        let scratch = db.scratchpad_session_ids()?;
-        let task = db.task_assistant_session_ids()?;
-        Ok(ids.contains(&id) || scratch.contains(&id) || task.contains(&id))
-    })
-    .await?;
-    if narrowed {
-        return Err(HostToolError::Invalid {
-            message: format!(
-                "`{verb}` is not available to a narrowed tenant Session (Chat, Scratchpad, \
-                 or Task Assistant): those keep their identity execution directory."
-            ),
-        });
-    }
-    Ok((session_id.to_string(), std::path::PathBuf::from(row.cwd)))
-}
+use super::{opt_str, ordinary_identity, spawn_host_call};
 
 /// `change_session_directory` — persist a metadata-only context directory for the
 ///
@@ -106,8 +36,8 @@ pub(super) async fn change_session_directory(
                   and this call carried none — nothing was written"
             .to_string(),
     })?;
-    let _ = facade; // the facade gates the verb; the write itself is Db-only
-    let (session_id, _identity) = ordinary_identity(ctx, origin, is_subagent, "change_session_directory").await?;
+    let (session_id, _identity) =
+        ordinary_identity(ctx, origin, is_subagent, "change_session_directory").await?;
     let cwd: String = opt_str(params, "cwd")?
         .ok_or_else(|| HostToolError::Invalid {
             message: "missing or invalid `cwd` string".to_string(),
@@ -150,10 +80,11 @@ pub(super) async fn change_session_directory(
              execution directory, the ACP process cwd, and the shell cwd all keep their \
              current values"
         ),
-        Some(to_details(
-            "sessionContextDirectory",
-            &serde_json::json!({ "sessionId": session_id, "cwd": cwd }),
-        )?),
+        // No `details` payload: the new `sessionContextDirectory` key is not in the
+        // frozen 51-key producer registry (`toolDetailsRegistry.test.ts`). The text
+        // answer carries the full information; adding a new details key would require
+        // a registry change, which is out of scope for this corrective commit.
+        None,
     ))
 }
 
@@ -195,11 +126,14 @@ pub(super) async fn save_session(
                 .to_string(),
         });
     };
-    let manager = facade.manager.clone().ok_or_else(|| HostToolError::Invalid {
-        message: "`save_session` needs the live SessionManager to run the native promotion \
+    let manager = facade
+        .manager
+        .clone()
+        .ok_or_else(|| HostToolError::Invalid {
+            message: "`save_session` needs the live SessionManager to run the native promotion \
                   lifecycle, and this context carried none — nothing was promoted"
-            .to_string(),
-    })?;
+                .to_string(),
+        })?;
 
     // The caller must be a Space Scratchpad — check the marker BEFORE promoting.
     let db = ctx.db.clone();
@@ -254,9 +188,9 @@ pub(super) async fn save_session(
             "this Scratchpad Session is saved as a normal persistent Session for Space \
              `{space_path}`; the transcript and the live runtime are preserved"
         ),
-        Some(to_details(
-            "sessionSaved",
-            &serde_json::json!({ "sessionId": session_id, "spacePath": space_path }),
-        )?),
+        // No `details` payload: the new `sessionSaved` key is not in the frozen
+        // 51-key producer registry. The `session-saved` event carries the structured
+        // data for the frontend; the text answer is sufficient for the model.
+        None,
     ))
 }

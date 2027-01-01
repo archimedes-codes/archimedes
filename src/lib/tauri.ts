@@ -584,6 +584,7 @@ export type { GitDiffStat, GitSummary } from "./tauri/commands/git";
 export {
   changeSessionExecutionDirectory,
   getSessionExecutionDirectory,
+  getSessionContextDirectory,
 } from "./tauri/commands/executionDirectory";
 
 export { createSessionWorktree } from "./tauri/commands/worktree";
@@ -634,6 +635,8 @@ export {
   listenSessionStalled,
   listenSessionTitled,
   listenSessionExecutionDirectory,
+  listenSessionContextDirectory,
+  listenSessionSaved,
   listenPermissionRequest,
   listenInteractiveRequest,
   listenInteractiveRequestClose,

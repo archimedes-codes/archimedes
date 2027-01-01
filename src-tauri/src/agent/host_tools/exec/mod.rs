@@ -316,6 +316,80 @@ pub(super) fn opt_str<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str
     }
 }
 
+// ── Shared caller-identity resolution ────────────────────────────────────────
+
+/// Resolve the caller's ordinary visible Session identity cwd, or refuse.
+///
+/// This is the SHARED implementation for the session-context verbs
+/// (`change_session_directory`, `create_session_worktree`,
+/// `list_session_worktrees`). It refuses subagent frames, frames with no origin
+/// id, unknown sessions, subagent sessions, and narrowed tenants (Chat /
+/// Scratchpad / Task Assistant markers). The identity cwd is `sessions.cwd` —
+/// the context directory is metadata only and never changes it.
+///
+/// The subject comes from the FRAME (`origin` / `is_subagent`), never from
+/// `params` — a session id in model JSON is a session id the model chose.
+pub(super) async fn ordinary_identity(
+    ctx: &HostToolContext,
+    origin: Option<&str>,
+    is_subagent: bool,
+    verb: &'static str,
+) -> Result<(String, std::path::PathBuf), HostToolError> {
+    if is_subagent {
+        return Err(HostToolError::Invalid {
+            message: format!(
+                "`{verb}` is not available to a Subagent: its subject is the calling \
+                 Session's own context, and a child's context is not the parent's fact. \
+                 Use the Session that launched the work."
+            ),
+        });
+    }
+    let Some(session_id) = origin else {
+        return Err(HostToolError::Invalid {
+            message: format!(
+                "`{verb}` needs the calling Session's id from the frame, and this frame \
+                 carried none — a delivery id is not a substitute. Nothing was written."
+            ),
+        });
+    };
+    let db = ctx.db.clone();
+    let id = session_id.to_string();
+    let row = spawn_host_call::<_, HostToolError, _>(verb, move || Ok(db.session(&id)?)).await?;
+    let Some(row) = row else {
+        return Err(HostToolError::NotFound {
+            message: format!("no Session row for `{session_id}` — nothing was written"),
+        });
+    };
+    if row.is_subagent {
+        return Err(HostToolError::Invalid {
+            message: format!(
+                "`{verb}` is not available to a Subagent session: its subject is the \
+                 calling Session's own context."
+            ),
+        });
+    }
+    // Narrowed tenants (Chat / Scratchpad / Task Assistant) keep their identity
+    // execution directory; the context directory is an ordinary-Session surface.
+    let db = ctx.db.clone();
+    let id = session_id.to_string();
+    let narrowed = spawn_host_call::<_, HostToolError, _>(verb, move || {
+        let ids = db.chat_session_ids()?;
+        let scratch = db.scratchpad_session_ids()?;
+        let task = db.task_assistant_session_ids()?;
+        Ok(ids.contains(&id) || scratch.contains(&id) || task.contains(&id))
+    })
+    .await?;
+    if narrowed {
+        return Err(HostToolError::Invalid {
+            message: format!(
+                "`{verb}` is not available to a narrowed tenant Session (Chat, Scratchpad, \
+                 or Task Assistant): those keep their identity execution directory."
+            ),
+        });
+    }
+    Ok((session_id.to_string(), std::path::PathBuf::from(row.cwd)))
+}
+
 // ── The blocking-pool wrapper (moved from `router.rs` with its executors) ──────
 
 /// One board verb, on the blocking pool, with its error mapped.

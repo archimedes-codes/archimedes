@@ -544,6 +544,7 @@ pub fn run() {
             commands::history::reorder_sessions,
             commands::execution_directory::change_session_execution_directory,
             commands::execution_directory::get_session_execution_directory,
+            commands::execution_directory::get_session_context_directory,
             commands::git::get_session_git_summary,
             commands::worktree::create_session_worktree,
             commands::settings::get_settings,

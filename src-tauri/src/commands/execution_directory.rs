@@ -215,6 +215,29 @@ pub async fn get_session_execution_directory(
     }
 }
 
+/// The session CONTEXT directory pull API (ADR: session context and worktree
+/// tools). This reads the `session_context_dirs` side table — the metadata-only
+/// Git/Sidebar context directory — and NEVER touches `sessions.cwd`,
+/// `session_execution_dirs`, `StartEnv.execution_cwd`, the ACP process cwd, or
+/// the shell cwd. It is the renderer's PULL form of the
+/// `session-context-directory` event: the event is the instant push, this
+/// command is the reload backstop (the same push/pull pairing the execution
+/// directory uses).
+///
+/// Unlike `get_session_execution_directory`, there is NO identity fallback and
+/// NO remote proxy: the context directory is metadata only, and `None` means
+/// "no context override" — never "the identity cwd". Callers that need a
+/// fallback (the SidePane Git summary) make that choice explicitly.
+#[tauri::command]
+pub async fn get_session_context_directory(
+    db: State<'_, Arc<Db>>,
+    session_id: String,
+) -> Result<Option<String>, String> {
+    db.inner()
+        .session_context_dir(&session_id)
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
