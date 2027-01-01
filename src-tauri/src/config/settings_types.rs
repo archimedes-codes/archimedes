@@ -61,7 +61,10 @@ use archimedes_codes_harness::policy::{AccessPolicy, FilePolicy};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{AgentOverrideFields, LeverSettings, ProviderConfig, WebSettings};
+use super::{
+    default_auto_compact_threshold, deserialize_auto_compact_threshold, AgentOverrideFields,
+    LeverSettings, ProviderConfig, WebSettings,
+};
 
 /// Configuration for an external Agent Client Protocol (ACP) harness
 /// (e.g. Antigravity via `agy acp`, Claude Code, Codex, Pi).
@@ -765,9 +768,12 @@ pub struct Settings {
     /// all — parses to OFF, so an upgrade registers nothing by itself.
     #[serde(default)]
     pub start_at_login: bool,
-    /// Exact token count at which automatic compaction starts. `None` uses the
-    /// existing reserve-based calculation (Automatic).
-    #[serde(default)]
+    /// Tokens remaining before the context window is full when automatic
+    /// compaction starts. Missing and explicit-null values select 32k.
+    #[serde(
+        default = "default_auto_compact_threshold",
+        deserialize_with = "deserialize_auto_compact_threshold"
+    )]
     pub auto_compact_threshold_tokens: Option<u32>,
     /// Configured external ACP harnesses (e.g. Antigravity via `agy acp`).
     /// Each enabled harness contributes its models into the unified model
@@ -870,7 +876,9 @@ impl Default for Settings {
             // whose `true` value writes an artefact OUTSIDE the app's own data —
             // an OS login entry that survives this app. See the field's doc comment.
             start_at_login: false,
-            auto_compact_threshold_tokens: None,
+            auto_compact_threshold_tokens: Some(
+                archimedes_codes_harness::catalog::DEFAULT_AUTO_COMPACT_HEADROOM_TOKENS,
+            ),
             external_harnesses: Vec::new(),
             // THE THIRD EDIT SITE, and omitting it is a COMPILE ERROR rather than
             // a silently wrong default: `Settings` deliberately does NOT

@@ -120,7 +120,7 @@ pub struct WorkerCore {
     /// The `Start`-built loop's control fields (`None` until `Start`).
     loop_control: Option<LoopControl>,
     /// The latest compaction update received before `Start` built the loop.
-    /// `Some(None)` explicitly restores Automatic; `None` means no update is
+    /// `Some(None)` selects the 32k default; `None` means no update is
     /// pending.
     pending_compaction_threshold: Option<Option<u32>>,
     /// The `Start`-built pump handles (the `events_rx` + the loop's
@@ -754,7 +754,7 @@ impl WorkerCore {
                 }
                 let mut env = env;
                 if let Some(threshold_tokens) = self.pending_compaction_threshold.take() {
-                    env.catalog.compaction.threshold_tokens = threshold_tokens;
+                    env.catalog.compaction.set_threshold(threshold_tokens);
                 }
                 // The `StaticTrustSource` flag SET (the source is shared
                 // with the `Start`-built loop — a replace would orphan

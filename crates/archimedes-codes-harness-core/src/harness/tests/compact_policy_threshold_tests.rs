@@ -1,6 +1,6 @@
 use super::*;
 use crate::events::CompactionReason;
-use crate::harness::catalog::Model;
+use crate::harness::catalog::{CompactionConfig, Model};
 
 fn model_with(
     max_output_tokens: Option<u32>,
@@ -64,37 +64,111 @@ fn forced_threshold_compaction_does_not_opt_into_the_custom_policy() {
     assert!(!should_use_custom_threshold_policy(
         CompactionReason::Threshold,
         false,
-        Some(64_000),
     ));
     assert!(should_use_custom_threshold_policy(
         CompactionReason::Threshold,
         true,
-        Some(64_000),
     ));
     assert!(!should_use_custom_threshold_policy(
         CompactionReason::Manual,
         true,
-        Some(64_000),
-    ));
-    assert!(!should_use_custom_threshold_policy(
-        CompactionReason::Threshold,
-        false,
-        None,
     ));
 }
 
 #[test]
-fn auto_compact_threshold_supports_an_exact_token_override() {
+fn auto_compact_threshold_treats_the_setting_as_context_headroom() {
     assert_eq!(
-        auto_compact_threshold_with_override(512_000, 16_384, Some(512_000), Some(64_000)),
-        64_000
+        auto_compact_threshold_with_override(512_000, Some(64_000)),
+        448_000
     );
     assert_eq!(
-        auto_compact_threshold_with_override(128_000, 16_384, None, Some(96_000)),
-        96_000
+        auto_compact_threshold_with_override(128_000, Some(96_000)),
+        32_000
     );
-    assert_eq!(
-        auto_compact_threshold_with_override(512_000, 16_384, Some(512_000), None),
-        256_000
+    assert_eq!(auto_compact_threshold_with_override(512_000, None), 480_000);
+}
+
+#[test]
+fn compactor_compacts_at_exactly_the_configured_headroom() {
+    let model = model_with(Some(8_192), 128_000, None, &[]);
+    let mut compactor = Compactor::for_model(
+        CompactionConfig {
+            threshold_tokens: Some(32_000),
+            ..CompactionConfig::default()
+        },
+        &model,
     );
+
+    compactor.record_usage(
+        &crate::harness::provider::Usage {
+            input_tokens: 96_000,
+            output_tokens: 0,
+        },
+        &[],
+    );
+    assert!(compactor.should_compact());
+
+    compactor.record_usage(
+        &crate::harness::provider::Usage {
+            input_tokens: 95_999,
+            output_tokens: 0,
+        },
+        &[],
+    );
+    assert!(!compactor.should_compact());
+}
+
+#[test]
+fn compactor_defaults_to_32k_tokens_of_headroom() {
+    let model = model_with(Some(8_192), 128_000, None, &[]);
+    let mut compactor = Compactor::for_model(CompactionConfig::default(), &model);
+    assert_eq!(compactor.config().threshold_tokens, Some(32_000));
+
+    compactor.record_usage(
+        &crate::harness::provider::Usage {
+            input_tokens: 96_000,
+            output_tokens: 0,
+        },
+        &[],
+    );
+    assert!(compactor.should_compact());
+
+    compactor.record_usage(
+        &crate::harness::provider::Usage {
+            input_tokens: 95_999,
+            output_tokens: 0,
+        },
+        &[],
+    );
+    assert!(!compactor.should_compact());
+}
+
+#[test]
+fn zero_context_is_not_due_but_a_positive_context_is_due_at_a_saturated_target() {
+    let model = model_with(Some(8_192), 1_000, None, &[]);
+    let mut compactor = Compactor::for_model(
+        CompactionConfig {
+            threshold_tokens: Some(32_000),
+            ..CompactionConfig::default()
+        },
+        &model,
+    );
+
+    assert_eq!(compactor.context_tokens(), 0);
+    assert!(!compactor.should_compact());
+
+    compactor.record_usage(
+        &crate::harness::provider::Usage {
+            input_tokens: 1,
+            output_tokens: 0,
+        },
+        &[],
+    );
+    assert_eq!(compactor.context_tokens(), 1);
+    assert!(compactor.should_compact());
+}
+
+#[test]
+fn a_null_threshold_means_the_default_headroom_not_no_compaction() {
+    assert_eq!(auto_compact_threshold_with_override(128_000, None), 96_000);
 }

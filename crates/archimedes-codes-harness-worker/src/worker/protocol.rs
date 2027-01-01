@@ -155,7 +155,7 @@ pub enum Inbound {
         system_prompt: Option<String>,
     },
     /// Update the automatic compaction threshold without replacing the rest
-    /// of the running compaction policy. `null` restores Automatic.
+    /// of the running compaction policy. `null` selects the 32k default.
     #[serde(rename = "compaction-update", rename_all = "camelCase")]
     CompactionUpdate { threshold_tokens: Option<u32> },
     #[serde(rename = "abort")]

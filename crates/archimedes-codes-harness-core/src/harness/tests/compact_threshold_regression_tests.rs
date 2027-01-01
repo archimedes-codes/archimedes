@@ -123,7 +123,7 @@ async fn an_unchanged_transcript_still_preserves_the_summary_cost() {
             enabled: true,
             reserve_tokens: 16_384,
             keep_recent_tokens: 0,
-            threshold_tokens: Some(1_000),
+            threshold_tokens: Some(511_000),
         },
         &model,
     );

@@ -79,6 +79,9 @@ pub use archimedes_codes_harness::web::config::WebSettings;
 pub use archimedes_codes_harness::config_types::{AgentOverrideFields, OidcConfig, ProviderConfig};
 mod settings_types;
 pub use crate::lever::settings::LeverSettings;
+pub use archimedes_codes_harness::catalog::{
+    default_auto_compact_threshold, deserialize_auto_compact_threshold,
+};
 pub use settings_types::{
     ChatFilePolicy, ChatSettings, ExternalHarnessConfig, FontSettings, LinuxSettings, Settings,
 };

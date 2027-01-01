@@ -40,6 +40,27 @@ use serde::{Deserialize, Serialize};
 use crate::model_key::ModelKey;
 use crate::wire::WireApi;
 
+/// Tokens remaining before the context window is full when automatic compaction starts.
+pub const DEFAULT_AUTO_COMPACT_HEADROOM_TOKENS: u32 = 32_000;
+
+pub fn default_auto_compact_threshold() -> Option<u32> {
+    Some(DEFAULT_AUTO_COMPACT_HEADROOM_TOKENS)
+}
+
+/// Normalize an optional headroom to its effective stored value.
+pub fn normalize_auto_compact_threshold(threshold_tokens: Option<u32>) -> Option<u32> {
+    Some(threshold_tokens.unwrap_or(DEFAULT_AUTO_COMPACT_HEADROOM_TOKENS))
+}
+
+/// Missing and explicit-null values both select the 32k default.
+pub fn deserialize_auto_compact_threshold<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<u32>::deserialize(deserializer)?;
+    Ok(Some(value.unwrap_or(DEFAULT_AUTO_COMPACT_HEADROOM_TOKENS)))
+}
+
 /// A model with no metadata gets this context window (best-effort).
 /// Also the `effective_catalog` fallback for a user provider's
 /// discovered model (ADR 0014 — a user model has no static metadata).
@@ -152,10 +173,22 @@ pub struct CompactionConfig {
     pub enabled: bool,
     pub reserve_tokens: u32,
     pub keep_recent_tokens: u32,
-    /// An exact automatic-compaction threshold in tokens. `None` preserves the
-    /// reserve-based calculation, including its model output reserve.
-    #[serde(default)]
+    /// Tokens remaining before the context window is full when automatic
+    /// compaction starts. Missing and explicit-null values select 32k.
+    #[serde(
+        rename = "thresholdTokens",
+        alias = "threshold_tokens",
+        default = "default_auto_compact_threshold",
+        deserialize_with = "deserialize_auto_compact_threshold"
+    )]
     pub threshold_tokens: Option<u32>,
+}
+
+impl CompactionConfig {
+    /// Store the effective threshold, normalizing `None` to the 32k default.
+    pub fn set_threshold(&mut self, threshold_tokens: Option<u32>) {
+        self.threshold_tokens = normalize_auto_compact_threshold(threshold_tokens);
+    }
 }
 
 impl Default for CompactionConfig {
@@ -164,7 +197,7 @@ impl Default for CompactionConfig {
             enabled: true,
             reserve_tokens: DEFAULT_RESERVE_TOKENS,
             keep_recent_tokens: DEFAULT_KEEP_RECENT_TOKENS,
-            threshold_tokens: None,
+            threshold_tokens: Some(DEFAULT_AUTO_COMPACT_HEADROOM_TOKENS),
         }
     }
 }

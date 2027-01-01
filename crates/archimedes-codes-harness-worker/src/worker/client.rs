@@ -860,7 +860,7 @@ impl WorkerHandle {
     }
 
     /// Update only the automatic compaction threshold on a running session.
-    /// `None` restores Automatic; the other compaction settings are untouched.
+    /// `None` selects the 32k default; the other compaction settings are untouched.
     pub fn send_compaction_update(&self, threshold_tokens: Option<u32>) -> Result<(), WorkerError> {
         self.send_inbound_frame(Inbound::CompactionUpdate { threshold_tokens })
     }

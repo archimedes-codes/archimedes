@@ -834,7 +834,7 @@ impl WorkerManager {
     ) {
         let mut map = self.state.workers.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(entry) = map.get_mut(session_id) {
-            entry.env.catalog.compaction.threshold_tokens = threshold_tokens;
+            entry.env.catalog.compaction.set_threshold(threshold_tokens);
         }
     }
 

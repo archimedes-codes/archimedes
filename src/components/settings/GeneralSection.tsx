@@ -89,7 +89,7 @@ export default function GeneralSection({
         <SettingsGroupCard>
           <SettingsRow
             label="Auto-compact threshold"
-            description="Token count that triggers automatic compaction in new and running sessions (Automatic when blank)."
+            description="Tokens remaining before the context window is full when automatic compaction starts in new and running sessions (32,000 by default)."
             settingId="general.autoCompactThresholdTokens"
             control={
               <AutoCompactThresholdInput

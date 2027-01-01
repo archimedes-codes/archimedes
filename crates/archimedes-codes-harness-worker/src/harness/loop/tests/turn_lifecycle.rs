@@ -2173,17 +2173,11 @@ async fn a_truncated_turn_with_no_text_persists_no_assistant_row() {
     );
 }
 
-/// A `Model` whose compaction threshold sits at exactly `threshold` tokens:
-/// the `Compactor` is built with the DEFAULT reserve (`16384`) and the config
-/// is fixed at `AgentLoop::new`, so the only knob a test can turn AFTER
-/// construction is the window — `should_compact()` is
-/// `context_tokens > context_window - reserve`, so a threshold of `t` is a
-/// window of `16384 + t`. (The same fixture exists in
-/// `context_usage.rs::model_with_threshold`; that one is private to its
-/// module, so this file carries its own copy rather than widening it.)
+/// A model whose default 32k headroom puts the automatic trigger at
+/// `threshold` tokens.
 fn model_with_threshold(id: &str, threshold: u32) -> Model {
     Model {
-        context_window: 16_384 + threshold,
+        context_window: 32_000 + threshold,
         ..fake_model(id)
     }
 }

@@ -825,7 +825,9 @@ impl SessionManager {
         let push_values =
             super::push_values::push_values_for(self, settings, &chat_ids, &ids).await;
         let (web, overrides) = (&settings.web, &settings.agent_overrides);
-        let threshold_tokens = settings.auto_compact_threshold_tokens;
+        let threshold_tokens = archimedes_codes_harness::catalog::normalize_auto_compact_threshold(
+            settings.auto_compact_threshold_tokens,
+        );
         let threshold_deliveries = wm.send_compaction_update_to_all(threshold_tokens);
         let mut delivered = 0;
         for id in ids {

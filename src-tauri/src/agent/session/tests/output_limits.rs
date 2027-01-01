@@ -31,7 +31,7 @@ fn model_with_output_limit(provider: &str, id: &str, max_output_tokens: Option<u
     }
 }
 
-/// The global exact-token threshold reaches the catalog used to start and
+/// The global compaction headroom reaches the catalog used to start and
 /// resume a session, without replacing the other compaction settings.
 #[tokio::test]
 async fn session_start_and_resume_apply_the_global_compaction_threshold() {
@@ -85,6 +85,33 @@ async fn session_start_and_resume_apply_the_global_compaction_threshold() {
     assert_eq!(resumed_env.catalog.compaction.reserve_tokens, 123);
     assert_eq!(resumed_env.catalog.compaction.keep_recent_tokens, 456);
     let _ = manager.close_session(&resumed.session_id).await;
+}
+
+/// The desktop session start normalizes a programmatic `None` threshold into
+/// the shared 32k headroom in the envelope delivered to the Worker.
+#[tokio::test]
+async fn session_start_normalizes_a_null_global_threshold_to_32k() {
+    let dir = temp_config_dir();
+    crate::config::write_settings(
+        dir.path(),
+        &Settings {
+            auto_compact_threshold_tokens: None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(TestSink { tx });
+    let (manager, wm, _db) = build_worker_manager(&dir, native_test_catalog(), &sink);
+    let info = manager
+        .start_session(dir.to_path_buf(), &sink)
+        .await
+        .expect("the native session started");
+    let started = wm
+        .test_env_for(&info.session_id)
+        .expect("the started Worker envelope");
+    assert_eq!(started.catalog.compaction.threshold_tokens, Some(32_000));
+    let _ = manager.close_session(&info.session_id).await;
 }
 
 /// A session start carries the model's `max_output_tokens` into the
@@ -296,6 +323,46 @@ async fn save_settings_pushes_and_mirrors_the_compaction_threshold() {
             .threshold_tokens,
         Some(64_000),
         "future child envelopes inherit the delivered threshold"
+    );
+    let _ = manager.close_session(&info.session_id).await;
+}
+
+/// A null programmatic threshold is normalized at the router before it is
+/// pushed, so both the live acknowledgement and the stored envelope carry 32k.
+#[tokio::test]
+async fn save_settings_normalizes_a_null_threshold_to_32k() {
+    let dir = temp_config_dir();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(TestSink { tx });
+    let (manager, wm, _db) = build_worker_manager(&dir, native_test_catalog(), &sink);
+    let info = manager
+        .start_session(dir.to_path_buf(), &sink)
+        .await
+        .expect("the native session started");
+
+    let settings = Settings {
+        auto_compact_threshold_tokens: None,
+        ..Settings::default()
+    };
+    assert_eq!(manager.push_config_update(&settings).await, 1);
+    let ack = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let value = rx.recv().await.expect("the sink stays open");
+            if value["event"] == "compaction-update-ack" {
+                return value;
+            }
+        }
+    })
+    .await
+    .expect("the fixture acknowledges the threshold frame");
+    assert_eq!(ack["payload"]["thresholdTokens"], 32_000);
+    assert_eq!(
+        wm.test_env_for(&info.session_id)
+            .expect("still attached")
+            .catalog
+            .compaction
+            .threshold_tokens,
+        Some(32_000)
     );
     let _ = manager.close_session(&info.session_id).await;
 }

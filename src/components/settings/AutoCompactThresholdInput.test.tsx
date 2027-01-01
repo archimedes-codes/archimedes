@@ -21,25 +21,25 @@ function commit(input: HTMLInputElement, value: string): void {
 }
 
 describe("AutoCompactThresholdInput", () => {
-  it("renders an absent or null value as blank Automatic", () => {
+  it("renders an absent or null value with the 32k default", () => {
     const { input } = renderInput(null);
-    expect(input.value).toBe("");
-    expect(input.placeholder).toBe("Automatic");
+    expect(input.value).toBe("32000");
+    expect(input.placeholder).toBe("32000");
   });
 
-  it("commits null when a configured threshold is cleared", () => {
+  it("commits 32000 when a configured threshold is cleared", () => {
     const { input, onCommit } = renderInput(64000);
     commit(input, "");
     expect(onCommit).toHaveBeenCalledTimes(1);
-    expect(onCommit).toHaveBeenCalledWith(null);
+    expect(onCommit).toHaveBeenCalledWith(32000);
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("commits null when a blank draft is already Automatic", () => {
+  it("commits 32000 when a blank draft is already at the default", () => {
     const { input, onCommit } = renderInput(null);
     commit(input, "");
     expect(onCommit).toHaveBeenCalledTimes(1);
-    expect(onCommit).toHaveBeenCalledWith(null);
+    expect(onCommit).toHaveBeenCalledWith(32000);
   });
 
   it("commits a positive safe integer as a number", () => {

@@ -78,7 +78,7 @@ async fn a_custom_threshold_sends_a_bounded_summary_instead_of_skipping() {
             enabled: true,
             reserve_tokens: 16_384,
             keep_recent_tokens: 20_000,
-            threshold_tokens: Some(64_000),
+            threshold_tokens: Some(448_000),
         },
         &model,
     );
@@ -120,7 +120,7 @@ async fn a_custom_threshold_with_zero_output_capacity_skips_without_a_request() 
             enabled: true,
             reserve_tokens: 16_384,
             keep_recent_tokens: 0,
-            threshold_tokens: Some(64_000),
+            threshold_tokens: Some(448_000),
         },
         &model,
     );
@@ -161,7 +161,7 @@ async fn a_custom_threshold_skips_when_the_mandatory_tail_cannot_fit() {
             enabled: true,
             reserve_tokens: 16_384,
             keep_recent_tokens: 0,
-            threshold_tokens: Some(64_000),
+            threshold_tokens: Some(448_000),
         },
         &model,
     );
@@ -200,7 +200,7 @@ async fn a_custom_threshold_does_not_report_success_when_summary_overheads_cross
             enabled: true,
             reserve_tokens: 16_384,
             keep_recent_tokens: 0,
-            threshold_tokens: Some(1_000),
+            threshold_tokens: Some(511_000),
         },
         &model,
     );
@@ -241,7 +241,7 @@ async fn a_custom_threshold_caps_an_oversized_retained_tail_and_compacts() {
             enabled: true,
             reserve_tokens: 16_384,
             keep_recent_tokens: 100_000,
-            threshold_tokens: Some(64_000),
+            threshold_tokens: Some(448_000),
         },
         &model,
     );
@@ -266,7 +266,7 @@ async fn a_custom_threshold_caps_an_oversized_retained_tail_and_compacts() {
     assert!(compactor.context_tokens() < original_tokens);
     assert!(
         compactor.context_tokens() <= 64_000,
-        "the compacted transcript must be below the configured threshold"
+        "the compacted transcript must be below the configured target"
     );
     assert!(
         !compactor.should_compact(),
