@@ -70,13 +70,24 @@ pub(super) fn session_db(
     (dir, db)
 }
 
-pub(super) fn dir_identity() -> std::path::PathBuf {
-    // A unique real directory for the identity cwd. Each test gets its own
-    // directory so parallel tests don't race on `git init` in a shared path.
-    let dir = std::env::temp_dir().join(format!(
-        "archimedes-ht-context-identity-{}",
-        uuid::Uuid::new_v4()
-    ));
-    std::fs::create_dir_all(&dir).expect("identity dir");
-    dir
+pub(super) fn dir_identity() -> crate::test_support::ScratchDir {
+    // Owned by the test: `ScratchDir` removes the unique identity directory on
+    // drop, including when an assertion panics.
+    crate::test_support::ScratchDir::in_env_temp("archimedes-ht-context-identity-", "cwd")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dir_identity;
+
+    #[test]
+    fn identity_fixture_removes_its_directory_when_dropped() {
+        let path = {
+            let identity = dir_identity();
+            assert!(identity.is_dir());
+            identity.to_path_buf()
+        };
+
+        assert!(!path.exists(), "identity fixture leaked {}", path.display());
+    }
 }

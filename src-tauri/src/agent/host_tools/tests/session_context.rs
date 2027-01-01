@@ -537,6 +537,12 @@ async fn save_session_promotes_only_a_space_scratchpad_and_emits_once() {
     std::fs::create_dir_all(&data).expect("data dir");
     db.record_scratchpad_session("space-sp", identity.to_str().unwrap())
         .expect("mark Space Scratchpad");
+    // `space_key` canonicalizes on write; on Windows and symlinked macOS temp
+    // dirs that stored key differs from the raw fixture path.
+    let expected_space = std::fs::canonicalize(identity.path())
+        .expect("canonical identity")
+        .display()
+        .to_string();
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     let sink: Arc<dyn EventSink> = Arc::new(RecordingSink { tx });
@@ -568,7 +574,7 @@ async fn save_session_promotes_only_a_space_scratchpad_and_emits_once() {
         .expect("marker read")
         .is_none());
     assert!(db
-        .find_space(identity.to_str().unwrap())
+        .find_space(&expected_space)
         .expect("space read")
         .is_some());
 
@@ -577,7 +583,7 @@ async fn save_session_promotes_only_a_space_scratchpad_and_emits_once() {
     assert_eq!(event["payload"]["sessionId"], "space-sp");
     assert_eq!(
         event["payload"]["spacePath"].as_str(),
-        Some(identity.to_string_lossy().as_ref())
+        Some(expected_space.as_str())
     );
     assert!(rx.try_recv().is_err(), "promotion emits exactly one event");
 

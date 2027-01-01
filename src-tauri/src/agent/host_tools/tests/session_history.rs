@@ -57,8 +57,8 @@ async fn get_session_history_rejects_invalid_limits() {
 async fn get_session_history_refuses_other_space_target() {
     let identity = dir_identity();
     std::fs::create_dir_all(&identity).expect("identity dir");
-    let other_identity = std::env::temp_dir().join("archimedes-ht-context-other-space");
-    std::fs::create_dir_all(&other_identity).expect("other identity dir");
+    let other_identity =
+        crate::test_support::ScratchDir::in_env_temp("archimedes-ht-context-", "other-space");
     let (dir, db) = session_db("ht-hist-space-", "s1", &identity);
     let data = dir.path().join("data");
     std::fs::create_dir_all(&data).expect("data dir");
@@ -66,7 +66,7 @@ async fn get_session_history_refuses_other_space_target() {
     // A session in a DIFFERENT Space.
     db.record_session(&crate::types::SessionInfo {
         session_id: "s2".to_string(),
-        cwd: other_identity.clone(),
+        cwd: other_identity.to_path_buf(),
         capabilities: json!({ "loadSession": true }),
         config_options: None,
         archived: false,
@@ -101,7 +101,7 @@ async fn get_session_history_refuses_subagent_target() {
     // A subagent session in the SAME Space.
     db.record_session(&crate::types::SessionInfo {
         session_id: "child".to_string(),
-        cwd: identity.clone(),
+        cwd: identity.to_path_buf(),
         capabilities: json!({ "loadSession": true }),
         config_options: None,
         archived: false,
@@ -136,7 +136,7 @@ async fn get_session_history_refuses_archived_target() {
     // An archived session in the SAME Space.
     db.record_session(&crate::types::SessionInfo {
         session_id: "s2".to_string(),
-        cwd: identity.clone(),
+        cwd: identity.to_path_buf(),
         capabilities: json!({ "loadSession": true }),
         config_options: None,
         archived: false,
@@ -172,7 +172,7 @@ async fn get_session_history_returns_bounded_single_session_rows() {
     // A second visible session in the SAME Space, with transcript rows.
     db.record_session(&crate::types::SessionInfo {
         session_id: "s2".to_string(),
-        cwd: identity.clone(),
+        cwd: identity.to_path_buf(),
         capabilities: json!({ "loadSession": true }),
         config_options: None,
         archived: false,
@@ -228,7 +228,7 @@ async fn get_session_history_tail_returns_last_n_rows() {
 
     db.record_session(&crate::types::SessionInfo {
         session_id: "s2".to_string(),
-        cwd: identity.clone(),
+        cwd: identity.to_path_buf(),
         capabilities: json!({ "loadSession": true }),
         config_options: None,
         archived: false,
@@ -282,7 +282,7 @@ async fn get_session_history_before_id_cursor_pages_older_rows() {
 
     db.record_session(&crate::types::SessionInfo {
         session_id: "s2".to_string(),
-        cwd: identity.clone(),
+        cwd: identity.to_path_buf(),
         capabilities: json!({ "loadSession": true }),
         config_options: None,
         archived: false,
