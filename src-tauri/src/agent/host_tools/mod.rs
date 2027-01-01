@@ -119,6 +119,57 @@ pub(crate) struct HostToolContext {
     /// [`run`]'s test door, which passes `None` unless a case builds a context with a
     /// key through [`run_with_ctx`] itself.
     pub workspace_key: Option<String>,
+    /// The narrow `SessionManager` facade the five session-context verbs
+    /// (`change_session_directory`, `create_session_worktree`,
+    /// `list_session_worktrees`, `get_session_history`, `save_session`) need.
+    ///
+    /// `None` means "this Supervisor resolved no live SessionManager" — every test
+    /// door that builds a context by hand (`run`, the ACP bridge, the memories
+    /// cases) passes `None`, and the session-context verbs REFUSE on it rather than
+    /// reaching for a DB-only shortcut. The facade is what lets `save_session`
+    /// dispatch through the native `SessionManager::promote_scratchpad_session`
+    /// lifecycle and what lets the worktree verbs resolve the app-data root — a
+    /// `Db` alone cannot do either.
+    ///
+    /// Set at the production construction site
+    /// (`agent/session/host_dispatch.rs`), which has the live manager; the ACP
+    /// bridge and every test context pass `None`.
+    pub session: Option<SessionContextFacade>,
+}
+
+/// The narrow facade host-tool executors use to reach `SessionManager` without
+/// passing the whole manager through DB-only test contexts.
+///
+/// The five session-context verbs need exactly four things from the manager: the
+/// app-data root (for the worktree root), the sink (for the `session-saved` and
+/// `session-context-directory` events), the scratchpad-promotion lifecycle, and
+/// the narrowed-tenant check. This struct carries those as owned clones so the
+/// executors never hold a reference to the manager across an `.await`.
+#[derive(Clone)]
+pub struct SessionContextFacade {
+    /// The Supervisor's app-data root (`…/archimedes`), for the worktree root.
+    pub app_data_dir: Option<std::path::PathBuf>,
+    /// The UI event sink, for `session-saved` and `session-context-directory`.
+    pub sink: Option<std::sync::Arc<dyn crate::agent::events::EventSink>>,
+    /// The live manager, for `promote_scratchpad_session` and the narrowed-tenant
+    /// check. `None` in test contexts that cannot build one.
+    pub manager: Option<std::sync::Arc<crate::agent::session::SessionManager>>,
+}
+
+impl SessionContextFacade {
+    /// A test-context facade with no live manager — enough for the verbs that only
+    /// need the app-data root and the sink.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        _db: std::sync::Arc<crate::storage::Db>,
+        app_data_dir: std::path::PathBuf,
+    ) -> Self {
+        Self {
+            app_data_dir: Some(app_data_dir),
+            sink: None,
+            manager: None,
+        }
+    }
 }
 
 /// Run one host-tool call against the Supervisor's [`HostToolContext`], answering

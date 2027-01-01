@@ -336,6 +336,15 @@ pub struct SessionDriver {
     pub(crate) trust_db: Option<Arc<Db>>,
 }
 
+impl Clone for SessionDriver {
+    fn clone(&self) -> Self {
+        Self {
+            db: self.db.clone(),
+            trust_db: self.trust_db.clone(),
+        }
+    }
+}
+
 impl SessionDriver {
     /// Create a driver (no persistence / trust db).
     pub fn new() -> Self {
@@ -590,6 +599,7 @@ impl EffectiveCatalog {
 /// `Sync` — the mutable state is `Arc<Mutex<…>>` internally, so the
 /// manager is managed directly (no outer lock); each method locks only
 /// its own internal maps, briefly.
+#[derive(Clone)]
 pub struct SessionManager {
     driver: SessionDriver,
     config_dir: PathBuf,

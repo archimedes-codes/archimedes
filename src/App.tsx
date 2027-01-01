@@ -95,8 +95,9 @@ import {
   retireAcceptedExecutionDirectories,
   subscribeAcceptedExecutionDirectoryRetirement,
 } from "./store/executionDirectoryCleanup";
-import EnterWorktreeDialog from "./components/EnterWorktreeDialog";
-import WorktreeSidePaneAction from "./components/WorktreeSidePaneAction";
+// WorktreeSidePaneAction and EnterWorktreeDialog are intentionally NOT imported
+// here — the Enter-worktree sidebar action is hidden from the App (backlog #144
+// owns permanent removal; its files and the backend commands remain).
 import { getSessionExecutionDirectory } from "./lib/tauri";
 import { useSessionTitleRecovery } from "./hooks/useSessionTitleRecovery";
 import { useWindowMaximized } from "./hooks/useWindowMaximized";
@@ -106,7 +107,6 @@ import { viewAfterSettings, viewForTarget } from "./store/targetNavigation";
 function App() {
   const [acceptedExecutionDirectories, setAcceptedExecutionDirectories] =
     useState<AcceptedExecutionDirectories>({});
-  const [worktreeSessionId, setWorktreeSessionId] = useState<string | null>(null);
   const activeSessionId = useSessions((s) => s.activeSessionId);
   const acceptedSessionIds = useRef(new Set<string>());
 
@@ -115,9 +115,6 @@ function App() {
       for (const sessionId of sessionIds) acceptedSessionIds.current.delete(sessionId);
       setAcceptedExecutionDirectories((current) =>
         removeAcceptedExecutionDirectories(current, sessionIds),
-      );
-      setWorktreeSessionId((current) =>
-        current && sessionIds.includes(current) ? null : current,
       );
     });
   }, []);
@@ -641,7 +638,6 @@ function App() {
       previousSwitchNonce.current = switchNonce;
       acceptedSessionIds.current.clear();
       setAcceptedExecutionDirectories({});
-      setWorktreeSessionId(null);
       setRemoteDropNotice((notice) =>
         notice !== null && notice.switchNonce < switchNonce ? null : notice,
       );
@@ -1236,14 +1232,13 @@ function App() {
                 {!hasSelectedSubagent && <ChatStream />}
                 <SubagentDetailHost />
               </div>
-              <SidePane
-                headerActions={
-                  <WorktreeSidePaneAction
-                    enabled={mode === "spaces" && view === "workspace" && !hasSelectedSubagent}
-                    onOpen={setWorktreeSessionId}
-                  />
-                }
-              />
+              {/* WorktreeSidePaneAction is HIDDEN here (backlog #144 owns permanent
+                  removal; its files and the backend commands are retained). The
+                  native host tools `create_session_worktree` /
+                  `list_session_worktrees` / `change_session_directory` are the
+                  replacement surface — they manage Git context metadata without
+                  coupling worktree creation to execution-directory relocation. */}
+              <SidePane />
             </>
           )}
             </>
@@ -1298,18 +1293,6 @@ function App() {
               layout. */}
           {newSpaceDialogOpen && (
             <NewSpaceDialog onClose={() => setNewSpaceDialogOpen(false)} />
-          )}
-          {worktreeSessionId && (
-            <EnterWorktreeDialog
-              sessionId={worktreeSessionId}
-              onAccepted={(result) => {
-                acceptedSessionIds.current.add(result.sessionId);
-                setAcceptedExecutionDirectories((current) =>
-                  acceptExecutionDirectory(current, result),
-                );
-              }}
-              onClose={() => setWorktreeSessionId(null)}
-            />
           )}
           </SpaceCwdProvider>
         </ExecutionDirectoryContext.Provider>

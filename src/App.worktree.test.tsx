@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import App from "./App";
 import * as tauri from "./lib/tauri";
 import { useSessions } from "./store/sessions";
@@ -119,8 +119,8 @@ beforeEach(() => {
   });
 });
 
-describe("App — the local worktree side-pane flow", () => {
-  it("opens the dialog from the ordinary Spaces side pane and enters only after approval", async () => {
+describe("App — the worktree side-pane action is hidden (backlog #144)", () => {
+  it("renders no Enter worktree button in the ordinary Spaces side pane", async () => {
     render(<App />);
     await act(async () => {
       await Promise.resolve();
@@ -147,43 +147,14 @@ describe("App — the local worktree side-pane flow", () => {
       });
       useSidePane.getState().setOpen(true);
     });
+
+    // The old Enter worktree action is GONE from the App. Its files and the
+    // backend commands are retained for backlog #144, but no button renders.
+    expect(screen.queryByRole("button", { name: "Enter worktree" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Change execution directory" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Enter worktree" }));
-    expect(await screen.findByRole("dialog")).toBeTruthy();
+    // No worktree dialog can be opened from the side pane either.
+    expect(screen.queryByRole("dialog")).toBeNull();
     expect(tauri.createSessionWorktree).not.toHaveBeenCalled();
     expect(tauri.changeSessionExecutionDirectory).not.toHaveBeenCalled();
-
-    fireEvent.change(screen.getByLabelText("Worktree name"), {
-      target: { value: "session-one" },
-    });
-    fireEvent.change(screen.getByLabelText("Branch"), {
-      target: { value: "feature/session-one" },
-    });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Create or reuse worktree" }),
-    );
-    await waitFor(() =>
-      expect(tauri.createSessionWorktree).toHaveBeenCalledWith(
-        "s1",
-        "session-one",
-        "feature/session-one",
-      ),
-    );
-    expect(tauri.changeSessionExecutionDirectory).not.toHaveBeenCalled();
-    const enter = (await screen.findByRole("button", {
-      name: "Enter worktree",
-    })) as HTMLButtonElement;
-    expect(enter.disabled).toBe(true);
-    fireEvent.click(screen.getByRole("checkbox"));
-    fireEvent.click(enter);
-    await waitFor(() =>
-      expect(tauri.changeSessionExecutionDirectory).toHaveBeenCalledWith(
-        "s1",
-        "/tmp/worktrees/repo/session-one",
-        true,
-      ),
-    );
-    expect(useSessions.getState().activeSessionId).toBe("s1");
-    expect(useSessions.getState().sessions[0]?.cwd).toBe("/tmp/space");
   });
 });

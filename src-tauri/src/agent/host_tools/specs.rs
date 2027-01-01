@@ -339,5 +339,80 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                 "required": ["fact"]
             }),
         },
+        // ── The five session-context verbs (ADR: session context and worktree
+        // tools). Their subject is the CALLING Session, so the frame identity —
+        // never a session id in `params` — is the subject. The vocabulary obeys
+        // the substring ban at the top of this file: "fetch"/"load"/"show"
+        // instead of the banned substrings. These specs APPEND after `remember`;
+        // none moves a 0.7.0 name or an earlier appended name.
+        ToolSpec {
+            name: "change_session_directory".into(),
+            description: "Set this Session's metadata-only context directory for the Git \
+                          sidebar and worktree tools. This never changes the shell \
+                          execution directory, sessions.cwd, the ACP process cwd, or the \
+                          shell cwd."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "cwd": { "type": "string", "description": "The absolute context directory path to persist for this Session" }
+                },
+                "required": ["cwd"]
+            }),
+        },
+        ToolSpec {
+            name: "create_session_worktree".into(),
+            description: "Create or reuse a Git worktree for this Session's repository, under \
+                          the app-managed worktree root. Returns the path; it does not enter \
+                          it and does not change session metadata."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "One safe portable worktree name (letters, digits, dot, dash, underscore)" },
+                    "branch": { "type": "string", "description": "A short local Git branch name for the worktree" }
+                },
+                "required": ["name", "branch"]
+            }),
+        },
+        ToolSpec {
+            name: "list_session_worktrees".into(),
+            description: "List the actual Git worktrees of this Session's repository — each \
+                          with its path, optional branch, and detached state."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "required": []
+            }),
+        },
+        ToolSpec {
+            name: "get_session_history".into(),
+            description: "Fetch a bounded page of same-Space visible session history for this \
+                          Session — rows in ascending transcript order with a next cursor. \
+                          Hidden, narrowed, and different-Space sessions are excluded."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "limit": { "type": "integer", "description": "How many rows to return, 1 to 100 (required; unbounded pulls are refused)" },
+                    "before_id": { "type": "integer", "description": "Optional transcript id cursor: return rows before this id" }
+                },
+                "required": ["limit"]
+            }),
+        },
+        ToolSpec {
+            name: "save_session".into(),
+            description: "Save this Session: promote the calling Space Scratchpad into a normal \
+                          persistent listed Session, preserving its transcript and live runtime. \
+                          Refuses Chat Scratchpad callers and sessions that are not a Space \
+                          Scratchpad."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "required": []
+            }),
+        },
     ]
 }

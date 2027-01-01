@@ -68,9 +68,12 @@
 //! [`storage::MoveOutcome`]: crate::storage::MoveOutcome
 
 mod board;
+mod history;
 mod memories;
 mod search;
 mod session;
+mod session_context;
+mod worktree;
 
 // The provider id, one hop up. `exec` is a private module and `commands/search_providers.rs`
 // — the Settings layer that WRITES the key this verb READS — must name the same spelling,
@@ -153,6 +156,7 @@ pub(crate) async fn run(
     let ctx = HostToolContext {
         db: db.clone(),
         workspace_key: None,
+        session: None,
     };
     run_with_ctx(&ctx, origin, is_subagent, tool, params).await
 }
@@ -212,6 +216,25 @@ async fn exec(
         // frame and reads exactly one non-subject thing out of `params` — the optional
         // `outcome` that names which edge to follow. Identity never comes from `params`.
         "mark_done" => session::mark_done(db, origin, is_subagent, params).await,
+        // The five session-context verbs. Their subject is the CALLING Session, so
+        // the frame identity (`origin` / `is_subagent`) is threaded into each arm,
+        // and the narrow `SessionContextFacade` arrives on the context — never a
+        // session id from `params`. A context with no facade REFUSES: the ACP bridge
+        // and every DB-only test context pass `None`, and these verbs have no
+        // DB-only shortcut (see `HostToolContext::session`'s doc).
+        "change_session_directory" => {
+            session_context::change_session_directory(ctx, origin, is_subagent, params).await
+        }
+        "create_session_worktree" => {
+            worktree::create_session_worktree(ctx, origin, is_subagent, params).await
+        }
+        "list_session_worktrees" => {
+            worktree::list_session_worktrees(ctx, origin, is_subagent, params).await
+        }
+        "get_session_history" => {
+            history::get_session_history(ctx, origin, is_subagent, params).await
+        }
+        "save_session" => session_context::save_session(ctx, origin, is_subagent, params).await,
         // The second tenant, and the one that takes NEITHER of the frame arguments:
         // its subject is the live web, so there is no caller-identity question to
         // answer and no id for `params` to spoof. It is also the only arm that awaits

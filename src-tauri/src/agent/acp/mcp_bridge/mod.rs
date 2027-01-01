@@ -41,7 +41,17 @@ const DEFAULT_MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 
 /// Chat-only host tools that must never be exposed over ACP (external ACP
 /// harnesses are blocked from Chat sessions).
-const EXCLUDED_ACP_HOST_TOOLS: &[&str] = &["remember"];
+const EXCLUDED_ACP_HOST_TOOLS: &[&str] = &[
+    "remember",
+    // The five session-context verbs are native-only in this slice: the ACP MCP
+    // bridge lacks the native manager/sink context their full contracts need
+    // (`save_session` in particular must route through `SessionManager`).
+    "change_session_directory",
+    "create_session_worktree",
+    "list_session_worktrees",
+    "get_session_history",
+    "save_session",
+];
 
 /// Per-session state bound to an MCP Bearer token.
 #[derive(Clone)]
@@ -416,6 +426,7 @@ async fn handle_tools_call(session: &RegisteredAcpSession, id: Value, params: Va
     let ctx = HostToolContext {
         db: Arc::clone(&session.db),
         workspace_key: None,
+        session: None,
     };
 
     match run_with_ctx(

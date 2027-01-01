@@ -11,6 +11,34 @@
 mod create;
 
 use create::create_or_reuse;
+pub(crate) use create::create_or_reuse as create_or_reuse_pub;
+
+/// A worktree entry as the host-tool list DTO carries it: path, optional branch,
+/// and whether the entry is detached.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionWorktreeEntry {
+    pub path: String,
+    pub branch: Option<String>,
+    pub detached: bool,
+}
+
+/// List the actual Git worktrees of the repository at `identity`.
+///
+/// Reuses `repository_at`'s hardened porcelain parse; the main worktree is
+/// included (Git's `worktree list` lists it first).
+pub(crate) fn list_worktrees(identity: &Path) -> Result<Vec<SessionWorktreeEntry>, SessionError> {
+    let repository = repository_at(identity)?;
+    Ok(repository
+        .worktrees
+        .into_iter()
+        .map(|entry| SessionWorktreeEntry {
+            path: entry.path.to_string_lossy().into_owned(),
+            branch: entry.branch,
+            detached: entry.detached,
+        })
+        .collect())
+}
 
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -321,7 +349,7 @@ pub(crate) fn canonical_existing(path: &Path) -> Result<PathBuf, SessionError> {
     Ok(canonical)
 }
 
-fn ordinary_session(db: &Db, session_id: &str) -> Result<PathBuf, SessionError> {
+pub(crate) fn ordinary_session(db: &Db, session_id: &str) -> Result<PathBuf, SessionError> {
     let row =
         db.session(session_id)
             .map_err(io_error)?
