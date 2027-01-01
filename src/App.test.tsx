@@ -7,11 +7,13 @@ import {
   externalOpen,
   getBoard,
   linkSession,
+  listenSessionSaved,
   listSessions,
   listSpaces,
   moveTask,
   reorderTasks,
   sessionRecency,
+  scratchpadPromoteSession,
   startTaskSession,
   taskNumbers,
   listenAttentionAlertClicked,
@@ -23,6 +25,8 @@ import {
   startSession,
 } from "./lib/tauri";
 import { useSessions } from "./store/sessions";
+import { useNavigationMemory } from "./store/navigationMemory";
+import { useScratchpad } from "./store/scratchpad";
 import { useAppBoot } from "./store/appBoot";
 import { useSettings } from "./store/settings";
 import { useOnboarding } from "./store/onboarding";
@@ -295,6 +299,7 @@ vi.mock("./lib/tauri", async () => {
     loadHistory: vi
       .fn()
       .mockResolvedValue({ rows: [], hasMore: false, todos: null }),
+    scratchpadPromoteSession: vi.fn(),
     // Window state hydration and subscription (`useWindowMaximized`)
     getWindowState: vi.fn().mockResolvedValue({
       isTiled: false,
@@ -2061,6 +2066,90 @@ describe("App (a failed ⌘N says why on the SETTINGS page)", () => {
     expect(screen.getByTestId("new-session-error").textContent).toContain(
       "the harness could not start",
     );
+  });
+});
+
+describe("App (the `session-saved` listener)", () => {
+  beforeEach(() => {
+    useSessions.setState({
+      sessions: [],
+      historySessions: [],
+      archivedSessions: [],
+      activeSessionId: null,
+      activeSpacePath: "/tmp/alpha",
+      spaces: [
+        { path: "/tmp/alpha", createdAt: 1, lastOpenedAt: 1, trusted: true },
+      ],
+      messages: {},
+    });
+    useScratchpad.setState({
+      sessionsBySpace: {
+        "/tmp/alpha": {
+          sessionId: "sp-event",
+          cwd: "/tmp/alpha",
+          capabilities: { loadSession: true },
+          configOptions: [],
+          archived: false,
+        },
+      },
+      resumedHistory: {},
+      resumedForSpace: {},
+      loadingHistoryFor: null,
+      promoting: false,
+    });
+  });
+
+  afterEach(() => {
+    useSessions.setState({
+      sessions: [],
+      historySessions: [],
+      archivedSessions: [],
+      activeSessionId: null,
+      activeSpacePath: null,
+      spaces: [],
+      messages: {},
+    });
+    useScratchpad.setState(useScratchpad.getInitialState(), true);
+    useNavigationMemory.setState(useNavigationMemory.getInitialState(), true);
+    vi.mocked(listSessions).mockReset();
+    vi.mocked(listSessions).mockResolvedValue([]);
+    vi.mocked(scratchpadPromoteSession).mockClear();
+  });
+
+  it("leaves the scratchpad view and shows the workspace after successful promotion", async () => {
+    vi.mocked(listSessions).mockResolvedValue([
+      {
+        sessionId: "sp-event",
+        cwd: "/tmp/alpha",
+        capabilities: { loadSession: true },
+        configOptions: [],
+        archived: false,
+      },
+    ]);
+    render(<App />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      useSessions.setState({ activeSpacePath: "/tmp/alpha" });
+      useNavigationMemory.getState().requestOpenScratchpad("/tmp/alpha");
+    });
+    expect(screen.getByTestId("scratchpad-workspace")).toBeTruthy();
+
+    const calls = vi.mocked(listenSessionSaved).mock.calls;
+    const onSaved = calls[calls.length - 1]?.[0];
+    expect(onSaved).toBeDefined();
+    await act(async () => {
+      onSaved?.({ sessionId: "sp-event", spacePath: "/tmp/alpha" });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("scratchpad-workspace")).toBeNull();
+    });
+
+    expect(useSessions.getState().activeSessionId).toBe("sp-event");
+    expect(useScratchpad.getState().sessionsBySpace["/tmp/alpha"]).toBeUndefined();
+    expect(scratchpadPromoteSession).not.toHaveBeenCalled();
   });
 });
 

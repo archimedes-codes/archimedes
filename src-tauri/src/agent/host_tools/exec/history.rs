@@ -94,38 +94,47 @@ pub(super) async fn get_session_history(
     }
     let limit = raw_limit as u32;
 
-    // Cursor parameters. `before_id` is the primary cursor; `end`/`before` are
-    // aliases. `start`/`offset` is a bounded start offset. `tail` returns the
-    // last N rows.
-    let before_id: Option<i64> =
-        match params.get("before_id") {
-            None | Some(Value::Null) => match params.get("end").or_else(|| params.get("before")) {
-                None | Some(Value::Null) => None,
-                Some(v) => Some(v.as_i64().ok_or_else(|| {
-                    HostToolError::Invalid {
-                        message:
-                            "invalid `end`/`before` cursor — it must be a transcript id integer"
-                                .to_string(),
-                    }
-                })?),
-            },
-            Some(v) => Some(v.as_i64().ok_or_else(|| HostToolError::Invalid {
-                message: "invalid `before_id` — it must be a transcript id integer".to_string(),
-            })?),
+    // Null means absent. A second non-null spelling of the SAME cursor is not an
+    // alias to silently shadow: reject it so the model cannot accidentally choose
+    // a different cursor by adding a conflicting field.
+    let mut before_id = None;
+    for key in ["before_id", "end", "before"] {
+        let Some(value) = params.get(key).filter(|value| !value.is_null()) else {
+            continue;
         };
-
-    let start_offset: Option<u32> = match params.get("start").or_else(|| params.get("offset")) {
-        None | Some(Value::Null) => None,
-        Some(v) => {
-            let value = v.as_u64().ok_or_else(|| HostToolError::Invalid {
-                message: "invalid `start`/`offset` — it must be a non-negative integer".to_string(),
-            })?;
-            let value = u32::try_from(value).map_err(|_| HostToolError::Invalid {
-                message: "invalid `start`/`offset` — it is too large".to_string(),
-            })?;
-            Some(value)
+        let id = value.as_i64().ok_or_else(|| HostToolError::Invalid {
+            message: format!("invalid `{key}` cursor — it must be a transcript id integer"),
+        })?;
+        if before_id.replace(id).is_some() {
+            return Err(HostToolError::Invalid {
+                message: "`before_id`, `end`, and `before` cannot be combined — choose one cursor"
+                    .to_string(),
+            });
         }
-    };
+    }
+    if before_id.is_some_and(|id| id <= 0) {
+        return Err(HostToolError::Invalid {
+            message: "before cursor must be a positive transcript id".to_string(),
+        });
+    }
+
+    let mut start_offset = None;
+    for key in ["start", "offset"] {
+        let Some(value) = params.get(key).filter(|value| !value.is_null()) else {
+            continue;
+        };
+        let offset = value.as_u64().ok_or_else(|| HostToolError::Invalid {
+            message: format!("invalid `{key}` — it must be a non-negative integer"),
+        })?;
+        let offset = u32::try_from(offset).map_err(|_| HostToolError::Invalid {
+            message: format!("invalid `{key}` — it is too large"),
+        })?;
+        if start_offset.replace(offset).is_some() {
+            return Err(HostToolError::Invalid {
+                message: "`start` and `offset` cannot be combined — choose one offset".to_string(),
+            });
+        }
+    }
 
     let tail: Option<u32> = match params.get("tail") {
         None | Some(Value::Null) => None,
@@ -256,7 +265,7 @@ pub(super) async fn get_session_history(
     let page = spawn_host_call::<_, HostToolError, _>("get_session_history", move || {
         if let Some(n) = tail {
             let (messages, has_more) = db.messages_page(&target_for_page, None, Some(n))?;
-            let next_cursor = messages.first().map(|m| m.id);
+            let next_cursor = has_more.then(|| messages.first().map(|m| m.id)).flatten();
             return Ok((messages, has_more, next_cursor, None));
         }
         if let Some(off) = start_offset {
@@ -266,7 +275,7 @@ pub(super) async fn get_session_history(
             return Ok((messages, has_more, None, next_start));
         }
         let (messages, has_more) = db.messages_page(&target_for_page, before_id, Some(limit))?;
-        let next_cursor = messages.first().map(|m| m.id);
+        let next_cursor = has_more.then(|| messages.first().map(|m| m.id)).flatten();
         Ok((messages, has_more, next_cursor, None))
     })
     .await?;

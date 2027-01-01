@@ -93,14 +93,22 @@ async fn change_session_directory_persists_context_metadata_and_leaves_execution
     let (dir, db) = session_db("ht-ctx-set-", "s1", &identity);
     let context = dir.path().join("context-target");
     std::fs::create_dir_all(&context).expect("context dir");
+    let noncanonical = dir.path().join(".").join("context-target");
 
-    let facade = SessionContextFacade::for_test(db.clone(), dir.path().join("data"));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(RecordingSink { tx });
+    let facade = SessionContextFacade {
+        app_data_dir: Some(dir.path().join("data")),
+        sink: Some(sink),
+        manager: None,
+        mail_workspace_cwd_keys: None,
+    };
     let result = run_with_ctx(
         &facaded(&db, facade),
         Some("s1"),
         false,
         "change_session_directory",
-        json!({ "cwd": context.to_str().unwrap() }),
+        json!({ "cwd": noncanonical.to_str().unwrap() }),
     )
     .await
     .expect("change_session_directory over the host-tool path");
@@ -119,9 +127,18 @@ async fn change_session_directory_persists_context_metadata_and_leaves_execution
         .to_string();
     assert_eq!(
         db.session_context_dir("s1").expect("context read"),
-        Some(canonical),
+        Some(canonical.clone()),
         "the context metadata row was written"
     );
+    assert!(
+        text.contains(&canonical),
+        "the response uses the canonical path: {text}"
+    );
+    let event = rx.try_recv().expect("context-directory event");
+    assert_eq!(event["event"], "session-context-directory");
+    assert_eq!(event["payload"]["sessionId"], "s1");
+    assert_eq!(event["payload"]["cwd"], canonical);
+    assert!(rx.try_recv().is_err(), "the verb emits exactly one event");
     assert_eq!(
         db.session("s1").expect("session read").unwrap().cwd,
         identity.to_str().unwrap(),
@@ -132,6 +149,35 @@ async fn change_session_directory_persists_context_metadata_and_leaves_execution
         None,
         "session_execution_dirs is untouched"
     );
+}
+
+#[tokio::test]
+async fn change_session_directory_refuses_a_regular_file_without_an_event() {
+    let identity = dir_identity();
+    let (dir, db) = session_db("ht-ctx-file-", "s1", &identity);
+    let file = dir.path().join("context-file");
+    std::fs::write(&file, "not a directory").expect("regular file");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(RecordingSink { tx });
+    let facade = SessionContextFacade {
+        app_data_dir: Some(dir.path().join("data")),
+        sink: Some(sink),
+        manager: None,
+        mail_workspace_cwd_keys: None,
+    };
+
+    run_with_ctx(
+        &facaded(&db, facade),
+        Some("s1"),
+        false,
+        "change_session_directory",
+        json!({ "cwd": file.to_str().unwrap() }),
+    )
+    .await
+    .expect_err("a regular file must be refused");
+
+    assert_eq!(db.session_context_dir("s1").expect("context read"), None);
+    assert!(rx.try_recv().is_err(), "the refused write emits no event");
 }
 
 fn dir_identity() -> std::path::PathBuf {
@@ -867,6 +913,163 @@ async fn get_session_history_refuses_conflicting_paging_modes() {
     .await
     .expect_err("conflicting modes must be refused");
     assert!(err.contains("choose one history mode"));
+}
+
+#[tokio::test]
+async fn get_session_history_rejects_conflicting_aliases_and_invalid_cursors() {
+    let identity = dir_identity();
+    let (dir, db) = session_db("ht-hist-alias-", "s1", &identity);
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+    record_session(&db, "s2", &identity, false);
+    for i in 0..5 {
+        db.record_message("s2", "agent-text", Some(&format!("msg-{i}")), "{}")
+            .expect("record message");
+    }
+    let facade = SessionContextFacade::for_test(db.clone(), data);
+
+    for params in [
+        json!({ "session_id": "s2", "before_id": 10, "end": 11 }),
+        json!({ "session_id": "s2", "end": 10, "before": 11 }),
+        json!({ "session_id": "s2", "start": 1, "offset": 2 }),
+        json!({ "session_id": "s2", "before_id": 0 }),
+        json!({ "session_id": "s2", "end": -1 }),
+    ] {
+        let err = run_with_ctx(
+            &facaded(&db, facade.clone()),
+            Some("s1"),
+            false,
+            "get_session_history",
+            params.clone(),
+        )
+        .await
+        .expect_err("conflicting aliases and non-positive cursors must be refused");
+        assert!(!err.is_empty(), "params: {params}");
+    }
+}
+
+#[tokio::test]
+async fn get_session_history_treats_null_aliases_as_absent() {
+    let identity = dir_identity();
+    let (dir, db) = session_db("ht-hist-null-alias-", "s1", &identity);
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+    record_session(&db, "s2", &identity, false);
+    for i in 0..5 {
+        db.record_message("s2", "agent-text", Some(&format!("msg-{i}")), "{}")
+            .expect("record message");
+    }
+    let facade = SessionContextFacade::for_test(db.clone(), data);
+
+    let before = run_with_ctx(
+        &facaded(&db, facade.clone()),
+        Some("s1"),
+        false,
+        "get_session_history",
+        json!({ "session_id": "s2", "before_id": null, "end": null, "before": 3, "limit": 2 }),
+    )
+    .await
+    .expect("a null primary and first alias fall through to the remaining alias");
+    let before_details = details_of(&before);
+    let before_rows = before_details["sessionHistory"]["rows"]
+        .as_array()
+        .expect("before rows");
+    assert_eq!(before_rows.len(), 2);
+    assert_eq!(before_rows[0]["messageKey"], "msg-0");
+    assert_eq!(before_rows[1]["messageKey"], "msg-1");
+
+    let forward = run_with_ctx(
+        &facaded(&db, facade),
+        Some("s1"),
+        false,
+        "get_session_history",
+        json!({ "session_id": "s2", "start": null, "offset": 1, "limit": 2 }),
+    )
+    .await
+    .expect("a null primary falls through to the remaining offset alias");
+    let forward_details = details_of(&forward);
+    let forward_rows = forward_details["sessionHistory"]["rows"]
+        .as_array()
+        .expect("forward rows");
+    assert_eq!(forward_rows.len(), 2);
+    assert_eq!(forward_rows[0]["messageKey"], "msg-1");
+    assert_eq!(forward_rows[1]["messageKey"], "msg-2");
+}
+
+#[tokio::test]
+async fn get_session_history_omits_continuation_metadata_on_terminal_pages() {
+    let identity = dir_identity();
+    let (dir, db) = session_db("ht-hist-terminal-", "s1", &identity);
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+    record_session(&db, "s2", &identity, false);
+    for i in 0..5 {
+        db.record_message("s2", "agent-text", Some(&format!("msg-{i}")), "{}")
+            .expect("record message");
+    }
+    let facade = SessionContextFacade::for_test(db.clone(), data);
+
+    for params in [
+        json!({ "session_id": "s2", "limit": 2, "before_id": 3 }),
+        json!({ "session_id": "s2", "tail": 5 }),
+        json!({ "session_id": "s2", "start": 3, "limit": 2 }),
+    ] {
+        let result = run_with_ctx(
+            &facaded(&db, facade.clone()),
+            Some("s1"),
+            false,
+            "get_session_history",
+            params.clone(),
+        )
+        .await
+        .expect("terminal page");
+        let history = details_of(&result)["sessionHistory"].clone();
+        assert_eq!(history["hasMore"], false, "params: {params}");
+        assert!(
+            history["nextCursor"].is_null(),
+            "params: {params}, history: {history}"
+        );
+        assert!(
+            history["nextStart"].is_null(),
+            "params: {params}, history: {history}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn save_session_refuses_loaded_subagent_row_even_with_an_ordinary_frame() {
+    let identity = dir_identity();
+    let (dir, db) = session_db("ht-save-loaded-sub-", "child-row", &identity);
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&data).expect("data dir");
+    record_session(&db, "child-row", &identity, true);
+    db.record_scratchpad_session("child-row", identity.to_str().unwrap())
+        .expect("mark Scratchpad to reach the loaded-row guard");
+
+    let mut manager = crate::agent::session::SessionManager::new(dir.path().to_path_buf());
+    manager.attach_db(db.clone());
+    manager.set_app_data_dir(data.clone());
+    manager.attach_chat_workspace(data.clone());
+    let facade = SessionContextFacade {
+        app_data_dir: Some(data),
+        sink: None,
+        manager: Some(Arc::new(manager)),
+        mail_workspace_cwd_keys: None,
+    };
+
+    let err = run_with_ctx(
+        &facaded(&db, facade),
+        Some("child-row"),
+        false,
+        "save_session",
+        json!({}),
+    )
+    .await
+    .expect_err("the persisted row must refuse even when the frame says ordinary");
+    assert!(
+        err.contains("Subagent") || err.contains("subagent"),
+        "{err}"
+    );
 }
 
 #[tokio::test]

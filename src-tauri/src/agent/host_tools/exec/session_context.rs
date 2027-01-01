@@ -47,36 +47,34 @@ pub(super) async fn change_session_directory(
     let db = ctx.db.clone();
     let id = session_id.clone();
     let cwd_for_write = cwd.clone();
-    let written = spawn_host_call::<_, HostToolError, _>("change_session_directory", move || {
-        Ok(db.set_session_context_dir(&id, &cwd_for_write)?)
-    })
-    .await?;
-    if !written {
+    let Some(canonical) =
+        spawn_host_call::<_, HostToolError, _>("change_session_directory", move || {
+            Ok(db.set_session_context_dir(&id, &cwd_for_write)?)
+        })
+        .await?
+    else {
         return Err(HostToolError::NotFound {
             message: format!("no Session row for `{session_id}` — nothing was written"),
         });
-    }
+    };
 
-    // Emit the distinct `session-context-directory` event through the facade's sink.
+    // Use the DB setter's one result for both the response and the event. The
+    // response must not report the caller's non-canonical spelling, and the
+    // async worker must not perform a second synchronous DB read here.
     if let Some(sink) = facade.sink {
-        let canonical = crate::storage::Db::session_context_dir(&ctx.db, &session_id)
-            .ok()
-            .flatten();
-        if let Some(cwd) = canonical {
-            sink.emit(
-                "session-context-directory",
-                serde_json::json!({
-                    "sessionId": session_id,
-                    "cwd": cwd,
-                }),
-            );
-        }
+        sink.emit(
+            "session-context-directory",
+            serde_json::json!({
+                "sessionId": session_id,
+                "cwd": canonical,
+            }),
+        );
     }
 
     Ok(ToolResult::ok_text(
         format!(
             "context directory for this Session is now `{session_id}`'s stored context at \
-             `{cwd}`; the shell execution directory is unchanged — sessions.cwd, the \
+             `{canonical}`; the shell execution directory is unchanged — sessions.cwd, the \
              execution directory, the ACP process cwd, and the shell cwd all keep their \
              current values"
         ),
@@ -143,9 +141,16 @@ pub(super) async fn save_session(
     let db = ctx.db.clone();
     let id = session_id.to_string();
     let (space, tenant) = spawn_host_call::<_, HostToolError, _>("save_session", move || {
-        let row = db.session(&id)?.ok_or_else(|| HostToolError::NotFound {
-            message: format!("no Session row for `{id}`"),
-        })?;
+        let Some(row) = db.session(&id)? else {
+            return Err(HostToolError::NotFound {
+                message: format!("no Session row for `{id}`"),
+            });
+        };
+        if row.is_subagent {
+            return Err(HostToolError::Invalid {
+                message: format!("`save_session` is not available to Subagent session `{id}`"),
+            });
+        }
         let tenant = classify_caller(
             &db,
             &id,

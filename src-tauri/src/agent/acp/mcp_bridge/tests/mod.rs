@@ -152,6 +152,30 @@ async fn bridge_serves_host_tools_and_enforces_auth_and_session_lifecycle() {
         assert!(names.contains(&expected), "missing {expected} in {names:?}");
     }
     assert!(!names.contains(&"remember"));
+    const SESSION_CONTEXT_TOOLS: [&str; 5] = [
+        "change_session_directory",
+        "create_session_worktree",
+        "list_session_worktrees",
+        "get_session_history",
+        "save_session",
+    ];
+    for name in SESSION_CONTEXT_TOOLS {
+        assert!(!names.contains(&name), "{name} must not be listed for ACP");
+
+        let (_, text) = post_mcp(
+            &url,
+            Some(&token),
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 100,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": {} }
+            }),
+        )
+        .await;
+        let refused: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(refused["error"]["code"], -32602, "{name}: {refused}");
+    }
 
     let create_schema =
         tools.iter().find(|t| t["name"] == "create_task").unwrap()["inputSchema"].clone();

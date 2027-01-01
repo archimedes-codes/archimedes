@@ -348,9 +348,9 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: "change_session_directory".into(),
             description: "Set this Session's metadata-only context directory for the Git \
-                          sidebar and worktree tools. This never changes the shell \
-                          execution directory, sessions.cwd, the ACP process cwd, or the \
-                          shell cwd."
+                          sidebar. This never changes the shell execution directory, \
+                          sessions.cwd, the ACP process cwd, or the shell cwd. Worktree \
+                          operations use the Session repository from sessions.cwd."
                 .into(),
             parameters: json!({
                 "type": "object",
@@ -362,9 +362,10 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "create_session_worktree".into(),
-            description: "Create or reuse a Git worktree for this Session's repository, under \
-                          the app-managed worktree root. Returns the path; it does not enter \
-                          it and does not change session metadata."
+            description: "Create or reuse a Git worktree for this Session's repository from \
+                          sessions.cwd, not the context-directory override, under the app-managed \
+                          worktree root. Returns the path; it does not enter it and does not \
+                          change session metadata."
                 .into(),
             parameters: json!({
                 "type": "object",
@@ -377,8 +378,9 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: "list_session_worktrees".into(),
-            description: "List the actual Git worktrees of this Session's repository — each \
-                          with its path, optional branch, and detached state."
+            description: "List the actual Git worktrees of the Session repository from \
+                          sessions.cwd, not the context-directory override. Each entry has its \
+                          path, optional branch, and detached state."
                 .into(),
             parameters: json!({
                 "type": "object",

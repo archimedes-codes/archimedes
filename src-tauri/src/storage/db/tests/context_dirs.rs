@@ -38,8 +38,9 @@ fn set_then_read_round_trips_the_canonical_directory() {
 
     assert!(
         db.set_session_context_dir("s1", context.to_str().expect("utf8"))
-            .expect("set succeeds"),
-        "a known session id reports true"
+            .expect("set succeeds")
+            .is_some(),
+        "a known session id returns the canonical path"
     );
     let canonical = std::fs::canonicalize(&context)
         .expect("canonicalize")
@@ -64,7 +65,8 @@ fn noncanonical_input_is_stored_canonicalized() {
     let noncanonical = format!("{}/./context", dir.path().to_str().expect("utf8"));
     assert!(
         db.set_session_context_dir("s1", &noncanonical)
-            .expect("set succeeds"),
+            .expect("set succeeds")
+            .is_some(),
         "the non-canonical spelling still names an existing directory"
     );
     let canonical_text = std::fs::canonicalize(&context)
@@ -187,9 +189,10 @@ fn unknown_session_id_reports_false_and_writes_nothing() {
     std::fs::create_dir_all(&context).expect("context dir");
 
     assert!(
-        !db.set_session_context_dir("nope", context.to_str().expect("utf8"))
-            .expect("set on an unknown id does not error"),
-        "an unknown session id reports false"
+        db.set_session_context_dir("nope", context.to_str().expect("utf8"))
+            .expect("set on an unknown id does not error")
+            .is_none(),
+        "an unknown session id returns None"
     );
     assert_eq!(
         raw_scalar(&db, "SELECT COUNT(*) FROM session_context_dirs"),
@@ -222,6 +225,24 @@ fn a_missing_directory_is_an_io_error_and_writes_no_row() {
         raw_scalar(&db, "SELECT COUNT(*) FROM session_context_dirs"),
         0,
         "the failed write stored no row"
+    );
+}
+
+/// A regular file is not a usable context directory: canonicalization alone
+/// would accept it, so the setter must reject it before opening a transaction.
+#[test]
+fn a_regular_file_is_rejected_and_writes_no_row() {
+    let (dir, db) = fresh("db-context-dirs-file-");
+    record_at(&db, "s1", &dir.join("identity"));
+    let file = dir.join("context-file");
+    std::fs::write(&file, "not a directory").expect("regular file");
+
+    db.set_session_context_dir("s1", file.to_str().expect("utf8"))
+        .expect_err("a regular file must not be accepted as a context directory");
+    assert_eq!(
+        raw_scalar(&db, "SELECT COUNT(*) FROM session_context_dirs"),
+        0,
+        "the refused write stored no row"
     );
 }
 

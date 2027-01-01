@@ -233,9 +233,13 @@ pub async fn get_session_context_directory(
     db: State<'_, Arc<Db>>,
     session_id: String,
 ) -> Result<Option<String>, String> {
-    db.inner()
-        .session_context_dir(&session_id)
-        .map_err(|e| e.to_string())
+    let db = db.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.session_context_dir(&session_id)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
@@ -263,6 +267,23 @@ mod tests {
         let dir = ScratchDir::in_env_temp("execution-directory-", "commands");
         let db = Db::open(&dir.join("test.db")).expect("db opens");
         (dir, db)
+    }
+
+    #[test]
+    fn context_directory_command_delegates_its_sync_db_read_to_spawn_blocking() {
+        let source = include_str!("execution_directory.rs");
+        let start = source
+            .find("pub async fn get_session_context_directory")
+            .expect("context-directory command");
+        let end = source[start..]
+            .find("#[cfg(test)]")
+            .map(|offset| start + offset)
+            .expect("test module after context-directory command");
+        let command = &source[start..end];
+        assert!(
+            command.contains("spawn_blocking"),
+            "the synchronous Db read must not run on the async worker"
+        );
     }
 
     #[test]

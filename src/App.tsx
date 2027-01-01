@@ -299,12 +299,17 @@ function App() {
     // A Space Scratchpad was promoted via the `save_session` host tool. The
     // native manager ALREADY promoted it exactly once — the frontend performs
     // the existing store promotion/navigation WITHOUT calling
-    // `scratchpadPromoteSession` again.
+    // `scratchpadPromoteSession` again. The view setter is declared below the
+    // listener effect, but the callback runs only after a later event, so it can
+    // safely navigate once the shared promotion transition succeeds.
     unlistenPromises.push(
       listenSessionSaved((payload) => {
         void useScratchpad
           .getState()
-          .promoteSpaceFromEvent(payload.sessionId, payload.spacePath);
+          .promoteSpaceFromEvent(payload.sessionId, payload.spacePath)
+          .then((sessionId) => {
+            if (sessionId !== null) setView("workspace");
+          });
       }),
     );
     unlistenPromises.push(
@@ -720,7 +725,7 @@ function App() {
   // This is the PULL backstop for the `session-context-directory` event — the
   // event is the instant push, this is the reload/switch backstop.
   useEffect(() => {
-    if (!activeSessionId) return;
+    if (!activeSessionId || isRemoteTarget) return;
     const generation = currentTargetGeneration();
     let cancelled = false;
     void getSessionContextDirectory(activeSessionId)
@@ -739,7 +744,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeSessionId, switchNonce]);
+  }, [activeSessionId, switchNonce, isRemoteTarget]);
   const mode = useAppMode((s) => s.mode);
   const setMode = useAppMode((s) => s.setMode);
   const applyLaunchMode = useAppMode((s) => s.applyLaunchMode);

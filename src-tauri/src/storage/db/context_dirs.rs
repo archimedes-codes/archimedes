@@ -5,8 +5,9 @@
 //! `session_execution_dirs`: space identity (`sessions.cwd`), execution
 //! directory (`session_execution_dirs`) and Git/Sidebar CONTEXT directory are
 //! THREE different values. The context directory drives what the Git sidebar
-//! shows and which repository the session's worktree tools operate on; it never
-//! drives where native tools or ACP actually run. A context change must never
+//! shows. Worktree create/list operations use the Session repository from
+//! `sessions.cwd`, not this context value. The context value never changes that
+//! repository or where native tools or ACP actually run. A context change must never
 //! rewrite `sessions.cwd`, `session_execution_dirs`, `StartEnv.execution_cwd`,
 //! the ACP process cwd, or the shell cwd — so the context value lives in its own
 //! table keyed by session id, with `ON DELETE CASCADE` so deleting a session
@@ -55,11 +56,12 @@ pub(super) fn init_schema(conn: &rusqlite::Connection) -> Result<(), DbError> {
 impl Db {
     /// Set (or move) the session's context directory.
     ///
-    /// Returns `Ok(true)` when the session exists and the override was written,
-    /// `Ok(false)` for an UNKNOWN session id (a missing row is a no-op, not an
-    /// error — the `set_session_execution_dir` dialect). The directory is
-    /// canonicalized BEFORE the mutex is taken; a path that cannot be
-    /// canonicalized is `DbError::Io` and stores nothing.
+    /// Returns `Ok(Some(canonical_path))` when the session exists and the
+    /// override was written, and `Ok(None)` for an UNKNOWN session id. The
+    /// canonicalized path must be a directory, not merely an existing
+    /// filesystem object. Canonicalization and the directory check run BEFORE
+    /// the mutex; a path that cannot be canonicalized is `DbError::Io` and
+    /// stores nothing, and a regular file is rejected before any write.
     ///
     /// Session existence and the upsert run in ONE `unchecked_transaction`, so a
     /// session deleted between the check and the write cannot leave an orphan
@@ -72,10 +74,21 @@ impl Db {
     ///
     /// NOT MARKED DIRTY: coding sessions are machine-local and never enter the
     /// Lever corpus.
-    pub fn set_session_context_dir(&self, session_id: &str, cwd: &str) -> Result<bool, DbError> {
+    pub fn set_session_context_dir(
+        &self,
+        session_id: &str,
+        cwd: &str,
+    ) -> Result<Option<String>, DbError> {
         // Canonicalize BEFORE the lock: the filesystem probe is the slow part and
-        // it never touches the shared connection.
+        // it never touches the shared connection. A regular file is not a context
+        // directory even though `canonicalize` accepts it.
         let canonical = std::fs::canonicalize(cwd)?;
+        if !canonical.is_dir() {
+            return Err(DbError::Io(std::io::Error::other(format!(
+                "context path `{}` is not a directory",
+                canonical.display()
+            ))));
+        }
         let canonical_text = canonical.to_string_lossy().to_string();
         let guard = self.conn.lock().expect("db mutex poisoned");
         let tx = guard.unchecked_transaction()?;
@@ -85,13 +98,10 @@ impl Db {
             |row| row.get(0),
         )?;
         if exists == 0 {
-            // Unknown id: nothing was written. ROLL BACK the transaction
-            // explicitly (rather than returning `Ok(false)` while the
-            // `tx` guard is still alive and its Drop would roll back
-            // implicitly) so the "no write happened" claim is a statement
-            // about the database, not about a destructor.
+            // Explicitly roll back so the no-write claim describes the database,
+            // not a transaction destructor.
             tx.rollback()?;
-            return Ok(false);
+            return Ok(None);
         }
         tx.execute(
             "INSERT INTO session_context_dirs (session_id, cwd) VALUES (?1, ?2)
@@ -99,7 +109,7 @@ impl Db {
             params![session_id, canonical_text],
         )?;
         tx.commit()?;
-        Ok(true)
+        Ok(Some(canonical_text))
     }
 
     /// Clear the session's context-directory override, returning `true`
