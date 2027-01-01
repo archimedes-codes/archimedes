@@ -56,7 +56,8 @@ fn session_db(tag: &str, id: &str, cwd: &Path) -> (crate::test_support::ScratchD
 
 #[tokio::test]
 async fn change_session_directory_persists_context_metadata_and_leaves_execution_alone() {
-    let (dir, db) = session_db("ht-ctx-set-", "s1", &dir_identity());
+    let identity = dir_identity();
+    let (dir, db) = session_db("ht-ctx-set-", "s1", &identity);
     let context = dir.path().join("context-target");
     std::fs::create_dir_all(&context).expect("context dir");
 
@@ -90,7 +91,7 @@ async fn change_session_directory_persists_context_metadata_and_leaves_execution
     );
     assert_eq!(
         db.session("s1").expect("session read").unwrap().cwd,
-        dir_identity().to_str().unwrap(),
+        identity.to_str().unwrap(),
         "sessions.cwd is untouched"
     );
     assert_eq!(
@@ -101,8 +102,14 @@ async fn change_session_directory_persists_context_metadata_and_leaves_execution
 }
 
 fn dir_identity() -> std::path::PathBuf {
-    // A stable real directory for the identity cwd.
-    std::env::temp_dir().join("archimedes-ht-context-identity")
+    // A unique real directory for the identity cwd. Each test gets its own
+    // directory so parallel tests don't race on `git init` in a shared path.
+    let dir = std::env::temp_dir().join(format!(
+        "archimedes-ht-context-identity-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).expect("identity dir");
+    dir
 }
 
 #[tokio::test]
@@ -348,13 +355,14 @@ async fn get_session_history_refuses_archived_target() {
         cwd: identity.clone(),
         capabilities: json!({ "loadSession": true }),
         config_options: None,
-        archived: true,
+        archived: false,
         title: None,
         context_usage: None,
         cost_usd: None,
         is_subagent: false,
     })
     .expect("record s2");
+    db.set_session_archived("s2", true).expect("archive s2");
 
     let facade = SessionContextFacade::for_test(db.clone(), data);
     let err = run_with_ctx(
@@ -511,6 +519,7 @@ async fn get_session_history_before_id_cursor_pages_older_rows() {
     )
     .await
     .expect("first page");
+    assert!(!first.is_error);
     // No `details` payload; the text answer is sufficient. We verify the cursor
     // behavior by checking the DB directly.
     let all_messages = db.messages_for("s2").expect("all messages");
@@ -574,19 +583,21 @@ async fn save_session_refuses_without_a_facade() {
 fn init_git_repo(dir: &Path) {
     use std::process::Command;
     let run = |args: &[&str]| {
-        let status = Command::new("git")
+        let output = Command::new("git")
             .args(args)
             .current_dir(dir)
             .env("GIT_AUTHOR_NAME", "Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.com")
             .env("GIT_COMMITTER_NAME", "Test")
             .env("GIT_COMMITTER_EMAIL", "test@example.com")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
+            .output()
             .expect("git must be installed");
-        assert!(status.success(), "git {args:?} failed");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: stdout={:?} stderr={:?}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     };
     run(&["init", "-b", "main"]);
     std::fs::write(dir.join("README.md"), "base\n").expect("readme");

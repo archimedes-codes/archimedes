@@ -166,7 +166,7 @@ pub(super) async fn get_session_history(
             .unwrap_or_else(|_| row.cwd.clone());
         let caller_canon = std::fs::canonicalize(&caller_cwd_for_check)
             .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| caller_cwd_for_check.clone());
+            .unwrap_or_else(|_| caller_cwd_for_check.to_string_lossy().to_string());
         if target_canon != caller_canon {
             return Ok(Some((row, "different-space")));
         }

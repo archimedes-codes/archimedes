@@ -179,6 +179,8 @@ vi.mock("./lib/tauri", async () => {
     listenSessionStalled: vi.fn().mockResolvedValue(() => {}),
     listenSessionTitled: vi.fn().mockResolvedValue(() => {}),
     listenSessionExecutionDirectory: vi.fn().mockResolvedValue(() => {}),
+    listenSessionContextDirectory: vi.fn().mockResolvedValue(() => {}),
+    listenSessionSaved: vi.fn().mockResolvedValue(() => {}),
     getSessionExecutionDirectory: vi.fn().mockResolvedValue(null),
     getSessionGitSummary: vi.fn().mockResolvedValue(null),
     changeSessionExecutionDirectory: vi.fn().mockResolvedValue({

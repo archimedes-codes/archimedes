@@ -127,7 +127,9 @@ fn context_write_leaves_identity_cwd_and_execution_dirs_untouched() {
         "session_cwds still reports the identity cwd"
     );
     assert!(
-        db.session_execution_dir("s1").expect("execution read").is_some(),
+        db.session_execution_dir("s1")
+            .expect("execution read")
+            .is_some(),
         "the execution side row is untouched by a context write"
     );
     assert_eq!(

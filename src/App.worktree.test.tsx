@@ -40,6 +40,8 @@ vi.mock("./lib/tauri", async () => {
     listenSessionStalled: ok(() => {}),
     listenSessionTitled: ok(() => {}),
     listenSessionExecutionDirectory: ok(() => {}),
+    listenSessionContextDirectory: ok(() => {}),
+    listenSessionSaved: ok(() => {}),
     getSessionExecutionDirectory: ok(null),
     getSessionGitSummary: ok(null),
     changeSessionExecutionDirectory: ok({
@@ -153,8 +155,11 @@ describe("App — the worktree side-pane action is hidden (backlog #144)", () =>
     // backlog #144, but no button renders.
     expect(screen.queryByRole("button", { name: "Enter worktree" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Change execution directory" })).toBeNull();
-    // No worktree dialog can be opened from the side pane either.
-    expect(screen.queryByRole("dialog")).toBeNull();
+    // No worktree dialog can be opened from the side pane either. The
+    // EnterWorktreeDialog uses Radix UI Dialog (role="dialog") with the title
+    // "Enter a Git worktree" — check for that specific dialog, not ANY dialog
+    // (SubagentDetailHost always renders a hidden role="dialog" div).
+    expect(screen.queryByText("Enter a Git worktree")).toBeNull();
     expect(tauri.createSessionWorktree).not.toHaveBeenCalled();
     expect(tauri.changeSessionExecutionDirectory).not.toHaveBeenCalled();
   });
