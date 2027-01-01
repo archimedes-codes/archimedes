@@ -129,6 +129,7 @@ export interface ScratchpadStore {
   promoteSpaceFromEvent: (
     sessionId: string,
     spacePath: string,
+    options?: { navigate?: boolean },
   ) => Promise<string | null>;
   /** Clear any transient error banner. */
   clearError: () => void;
@@ -157,6 +158,7 @@ async function completePromotion(
   existing: SessionInfo,
   spacePath: string,
   generation: number,
+  navigate = true,
 ): Promise<string | null> {
   const prevResumed = useScratchpad.getState().resumedHistory[existing.sessionId];
   useScratchpad.setState((state) => {
@@ -188,7 +190,10 @@ async function completePromotion(
         existing,
         ...state.sessions.filter((s) => s.sessionId !== existing.sessionId),
       ],
-      activeSessionId: existing.sessionId,
+      ...(navigate &&
+        (state.activeSpacePath === null || state.activeSpacePath === spacePath)
+        ? { activeSessionId: existing.sessionId }
+        : {}),
       ...(mergedMessages !== undefined
         ? {
             messages: {
@@ -571,12 +576,15 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
       }
     },
 
-    promoteSpaceFromEvent: async (sessionId, spacePath) => {
+    promoteSpaceFromEvent: async (sessionId, spacePath, options) => {
       // The native `save_session` host tool ALREADY promoted this session
       // through SessionManager::promote_scratchpad_session exactly once and
       // emitted `session-saved`. The frontend performs the SAME store
       // promotion/navigation as the Save Session button, WITHOUT calling
-      // `scratchpadPromoteSession` a second time.
+      // `scratchpadPromoteSession` a second time. Event-driven background saves
+      // may request `navigate: false`; direct store callers keep navigation by
+      // default.
+      const navigate = options?.navigate ?? true;
       const generation = currentTargetGeneration();
       set({ promoting: true, error: null });
       try {
@@ -595,14 +603,17 @@ export const useScratchpad = create<ScratchpadStore>((set, get) => {
                 stored,
                 ...state.sessions.filter((s) => s.sessionId !== sessionId),
               ],
-              activeSessionId: sessionId,
+              ...(navigate &&
+                (state.activeSpacePath === null || state.activeSpacePath === spacePath)
+                ? { activeSessionId: sessionId }
+                : {}),
             }));
           }
           set({ promoting: false });
           return sessionId;
         }
         if (!isCurrentTargetGeneration(generation)) return null;
-        return await completePromotion(existing, spacePath, generation);
+        return await completePromotion(existing, spacePath, generation, navigate);
       } catch (err) {
         if (isCurrentTargetGeneration(generation)) {
           set({ promoting: false, error: describeIpcError(err) });

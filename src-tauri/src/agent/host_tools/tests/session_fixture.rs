@@ -1,6 +1,6 @@
 //! Shared fixtures for the session-context and session-history host-tool tests.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::json;
@@ -15,6 +15,16 @@ pub(super) fn facaded(db: &Arc<Db>, facade: SessionContextFacade) -> HostToolCon
         db: db.clone(),
         workspace_key: None,
         session: Some(facade),
+    }
+}
+
+#[cfg(test)]
+pub(super) fn facade_for_test(app_data_dir: PathBuf) -> SessionContextFacade {
+    SessionContextFacade {
+        app_data_dir: Some(app_data_dir),
+        sink: None,
+        manager: None,
+        mail_workspace_cwd_keys: None,
     }
 }
 

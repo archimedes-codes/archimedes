@@ -20,7 +20,9 @@ use std::sync::Arc;
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use super::session_fixture::{details_of, dir_identity, facaded, record_session, session_db};
+use super::session_fixture::{
+    details_of, dir_identity, facade_for_test, facaded, record_session, session_db,
+};
 use super::verbs::text_of;
 use crate::agent::events::EventSink;
 use crate::agent::host_tools::{run, run_with_ctx, SessionContextFacade};
@@ -140,7 +142,7 @@ async fn change_session_directory_refuses_a_subagent_frame() {
     let context = dir.path().join("context-target");
     std::fs::create_dir_all(&context).expect("context dir");
 
-    let facade = SessionContextFacade::for_test(db.clone(), dir.path().join("data"));
+    let facade = facade_for_test(dir.path().join("data"));
     let err = run_with_ctx(
         &facaded(&db, facade),
         Some("child"),
@@ -179,7 +181,7 @@ async fn change_session_directory_refuses_without_a_facade_or_origin() {
     assert!(!err.is_empty());
 
     // A facade but no origin id on the frame.
-    let facade = SessionContextFacade::for_test(db.clone(), _dir.path().join("data"));
+    let facade = facade_for_test(_dir.path().join("data"));
     let err = run_with_ctx(
         &facaded(&db, facade),
         None,
@@ -208,7 +210,7 @@ async fn space_scratchpad_can_use_context_and_worktree_operations() {
     std::fs::create_dir_all(&context).expect("context dir");
     let data = dir.path().join("data");
     std::fs::create_dir_all(&data).expect("data dir");
-    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let facade = facade_for_test(data);
 
     let changed = run_with_ctx(
         &facaded(&db, facade.clone()),
@@ -248,12 +250,24 @@ async fn space_scratchpad_can_use_context_and_worktree_operations() {
     )
     .await
     .expect("a Space Scratchpad may list worktrees");
+    assert!(!listed.is_error);
     let listed_details = details_of(&listed);
     let entries = listed_details["sessionWorktrees"]
         .as_array()
         .expect("actual worktree entries");
     assert!(entries.len() >= 2);
-    assert!(entries.iter().any(|entry| entry["path"].as_str().is_some()));
+    let first_path = entries[0]["path"]
+        .as_str()
+        .expect("worktree path in details");
+    let listed_text = text_of(&listed);
+    assert!(
+        listed_text.contains(first_path),
+        "model content must include the returned path, got: {listed_text}"
+    );
+    assert!(
+        listed_text.contains("detached"),
+        "model content: {listed_text}"
+    );
 }
 
 #[tokio::test]
@@ -267,7 +281,7 @@ async fn narrowed_tenants_are_refused_by_context_and_worktree_operations() {
     std::fs::create_dir_all(&context).expect("context dir");
 
     db.record_chat_session("chat").expect("mark Chat");
-    let chat_facade = SessionContextFacade::for_test(db.clone(), data.clone());
+    let chat_facade = facade_for_test(data.clone());
     for (tool, params) in [
         (
             "change_session_directory",
@@ -435,7 +449,7 @@ async fn create_session_worktree_returns_a_path_without_changing_session_metadat
 
     let data = dir.path().join("data");
     std::fs::create_dir_all(&data).expect("data dir");
-    let facade = SessionContextFacade::for_test(db.clone(), data.clone());
+    let facade = facade_for_test(data.clone());
     let result = run_with_ctx(
         &facaded(&db, facade),
         Some("s1"),
@@ -624,7 +638,7 @@ async fn save_session_refuses_a_non_scratchpad_caller() {
     let (_dir, db) = session_db("ht-save-normal-", "s1", &identity);
     let data = _dir.path().join("data");
     std::fs::create_dir_all(&data).expect("data dir");
-    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let facade = facade_for_test(data);
 
     let err = run_with_ctx(
         &facaded(&db, facade),

@@ -5,8 +5,6 @@ import {
   listenInteractiveRequestClose,
   listenPermissionRequest,
   listenSessionClosed,
-  listenSessionContextDirectory,
-  listenSessionSaved,
   listenSessionStalled,
   listenSessionTitled,
   listenSessionExecutionDirectory,
@@ -23,7 +21,6 @@ import { onSessionClosed } from "./store/sessionLifecycle";
 import { consumeAdvanceAdvice } from "./store/taskLaunch";
 import { noteBoardWriteFrame } from "./store/boardWriteSignal";
 import { discardSessionMessages, useSessions } from "./store/sessions";
-import { useScratchpad } from "./store/scratchpad";
 import { useSettings } from "./store/settings";
 import { useOnboarding } from "./store/onboarding";
 import {
@@ -104,14 +101,10 @@ import EnterWorktreeDialog from "./components/EnterWorktreeDialog";
 // removal; its files and the backend commands remain). EnterWorktreeDialog stays
 // wired: the dialog implementation is retained, only the button that opens it is
 // hidden.
-import {
-  acceptSessionContextDirectory,
-  SessionContextDirectoryContext,
-  type SessionContextDirectories,
-} from "./store/sessionContextDirectory";import {
-  getSessionContextDirectory,
-  getSessionExecutionDirectory,
-} from "./lib/tauri";
+import { SessionContextDirectoryContext } from "./store/sessionContextDirectory";
+import { useSessionContextDirectories } from "./hooks/useSessionContextDirectories";
+import { useSessionSavedListener } from "./hooks/useSessionSavedListener";
+import { getSessionExecutionDirectory } from "./lib/tauri";
 import { useSessionTitleRecovery } from "./hooks/useSessionTitleRecovery";
 import { useWindowMaximized } from "./hooks/useWindowMaximized";
 import type { AppView } from "./lib/appView";
@@ -120,9 +113,9 @@ import { viewAfterSettings, viewForTarget } from "./store/targetNavigation";
 function App() {
   const [acceptedExecutionDirectories, setAcceptedExecutionDirectories] =
     useState<AcceptedExecutionDirectories>({});
-  // Session context directories (metadata-only Git/Sidebar context).
-  const [sessionContextDirectories, setSessionContextDirectories] =
-    useState<SessionContextDirectories>({});
+  // Session context directories (metadata-only Git/Sidebar context), including
+  // the event/pull race guard and the Scratchpad's separately attached session.
+  const sessionContextDirectories = useSessionContextDirectories();
   // Retained dialog state (the EnterWorktreeDialog wiring is kept; only the
   // WorktreeSidePaneAction button that opens it is hidden — backlog #144).
   const [worktreeSessionId, setWorktreeSessionId] = useState<string | null>(null);
@@ -283,33 +276,6 @@ function App() {
         setAcceptedExecutionDirectories((current) =>
           acceptExecutionDirectory(current, payload),
         );
-      }),
-    );
-    // The session CONTEXT directory (metadata-only Git/Sidebar context). This
-    // is DISTINCT from the execution directory event: it never changes the
-    // shell execution directory. The PULL form (`getSessionContextDirectory`)
-    // is the reload backstop.
-    unlistenPromises.push(
-      listenSessionContextDirectory((payload) => {
-        setSessionContextDirectories((current) =>
-          acceptSessionContextDirectory(current, payload.sessionId, payload.cwd),
-        );
-      }),
-    );
-    // A Space Scratchpad was promoted via the `save_session` host tool. The
-    // native manager ALREADY promoted it exactly once — the frontend performs
-    // the existing store promotion/navigation WITHOUT calling
-    // `scratchpadPromoteSession` again. The view setter is declared below the
-    // listener effect, but the callback runs only after a later event, so it can
-    // safely navigate once the shared promotion transition succeeds.
-    unlistenPromises.push(
-      listenSessionSaved((payload) => {
-        void useScratchpad
-          .getState()
-          .promoteSpaceFromEvent(payload.sessionId, payload.spacePath)
-          .then((sessionId) => {
-            if (sessionId !== null) setView("workspace");
-          });
       }),
     );
     unlistenPromises.push(
@@ -573,6 +539,7 @@ function App() {
   // restatements and NONE of the pins above: a shared union cannot make an unnamed arm an
   // error, because the workspace is the `else`.
   const [view, setView] = useState<AppView>("workspace");
+  useSessionSavedListener(view, setView);
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>("general");
   // The Attention-alert CLICK listener (ADR 0038/0039's client half): click an
@@ -687,7 +654,6 @@ function App() {
       previousSwitchNonce.current = switchNonce;
       acceptedSessionIds.current.clear();
       setAcceptedExecutionDirectories({});
-      setSessionContextDirectories({});
       setWorktreeSessionId(null);
       setRemoteDropNotice((notice) =>
         notice !== null && notice.switchNonce < switchNonce ? null : notice,
@@ -721,30 +687,6 @@ function App() {
       cancelled = true;
     };
   }, [activeSessionId, switchNonce]);
-  // Hydrate the session CONTEXT directory (metadata-only) on session switch.
-  // This is the PULL backstop for the `session-context-directory` event — the
-  // event is the instant push, this is the reload/switch backstop.
-  useEffect(() => {
-    if (!activeSessionId || isRemoteTarget) return;
-    const generation = currentTargetGeneration();
-    let cancelled = false;
-    void getSessionContextDirectory(activeSessionId)
-      .then((cwd) => {
-        if (
-          !cancelled &&
-          generation === currentTargetGeneration() &&
-          cwd !== null
-        ) {
-          setSessionContextDirectories((current) =>
-            acceptSessionContextDirectory(current, activeSessionId, cwd),
-          );
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [activeSessionId, switchNonce, isRemoteTarget]);
   const mode = useAppMode((s) => s.mode);
   const setMode = useAppMode((s) => s.setMode);
   const applyLaunchMode = useAppMode((s) => s.applyLaunchMode);

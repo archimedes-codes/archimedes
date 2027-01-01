@@ -158,23 +158,6 @@ pub struct SessionContextFacade {
     pub manager: Option<std::sync::Arc<crate::agent::session::SessionManager>>,
 }
 
-impl SessionContextFacade {
-    /// A test-context facade with no live manager — enough for the verbs that only
-    /// need the app-data root and the sink.
-    #[cfg(test)]
-    pub(crate) fn for_test(
-        _db: std::sync::Arc<crate::storage::Db>,
-        app_data_dir: std::path::PathBuf,
-    ) -> Self {
-        Self {
-            app_data_dir: Some(app_data_dir),
-            sink: None,
-            manager: None,
-            mail_workspace_cwd_keys: None,
-        }
-    }
-}
-
 /// Run one host-tool call against the Supervisor's [`HostToolContext`], answering
 /// in the sentence the frame's error half carries. The body of `host_dispatch.rs`'s
 /// `dispatch_host_tool_call`.

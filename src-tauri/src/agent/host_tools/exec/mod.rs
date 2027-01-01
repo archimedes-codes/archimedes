@@ -284,6 +284,38 @@ pub(super) fn to_details<T: serde::Serialize>(
         })
 }
 
+/// The model-facing half of a structured host-tool answer.
+///
+/// `ToolResult.details` is for the UI; only `content` reaches the agent. These
+/// two read verbs therefore put their bounded JSON payload in the text block as
+/// well, so the model can page through the data instead of receiving only a
+/// count. The byte cap is deliberate: a transcript row can contain an arbitrarily
+/// large tool output, and an unbounded reply would turn a bounded page into an
+/// unbounded model turn.
+pub(super) fn data_content<T: serde::Serialize>(
+    summary: String,
+    key: &str,
+    value: &T,
+) -> Result<String, HostToolError> {
+    const MAX_DATA_CONTENT_BYTES: usize = 32 * 1024;
+
+    let data = serde_json::to_string(value).map_err(|e| HostToolError::Invalid {
+        message: format!("host tool response could not be serialized: {e}"),
+    })?;
+    let prefix = format!("{summary}\n{key}: ");
+    let suffix = "\n[data truncated: structured details remain available in `details`]";
+    let budget = MAX_DATA_CONTENT_BYTES.saturating_sub(prefix.len() + suffix.len());
+    if data.len() <= budget {
+        return Ok(format!("{prefix}{data}"));
+    }
+
+    let mut end = budget.min(data.len());
+    while !data.is_char_boundary(end) {
+        end -= 1;
+    }
+    Ok(format!("{prefix}{}{suffix}", &data[..end]))
+}
+
 // ── Parameter reading (0.7.0's `task_tools.rs` helpers, carried over verbatim) ──
 
 /// A missing or wrongly-typed string parameter, naming the KEY (a model that gets

@@ -18,6 +18,7 @@ pub mod commands;
 // `pub use agent::…` lines beside this one use, and it keeps `lib.rs` as the
 // place the crate's seams are named.
 pub use commands::key_focus::ProductionWorkerFactory;
+pub(crate) use commands::worktree::{create_or_reuse_pub, list_worktrees};
 pub mod config;
 pub mod linux_env;
 // Alphabetical: `li` < `na`. `rustfmt` re-sorts the `pub mod` block on every run,

@@ -13,7 +13,7 @@ use crate::agent::host_tools::HostToolContext;
 use crate::agent::tools::ToolResult;
 use crate::storage::HostToolError;
 
-use super::{ordinary_identity, req_str, spawn_host_call, to_details};
+use super::{data_content, ordinary_identity, req_str, spawn_host_call, to_details};
 
 /// `create_session_worktree` — create or reuse a Git worktree for the calling
 /// Session's repository, under the app-data worktree root.
@@ -52,7 +52,7 @@ pub(super) async fn create_session_worktree(
     let branch_for_call = branch.clone();
     let session_id_for_call = session_id.clone();
     let result = spawn_host_call::<_, HostToolError, _>("create_session_worktree", move || {
-        crate::commands::worktree::create_or_reuse_pub(
+        crate::create_or_reuse_pub(
             &session_id_for_call,
             &identity,
             &name_for_call,
@@ -95,14 +95,22 @@ pub(super) async fn list_session_worktrees(
         ordinary_identity(ctx, origin, is_subagent, "list_session_worktrees").await?;
 
     let entries = spawn_host_call::<_, HostToolError, _>("list_session_worktrees", move || {
-        crate::commands::worktree::list_worktrees(&identity).map_err(|e| HostToolError::Invalid {
+        crate::list_worktrees(&identity).map_err(|e| HostToolError::Invalid {
             message: e.to_string(),
         })
     })
     .await?;
 
+    let content = data_content(
+        format!(
+            "{} worktree(s) in this Session's repository; each entry includes its `path`, optional `branch`, and `detached` state",
+            entries.len()
+        ),
+        "sessionWorktrees",
+        &entries,
+    )?;
     Ok(ToolResult::ok_text(
-        format!("{} worktree(s) in this Session's repository", entries.len()),
+        content,
         Some(to_details("sessionWorktrees", &entries)?),
     ))
 }

@@ -114,6 +114,7 @@ vi.mock("./lib/tauri", async () => {
     listenSessionContextDirectory: ok(() => {}),
     listenSessionSaved: ok(() => {}),
     getSessionExecutionDirectory: ok(null),
+    getSessionContextDirectory: ok(null),
     getSessionGitSummary: ok(null),
     changeSessionExecutionDirectory: ok({
       sessionId: "s1",

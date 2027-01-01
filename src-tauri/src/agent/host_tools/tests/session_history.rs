@@ -7,8 +7,11 @@
 
 use serde_json::json;
 
-use super::session_fixture::{details_of, dir_identity, facaded, record_session, session_db};
-use crate::agent::host_tools::{run_with_ctx, SessionContextFacade};
+use super::session_fixture::{
+    details_of, dir_identity, facade_for_test, facaded, record_session, session_db,
+};
+use super::verbs::text_of;
+use crate::agent::host_tools::run_with_ctx;
 
 #[tokio::test]
 async fn get_session_history_rejects_invalid_limits() {
@@ -17,7 +20,7 @@ async fn get_session_history_rejects_invalid_limits() {
     let (_dir, db) = session_db("ht-hist-limit-", "s1", &identity);
     let data = _dir.path().join("data");
     std::fs::create_dir_all(&data).expect("data dir");
-    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let facade = facade_for_test(data);
 
     // Missing session_id.
     let err = run_with_ctx(
@@ -74,7 +77,7 @@ async fn get_session_history_refuses_other_space_target() {
     })
     .expect("record s2");
 
-    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let facade = facade_for_test(data);
     let err = run_with_ctx(
         &facaded(&db, facade),
         Some("s1"),
@@ -109,7 +112,7 @@ async fn get_session_history_refuses_subagent_target() {
     })
     .expect("record child");
 
-    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let facade = facade_for_test(data);
     let err = run_with_ctx(
         &facaded(&db, facade),
         Some("s1"),
@@ -145,7 +148,7 @@ async fn get_session_history_refuses_archived_target() {
     .expect("record s2");
     db.set_session_archived("s2", true).expect("archive s2");
 
-    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let facade = facade_for_test(data);
     let err = run_with_ctx(
         &facaded(&db, facade),
         Some("s1"),
@@ -189,7 +192,7 @@ async fn get_session_history_returns_bounded_single_session_rows() {
         .expect("record message");
     }
 
-    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let facade = facade_for_test(data);
     let result = run_with_ctx(
         &facaded(&db, facade),
         Some("s1"),
@@ -201,6 +204,10 @@ async fn get_session_history_returns_bounded_single_session_rows() {
     .expect("get_session_history over the host-tool path");
 
     assert!(!result.is_error);
+    let content = text_of(&result);
+    assert!(content.contains("msg-3"), "model content: {content}");
+    assert!(content.contains("nextCursor"), "model content: {content}");
+    assert!(content.contains("before_id"), "model content: {content}");
     let history = details_of(&result)["sessionHistory"].clone();
     assert_eq!(history["sessionId"], "s2");
     let rows = history["rows"].as_array().expect("actual transcript rows");
@@ -241,7 +248,7 @@ async fn get_session_history_tail_returns_last_n_rows() {
         .expect("record message");
     }
 
-    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let facade = facade_for_test(data);
     let result = run_with_ctx(
         &facaded(&db, facade),
         Some("s1"),
@@ -295,7 +302,7 @@ async fn get_session_history_before_id_cursor_pages_older_rows() {
         .expect("record message");
     }
 
-    let facade = SessionContextFacade::for_test(db.clone(), data.clone());
+    let facade = facade_for_test(data.clone());
     // First page: get the newest 3 rows.
     let first = run_with_ctx(
         &facaded(&db, facade.clone()),
@@ -344,7 +351,7 @@ async fn get_session_history_start_windows_forward_and_reports_next_start() {
         db.record_message("s2", "agent-text", Some(&format!("msg-{i}")), "{}")
             .expect("record message");
     }
-    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let facade = facade_for_test(data);
     let result = run_with_ctx(
         &facaded(&db, facade),
         Some("s1"),
@@ -371,7 +378,7 @@ async fn get_session_history_refuses_conflicting_paging_modes() {
     let data = dir.path().join("data");
     std::fs::create_dir_all(&data).expect("data dir");
     record_session(&db, "s2", &identity, false);
-    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let facade = facade_for_test(data);
     let err = run_with_ctx(
         &facaded(&db, facade),
         Some("s1"),
@@ -395,7 +402,7 @@ async fn get_session_history_rejects_conflicting_aliases_and_invalid_cursors() {
         db.record_message("s2", "agent-text", Some(&format!("msg-{i}")), "{}")
             .expect("record message");
     }
-    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let facade = facade_for_test(data);
 
     for params in [
         json!({ "session_id": "s2", "before_id": 10, "end": 11 }),
@@ -428,7 +435,7 @@ async fn get_session_history_treats_null_aliases_as_absent() {
         db.record_message("s2", "agent-text", Some(&format!("msg-{i}")), "{}")
             .expect("record message");
     }
-    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let facade = facade_for_test(data);
 
     let before = run_with_ctx(
         &facaded(&db, facade.clone()),
@@ -476,7 +483,7 @@ async fn get_session_history_omits_continuation_metadata_on_terminal_pages() {
         db.record_message("s2", "agent-text", Some(&format!("msg-{i}")), "{}")
             .expect("record message");
     }
-    let facade = SessionContextFacade::for_test(db.clone(), data);
+    let facade = facade_for_test(data);
 
     for params in [
         json!({ "session_id": "s2", "limit": 2, "before_id": 3 }),

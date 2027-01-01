@@ -537,6 +537,7 @@ describe("useScratchpad", () => {
     useSessions.setState({
       sessions: [],
       activeSessionId: null,
+      activeSpacePath: "/space-a",
       messages: { "sp-event": [{ kind: "user", text: "keep me", at: 1 }] },
     });
     vi.mocked(loadHistory).mockResolvedValue(
@@ -552,6 +553,27 @@ describe("useScratchpad", () => {
     expect(useSessions.getState().activeSessionId).toBe("sp-event");
     expect(useSessions.getState().sessions[0].sessionId).toBe("sp-event");
     expect(useSessions.getState().messages["sp-event"]).toHaveLength(1);
+  });
+
+  it("keeps the current session when an event-driven background save does not navigate", async () => {
+    const info = makeSession("sp-background", "/space-a");
+    useScratchpad.setState({ sessionsBySpace: { "/space-a": info } });
+    useSessions.setState({
+      sessions: [],
+      activeSessionId: "session-b",
+      activeSpacePath: "/space-b",
+      messages: {},
+    });
+
+    await expect(
+      useScratchpad
+        .getState()
+        .promoteSpaceFromEvent("sp-background", "/space-a", { navigate: false }),
+    ).resolves.toBe("sp-background");
+
+    expect(useSessions.getState().activeSessionId).toBe("session-b");
+    expect(useSessions.getState().activeSpacePath).toBe("/space-b");
+    expect(useScratchpad.getState().sessionsBySpace["/space-a"]).toBeUndefined();
   });
 
   it("loads stored history on cold ensureSession when Rust resumes a persisted Scratchpad after restart", async () => {

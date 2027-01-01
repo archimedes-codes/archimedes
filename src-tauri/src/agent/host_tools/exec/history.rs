@@ -37,7 +37,9 @@ use crate::agent::host_tools::HostToolContext;
 use crate::agent::tools::ToolResult;
 use crate::storage::HostToolError;
 
-use super::{classify_caller, ordinary_identity, spawn_host_call, to_details, CallerTenant};
+use super::{
+    classify_caller, data_content, ordinary_identity, spawn_host_call, to_details, CallerTenant,
+};
 
 /// The default page size when `limit` is omitted.
 const DEFAULT_HISTORY_LIMIT: u32 = 50;
@@ -294,23 +296,28 @@ pub(super) async fn get_session_history(
             })
         })
         .collect();
-    let details = serde_json::json!({
+    let history = serde_json::json!({
         "sessionId": target_id,
         "rows": rows,
         "hasMore": has_more,
         "nextCursor": next_cursor,
         "nextStart": next_start,
     });
-    Ok(ToolResult::ok_text(
+    let content = data_content(
         format!(
             "{} message(s) from session `{target_id}` in ascending transcript order{}",
             messages.len(),
             if has_more {
-                " — more rows exist outside this page"
+                " — more rows exist outside this page; pass `nextCursor` as `before_id`, or `nextStart` as `start`, for the next page"
             } else {
                 ""
             }
         ),
-        Some(to_details("sessionHistory", &details)?),
+        "sessionHistory",
+        &history,
+    )?;
+    Ok(ToolResult::ok_text(
+        content,
+        Some(to_details("sessionHistory", &history)?),
     ))
 }
