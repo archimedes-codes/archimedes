@@ -203,6 +203,40 @@ impl Db {
         }
     }
 
+    /// A bounded window of a session's messages, in ascending transcript order.
+    ///
+    /// `start` is a zero-based offset into the ascending transcript, `end` is an
+    /// exclusive message id, and `limit` is the maximum number of rows. The read
+    /// is deliberately separate from `messages_page`: that method pages backwards
+    /// from the newest rows, while this window is used by the host tool's
+    /// `start`/`end` contract.
+    pub fn messages_window(
+        &self,
+        session_id: &str,
+        start: Option<u32>,
+        end: Option<i64>,
+        limit: Option<u32>,
+    ) -> Result<(Vec<MessageRow>, bool), DbError> {
+        let guard = self.conn.lock().expect("db mutex poisoned");
+        let start = start.unwrap_or(0) as i64;
+        let limit = limit.unwrap_or(50) as i64;
+        let mut stmt = guard.prepare(&format!(
+            "SELECT {} FROM messages
+             WHERE session_id = ?1 AND id < COALESCE(?2, 9223372036854775807)
+             ORDER BY id
+             LIMIT ?3 OFFSET ?4",
+            MESSAGE_COLUMNS.join(", ")
+        ))?;
+        let mut rows = stmt
+            .query_map(params![session_id, end, limit + 1, start], message_row_from)?
+            .collect::<Result<Vec<_>, _>>()?;
+        let has_more = rows.len() > limit as usize;
+        if has_more {
+            rows.truncate(limit as usize);
+        }
+        Ok((rows, has_more))
+    }
+
     /// Insert or refresh one native transcript message (the native
     /// `AgentLoop`'s provider transcript — native-agent-harness Task 6).
     ///

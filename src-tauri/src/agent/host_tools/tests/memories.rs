@@ -50,6 +50,7 @@ fn scoped(db: &std::sync::Arc<crate::storage::Db>, workspace_key: &str) -> HostT
     HostToolContext {
         db: db.clone(),
         workspace_key: Some(workspace_key.to_string()),
+        session: None,
     }
 }
 
@@ -250,6 +251,7 @@ async fn remember_refuses_a_frame_with_no_workspace_key_and_writes_nothing() {
         &HostToolContext {
             db: db.clone(),
             workspace_key: None,
+            session: None,
         },
         Some("space-scratchpad"),
         false,

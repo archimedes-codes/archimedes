@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 
 import App from "./App";
 import {
+  getSessionContextDirectory,
   listSessions,
   listSpaces,
   remoteGetActiveTarget,
@@ -65,6 +66,9 @@ vi.mock("./lib/tauri", async () => {
     listenSessionStalled: ok(() => {}),
     listenSessionTitled: ok(() => {}),
     listenSessionExecutionDirectory: ok(() => {}),
+    listenSessionContextDirectory: ok(() => {}),
+    listenSessionSaved: ok(() => {}),
+    getSessionContextDirectory: ok(null),
     getSessionExecutionDirectory: ok(null),
     getSessionGitSummary: ok(null),
     changeSessionExecutionDirectory: ok({
@@ -250,6 +254,20 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe("App session context hydration", () => {
+  it("does not call the local context-directory command for an active remote Session", async () => {
+    setRemote(true);
+    seedLocalSpace();
+    act(() => {
+      useSessions.setState({ activeSessionId: "remote-session" });
+    });
+    render(<App />);
+    await flush();
+
+    expect(getSessionContextDirectory).not.toHaveBeenCalled();
+  });
 });
 
 describe("App remote New Session routing", () => {

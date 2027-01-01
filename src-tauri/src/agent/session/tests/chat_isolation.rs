@@ -173,6 +173,7 @@ async fn remember_through_the_verb(env: &ChatEnv, fact: &str) {
         &HostToolContext {
             db: env.db.clone(),
             workspace_key: Some(memory_scope(env)),
+            session: None,
         },
         Some("chat-session"),
         false,

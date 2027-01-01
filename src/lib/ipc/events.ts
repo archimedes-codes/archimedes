@@ -44,6 +44,14 @@ export const IPC_EVENTS = {
   sessionStalled: "session-stalled",
   sessionTitled: "session-titled",
   sessionExecutionDirectory: "session-execution-directory",
+  /** The session CONTEXT directory (metadata-only Git/Sidebar context, distinct
+   *  from the execution directory). Emitted by the `change_session_directory`
+   *  host tool; the renderer's pull form is `getSessionContextDirectory`. */
+  sessionContextDirectory: "session-context-directory",
+  /** A Space Scratchpad was promoted to a normal persistent Session (the
+   *  `save_session` host tool). The frontend performs the existing store
+   *  promotion/navigation WITHOUT calling `scratchpadPromoteSession` again. */
+  sessionSaved: "session-saved",
   permissionRequest: "permission-request",
   interactiveRequest: "interactive-request",
   interactiveRequestClose: "interactive-request-close",

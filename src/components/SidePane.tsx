@@ -7,6 +7,7 @@ import type { Message } from "../lib/sessionTypes";
 import { taskBadgeOf } from "../lib/taskNumber";
 import { useSessions } from "../store/sessions";
 import { useAcceptedExecutionDirectory } from "../store/executionDirectory";
+import { useSessionContextDirectory } from "../store/sessionContextDirectory";
 import { useSidePane } from "../store/sidePane";
 import ChecklistPanel from "./ChecklistPanel";
 import { cn } from "./lib/utils";
@@ -244,6 +245,13 @@ export default function SidePane({
 
   const acceptedExecutionDirectory = useAcceptedExecutionDirectory(activeSessionId);
   const executionCwd = acceptedExecutionDirectory?.cwd ?? activeCwd;
+  // The session CONTEXT directory (metadata-only Git/Sidebar context). The Git
+  // summary uses the context directory FIRST, then falls back to the execution
+  // directory for compatibility. The context directory NEVER changes the shell
+  // execution directory — it is a display/metadata concern only.
+  const contextDirectory = useSessionContextDirectory(activeSessionId);
+  const gitCwd = contextDirectory ?? executionCwd;
+  const hasContextDirectory = contextDirectory !== null;
 
   if (!open) return null;
 
@@ -311,8 +319,14 @@ export default function SidePane({
             messages={activeMessages}
           />
           {/* Git branch / worktree and working-tree diff summary (`+N -M`,
-              staged, unstaged, untracked). Renders nothing outside a git repo. */}
-          <SidePaneGitSection cwd={executionCwd} sessionId={activeSessionId} />
+              staged, unstaged, untracked). Uses the session CONTEXT directory
+              (metadata-only) first, then falls back to the execution directory.
+              Renders nothing outside a git repo. */}
+          <SidePaneGitSection
+            cwd={gitCwd}
+            sessionId={activeSessionId}
+            contextCwd={hasContextDirectory}
+          />
           {/* The CALLER's own controls (a surface's `Save` / `Clear` pair, say),
               rendered BARE and after the cost line: the pane decides nothing about
               what they are or whether they apply — `undefined` (the default)

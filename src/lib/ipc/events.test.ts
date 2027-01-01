@@ -51,6 +51,8 @@ const TAURI_EVENT_NAMES = [
   "session-stalled",
   "session-titled",
   "session-execution-directory",
+  "session-context-directory",
+  "session-saved",
   "permission-request",
   "interactive-request",
   "interactive-request-close",
@@ -79,6 +81,8 @@ describe("IPC_EVENTS — the Tauri event names (wire values, exact)", () => {
     ["sessionStalled", "session-stalled"],
     ["sessionTitled", "session-titled"],
     ["sessionExecutionDirectory", "session-execution-directory"],
+    ["sessionContextDirectory", "session-context-directory"],
+    ["sessionSaved", "session-saved"],
     ["permissionRequest", "permission-request"],
     ["interactiveRequest", "interactive-request"],
     ["interactiveRequestClose", "interactive-request-close"],
@@ -158,7 +162,7 @@ describe("the exported types describe the wire names", () => {
     const interactive: InteractiveEventName[] = Object.values(
       INTERACTIVE_EVENTS,
     );
-    expect(names).toHaveLength(19);
+    expect(names).toHaveLength(21);
     expect(interactive).toHaveLength(5);
   });
 });

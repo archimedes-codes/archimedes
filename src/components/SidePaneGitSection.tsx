@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { GitBranchIcon, GitForkIcon, RefreshCwIcon } from "lucide-react";
-import { getSessionGitSummary, type GitSummary } from "../lib/tauri";
+import { getGitSummary, getSessionGitSummary, type GitSummary } from "../lib/tauri";
 import { MutedCaption } from "./MutedCaption";
 import { useSessions } from "../store/sessions";
-import { currentTargetGeneration } from "../store/remoteTarget";
+import { currentTargetGeneration, useRemoteTarget } from "../store/remoteTarget";
 import { Button } from "./ui/button";
 import { cn } from "./lib/utils";
 
 export interface SidePaneGitSectionProps {
   cwd: string | null | undefined;
   sessionId: string | null;
+  /** Whether `cwd` is the new metadata-only context directory. */
+  contextCwd?: boolean;
   /** Test seam: defaults to `getSessionGitSummary` from `@/lib/tauri`. */
   fetchSummary?: (sessionId: string) => Promise<GitSummary | null>;
+  /** Test seam for a persisted local context directory. */
+  fetchPathSummary?: (cwd: string) => Promise<GitSummary | null>;
 }
 
 /**
@@ -25,10 +29,13 @@ export interface SidePaneGitSectionProps {
 export function SidePaneGitSection({
   cwd,
   sessionId,
+  contextCwd = false,
   fetchSummary = getSessionGitSummary,
+  fetchPathSummary = getGitSummary,
 }: SidePaneGitSectionProps) {
   const [summary, setSummary] = useState<GitSummary | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const isRemote = useRemoteTarget((s) => s.activeTarget.kind === "remote");
   const inTurn = useSessions((s) =>
     sessionId ? Boolean(s.inTurn[sessionId]) : false,
   );
@@ -49,7 +56,11 @@ export function SidePaneGitSection({
     }
     setRefreshing(true);
     try {
-      const result = await fetchSummary(sessionId);
+      const result = contextCwd && !isRemote && cwd
+        ? await fetchPathSummary(cwd)
+        : sessionId
+          ? await fetchSummary(sessionId)
+          : null;
       if (
         requestIdRef.current === id &&
         targetGenerationRef.current === generation &&
@@ -70,7 +81,7 @@ export function SidePaneGitSection({
         setRefreshing(false);
       }
     }
-  }, [cwd, sessionId, fetchSummary]);
+  }, [cwd, sessionId, contextCwd, fetchSummary, fetchPathSummary, isRemote]);
 
   // Initial load and reload whenever `cwd` changes.
   useEffect(() => {

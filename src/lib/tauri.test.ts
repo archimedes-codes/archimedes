@@ -41,6 +41,7 @@ import {
   leverLock,
   listenAttentionAlertClicked,
   listenSessionExecutionDirectory,
+  listenSessionSaved,
   listenWindowState,
   listAgentDefinitionReports,
   listCompletionEntries,
@@ -125,6 +126,23 @@ describe("session execution-directory IPC wrappers", () => {
     );
     const payload = { sessionId: "s1", cwd: "/work", outsideSpace: false };
     callback?.({ event: "session-execution-directory", id: 1, payload });
+    expect(handler).toHaveBeenCalledWith(payload);
+  });
+  it("listens for session-saved with its promotion payload", async () => {
+    const unlisten = vi.fn();
+    let callback: EventCallback<{ sessionId: string; spacePath: string }> | undefined;
+    mockedListen.mockImplementation((_event, cb) => {
+      callback = cb as typeof callback;
+      return Promise.resolve(unlisten);
+    });
+    const handler = vi.fn();
+    await listenSessionSaved(handler);
+    expect(mockedListen).toHaveBeenCalledWith(
+      "session-saved",
+      expect.any(Function),
+    );
+    const payload = { sessionId: "sp-1", spacePath: "/work" };
+    callback?.({ event: "session-saved", id: 1, payload });
     expect(handler).toHaveBeenCalledWith(payload);
   });
 });

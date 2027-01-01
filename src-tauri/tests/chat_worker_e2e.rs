@@ -1123,7 +1123,7 @@ async fn the_builder_installs_the_chat_workspace_directory_it_is_given() {
     }
 }
 
-/// The composed surface the tenant narrows FROM: 19 engine specs ++ 10 host specs.
+/// The composed surface the tenant narrows FROM: 19 engine specs ++ 16 host specs.
 ///
 /// Not a duplicate of the crate's 26-name census (which cannot see the desktop's
 /// specs) nor of `host_tools/tests/surface.rs`: this one pins the number the Chat
@@ -1142,7 +1142,7 @@ fn the_chat_allowlist_narrows_a_thirty_six_name_surface() {
     surface.extend(host_tool_specs().into_iter().map(|spec| spec.name));
     assert_eq!(
         surface.len(),
-        30,
+        35,
         "the composed advertised set moved — the default Chat allowlist's 19 names are a \
          subset of exactly this surface"
     );

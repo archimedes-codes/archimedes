@@ -23,6 +23,8 @@ import type {
   SessionClosedPayload,
   SessionTitledPayload,
   SessionExecutionDirectoryPayload,
+  SessionContextDirectoryPayload,
+  SessionSavedPayload,
   SessionUpdatePayload,
   StalledPayload,
   SubagentClosedPayload,
@@ -112,6 +114,36 @@ export function listenSessionExecutionDirectory(
   return listen<SessionExecutionDirectoryPayload>(
     IPC_EVENTS.sessionExecutionDirectory,
     (event) => callback(event.payload),
+  );
+}
+
+
+/**
+ * The session CONTEXT directory (metadata-only Git/Sidebar context). Distinct
+ * from `listenSessionExecutionDirectory`: this event NEVER changes the shell
+ * execution directory. The PULL form is `getSessionContextDirectory`.
+ */
+export function listenSessionContextDirectory(
+  callback: (payload: SessionContextDirectoryPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<SessionContextDirectoryPayload>(
+    IPC_EVENTS.sessionContextDirectory,
+    (event) => callback(event.payload),
+  );
+}
+
+
+/**
+ * A Space Scratchpad was promoted to a normal persistent Session (the
+ * `save_session` host tool ran the native promotion lifecycle exactly once).
+ * The frontend performs the existing store promotion/navigation here WITHOUT
+ * calling `scratchpadPromoteSession` again.
+ */
+export function listenSessionSaved(
+  callback: (payload: SessionSavedPayload) => void,
+): Promise<UnlistenFn> {
+  return listen<SessionSavedPayload>(IPC_EVENTS.sessionSaved, (event) =>
+    callback(event.payload),
   );
 }
 

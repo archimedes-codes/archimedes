@@ -123,6 +123,10 @@ mod edges;
 // space identity (`sessions.cwd`) from execution directory: the side table, the
 // canonicalizing write, the verbatim read and the identity fallback.
 mod execution_dirs;
+// The context-directory side table's own production sibling
+// (`db/context_dirs.rs`) — the metadata-only Git/Sidebar context directory,
+// deliberately separate from the execution directory side table.
+mod context_dirs;
 // The Lever sync cursor's marker table is its own production sibling
 // (`db/lever_sync.rs`), so it gets its own same-named child — ADR 0113's mirror
 // rule names the file, not the verb.

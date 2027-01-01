@@ -1429,6 +1429,7 @@ mod chat_memories;
 // filter reads. Shape copied from `task_assistant` — same database, same cascade —
 // and it carries NO `space_path` for the reason that file's header states.
 mod chat_sessions;
+mod context_dirs;
 // The edge GRAPH question (forward reachability) is its own subject: it reads the
 // `stages` rows the `stages` sibling writes but answers a traversal question none
 // of those verbs ask, and its only caller is `tasks.rs`'s `move_task`.

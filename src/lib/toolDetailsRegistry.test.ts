@@ -41,7 +41,7 @@ import { normalizeToolOutput } from "./toolOutput";
  * THE ONE AGREED PRODUCER LIST — FROZEN, NOT RE-DERIVED
  * ---------------------------------------------------------------------------
  *
- * `PRODUCER_KEYS` (Part 1) is the FROZEN copy of the 51-key producer union that
+ * `PRODUCER_KEYS` (Part 1) is the FROZEN copy of the 54-key producer union that
  * the plan re-derived from the tree ONCE, at plan time, by enumerating every
  * production `details: Some(json!({...}))` / `ToolResult::ok_text(.., Some(json!(..)))`
  * site. Those producers have since moved OUT of this repository — the agent engine
@@ -186,7 +186,7 @@ import { normalizeToolOutput } from "./toolOutput";
  *     silently contributing zero keys;
  *  2. the collected key sets must be NON-EMPTY: the envelope-frame reader set, and
  *     `PRODUCER_KEYS`;
- *  3. `PRODUCER_KEYS`' `as const` TYPE must stay exactly the frozen 51-name tuple
+ *  3. `PRODUCER_KEYS`' `as const` TYPE must stay exactly the frozen 54-name tuple
  *     (`FROZEN_TUPLE_PIN`) — a dropped, added or reordered key, or a collapse to
  *     `string[]`, fails `pnpm build` (tsc typechecks test files) rather than
  *     shrinking the contract silently;
@@ -224,7 +224,7 @@ const stripJsComments = (source: string): string =>
 // no producer emits (it must appear in Part 2b's legacy envelope, likewise with a
 // reason). Copy byte-for-byte.
 
-// THE details wire vocabulary — producer side. 51 keys (the frozen 34 below,
+// THE details wire vocabulary — producer side. 54 keys (the frozen 34 below,
 // plus `calls`, the codemode nested-call list, plus the FOUR keys issue #180's D2
 // task seam adds — `board`, `task`, `moveOutcome`, `artifactMeta` — plus
 // `advanceAdvice`, the launch instruction the mark-done node signal adds to
@@ -256,21 +256,27 @@ const PRODUCER_KEYS = [
   "moveOutcome", "next_offset", "occurrences", "offset", "operation", "path",
   "provider", "reason", "renderer", "rendererNote", "responseId", "resultCount",
   "results", "save_failed", "saved", "saved_bytes", "saved_path", "scope",
-  "search_truncated", "skill", "skills", "status", "stderr", "stdout", "task",
+  "search_truncated", "sessionHistory", "sessionWorktree", "sessionWorktrees",
+  "skill", "skills", "status", "stderr", "stdout", "task",
   "title", "todos", "total_lines", "truncated", "url", "was_truncated",
   "wordCount",
 ] as const;
 
 type ProducerKey = (typeof PRODUCER_KEYS)[number];
 
-/** The compile-time half of vacuity guard 3. `PRODUCER_KEYS` is a 51-element
- *  `as const` tuple and must STAY one: this alias spells the frozen 51 names in
+/** The compile-time half of vacuity guard 3. `PRODUCER_KEYS` is a 54-element
+ *  `as const` tuple and must STAY one: this alias spells the frozen 54 names in
  *  the frozen order, and `FROZEN_TUPLE_PIN` is only assignable to `true` while the
  *  two types are mutually assignable. Drop a key, add a key, reorder, or widen the
  *  const to `string[]` and `pnpm build` fails HERE — the contract cannot shrink
- *  silently. (The 51 names are spelled a second time on purpose: this is the
+ *  silently. (The 54 names are spelled a second time on purpose: this is the
  *  tamper seal on the copy above, not a second consumer of it.)
  *
+ *  The session-tools feature grew it from 51 to 54 — `sessionHistory`,
+ *  `sessionWorktree`, and `sessionWorktrees`, the structured row payloads returned
+ *  by `get_session_history`, `create_session_worktree`, and
+ *  `list_session_worktrees`. Each key has a Part-2c reason and a Part-3 fixture
+ *  group, landed in the same commit as its producer.
  *  The context-controls Task 4 saved-output receipt grew it from 45 to 51 —
  *  `saved`, `saved_path`, `saved_bytes`, `capture_truncated`,
  *  `search_truncated`, and `save_failed`, the receipt metadata
@@ -312,7 +318,8 @@ type FrozenProducerTuple = readonly [
   "moveOutcome", "next_offset", "occurrences", "offset", "operation", "path",
   "provider", "reason", "renderer", "rendererNote", "responseId", "resultCount",
   "results", "save_failed", "saved", "saved_bytes", "saved_path", "scope",
-  "search_truncated", "skill", "skills", "status", "stderr", "stdout", "task",
+  "search_truncated", "sessionHistory", "sessionWorktree", "sessionWorktrees",
+  "skill", "skills", "status", "stderr", "stdout", "task",
   "title", "todos", "total_lines", "truncated", "url", "was_truncated",
   "wordCount",
 ];
@@ -850,6 +857,9 @@ const UNREAD_BY_NAME_REASONS: Readonly<Record<UnreadProducerKey, string>> = {
   save_failed: "bash/find/grep (saved_outputs.rs save_or_receipt) — true when storage could not be created safely and the model got a bounded inline excerpt instead; no TS reader names it, so it rides normalizeToolOutput's JSON dump",
   scope: "read_skill (skills.rs:162) — provenance, dumped",
   search_truncated: "find/grep (saved_outputs.rs save_or_receipt) — true when the search output was already bounded by max_results / -m before saving; the saved file is never claimed to be a complete search result. No TS reader names it, so it rides normalizeToolOutput's JSON dump",
+  sessionHistory: "get_session_history (agent/host_tools/exec/history.rs) — the actual transcript rows {sessionId,rows,hasMore,nextCursor,nextStart}; no TS reader names this envelope, so it rides normalizeToolOutput's JSON dump",
+  sessionWorktree: "create_session_worktree (agent/host_tools/exec/worktree.rs) — the created/reused worktree result {sessionId,cwd,branch,created,outsideSpace}; no TS reader names this envelope, so it rides normalizeToolOutput's JSON dump",
+  sessionWorktrees: "list_session_worktrees (agent/host_tools/exec/worktree.rs) — the actual entries {path,branch,detached}; no TS reader names this envelope, so it rides normalizeToolOutput's JSON dump",
   skill: "read_skill (skills.rs:162,196) — the header's skill name comes from RAW INPUT `name`",
   skills: "list_skills (skills.rs:54,65) — a count; the catalog is the content text",
   task: "get_task / create_task / edit_task (agent/host_tools/exec.rs — `get_task`'s `TaskDetail` arm and the `row_result` helper the two write verbs share) — the host tool's ROW payload on the details ENVELOPE, dumped. NOTE the frame collision this row exists to name: the reader union's `task` is read off a subagent `results[i]` / `progress[i]` ENTRY (the subagent's task description) — a nested frame, which the file's nesting rule charges to its CONTAINER, not to a key. Same spelling, different frame, different meaning, so this producer key is unread and NOT spanning; see `ENVELOPE_READER_FIELDS`",
@@ -891,14 +901,14 @@ describe("Part 1 — the frozen producer list (the contract task08 copies)", () 
     expect(new Set(PRODUCER_KEYS).size).toBe(PRODUCER_KEYS.length);
   });
 
-  it("PRODUCER_KEYS' as-const TYPE is exactly the frozen 51-name tuple (vacuity guard 3)", () => {
+  it("PRODUCER_KEYS' as-const TYPE is exactly the frozen 54-name tuple (vacuity guard 3)", () => {
     // `FROZEN_TUPLE_PIN` is typed `true` only while the const's type matches the
     // frozen tuple — a deleted/added/reordered key or a collapse to `string[]`
     // fails `pnpm build` before this line ever runs. The runtime reads below pin the
     // LENGTH, so a list that shrank to something the tuple alias does not describe
     // cannot pass by being merely non-empty.
     expect(FROZEN_TUPLE_PIN).toBe(true);
-    expect(PRODUCER_KEYS.length).toBe(51);
+    expect(PRODUCER_KEYS.length).toBe(54);
     expect([...PRODUCER_KEYS].sort()).toEqual([...PRODUCER_KEYS]);
   });
 });
@@ -1648,6 +1658,54 @@ const DETAILS_FIXTURES: readonly DetailsFixture[] = [
         alreadyLaunched: false,
         startsNothing: false,
       },
+    },
+  },
+  {
+    group: "{sessionHistory} — get_session_history (actual transcript rows)",
+    emittedBy: ["agent/host_tools/exec/history.rs — get_session_history"],
+    registerKeys: ["sessionHistory"],
+    payload: {
+      sessionHistory: {
+        sessionId: "s2",
+        rows: [
+          {
+            id: 1,
+            sessionId: "s2",
+            kind: "user",
+            messageKey: null,
+            payload: "{\"text\":\"hello\"}",
+            createdAt: 1000,
+          },
+        ],
+        hasMore: false,
+        nextCursor: null,
+        nextStart: null,
+      },
+    },
+  },
+  {
+    group: "{sessionWorktree} — create_session_worktree (actual result fields)",
+    emittedBy: ["agent/host_tools/exec/worktree.rs — create_session_worktree"],
+    registerKeys: ["sessionWorktree"],
+    payload: {
+      sessionWorktree: {
+        sessionId: "s1",
+        cwd: "/tmp/worktrees/one",
+        branch: "feature/one",
+        created: true,
+        outsideSpace: true,
+      },
+    },
+  },
+  {
+    group: "{sessionWorktrees} — list_session_worktrees (actual entries)",
+    emittedBy: ["agent/host_tools/exec/worktree.rs — list_session_worktrees"],
+    registerKeys: ["sessionWorktrees"],
+    payload: {
+      sessionWorktrees: [
+        { path: "/tmp/worktrees/one", branch: "feature/one", detached: false },
+        { path: "/tmp/worktrees/detached", branch: null, detached: true },
+      ],
     },
   },
 ];

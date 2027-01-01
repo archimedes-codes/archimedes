@@ -443,6 +443,8 @@ const TAURI_PUBLIC_API = [
   "SessionReceivedPayload",
   "SessionExecutionDirectoryResult",
   "SessionExecutionDirectoryPayload",
+  "SessionContextDirectoryPayload",
+  "SessionSavedPayload",
   "SessionWorktreeResult",
   "SessionHandoffMode",
   "WorkflowEndpointKind",
@@ -574,6 +576,8 @@ const TAURI_PUBLIC_API = [
   "listenSessionStalled",
   "listenSessionTitled",
   "listenSessionExecutionDirectory",
+  "listenSessionContextDirectory",
+  "listenSessionSaved",
   "listenSessionUpdate",
   "listenSubagentClosed",
   "listenSubagentSessionStarted",
@@ -675,6 +679,7 @@ const TAURI_PUBLIC_API = [
   "scratchpadEnsureSession",
   "getGitSummary",
   "getSessionGitSummary",
+  "getSessionContextDirectory",
   "changeSessionExecutionDirectory",
   "getSessionExecutionDirectory",
   "createSessionWorktree",
@@ -1015,6 +1020,8 @@ const TAURI_RUNTIME_API = [
   "listenSessionStalled",
   "listenSessionTitled",
   "listenSessionExecutionDirectory",
+  "listenSessionContextDirectory",
+  "listenSessionSaved",
   "listenSessionUpdate",
   "listenSubagentClosed",
   "listenSubagentSessionStarted",
@@ -1061,6 +1068,7 @@ const TAURI_RUNTIME_API = [
   "scratchpadEnsureSession",
   "getGitSummary",
   "getSessionGitSummary",
+  "getSessionContextDirectory",
   "changeSessionExecutionDirectory",
   "getSessionExecutionDirectory",
   "createSessionWorktree",
@@ -1948,12 +1956,12 @@ describe("the scanner actually reads the tree", () => {
     // And 125 -> 126 for `useReceivedSessionRecovery.test.ts`, which mocks the
     // barrel to drive the received-session recovery event.
     // ExternalHarnessesPanel exercises managed Codex setup through the barrel.
-    expect(mockers).toHaveLength(127);
+    expect(mockers).toHaveLength(129);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(117);
+    ).toBe(119);
   });
 });
 

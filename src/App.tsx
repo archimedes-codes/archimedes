@@ -96,7 +96,14 @@ import {
   subscribeAcceptedExecutionDirectoryRetirement,
 } from "./store/executionDirectoryCleanup";
 import EnterWorktreeDialog from "./components/EnterWorktreeDialog";
-import WorktreeSidePaneAction from "./components/WorktreeSidePaneAction";
+// WorktreeSidePaneAction is intentionally NOT imported here — the Enter-worktree
+// sidebar action is HIDDEN from the App for now (backlog #144 owns permanent
+// removal; its files and the backend commands remain). EnterWorktreeDialog stays
+// wired: the dialog implementation is retained, only the button that opens it is
+// hidden.
+import { SessionContextDirectoryContext } from "./store/sessionContextDirectory";
+import { useSessionContextDirectories } from "./hooks/useSessionContextDirectories";
+import { useSessionSavedListener } from "./hooks/useSessionSavedListener";
 import { getSessionExecutionDirectory } from "./lib/tauri";
 import { useSessionTitleRecovery } from "./hooks/useSessionTitleRecovery";
 import { useWindowMaximized } from "./hooks/useWindowMaximized";
@@ -106,6 +113,11 @@ import { viewAfterSettings, viewForTarget } from "./store/targetNavigation";
 function App() {
   const [acceptedExecutionDirectories, setAcceptedExecutionDirectories] =
     useState<AcceptedExecutionDirectories>({});
+  // Session context directories (metadata-only Git/Sidebar context), including
+  // the event/pull race guard and the Scratchpad's separately attached session.
+  const sessionContextDirectories = useSessionContextDirectories();
+  // Retained dialog state (the EnterWorktreeDialog wiring is kept; only the
+  // WorktreeSidePaneAction button that opens it is hidden — backlog #144).
   const [worktreeSessionId, setWorktreeSessionId] = useState<string | null>(null);
   const activeSessionId = useSessions((s) => s.activeSessionId);
   const acceptedSessionIds = useRef(new Set<string>());
@@ -527,6 +539,7 @@ function App() {
   // restatements and NONE of the pins above: a shared union cannot make an unnamed arm an
   // error, because the workspace is the `else`.
   const [view, setView] = useState<AppView>("workspace");
+  useSessionSavedListener(view, setView);
   const [settingsSection, setSettingsSection] =
     useState<SettingsSection>("general");
   // The Attention-alert CLICK listener (ADR 0038/0039's client half): click an
@@ -1073,6 +1086,7 @@ function App() {
             ternary for the subagent reasons above; the override belongs to the
             surface that knows its own folder. */}
         <ExecutionDirectoryContext.Provider value={acceptedExecutionDirectories}>
+          <SessionContextDirectoryContext.Provider value={sessionContextDirectories}>
           <SpaceCwdProvider cwd={spaceCwd}>
           {onboardingOpen ? (
             <OnboardingFlow onFinish={() => setView("workspace")} />
@@ -1236,14 +1250,15 @@ function App() {
                 {!hasSelectedSubagent && <ChatStream />}
                 <SubagentDetailHost />
               </div>
-              <SidePane
-                headerActions={
-                  <WorktreeSidePaneAction
-                    enabled={mode === "spaces" && view === "workspace" && !hasSelectedSubagent}
-                    onOpen={setWorktreeSessionId}
-                  />
-                }
-              />
+              {/* WorktreeSidePaneAction is HIDDEN here for now (backlog #144 owns
+                  permanent removal; its files and the backend commands are
+                  retained). EnterWorktreeDialog stays wired below — only the
+                  button that opens it is hidden. The native host tools
+                  `create_session_worktree` / `list_session_worktrees` /
+                  `change_session_directory` are the replacement surface — they
+                  manage Git context metadata without coupling worktree creation
+                  to execution-directory relocation. */}
+              <SidePane />
             </>
           )}
             </>
@@ -1299,6 +1314,10 @@ function App() {
           {newSpaceDialogOpen && (
             <NewSpaceDialog onClose={() => setNewSpaceDialogOpen(false)} />
           )}
+          {/* EnterWorktreeDialog stays wired (backlog #144 hides only the sidebar
+              button, not the dialog implementation). It cannot be opened from the
+              side pane while WorktreeSidePaneAction is hidden, but the wiring and
+              state are retained. */}
           {worktreeSessionId && (
             <EnterWorktreeDialog
               sessionId={worktreeSessionId}
@@ -1312,6 +1331,7 @@ function App() {
             />
           )}
           </SpaceCwdProvider>
+          </SessionContextDirectoryContext.Provider>
         </ExecutionDirectoryContext.Provider>
       </div>
     </div>

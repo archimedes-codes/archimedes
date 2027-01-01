@@ -5,6 +5,7 @@
 //! reply-address invariants (ADR 0117) isolated in one child module.
 
 use serde_json::Value;
+use std::sync::Arc;
 
 use crate::agent::diagnostics;
 use crate::agent::host_tools::HostToolContext;
@@ -81,6 +82,18 @@ impl SessionManager {
         // workspace wired, or a non-Chat tenant) is threaded through as `None` and the
         // memory verb refuses on it — no other verb reads it.
         let memory_workspace_key = self.chat_memory_workspace_key();
+        // THE SESSION-CONTEXT FACADE, resolved HERE beside the memory key — the
+        // five session-context verbs (`change_session_directory`,
+        // `create_session_worktree`, `list_session_worktrees`, `get_session_history`,
+        // `save_session`) need the live manager, the app-data root, and the sink.
+        // Reading them pre-spawn keeps `self` out of the `async move` closure, exactly
+        // like the memory key above.
+        let session_facade = crate::agent::host_tools::SessionContextFacade {
+            app_data_dir: self.app_data_dir.get().cloned(),
+            sink: self.sink.get().cloned(),
+            manager: Some(Arc::new(self.clone())),
+            mail_workspace_cwd_keys: self.mail_workspace_cwd_keys(),
+        };
         tokio::spawn(async move {
             // The executors answer `Result<ToolResult, String>` and the frame
             // carries exactly that, because the crate has no idea what a host
@@ -90,6 +103,7 @@ impl SessionManager {
                     let ctx = HostToolContext {
                         db,
                         workspace_key: memory_workspace_key,
+                        session: Some(session_facade.clone()),
                     };
                     crate::agent::host_tools::run_with_ctx(
                         &ctx,

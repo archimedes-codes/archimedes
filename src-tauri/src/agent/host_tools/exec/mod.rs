@@ -68,9 +68,12 @@
 //! [`storage::MoveOutcome`]: crate::storage::MoveOutcome
 
 mod board;
+mod history;
 mod memories;
 mod search;
 mod session;
+mod session_context;
+mod worktree;
 
 // The provider id, one hop up. `exec` is a private module and `commands/search_providers.rs`
 // — the Settings layer that WRITES the key this verb READS — must name the same spelling,
@@ -153,6 +156,7 @@ pub(crate) async fn run(
     let ctx = HostToolContext {
         db: db.clone(),
         workspace_key: None,
+        session: None,
     };
     run_with_ctx(&ctx, origin, is_subagent, tool, params).await
 }
@@ -212,6 +216,25 @@ async fn exec(
         // frame and reads exactly one non-subject thing out of `params` — the optional
         // `outcome` that names which edge to follow. Identity never comes from `params`.
         "mark_done" => session::mark_done(db, origin, is_subagent, params).await,
+        // The five session-context verbs. Their subject is the CALLING Session, so
+        // the frame identity (`origin` / `is_subagent`) is threaded into each arm,
+        // and the narrow `SessionContextFacade` arrives on the context — never a
+        // session id from `params`. A context with no facade REFUSES: the ACP bridge
+        // and every DB-only test context pass `None`, and these verbs have no
+        // DB-only shortcut (see `HostToolContext::session`'s doc).
+        "change_session_directory" => {
+            session_context::change_session_directory(ctx, origin, is_subagent, params).await
+        }
+        "create_session_worktree" => {
+            worktree::create_session_worktree(ctx, origin, is_subagent, params).await
+        }
+        "list_session_worktrees" => {
+            worktree::list_session_worktrees(ctx, origin, is_subagent, params).await
+        }
+        "get_session_history" => {
+            history::get_session_history(ctx, origin, is_subagent, params).await
+        }
+        "save_session" => session_context::save_session(ctx, origin, is_subagent, params).await,
         // The second tenant, and the one that takes NEITHER of the frame arguments:
         // its subject is the live web, so there is no caller-identity question to
         // answer and no id for `params` to spoof. It is also the only arm that awaits
@@ -261,6 +284,38 @@ pub(super) fn to_details<T: serde::Serialize>(
         })
 }
 
+/// The model-facing half of a structured host-tool answer.
+///
+/// `ToolResult.details` is for the UI; only `content` reaches the agent. These
+/// two read verbs therefore put their bounded JSON payload in the text block as
+/// well, so the model can page through the data instead of receiving only a
+/// count. The byte cap is deliberate: a transcript row can contain an arbitrarily
+/// large tool output, and an unbounded reply would turn a bounded page into an
+/// unbounded model turn.
+pub(super) fn data_content<T: serde::Serialize>(
+    summary: String,
+    key: &str,
+    value: &T,
+) -> Result<String, HostToolError> {
+    const MAX_DATA_CONTENT_BYTES: usize = 32 * 1024;
+
+    let data = serde_json::to_string(value).map_err(|e| HostToolError::Invalid {
+        message: format!("host tool response could not be serialized: {e}"),
+    })?;
+    let prefix = format!("{summary}\n{key}: ");
+    let suffix = "\n[data truncated: structured details remain available in `details`]";
+    let budget = MAX_DATA_CONTENT_BYTES.saturating_sub(prefix.len() + suffix.len());
+    if data.len() <= budget {
+        return Ok(format!("{prefix}{data}"));
+    }
+
+    let mut end = budget.min(data.len());
+    while !data.is_char_boundary(end) {
+        end -= 1;
+    }
+    Ok(format!("{prefix}{}{suffix}", &data[..end]))
+}
+
 // ── Parameter reading (0.7.0's `task_tools.rs` helpers, carried over verbatim) ──
 
 /// A missing or wrongly-typed string parameter, naming the KEY (a model that gets
@@ -291,6 +346,173 @@ pub(super) fn opt_str<'a>(params: &'a Value, key: &str) -> Result<Option<&'a str
         None | Some(Value::Null) => Ok(None),
         Some(v) => v.as_str().map(Some).ok_or_else(|| missing(key)),
     }
+}
+
+// ── Shared caller-identity resolution ────────────────────────────────────────
+
+/// The tenant evidence available to the session-context host tools.
+///
+/// `SpaceScratchpad` requires a marker whose stored Space path is outside the
+/// Chat workspace. An `UnknownScratchpad` marker is deliberately not treated as
+/// a Space Scratchpad: without the app-data workspace context, a Chat
+/// Scratchpad and a Space Scratchpad cannot be distinguished safely.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallerTenant {
+    Ordinary,
+    SpaceScratchpad,
+    UnknownScratchpad,
+    Chat,
+    ChatScratchpad,
+    TaskAssistant,
+    Mail,
+}
+
+pub(super) fn classify_caller(
+    db: &crate::storage::Db,
+    session_id: &str,
+    caller_cwd: &std::path::Path,
+    app_data_dir: Option<&std::path::Path>,
+    mail_workspace_cwd_keys: Option<Vec<String>>,
+) -> Result<CallerTenant, crate::storage::DbError> {
+    if db.chat_session_ids()?.contains(session_id) {
+        return Ok(CallerTenant::Chat);
+    }
+    if db.task_assistant_session_ids()?.contains(session_id) {
+        return Ok(CallerTenant::TaskAssistant);
+    }
+    let matches_mail = mail_workspace_cwd_keys.is_some_and(|keys| {
+        keys.iter()
+            .any(|key| std::path::Path::new(key) == caller_cwd)
+    });
+    if matches_mail {
+        return Ok(CallerTenant::Mail);
+    }
+
+    let chat_workspace_keys = app_data_dir.map(|app_data| {
+        let raw = app_data.join("chat-workspace");
+        let canonical = std::fs::canonicalize(&raw).unwrap_or_else(|_| raw.clone());
+        [raw, canonical]
+    });
+    let is_chat_workspace = chat_workspace_keys.as_ref().is_some_and(|keys| {
+        keys.iter()
+            .any(|key| std::path::Path::new(key) == caller_cwd)
+    });
+    if is_chat_workspace {
+        return Ok(CallerTenant::Chat);
+    }
+
+    let scratchpad_space = db.scratchpad_session_space(session_id)?;
+    let Some(scratchpad_space) = scratchpad_space else {
+        return Ok(CallerTenant::Ordinary);
+    };
+
+    // Chat Scratchpads claim the same marker table with the Chat workspace as
+    // their Space path. The production facade carries the app-data root; without
+    // it this marker is ambiguous, not evidence of a Space Scratchpad.
+    let is_chat_scratchpad = chat_workspace_keys.as_ref().is_some_and(|keys| {
+        keys.iter()
+            .any(|key| std::path::Path::new(&scratchpad_space) == key)
+    });
+    if is_chat_scratchpad {
+        return Ok(CallerTenant::ChatScratchpad);
+    }
+    if app_data_dir.is_none() {
+        return Ok(CallerTenant::UnknownScratchpad);
+    }
+    Ok(CallerTenant::SpaceScratchpad)
+}
+
+/// Resolve the caller's Session identity cwd, or refuse.
+///
+/// This is the shared implementation for the session-context verbs
+/// (`change_session_directory`, `create_session_worktree`,
+/// `list_session_worktrees`, and `get_session_history`). It refuses subagent
+/// frames, frames with no origin id, unknown sessions, subagent sessions, and
+/// narrowed tenants other than a verified Space Scratchpad. A Space Scratchpad
+/// runs in a real Space and has the full coding toolset, so its context and
+/// worktree tools are meaningful; Chat Scratchpad, Chat, Task Assistant, Mail,
+/// and ambiguous Scratchpad callers are still refused. The identity cwd is
+/// `sessions.cwd` — the context directory is metadata only and never changes it.
+///
+/// The subject comes from the FRAME (`origin` / `is_subagent`), never from
+/// `params` — a session id in model JSON is a session id the model chose. A
+/// valid Space Scratchpad does not need a `spaces` row: Scratchpad startup
+/// deliberately skips the Space upsert.
+pub(super) async fn ordinary_identity(
+    ctx: &HostToolContext,
+    origin: Option<&str>,
+    is_subagent: bool,
+    verb: &'static str,
+) -> Result<(String, std::path::PathBuf), HostToolError> {
+    if is_subagent {
+        return Err(HostToolError::Invalid {
+            message: format!(
+                "`{verb}` is not available to a Subagent: its subject is the calling \
+                 Session's own context, and a child's context is not the parent's fact. \
+                 Use the Session that launched the work."
+            ),
+        });
+    }
+    let Some(session_id) = origin else {
+        return Err(HostToolError::Invalid {
+            message: format!(
+                "`{verb}` needs the calling Session's id from the frame, and this frame \
+                 carried none — a delivery id is not a substitute. Nothing was written."
+            ),
+        });
+    };
+    let db = ctx.db.clone();
+    let id = session_id.to_string();
+    let row = spawn_host_call::<_, HostToolError, _>(verb, move || Ok(db.session(&id)?)).await?;
+    let Some(row) = row else {
+        return Err(HostToolError::NotFound {
+            message: format!("no Session row for `{session_id}` — nothing was written"),
+        });
+    };
+    if row.is_subagent {
+        return Err(HostToolError::Invalid {
+            message: format!(
+                "`{verb}` is not available to a Subagent session: its subject is the \
+                 calling Session's own context."
+            ),
+        });
+    }
+    let db = ctx.db.clone();
+    let id = session_id.to_string();
+    let app_data_dir = ctx
+        .session
+        .as_ref()
+        .and_then(|facade| facade.app_data_dir.clone());
+    let mail_workspace_cwd_keys = ctx
+        .session
+        .as_ref()
+        .and_then(|facade| facade.mail_workspace_cwd_keys.clone());
+    let caller_cwd = std::path::PathBuf::from(row.cwd.clone());
+    let tenant = spawn_host_call::<_, HostToolError, _>(verb, move || {
+        classify_caller(
+            &db,
+            &id,
+            &caller_cwd,
+            app_data_dir.as_deref(),
+            mail_workspace_cwd_keys,
+        )
+        .map_err(HostToolError::from)
+    })
+    .await?;
+    if !matches!(
+        tenant,
+        CallerTenant::Ordinary | CallerTenant::SpaceScratchpad
+    ) {
+        return Err(HostToolError::Invalid {
+            message: format!(
+                "`{verb}` is not available to this narrowed or unverifiable tenant Session (Chat, Chat \
+                 Scratchpad, Task Assistant, Mail, or an ambiguous Scratchpad): those keep their \
+                 identity execution directory. A verified Space Scratchpad may use context and \
+                 worktree operations."
+            ),
+        });
+    }
+    Ok((session_id.to_string(), std::path::PathBuf::from(row.cwd)))
 }
 
 // ── The blocking-pool wrapper (moved from `router.rs` with its executors) ──────

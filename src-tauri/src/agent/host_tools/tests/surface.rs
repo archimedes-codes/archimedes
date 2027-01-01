@@ -36,7 +36,7 @@ use crate::agent::host_tools::host_tool_specs;
 /// `host_tool_specs()` would make the assertion tautological — it could only fail by
 /// the two sides agreeing on the same wrong thing. A drop here is what ADR 0102's
 /// 26-name census catches crate-side, and this is the desktop-side half of that.
-const HOST_TOOL_NAMES: [&str; 11] = [
+const HOST_TOOL_NAMES: [&str; 16] = [
     "list_board",
     "get_task",
     "create_task",
@@ -48,6 +48,11 @@ const HOST_TOOL_NAMES: [&str; 11] = [
     "specstream_search",
     "tag_task",
     "remember",
+    "change_session_directory",
+    "create_session_worktree",
+    "list_session_worktrees",
+    "get_session_history",
+    "save_session",
 ];
 
 #[test]
@@ -124,7 +129,9 @@ fn the_composed_advertised_set_is_the_twenty_six_names_plus_the_two_this_repo_wr
         [
             "ask",
             "bash",
+            "change_session_directory",
             "codemode",
+            "create_session_worktree",
             "create_task",
             "edit",
             "edit_task",
@@ -132,10 +139,12 @@ fn the_composed_advertised_set_is_the_twenty_six_names_plus_the_two_this_repo_wr
             "find",
             "get_artifact",
             "get_search_content",
+            "get_session_history",
             "get_task",
             "grep",
             "list_agents",
             "list_board",
+            "list_session_worktrees",
             "list_skills",
             "ls",
             "manage_todo_list",
@@ -145,6 +154,7 @@ fn the_composed_advertised_set_is_the_twenty_six_names_plus_the_two_this_repo_wr
             "read",
             "read_skill",
             "remember",
+            "save_session",
             "specstream_search",
             "subagent",
             "sudo_exec",
@@ -157,8 +167,10 @@ fn the_composed_advertised_set_is_the_twenty_six_names_plus_the_two_this_repo_wr
         .map(|s| s.to_string())
         .collect::<Vec<_>>(),
         "the composed set must be EXACTLY the 26 names a Session was advertised at \
-         0.7.0 PLUS the four verbs this repo wrote (`mark_done`, `specstream_search`, \
-         `tag_task`, and `remember` — ADR 0148's Chat memory door). \
+         0.7.0 PLUS the nine verbs this repo wrote (`mark_done`, `specstream_search`, \
+         `tag_task`, `remember`, and the five session-context verbs \
+         `change_session_directory`, `create_session_worktree`, `list_session_worktrees`, \
+         `get_session_history`, `save_session`). \
          Those 26 were MEASURED off `archimedes-codes-harness` 0.7.0's `tool_specs()` (26 \
          names), not copied from the parent doc — which enumerates a \
          `dispatch_subagent` that is not a production spec there and omits `ls`, which \
@@ -170,10 +182,10 @@ fn the_composed_advertised_set_is_the_twenty_six_names_plus_the_two_this_repo_wr
     );
     assert_eq!(
         names.len(),
-        30,
-        "and 30 WITHOUT dedup — the 26 unchanged names plus the four this repo wrote \
-         (`mark_done`, `specstream_search`, `tag_task`, and `remember`), and no name in \
-         both halves"
+        35,
+        "and 35 WITHOUT dedup — the 26 unchanged names plus the nine this repo wrote \
+         (`mark_done`, `specstream_search`, `tag_task`, `remember`, and the five \
+         session-context verbs), and no name in both halves"
     );
 }
 
@@ -265,6 +277,31 @@ fn every_host_tool_spec_advertises_the_keys_its_executor_reads() {
         // the row's real subject: a `workspace_key` here would be a scope the model
         // chose, which is the tenant boundary this verb exists to enforce.
         ("remember", &["fact"], &["fact"]),
+        // The five session-context verbs. Their subject is the CALLING Session
+        // (from the frame), so the advertised keys are exactly what the executors
+        // read from `params` — no session id is ever advertised.
+        ("change_session_directory", &["cwd"], &["cwd"]),
+        (
+            "create_session_worktree",
+            &["name", "branch"],
+            &["name", "branch"],
+        ),
+        ("list_session_worktrees", &[] as &[&str], &[] as &[&str]),
+        (
+            "get_session_history",
+            &[
+                "session_id",
+                "limit",
+                "before_id",
+                "end",
+                "before",
+                "start",
+                "offset",
+                "tail",
+            ],
+            &["session_id"],
+        ),
+        ("save_session", &[] as &[&str], &[] as &[&str]),
     ];
     let specs = host_tool_specs();
     for (name, advertised, required) in cases {

@@ -339,5 +339,89 @@ pub(super) fn specs() -> Vec<ToolSpec> {
                 "required": ["fact"]
             }),
         },
+        // ── The five session-context verbs (ADR: session context and worktree
+        // tools). Their subject is the CALLING Session, so the frame identity —
+        // never a session id in `params` — is the subject. The vocabulary obeys
+        // the substring ban at the top of this file: "fetch"/"load"/"show"
+        // instead of the banned substrings. These specs APPEND after `remember`;
+        // none moves a 0.7.0 name or an earlier appended name.
+        ToolSpec {
+            name: "change_session_directory".into(),
+            description: "Set this Session's metadata-only context directory for the Git \
+                          sidebar. This never changes the shell execution directory, \
+                          sessions.cwd, the ACP process cwd, or the shell cwd. Worktree \
+                          operations use the Session repository from sessions.cwd."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "cwd": { "type": "string", "description": "The absolute context directory path to persist for this Session" }
+                },
+                "required": ["cwd"]
+            }),
+        },
+        ToolSpec {
+            name: "create_session_worktree".into(),
+            description: "Create or reuse a Git worktree for this Session's repository from \
+                          sessions.cwd, not the context-directory override, under the app-managed \
+                          worktree root. Returns the path; it does not enter it and does not \
+                          change session metadata."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "One safe portable worktree name (letters, digits, dot, dash, underscore)" },
+                    "branch": { "type": "string", "description": "A short local Git branch name for the worktree" }
+                },
+                "required": ["name", "branch"]
+            }),
+        },
+        ToolSpec {
+            name: "list_session_worktrees".into(),
+            description: "List the actual Git worktrees of the Session repository from \
+                          sessions.cwd, not the context-directory override. Each entry has its \
+                          path, optional branch, and detached state."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "required": []
+            }),
+        },
+        ToolSpec {
+            name: "get_session_history".into(),
+            description: "Fetch a bounded page of ONE target session's transcript, restricted \
+                          to the caller's Space — rows in ascending transcript order with a \
+                          next cursor. Hidden, narrowed, child, and different-Space targets \
+                          are refused."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "session_id": { "type": "string", "description": "The TARGET session id whose transcript to load (required)" },
+                    "limit": { "type": "integer", "description": "How many rows to return, 1 to 100 (default 50; unbounded pulls are refused)" },
+                    "before_id": { "type": "integer", "description": "Optional transcript id cursor: return rows before this id" },
+                    "end": { "type": "integer", "description": "Alias for before_id" },
+                    "before": { "type": "integer", "description": "Alias for before_id" },
+                    "start": { "type": "integer", "description": "Optional zero-based forward window offset; cannot be combined with before_id/end/before or tail" },
+                    "offset": { "type": "integer", "description": "Alias for start" },
+                    "tail": { "type": "integer", "description": "Optional: return the last N rows (newest page)" }
+                },
+                "required": ["session_id"]
+            }),
+        },
+        ToolSpec {
+            name: "save_session".into(),
+            description: "Save this Session: promote the calling Space Scratchpad into a normal \
+                          persistent listed Session, preserving its transcript and live runtime. \
+                          Refuses Chat Scratchpad callers and sessions that are not a Space \
+                          Scratchpad."
+                .into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "required": []
+            }),
+        },
     ]
 }
