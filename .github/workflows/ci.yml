@@ -75,7 +75,8 @@ concurrency:
 jobs:
   lint-test-build:
     name: Lint, test, and build (${{ matrix.os }})
-    # Paid Windows and macOS runs have separate workflows and review triggers.
+    # Windows and macOS run in separate Blacksmith workflows (`windows-ci.yml`,
+    # `macos-ci.yml`). All Linux/Ubuntu jobs run on GitHub-hosted `ubuntu-latest`.
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
@@ -479,7 +480,7 @@ jobs:
   # so it would pay three cold compiles to learn one answer.
   scripts:
     name: Shell scripts
-    runs-on: blacksmith-4vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -712,6 +713,12 @@ jobs:
       # the queue rather than when a runner takes it.
       - name: Test the CI runner-acquisition guard
         run: bash scripts/ci-macos-status.test.sh
+
+      - name: Test the platform-scoped Rust test runner
+        run: bash scripts/run-platform-tests.test.sh
+
+      - name: Check paid Windows and macOS CI policy
+        run: bash scripts/windows-ci.test.sh
 
       # Test doubles in the shipping bundle. `tauri build` bundles EVERY Cargo bin
       # target of the app package, and v0.16.0 demonstrably shipped two protocol

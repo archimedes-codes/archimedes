@@ -39,21 +39,17 @@ green:
 
 `make check` runs exactly this bar, in that order, fast-fail.
 
-### Manually running paid Windows and macOS CI
+### CI runners and platform-scoped tests
 
-Ubuntu and Shell scripts run on normal PR events. Windows and macOS run on
-PR open and on pushes to main. Later PR commits skip both paid jobs.
-To test the current head, use **Files changed → Review changes → Comment**
-and submit exactly `/run-windows` or `/run-macos`. Use separate reviews to
-request both. The workflow must be on main for review triggers to work.
-
-Each manual job runs only for an `OWNER`, `MEMBER`, or `COLLABORATOR` reviewing the
-current PR head in the same repository. As a named-operator exception,
-`danielcherubini` may also trigger it with a `CONTRIBUTOR` association when the
-review user login is exactly `danielcherubini`; no other `CONTRIBUTOR` user is
-allowed. An approval, an old-head review, a fork PR, or another comment body
-does not start it. A skipped check provides no platform verification.
-Paid-runner prerequisites remain a human-admin responsibility.
+All Linux/Ubuntu CI and release jobs run on GitHub-hosted `ubuntu-latest`, while
+Windows (`blacksmith-4vcpu-windows-2025`) and macOS (`blacksmith-6vcpu-macos-26`)
+run on Blacksmith. Ubuntu and Shell scripts (`ci.yml`) run the full suite (Rust
+tests, clippy, fmt, Vitest, and frontend build) on every PR push and main push.
+Windows (`windows-ci.yml`) and macOS (`macos-ci.yml`) run automatically on every
+PR push (`opened`, `synchronize`, `reopened`) and on pushes to `main` whenever
+Rust or workflow paths change, executing `cargo clippy --all-targets` plus
+platform-scoped Rust tests (`scripts/run-platform-tests.sh`) without duplicating
+frontend tests or `cargo fmt`.
 
 `pnpm build` is `tsc && vite build`, and `tsconfig.json` sets `noUnusedLocals:
 true` — so an import left behind by deleting its last JSX use is a **build

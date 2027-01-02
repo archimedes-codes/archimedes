@@ -3,47 +3,37 @@ name: CI (Windows)
 on:
   push:
     branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'src-tauri/**'
+      - 'crates/**'
+      - 'scripts/run-platform-tests.sh'
+      - 'scripts/check-temp-dir-census.sh'
+      - 'scripts/check-test-data-dir.sh'
+      - '.github/workflows/*-ci.yml'
   pull_request:
     types: [opened, synchronize, reopened]
-  pull_request_review:
-    types: [submitted]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'src-tauri/**'
+      - 'crates/**'
+      - 'scripts/run-platform-tests.sh'
+      - 'scripts/check-temp-dir-census.sh'
+      - 'scripts/check-test-data-dir.sh'
+      - '.github/workflows/*-ci.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint-test-build-windows:
     name: Lint, test, and build (windows-latest)
-    runs-on: depot-windows-2025-4
-    # Run on main-branch pushes, when a PR is first opened, and when a reviewer
-    # submits a PR review as Comment with the exact body /run-windows for the
-    # current PR head in the same repository. OWNER, MEMBER, and COLLABORATOR
-    # reviewers are trusted, as is danielcherubini only with a CONTRIBUTOR
-    # association. Ordinary conversation comments, other PR lifecycle actions,
-    # non-comment reviews, old-head reviews, all other contributors, and fork
-    # PRs do not run this job.
-    if: >-
-      ${{
-        github.event_name == 'push'
-        || (
-          github.event_name == 'pull_request'
-          && github.event.action == 'opened'
-        )
-        || (
-          github.event_name == 'pull_request_review'
-          && github.event.action == 'submitted'
-          && github.event.review.state == 'commented'
-          && github.event.review.body == '/run-windows'
-          && github.event.review.commit_id == github.event.pull_request.head.sha
-          && (
-            github.event.review.author_association == 'OWNER'
-            || github.event.review.author_association == 'MEMBER'
-            || github.event.review.author_association == 'COLLABORATOR'
-            || (
-              github.event.review.author_association == 'CONTRIBUTOR'
-              && github.event.review.user.login == 'danielcherubini'
-            )
-          )
-          && github.event.pull_request.head.repo.full_name == github.repository
-        )
-      }}
+    runs-on: blacksmith-4vcpu-windows-2025
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -60,38 +50,15 @@ jobs:
         with:
           workspaces: .
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: cargo fmt
-        run: cargo fmt --all -- --check
-
+      # Full-workspace clippy ensures every #[cfg(windows)] production and test
+      # arm type-checks and lints cleanly, while the test step below only links
+      # and runs Windows-specific and OS-sensitive targets. Frontend tests,
+      # frontend builds, and cargo fmt run on Ubuntu (`ci.yml`).
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: cargo test (no data-dir redirect exists on Windows)
-        timeout-minutes: 30
-        run: cargo test
-
-      - name: pnpm test
-        run: pnpm test --reporter=default --reporter=junit --outputFile=vitest-results.xml
-
-      - name: Upload the vitest junit report
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: vitest-results-windows-latest
-          path: vitest-results.xml
-          retention-days: 7
-
-      - name: pnpm build
-        run: pnpm build
+      # Windows has no data-dir redirect (SHGetKnownFolderPath ignores %APPDATA%),
+      # so `childproc_census` in the scoped integration suite remains its leak guard.
+      - name: Run Windows-scoped Rust tests
+        timeout-minutes: 20
+        run: bash scripts/run-platform-tests.sh windows
