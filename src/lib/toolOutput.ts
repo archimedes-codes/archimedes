@@ -683,7 +683,7 @@ const VERBS: Record<string, { completed: string; running: string }> = {
   fetch_content: { completed: "Fetched", running: "Fetching" },
   get_search_content: { completed: "Read", running: "Reading" },
   ask: { completed: "Asked", running: "Asking" },
-  manage_todo_list: { completed: "Todos", running: "Updating todos" },
+  manage_todo_list: { completed: "Updated Todos", running: "Updating Todos" },
   // The external-harness (ACP) tools `canonicalTool.ts` re-titles onto a stable
   // handle, so an agy `invoke_subagent` / `manage_task` / `send_message` /
   // `manage_subagents` row reads like a housed verb instead of the raw
@@ -692,12 +692,12 @@ const VERBS: Record<string, { completed: string; running: string }> = {
   // entries here — the map re-titles them onto `manage_todo_list` and `ask`,
   // which are already housed above.
   invoke_subagent: { completed: "Delegated", running: "Delegating" },
-  manage_task: { completed: "Tasks", running: "Updating tasks" },
-  send_message: { completed: "Sent message", running: "Sending message" },
-  manage_subagents: { completed: "Subagents", running: "Managing subagents" },
-  list_skills: { completed: "Skills", running: "Listing skills" },
+  manage_task: { completed: "Updated Tasks", running: "Updating Tasks" },
+  send_message: { completed: "Sent Message", running: "Sending Message" },
+  manage_subagents: { completed: "Managed Subagents", running: "Managing Subagents" },
+  list_skills: { completed: "Listed Skills", running: "Listing Skills" },
   list_agents: { completed: "Listed Agents", running: "Listing Agents" },
-  read_skill: { completed: "Skill", running: "Loading skill" },
+  read_skill: { completed: "Loaded Skill", running: "Loading Skill" },
   create_task: { completed: "Created Task", running: "Creating Task" },
   edit_task: { completed: "Updated Task", running: "Updating Task" },
   get_task: { completed: "Read Task", running: "Reading Task" },
@@ -716,7 +716,7 @@ const VERBS: Record<string, { completed: string; running: string }> = {
   save_session: { completed: "Saved Session", running: "Saving Session" },
   codemode: { completed: "Coded", running: "Coding" },
   subagent: { completed: "Delegated", running: "Delegating" },
-  mcp: { completed: "MCP", running: "MCP" },
+  mcp: { completed: "Called MCP", running: "Calling MCP" },
   // Not a dispatched tool — the harness names this card when it compacts the
   // context (issue #90). The verb pair matches the transcript's voice; the
   // trigger reason rides in the summary slot (see `summarizeToolCall`).

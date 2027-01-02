@@ -430,9 +430,10 @@ fn every_advertised_tool_has_doing_and_done_verbs_in_frontend() {
     let mut missing = Vec::new();
     for name in &names {
         match verbs.get(name) {
-            Some((running, completed)) if !running.is_empty() && !completed.is_empty() => {}
+            Some((running, completed))
+                if !running.is_empty() && !completed.is_empty() && running != completed => {}
             Some((running, completed)) => missing.push(format!(
-                "{name} (empty verb: running={running:?}, completed={completed:?})"
+                "{name} (invalid verbs: running={running:?}, completed={completed:?} — must be non-empty and distinct)"
             )),
             None => missing.push(format!("{name} (missing from VERBS)")),
         }

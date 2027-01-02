@@ -21,6 +21,13 @@ describe("task, board, artifact, agent, and codemode verbs & icons", () => {
     ["list_session_worktrees", "Listing Worktrees", "Listed Worktrees"],
     ["get_session_history", "Reading History", "Read History"],
     ["save_session", "Saving Session", "Saved Session"],
+    ["list_skills", "Listing Skills", "Listed Skills"],
+    ["read_skill", "Loading Skill", "Loaded Skill"],
+    ["manage_todo_list", "Updating Todos", "Updated Todos"],
+    ["manage_task", "Updating Tasks", "Updated Tasks"],
+    ["send_message", "Sending Message", "Sent Message"],
+    ["manage_subagents", "Managing Subagents", "Managed Subagents"],
+    ["mcp", "Calling MCP", "Called MCP"],
     ["list_agents", "Listing Agents", "Listed Agents"],
     ["codemode", "Coding", "Coded"],
   ])("maps %s to %s / %s with a dedicated icon", (tool, running, completed) => {
