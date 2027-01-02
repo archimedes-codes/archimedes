@@ -72,6 +72,8 @@ async fn bridge_serves_host_tools_and_enforces_auth_and_session_lifecycle() {
         sink: None,
         is_subagent: false,
         subagent_bridge: None,
+        app_data_dir: None,
+        mail_workspace_cwd_keys: None,
     });
 
     let AcpMcpServer::Http { name, url, headers } = server_desc;
@@ -148,18 +150,15 @@ async fn bridge_serves_host_tools_and_enforces_auth_and_session_lifecycle() {
         "write_artifact",
         "mark_done",
         "specstream_search",
+        "change_session_directory",
+        "create_session_worktree",
+        "list_session_worktrees",
     ] {
         assert!(names.contains(&expected), "missing {expected} in {names:?}");
     }
     assert!(!names.contains(&"remember"));
-    const SESSION_CONTEXT_TOOLS: [&str; 5] = [
-        "change_session_directory",
-        "create_session_worktree",
-        "list_session_worktrees",
-        "get_session_history",
-        "save_session",
-    ];
-    for name in SESSION_CONTEXT_TOOLS {
+    const NATIVE_ONLY_SESSION_TOOLS: [&str; 2] = ["get_session_history", "save_session"];
+    for name in NATIVE_ONLY_SESSION_TOOLS {
         assert!(!names.contains(&name), "{name} must not be listed for ACP");
 
         let (_, text) = post_mcp(
@@ -376,6 +375,8 @@ async fn bridge_respects_enabled_tools_allowlist() {
         sink: None,
         is_subagent: false,
         subagent_bridge: None,
+        app_data_dir: None,
+        mail_workspace_cwd_keys: None,
     });
 
     let (_, text) = post_mcp(
@@ -445,6 +446,8 @@ async fn bridge_handles_keep_alive_chunked_and_expect_continue() {
         sink: None,
         is_subagent: false,
         subagent_bridge: None,
+        app_data_dir: None,
+        mail_workspace_cwd_keys: None,
     });
 
     let stream = TcpStream::connect(("127.0.0.1", bridge.port()))
@@ -529,6 +532,8 @@ async fn mark_done_emits_advance_advice_on_session_update_without_double_countin
         sink: Some(sink.clone()),
         is_subagent: false,
         subagent_bridge: None,
+        app_data_dir: None,
+        mail_workspace_cwd_keys: None,
     });
 
     let (status, text) = post_mcp(
@@ -596,6 +601,8 @@ async fn bridge_rejects_oversized_request_line_without_newline() {
         sink: None,
         is_subagent: false,
         subagent_bridge: None,
+        app_data_dir: None,
+        mail_workspace_cwd_keys: None,
     });
 
     let stream = TcpStream::connect(("127.0.0.1", bridge.port()))
@@ -628,6 +635,8 @@ async fn bridge_rejects_oversized_header_line_without_newline() {
         sink: None,
         is_subagent: false,
         subagent_bridge: None,
+        app_data_dir: None,
+        mail_workspace_cwd_keys: None,
     });
 
     let stream = TcpStream::connect(("127.0.0.1", bridge.port()))
@@ -664,6 +673,8 @@ async fn bridge_rejects_oversized_chunk_size_and_trailer_lines_without_newline()
         sink: None,
         is_subagent: false,
         subagent_bridge: None,
+        app_data_dir: None,
+        mail_workspace_cwd_keys: None,
     });
 
     // Case 1: oversized chunk-size line with no newline.
@@ -742,6 +753,8 @@ async fn subagent_mcp_session_hides_delegation_tools_and_blocks_mark_done() {
             sink: None,
             is_subagent: true,
             subagent_bridge: None,
+            app_data_dir: None,
+            mail_workspace_cwd_keys: None,
         });
     let (_, empty_text) = post_mcp(
         &empty_url,
@@ -766,6 +779,8 @@ async fn subagent_mcp_session_hides_delegation_tools_and_blocks_mark_done() {
         sink: None,
         is_subagent: true,
         subagent_bridge: None,
+        app_data_dir: None,
+        mail_workspace_cwd_keys: None,
     });
 
     // tools/list must omit `subagent` and `list_agents`.
@@ -814,4 +829,141 @@ async fn subagent_mcp_session_hides_delegation_tools_and_blocks_mark_done() {
     .await;
     let done: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(done["result"]["isError"], true);
+}
+
+#[tokio::test]
+async fn acp_mcp_session_can_create_list_worktrees_and_change_context_directory() {
+    let (dir, db, space) = open_test_db();
+    let run_git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&space)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .status()
+            .expect("git");
+        assert!(status.success(), "git {args:?}");
+    };
+    run_git(&["init", "-b", "main"]);
+    std::fs::write(space.join("README.md"), "base\n").unwrap();
+    run_git(&["add", "README.md"]);
+    run_git(&["commit", "-m", "initial"]);
+
+    let app_data_dir = dir.path().join("app-data");
+    std::fs::create_dir_all(&app_data_dir).unwrap();
+    let session_id = "acp-sess-wt";
+    db.record_session(&SessionInfo {
+        session_id: session_id.to_string(),
+        cwd: space.clone(),
+        capabilities: json!({}),
+        config_options: None,
+        archived: false,
+        title: None,
+        context_usage: None,
+        cost_usd: None,
+        is_subagent: false,
+    })
+    .unwrap();
+
+    let sink = Arc::new(CaptureSink::default());
+    let bridge = AcpMcpBridge::start().await.unwrap();
+    let (token, AcpMcpServer::Http { url, .. }) = bridge.register(RegisteredAcpSession {
+        session_id: session_id.to_string(),
+        identity_cwd: space.clone(),
+        execution_cwd: space.clone(),
+        db: Arc::clone(&db),
+        enabled_tools: Vec::new(),
+        sink: Some(sink.clone()),
+        is_subagent: false,
+        subagent_bridge: None,
+        app_data_dir: Some(app_data_dir),
+        mail_workspace_cwd_keys: None,
+    });
+
+    // 1. create_session_worktree persists context dir and emits session-context-directory.
+    let (status, text) = post_mcp(
+        &url,
+        Some(&token),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "create_session_worktree",
+                "arguments": { "name": "acp-wt", "branch": "feat/acp-wt" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let created: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(created["result"]["isError"], false, "{created}");
+    let wt_cwd = db
+        .session_context_dir(session_id)
+        .unwrap()
+        .expect("worktree persisted as context dir");
+    assert!(wt_cwd.ends_with("acp-wt"), "unexpected wt_cwd: {wt_cwd}");
+    assert_eq!(
+        db.session(session_id).unwrap().unwrap().cwd,
+        space.to_string_lossy()
+    );
+    {
+        let emitted = sink.0.lock().unwrap();
+        assert!(emitted.iter().any(|(ev, payload)| {
+            ev == "session-context-directory"
+                && payload["sessionId"] == session_id
+                && payload["cwd"] == wt_cwd
+        }));
+    }
+
+    // 2. list_session_worktrees reports the newly created worktree.
+    let (_, text) = post_mcp(
+        &url,
+        Some(&token),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "list_session_worktrees", "arguments": {} }
+        }),
+    )
+    .await;
+    let listed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(listed["result"]["isError"], false, "{listed}");
+    let list_text = listed["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(list_text.contains("feat/acp-wt"), "{list_text}");
+
+    // 3. change_session_directory updates context dir back to the main checkout.
+    let (_, text) = post_mcp(
+        &url,
+        Some(&token),
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "change_session_directory",
+                "arguments": { "cwd": space.to_string_lossy() }
+            }
+        }),
+    )
+    .await;
+    let changed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(changed["result"]["isError"], false, "{changed}");
+    let canonical_space = std::fs::canonicalize(&space)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(
+        db.session_context_dir(session_id).unwrap(),
+        Some(canonical_space.clone())
+    );
+    let emitted = sink.0.lock().unwrap();
+    assert!(emitted.iter().any(|(ev, payload)| {
+        ev == "session-context-directory"
+            && payload["sessionId"] == session_id
+            && payload["cwd"] == canonical_space
+    }));
 }

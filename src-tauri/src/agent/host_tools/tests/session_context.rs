@@ -435,7 +435,7 @@ async fn chat_scratchpad_is_refused_even_when_its_marker_path_is_registered() {
 }
 
 #[tokio::test]
-async fn create_session_worktree_returns_a_path_without_changing_session_metadata() {
+async fn create_session_worktree_updates_context_directory_and_emits_event() {
     let identity = dir_identity();
     std::fs::create_dir_all(&identity).expect("identity dir");
     let (dir, db) = session_db("ht-wt-create-", "s1", &identity);
@@ -444,9 +444,16 @@ async fn create_session_worktree_returns_a_path_without_changing_session_metadat
 
     let data = dir.path().join("data");
     std::fs::create_dir_all(&data).expect("data dir");
-    let facade = facade_for_test(data.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(RecordingSink { tx });
+    let facade = SessionContextFacade {
+        app_data_dir: Some(data.clone()),
+        sink: Some(sink),
+        manager: None,
+        mail_workspace_cwd_keys: None,
+    };
     let result = run_with_ctx(
-        &facaded(&db, facade),
+        &facaded(&db, facade.clone()),
         Some("s1"),
         false,
         "create_session_worktree",
@@ -461,7 +468,15 @@ async fn create_session_worktree_returns_a_path_without_changing_session_metadat
         text.contains("worktree"),
         "the answer names the worktree, got: {text}"
     );
-    // The session metadata is NOT changed automatically.
+    let worktree_cwd = details_of(&result)["sessionWorktree"]["cwd"]
+        .as_str()
+        .expect("worktree cwd in details")
+        .to_string();
+    let canonical = std::fs::canonicalize(&worktree_cwd)
+        .expect("canonical worktree path")
+        .to_string_lossy()
+        .into_owned();
+    // sessions.cwd stays untouched; the metadata-only context directory updates automatically.
     assert_eq!(
         db.session("s1").expect("session read").unwrap().cwd,
         identity.to_str().unwrap(),
@@ -469,9 +484,36 @@ async fn create_session_worktree_returns_a_path_without_changing_session_metadat
     );
     assert_eq!(
         db.session_context_dir("s1").expect("context read"),
-        None,
-        "creating a worktree does not set the context directory either"
+        Some(canonical.clone()),
+        "creating a worktree updates the session context directory"
     );
+    let event = rx.try_recv().expect("context-directory event");
+    assert_eq!(event["event"], "session-context-directory");
+    assert_eq!(event["payload"]["sessionId"], "s1");
+    assert_eq!(event["payload"]["cwd"], canonical);
+    assert!(rx.try_recv().is_err(), "exactly one context event emitted");
+
+    // Reusing the same worktree after switching context back also updates context & emits.
+    db.clear_session_context_dir("s1").expect("clear context");
+    let reused = run_with_ctx(
+        &facaded(&db, facade),
+        Some("s1"),
+        false,
+        "create_session_worktree",
+        json!({ "name": "session-one", "branch": "feature/one" }),
+    )
+    .await
+    .expect("reuse worktree");
+    assert_eq!(details_of(&reused)["sessionWorktree"]["created"], false);
+    assert_eq!(
+        db.session_context_dir("s1")
+            .expect("context read after reuse"),
+        Some(canonical.clone())
+    );
+    let reuse_event = rx.try_recv().expect("reuse context-directory event");
+    assert_eq!(reuse_event["event"], "session-context-directory");
+    assert_eq!(reuse_event["payload"]["sessionId"], "s1");
+    assert_eq!(reuse_event["payload"]["cwd"], canonical);
 }
 
 #[tokio::test]

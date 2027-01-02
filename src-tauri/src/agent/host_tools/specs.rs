@@ -364,8 +364,9 @@ pub(super) fn specs() -> Vec<ToolSpec> {
             name: "create_session_worktree".into(),
             description: "Create or reuse a Git worktree for this Session's repository from \
                           sessions.cwd, not the context-directory override, under the app-managed \
-                          worktree root. Returns the path; it does not enter it and does not \
-                          change session metadata."
+                          worktree root. Updates this Session's metadata-only context directory \
+                          for the Git sidebar to the worktree path; the shell execution directory \
+                          and sessions.cwd stay unchanged."
                 .into(),
             parameters: json!({
                 "type": "object",

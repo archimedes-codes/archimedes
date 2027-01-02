@@ -847,6 +847,8 @@ async fn acp_parent_lists_and_dispatches_reviewer_subagent_via_mcp_bridge() {
         sink: None,
         is_subagent: false,
         subagent_bridge: Some(subagent_bridge),
+        app_data_dir: None,
+        mail_workspace_cwd_keys: None,
     });
 
     let client = reqwest::Client::new();

@@ -27,7 +27,9 @@ use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
 use crate::agent::events::EventSink;
-use crate::agent::host_tools::{host_tool_specs, run_with_ctx, HostToolContext};
+use crate::agent::host_tools::{
+    host_tool_specs, run_with_ctx, HostToolContext, SessionContextFacade,
+};
 use crate::agent::tools::ContentBlock;
 use crate::storage::Db;
 
@@ -39,19 +41,10 @@ pub const ARCHIMEDES_MCP_SERVER_NAME: &str = "archimedes";
 pub(super) const MCP_PATH: &str = "/mcp";
 const DEFAULT_MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 
-/// Chat-only host tools that must never be exposed over ACP (external ACP
-/// harnesses are blocked from Chat sessions).
-const EXCLUDED_ACP_HOST_TOOLS: &[&str] = &[
-    "remember",
-    // The five session-context verbs are native-only in this slice: the ACP MCP
-    // bridge lacks the native manager/sink context their full contracts need
-    // (`save_session` in particular must route through `SessionManager`).
-    "change_session_directory",
-    "create_session_worktree",
-    "list_session_worktrees",
-    "get_session_history",
-    "save_session",
-];
+/// Host tools that must never be exposed over ACP (external ACP harnesses are
+/// blocked from Chat sessions, and `save_session` / `get_session_history` stay
+/// native-only because they require `SessionManager` lifecycle ownership).
+const EXCLUDED_ACP_HOST_TOOLS: &[&str] = &["remember", "get_session_history", "save_session"];
 
 /// Per-session state bound to an MCP Bearer token.
 #[derive(Clone)]
@@ -64,7 +57,8 @@ pub struct RegisteredAcpSession {
     pub db: Arc<Db>,
     pub enabled_tools: Vec<String>,
     /// Optional event sink used to forward `mark_done`'s `advanceAdvice` on the
-    /// existing `session-update` event (ADR 0134).
+    /// existing `session-update` event (ADR 0134) and `session-context-directory`
+    /// updates from context/worktree tools.
     pub sink: Option<Arc<dyn EventSink>>,
     /// Whether this ACP session is itself a subagent (blocks `mark_done` and
     /// omits `subagent` / `list_agents` for recursion safety).
@@ -72,6 +66,12 @@ pub struct RegisteredAcpSession {
     /// Non-subagent bridge exposing Archimedes' `list_agents` and `subagent`
     /// delegation tools to external ACP parents.
     pub subagent_bridge: Option<Arc<dyn AcpSubagentBridge>>,
+    /// Supervisor app-data root, used by `create_session_worktree` and
+    /// Scratchpad/tenant verification in `change_session_directory` /
+    /// `list_session_worktrees`.
+    pub app_data_dir: Option<PathBuf>,
+    /// Retired Mail workspace `cwd` spellings for narrowed-tenant refusal.
+    pub mail_workspace_cwd_keys: Option<Vec<String>>,
 }
 
 /// Loopback Streamable HTTP MCP server shared by all live ACP sessions.
@@ -426,7 +426,12 @@ async fn handle_tools_call(session: &RegisteredAcpSession, id: Value, params: Va
     let ctx = HostToolContext {
         db: Arc::clone(&session.db),
         workspace_key: None,
-        session: None,
+        session: Some(SessionContextFacade {
+            app_data_dir: session.app_data_dir.clone(),
+            sink: session.sink.clone(),
+            mail_workspace_cwd_keys: session.mail_workspace_cwd_keys.clone(),
+            manager: None,
+        }),
     };
 
     match run_with_ctx(

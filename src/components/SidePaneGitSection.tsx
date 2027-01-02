@@ -1,26 +1,28 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { GitBranchIcon, GitForkIcon, RefreshCwIcon } from "lucide-react";
-import { getGitSummary, getSessionGitSummary, type GitSummary } from "../lib/tauri";
+import {
+  FolderGit2Icon,
+  GitBranchIcon,
+  GitForkIcon,
+  RefreshCwIcon,
+} from "lucide-react";
+import { basenameOfPath } from "../lib/paths";
+import { getSessionGitSummary, type GitSummary } from "../lib/tauri";
 import { MutedCaption } from "./MutedCaption";
 import { useSessions } from "../store/sessions";
-import { currentTargetGeneration, useRemoteTarget } from "../store/remoteTarget";
+import { currentTargetGeneration } from "../store/remoteTarget";
 import { Button } from "./ui/button";
 import { cn } from "./lib/utils";
 
 export interface SidePaneGitSectionProps {
   cwd: string | null | undefined;
   sessionId: string | null;
-  /** Whether `cwd` is the new metadata-only context directory. */
-  contextCwd?: boolean;
   /** Test seam: defaults to `getSessionGitSummary` from `@/lib/tauri`. */
   fetchSummary?: (sessionId: string) => Promise<GitSummary | null>;
-  /** Test seam for a persisted local context directory. */
-  fetchPathSummary?: (cwd: string) => Promise<GitSummary | null>;
 }
 
 /**
  * Compact git status summary for the right-hand inspector (`SidePane`):
- * - Worktree name above the current branch name when the Space is a linked git worktree.
+ * - Worktree / checkout directory name above the current branch name when available.
  * - Total line delta (`+N -M`) across staged + unstaged changes.
  * - Staged, modified (unstaged), and untracked breakdown when non-zero.
  *
@@ -29,13 +31,10 @@ export interface SidePaneGitSectionProps {
 export function SidePaneGitSection({
   cwd,
   sessionId,
-  contextCwd = false,
   fetchSummary = getSessionGitSummary,
-  fetchPathSummary = getGitSummary,
 }: SidePaneGitSectionProps) {
   const [summary, setSummary] = useState<GitSummary | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const isRemote = useRemoteTarget((s) => s.activeTarget.kind === "remote");
   const inTurn = useSessions((s) =>
     sessionId ? Boolean(s.inTurn[sessionId]) : false,
   );
@@ -56,11 +55,7 @@ export function SidePaneGitSection({
     }
     setRefreshing(true);
     try {
-      const result = contextCwd && !isRemote && cwd
-        ? await fetchPathSummary(cwd)
-        : sessionId
-          ? await fetchSummary(sessionId)
-          : null;
+      const result = await fetchSummary(sessionId);
       if (
         requestIdRef.current === id &&
         targetGenerationRef.current === generation &&
@@ -81,7 +76,7 @@ export function SidePaneGitSection({
         setRefreshing(false);
       }
     }
-  }, [cwd, sessionId, contextCwd, fetchSummary, fetchPathSummary, isRemote]);
+  }, [cwd, sessionId, fetchSummary]);
 
   // Initial load and reload whenever `cwd` changes.
   useEffect(() => {
@@ -115,6 +110,12 @@ export function SidePaneGitSection({
     summary.staged.files > 0 ||
     summary.unstaged.files > 0 ||
     summary.untracked > 0;
+  const checkoutName = summary.isWorktree
+    ? summary.worktreeName || "worktree"
+    : summary.worktreeName || (summary.repoRoot ? basenameOfPath(summary.repoRoot) : "");
+  const checkoutTitle = summary.isWorktree
+    ? summary.worktreeName || "Git worktree"
+    : summary.repoRoot || checkoutName;
 
   return (
     <div
@@ -123,18 +124,25 @@ export function SidePaneGitSection({
     >
       <div className="flex min-w-0 items-center justify-between gap-2">
         <div className="flex min-w-0 flex-col gap-0.5">
-          {summary.isWorktree && (
+          {checkoutName && (
             <div className="flex min-w-0 items-center gap-1.5">
-              <GitForkIcon
-                className="size-3.5 shrink-0 text-primary"
-                aria-hidden="true"
-              />
+              {summary.isWorktree ? (
+                <GitForkIcon
+                  className="size-3.5 shrink-0 text-primary"
+                  aria-hidden="true"
+                />
+              ) : (
+                <FolderGit2Icon
+                  className="size-3.5 shrink-0 text-foreground-subtle"
+                  aria-hidden="true"
+                />
+              )}
               <span
                 data-testid="side-pane-git-worktree-name"
-                title={summary.worktreeName || "Git worktree"}
+                title={checkoutTitle}
                 className="min-w-0 truncate font-mono text-ui-xs font-medium text-foreground-subtle"
               >
-                {summary.worktreeName || "worktree"}
+                {checkoutName}
               </span>
             </div>
           )}
