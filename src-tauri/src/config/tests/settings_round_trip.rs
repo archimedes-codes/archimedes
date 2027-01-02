@@ -182,3 +182,38 @@ fn settings_round_trip_with_the_new_fields() {
     let back: Settings = serde_json::from_str(&json).unwrap();
     assert_eq!(back, settings);
 }
+
+#[test]
+fn load_settings_migrates_legacy_mark_done_tool_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = serde_json::json!({
+        "enabledTools": ["read", "mark_done", "write"],
+        "agentOverrides": {
+            "coder": {
+                "tools": ["read", "mark_done"]
+            },
+            "reviewer": {
+                "tools": ["mark_session_done", "mark_done", "read"]
+            }
+        }
+    });
+    fs::write(
+        dir.path().join("settings.json"),
+        serde_json::to_string_pretty(&raw).unwrap(),
+    )
+    .unwrap();
+
+    let loaded = load_settings(dir.path());
+    assert_eq!(
+        loaded.enabled_tools,
+        vec!["read", "mark_session_done", "write"]
+    );
+    assert_eq!(
+        loaded.agent_overrides["coder"].tools.as_deref(),
+        Some(&["read".to_string(), "mark_session_done".to_string()][..])
+    );
+    assert_eq!(
+        loaded.agent_overrides["reviewer"].tools.as_deref(),
+        Some(&["mark_session_done".to_string(), "read".to_string()][..])
+    );
+}

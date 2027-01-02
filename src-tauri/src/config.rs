@@ -122,62 +122,7 @@ pub fn load_settings(config_dir: &Path) -> Settings {
     };
     match serde_json::from_str::<Settings>(&raw) {
         Ok(mut settings) => {
-            // A hand-edited file may carry a blank level (the frontend never
-            // SAVES `""`): a blank level is "no level" — the same as `null`.
-            if settings.default_thinking_level.as_deref() == Some("") {
-                settings.default_thinking_level = None;
-            }
-            // The naming override follows the same rule but is deliberately
-            // WIDER: an ALL-WHITESPACE key is blank too, so a hand-typed
-            // value with a stray space is read as "no override" instead of a
-            // model id that misses the catalog. The trim tests blankness
-            // ONLY — a non-blank value keeps its spelling verbatim (the
-            // resolver that consumes it does its own trimming). The
-            // reasoning override has NO such rule: a blank level is passed
-            // through untouched.
-            if settings
-                .session_naming_model
-                .as_deref()
-                .is_some_and(|model| model.trim().is_empty())
-            {
-                settings.session_naming_model = None;
-            }
-            // (ADR 0066) Fold the retired `subagentModels` map (ADR 0023) into
-            // `agentOverrides` so an upgrading user keeps every model they
-            // pinned, then CLEAR the legacy map so the dead key never returns
-            // to the file (`subagent_models` is `skip_serializing`).
-            //
-            // It lives HERE and not in the `get_settings` command because the
-            // Worker reads this file directly (`launch.rs`) — a command-side
-            // fold would give the two processes different views of one file.
-            //
-            // GUARDED by "the new map is EMPTY", NOT merged: a file carrying
-            // BOTH keys is a hand-edit and the new key wins wholesale. Merging
-            // per-agent would make the legacy key able to RESURRECT a value the
-            // user has already cleared in the modal.
-            //
-            // Scope note: this runs only on the read that PRECEDES a save for a
-            // file that PARSES — the missing-file and corrupt/unreadable paths
-            // return `Settings::default()` and never fold, so a hand-edited
-            // legacy key inside an otherwise-corrupt file is dropped (the
-            // pre-existing behaviour for every field in this struct).
-            if settings.agent_overrides.is_empty() && !settings.subagent_models.is_empty() {
-                settings.agent_overrides = settings
-                    .subagent_models
-                    .drain()
-                    .map(|(name, model)| {
-                        (
-                            name,
-                            AgentOverrideFields {
-                                model: Some(model),
-                                thinking: None,
-                                tools: None,
-                            },
-                        )
-                    })
-                    .collect();
-            }
-            settings.subagent_models.clear();
+            settings.normalize_after_load();
             settings
         }
         Err(e) => {

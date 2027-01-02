@@ -156,28 +156,18 @@ impl TurnAccumulator {
         }
 
         if let Some(args) = d.arguments {
-            if entry.announced {
-                events.push(RpcEvent::message_update {
-                    usage,
-                    assistant_message_event: json!({
-                        "type": "toolcall_delta",
-                        "contentIndex": d.index,
-                        "id": entry.id,
-                        "delta": args,
-                    }),
-                });
-            } else {
+            if !entry.announced {
                 entry.pending_args.push_str(&args);
-                events.push(RpcEvent::message_update {
-                    usage,
-                    assistant_message_event: json!({
-                        "type": "toolcall_delta",
-                        "contentIndex": d.index,
-                        "id": entry.id,
-                        "delta": args,
-                    }),
-                });
             }
+            events.push(RpcEvent::message_update {
+                usage,
+                assistant_message_event: json!({
+                    "type": "toolcall_delta",
+                    "contentIndex": d.index,
+                    "id": entry.id,
+                    "delta": args,
+                }),
+            });
         }
         events
     }
