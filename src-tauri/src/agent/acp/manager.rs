@@ -108,7 +108,6 @@ pub(crate) struct PreparedAcpSession {
     pub started: AcpStartedSession,
     pub instance_id: u64,
     pub harness_id: String,
-    pub identity_cwd: PathBuf,
     pub execution_cwd: PathBuf,
     pub model_option_id: String,
     pub thought_option_id: String,
@@ -118,14 +117,12 @@ pub(crate) struct PreparedAcpSession {
     pub mcp_token: Arc<StdMutex<Option<String>>>,
     pub turn_active: Arc<AtomicBool>,
     pub turn_generation: Arc<AtomicU64>,
-    pub sink: Arc<dyn EventSink>,
 }
 
 pub(crate) struct LiveAcpSession {
     pub instance_id: u64,
     pub harness_id: String,
     pub external_session_id: String,
-    pub identity_cwd: PathBuf,
     pub execution_cwd: PathBuf,
     pub supports_images: bool,
     pub model_option_id: String,
@@ -136,18 +133,6 @@ pub(crate) struct LiveAcpSession {
     pub mcp_token: Arc<StdMutex<Option<String>>>,
     pub turn_active: Arc<AtomicBool>,
     pub turn_generation: Arc<AtomicU64>,
-    pub sink: Arc<dyn EventSink>,
-}
-
-#[allow(dead_code)] // Retained ACP snapshot API; restart callers were removed.
-pub(crate) struct AcpSessionSnapshot {
-    pub instance_id: u64,
-    pub external_session_id: String,
-    pub identity_cwd: PathBuf,
-    pub execution_cwd: PathBuf,
-    pub expected_close: bool,
-    pub turn_active: bool,
-    pub sink: Arc<dyn EventSink>,
 }
 
 /// A prompt whose setup and outbound dispatch are complete. The response is
@@ -305,23 +290,11 @@ impl AcpSessionManager {
     }
 
     pub(crate) fn instance_id(&self, session_id: &str) -> Option<u64> {
-        self.snapshot(session_id).map(|s| s.instance_id)
-    }
-
-    pub(crate) fn snapshot(&self, session_id: &str) -> Option<AcpSessionSnapshot> {
         self.sessions
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .get(session_id)
-            .map(|live| AcpSessionSnapshot {
-                instance_id: live.instance_id,
-                external_session_id: live.external_session_id.clone(),
-                identity_cwd: live.identity_cwd.clone(),
-                execution_cwd: live.execution_cwd.clone(),
-                expected_close: live.expected_close.load(Ordering::SeqCst),
-                turn_active: live.turn_active.load(Ordering::SeqCst),
-                sink: Arc::clone(&live.sink),
-            })
+            .map(|live| live.instance_id)
     }
 
     /// Public startup acquires the transition guard; internal startup assumes

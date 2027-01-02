@@ -48,7 +48,6 @@ async fn expected_close_suppresses_callbacks_and_scopes_on_exit_by_instance_id()
             instance_id: 2,
             harness_id: "h".to_string(),
             external_session_id: "ext-2".to_string(),
-            identity_cwd: PathBuf::from("/tmp"),
             execution_cwd: PathBuf::from("/tmp"),
             supports_images: false,
             model_option_id: "model".to_string(),
@@ -59,7 +58,6 @@ async fn expected_close_suppresses_callbacks_and_scopes_on_exit_by_instance_id()
             mcp_token: Arc::new(StdMutex::new(None)),
             turn_active: Arc::new(AtomicBool::new(false)),
             turn_generation: Arc::new(AtomicU64::new(0)),
-            sink: Arc::clone(&sink),
         },
     );
 
@@ -174,10 +172,7 @@ async fn a_blocked_prompt_does_not_hold_the_transition_guard() {
         stop.to_string().contains("closed") || stop.to_string().contains("Transport"),
         "the interrupted prompt reports the transport close, got {stop}"
     );
-    assert!(
-        mgr.snapshot("session").is_none(),
-        "the session is gone after close"
-    );
+    assert!(!mgr.is_live("session"), "the session is gone after close");
 }
 
 /// A blocked prompt's `cancel` interrupts the turn without awaiting the
@@ -278,7 +273,6 @@ impl AcpSessionManager {
                     instance_id: my_instance_id,
                     harness_id: "test-acp".to_string(),
                     external_session_id: format!("ext-{session_id}"),
-                    identity_cwd: cwd.clone(),
                     execution_cwd: cwd,
                     supports_images,
                     model_option_id: "model".to_string(),
@@ -289,7 +283,6 @@ impl AcpSessionManager {
                     mcp_token: Arc::new(StdMutex::new(None)),
                     turn_active: Arc::clone(&turn_active),
                     turn_generation,
-                    sink: Arc::new(CaptureSink::default()),
                 },
             );
         turn_active
@@ -587,7 +580,12 @@ async fn elicitation_is_never_auto_approved_and_drains_on_close() {
         out_rx.try_recv().is_err(),
         "elicitation must not auto-approve"
     );
-    assert!(mgr.has_pending_elicitation("sess-ask", 1));
+    assert!(mgr
+        .pending_elicitations
+        .lock()
+        .unwrap()
+        .values()
+        .any(|pending| pending.session_id == "sess-ask" && pending.instance_id == 1));
     let events = capture_sink.0.lock().unwrap().clone();
     let ask_req_id = events
         .iter()
@@ -598,7 +596,12 @@ async fn elicitation_is_never_auto_approved_and_drains_on_close() {
     // Draining the instance cancels the pending elicitation and closes the card.
     let drained = drain_elicitations(&mgr.pending_elicitations, "sess-ask", 1);
     assert_eq!(drained, vec![ask_req_id.clone()]);
-    assert!(!mgr.has_pending_elicitation("sess-ask", 1));
+    assert!(!mgr
+        .pending_elicitations
+        .lock()
+        .unwrap()
+        .values()
+        .any(|pending| pending.session_id == "sess-ask" && pending.instance_id == 1));
 
     let reply_line = out_rx.try_recv().expect("cancel response sent");
     let reply: Value = serde_json::from_str(&reply_line).unwrap();

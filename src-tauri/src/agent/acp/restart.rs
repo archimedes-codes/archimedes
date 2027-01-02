@@ -342,7 +342,6 @@ impl AcpSessionManager {
             },
             instance_id,
             harness_id: spec.harness_id.clone(),
-            identity_cwd: identity_cwd.to_path_buf(),
             execution_cwd: execution_cwd.to_path_buf(),
             model_option_id,
             thought_option_id,
@@ -352,7 +351,6 @@ impl AcpSessionManager {
             mcp_token: mcp_token_slot,
             turn_active,
             turn_generation,
-            sink,
         })
     }
 
@@ -366,7 +364,6 @@ impl AcpSessionManager {
                     instance_id: prepared.instance_id,
                     harness_id: prepared.harness_id,
                     external_session_id: prepared.started.external_session_id.clone(),
-                    identity_cwd: prepared.identity_cwd,
                     execution_cwd: prepared.execution_cwd,
                     supports_images: prepared.started.supports_images,
                     model_option_id: prepared.model_option_id,
@@ -377,7 +374,6 @@ impl AcpSessionManager {
                     mcp_token: prepared.mcp_token,
                     turn_active: prepared.turn_active,
                     turn_generation: prepared.turn_generation,
-                    sink: prepared.sink,
                 },
             );
     }
