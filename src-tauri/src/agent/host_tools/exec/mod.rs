@@ -215,7 +215,7 @@ async fn exec(
         // `params` because a card is not the caller; this one takes the SUBJECT from the
         // frame and reads exactly one non-subject thing out of `params` — the optional
         // `outcome` that names which edge to follow. Identity never comes from `params`.
-        "mark_done" => session::mark_done(db, origin, is_subagent, params).await,
+        "mark_session_done" => session::mark_session_done(db, origin, is_subagent, params).await,
         // The five session-context verbs. Their subject is the CALLING Session, so
         // the frame identity (`origin` / `is_subagent`) is threaded into each arm,
         // and the narrow `SessionContextFacade` arrives on the context — never a

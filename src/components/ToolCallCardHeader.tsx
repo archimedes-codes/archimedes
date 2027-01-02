@@ -137,6 +137,7 @@ export function ToolCallCardHeader({
   command,
   headerChips,
   summaryOverride,
+  streamingLabel,
 }: {
   title: string;
   status: ToolCallUiStatus;
@@ -150,6 +151,7 @@ export function ToolCallCardHeader({
   isShell: boolean;
   command: string | undefined;
   headerChips?: ReactNode;
+  streamingLabel?: string;
   /**
    * A summary the CALLER computed and this file cannot reach — the
    * `SubagentDelegatingCard`'s aggregate (`agentName · elapsed · Todo: n/m ·
@@ -175,6 +177,7 @@ export function ToolCallCardHeader({
   // renders nothing — an unknown engine is never shown as a known one. Read
   // from `rawOutput`, which is already a prop, so no new prop is needed.
   const provider = searchProviderOf(rawOutput);
+  const trailingMeta = provider ?? streamingLabel;
 
   // The failure tooltip's copy button (copy → check for 1.5s; a no-op when
   // there is no failure text), owned by `useCopyButton`. The BUTTON stays here —
@@ -256,8 +259,8 @@ export function ToolCallCardHeader({
           where transcript rows are text-ui-sm, and every importer lives under
           components/settings/) nor `ui/badge.tsx` (zero production importers
           + a recorded decision against it here). */}
-      {provider && (
-        <span className="shrink-0 text-ui-sm text-foreground-subtlest">{provider}</span>
+      {trailingMeta && (
+        <span className="shrink-0 text-ui-sm text-foreground-subtlest">{trailingMeta}</span>
       )}
       {status === "failed" && (
         <TooltipProvider>

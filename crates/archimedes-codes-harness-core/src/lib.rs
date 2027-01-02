@@ -34,6 +34,7 @@ pub mod provider_overflow;
 pub mod provider_types;
 pub mod seams;
 pub mod store_rows;
+pub mod streaming_tool_args;
 pub mod todo;
 pub mod types;
 pub mod wire;

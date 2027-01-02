@@ -69,6 +69,7 @@ pub struct TurnState {
     pub msg_counter: u64,
     pub current_message_id: Option<String>,
     pub toolcall_args: HashMap<String, String>,
+    pub toolcall_stream_gates: HashMap<String, crate::streaming_tool_args::StreamEmitGate>,
     pub announced_tool_calls: HashSet<String>,
     /// The instant each ANNOUNCED tool call was announced, keyed by `toolCallId`,
     /// in unix milliseconds (`now_ms()` — the same clock every `DisplayRow.created_at`
@@ -447,28 +448,13 @@ pub fn normalize(e: &RpcEvent, st: &mut TurnState) -> Vec<Value> {
                 // would create a message with `title = toolCallId` (e.g.
                 // `chatcmpl-tool-…`); the announcement comes from
                 // `toolcall_end` (or `tool_execution_start`).
-                Some("toolcall_delta") => {
-                    let Some(id) = ev.get("id").and_then(Value::as_str) else {
-                        return Vec::new();
-                    };
-                    let delta = ev.get("delta").and_then(Value::as_str).unwrap_or_default();
-                    st.toolcall_args
-                        .entry(id.to_string())
-                        .or_default()
-                        .push_str(delta);
-                    if !st.announced_tool_calls.contains(id) {
-                        return Vec::new();
-                    }
-                    let acc = st.toolcall_args.get(id).unwrap();
-                    match serde_json::from_str::<Value>(acc) {
-                        Ok(v) => vec![json!({
-                            "sessionUpdate": "tool_call_update",
-                            "toolCallId": id,
-                            "rawInput": v,
-                        })],
-                        Err(_) => Vec::new(),
-                    }
-                }
+                Some("toolcall_delta") => crate::streaming_tool_args::handle_toolcall_delta(
+                    ev,
+                    &mut st.toolcall_args,
+                    &st.announced_tool_calls,
+                    &mut st.toolcall_stream_gates,
+                    now_ms(),
+                ),
                 // The full `arguments` object (the wire `toolCall` field —
                 // `{id, name, arguments}`); clear the partial-args buffer.
                 // If the id was ALREADY announced (a `toolcall_start` with a
@@ -493,6 +479,7 @@ pub fn normalize(e: &RpcEvent, st: &mut TurnState) -> Vec<Value> {
                         return Vec::new();
                     };
                     st.toolcall_args.remove(id);
+                    st.toolcall_stream_gates.remove(id);
                     let Some(name) = tc
                         .get("name")
                         .and_then(Value::as_str)
@@ -1022,6 +1009,9 @@ pub fn compute_display_rows(
             }]
         }
         Some("tool_call_update") => {
+            if update.get("streamingArgs").is_some() {
+                return Vec::new();
+            }
             let Some(key) = update
                 .get("toolCallId")
                 .and_then(Value::as_str)

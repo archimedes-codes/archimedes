@@ -292,7 +292,7 @@ export function sentenceFor(advice: AdvanceAdvice): string | null {
       // D4: a Session that never claimed is a Session that stopped talking, not one
       // that finished. The card does not move and the run closes.
       return (
-        "This Session settled without calling `mark_done`, so the card was not advanced " +
+        "This Session settled without calling `mark_session_done`, so the card was not advanced " +
         `(\`${REASON_UNCLAIMED}\`). A turn that stops talking is not a turn that finished — ` +
         "move the card yourself to continue."
       );

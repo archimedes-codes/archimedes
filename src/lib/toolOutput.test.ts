@@ -602,6 +602,7 @@ describe("summarizeToolCall", () => {
     expect(summarizeToolCall("specstream_search", { query: long })).toBe(cut);
     expect(summarizeToolCall("fetch_content", { url: long })).toBe(cut);
     expect(summarizeToolCall("get_artifact", { key: long })).toBe(cut);
+    expect(summarizeToolCall("mark_session_done", { outcome: long })).toBe(cut);
     expect(summarizeToolCall("mark_done", { outcome: long })).toBe(cut);
     expect(summarizeToolCall("read_skill", { name: long })).toBe(cut);
     expect(summarizeToolCall("manage_todo_list", { operation: long })).toBe(cut);

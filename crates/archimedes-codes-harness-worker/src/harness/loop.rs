@@ -1710,7 +1710,7 @@ impl AgentLoop {
                 // them. Pass the real calls.
                 self.settle_cancelled(
                     std::mem::take(&mut state.turn_tool_results),
-                    &acc.tool_calls,
+                    &acc.all_announced_tool_calls(),
                 );
                 return;
             }
@@ -1886,23 +1886,7 @@ impl AgentLoop {
                 // `Length` is likewise already gone (handled above, and it
                 // returns), and a `Retryable` mid-stream error never arrives here
                 // either — `handle_mid_stream_error` settles and returns.
-                if let Some(msg) = turn::settled_with_nothing_dispatched(
-                    acc.finish,
-                    acc.text.chars().count(),
-                    acc.tool_call_deltas,
-                ) {
-                    eprintln!("harness: {msg}");
-                    archimedes_codes_harness_core::diagnostics::record(&msg);
-                }
-                self.emit(RpcEvent::agent_end {
-                    messages: vec![self.assistant_message_value(&acc)],
-                    will_retry: false,
-                });
-                self.emit(RpcEvent::turn_end {
-                    message: Value::Null,
-                    tool_results: state.turn_tool_results,
-                });
-                self.emit(RpcEvent::agent_settled);
+                self.settle_clean_turn(&acc, state.turn_tool_results);
                 return;
             }
 

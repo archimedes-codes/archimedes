@@ -9,10 +9,18 @@ describe("task, board, artifact, agent, and codemode verbs & icons", () => {
     ["edit_task", "Updating Task", "Updated Task"],
     ["get_task", "Reading Task", "Read Task"],
     ["move_task", "Moving Task", "Moved Task"],
+    ["tag_task", "Tagging Task", "Tagged Task"],
+    ["mark_session_done", "Marking Session Done", "Marked Session Done"],
     ["mark_done", "Marking Done", "Marked Done"],
     ["list_board", "Listing Board", "Listed Board"],
     ["get_artifact", "Reading Artifact", "Read Artifact"],
     ["write_artifact", "Writing Artifact", "Wrote Artifact"],
+    ["remember", "Remembering", "Remembered"],
+    ["change_session_directory", "Changing Directory", "Changed Directory"],
+    ["create_session_worktree", "Creating Worktree", "Created Worktree"],
+    ["list_session_worktrees", "Listing Worktrees", "Listed Worktrees"],
+    ["get_session_history", "Reading History", "Read History"],
+    ["save_session", "Saving Session", "Saved Session"],
     ["list_agents", "Listing Agents", "Listed Agents"],
     ["codemode", "Coding", "Coded"],
   ])("maps %s to %s / %s with a dedicated icon", (tool, running, completed) => {
@@ -91,6 +99,13 @@ describe("summarizeToolCallHeader", () => {
         { details: { moveOutcome: { toStage: "review", onEnter: null, note: null } } },
       ),
     ).toBe("→ review");
+    expect(
+      summarizeToolCallHeader(
+        "mark_session_done",
+        { outcome: "done" },
+        { details: { advanceAdvice: { destination: { slug: "review", label: "Review" } } } },
+      ),
+    ).toBe("→ Review");
     expect(
       summarizeToolCallHeader(
         "mark_done",

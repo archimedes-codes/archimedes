@@ -248,7 +248,7 @@ describe("readAdvanceAdvice — the frame decides", () => {
     const announced: AcpSessionUpdate = {
       sessionUpdate: "tool_call",
       toolCallId: "tc_1",
-      title: "mark_done",
+      title: "mark_session_done",
       rawOutput: { details: { advanceAdvice: advice() } },
     };
     expect(readAdvanceAdvice(announced)).toBeNull();
@@ -434,7 +434,7 @@ describe("sentenceFor — the transcript line, built from the advice's numbers",
     // with no other surface: the transcript is the house answer for a thing the user
     // must see that has nowhere else to be said.
     const cases: Array<[string, RegExp]> = [
-      ["unclaimed", /mark_done/],
+      ["unclaimed", /mark_session_done/],
       ["not_automatic", /not automatic/],
       ["unlinked", /not linked/],
       ["no_next_stage", /no_next_stage/],

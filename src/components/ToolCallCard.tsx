@@ -1,11 +1,15 @@
 import { useState } from "react";
-import type { DiffRef, ToolCallUiStatus } from "../store/sessions";
+import type { DiffRef, StreamingToolArgs, ToolCallUiStatus } from "../store/sessions";
 import {
-  editChangeStat,
   fileSummaries,
   normalizeToolOutput,
   readLineRange,
 } from "../lib/toolOutput";
+import {
+  streamingEditStat,
+  streamingPreviewText,
+  streamingProgressLabel,
+} from "../lib/streamingToolProgress";
 import { resolveToolDiff } from "../lib/toolDiff";
 import FileChip from "./FileChip";
 import DiffCount from "./DiffCount";
@@ -40,12 +44,14 @@ export default function ToolCallCard({
   diff,
   rawInput,
   rawOutput,
+  streamingArgs,
 }: {
   title: string;
   status: ToolCallUiStatus;
   diff?: DiffRef;
   rawInput?: unknown;
   rawOutput?: unknown;
+  streamingArgs?: StreamingToolArgs;
 }) {
   const [open, setOpen] = useState(false);
   // The Space folder to resolve a relative file path against (hoisted — a hook
@@ -60,7 +66,8 @@ export default function ToolCallCard({
   // the same information at a glance (verb + path + `+N -M`), and the body is
   // one click away — the disclosure below is unchanged.
   const files = fileSummaries(title, rawInput);
-  const stat = editChangeStat(title, rawInput);
+  const stat = streamingEditStat(title, rawInput, streamingArgs);
+  const streamingLabel = streamingProgressLabel(title, rawInput, streamingArgs);
   const range = readLineRange(rawInput);
   const isShell = SHELL_TOOLS.has(title);
   const command =
@@ -76,6 +83,10 @@ export default function ToolCallCard({
   const output =
     open && !resolvedDiff
       ? normalizeToolOutput(rawOutput, status === "failed", title)
+      : undefined;
+  const livePreview =
+    open && !resolvedDiff && output === undefined
+      ? streamingPreviewText(title, rawInput, streamingArgs)
       : undefined;
 
   const primaryFilePath = files[0]?.path ?? resolvedDiff?.path;
@@ -98,6 +109,7 @@ export default function ToolCallCard({
         range={range}
         isShell={isShell}
         command={command}
+        streamingLabel={streamingLabel}
       />
       {open && (
         <div
@@ -167,6 +179,16 @@ export default function ToolCallCard({
                     </p>
                   )}
                 </div>
+              ) : livePreview ? (
+                <pre className="font-mono max-h-80 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] text-ui-sm">
+                  {livePreview.text.length > 20000
+                    ? livePreview.text.slice(0, 20000) + "…"
+                    : livePreview.text}
+                </pre>
+              ) : streamingArgs ? (
+                <p className="font-mono text-ui-base text-foreground-subtle">
+                  Streaming arguments…
+                </p>
               ) : (
                 <p className="font-mono text-ui-base text-foreground-subtle">
                   No output.

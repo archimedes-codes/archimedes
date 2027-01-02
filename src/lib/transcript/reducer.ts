@@ -399,6 +399,7 @@ export function applySessionUpdate(
         diff: toolDiff(diffs),
         rawInput: mapped.rawInput,
         rawOutput: mapped.rawOutput,
+        streamingArgs: mapped.streamingArgs,
         startedAt: readStartedAt(mapped.tool_started_at),
         // An announce can itself be a settle in one frame (a call that already finished before
         // the client saw it), so the end is stamped here under the same predicate the update
@@ -446,6 +447,7 @@ export function applySessionUpdate(
         diff: toolDiff(diffs) ?? prev.diff,
         rawInput: mapped.rawInput ?? prev.rawInput,
         rawOutput: mapped.rawOutput ?? prev.rawOutput,
+        streamingArgs: mapped.streamingArgs,
         // THE END. `at` is the announce instant and this spread never re-stamps it, so without
         // this line a live row records when a call BEGAN and nothing about when it finished.
         //
@@ -568,6 +570,7 @@ export function applySessionUpdateBatch(
           diff: toolDiff(diffs),
           rawInput: update.rawInput,
           rawOutput: update.rawOutput,
+          streamingArgs: update.streamingArgs,
           startedAt: readStartedAt(update.tool_started_at),
           endedAt: isSettlingStatus(update.status) ? at : undefined,
           at,
@@ -611,6 +614,7 @@ export function applySessionUpdateBatch(
           diff: toolDiff(diffs) ?? prev.diff,
           rawInput: update.rawInput ?? prev.rawInput,
           rawOutput: update.rawOutput ?? prev.rawOutput,
+          streamingArgs: update.streamingArgs,
           // The batch twin of the line above. ONE `at` for the whole batch, so this is the
           // batch's drain instant rather than the individual call's settle — inherited from
           // `at`'s own limitation on this path, not introduced here, and immaterial at a frame
@@ -639,7 +643,7 @@ export function applySessionUpdateBatch(
 export function finalizeSessionMessages(messages: Message[]): Message[] {
   return messages.map((m) =>
     m.kind === "tool-call" && m.status === "pending"
-      ? { ...m, status: "failed" as const }
+      ? { ...m, status: "failed" as const, streamingArgs: undefined }
       : m,
   );
 }

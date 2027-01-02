@@ -165,7 +165,7 @@ async fn list_tools_lists_the_engine_tools_and_the_host_tools_together() {
     // naming one is parsed and never enforced.
     for name in concat!(
         "list_board get_task create_task edit_task move_task get_artifact write_artifact ",
-        "mark_done specstream_search tag_task remember"
+        "mark_session_done specstream_search tag_task remember"
     )
     .split_whitespace()
     {

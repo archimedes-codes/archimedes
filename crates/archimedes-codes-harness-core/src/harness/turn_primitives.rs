@@ -2,7 +2,7 @@
 //! [`crate::harness::agent_loop::CoreAgentLoop`] (in-process mobile / embedded)
 //! and the desktop [`crate::harness::r#loop::AgentLoop`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -15,7 +15,8 @@ use crate::events::{CompactionReason, EventSink, RpcEvent};
 use crate::harness::ask::normalize_ask_params;
 use crate::harness::compact;
 use crate::harness::provider::{
-    ChatMessage, ChatRole, FinishReason, MessageContent, ProviderError, ToolCall, ToolSpec, Usage,
+    ChatMessage, ChatRole, FinishReason, MessageContent, ProviderError, ToolCall, ToolCallDelta,
+    ToolSpec, Usage,
 };
 use crate::harness::retry::RetryPolicy;
 use crate::harness::store::Store;
@@ -85,6 +86,15 @@ pub struct TurnLoopState {
     pub identical_refusal_runs: u32,
 }
 
+/// Per-index streaming state while a tool call's name and arguments arrive.
+#[derive(Debug, Default, Clone)]
+pub struct StreamingToolCallState {
+    pub id: Option<String>,
+    pub name: String,
+    pub announced: bool,
+    pub pending_args: String,
+}
+
 /// Per-model-call stream accumulator.
 #[derive(Default)]
 pub struct TurnAccumulator {
@@ -94,9 +104,119 @@ pub struct TurnAccumulator {
     pub usage: Option<Usage>,
     pub finish: Option<FinishReason>,
     pub tool_call_deltas: usize,
+    pub streaming_tool_calls: BTreeMap<u32, StreamingToolCallState>,
+    pub announced_streaming: Vec<(String, String)>,
 }
 
 impl TurnAccumulator {
+    /// Record one `ProviderEvent::ToolCallDelta`, returning outbound `RpcEvent`s
+    /// (`toolcall_start` once `id` and `name` are known, plus `toolcall_delta`
+    /// carrying the index-correlated `id`).
+    pub fn record_tool_call_delta(&mut self, d: ToolCallDelta) -> Vec<RpcEvent> {
+        self.tool_call_deltas += 1;
+        let usage = self.usage_value();
+        let entry = self.streaming_tool_calls.entry(d.index).or_default();
+        if let Some(id) = d.id.filter(|s| !s.is_empty()) {
+            entry.id = Some(id);
+        }
+        if let Some(name_frag) = d.name.filter(|s| !s.is_empty()) {
+            entry.name.push_str(&name_frag);
+        }
+
+        let mut events = Vec::new();
+        if !entry.announced {
+            if let Some(id) = entry.id.clone() {
+                if !entry.name.is_empty() {
+                    entry.announced = true;
+                    let name = entry.name.clone();
+                    self.announced_streaming.push((id.clone(), name.clone()));
+                    events.push(RpcEvent::message_update {
+                        usage: usage.clone(),
+                        assistant_message_event: json!({
+                            "type": "toolcall_start",
+                            "contentIndex": d.index,
+                            "id": id,
+                            "toolName": name,
+                        }),
+                    });
+                    if !entry.pending_args.is_empty() {
+                        let buffered = std::mem::take(&mut entry.pending_args);
+                        events.push(RpcEvent::message_update {
+                            usage: usage.clone(),
+                            assistant_message_event: json!({
+                                "type": "toolcall_delta",
+                                "contentIndex": d.index,
+                                "id": entry.id,
+                                "delta": buffered,
+                            }),
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Some(args) = d.arguments {
+            if entry.announced {
+                events.push(RpcEvent::message_update {
+                    usage,
+                    assistant_message_event: json!({
+                        "type": "toolcall_delta",
+                        "contentIndex": d.index,
+                        "id": entry.id,
+                        "delta": args,
+                    }),
+                });
+            } else {
+                entry.pending_args.push_str(&args);
+                events.push(RpcEvent::message_update {
+                    usage,
+                    assistant_message_event: json!({
+                        "type": "toolcall_delta",
+                        "contentIndex": d.index,
+                        "id": entry.id,
+                        "delta": args,
+                    }),
+                });
+            }
+        }
+        events
+    }
+
+    /// All tool calls announced during this attempt — completed `tool_calls`
+    /// plus any early-announced streaming calls that never reached `ToolCall`.
+    pub fn all_announced_tool_calls(&self) -> Vec<ToolCall> {
+        let mut out = self.tool_calls.clone();
+        let mut seen: HashSet<&str> = self.tool_calls.iter().map(|tc| tc.id.as_str()).collect();
+        for (id, name) in &self.announced_streaming {
+            if seen.insert(id.as_str()) {
+                out.push(ToolCall {
+                    id: id.clone(),
+                    name: name.clone(),
+                    arguments: json!({}),
+                    defect: None,
+                });
+            }
+        }
+        out
+    }
+
+    /// Early-announced streaming calls that never arrived as completed
+    /// `ToolCall`s in `dispatched` (so they can be closed cleanly instead of
+    /// spinning forever).
+    pub fn uncompleted_streaming_calls(&self, dispatched: &[ToolCall]) -> Vec<ToolCall> {
+        let seen: HashSet<&str> = dispatched.iter().map(|tc| tc.id.as_str()).collect();
+        self.announced_streaming
+            .iter()
+            .filter(|(id, _)| !seen.contains(id.as_str()))
+            .map(|(id, name)| ToolCall {
+                id: id.clone(),
+                name: name.clone(),
+                arguments: json!({}),
+                defect: None,
+            })
+            .collect()
+    }
+
     pub fn usage_value(&self) -> Value {
         match self.usage {
             Some(u) => json!({
@@ -131,7 +251,10 @@ impl TurnAccumulator {
     /// Whether this attempt has streamed any partial output (text, thinking, or
     /// announced tool calls) that must be retracted before retrying.
     pub fn has_partial_output(&self) -> bool {
-        !self.text.is_empty() || !self.thinking.is_empty() || !self.tool_calls.is_empty()
+        !self.text.is_empty()
+            || !self.thinking.is_empty()
+            || !self.tool_calls.is_empty()
+            || !self.announced_streaming.is_empty()
     }
 }
 

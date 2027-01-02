@@ -32,6 +32,7 @@ export function WorkStepBody({
         rawInput={message.rawInput}
         rawOutput={message.rawOutput}
         isStreaming={isStreaming}
+        streamingArgs={message.streamingArgs}
       />
     );
   }
@@ -43,6 +44,7 @@ export function WorkStepBody({
       diff={message.diff}
       rawInput={message.rawInput}
       rawOutput={message.rawOutput}
+      streamingArgs={message.streamingArgs}
     />
   );
 }

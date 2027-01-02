@@ -29,6 +29,7 @@ import type { InteractiveEventName } from "../ipc/events";
 // The palette vocabulary, type-only. See `AppSettings.palette` for why the wire
 // shape derives from the registry instead of restating it.
 import type { PaletteId } from "../palettes";
+import type { StreamingToolArgs } from "../sessionTypes";
 
 // ---------------------------------------------------------------------------
 // Types mirroring the Rust side
@@ -1105,6 +1106,8 @@ interface AcpToolReport<T extends "tool_call" | "tool_call_update"> {
   args?: unknown;
   /** Unix ms stamped on native announcements and retained in merged history. */
   tool_started_at?: number;
+  /** Ephemeral streaming-argument metrics while the model is still generating tool args. */
+  streamingArgs?: StreamingToolArgs;
 }
 
 /**

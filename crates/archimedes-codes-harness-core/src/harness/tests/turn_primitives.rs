@@ -472,3 +472,71 @@ fn next_refusal_run_count_increments_on_match_and_resets_otherwise() {
     assert_eq!(next_refusal_run_count(Some("sig-a"), None, 2), 0);
     assert_eq!(next_refusal_run_count(None, None, 2), 0);
 }
+
+#[test]
+fn record_tool_call_delta_announces_start_and_correlates_followup_ids_by_index() {
+    use crate::provider_types::ToolCallDelta;
+
+    let mut acc = TurnAccumulator::default();
+    let e0 = acc.record_tool_call_delta(ToolCallDelta {
+        index: 0,
+        id: Some("call_1".into()),
+        name: Some("write".into()),
+        arguments: None,
+    });
+    assert_eq!(acc.tool_call_deltas, 1);
+    assert!(acc.has_partial_output());
+    assert_eq!(e0.len(), 1);
+    match &e0[0] {
+        RpcEvent::message_update {
+            assistant_message_event,
+            ..
+        } => {
+            assert_eq!(assistant_message_event["type"], json!("toolcall_start"));
+            assert_eq!(assistant_message_event["id"], json!("call_1"));
+            assert_eq!(assistant_message_event["toolName"], json!("write"));
+        }
+        other => panic!("expected toolcall_start, got {other:?}"),
+    }
+
+    // Follow-up delta omits id & name (Anthropic / OpenAI / Responses wire shape).
+    let e1 = acc.record_tool_call_delta(ToolCallDelta {
+        index: 0,
+        id: None,
+        name: None,
+        arguments: Some(r#"{"path":"a.ts","content":"hi"#.into()),
+    });
+    assert_eq!(acc.tool_call_deltas, 2);
+    assert_eq!(e1.len(), 1);
+    match &e1[0] {
+        RpcEvent::message_update {
+            assistant_message_event,
+            ..
+        } => {
+            assert_eq!(assistant_message_event["type"], json!("toolcall_delta"));
+            assert_eq!(assistant_message_event["id"], json!("call_1"));
+            assert_eq!(
+                assistant_message_event["delta"],
+                json!(r#"{"path":"a.ts","content":"hi"#)
+            );
+        }
+        other => panic!("expected toolcall_delta, got {other:?}"),
+    }
+
+    // Before ToolCall arrives, all_announced_tool_calls & uncompleted_streaming_calls include it.
+    let announced = acc.all_announced_tool_calls();
+    assert_eq!(announced.len(), 1);
+    assert_eq!(announced[0].id, "call_1");
+    assert_eq!(announced[0].name, "write");
+    assert_eq!(acc.uncompleted_streaming_calls(&[]).len(), 1);
+
+    // Once ToolCall arrives, all_announced_tool_calls deduplicates by id.
+    acc.tool_calls.push(ToolCall {
+        id: "call_1".into(),
+        name: "write".into(),
+        arguments: json!({"path": "a.ts", "content": "hi"}),
+        defect: None,
+    });
+    assert_eq!(acc.all_announced_tool_calls().len(), 1);
+    assert!(acc.uncompleted_streaming_calls(&acc.tool_calls).is_empty());
+}

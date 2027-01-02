@@ -101,7 +101,7 @@ pub const CHAT_SESSION_TOOLS: &[&str] = &[
     "move_task",
     "get_artifact",
     "write_artifact",
-    "mark_done",
+    "mark_session_done",
     // UI.
     "manage_todo_list",
     "ask",

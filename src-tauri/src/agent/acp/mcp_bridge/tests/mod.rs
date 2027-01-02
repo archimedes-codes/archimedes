@@ -148,7 +148,7 @@ async fn bridge_serves_host_tools_and_enforces_auth_and_session_lifecycle() {
         "tag_task",
         "get_artifact",
         "write_artifact",
-        "mark_done",
+        "mark_session_done",
         "specstream_search",
         "change_session_directory",
         "create_session_worktree",
@@ -312,7 +312,7 @@ async fn bridge_serves_host_tools_and_enforces_auth_and_session_lifecycle() {
             "jsonrpc": "2.0",
             "id": 10,
             "method": "tools/call",
-            "params": { "name": "mark_done", "arguments": {} }
+            "params": { "name": "mark_session_done", "arguments": {} }
         }),
     )
     .await;
@@ -543,7 +543,7 @@ async fn mark_done_emits_advance_advice_on_session_update_without_double_countin
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
-            "params": { "name": "mark_done", "arguments": {} }
+            "params": { "name": "mark_session_done", "arguments": {} }
         }),
     )
     .await;
@@ -775,7 +775,7 @@ async fn subagent_mcp_session_hides_delegation_tools_and_blocks_mark_done() {
         identity_cwd: space.clone(),
         execution_cwd: space,
         db: Arc::clone(&db),
-        enabled_tools: vec!["list_board".to_string(), "mark_done".to_string()],
+        enabled_tools: vec!["list_board".to_string(), "mark_session_done".to_string()],
         sink: None,
         is_subagent: true,
         subagent_bridge: None,
@@ -823,7 +823,7 @@ async fn subagent_mcp_session_hides_delegation_tools_and_blocks_mark_done() {
             "jsonrpc": "2.0",
             "id": 3,
             "method": "tools/call",
-            "params": { "name": "mark_done", "arguments": {} }
+            "params": { "name": "mark_session_done", "arguments": {} }
         }),
     )
     .await;

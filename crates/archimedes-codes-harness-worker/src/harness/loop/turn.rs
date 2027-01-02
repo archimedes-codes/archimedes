@@ -195,28 +195,9 @@ impl AgentLoop {
                             });
                         }
                         ProviderEvent::ToolCallDelta(d) => {
-                            // Counted FIRST, BEFORE the `emit` — and the
-                            // position is forced, not stylistic: `d.arguments`
-                            // is `Option<String>` and the `json!` below consumes
-                            // it through `unwrap_or_default()`, so anything that
-                            // reads `d` must come before that move.
-                            //
-                            // It counts ARRIVALS, not outcomes: nothing in this
-                            // arm can decide whether the call ever lands in
-                            // `acc.tool_calls` (the assembled `ToolCall` arrives
-                            // later, from the parser), and the whole point of
-                            // the counter is to be able to say "the stream
-                            // carried a tool call" at a settle where
-                            // `acc.tool_calls` says it did not.
-                            acc.tool_call_deltas += 1;
-                            self.emit(RpcEvent::message_update {
-                                usage: acc.usage_value(),
-                                assistant_message_event: json!({
-                                    "type": "toolcall_delta",
-                                    "id": d.id,
-                                    "delta": d.arguments.unwrap_or_default(),
-                                }),
-                            });
+                            for ev in acc.record_tool_call_delta(d) {
+                                self.emit(ev);
+                            }
                         }
                         ProviderEvent::ToolCall(tc) => {
                             acc.tool_calls.push(tc.clone());
@@ -294,7 +275,7 @@ impl AgentLoop {
             }
             MidStreamErrorAction::RecoverOverflow { retract_message } => {
                 state.overflow_recovered = true;
-                self.close_announced_tool_calls(&acc.tool_calls);
+                self.close_announced_tool_calls(&acc.all_announced_tool_calls());
                 if retract_message {
                     self.emit(RpcEvent::message_retracted);
                 }
@@ -310,7 +291,7 @@ impl AgentLoop {
                 self.emit(RpcEvent::turn_failed);
                 self.settle_error(
                     std::mem::take(&mut state.turn_tool_results),
-                    &acc.tool_calls,
+                    &acc.all_announced_tool_calls(),
                 );
                 TurnFlow::Return
             }
@@ -426,7 +407,7 @@ impl AgentLoop {
         // batch, so `acc.tool_calls` holds every row the cut-off attempt opened
         // at `in_progress` and will never dispatch — Decision 2 forbids the
         // dispatch, so the close is the only thing that can end those rows.
-        self.settle_truncated(tool_results, &acc.tool_calls);
+        self.settle_truncated(tool_results, &acc.all_announced_tool_calls());
         // (issue #190 follow-up, F2) Re-anchor the context count, in the SAME
         // position the clean-stop path uses it: AFTER the assistant row is
         // persisted (`loop.rs:1473`, which follows its own
@@ -487,13 +468,13 @@ impl AgentLoop {
                         // Site 3 of the ten — the asymmetry issue #11 is about.
                         self.settle_cancelled(
                             std::mem::take(&mut state.turn_tool_results),
-                            &acc.tool_calls,
+                            &acc.all_announced_tool_calls(),
                         );
                         return TurnFlow::Return;
                     }
                     _ = tokio::time::sleep(delay) => {}
                 }
-                self.close_announced_tool_calls(&acc.tool_calls);
+                self.close_announced_tool_calls(&acc.all_announced_tool_calls());
                 if retract_message {
                     self.emit(RpcEvent::message_retracted);
                 }
@@ -509,7 +490,7 @@ impl AgentLoop {
                 // are never dispatched, so they close before the settle.
                 self.settle_error(
                     std::mem::take(&mut state.turn_tool_results),
-                    &acc.tool_calls,
+                    &acc.all_announced_tool_calls(),
                 );
                 TurnFlow::Return
             }
@@ -1093,6 +1074,30 @@ impl AgentLoop {
     /// because this route settles before the batch that would have run the
     /// checker ever starts — pinned by
     /// `a_truncated_turns_tool_calls_are_closed_as_abandoned_and_never_dispatched`.
+    pub(super) fn settle_clean_turn(&mut self, acc: &TurnAccumulator, tool_results: Vec<Value>) {
+        let orphaned = acc.uncompleted_streaming_calls(&[]);
+        if !orphaned.is_empty() {
+            self.close_announced_tool_calls(&orphaned);
+        }
+        if let Some(msg) = settled_with_nothing_dispatched(
+            acc.finish,
+            acc.text.chars().count(),
+            acc.tool_call_deltas,
+        ) {
+            eprintln!("harness: {msg}");
+            archimedes_codes_harness_core::diagnostics::record(&msg);
+        }
+        self.emit(RpcEvent::agent_end {
+            messages: vec![self.assistant_message_value(acc)],
+            will_retry: false,
+        });
+        self.emit(RpcEvent::turn_end {
+            message: Value::Null,
+            tool_results,
+        });
+        self.emit(RpcEvent::agent_settled);
+    }
+
     pub(super) fn settle_truncated(&mut self, tool_results: Vec<Value>, announced: &[ToolCall]) {
         // Identical to an errored exit — INCLUDING the `turn_abandoned` this used
         // to skip. See the docblock: skipping it was measured to inflate the

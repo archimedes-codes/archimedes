@@ -274,7 +274,7 @@ describe("raiseBoardWrite / boardWriteTick", () => {
       "move_task",
       "write_artifact",
       "tag_task",
-      "mark_done",
+      "mark_session_done",
     ]);
     // The reads are absent ON PURPOSE: `get_board` answers the same either way, so a
     // repaint on a read is a `get_board` that buys nothing.
@@ -443,7 +443,7 @@ describe("the recogniser: which titles park", () => {
     "move_task",
     "write_artifact",
     "tag_task",
-    "mark_done",
+    "mark_session_done",
   ]) {
     it(`\`${verb}\` parks and its terminal frame raises`, () => {
       liveSession("s1", "/w/alpha");
