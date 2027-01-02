@@ -633,7 +633,7 @@ pub struct SessionManager {
     /// unreachable endpoint is not retried every session); a failure /
     /// absent model degrades to the static metadata (an empty base catalog
     /// contributes nothing — the effective catalog IS the providers list).
-    discovery_cache: Arc<tokio::sync::Mutex<HashMap<String, ProviderDiscovery>>>,
+    pub(crate) discovery_cache: Arc<tokio::sync::Mutex<HashMap<String, ProviderDiscovery>>>,
     // ── The Worker-based bookkeeping (ADR 0025 Task 4) ──────────────
     // The `AgentLoop` runs in the session's Worker; the `SessionManager`
     // is the Supervisor-side coordinator. The late-wire pattern (the

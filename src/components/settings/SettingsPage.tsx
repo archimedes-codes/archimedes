@@ -6,6 +6,7 @@ import {
   getProviderBudget,
   listKnownProviders,
   listModels,
+  listProviderStatuses,
   listSessions,
   listTools,
   shellSandboxAvailable,
@@ -110,6 +111,9 @@ export default function SettingsPage({
   );
 
   const [models, setModels] = useState<ModelDto[]>([]);
+  const [providerStatuses, setProviderStatuses] = useState<
+    Record<string, boolean>
+  >({});
   const [knownProviders, setKnownProviders] = useState<KnownProvider[]>([]);
   const [budgets, setBudgets] = useState<
     Record<string, ProviderBudgetRowDto[] | undefined>
@@ -120,9 +124,18 @@ export default function SettingsPage({
   const [mcpDialog, setMcpDialog] = useState<McpDraft | null>(null);
   const [rulesDialog, setRulesDialog] = useState<RuleDraft | null>(null);
 
+  const refreshProviderStatuses = (): void => {
+    void listProviderStatuses()
+      .then(setProviderStatuses)
+      .catch(() => {});
+  };
+
   useEffect(() => {
     listModels()
-      .then(setModels)
+      .then((next) => {
+        setModels(next);
+        refreshProviderStatuses();
+      })
       .catch(() => {});
     listTools()
       .then(setTools)
@@ -170,14 +183,23 @@ export default function SettingsPage({
       patch,
     );
     update(nextSettings);
-    void listModels(providerId).then(setModels).catch(() => {});
+    void listModels(providerId)
+      .then((next) => {
+        setModels(next);
+        refreshProviderStatuses();
+      })
+      .catch(() => {});
   };
 
   const addProvider = (template?: AddProviderTemplate) => {
     if (settings === null) return;
     const { nextSettings, addedId } = buildAddProviderPatch(settings, template);
     update(nextSettings);
-    useModelCatalog.getState().loadModels(addedId).catch(() => {});
+    useModelCatalog
+      .getState()
+      .loadModels(addedId)
+      .then(refreshProviderStatuses)
+      .catch(() => {});
   };
 
   const removeProvider = (id: string) => {
@@ -247,7 +269,10 @@ export default function SettingsPage({
   const refreshProvider = (id: string): Promise<void> => {
     refreshBudgetFor(id);
     return listModels(id)
-      .then(setModels)
+      .then((next) => {
+        setModels(next);
+        refreshProviderStatuses();
+      })
       .then(() =>
         listSessions(true).then((rows) =>
           useSessions.getState().mergeRefreshedSessionRows(rows),
@@ -310,6 +335,7 @@ export default function SettingsPage({
           <ProviderSection
             settings={settings}
             models={models}
+            providerStatuses={providerStatuses}
             knownProviders={knownProviders}
             onSave={update}
             thinkingLevelUnion={thinkingLevelUnion}

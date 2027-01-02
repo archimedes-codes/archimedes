@@ -157,6 +157,7 @@ const LOCAL_DATA_COMMANDS: &[&str] = &[
     // The model catalog is a local provider discovery read. Remote startup
     // skips its auxiliary refresh; direct callers get the same boundary.
     "list_models",
+    "list_provider_statuses",
 ];
 
 /// Generate Tauri's handler list with the Remote local-data guard applied.
@@ -346,6 +347,7 @@ mod tests {
             "lever_unlock",
             "lever_lock",
             "list_models",
+            "list_provider_statuses",
         ] {
             assert!(is_local_data_command(command), "{command}");
         }

@@ -19,6 +19,7 @@ import {
   getProviderBudget,
   getSettings,
   listModels,
+  listProviderStatuses,
   listSessions,
   saveSettings,
   testMcpServer,
@@ -365,6 +366,7 @@ vi.mock("../../lib/tauri", async () => {
     // `clearAllMocks`, which clears CALLS but keeps this implementation, so the
     // default holds for every case in this file.
     getProviderBudget: vi.fn().mockResolvedValue([]),
+    listProviderStatuses: vi.fn().mockResolvedValue({}),
     // The desktop-owned Search-provider key read (ADR 0121, Task 5) — the
     // `Web search` section's OWN page-level fetch, mocked for the same reason as the
     // catalog reads above (this factory spreads `importActual`, so an un-mocked export
@@ -2578,5 +2580,17 @@ describe("SettingsPage (the full-width layout + the Models integration — the A
         expect.objectContaining({ defaultThinkingLevel: "medium" }),
       ),
     );
+  });
+
+  it("wires listProviderStatuses so a connected 0-model provider renders 0 models instead of unreachable", async () => {
+    vi.mocked(listModels).mockResolvedValueOnce([]);
+    vi.mocked(listProviderStatuses).mockResolvedValueOnce({ tama: true });
+    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
+    await loaded();
+    await go("Models");
+    await waitFor(() =>
+      expect(screen.getAllByText("0 models").length).toBeGreaterThan(0),
+    );
+    expect(screen.queryByText("unreachable")).toBeNull();
   });
 });

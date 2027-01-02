@@ -27,6 +27,7 @@ import {
 import {
   getProviderBudget,
   listKnownProviders,
+  listProviderStatuses,
   listSessions,
   type AppSettings,
   type KnownProvider,
@@ -101,12 +102,24 @@ export default function OnboardingFlow({
     (s) => !!skillsSessionId && !!s.inTurn[skillsSessionId],
   );
   const [knownProviders, setKnownProviders] = useState<KnownProvider[]>([]);
+  const [providerStatuses, setProviderStatuses] = useState<
+    Record<string, boolean>
+  >({});
   const [budgets, setBudgets] = useState<
     Record<string, ProviderBudgetRowDto[] | undefined>
   >({});
 
+  const refreshProviderStatuses = (): void => {
+    void listProviderStatuses()
+      .then(setProviderStatuses)
+      .catch(() => {});
+  };
+
   useEffect(() => {
-    void useModelCatalog.getState().loadModels();
+    void useModelCatalog
+      .getState()
+      .loadModels()
+      .then(refreshProviderStatuses);
     listKnownProviders()
       .then(setKnownProviders)
       .catch(() => setKnownProviders([]));
@@ -128,7 +141,12 @@ export default function OnboardingFlow({
   const saveProvider = (changes: Partial<AppSettings>, id: string) => {
     update(changes, (ok) => {
       setSaveFailed(!ok);
-      if (ok) void useModelCatalog.getState().loadModels(id);
+      if (ok) {
+        void useModelCatalog
+          .getState()
+          .loadModels(id)
+          .then(refreshProviderStatuses);
+      }
     });
   };
 
@@ -167,6 +185,7 @@ export default function OnboardingFlow({
     return useModelCatalog
       .getState()
       .loadModels(id)
+      .then(refreshProviderStatuses)
       .then(() =>
         listSessions(true).then((rows) =>
           useSessions.getState().mergeRefreshedSessionRows(rows),
@@ -329,6 +348,7 @@ export default function OnboardingFlow({
               <OnboardingProviderStep
                 settings={settings}
                 models={models}
+                providerStatuses={providerStatuses}
                 knownProviders={knownProviders}
                 thinkingLevelUnion={thinkingLevelUnion}
                 storedLevelOutsideUnion={storedLevelOutsideUnion}

@@ -81,6 +81,7 @@ export const AUTH_MODE_LABELS: Record<ProviderAuthMode, string> = {
 export function ProviderEditorBody({
   provider,
   modelCount,
+  reachable,
   budget,
   onCommitField,
   onRefresh,
@@ -89,6 +90,7 @@ export function ProviderEditorBody({
 }: {
   provider: ProviderConfig;
   modelCount: number;
+  reachable?: boolean;
   budget: ProviderBudgetRowDto[] | undefined;
   onCommitField: (patch: Partial<ProviderConfig>) => void;
   onRefresh: () => Promise<void>;
@@ -111,7 +113,7 @@ export function ProviderEditorBody({
 
   const status = refreshing
     ? "checking…"
-    : modelCount > 0
+    : modelCount > 0 || reachable
       ? `${modelCount} ${modelCount === 1 ? "model" : "models"}`
       : "unreachable";
 

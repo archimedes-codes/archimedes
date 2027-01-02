@@ -388,7 +388,7 @@ it("adds Codex from the connection dialog and discovers models after saving", as
   expect(onRefresh).toHaveBeenCalledWith("codex-acp");
 });
 
-it("reports installation failure without saving a broken connection", async () => {
+  it("reports installation failure without saving a broken connection", async () => {
   managed.mockRejectedValueOnce(new Error("Could not download Node.js"));
   const { onSave, onRefresh } = renderSection({ settings: settingsWith({ providers: [] }) });
   fireEvent.click(screen.getByRole("button", { name: /Add Codex/ }));
@@ -396,3 +396,40 @@ it("reports installation failure without saving a broken connection", async () =
   expect(onSave).not.toHaveBeenCalled();
   expect(onRefresh).not.toHaveBeenCalled();
 });
+
+  it("shows 0 models instead of unreachable when a provider is connected with zero models", () => {
+    renderSection({
+      models: [],
+      providerStatuses: { tama: true },
+    });
+
+    expect(screen.queryByText("unreachable")).toBeNull();
+    const listStatus = screen.getByText("0 models");
+    expect(listStatus).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit provider Tama" }));
+    expect(screen.queryByText("unreachable")).toBeNull();
+    expect(screen.getAllByText("0 models")).toHaveLength(2);
+  });
+
+  it("still shows unreachable when a provider failed discovery", () => {
+    renderSection({
+      models: [],
+      providerStatuses: { tama: false },
+    });
+
+    expect(screen.getByText("unreachable")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Edit provider Tama" }));
+    expect(screen.getAllByText("unreachable")).toHaveLength(2);
+  });
+
+  it("shows 0 models in providersOnly onboarding mode when connected with zero models", () => {
+    renderSection({
+      providersOnly: true,
+      models: [],
+      providerStatuses: { tama: true },
+    });
+
+    expect(screen.queryByText("unreachable")).toBeNull();
+    expect(screen.getByText("0 models")).toBeTruthy();
+  });

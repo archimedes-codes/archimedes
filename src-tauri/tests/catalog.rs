@@ -251,3 +251,20 @@ async fn rung_four_probes_the_deployment_id_after_the_liveness_gate() {
         .expect("a live proxy + one answered probe is a success");
     assert_eq!(models["probed/model"].context_window, Some(9000));
 }
+
+#[tokio::test]
+async fn litellm_empty_v1_models_is_an_empty_success_even_when_health_is_forbidden() {
+    // A connected LiteLLM or OpenAI-compatible gateway whose `/v1/models`
+    // returns `200 OK {"data": []}` while `/model/info` and `/health` return
+    // 403/404 (e.g. a non-admin key or a proxy without LiteLLM admin endpoints)
+    // is REACHABLE with 0 models — not an unreachable error.
+    let server = MockServer::start().await;
+    mount_json(&server, "/model/info", 403, r#"{"error":"forbidden"}"#).await;
+    mount_json(&server, "/v1/models", 200, r#"{"data":[]}"#).await;
+    mount_json(&server, "/v1/model/info", 403, r#"{"error":"forbidden"}"#).await;
+    mount_json(&server, "/health", 403, r#"{"error":"forbidden"}"#).await;
+    let models = discover_models(&server.uri(), "k", "litellm", None)
+        .await
+        .expect("200 OK empty /v1/models must be an empty success, not unreachable");
+    assert!(models.is_empty());
+}

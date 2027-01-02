@@ -294,6 +294,7 @@ export {
   getSettings,
   saveSettings,
   listModels,
+  listProviderStatuses,
   listTools,
   listKnownProviders,
   shellSandboxAvailable,

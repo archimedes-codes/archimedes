@@ -42,6 +42,12 @@ export async function listModels(forceRefresh?: string): Promise<ModelDto[]> {
 }
 
 
+/** Per-provider discovery reachability (`providerId -> reachable`), populated by `listModels`. */
+export async function listProviderStatuses(): Promise<Record<string, boolean>> {
+  return invoke("list_provider_statuses");
+}
+
+
 /** The tool names a Session can be advertised, sorted — the COMPOSED set: the engine's 19 `tool_specs()` ++ this app's 7 host-tool specs (ADR 0102 / issue #183). The Settings page's enabled-tools checkbox list. */
 export async function listTools(): Promise<string[]> {
   return invoke<string[]>("list_tools");

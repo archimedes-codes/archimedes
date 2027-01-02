@@ -99,6 +99,26 @@ pub async fn list_models(
     Ok(catalog.models.iter().map(ModelDto::from).collect())
 }
 
+/// Snapshot of per-provider discovery reachability (`provider_id -> reachable`),
+/// populated by `list_models`. Distinguishes a connected provider returning
+/// 0 models (`true`) from an unreachable provider (`false`).
+#[tauri::command]
+pub async fn list_provider_statuses(
+    state: State<'_, Arc<SessionManager>>,
+) -> Result<std::collections::HashMap<String, bool>, SettingsError> {
+    Ok(provider_discovery_statuses(&state).await)
+}
+
+pub(crate) async fn provider_discovery_statuses(
+    state: &SessionManager,
+) -> std::collections::HashMap<String, bool> {
+    let cache = state.discovery_cache.lock().await;
+    cache
+        .iter()
+        .map(|(k, v)| (k.clone(), v.succeeded))
+        .collect()
+}
+
 /// The camelCase wire shape (the `Model` struct itself is NOT renamed —
 /// `capabilities_json` embeds composed keys, not `Model`, so a DTO here
 /// is the safe choice over renaming the struct). Wire-out-only by design
