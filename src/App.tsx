@@ -1004,227 +1004,227 @@ function App() {
             surface that knows its own folder. */}
         <SessionContextDirectoryContext.Provider value={sessionContextDirectories}>
           <SpaceCwdProvider cwd={spaceCwd}>
-          {onboardingOpen ? (
-            <OnboardingFlow onFinish={() => setView("workspace")} />
-          ) : (
-            <>
-              {/* The Session list — PERMANENT (spec D2), hence mounted ABOVE the
-              ternary rather than in its else-branch. It needs no provider of its
-              own (`SpacesList` reads no `useSpaceCwd`; that hook's readers are
-              `MessageBubble`, `OpenAnchor`, `ToolCallCard` and `SpaceCwd`), so
-              its position inside `SpaceCwdProvider` is for shape only.
-
-              TWO ACCEPTED FACTS, both on the record so neither reads as a bug:
-
-              1. Its `SkillsDialog` / `AgentsDialog` / `DeleteSessionDialog` are
-                 `fixed` Radix portals mounted INSIDE the pane, so they are now
-                 reachable while Settings is open. That is the POINT of the
-                 hoist, not a leak — the pane's commands do not stop existing
-                 because a page is in front of the center column.
-
-              2. THE ARITHMETIC: on the app's default window
-                 (`tauri.conf.json` → `width: 800`) the Settings view now spends
-                 260 (`LEFT_PANE_WIDTH`) + 268 (`SettingsPage`'s own section
-                 `aside`) = 528px on navigation, leaving 272px for section
-                 content. There is NO `min_inner_size` in `tauri.conf.json` and
-                 no `set_min_inner_size` anywhere in `src-tauri/src/` (both
-                 verified at planning time), so nothing stops a user taking that
-                 further. A minimum window size is deliberately NOT part of this
-                 change — it is a separate decision with frameless-window
-                 implications on Windows/Linux.
-
-              THE STRIP IS THE VIEW SWITCHER: the pane is told which view is up, so
-              its **Settings**, **Tasks** and **Workflows** doors render pressed and
-              toggle off, and it is handed the exit a **Session** row click takes. All
-              four callbacks are the same `setView` the rest of this file already calls. */}
-          <LeftSidebarShell
-            mode={mode}
-            currentView={view}
-            primaryMode={primaryMode}
-            modeOrder={settings?.modeOrder}
-            chatEnabled={chatEnabled}
-            spacesIndicator={modeIndicators.spaces}
-            chatIndicator={modeIndicators.chat}
-            onSelectSpaces={() => selectMode("spaces")}
-            // Leaving Settings is the callback's job (SettingsPage shadows mode arms).
-            onSelectChat={() => selectMode("chat")}
-            onToggleSettings={() =>
-              setView((current) =>
-                current === "settings"
-                  ? viewAfterSettings()
-                  : "settings",
-              )
-            }
-          >
-            {view === "settings" ? (
-              <SettingsSidebar
-                section={settingsSection}
-                onSelectSection={setSettingsSection}
-              />
-            ) : mode === "chat" ? (
-              // Chat's history rail lives in the shared left sidebar shell under the
-              // mode switcher, matching `SpacesList` so Chat does
-              // not render an empty left pane beside a second sidebar.
-              <ChatSidebar onReturnToWorkspace={() => setView("workspace")} />
+            {onboardingOpen ? (
+              <OnboardingFlow onFinish={() => setView("workspace")} />
             ) : (
-              <SpacesList
-                embedded
-                onOpenScratchpad={() => setView("scratchpad")}
-                onOpenBoard={() => setView("board")}
-                onOpenWorkflows={() => setView("workflows")}
-                onReturnToWorkspace={() => setView("workspace")}
+              <>
+                {/* The Session list — PERMANENT (spec D2), hence mounted ABOVE the
+                ternary rather than in its else-branch. It needs no provider of its
+                own (`SpacesList` reads no `useSpaceCwd`; that hook's readers are
+                `MessageBubble`, `OpenAnchor`, `ToolCallCard` and `SpaceCwd`), so
+                its position inside `SpaceCwdProvider` is for shape only.
+
+                TWO ACCEPTED FACTS, both on the record so neither reads as a bug:
+
+                1. Its `SkillsDialog` / `AgentsDialog` / `DeleteSessionDialog` are
+                   `fixed` Radix portals mounted INSIDE the pane, so they are now
+                   reachable while Settings is open. That is the POINT of the
+                   hoist, not a leak — the pane's commands do not stop existing
+                   because a page is in front of the center column.
+
+                2. THE ARITHMETIC: on the app's default window
+                   (`tauri.conf.json` → `width: 800`) the Settings view now spends
+                   260 (`LEFT_PANE_WIDTH`) + 268 (`SettingsPage`'s own section
+                   `aside`) = 528px on navigation, leaving 272px for section
+                   content. There is NO `min_inner_size` in `tauri.conf.json` and
+                   no `set_min_inner_size` anywhere in `src-tauri/src/` (both
+                   verified at planning time), so nothing stops a user taking that
+                   further. A minimum window size is deliberately NOT part of this
+                   change — it is a separate decision with frameless-window
+                   implications on Windows/Linux.
+
+                THE STRIP IS THE VIEW SWITCHER: the pane is told which view is up, so
+                its **Settings**, **Tasks** and **Workflows** doors render pressed and
+                toggle off, and it is handed the exit a **Session** row click takes. All
+                four callbacks are the same `setView` the rest of this file already calls. */}
+              <LeftSidebarShell
+                mode={mode}
                 currentView={view}
-              />
-            )}
-          </LeftSidebarShell>
-          {view === "settings" ? (
-            <SettingsPage
-              embedded
-              section={settingsSection}
-              onSelectSection={setSettingsSection}
-              onReturnToWorkspace={restoreViewAfterSettings}
+                primaryMode={primaryMode}
+                modeOrder={settings?.modeOrder}
+                chatEnabled={chatEnabled}
+                spacesIndicator={modeIndicators.spaces}
+                chatIndicator={modeIndicators.chat}
+                onSelectSpaces={() => selectMode("spaces")}
+                // Leaving Settings is the callback's job (SettingsPage shadows mode arms).
+                onSelectChat={() => selectMode("chat")}
+                onToggleSettings={() =>
+                  setView((current) =>
+                    current === "settings"
+                      ? viewAfterSettings()
+                      : "settings",
+                  )
+                }
+              >
+                {view === "settings" ? (
+                  <SettingsSidebar
+                    section={settingsSection}
+                    onSelectSection={setSettingsSection}
+                  />
+                ) : mode === "chat" ? (
+                  // Chat's history rail lives in the shared left sidebar shell under the
+                  // mode switcher, matching `SpacesList` so Chat does
+                  // not render an empty left pane beside a second sidebar.
+                  <ChatSidebar onReturnToWorkspace={() => setView("workspace")} />
+                ) : (
+                  <SpacesList
+                    embedded
+                    onOpenScratchpad={() => setView("scratchpad")}
+                    onOpenBoard={() => setView("board")}
+                    onOpenWorkflows={() => setView("workflows")}
+                    onReturnToWorkspace={() => setView("workspace")}
+                    currentView={view}
+                  />
+                )}
+              </LeftSidebarShell>
+              {view === "settings" ? (
+                <SettingsPage
+                  embedded
+                  section={settingsSection}
+                  onSelectSection={setSettingsSection}
+                  onReturnToWorkspace={restoreViewAfterSettings}
+                />
+              ) : mode === "chat" ? (
+                // THE THIRD CLIENT MODE's content arm (ADR 0135). It takes NO props and
+                // NO `chatEnabled` — this arm IS the gate, and the segment that can reach
+                // it is already absent when the setting is off.
+                //
+                // ORDER IS A DECISION, AND IT IS PRECISE: this arm sits AFTER
+                // `view === "settings"` and BEFORE the `view === "board"` /
+                // `"workflows"` arms. So **mode outranks the coding doors but not
+                // Settings**, and both halves are deliberate.
+                //
+                // outranks the doors — sitting in Chat with Tasks or Workflows pressed
+                // renders Chat; a door that names a
+                // coding-surface view has no business repainting the Chat column. The
+                // `view` is NOT reset by the mode switch (it is `App` state, and the door
+                // is still pressed when you come back to Spaces), so what hides the board
+                // here is this arm's PRECEDENCE and nothing else. Do not "fix" it by
+                // moving the arm below the view arms: that would let a coding view win
+                // over the Client Mode the person is standing in.
+                //
+                // loses to Settings — and that is why `onSelectChat` resets the view
+                // rather than relying on precedence the way it relies on this arm for the
+                // doors. Settings is a full-width overlay, not a coding door: it is
+                // rendered instead of the whole content column, and it is the one thing a
+                // person expects a mode click to leave. `App.chat.test.tsx` pins both
+                // halves — the door case and the Settings case — because the asymmetry
+                // between them is the decision, and a comment that claimed one rule for
+                // both would have been the trap that made `onSelectChat` forget the reset.
+                <ChatWorkspace />
+              ) : view === "board" ? (
+                // The Task board, in place of the chat column AND the Side pane (spec
+                // §3: the board replaces the right pane). It unmounts NEITHER pane:
+                // the Session list sits above this ternary now, so its own `Tasks`
+                // door stays on screen and IS the board's exit (toggled off, or left
+                // by any Session row) — the board carries no exit control of its own.
+                // The board takes NO Space prop (issue #185): it reads the **Selected
+                // Space** from the sessions store itself — the field the Session list and
+                // the tab strip already read — because a Task board is per-Space and a
+                // per-Session projection cannot be its key. The hook above is therefore
+                // only what `SpaceCwdProvider` consumes: the folder the TRANSCRIPT resolves
+                // relative paths against, deliberately not this board's Space, and `null`
+                // whenever no Session is active.
+                // `onReturnToWorkspace` is what makes a card's sessions reachable. The
+                // board renders IN PLACE OF `ChatStream`, so `openSession` alone selects a
+                // Session in the store and leaves its transcript behind this section — the
+                // click reads as a visible nothing. The board is handed the SAME
+                // `setView("workspace")` a Session row and the `Tasks` door already use; it
+                // owns no view of its own (ADR 0095), so it is told rather than wired.
+                <TasksBoard onReturnToWorkspace={() => setView("workspace")} />
+              ) : view === "scratchpad" ? (
+                <ScratchpadWorkspace onPromotedToSession={() => setView("workspace")} />
+              ) : view === "workflows" ? (
+                // The **Workflows** canvas — the graph the same per-Space column set
+                // forms — in place of the chat column AND the Side pane, exactly as the
+                // board arm above does. It takes NO Space prop for the identical reason
+                // the board takes none (issue #185): a workflow is per-**Space**, and a
+                // per-Session projection cannot key a per-Space view; the canvas reads
+                // `activeSpacePath` and loads `store/tasks` itself, because that store's
+                // `load` had one call site before it (the board) and a canvas that only
+                // read the slice would draw an empty graph on a Space whose board was
+                // never mounted.
+                //
+                // NO `onReturnToWorkspace` here, and that is not an oversight. The board
+                // needs that callback because a card's Session chip is a route TO a
+                // transcript this arm is hiding. The canvas has no such control: it is an
+                // EDITOR now (ADR 0120), and what a node click opens is the node's
+                // settings in the panel beside the graph — never a Session. Its two exits
+                // are the pane's, which the pane already owns for every view
+                // (ADR 0094/0095), so handing this arm a view callback would be an
+                // optional prop no call site inside it passes. Note what this arm DOES
+                // mount: the panel's writes go through `store/tasks`, so this view mutates
+                // the same slice the board renders — `<WorkflowsCanvas />` takes no props
+                // because it needs none, not because it is inert.
+                <WorkflowsCanvas />
+              ) : (
+                <>
+                  {/* The center column: either the main session's chat or the
+                      selected subagent's full workspace view, leaving `SidePane`
+                      and `SpacesList` uncovered. */}
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    {!hasSelectedSubagent && <ChatStream />}
+                    <SubagentDetailHost />
+                  </div>
+                  <SidePane />
+                </>
+              )}
+            </>
+          )}
+            {/* The child-gate overlay host: the half of every child's gates that
+                the transcript structurally cannot render — every `confirm`/
+                `password` `Dialog`, and the `ask`/permission of a child whose
+                parent is NOT the active session (the active parent's half renders
+                inline in `ChatStream`'s transcript). A SIBLING of the whole
+                settings ternary, not a child of `SidePane`/`SubagentDetailHost`:
+                those live in the else-branch and render NOTHING while Settings is
+                open, which would strand the gates it owns. A `fixed` overlay, so
+                its position in this flex row does not affect layout.
+                `sheetMounted` is the one fact that split gives it: the sheet above
+                unmounts with this ternary while the overlay does not, so the
+                overlay is told which view is up instead of inferring it from the
+                sheet's selection store (which survives the transition, so the
+                user's open transcript survives it too).
+
+                THE VALUE STAYS `view === "workspace"` — the plan for this view said
+                `view !== "settings"`, and that is WRONG. `SubagentDetailHost` above is
+                the sheet's ONLY render site and it lives in the else-branch, so the
+                `"board"` arm unmounts the sheet exactly as Settings does. The prop's
+                meaning is "the SHEET is mounted", which for `"board"` is FALSE: passing
+                `view !== "settings"` would report a sheet that is not painted, and the
+                overlay would slide 480px left and cap its width for a phantom sheet —
+                reintroducing on a new view the exact defect the prop was introduced to
+                stop. Measured, not reasoned: with `view !== "settings"` the rendered
+                panel carries `right-[480px]` over the board, and
+                `App.test.tsx`'s "the gate panel does NOT dodge a sheet the board view
+                unmounted" case goes red on it.
+
+                THE `"workflows"` ARM SITS ON THE SAME SIDE, and `=== "workspace"` is what
+                keeps it there for free. The new arm is a fourth one that renders neither
+                `ChatStream` nor `SubagentDetailHost`, so any spelling of this prop that
+                reads as "not Settings" would be wrong for the canvas exactly as it is
+                wrong for the board — the equality form needs no edit when a fifth view
+                arrives, which is the property worth keeping. */}
+            <SubagentModals
+              sheetMounted={mode === "spaces" && view === "workspace" && !onboardingOpen}
             />
-          ) : mode === "chat" ? (
-            // THE THIRD CLIENT MODE's content arm (ADR 0135). It takes NO props and
-            // NO `chatEnabled` — this arm IS the gate, and the segment that can reach
-            // it is already absent when the setting is off.
-            //
-            // ORDER IS A DECISION, AND IT IS PRECISE: this arm sits AFTER
-            // `view === "settings"` and BEFORE the `view === "board"` /
-            // `"workflows"` arms. So **mode outranks the coding doors but not
-            // Settings**, and both halves are deliberate.
-            //
-            // outranks the doors — sitting in Chat with Tasks or Workflows pressed
-            // renders Chat; a door that names a
-            // coding-surface view has no business repainting the Chat column. The
-            // `view` is NOT reset by the mode switch (it is `App` state, and the door
-            // is still pressed when you come back to Spaces), so what hides the board
-            // here is this arm's PRECEDENCE and nothing else. Do not "fix" it by
-            // moving the arm below the view arms: that would let a coding view win
-            // over the Client Mode the person is standing in.
-            //
-            // loses to Settings — and that is why `onSelectChat` resets the view
-            // rather than relying on precedence the way it relies on this arm for the
-            // doors. Settings is a full-width overlay, not a coding door: it is
-            // rendered instead of the whole content column, and it is the one thing a
-            // person expects a mode click to leave. `App.chat.test.tsx` pins both
-            // halves — the door case and the Settings case — because the asymmetry
-            // between them is the decision, and a comment that claimed one rule for
-            // both would have been the trap that made `onSelectChat` forget the reset.
-            <ChatWorkspace />
-          ) : view === "board" ? (
-            // The Task board, in place of the chat column AND the Side pane (spec
-            // §3: the board replaces the right pane). It unmounts NEITHER pane:
-            // the Session list sits above this ternary now, so its own `Tasks`
-            // door stays on screen and IS the board's exit (toggled off, or left
-            // by any Session row) — the board carries no exit control of its own.
-            // The board takes NO Space prop (issue #185): it reads the **Selected
-            // Space** from the sessions store itself — the field the Session list and
-            // the tab strip already read — because a Task board is per-Space and a
-            // per-Session projection cannot be its key. The hook above is therefore
-            // only what `SpaceCwdProvider` consumes: the folder the TRANSCRIPT resolves
-            // relative paths against, deliberately not this board's Space, and `null`
-            // whenever no Session is active.
-            // `onReturnToWorkspace` is what makes a card's sessions reachable. The
-            // board renders IN PLACE OF `ChatStream`, so `openSession` alone selects a
-            // Session in the store and leaves its transcript behind this section — the
-            // click reads as a visible nothing. The board is handed the SAME
-            // `setView("workspace")` a Session row and the `Tasks` door already use; it
-            // owns no view of its own (ADR 0095), so it is told rather than wired.
-            <TasksBoard onReturnToWorkspace={() => setView("workspace")} />
-          ) : view === "scratchpad" ? (
-            <ScratchpadWorkspace onPromotedToSession={() => setView("workspace")} />
-          ) : view === "workflows" ? (
-            // The **Workflows** canvas — the graph the same per-Space column set
-            // forms — in place of the chat column AND the Side pane, exactly as the
-            // board arm above does. It takes NO Space prop for the identical reason
-            // the board takes none (issue #185): a workflow is per-**Space**, and a
-            // per-Session projection cannot key a per-Space view; the canvas reads
-            // `activeSpacePath` and loads `store/tasks` itself, because that store's
-            // `load` had one call site before it (the board) and a canvas that only
-            // read the slice would draw an empty graph on a Space whose board was
-            // never mounted.
-            //
-            // NO `onReturnToWorkspace` here, and that is not an oversight. The board
-            // needs that callback because a card's Session chip is a route TO a
-            // transcript this arm is hiding. The canvas has no such control: it is an
-            // EDITOR now (ADR 0120), and what a node click opens is the node's
-            // settings in the panel beside the graph — never a Session. Its two exits
-            // are the pane's, which the pane already owns for every view
-            // (ADR 0094/0095), so handing this arm a view callback would be an
-            // optional prop no call site inside it passes. Note what this arm DOES
-            // mount: the panel's writes go through `store/tasks`, so this view mutates
-            // the same slice the board renders — `<WorkflowsCanvas />` takes no props
-            // because it needs none, not because it is inert.
-            <WorkflowsCanvas />
-          ) : (
-            <>
-              {/* The center column: either the main session's chat or the
-                  selected subagent's full workspace view, leaving `SidePane`
-                  and `SpacesList` uncovered. */}
-              <div className="flex min-w-0 flex-1 flex-col">
-                {!hasSelectedSubagent && <ChatStream />}
-                <SubagentDetailHost />
-              </div>
-              <SidePane />
-            </>
-          )}
-            </>
-          )}
-          {/* The child-gate overlay host: the half of every child's gates that
-              the transcript structurally cannot render — every `confirm`/
-              `password` `Dialog`, and the `ask`/permission of a child whose
-              parent is NOT the active session (the active parent's half renders
-              inline in `ChatStream`'s transcript). A SIBLING of the whole
-              settings ternary, not a child of `SidePane`/`SubagentDetailHost`:
-              those live in the else-branch and render NOTHING while Settings is
-              open, which would strand the gates it owns. A `fixed` overlay, so
-              its position in this flex row does not affect layout.
-              `sheetMounted` is the one fact that split gives it: the sheet above
-              unmounts with this ternary while the overlay does not, so the
-              overlay is told which view is up instead of inferring it from the
-              sheet's selection store (which survives the transition, so the
-              user's open transcript survives it too).
-
-              THE VALUE STAYS `view === "workspace"` — the plan for this view said
-              `view !== "settings"`, and that is WRONG. `SubagentDetailHost` above is
-              the sheet's ONLY render site and it lives in the else-branch, so the
-              `"board"` arm unmounts the sheet exactly as Settings does. The prop's
-              meaning is "the SHEET is mounted", which for `"board"` is FALSE: passing
-              `view !== "settings"` would report a sheet that is not painted, and the
-              overlay would slide 480px left and cap its width for a phantom sheet —
-              reintroducing on a new view the exact defect the prop was introduced to
-              stop. Measured, not reasoned: with `view !== "settings"` the rendered
-              panel carries `right-[480px]` over the board, and
-              `App.test.tsx`'s "the gate panel does NOT dodge a sheet the board view
-              unmounted" case goes red on it.
-
-              THE `"workflows"` ARM SITS ON THE SAME SIDE, and `=== "workspace"` is what
-              keeps it there for free. The new arm is a fourth one that renders neither
-              `ChatStream` nor `SubagentDetailHost`, so any spelling of this prop that
-              reads as "not Settings" would be wrong for the canvas exactly as it is
-              wrong for the board — the equality form needs no edit when a fifth view
-              arrives, which is the property worth keeping. */}
-          <SubagentModals
-            sheetMounted={mode === "spaces" && view === "workspace" && !onboardingOpen}
-          />
-          {/* The Open Space dialog — the ONE render site in the app (the
-              sidebar's copy is gone, and the tab strip never had one). A SIBLING
-              of the whole settings ternary for exactly the reason
-              `SubagentModals` above states: the else-branch renders NOTHING
-              while Settings is open, so a dialog mounted in there would be
-              raiseable-but-invisible on that page — the flag flips and nothing
-              paints. (That is why the root mount survives spec D2 hoisting the
-              sidebar out of the ternary: the rule was never about the sidebar's
-              width, it is about the dialog not belonging to any view.) A `fixed`
-              Radix modal, so its position in this flex row does not affect
-              layout. */}
-          {newSpaceDialogOpen && (
-            <NewSpaceDialog onClose={() => setNewSpaceDialogOpen(false)} />
-          )}
+            {/* The Open Space dialog — the ONE render site in the app (the
+                sidebar's copy is gone, and the tab strip never had one). A SIBLING
+                of the whole settings ternary for exactly the reason
+                `SubagentModals` above states: the else-branch renders NOTHING
+                while Settings is open, so a dialog mounted in there would be
+                raiseable-but-invisible on that page — the flag flips and nothing
+                paints. (That is why the root mount survives spec D2 hoisting the
+                sidebar out of the ternary: the rule was never about the sidebar's
+                width, it is about the dialog not belonging to any view.) A `fixed`
+                Radix modal, so its position in this flex row does not affect
+                layout. */}
+            {newSpaceDialogOpen && (
+              <NewSpaceDialog onClose={() => setNewSpaceDialogOpen(false)} />
+            )}
           </SpaceCwdProvider>
-          </SessionContextDirectoryContext.Provider>
-        </div>
+        </SessionContextDirectoryContext.Provider>
+      </div>
     </div>
   );
 }
