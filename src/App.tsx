@@ -7,7 +7,6 @@ import {
   listenSessionClosed,
   listenSessionStalled,
   listenSessionTitled,
-  listenSessionExecutionDirectory,
   listenSessionUpdate,
   listenSubagentClosed,
   listenSubagentSessionStarted,
@@ -84,66 +83,18 @@ import NewSpaceDialog from "./components/NewSpaceDialog";
 import NewSessionErrorBanner from "./components/NewSessionErrorBanner";
 import BootErrorBanner from "./components/BootErrorBanner";
 import { useActiveSpaceCwd } from "./hooks/useActiveSpaceCwd";
-import {
-  acceptExecutionDirectory,
-  ExecutionDirectoryContext,
-  type AcceptedExecutionDirectories,
-} from "./store/executionDirectory";
-import {
-  evictedSubagentIds,
-  removeAcceptedExecutionDirectories,
-  retireAcceptedExecutionDirectories,
-  subscribeAcceptedExecutionDirectoryRetirement,
-} from "./store/executionDirectoryCleanup";
-import EnterWorktreeDialog from "./components/EnterWorktreeDialog";
-// WorktreeSidePaneAction is intentionally NOT imported here — the Enter-worktree
-// sidebar action is HIDDEN from the App for now (backlog #144 owns permanent
-// removal; its files and the backend commands remain). EnterWorktreeDialog stays
-// wired: the dialog implementation is retained, only the button that opens it is
-// hidden.
 import { SessionContextDirectoryContext } from "./store/sessionContextDirectory";
 import { useSessionContextDirectories } from "./hooks/useSessionContextDirectories";
 import { useSessionSavedListener } from "./hooks/useSessionSavedListener";
-import { getSessionExecutionDirectory } from "./lib/tauri";
 import { useSessionTitleRecovery } from "./hooks/useSessionTitleRecovery";
 import { useWindowMaximized } from "./hooks/useWindowMaximized";
 import type { AppView } from "./lib/appView";
 import { viewAfterSettings, viewForTarget } from "./store/targetNavigation";
 
 function App() {
-  const [acceptedExecutionDirectories, setAcceptedExecutionDirectories] =
-    useState<AcceptedExecutionDirectories>({});
   // Session context directories (metadata-only Git/Sidebar context), including
   // the event/pull race guard and the Scratchpad's separately attached session.
   const sessionContextDirectories = useSessionContextDirectories();
-  // Retained dialog state (the EnterWorktreeDialog wiring is kept; only the
-  // WorktreeSidePaneAction button that opens it is hidden — backlog #144).
-  const [worktreeSessionId, setWorktreeSessionId] = useState<string | null>(null);
-  const activeSessionId = useSessions((s) => s.activeSessionId);
-  const acceptedSessionIds = useRef(new Set<string>());
-
-  useEffect(() => {
-    return subscribeAcceptedExecutionDirectoryRetirement((sessionIds) => {
-      for (const sessionId of sessionIds) acceptedSessionIds.current.delete(sessionId);
-      setAcceptedExecutionDirectories((current) =>
-        removeAcceptedExecutionDirectories(current, sessionIds),
-      );
-      setWorktreeSessionId((current) =>
-        current && sessionIds.includes(current) ? null : current,
-      );
-    });
-  }, []);
-
-  useEffect(() => {
-    let previous = useSubagents.getState().entries;
-    return useSubagents.subscribe((state) => {
-      const evicted = evictedSubagentIds(previous, state.entries);
-      previous = state.entries;
-      if (evicted.length > 0) {
-        retireAcceptedExecutionDirectories(evicted);
-      }
-    });
-  }, []);
 
   // The remote target's SSE stream dropped (`remote-target-disconnected`, Task
   // 5): the notice the listener effect above records, rendered as a banner at
@@ -268,14 +219,6 @@ function App() {
               });
             }
           });
-      }),
-    );
-    unlistenPromises.push(
-      listenSessionExecutionDirectory((payload) => {
-        acceptedSessionIds.current.add(payload.sessionId);
-        setAcceptedExecutionDirectories((current) =>
-          acceptExecutionDirectory(current, payload),
-        );
       }),
     );
     unlistenPromises.push(
@@ -652,9 +595,6 @@ function App() {
   useEffect(() => {
     if (switchNonce !== previousSwitchNonce.current) {
       previousSwitchNonce.current = switchNonce;
-      acceptedSessionIds.current.clear();
-      setAcceptedExecutionDirectories({});
-      setWorktreeSessionId(null);
       setRemoteDropNotice((notice) =>
         notice !== null && notice.switchNonce < switchNonce ? null : notice,
       );
@@ -664,29 +604,6 @@ function App() {
       setView((current) => viewForTarget(current, isRemoteTarget));
     }
   }, [switchNonce]);
-  useEffect(() => {
-    if (!activeSessionId || acceptedSessionIds.current.has(activeSessionId)) return;
-    const generation = currentTargetGeneration();
-    let cancelled = false;
-    void getSessionExecutionDirectory(activeSessionId)
-      .then((result) => {
-        if (
-          !cancelled &&
-          generation === currentTargetGeneration() &&
-          result &&
-          !acceptedSessionIds.current.has(activeSessionId)
-        ) {
-          acceptedSessionIds.current.add(activeSessionId);
-          setAcceptedExecutionDirectories((current) =>
-            acceptExecutionDirectory(current, result),
-          );
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [activeSessionId, switchNonce]);
   const mode = useAppMode((s) => s.mode);
   const setMode = useAppMode((s) => s.setMode);
   const applyLaunchMode = useAppMode((s) => s.applyLaunchMode);
@@ -1085,8 +1002,7 @@ function App() {
             paths, and shadowing it is the fix. This provider stays outside the
             ternary for the subagent reasons above; the override belongs to the
             surface that knows its own folder. */}
-        <ExecutionDirectoryContext.Provider value={acceptedExecutionDirectories}>
-          <SessionContextDirectoryContext.Provider value={sessionContextDirectories}>
+        <SessionContextDirectoryContext.Provider value={sessionContextDirectories}>
           <SpaceCwdProvider cwd={spaceCwd}>
           {onboardingOpen ? (
             <OnboardingFlow onFinish={() => setView("workspace")} />
@@ -1250,14 +1166,6 @@ function App() {
                 {!hasSelectedSubagent && <ChatStream />}
                 <SubagentDetailHost />
               </div>
-              {/* WorktreeSidePaneAction is HIDDEN here for now (backlog #144 owns
-                  permanent removal; its files and the backend commands are
-                  retained). EnterWorktreeDialog stays wired below — only the
-                  button that opens it is hidden. The native host tools
-                  `create_session_worktree` / `list_session_worktrees` /
-                  `change_session_directory` are the replacement surface — they
-                  manage Git context metadata without coupling worktree creation
-                  to execution-directory relocation. */}
               <SidePane />
             </>
           )}
@@ -1314,26 +1222,9 @@ function App() {
           {newSpaceDialogOpen && (
             <NewSpaceDialog onClose={() => setNewSpaceDialogOpen(false)} />
           )}
-          {/* EnterWorktreeDialog stays wired (backlog #144 hides only the sidebar
-              button, not the dialog implementation). It cannot be opened from the
-              side pane while WorktreeSidePaneAction is hidden, but the wiring and
-              state are retained. */}
-          {worktreeSessionId && (
-            <EnterWorktreeDialog
-              sessionId={worktreeSessionId}
-              onAccepted={(result) => {
-                acceptedSessionIds.current.add(result.sessionId);
-                setAcceptedExecutionDirectories((current) =>
-                  acceptExecutionDirectory(current, result),
-                );
-              }}
-              onClose={() => setWorktreeSessionId(null)}
-            />
-          )}
           </SpaceCwdProvider>
           </SessionContextDirectoryContext.Provider>
-        </ExecutionDirectoryContext.Provider>
-      </div>
+        </div>
     </div>
   );
 }

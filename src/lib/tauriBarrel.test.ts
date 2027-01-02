@@ -441,11 +441,8 @@ const TAURI_PUBLIC_API = [
   "GitDiffStat",
   "GitSummary",
   "SessionReceivedPayload",
-  "SessionExecutionDirectoryResult",
-  "SessionExecutionDirectoryPayload",
   "SessionContextDirectoryPayload",
   "SessionSavedPayload",
-  "SessionWorktreeResult",
   "SessionHandoffMode",
   "WorkflowEndpointKind",
   "WorkflowActionKind",
@@ -575,7 +572,6 @@ const TAURI_PUBLIC_API = [
   "listenSessionReceived",
   "listenSessionStalled",
   "listenSessionTitled",
-  "listenSessionExecutionDirectory",
   "listenSessionContextDirectory",
   "listenSessionSaved",
   "listenSessionUpdate",
@@ -680,9 +676,6 @@ const TAURI_PUBLIC_API = [
   "getGitSummary",
   "getSessionGitSummary",
   "getSessionContextDirectory",
-  "changeSessionExecutionDirectory",
-  "getSessionExecutionDirectory",
-  "createSessionWorktree",
   "getWorkflowGraph",
   "upsertWorkflowEdge",
   "updateWorkflowEdge",
@@ -1019,7 +1012,6 @@ const TAURI_RUNTIME_API = [
   "listenSessionReceived",
   "listenSessionStalled",
   "listenSessionTitled",
-  "listenSessionExecutionDirectory",
   "listenSessionContextDirectory",
   "listenSessionSaved",
   "listenSessionUpdate",
@@ -1069,9 +1061,6 @@ const TAURI_RUNTIME_API = [
   "getGitSummary",
   "getSessionGitSummary",
   "getSessionContextDirectory",
-  "changeSessionExecutionDirectory",
-  "getSessionExecutionDirectory",
-  "createSessionWorktree",
   "getWorkflowGraph",
   "upsertWorkflowEdge",
   "updateWorkflowEdge",
@@ -1956,12 +1945,27 @@ describe("the scanner actually reads the tree", () => {
     // And 125 -> 126 for `useReceivedSessionRecovery.test.ts`, which mocks the
     // barrel to drive the received-session recovery event.
     // ExternalHarnessesPanel exercises managed Codex setup through the barrel.
-    expect(mockers).toHaveLength(129);
+    // And 129 -> 125 for the removal of the Enter-worktree / execution-directory
+    // renderer flow: FOUR test files deleted, all of them mockers, all spreading
+    // `vi.importActual`:
+    //  - `src/components/EnterWorktreeDialog.test.tsx` (the Enter-worktree dialog's
+    //    own suite),
+    //  - `src/components/ChangeExecutionDirectoryDialog.test.tsx` (the generic
+    //    execution-directory dialog's own suite),
+    //  - `src/store/executionDirectoryCleanup.test.ts` (the accepted-directory
+    //    retirement store's own suite),
+    //  - `src/App.worktree.test.tsx` (the App-level hide pin for the temporary
+    //    `WorktreeSidePaneAction` hidden state).
+    // `WorktreeSidePaneAction.test.tsx` was NOT a mocker (it renders the button
+    // from props and touches no IPC), so its deletion costs nothing.
+    // The spread half moves 119 -> 115 and the one wholesale replacement is
+    // STILL `hooks/useWindowMaximized.test.ts`.
+    expect(mockers).toHaveLength(125);
     expect(
       mockers.filter((f) =>
         /vi\.importActual/.test(sweep.listed(f) ?? ""),
       ).length,
-    ).toBe(119);
+    ).toBe(115);
   });
 });
 

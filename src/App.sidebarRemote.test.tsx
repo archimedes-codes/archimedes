@@ -65,17 +65,10 @@ vi.mock("./lib/tauri", async () => {
     listenSessionClosed: ok(() => {}),
     listenSessionStalled: ok(() => {}),
     listenSessionTitled: ok(() => {}),
-    listenSessionExecutionDirectory: ok(() => {}),
     listenSessionContextDirectory: ok(() => {}),
     listenSessionSaved: ok(() => {}),
     getSessionContextDirectory: ok(null),
-    getSessionExecutionDirectory: ok(null),
     getSessionGitSummary: ok(null),
-    changeSessionExecutionDirectory: ok({
-      sessionId: "s1",
-      cwd: "/tmp/accepted",
-      outsideSpace: false,
-    }),
     listenPermissionRequest: ok(() => {}),
     listenInteractiveRequest: ok(() => {}),
     listenInteractiveRequestClose: ok(() => {}),
@@ -165,8 +158,6 @@ vi.mock("./components/SubagentModals", () => ({ SubagentModals: () => null }));
 vi.mock("./components/chat/ChatSidebar", () => ({ default: () => null }));
 vi.mock("./components/chat/ChatWorkspace", () => ({ default: () => null }));
 vi.mock("./components/NewSpaceDialog", () => ({ default: () => null }));
-vi.mock("./components/EnterWorktreeDialog", () => ({ default: () => null }));
-vi.mock("./components/WorktreeSidePaneAction", () => ({ default: () => null }));
 vi.mock("./components/SpaceTabs", () => ({
   default: () => <div data-testid="space-tabs" />,
 }));

@@ -22,7 +22,6 @@ import type {
   PermissionRequestPayload,
   SessionClosedPayload,
   SessionTitledPayload,
-  SessionExecutionDirectoryPayload,
   SessionContextDirectoryPayload,
   SessionSavedPayload,
   SessionUpdatePayload,
@@ -108,20 +107,10 @@ export function listenSessionTitled(
 }
 
 
-export function listenSessionExecutionDirectory(
-  callback: (payload: SessionExecutionDirectoryPayload) => void,
-): Promise<UnlistenFn> {
-  return listen<SessionExecutionDirectoryPayload>(
-    IPC_EVENTS.sessionExecutionDirectory,
-    (event) => callback(event.payload),
-  );
-}
-
-
 /**
- * The session CONTEXT directory (metadata-only Git/Sidebar context). Distinct
- * from `listenSessionExecutionDirectory`: this event NEVER changes the shell
- * execution directory. The PULL form is `getSessionContextDirectory`.
+ * The session CONTEXT directory (metadata-only Git/Sidebar context). This event
+ * NEVER changes the shell execution directory. The PULL form is
+ * `getSessionContextDirectory`.
  */
 export function listenSessionContextDirectory(
   callback: (payload: SessionContextDirectoryPayload) => void,
