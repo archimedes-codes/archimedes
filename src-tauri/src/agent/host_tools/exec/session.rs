@@ -84,7 +84,7 @@ use super::{opt_str, spawn_host_call, to_details};
 /// error, because the caller cannot retry its way to a row that does not exist and a
 /// failed tool result invites exactly that. Task 4's turn-start clear is the other half
 /// of the flag's life; neither this verb nor that one decides liveness.
-pub(super) async fn mark_done(
+pub(super) async fn mark_session_done(
     db: &Arc<Db>,
     origin: Option<&str>,
     is_subagent: bool,
@@ -92,7 +92,7 @@ pub(super) async fn mark_done(
 ) -> Result<ToolResult, HostToolError> {
     if is_subagent {
         return Err(HostToolError::Invalid {
-            message: "mark_done is not available to a Subagent: a Subagent's completion \
+            message: "mark_session_done is not available to a Subagent: a Subagent's completion \
                       is not a card's fact. Finish in the Session that launched the work \
                       and mark that one done."
                 .to_string(),
@@ -100,7 +100,7 @@ pub(super) async fn mark_done(
     }
     let Some(session_id) = origin else {
         return Err(HostToolError::Invalid {
-            message: "mark_done needs the calling Session's id from the frame, and this \
+            message: "mark_session_done needs the calling Session's id from the frame, and this \
                       frame carried none — the delivery id is not a substitute for it. \
                       Nothing was written."
                 .to_string(),
@@ -137,40 +137,41 @@ pub(super) async fn mark_done(
     // The tuple is the shape `spawn_host_call` needs (one `Send + 'static` value); the
     // `BoardError` half converts through the `From` impl this helper is generic over,
     // which is exactly the reason that genericity exists.
-    let (claimed, advice) = spawn_host_call::<_, HostToolError, _>("mark_done", move || {
-        // THE CLAIM AND ITS EDGE NAME, in ONE write. `set_session_ready` updates both
-        // columns in one statement precisely because they are one fact — a claim, and
-        // the transition it claims — and a name persisted in a second statement could
-        // be left behind by a turn-start clear that lands between the two, or could
-        // survive a claim that was never written. This closure already holds the one
-        // lock the claim takes, so persisting here costs no second acquisition; the
-        // alternative (a separate verb) would put a lock between a claim and its name,
-        // which is the same window this closure exists to close.
-        //
-        // The settle door reads this column back inside `decide`, and that is the whole
-        // reason it is stored rather than passed: the settle has no name to report, so
-        // without a persisted name it resolves the head edge and the model's choice is
-        // silently discarded at the second door.
-        let claimed =
-            Db::set_session_ready(&db, &origin_session_id, Some(true), outcome.as_deref())?;
-        // `None` for the cost delta, always, on this door. The turn is still running
-        // and `sessions.cost_usd` is a RUNNING TOTAL, so the delta for THIS turn does not
-        // exist yet — the frontend computes it from a before-turn snapshot at settle.
-        // `None` is NOT "skip the ceiling": it means the fold adds nothing and the
-        // comparison still runs against whatever earlier settles banked on the open run,
-        // so a chain that has already blown its ceiling stops here rather than launching
-        // one more link. The settle fallback is where a real figure arrives.
-        //
-        // `outcome` is passed explicitly AND read back from the row a moment later, and
-        // the two are the same value by construction — the statement above just wrote
-        // it. Passing it keeps this door honest about what the model typed even if the
-        // row write matched nothing (`claimed == false`), and `decide` prefers a name it
-        // was handed over one it read.
-        let advice =
-            db.workflow_advance_advice_for_claim(&advice_session_id, outcome.as_deref())?;
-        Ok((claimed, advice))
-    })
-    .await?;
+    let (claimed, advice) =
+        spawn_host_call::<_, HostToolError, _>("mark_session_done", move || {
+            // THE CLAIM AND ITS EDGE NAME, in ONE write. `set_session_ready` updates both
+            // columns in one statement precisely because they are one fact — a claim, and
+            // the transition it claims — and a name persisted in a second statement could
+            // be left behind by a turn-start clear that lands between the two, or could
+            // survive a claim that was never written. This closure already holds the one
+            // lock the claim takes, so persisting here costs no second acquisition; the
+            // alternative (a separate verb) would put a lock between a claim and its name,
+            // which is the same window this closure exists to close.
+            //
+            // The settle door reads this column back inside `decide`, and that is the whole
+            // reason it is stored rather than passed: the settle has no name to report, so
+            // without a persisted name it resolves the head edge and the model's choice is
+            // silently discarded at the second door.
+            let claimed =
+                Db::set_session_ready(&db, &origin_session_id, Some(true), outcome.as_deref())?;
+            // `None` for the cost delta, always, on this door. The turn is still running
+            // and `sessions.cost_usd` is a RUNNING TOTAL, so the delta for THIS turn does not
+            // exist yet — the frontend computes it from a before-turn snapshot at settle.
+            // `None` is NOT "skip the ceiling": it means the fold adds nothing and the
+            // comparison still runs against whatever earlier settles banked on the open run,
+            // so a chain that has already blown its ceiling stops here rather than launching
+            // one more link. The settle fallback is where a real figure arrives.
+            //
+            // `outcome` is passed explicitly AND read back from the row a moment later, and
+            // the two are the same value by construction — the statement above just wrote
+            // it. Passing it keeps this door honest about what the model typed even if the
+            // row write matched nothing (`claimed == false`), and `decide` prefers a name it
+            // was handed over one it read.
+            let advice =
+                db.workflow_advance_advice_for_claim(&advice_session_id, outcome.as_deref())?;
+            Ok((claimed, advice))
+        })
+        .await?;
 
     Ok(ToolResult::ok_text(
         sentence_for(&session_id, claimed, named_outcome.as_deref(), &advice),
@@ -205,7 +206,7 @@ fn sentence_for(
     // remove — and an advance decided for a phantom Session would be its twin.
     if !claimed {
         return format!(
-            "mark_done wrote nothing: this frame's origin session id `{session_id}` \
+            "mark_session_done wrote nothing: this frame's origin session id `{session_id}` \
              matches no Session row, so nothing was flagged and nothing advanced"
         );
     }
@@ -571,7 +572,7 @@ mod tests {
             (
                 "the row that is not there",
                 sentence_for("sess-gone", false, None, &refused("advanced")),
-                "mark_done wrote nothing: this frame's origin session id `sess-gone` \
+                "mark_session_done wrote nothing: this frame's origin session id `sess-gone` \
                  matches no Session row, so nothing was flagged and nothing advanced"
                     .to_string(),
             ),

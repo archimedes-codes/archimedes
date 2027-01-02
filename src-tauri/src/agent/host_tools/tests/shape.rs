@@ -241,11 +241,11 @@ async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
         db.set_session_ready(id, Some(true), None).expect("claim");
         ((), id)
     };
-    let advised = run(&db, Some(session_id), false, "mark_done", json!({}))
+    let advised = run(&db, Some(session_id), false, "mark_session_done", json!({}))
         .await
-        .expect("mark_done");
+        .expect("mark_session_done");
     assert_eq!(
-        keys_of(&details_of(&advised, "mark_done")["advanceAdvice"]),
+        keys_of(&details_of(&advised, "mark_session_done")["advanceAdvice"]),
         expected(&[
             "advance",
             "stop",
@@ -274,7 +274,7 @@ async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
     // the Archive, and that is `mapping.rs`'s pin — it needs a graph edge pointing at
     // the Archive, which the default board has none of.
     assert_eq!(
-        details_of(&advised, "mark_done")["advanceAdvice"]["startsNothing"],
+        details_of(&advised, "mark_session_done")["advanceAdvice"]["startsNothing"],
         false,
         "`backlog → research` is an ordinary column and an ordinary column starts a \
          Session — a `true` here would mean the chain refuses to launch on every board \
@@ -284,7 +284,7 @@ async fn every_details_payload_key_set_matches_the_frozen_frontend_fixtures() {
     // mirror declares — a ninth key on the advice is caught above, a drift inside the
     // row is caught here, and Task 4 reads `slug`/`label`/`onEnterSkill`/`promptPrefix`
     // off it, so a rename in either direction is a silent `undefined` without this.
-    let dest = &details_of(&advised, "mark_done")["advanceAdvice"]["destination"];
+    let dest = &details_of(&advised, "mark_session_done")["advanceAdvice"]["destination"];
     assert_eq!(
         keys_of(dest),
         expected(&[

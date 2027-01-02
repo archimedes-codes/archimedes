@@ -395,7 +395,7 @@ async fn a_models_forward_move_is_refused_with_the_sentence_that_teaches_mark_do
     .expect_err("a forward move on the default board refuses (D7 + D15)");
 
     assert!(
-        err.contains("mark_done"),
+        err.contains("mark_session_done"),
         "the refusal names the verb that does the move — a model told only what it \
          CANNOT do tries again; got {err}"
     );
@@ -707,7 +707,7 @@ async fn a_board_call_whose_blocking_task_died_still_says_failed_and_not_timed_o
 // there would be GREEN AND PROVE NOTHING — it could not tell a working verb from an
 // absent arm.
 //
-// Non-vacuity, the mutation this family exists to catch: DELETE the `"mark_done"` arm
+// Non-vacuity, the mutation this family exists to catch: DELETE the `"mark_session_done"` arm
 // from `exec::exec` and every case below reddens — the four that expect an answer
 // because the dispatch's loud unknown-name refusal arrives instead of the write, and
 // the two refusals because the sentence stops naming a Subagent / an origin id. Swap
@@ -769,9 +769,15 @@ async fn mark_done_marks_the_frames_own_session_and_the_board_sees_the_claim() {
         "a fresh card is NOT claiming anything — the assertion below discriminates"
     );
 
-    let result = run(&db, Some("sess-caller"), false, "mark_done", json!({}))
-        .await
-        .expect("a main Session's own `mark_done` is a legal call");
+    let result = run(
+        &db,
+        Some("sess-caller"),
+        false,
+        "mark_session_done",
+        json!({}),
+    )
+    .await
+    .expect("a main Session's own `mark_done` is a legal call");
 
     assert!(!result.is_error, "the claim succeeds — it is not a refusal");
     assert!(
@@ -833,9 +839,15 @@ async fn mark_done_in_an_auto_column_answers_a_destination_and_names_it_in_the_t
     db.set_stage_auto("/host-tools/verbs", "backlog", true)
         .expect("flag the launched column auto");
 
-    let result = run(&db, Some("sess-auto"), false, "mark_done", json!({}))
-        .await
-        .expect("the claim is legal");
+    let result = run(
+        &db,
+        Some("sess-auto"),
+        false,
+        "mark_session_done",
+        json!({}),
+    )
+    .await
+    .expect("the claim is legal");
 
     let advice = result.details.as_ref().expect("details")["advanceAdvice"].clone();
     assert_eq!(advice["advance"], true, "auto on + a claim = advance");
@@ -880,9 +892,15 @@ async fn mark_done_in_a_non_auto_column_leaves_the_card_and_keeps_the_bell_lit()
     let (_dir, db, task_id) = card_with_session("ht-verb-mark-done-bell-", "sess-bell").await;
     // No `set_stage_auto` — a seeded column is NOT auto, and that is the case.
 
-    let result = run(&db, Some("sess-bell"), false, "mark_done", json!({}))
-        .await
-        .expect("a non-auto claim is still a legal claim");
+    let result = run(
+        &db,
+        Some("sess-bell"),
+        false,
+        "mark_session_done",
+        json!({}),
+    )
+    .await
+    .expect("a non-auto claim is still a legal claim");
 
     assert!(
         board_ready(&db, &task_id),
@@ -929,17 +947,29 @@ async fn mark_done_quotes_the_spaces_own_bound_and_not_a_literal() {
         .expect("auto");
 
     // The first claim advances and spends the one permitted step.
-    run(&db, Some("sess-bound"), false, "mark_done", json!({}))
-        .await
-        .expect("the first claim");
+    run(
+        &db,
+        Some("sess-bound"),
+        false,
+        "mark_session_done",
+        json!({}),
+    )
+    .await
+    .expect("the first claim");
 
     // A second Session on the same card, claimed against the spent bound.
     record_session(&db, "sess-bound-2");
     db.link_session(&task_id, "sess-bound-2", Some("backlog"))
         .expect("link the second Session");
-    let second = run(&db, Some("sess-bound-2"), false, "mark_done", json!({}))
-        .await
-        .expect("the second claim is legal, it just refuses to advance");
+    let second = run(
+        &db,
+        Some("sess-bound-2"),
+        false,
+        "mark_session_done",
+        json!({}),
+    )
+    .await
+    .expect("the second claim is legal, it just refuses to advance");
 
     let advice = &second.details.as_ref().expect("details")["advanceAdvice"];
     assert_eq!(advice["reason"], "max_steps", "got {advice}");
@@ -979,7 +1009,7 @@ async fn mark_done_accepts_an_outcome_and_still_refuses_every_id_in_params() {
         &db,
         Some("sess-p1"),
         false,
-        "mark_done",
+        "mark_session_done",
         json!({
             "outcome": "done",
             "session_id": "sess-victim",
@@ -1023,7 +1053,7 @@ async fn mark_done_refuses_a_wrong_typed_outcome_naming_the_key() {
         &db,
         Some("sess-bt"),
         false,
-        "mark_done",
+        "mark_session_done",
         json!({ "outcome": 42 }),
     )
     .await
@@ -1038,12 +1068,24 @@ async fn mark_done_refuses_a_wrong_typed_outcome_naming_the_key() {
 async fn mark_done_twice_is_the_same_claim_and_still_succeeds() {
     let (_dir, db, task_id) = card_with_session("ht-verb-mark-done-twice-", "sess-caller").await;
 
-    run(&db, Some("sess-caller"), false, "mark_done", json!({}))
-        .await
-        .expect("the first claim");
-    let second = run(&db, Some("sess-caller"), false, "mark_done", json!({}))
-        .await
-        .expect("a model that calls it twice is not punished for it");
+    run(
+        &db,
+        Some("sess-caller"),
+        false,
+        "mark_session_done",
+        json!({}),
+    )
+    .await
+    .expect("the first claim");
+    let second = run(
+        &db,
+        Some("sess-caller"),
+        false,
+        "mark_session_done",
+        json!({}),
+    )
+    .await
+    .expect("a model that calls it twice is not punished for it");
 
     assert!(
         !second.is_error,
@@ -1062,7 +1104,7 @@ async fn mark_done_refuses_a_subagent_by_name_and_writes_nothing() {
     // mark that landed.
     let (_dir, db, task_id) = card_with_session("ht-verb-mark-done-child-", "sess-parent").await;
 
-    let err = run(&db, Some("s-child"), true, "mark_done", json!({}))
+    let err = run(&db, Some("s-child"), true, "mark_session_done", json!({}))
         .await
         .expect_err("a Subagent's `mark_done` is a REFUSAL, never a no-op");
 
@@ -1090,7 +1132,7 @@ async fn mark_done_refuses_a_frame_with_no_origin_and_never_borrows_the_delivery
     // happened to re-key the frame to.
     let (_dir, db, task_id) = card_with_session("ht-verb-mark-done-noorigin-", "sess-caller").await;
 
-    let err = run(&db, None, false, "mark_done", json!({}))
+    let err = run(&db, None, false, "mark_session_done", json!({}))
         .await
         .expect_err("no origin id is a REFUSAL, never a default");
 
@@ -1123,7 +1165,7 @@ async fn mark_done_ignores_a_session_id_the_model_put_in_params() {
         &db,
         Some("sess-caller"),
         false,
-        "mark_done",
+        "mark_session_done",
         json!({ "session_id": "sess-victim", "task_id": other_card.id }),
     )
     .await
@@ -1151,7 +1193,7 @@ async fn list_tools_advertises_mark_done_to_settings() {
         .await
         .expect("the composed tool list builds");
     assert!(
-        names.iter().any(|n| n == "mark_done"),
+        names.iter().any(|n| n == "mark_session_done"),
         "`mark_done` must be in the Settings list or the user cannot disable it — \
          got {names:?}"
     );

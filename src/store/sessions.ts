@@ -78,7 +78,7 @@ export { INITIAL_HISTORY_PAGE, OLDER_HISTORY_PAGE };
 // `lib/tauri`'s `AcpSessionUpdate` / `SessionConfigOption` is GONE: import
 // those from their own modules. (The store's own test file was the one
 // remaining importer and now imports them at source.)
-export type { DiffRef, Message, ToolCallUiStatus } from "../lib/sessionTypes";
+export type { DiffRef, Message, StreamingToolArgs, ToolCallUiStatus } from "../lib/sessionTypes";
 
 /**
  * Free a Subagent session's transcript from the store — delete it outright

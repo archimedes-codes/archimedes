@@ -183,7 +183,7 @@ export const BOARD_WRITE_TOOLS: readonly string[] = [
   "move_task",
   "write_artifact",
   "tag_task",
-  "mark_done",
+  "mark_session_done",
 ];
 
 /** The ceiling on parked-but-not-yet-settled calls. A terminal frame that never

@@ -495,6 +495,7 @@ export default memo(
                 rawInput={message.rawInput}
                 rawOutput={message.rawOutput}
                 isStreaming={isStreaming}
+                streamingArgs={message.streamingArgs}
               />
             ) : message.title === "subagent" ? (
               <SubagentDelegatingCard
@@ -512,6 +513,7 @@ export default memo(
                 diff={message.diff}
                 rawInput={message.rawInput}
                 rawOutput={message.rawOutput}
+                streamingArgs={message.streamingArgs}
               />
             )}
           </div>

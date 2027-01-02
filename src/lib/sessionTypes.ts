@@ -22,6 +22,14 @@ import type { ImageRef } from "./chatAttachments";
 /** A **Tool Call**'s status as the UI knows it (the ACP status, mapped). */
 export type ToolCallUiStatus = "pending" | "completed" | "failed";
 
+/** Ephemeral live progress while the model is still streaming a tool call's JSON arguments. */
+export interface StreamingToolArgs {
+  bytes: number;
+  lines?: number;
+  addedLines?: number;
+  removedLines?: number;
+}
+
 /** One file **Diff** attached to a **Tool Call**. */
 export interface DiffRef {
   /** Other files changed by the same ACP tool call. */
@@ -45,6 +53,8 @@ export type Message =
       rawInput?: unknown;
       /** The ACP rawOutput (the tool's result — the RPC AgentToolResult, live-partial while running). */
       rawOutput?: unknown;
+      /** Present only while the model is still streaming partial arguments for this call. */
+      streamingArgs?: StreamingToolArgs;
       /**
        * The call's START instant, unix ms — the engine's `tool_started_at`. Additive and
        * OPTIONAL: `at` keeps its meaning untouched, and no count of its readers is quoted

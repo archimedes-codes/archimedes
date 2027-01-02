@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { createHighlighter, type Highlighter } from "shiki";
 import { CheckIcon, CopyIcon } from "lucide-react";
-import type { ToolCallUiStatus } from "../store/sessions";
+import type { StreamingToolArgs, ToolCallUiStatus } from "../store/sessions";
+import { streamingProgressLabel } from "../lib/streamingToolProgress";
 import { useSettings } from "../store/settings";
 import { modeOf } from "../lib/theme";
 import {
@@ -336,12 +337,14 @@ export default function CodemodeCard({
   rawInput,
   rawOutput,
   isStreaming = false,
+  streamingArgs,
 }: {
   title: string;
   status: ToolCallUiStatus;
   rawInput?: unknown;
   rawOutput?: unknown;
   isStreaming?: boolean;
+  streamingArgs?: StreamingToolArgs;
 }) {
   // Collapsed by default, like every other tool card — the nested-call body is
   // one click away, and a streaming call must not auto-open into a wall of
@@ -449,6 +452,11 @@ export default function CodemodeCard({
       </span>
     ) : undefined;
 
+  const streamingLabel =
+    visibleChips.length === 0
+      ? streamingProgressLabel(title, rawInput, streamingArgs)
+      : undefined;
+
   return (
     <div className="flex w-full flex-col">
       <ToolCallCardHeader
@@ -464,6 +472,7 @@ export default function CodemodeCard({
         isShell={false}
         command={undefined}
         headerChips={headerChips}
+        streamingLabel={streamingLabel}
       />
       {open && (
         <>
@@ -479,7 +488,7 @@ export default function CodemodeCard({
                 />
               ))}
             </div>
-          ) : (
+          ) : streamingArgs && script !== "" ? null : (
             // A live codemode call that has produced no rows yet shows a quiet
             // placeholder rather than a blank panel (the "No subagents yet."
             // pattern one card over).

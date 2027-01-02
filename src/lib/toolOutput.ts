@@ -28,6 +28,12 @@ import {
   CircleCheckIcon,
   LayoutGridIcon,
   CodeXmlIcon,
+  TagIcon,
+  BrainIcon,
+  FolderOpenIcon,
+  GitBranchIcon,
+  HistoryIcon,
+  SaveIcon,
 } from "lucide-react";
 
 /** Truncate to `max` chars, appending an ellipsis when cut. */
@@ -149,10 +155,32 @@ export function summarizeToolCall(title: string, rawInput: unknown): string | un
     case "list_skills":
     case "list_agents":
     case "list_board":
+    case "list_session_worktrees":
+    case "save_session":
     case "codemode":
-      // Bare catalog calls and codemode (whose header renders nested-call chips)
+      // Bare catalog/action calls and codemode (whose header renders nested-call chips)
       // should never fall through to a raw JSON dump of their input.
       return undefined;
+    case "tag_task": {
+      const tags = str("tags");
+      return tags ? truncate(tags, SUMMARY_BUDGET) : undefined;
+    }
+    case "remember": {
+      const fact = str("fact");
+      return fact ? truncate(fact, 60) : undefined;
+    }
+    case "change_session_directory": {
+      const cwd = str("cwd");
+      return cwd ? truncate(cwd, SUMMARY_BUDGET) : undefined;
+    }
+    case "create_session_worktree": {
+      const branch = str("branch") ?? str("name");
+      return branch ? truncate(branch, SUMMARY_BUDGET) : undefined;
+    }
+    case "get_session_history": {
+      const sessionId = str("session_id");
+      return sessionId ? truncate(sessionId, 40) : undefined;
+    }
     case "create_task":
     case "edit_task": {
       const taskTitle = str("title");
@@ -167,6 +195,7 @@ export function summarizeToolCall(title: string, rawInput: unknown): string | un
     case "get_artifact":
     case "write_artifact":
       return str("key") === undefined ? undefined : truncate(str("key") as string, SUMMARY_BUDGET);
+    case "mark_session_done":
     case "mark_done":
       return str("outcome") === undefined
         ? undefined
@@ -654,7 +683,7 @@ const VERBS: Record<string, { completed: string; running: string }> = {
   fetch_content: { completed: "Fetched", running: "Fetching" },
   get_search_content: { completed: "Read", running: "Reading" },
   ask: { completed: "Asked", running: "Asking" },
-  manage_todo_list: { completed: "Todos", running: "Updating todos" },
+  manage_todo_list: { completed: "Updated Todos", running: "Updating Todos" },
   // The external-harness (ACP) tools `canonicalTool.ts` re-titles onto a stable
   // handle, so an agy `invoke_subagent` / `manage_task` / `send_message` /
   // `manage_subagents` row reads like a housed verb instead of the raw
@@ -663,23 +692,31 @@ const VERBS: Record<string, { completed: string; running: string }> = {
   // entries here — the map re-titles them onto `manage_todo_list` and `ask`,
   // which are already housed above.
   invoke_subagent: { completed: "Delegated", running: "Delegating" },
-  manage_task: { completed: "Tasks", running: "Updating tasks" },
-  send_message: { completed: "Sent message", running: "Sending message" },
-  manage_subagents: { completed: "Subagents", running: "Managing subagents" },
-  list_skills: { completed: "Skills", running: "Listing skills" },
+  manage_task: { completed: "Updated Tasks", running: "Updating Tasks" },
+  send_message: { completed: "Sent Message", running: "Sending Message" },
+  manage_subagents: { completed: "Managed Subagents", running: "Managing Subagents" },
+  list_skills: { completed: "Listed Skills", running: "Listing Skills" },
   list_agents: { completed: "Listed Agents", running: "Listing Agents" },
-  read_skill: { completed: "Skill", running: "Loading skill" },
+  read_skill: { completed: "Loaded Skill", running: "Loading Skill" },
   create_task: { completed: "Created Task", running: "Creating Task" },
   edit_task: { completed: "Updated Task", running: "Updating Task" },
   get_task: { completed: "Read Task", running: "Reading Task" },
   move_task: { completed: "Moved Task", running: "Moving Task" },
+  tag_task: { completed: "Tagged Task", running: "Tagging Task" },
+  mark_session_done: { completed: "Marked Session Done", running: "Marking Session Done" },
   mark_done: { completed: "Marked Done", running: "Marking Done" },
   list_board: { completed: "Listed Board", running: "Listing Board" },
   get_artifact: { completed: "Read Artifact", running: "Reading Artifact" },
   write_artifact: { completed: "Wrote Artifact", running: "Writing Artifact" },
+  remember: { completed: "Remembered", running: "Remembering" },
+  change_session_directory: { completed: "Changed Directory", running: "Changing Directory" },
+  create_session_worktree: { completed: "Created Worktree", running: "Creating Worktree" },
+  list_session_worktrees: { completed: "Listed Worktrees", running: "Listing Worktrees" },
+  get_session_history: { completed: "Read History", running: "Reading History" },
+  save_session: { completed: "Saved Session", running: "Saving Session" },
   codemode: { completed: "Coded", running: "Coding" },
   subagent: { completed: "Delegated", running: "Delegating" },
-  mcp: { completed: "MCP", running: "MCP" },
+  mcp: { completed: "Called MCP", running: "Calling MCP" },
   // Not a dispatched tool — the harness names this card when it compacts the
   // context (issue #90). The verb pair matches the transcript's voice; the
   // trigger reason rides in the summary slot (see `summarizeToolCall`).
@@ -735,10 +772,18 @@ const TOOL_ICONS: Record<string, LucideIcon> = {
   edit_task: ClipboardPenIcon,
   get_task: ClipboardListIcon,
   move_task: ArrowRightLeftIcon,
+  tag_task: TagIcon,
+  mark_session_done: CircleCheckIcon,
   mark_done: CircleCheckIcon,
   list_board: LayoutGridIcon,
   get_artifact: FileTextIcon,
   write_artifact: FilePenIcon,
+  remember: BrainIcon,
+  change_session_directory: FolderOpenIcon,
+  create_session_worktree: GitBranchIcon,
+  list_session_worktrees: GitBranchIcon,
+  get_session_history: HistoryIcon,
+  save_session: SaveIcon,
   codemode: CodeXmlIcon,
   subagent: BotIcon,
   mcp: PlugIcon,

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { ChevronRightIcon, WrenchIcon, XCircleIcon } from "lucide-react";
 import type { ToolCallMessage, WorkStepMessage } from "../lib/toolGroups";
 import { basenameOfPath } from "../lib/paths";
-import { editChangeStat, fileSummaries, toolVerb } from "../lib/toolOutput";
+import { fileSummaries, toolVerb } from "../lib/toolOutput";
+import { streamingEditStat, streamingProgressLabel } from "../lib/streamingToolProgress";
 import { summarizeToolCallHeader } from "../lib/toolHeaderSummary";
 import DiffCount from "./DiffCount";
 import { QueuedSummaryContent } from "./QueuedSummaryContent";
@@ -27,7 +28,11 @@ function summarizeFileChanges(tools: ToolCallMessage[]): {
     for (const f of fileSummaries(m.title, m.rawInput)) {
       paths.add(f.path);
     }
-    const s = editChangeStat(m.title, m.rawInput);
+    const s =
+      streamingEditStat(m.title, m.rawInput, m.streamingArgs) ??
+      (m.title === "write" && m.streamingArgs?.lines
+        ? { added: m.streamingArgs.lines, removed: 0 }
+        : undefined);
     if (s) {
       added += s.added;
       removed += s.removed;
@@ -153,15 +158,28 @@ function summarizeLatestStep(msg: ToolCallMessage): {
   isMono: boolean;
 } {
   const verb = toolVerb(msg.title, msg.status) ?? msg.title;
+  const streamingLabel = streamingProgressLabel(
+    msg.title,
+    msg.rawInput,
+    msg.streamingArgs,
+  );
+  const withProgress = (base: string | undefined): string | undefined => {
+    if (!streamingLabel) return base;
+    return base ? `${base} · ${streamingLabel}` : streamingLabel;
+  };
   const files = fileSummaries(msg.title, msg.rawInput);
   if (files.length > 0) {
-    return { verb, detail: basenameOfPath(files[0].path), isMono: false };
+    return {
+      verb,
+      detail: withProgress(basenameOfPath(files[0].path)),
+      isMono: false,
+    };
   }
   const isShell = SHELL_TOOLS.has(msg.title);
   if (isShell && typeof msg.rawInput === "object" && msg.rawInput !== null) {
     const command = (msg.rawInput as Record<string, unknown>).command;
     if (typeof command === "string" && command !== "") {
-      return { verb, detail: command, isMono: true };
+      return { verb, detail: withProgress(command), isMono: true };
     }
   }
   const summary = summarizeToolCallHeader(
@@ -169,7 +187,7 @@ function summarizeLatestStep(msg: ToolCallMessage): {
     msg.rawInput,
     msg.rawOutput,
   );
-  return { verb, detail: summary, isMono: false };
+  return { verb, detail: withProgress(summary), isMono: false };
 }
 
 /**
@@ -282,7 +300,7 @@ export default function WorkingGroupCard({
         ? {
             key: `tool-step:${latest.id}`,
             ...summarizeLatestStep(latest),
-            refresh: `${latest.status}`,
+            refresh: `${latest.status}:${latest.streamingArgs?.lines ?? ""}:${latest.streamingArgs?.bytes ?? ""}`,
           }
         : {
             key: `thought-step:${latest.messageId}`,

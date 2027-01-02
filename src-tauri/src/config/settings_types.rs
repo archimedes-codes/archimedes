@@ -830,6 +830,70 @@ impl Settings {
     pub fn enabled_tools_gate(&self) -> Option<&[String]> {
         (!self.enabled_tools.is_empty()).then_some(&self.enabled_tools)
     }
+
+    /// Normalize legacy and hand-edited fields right after deserializing
+    /// `settings.json` in [`crate::config::load_settings`].
+    pub(crate) fn normalize_after_load(&mut self) {
+        // A hand-edited file may carry a blank level (the frontend never
+        // SAVES `""`): a blank level is "no level" — the same as `null`.
+        if self.default_thinking_level.as_deref() == Some("") {
+            self.default_thinking_level = None;
+        }
+        // The naming override follows the same rule but is deliberately
+        // WIDER: an ALL-WHITESPACE key is blank too, so a hand-typed
+        // value with a stray space is read as "no override" instead of a
+        // model id that misses the catalog.
+        if self
+            .session_naming_model
+            .as_deref()
+            .is_some_and(|model| model.trim().is_empty())
+        {
+            self.session_naming_model = None;
+        }
+        // (ADR 0066) Fold the retired `subagentModels` map (ADR 0023) into
+        // `agentOverrides` when `agentOverrides` is empty, then clear it.
+        if self.agent_overrides.is_empty() && !self.subagent_models.is_empty() {
+            self.agent_overrides = self
+                .subagent_models
+                .drain()
+                .map(|(name, model)| {
+                    (
+                        name,
+                        AgentOverrideFields {
+                            model: Some(model),
+                            thinking: None,
+                            tools: None,
+                        },
+                    )
+                })
+                .collect();
+        }
+        self.subagent_models.clear();
+        // Migrate renamed tool names (`mark_done` -> `mark_session_done`) in
+        // saved tool allowlists so upgrading users keep session completion.
+        migrate_renamed_tool_list(&mut self.enabled_tools);
+        for override_fields in self.agent_overrides.values_mut() {
+            if let Some(tools) = override_fields.tools.as_mut() {
+                migrate_renamed_tool_list(tools);
+            }
+        }
+    }
+}
+
+fn migrate_renamed_tool_list(tools: &mut Vec<String>) {
+    let mut has_new = tools.iter().any(|t| t == "mark_session_done");
+    let mut i = 0;
+    while i < tools.len() {
+        if tools[i] == "mark_done" {
+            if has_new {
+                tools.remove(i);
+                continue;
+            }
+            tools[i] = "mark_session_done".to_string();
+            has_new = true;
+        }
+        i += 1;
+    }
 }
 
 impl Default for Settings {

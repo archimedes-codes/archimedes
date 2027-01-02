@@ -367,7 +367,7 @@ mod tests {
             "codemode",
             "mcp",
             "ask",
-            "mark_done",
+            "mark_session_done",
             "manage_todo_list",
         ] {
             assert!(

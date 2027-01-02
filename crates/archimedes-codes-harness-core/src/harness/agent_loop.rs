@@ -633,7 +633,7 @@ impl CoreAgentLoop {
             if turn.is_cancelled() {
                 self.settle_cancelled(
                     std::mem::take(&mut state.turn_tool_results),
-                    &acc.tool_calls,
+                    &acc.all_announced_tool_calls(),
                 );
                 return;
             }
@@ -691,6 +691,7 @@ impl CoreAgentLoop {
             state.overflow_recovered = false;
 
             if tool_calls.is_empty() {
+                self.close_announced_tool_calls(&acc.uncompleted_streaming_calls(&tool_calls));
                 if let Some(msg) = settled_with_nothing_dispatched(
                     acc.finish,
                     acc.text.chars().count(),
@@ -850,15 +851,9 @@ impl CoreAgentLoop {
                             });
                         }
                         ProviderEvent::ToolCallDelta(d) => {
-                            acc.tool_call_deltas += 1;
-                            self.emit(RpcEvent::message_update {
-                                usage: acc.usage_value(),
-                                assistant_message_event: json!({
-                                    "type": "toolcall_delta",
-                                    "id": d.id,
-                                    "delta": d.arguments.unwrap_or_default(),
-                                }),
-                            });
+                            for ev in acc.record_tool_call_delta(d) {
+                                self.emit(ev);
+                            }
                         }
                         ProviderEvent::ToolCall(tc) => {
                             acc.tool_calls.push(tc.clone());
@@ -901,7 +896,7 @@ impl CoreAgentLoop {
             }
             MidStreamErrorAction::RecoverOverflow { retract_message } => {
                 state.overflow_recovered = true;
-                self.close_announced_tool_calls(&acc.tool_calls);
+                self.close_announced_tool_calls(&acc.all_announced_tool_calls());
                 if retract_message {
                     self.emit(RpcEvent::message_retracted);
                 }
@@ -913,7 +908,7 @@ impl CoreAgentLoop {
                 self.emit(RpcEvent::turn_failed);
                 self.settle_error(
                     std::mem::take(&mut state.turn_tool_results),
-                    &acc.tool_calls,
+                    &acc.all_announced_tool_calls(),
                 );
                 TurnFlow::Return
             }
@@ -933,7 +928,7 @@ impl CoreAgentLoop {
         for ev in plan.events {
             self.emit(ev);
         }
-        self.settle_error(tool_results, &acc.tool_calls);
+        self.settle_error(tool_results, &acc.all_announced_tool_calls());
         self.note_context();
         TurnFlow::Return
     }
@@ -956,13 +951,13 @@ impl CoreAgentLoop {
                     _ = turn.cancelled() => {
                         self.settle_cancelled(
                             std::mem::take(&mut state.turn_tool_results),
-                            &acc.tool_calls,
+                            &acc.all_announced_tool_calls(),
                         );
                         return TurnFlow::Return;
                     }
                     _ = tokio::time::sleep(delay) => {}
                 }
-                self.close_announced_tool_calls(&acc.tool_calls);
+                self.close_announced_tool_calls(&acc.all_announced_tool_calls());
                 if retract_message {
                     self.emit(RpcEvent::message_retracted);
                 }
@@ -975,7 +970,7 @@ impl CoreAgentLoop {
                 }
                 self.settle_error(
                     std::mem::take(&mut state.turn_tool_results),
-                    &acc.tool_calls,
+                    &acc.all_announced_tool_calls(),
                 );
                 TurnFlow::Return
             }

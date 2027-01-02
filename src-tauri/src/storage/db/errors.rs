@@ -154,8 +154,8 @@ pub enum BoardError {
 
     /// D7's forward gate for a model's `move_task`.
     #[error(
-        "cannot move {task_id} forward from {from} to {to}: forward moves go through `mark_done`, \
-         which flags the Session and advances the card. Call `mark_done` when the work is finished \
+        "cannot move {task_id} forward from {from} to {to}: forward moves go through `mark_session_done`, \
+         which flags the Session and advances the card. Call `mark_session_done` when the work is finished \
          and a person should look at it; move backward or sideways with this verb."
     )]
     ForwardMoveRefused {

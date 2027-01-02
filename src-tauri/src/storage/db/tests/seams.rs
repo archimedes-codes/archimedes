@@ -148,7 +148,7 @@ fn the_board_verbs_fold_into_the_host_tool_error_with_their_sentences_intact() {
         Err(e) => e,
     };
     assert!(
-        matches!(&err, HostToolError::Invalid { message } if message.contains("mark_done")),
+        matches!(&err, HostToolError::Invalid { message } if message.contains("mark_session_done")),
         "`Invalid`, carrying `mark_done` — got {err:?}"
     );
     // The card's id is a uuid, so it is the ONE part of the sentence that cannot be
@@ -158,8 +158,8 @@ fn the_board_verbs_fold_into_the_host_tool_error_with_their_sentences_intact() {
         err.to_string(),
         format!(
             "cannot move {} forward from backlog to done: forward moves go through \
-             `mark_done`, which flags the Session and advances the card. Call \
-             `mark_done` when the work is finished and a person should look at it; \
+             `mark_session_done`, which flags the Session and advances the card. Call \
+             `mark_session_done` when the work is finished and a person should look at it; \
              move backward or sideways with this verb.",
             created.id
         ),

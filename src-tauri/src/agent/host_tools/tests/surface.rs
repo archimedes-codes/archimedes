@@ -44,7 +44,7 @@ const HOST_TOOL_NAMES: [&str; 16] = [
     "move_task",
     "get_artifact",
     "write_artifact",
-    "mark_done",
+    "mark_session_done",
     "specstream_search",
     "tag_task",
     "remember",
@@ -148,7 +148,7 @@ fn the_composed_advertised_set_is_the_twenty_six_names_plus_the_two_this_repo_wr
             "list_skills",
             "ls",
             "manage_todo_list",
-            "mark_done",
+            "mark_session_done",
             "mcp",
             "move_task",
             "read",
@@ -255,7 +255,7 @@ fn every_host_tool_spec_advertises_the_keys_its_executor_reads() {
         // spoofable subject or an advertised parameter with no reader, and this table
         // exists to catch both. `required` stays empty because the parameter is optional
         // by design — omitting it takes the head edge, which is every seeded board.
-        ("mark_done", &["outcome"], &[] as &[&str]),
+        ("mark_session_done", &["outcome"], &[] as &[&str]),
         // The Search verb, and the only host verb whose parameter is not a board id.
         // `exec/search.rs` calls `req_str` on `query` and NOTHING else, and reaches
         // `num_results` through its own clamped integer reader — a number is not a
@@ -352,4 +352,96 @@ fn every_host_tool_description_and_name_is_non_empty() {
             spec.name
         );
     }
+}
+
+/// Extract the `const VERBS: Record<string, { completed: string; running: string }> = { ... };`
+/// entries from `src/lib/toolOutput.ts` as `name -> (running, completed)`.
+fn parse_frontend_tool_verbs(source: &str) -> std::collections::HashMap<String, (String, String)> {
+    let start = source
+        .find("const VERBS:")
+        .expect("`const VERBS:` declaration must exist in src/lib/toolOutput.ts");
+    let after_start = &source[start..];
+    let body_open = after_start
+        .find("= {")
+        .expect("`const VERBS` must open with `= {`")
+        + 3;
+    let body = &after_start[body_open..];
+    let body_close = body
+        .find("\n};")
+        .expect("`const VERBS` must close with `};` on its own line");
+    let block = &body[..body_close];
+
+    let extract_field = |entry: &str, field: &str| -> Option<String> {
+        let needle = format!("{field}: \"");
+        let idx = entry.find(&needle)?;
+        let rest = &entry[idx + needle.len()..];
+        let end = rest.find('"')?;
+        Some(rest[..end].to_string())
+    };
+
+    let mut out = std::collections::HashMap::new();
+    for raw_line in block.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        let Some((raw_key, rest)) = line.split_once(':') else {
+            continue;
+        };
+        if !rest.contains("completed:") || !rest.contains("running:") {
+            continue;
+        }
+        let key = raw_key.trim().trim_matches('"').trim_matches('\'');
+        if key.is_empty() {
+            continue;
+        }
+        let running = extract_field(rest, "running").unwrap_or_default();
+        let completed = extract_field(rest, "completed").unwrap_or_default();
+        out.insert(key.to_string(), (running, completed));
+    }
+    out
+}
+
+/// Single cross-boundary gate: no tool can be added to the advertised tool
+/// surface (engine built-ins OR desktop host tools) without defining BOTH a
+/// non-empty `running` (doing / shimmering) verb and a non-empty `completed`
+/// (done) verb in `src/lib/toolOutput.ts`'s `VERBS` table.
+#[test]
+fn every_advertised_tool_has_doing_and_done_verbs_in_frontend() {
+    let mut names: Vec<String> = tool_specs()
+        .into_iter()
+        .chain(host_tool_specs())
+        .map(|s| s.name)
+        .collect();
+    names.sort();
+    names.dedup();
+    assert!(!names.is_empty(), "composed tool surface must be non-empty");
+
+    let ts_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/lib/toolOutput.ts");
+    let source = std::fs::read_to_string(&ts_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", ts_path.display()));
+    let verbs = parse_frontend_tool_verbs(&source);
+    assert!(
+        !verbs.is_empty(),
+        "parsed zero entries from `const VERBS` in {} — parser broke",
+        ts_path.display()
+    );
+
+    let mut missing = Vec::new();
+    for name in &names {
+        match verbs.get(name) {
+            Some((running, completed))
+                if !running.is_empty() && !completed.is_empty() && running != completed => {}
+            Some((running, completed)) => missing.push(format!(
+                "{name} (invalid verbs: running={running:?}, completed={completed:?} — must be non-empty and distinct)"
+            )),
+            None => missing.push(format!("{name} (missing from VERBS)")),
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "every advertised tool must define non-empty `running` (doing) and `completed` (done) \
+         verbs in `VERBS` ({}): missing/incomplete: {missing:#?}",
+        ts_path.display()
+    );
 }

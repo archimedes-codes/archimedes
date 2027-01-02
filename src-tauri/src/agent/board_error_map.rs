@@ -144,8 +144,8 @@ impl From<BoardError> for TasksError {
             // makes for its own catch-all.
             BoardError::ForwardMoveRefused { task_id, from, to } => TasksError::NotFound(format!(
                 "cannot move {task_id} forward from {from} to {to}: forward moves \
-                 go through `mark_done`, which flags the Session and advances the \
-                 card. Call `mark_done` when the work is finished and a person \
+                 go through `mark_session_done`, which flags the Session and advances the \
+                 card. Call `mark_session_done` when the work is finished and a person \
                  should look at it; move backward or sideways with this verb."
             )),
             BoardError::SelfLoop { slug } => {

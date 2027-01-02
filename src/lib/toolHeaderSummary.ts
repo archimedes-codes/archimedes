@@ -143,6 +143,7 @@ export function summarizeToolCallHeader(
       }
       return summarizeToolCall(title, rawInput);
     }
+    case "mark_session_done":
     case "mark_done": {
       const details = detailsOf(rawOutput);
       const advice =

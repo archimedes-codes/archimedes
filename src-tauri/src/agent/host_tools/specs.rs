@@ -187,7 +187,7 @@ pub(super) fn specs() -> Vec<ToolSpec> {
         // substring. No `parameters` beyond an empty object, because the subject is
         // the calling Session and arrives on the frame — see `exec::session::mark_done`.
         ToolSpec {
-            name: "mark_done".into(),
+            name: "mark_session_done".into(),
             description: "Flag THIS Session as done and hand it to a person. Call it when \
                           the work on this Session is finished and a human should look at \
                           it. It is also the ONLY way a card moves FORWARD on the board: \

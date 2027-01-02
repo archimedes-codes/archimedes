@@ -34,7 +34,7 @@ describe("toolVerb", () => {
     expect(toolVerb("ls", "completed")).toBe("Listed");
     expect(toolVerb("web_search", "completed")).toBe("Searched");
     expect(toolVerb("ask", "completed")).toBe("Asked");
-    expect(toolVerb("manage_todo_list", "completed")).toBe("Todos");
+    expect(toolVerb("manage_todo_list", "completed")).toBe("Updated Todos");
     expect(toolVerb("get_search_content", "completed")).toBe("Read");
   });
   it("returns the present-tense verb for pending calls", () => {
@@ -48,10 +48,10 @@ describe("toolVerb", () => {
   it("returns the past tense for failed calls (the Failed word is the signal)", () => {
     expect(toolVerb("bash", "failed")).toBe("Ran");
   });
-  it("returns the same word for `mcp` on any status", () => {
-    expect(toolVerb("mcp", "pending")).toBe("MCP");
-    expect(toolVerb("mcp", "completed")).toBe("MCP");
-    expect(toolVerb("mcp", "failed")).toBe("MCP");
+  it("returns distinct doing and done verbs for `mcp`", () => {
+    expect(toolVerb("mcp", "pending")).toBe("Calling MCP");
+    expect(toolVerb("mcp", "completed")).toBe("Called MCP");
+    expect(toolVerb("mcp", "failed")).toBe("Called MCP");
   });
   it("returns undefined for unknown tools", () => {
     expect(toolVerb("mystery_tool", "completed")).toBeUndefined();
@@ -602,6 +602,7 @@ describe("summarizeToolCall", () => {
     expect(summarizeToolCall("specstream_search", { query: long })).toBe(cut);
     expect(summarizeToolCall("fetch_content", { url: long })).toBe(cut);
     expect(summarizeToolCall("get_artifact", { key: long })).toBe(cut);
+    expect(summarizeToolCall("mark_session_done", { outcome: long })).toBe(cut);
     expect(summarizeToolCall("mark_done", { outcome: long })).toBe(cut);
     expect(summarizeToolCall("read_skill", { name: long })).toBe(cut);
     expect(summarizeToolCall("manage_todo_list", { operation: long })).toBe(cut);

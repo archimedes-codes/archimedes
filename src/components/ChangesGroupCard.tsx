@@ -2,10 +2,10 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { ChevronRightIcon, PencilIcon, XCircleIcon } from "lucide-react";
 import type { ToolCallMessage } from "../lib/toolGroups";
 import {
-  editChangeStat,
   fileSummaries,
   type ToolFileSummary,
 } from "../lib/toolOutput";
+import { streamingEditStat } from "../lib/streamingToolProgress";
 import FileChip from "./FileChip";
 import DiffCount from "./DiffCount";
 import { TRANSCRIPT_ROW } from "./lib/transcriptRow";
@@ -67,7 +67,13 @@ export default function ChangesGroupCard({
     messages.flatMap((m) => fileSummaries(m.title, m.rawInput)),
   );
   const totalStat = sumStats(
-    messages.map((m) => editChangeStat(m.title, m.rawInput)),
+    messages.map(
+      (m) =>
+        streamingEditStat(m.title, m.rawInput, m.streamingArgs) ??
+        (m.title === "write" && m.streamingArgs?.lines
+          ? { added: m.streamingArgs.lines, removed: 0 }
+          : undefined),
+    ),
   );
   const anyPending = messages.some((m) => m.status === "pending");
   const anyFailed = messages.some((m) => m.status === "failed");
@@ -164,8 +170,13 @@ export default function ChangesGroupCard({
             the separators, the failure mark) keeps its own token: only the glyph
             and the verb are row decoration. */}
         <PencilIcon className="size-4 shrink-0 text-row-icon" />
-        <span className="shrink-0 whitespace-nowrap font-medium text-row-verb">
-          Changes
+        <span
+          className={cn(
+            "shrink-0 whitespace-nowrap font-medium",
+            anyPending ? "animated-gradient-text" : "text-row-verb",
+          )}
+        >
+          {anyPending ? "Editing" : "Edited"}
         </span>
         {anyFailed && (
           <XCircleIcon
@@ -259,6 +270,7 @@ export default function ChangesGroupCard({
               diff={m.diff}
               rawInput={m.rawInput}
               rawOutput={m.rawOutput}
+              streamingArgs={m.streamingArgs}
             />
           ))}
         </div>

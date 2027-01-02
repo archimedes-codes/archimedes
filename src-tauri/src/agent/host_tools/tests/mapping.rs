@@ -372,9 +372,9 @@ async fn starts_nothing_is_true_only_for_an_archive_destination() {
     db.set_session_ready(session_id, Some(true), None)
         .expect("claim");
 
-    let advised = run(&db, Some(session_id), false, "mark_done", json!({}))
+    let advised = run(&db, Some(session_id), false, "mark_session_done", json!({}))
         .await
-        .expect("mark_done");
+        .expect("mark_session_done");
     let advice = advised.details.as_ref().expect("details")["advanceAdvice"].clone();
 
     assert_eq!(
@@ -402,9 +402,9 @@ async fn starts_nothing_is_true_only_for_an_archive_destination() {
     // the frontend a refusal it must not treat as an instruction.
     db.set_stage_auto(space, "backlog", false)
         .expect("the launched column stops being auto");
-    let refused = run(&db, Some(session_id), false, "mark_done", json!({}))
+    let refused = run(&db, Some(session_id), false, "mark_session_done", json!({}))
         .await
-        .expect("mark_done");
+        .expect("mark_session_done");
     let refused = refused.details.as_ref().expect("details")["advanceAdvice"].clone();
     assert_eq!(
         refused["reason"], "not_automatic",

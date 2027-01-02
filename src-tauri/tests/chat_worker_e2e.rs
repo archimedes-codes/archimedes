@@ -76,7 +76,7 @@ const CHAT_ADVERTISED_SET: &[&str] = &[
     "move_task",
     "get_artifact",
     "write_artifact",
-    "mark_done",
+    "mark_session_done",
     "manage_todo_list",
     "ask",
     "remember",

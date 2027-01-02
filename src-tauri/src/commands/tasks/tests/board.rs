@@ -833,7 +833,7 @@ fn the_forward_move_refusal_maps_to_the_wire_with_the_storage_sentence_untouched
          `agent/board_error_map.rs` ships two different sentences from two doors"
     );
     assert!(
-        wire.to_string().contains("mark_done"),
+        wire.to_string().contains("mark_session_done"),
         "and the copy that reaches the wire still names the replacement verb — a \
          refusal that only says 'no' is the failure D9 exists to prevent"
     );
