@@ -248,7 +248,6 @@ export default function SidePane({
   // directory — it is a display/metadata concern only.
   const contextDirectory = useSessionContextDirectory(activeSessionId);
   const gitCwd = contextDirectory ?? activeCwd;
-  const hasContextDirectory = contextDirectory !== null;
 
   if (!open) return null;
 
@@ -322,7 +321,6 @@ export default function SidePane({
           <SidePaneGitSection
             cwd={gitCwd}
             sessionId={activeSessionId}
-            contextCwd={hasContextDirectory}
           />
           {/* The CALLER's own controls (a surface's `Save` / `Clear` pair, say),
               rendered BARE and after the cost line: the pane decides nothing about

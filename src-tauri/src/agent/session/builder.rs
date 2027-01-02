@@ -240,6 +240,23 @@ impl SessionManagerBuilder {
             if let Some(dir) = self.diagnostics_dir {
                 sm.set_diagnostics_dir(dir);
             }
+            // The Chat tenant's workspace parent (ADR 0135). THIS line is what makes
+            // `with_chat_workspace` mean anything: `start_chat_session` resolves
+            // `chat-workspace/` through `SessionManager::chat_app_data_dir`, and an
+            // unset `OnceLock` there is a `FolderMissing` refusal — so a `build()`
+            // that reads every other directory field and skips this one ships an app
+            // where the Chat surface cannot start a session at all. Every unit
+            // fixture escaped that because it goes through `attach_chat_workspace`
+            // (the door that exists precisely because the builder cannot set a
+            // catalog), so no test exercised the production leg until
+            // `build_installs_the_chat_workspace_directory_it_is_given`.
+            //
+            // Wired BEFORE copying `sm.mail_workspace_cwd_keys()` into
+            // `acp_manager` so ACP receives the retired Mail workspace paths
+            // instead of `None`.
+            if let Some(dir) = self.chat_app_data_dir {
+                sm.attach_chat_workspace(dir);
+            }
             // (Context-controls Task 4) The Supervisor's app-data root, the
             // SAME `app_data_dir` `lib.rs` passes to `with_crash_log_dir`,
             // `with_diagnostics_dir`, and `with_chat_workspace` — one
@@ -252,19 +269,8 @@ impl SessionManagerBuilder {
                 sm.set_app_data_dir(dir.clone());
                 sm.acp_manager
                     .set_app_data_dir(dir, sm.mail_workspace_cwd_keys());
-            }
-            // The Chat tenant's workspace parent (ADR 0135). THIS line is what makes
-            // `with_chat_workspace` mean anything: `start_chat_session` resolves
-            // `chat-workspace/` through `SessionManager::chat_app_data_dir`, and an
-            // unset `OnceLock` there is a `FolderMissing` refusal — so a `build()`
-            // that reads every other directory field and skips this one ships an app
-            // where the Chat surface cannot start a session at all. Every unit
-            // fixture escaped that because it goes through `attach_chat_workspace`
-            // (the door that exists precisely because the builder cannot set a
-            // catalog), so no test exercised the production leg until
-            // `build_installs_the_chat_workspace_directory_it_is_given`.
-            if let Some(dir) = self.chat_app_data_dir {
-                sm.attach_chat_workspace(dir);
+            } else if let Some(keys) = sm.mail_workspace_cwd_keys() {
+                let _ = sm.acp_manager.mail_workspace_cwd_keys.set(Some(keys));
             }
 
             let _ = sm.worker_manager.set(wm.clone());
@@ -280,5 +286,47 @@ impl SessionManagerBuilder {
 
         let wm = wm_holder.expect("WorkerManager was constructed inside cyclic closure");
         (manager, wm)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::events::NoopEventSink;
+    use tempfile::TempDir;
+
+    #[test]
+    fn build_forwards_mail_workspace_cwd_keys_to_acp_after_attaching_chat_workspace() {
+        let dir = TempDir::new().expect("tempdir");
+        let app_data = dir.path().join("app-data");
+        std::fs::create_dir_all(&app_data).expect("create app_data");
+        let db = Arc::new(Db::open(&dir.path().join("archimedes.db")).expect("open db"));
+        let sink: Arc<dyn EventSink> = Arc::new(NoopEventSink);
+        let persister = Arc::new(TranscriptPersister::new(db.clone()));
+
+        let (manager, _wm) =
+            SessionManagerBuilder::new(dir.path().to_path_buf(), db, sink, persister)
+                .with_app_data_dir(app_data.clone())
+                .with_chat_workspace(app_data.clone())
+                .build();
+
+        let expected_keys = manager
+            .mail_workspace_cwd_keys()
+            .expect("chat workspace is attached so mail_workspace_cwd_keys must be Some");
+        assert!(
+            !expected_keys.is_empty(),
+            "expected at least one retired mail-workspace cwd key"
+        );
+        assert_eq!(manager.acp_manager.app_data_dir.get(), Some(&app_data));
+        assert_eq!(
+            manager
+                .acp_manager
+                .mail_workspace_cwd_keys
+                .get()
+                .cloned()
+                .flatten(),
+            Some(expected_keys),
+            "ACP must receive the retired mail-workspace cwd keys from SessionManagerBuilder::build"
+        );
     }
 }
