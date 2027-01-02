@@ -1,4 +1,12 @@
 // Shared raw-server fixtures for the HTTP transport tests.
+//
+// Also shared SCRIPTED-TRANSPORT fixtures: the in-memory protocol tests in
+// `scripted.rs`, `session_and_auth.rs`, `response_shape.rs` and
+// `retry_and_bytes.rs` build their requests through the owned
+// `HttpTransport` seam (`crate::http_transport`) and never dial a socket.
+// The helpers below are the common shapes those tests need — a scripted
+// `HttpDef`, JSON/202/initialize response builders, and header/body
+// assertion helpers that read the captured `HttpRequest`s directly.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -7,7 +15,123 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::http::PROTOCOL_VERSION;
+use crate::http_transport::{HttpBody, HttpRequest, HttpResponse};
 use crate::types::{AuthSpec, HttpDef};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Scripted-transport fixtures (in-memory; no socket is ever dialed)
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// A `HttpDef` whose URL is a `.invalid` placeholder — the scripted
+/// transport never dials it, so the URL only needs to be well-formed.
+pub(crate) fn scripted_def() -> HttpDef {
+    HttpDef {
+        url: "http://scripted.invalid/mcp".to_string(),
+        headers: Default::default(),
+        auth: AuthSpec::None,
+    }
+}
+
+/// Build a JSON response with the given status and body (an owned
+/// `HttpResponse` for the scripted transport).
+pub(crate) fn json_response(status: u16, body: Value) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+        body: HttpBody::immediate(serde_json::to_vec(&body).expect("the body serializes")),
+    }
+}
+
+/// An empty `202 Accepted` — the spec-compliant response to an accepted
+/// JSON-RPC notification. The handshake's `notifications/initialized` is
+/// best-effort, but every scripted sequence must account for it explicitly.
+pub(crate) fn notification_response() -> HttpResponse {
+    HttpResponse {
+        status: 202,
+        headers: vec![],
+        body: HttpBody::immediate(Vec::new()),
+    }
+}
+
+/// The canned `initialize` result (the handshake's expected shape).
+pub(crate) fn initialize_result() -> Value {
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "capabilities": {},
+        "serverInfo": { "name": "fake-http", "version": "0.1.0" }
+    })
+}
+
+/// A `200 OK` JSON response carrying an `initialize` result for `id`.
+pub(crate) fn initialize_response(id: u64) -> HttpResponse {
+    json_response(
+        200,
+        json!({ "jsonrpc": "2.0", "id": id, "result": initialize_result() }),
+    )
+}
+
+/// The standard handshake response pair: `initialize` (id 1) then the
+/// notification's empty `202`. Every scripted `connect` sequence starts
+/// with these two responses, in this order.
+pub(crate) fn handshake_responses() -> Vec<HttpResponse> {
+    vec![initialize_response(1), notification_response()]
+}
+
+/// A canned `tools/list` result with one `echo` tool.
+pub(crate) fn tools_list_result() -> Value {
+    json!({
+        "tools": [{ "name": "echo", "description": "echo", "inputSchema": { "type": "object" } }]
+    })
+}
+
+/// A `200 OK` JSON response carrying a `tools/list` result for `id`.
+pub(crate) fn tools_list_response(id: u64) -> HttpResponse {
+    json_response(
+        200,
+        json!({ "jsonrpc": "2.0", "id": id, "result": tools_list_result() }),
+    )
+}
+
+/// A `200 OK` JSON-RPC `error` response for `id`.
+pub(crate) fn jsonrpc_error_response(id: u64, code: i64, message: &str) -> HttpResponse {
+    json_response(
+        200,
+        json!({
+            "jsonrpc": "2.0", "id": id,
+            "error": { "code": code, "message": message }
+        }),
+    )
+}
+
+/// A `401 Unauthorized` response (an OAuth server's `needs-auth` trigger).
+pub(crate) fn unauthorized_response() -> HttpResponse {
+    HttpResponse {
+        status: 401,
+        headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+        body: HttpBody::immediate(br#"{"error":"invalid_token"}"#.to_vec()),
+    }
+}
+
+/// Parse a recorded request's body as JSON.
+pub(crate) fn request_json(req: &HttpRequest) -> Value {
+    serde_json::from_slice(&req.body).expect("a JSON-RPC request body")
+}
+
+/// The value of a header on a recorded request (case-insensitive name).
+pub(crate) fn request_header<'a>(req: &'a HttpRequest, name: &str) -> Option<&'a str> {
+    req.headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+/// The JSON-RPC `method` of a recorded request.
+pub(crate) fn request_method(req: &HttpRequest) -> String {
+    request_json(req)["method"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
 
 /// Build a raw HTTP response (a status line + headers + a `Content-Length`
 /// + a body).

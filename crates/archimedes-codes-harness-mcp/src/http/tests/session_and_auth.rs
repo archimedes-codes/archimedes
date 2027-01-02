@@ -1,180 +1,190 @@
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+// Session-ID propagation and auth-header construction, driven through the
+// owned `HttpTransport` seam with a SCRIPTED in-memory transport — no
+// socket is ever dialed. The assertions read the captured `HttpRequest`s
+// directly (headers and bodies), which is stronger than the old
+// raw-socket recording: the owned request shape pins the header NAMES and
+// VALUES exactly, not a lowercased substring of a raw header block.
+//
+// RENAMES (old → new), recorded for the coverage mapping:
+// - `http_oauth_token_carries_the_bearer_prefix_on_the_wire`
+//   → `http_oauth_token_carries_the_bearer_prefix`
+//   (the test no longer touches a wire; "on_the_wire" would be misleading)
+//
+// The handshake is TWO requests — `initialize` and
+// `notifications/initialized` — and every scripted sequence below scripts
+// the notification response explicitly (an empty `202`, per the MCP
+// Streamable HTTP spec). The production notification path stays
+// best-effort (its response is discarded); the script simply accounts for
+// it so the queue never runs dry.
+//
+// The tests live in `http::tests`, a child module of `http`, so they can
+// call the private `HttpClient::connect_with_transport_and_identity`
+// (which takes a `TokenProvider`) — no production change is needed.
 
-use super::support::{cancel, http_def, http_response, http_server, json_handler, TestHandler};
-use crate::http::{HttpClient, TokenProvider};
+use std::sync::Arc;
+
+use serde_json::json;
+
+use super::scripted::ScriptedTransport;
+use super::support::{
+    cancel, initialize_response, notification_response, request_header, scripted_def,
+    tools_list_response, unauthorized_response,
+};
+use crate::http::HttpClient;
+use crate::http_transport::{HttpBody, HttpResponse};
 use crate::types::AuthSpec;
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn http_session_id_is_resent() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("the listener binds");
-    let addr = listener.local_addr().expect("the listener has an address");
-    // A JSON handler that ALSO sets a `Mcp-Session-Id` response header.
-    let handler: Arc<Mutex<TestHandler>> =
-        Arc::new(Mutex::new(json_handler("\r\nMcp-Session-Id: sess-123")));
-    let recorded = Arc::new(Mutex::new(Vec::new()));
-    let server = http_server(listener, handler, recorded.clone());
-    let client = HttpClient::connect(
-        &http_def(&format!("http://{addr}/mcp"), AuthSpec::None),
-        Duration::from_secs(5),
+fn oauth_def() -> crate::types::HttpDef {
+    let mut def = scripted_def();
+    def.auth = AuthSpec::OAuth {
+        grant_type: Some("authorization_code".into()),
+        client_id: None,
+        client_secret: None,
+        scope: None,
+        redirect_uri: None,
+        client_name: None,
+        authorization_server_url: None,
+    };
+    def
+}
+
+/// Connect through the scripted transport WITH a token provider (the OAuth
+/// path). This is the private `connect_with_transport_and_identity`,
+/// reachable because `http::tests` is a child module of `http`.
+async fn connect_oauth(
+    def: &crate::types::HttpDef,
+    get_token: crate::http::TokenProvider,
+    transport: Arc<ScriptedTransport>,
+) -> Result<HttpClient, String> {
+    let identity = crate::identity::default_client_identity();
+    HttpClient::connect_with_transport_and_identity(
+        def,
         &cancel(),
-        None,
+        Some(get_token),
+        &identity,
+        transport,
     )
     .await
-    .expect("the handshake completes");
+}
+
+/// The session id learned from the `initialize` response is RESENT on
+/// every subsequent request — including the notification and `tools/list`.
+/// Asserted on the captured owned requests' headers directly.
+#[tokio::test]
+async fn http_session_id_is_resent() {
+    // The initialize response carries `Mcp-Session-Id: sess-123`; every
+    // later request must resend it.
+    let initialize_with_session = HttpResponse {
+        status: 200,
+        headers: vec![
+            ("Content-Type".to_string(), "application/json".to_string()),
+            ("Mcp-Session-Id".to_string(), "sess-123".to_string()),
+        ],
+        body: HttpBody::immediate(
+            serde_json::to_vec(&json!({
+                "jsonrpc": "2.0", "id": 1,
+                "result": super::support::initialize_result()
+            }))
+            .expect("the body serializes"),
+        ),
+    };
+    let transport = Arc::new(ScriptedTransport::new(vec![
+        initialize_with_session,
+        notification_response(),
+        tools_list_response(2),
+    ]));
+    let client = HttpClient::connect_with_transport(&scripted_def(), &cancel(), transport.clone())
+        .await
+        .expect("the handshake completes");
     let _ = client
         .list_tools(&cancel())
         .await
         .expect("tools/list answers");
-    // The recorded requests: the 2nd (tools/list) MUST carry the
-    // `Mcp-Session-Id: sess-123` header (the 1st — initialize — set it).
-    let headers = recorded.lock().unwrap().clone();
-    assert!(headers.len() >= 2, "at least 2 requests were recorded");
+
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 3, "initialize + notification + tools/list");
+    // The FIRST request (initialize) cannot carry a session id it has not
+    // learned yet.
     assert!(
-        headers[1]
-            .to_lowercase()
-            .contains("mcp-session-id: sess-123"),
-        "the 2nd request resends the session id, got:\n{}",
-        headers[1]
+        request_header(&requests[0], "Mcp-Session-Id").is_none(),
+        "the initialize request carries no session id yet"
     );
-    server.abort();
+    // The notification AND tools/list MUST resend the learned id.
+    for (i, req) in requests.iter().enumerate().skip(1) {
+        assert_eq!(
+            request_header(req, "Mcp-Session-Id"),
+            Some("sess-123"),
+            "request {i} resends the session id learned from the initialize response"
+        );
+    }
+    drop(client);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+/// A 401 on an OAuth server maps to the special `needs-auth` error — NOT a
+/// generic HTTP error. Driven entirely in memory: the scripted transport
+/// returns a single 401 for the `initialize` handshake.
+#[tokio::test]
 async fn http_401_on_an_oauth_server_is_needs_auth() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("the listener binds");
-    let addr = listener.local_addr().expect("the listener has an address");
-    // A server that answers with a 401 (an OAuth server — the special
-    // `needs-auth` marker, NOT a generic HTTP error).
-    let handler: Arc<Mutex<TestHandler>> = Arc::new(Mutex::new(Box::new(|_h, _body| {
-        (
-            http_response(
-                "HTTP/1.1 401 Unauthorized",
-                "Content-Type: application/json",
-                "{}",
-            ),
-            false,
-        )
-    })));
-    let recorded = Arc::new(Mutex::new(Vec::new()));
-    let server = http_server(listener, handler, recorded.clone());
-    let r = HttpClient::connect(
-        &http_def(
-            &format!("http://{addr}/mcp"),
-            AuthSpec::OAuth {
-                grant_type: Some("authorization_code".into()),
-                client_id: None,
-                client_secret: None,
-                scope: None,
-                redirect_uri: None,
-                client_name: None,
-                authorization_server_url: None,
-            },
-        ),
-        Duration::from_secs(5),
-        &cancel(),
-        None, // no token yet → unauthenticated → the 401.
-    )
-    .await;
+    let transport = Arc::new(ScriptedTransport::new(vec![unauthorized_response()]));
+    let r = HttpClient::connect_with_transport(&oauth_def(), &cancel(), transport).await;
     match r {
         Err(e) => assert_eq!(e, "needs-auth", "a 401 on an OAuth server is `needs-auth`"),
         Ok(_) => panic!("a 401 on an OAuth server should be an error, not Ok"),
     }
-    server.abort();
 }
 
-/// The `Bearer` prefix ON THE WIRE for an **OAuth** server — the token
-/// arrives through the `TokenProvider` closure rather than the static
-/// `Authorization` header, and the two used to be built by different code
-/// (`connect` wraps the static one in `format!("Bearer {t}")`; the closure's
-/// value was attached VERBATIM in both `send_request` and
-/// `send_notification`).
+/// The `Bearer` prefix for an **OAuth** server's token provider. The
+/// provider hands over a BARE token (what `manager::usable_token_provider`
+/// closes over); the transport must attach `Authorization: Bearer <token>`
+/// on EVERY request — `send_request` AND `send_notification` each build
+/// this header independently, so a fix applied to only one of them leaves
+/// the other sending a bare token.
 ///
-/// THE FAILURE THIS PINS IS REAL AND WAS OBSERVED LIVE. Against a
-/// spec-strict MCP server, a raw JWT in `Authorization` is rejected with
-/// `401 no bearer token` — measured three ways against one such server with
-/// one valid token: `<token>` → 401, `Bearer <token>` → 200, `Bearer Bearer
-/// <token>` → 401. So the OAuth flow COMPLETES (DCR, PKCE, callback, token
-/// exchange all succeed and the token is stored) and every request AFTER it
-/// still 401s → `needs-auth` → the user is asked to authenticate again,
-/// forever. The stored credential was never the problem; the header was.
-///
-/// Why no existing test caught it: the static-header test above
-/// (`http_bearer_prefix_on_the_wire_for_a_static_header_spec`) pins the
-/// OTHER branch and its own docblock disclaims this one ("NOT the OAuth
-/// path, which is `http_401_on_an_oauth_server_is_needs_auth`'s
-/// territory") — but that test only drives `get_token: None`, so it asserts
-/// the 401 MAPPING and never reads the `Authorization` header on the
-/// success path. Nothing in the suite ever asserted what an OAuth token
-/// looks like on the wire.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn http_oauth_token_carries_the_bearer_prefix_on_the_wire() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("the listener binds");
-    let addr = listener.local_addr().expect("the listener has an address");
-    let handler: Arc<Mutex<TestHandler>> = Arc::new(Mutex::new(json_handler("")));
-    let recorded = Arc::new(Mutex::new(Vec::new()));
-    let server = http_server(listener, handler, recorded.clone());
+/// RENAMED from `http_oauth_token_carries_the_bearer_prefix_on_the_wire`:
+/// the assertions now read the captured owned requests' headers directly
+/// (in memory), so "on_the_wire" would be misleading. The pin is the same:
+/// the `Bearer ` prefix plus the token on every request, and never a
+/// doubled `Bearer Bearer <t>`.
+#[tokio::test]
+async fn http_oauth_token_carries_the_bearer_prefix() {
     // The provider hands over a BARE token — exactly what
-    // `manager::usable_token_provider` closes over (`stored.token`, a raw
-    // JWT from `mcp-auth.json`). The prefix is the transport's job.
-    let get_token: TokenProvider = Box::new(|| Some("oauth-access-token".to_string()));
-    let client = HttpClient::connect(
-        &http_def(
-            &format!("http://{addr}/mcp"),
-            AuthSpec::OAuth {
-                grant_type: Some("authorization_code".into()),
-                client_id: None,
-                client_secret: None,
-                scope: None,
-                redirect_uri: None,
-                client_name: None,
-                authorization_server_url: None,
-            },
-        ),
-        Duration::from_secs(5),
-        &cancel(),
-        Some(get_token),
-    )
-    .await
-    .expect("the handshake completes");
+    // `manager::usable_token_provider` closes over (a raw JWT).
+    // The prefix is the transport's job.
+    let get_token: crate::http::TokenProvider = Box::new(|| Some("oauth-access-token".to_string()));
+    let transport = Arc::new(ScriptedTransport::new(vec![
+        initialize_response(1),
+        notification_response(),
+        tools_list_response(2),
+    ]));
+    let client = connect_oauth(&oauth_def(), get_token, transport.clone())
+        .await
+        .expect("the handshake completes");
     let _ = client
         .list_tools(&cancel())
         .await
         .expect("tools/list answers");
-    let headers = recorded.lock().unwrap().clone();
-    server.abort();
-    assert!(
-        headers.len() >= 3,
-        "the handshake + the notification + tools/list were recorded, got {}",
-        headers.len()
+
+    let requests = transport.requests();
+    assert_eq!(
+        requests.len(),
+        3,
+        "the handshake + the notification + tools/list were recorded"
     );
-    // THE PREFIX, on EVERY request — `send_request` AND `send_notification`
-    // each build this header independently, so a fix applied to only one of
-    // them leaves the other sending a bare token (the notification's
-    // identical code path is why this loop is not just `headers[0]`).
-    // Compared on the LOWERCASED line, as the static test does: the header
-    // NAME's casing is reqwest's, and what is pinned is the `bearer ` prefix
-    // plus the token.
-    for (i, h) in headers.iter().enumerate() {
-        let lower = h.to_lowercase();
-        assert!(
-            lower.contains("authorization: bearer oauth-access-token"),
-            "request {i} must carry `Authorization: Bearer <token>` — a bare token is \
-             rejected by a spec-strict server (`401 no bearer token`), which sends the \
-             user back through the whole auth flow. Got:\n{h}"
+    // THE PREFIX on EVERY request — `send_request` AND `send_notification`
+    // each build this header independently. Asserted on the captured
+    // owned headers directly (case-insensitive name, exact value).
+    for (i, req) in requests.iter().enumerate() {
+        let auth = request_header(req, "Authorization")
+            .unwrap_or_else(|| panic!("request {i} must carry an `Authorization` header"));
+        assert_eq!(
+            auth, "Bearer oauth-access-token",
+            "request {i} carries `Authorization: Bearer <token>` — a bare token is \
+             rejected by a spec-strict server (`401 no bearer token`). Got: {auth:?}"
         );
-        // And NOT doubled: `Bearer Bearer <t>` is as rejected as the bare
-        // form, so a fix that wrapped BOTH the static and the provider
-        // branch would fail here rather than quietly.
         assert!(
-            !lower.contains("authorization: bearer bearer"),
-            "request {i} doubles the prefix, which is rejected just as hard. Got:\n{h}"
+            !auth.contains("Bearer Bearer"),
+            "request {i} doubles the prefix, which is rejected just as hard. Got: {auth:?}"
         );
     }
+    drop(client);
 }
