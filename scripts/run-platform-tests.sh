@@ -209,10 +209,11 @@ run_platform() {
     export PATH="/c/Windows/System32:$PATH"
   fi
 
-  # `cargo test --lib` does not build `[[bin]]` test fixtures, so build the
-  # test doubles once up front before running lib tests that spawn them.
-  echo "==> Building test fixture binaries (fake_mcp_stdio, fake_worker)"
+  # `cargo test --lib` and `--test <name>` do not build `[[bin]]` test fixtures
+  # in other or feature-gated targets, so build the test doubles up front.
+  echo "==> Building test fixture binaries (fake_mcp_stdio, fake_worker, fake_worker_core)"
   "$CARGO_BIN" build -p archimedes --features test-doubles --bin fake_mcp_stdio --bin fake_worker || return 1
+  "$CARGO_BIN" build -p archimedes-codes-harness-worker --features test-doubles --bin fake_worker_core || return 1
 
   local spec pkg items
   for spec in "${PLATFORM_LIB_SPECS[@]}"; do
