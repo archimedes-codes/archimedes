@@ -268,3 +268,58 @@ async fn litellm_empty_v1_models_is_an_empty_success_even_when_health_is_forbidd
         .expect("200 OK empty /v1/models must be an empty success, not unreachable");
     assert!(models.is_empty());
 }
+
+#[tokio::test]
+async fn litellm_missing_data_field_is_not_treated_as_connected_empty() {
+    // A misconfigured gateway returning `200 {"status":"ok"}` (no `data` array)
+    // must not set `answered_empty` or look connected when `/health` fails.
+    let server = MockServer::start().await;
+    mount_json(&server, "/model/info", 200, r#"{"status":"ok"}"#).await;
+    mount_json(&server, "/v1/models", 200, r#"{"status":"ok"}"#).await;
+    mount_json(&server, "/v1/model/info", 200, r#"{"status":"ok"}"#).await;
+    mount_json(&server, "/health", 404, r#"{"detail":"Not Found"}"#).await;
+    assert!(
+        discover_models(&server.uri(), "k", "litellm", None)
+            .await
+            .is_err(),
+        "200 JSON without a `data` array must not be accepted as connected"
+    );
+}
+
+#[tokio::test]
+async fn openai_and_anthropic_require_data_array_for_empty_success() {
+    // OpenAI and Anthropic discovery must also require an explicit `data` array
+    // so a `200 {"status":"ok"}` misconfigured endpoint is rejected while
+    // `200 {"data":[]}` succeeds as a connected 0-model provider.
+    let bad = MockServer::start().await;
+    mount_json(&bad, "/v1/models", 200, r#"{"status":"ok"}"#).await;
+    assert!(discover_models(
+        &format!("{}/v1", bad.uri()),
+        "k",
+        "openai-completions",
+        None
+    )
+    .await
+    .is_err());
+    assert!(discover_models(&bad.uri(), "k", "anthropic-messages", None)
+        .await
+        .is_err());
+
+    let empty = MockServer::start().await;
+    mount_json(&empty, "/v1/models", 200, r#"{"data":[]}"#).await;
+    assert!(discover_models(
+        &format!("{}/v1", empty.uri()),
+        "k",
+        "openai-completions",
+        None,
+    )
+    .await
+    .expect("explicit empty data array must succeed for OpenAI")
+    .is_empty());
+    assert!(
+        discover_models(&empty.uri(), "k", "anthropic-messages", None)
+            .await
+            .expect("explicit empty data array must succeed for Anthropic")
+            .is_empty()
+    );
+}

@@ -124,17 +124,16 @@ export default function SettingsPage({
   const [mcpDialog, setMcpDialog] = useState<McpDraft | null>(null);
   const [rulesDialog, setRulesDialog] = useState<RuleDraft | null>(null);
 
-  const refreshProviderStatuses = (): void => {
-    void listProviderStatuses()
+  const refreshProviderStatuses = (): Promise<void> =>
+    listProviderStatuses()
       .then(setProviderStatuses)
       .catch(() => {});
-  };
 
   useEffect(() => {
     listModels()
       .then((next) => {
         setModels(next);
-        refreshProviderStatuses();
+        void refreshProviderStatuses();
       })
       .catch(() => {});
     listTools()
@@ -186,7 +185,7 @@ export default function SettingsPage({
     void listModels(providerId)
       .then((next) => {
         setModels(next);
-        refreshProviderStatuses();
+        void refreshProviderStatuses();
       })
       .catch(() => {});
   };
@@ -269,16 +268,14 @@ export default function SettingsPage({
   const refreshProvider = (id: string): Promise<void> => {
     refreshBudgetFor(id);
     return listModels(id)
-      .then((next) => {
-        setModels(next);
-        refreshProviderStatuses();
-      })
+      .then(setModels)
       .then(() =>
         listSessions(true).then((rows) =>
           useSessions.getState().mergeRefreshedSessionRows(rows),
         ),
       )
       .then(() => useModelCatalog.getState().loadModels(id))
+      .then(refreshProviderStatuses)
       .catch(() => {});
   };
 

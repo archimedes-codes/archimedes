@@ -29,7 +29,6 @@ pub use crate::catalog::merge_catalog;
 /// `supportsReasoningEffort`).
 #[derive(Debug, Deserialize)]
 struct ModelsResponse {
-    #[serde(default)]
     data: Vec<DiscoveredModel>,
 }
 
@@ -198,7 +197,6 @@ async fn discover_anthropic_models(
 /// parsed, the rest is the documented v1 degradation).
 #[derive(Debug, Deserialize)]
 struct AnthropicModelsResponse {
-    #[serde(default)]
     data: Vec<AnthropicDiscoveredModel>,
 }
 
@@ -462,7 +460,6 @@ fn expand_v1_models(data: &[DiscoveredModel]) -> HashMap<String, DiscoveredMeta>
 /// ignored for v1).
 #[derive(Debug, Deserialize)]
 struct LiteLLMModelInfoResponse {
-    #[serde(default)]
     data: Vec<LiteLLMModelInfoEntry>,
 }
 

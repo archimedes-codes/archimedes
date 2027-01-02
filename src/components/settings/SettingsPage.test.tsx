@@ -2593,4 +2593,30 @@ describe("SettingsPage (the full-width layout + the Models integration — the A
     );
     expect(screen.queryByText("unreachable")).toBeNull();
   });
+
+  it("refreshProvider reads provider statuses after loadModels completes", async () => {
+    let listModelsCalls = 0;
+    const countModels = async () => {
+      listModelsCalls += 1;
+      return [];
+    };
+    const statusForCallCount = async () => ({ tama: listModelsCalls >= 3 });
+    vi.mocked(listModels)
+      .mockImplementationOnce(countModels)
+      .mockImplementationOnce(countModels)
+      .mockImplementationOnce(countModels);
+    vi.mocked(listProviderStatuses)
+      .mockImplementationOnce(statusForCallCount)
+      .mockImplementationOnce(statusForCallCount)
+      .mockImplementationOnce(statusForCallCount);
+    render(<SettingsPage onReturnToWorkspace={vi.fn()} />);
+    await loaded();
+    await go("Models");
+    expect(await screen.findAllByText("unreachable")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh models" }));
+    await waitFor(() =>
+      expect(screen.getAllByText("0 models").length).toBeGreaterThan(0),
+    );
+    expect(screen.queryByText("unreachable")).toBeNull();
+  });
 });
