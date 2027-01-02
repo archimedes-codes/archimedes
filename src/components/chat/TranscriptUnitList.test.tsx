@@ -104,7 +104,7 @@ describe("TranscriptUnitList & TranscriptUnitRow", () => {
     expect(screen.getByText("Please check this")).toBeTruthy();
     expect(screen.getByText("Thought")).toBeTruthy();
     expect(screen.getByText("Ran")).toBeTruthy();
-    expect(screen.getByText("Changes")).toBeTruthy();
+    expect(screen.getByText("Edited")).toBeTruthy();
     expect(screen.getByText("Worked")).toBeTruthy();
     // The diff's path is NOT printed as its own row any more.
     expect(screen.queryByText("src/app.ts")).toBeNull();

@@ -246,10 +246,10 @@ describe("SubagentTranscript (the read-only session transcript, expanded inline 
     });
     const { container } = render(<SubagentTranscript sessionId="sub1" />);
 
-    expect(screen.getByText("Changes")).toBeTruthy();
+    expect(screen.getByText("Edited")).toBeTruthy();
     expect(container.querySelector('[data-changes-group-row=""]')).not.toBeNull();
+    expect(container.querySelectorAll('[data-testid="tool-call-toggle"]')).toHaveLength(0);
     expect(screen.queryByText("Wrote")).toBeNull();
-    expect(screen.queryByText("Edited")).toBeNull();
   });
 
   it("keeps an interleaved thought inside the grouped Working card", () => {

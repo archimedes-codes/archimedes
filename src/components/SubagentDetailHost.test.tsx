@@ -349,11 +349,10 @@ describe("SubagentDetailHost (the sheet renders grouped work steps)", () => {
 
     const scroll = screen.getByTestId("subagent-transcript-scroll");
     // A pure write/edit run uses ChangesGroupCard, not a flat pair of rows.
-    expect(screen.getByText("Changes")).toBeTruthy();
+    expect(screen.getByText("Edited")).toBeTruthy();
     expect(scroll.querySelector('[data-changes-group-row=""]')).not.toBeNull();
     expect(scroll.querySelectorAll('[data-testid="tool-call-toggle"]')).toHaveLength(0);
     expect(screen.queryByText("Wrote")).toBeNull();
-    expect(screen.queryByText("Edited")).toBeNull();
   });
 });
 

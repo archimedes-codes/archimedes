@@ -170,8 +170,13 @@ export default function ChangesGroupCard({
             the separators, the failure mark) keeps its own token: only the glyph
             and the verb are row decoration. */}
         <PencilIcon className="size-4 shrink-0 text-row-icon" />
-        <span className="shrink-0 whitespace-nowrap font-medium text-row-verb">
-          Changes
+        <span
+          className={cn(
+            "shrink-0 whitespace-nowrap font-medium",
+            anyPending ? "animated-gradient-text" : "text-row-verb",
+          )}
+        >
+          {anyPending ? "Editing" : "Edited"}
         </span>
         {anyFailed && (
           <XCircleIcon

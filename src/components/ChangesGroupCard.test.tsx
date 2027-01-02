@@ -26,14 +26,14 @@ describe("ChangesGroupCard", () => {
         ]}
       />,
     );
-    expect(screen.getByText("Changes")).toBeTruthy();
+    expect(screen.getByText("Edited")).toBeTruthy();
     expect(screen.getByText("2 files")).toBeTruthy();
     // The row token family (ADR 0062): this row is one of the three
-    // `TRANSCRIPT_ROW` consumers, so the glyph and the `Changes` verb take the
+    // `TRANSCRIPT_ROW` consumers, so the glyph and the verb take the
     // row utilities. Everything else on the row keeps its own token — the count
     // below is de-emphasis TEXT, not decoration, and repainting it would make a
     // file count read as the verb.
-    expect(screen.getByText("Changes").className).toContain("text-row-verb");
+    expect(screen.getByText("Edited").className).toContain("text-row-verb");
     expect(screen.getByText("2 files").className).toContain("text-foreground-subtlest");
     expect(container.querySelector(".text-row-icon")).not.toBeNull();
     // Both basenames are present in the DOM — in the header chip list AND
@@ -175,10 +175,10 @@ describe("ChangesGroupCard", () => {
         ]}
       />,
     );
-    // While pending, the full chip list is NOT rendered — the latest
-    // member's chip replaces it — so the pending member's basename appears
-    // exactly ONCE (all members are pending, so the group starts CLOSED and
-    // no member card double-renders the chip either).
+    // While pending, the verb shimmers as `Editing` and the full chip list is
+    // replaced by the latest member's chip (all members are pending, so the
+    // group starts CLOSED and no member card double-renders the chip either).
+    expect(screen.getByText("Editing").className).toContain("animated-gradient-text");
     expect(screen.getAllByText("d.ts").length).toBe(1);
     expect(screen.queryByText("c.ts")).toBeNull();
   });
@@ -222,7 +222,7 @@ describe("ChangesGroupCard", () => {
     expect(container.querySelector(".border-l")).toBeNull();
     expect(screen.queryByText("Wrote")).toBeNull();
     // One click reveals the member cards.
-    fireEvent.click(screen.getByRole("button", { name: /Changes/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Edited/ }));
     expect(container.querySelector(".border-l")).not.toBeNull();
     expect(screen.getAllByText("Wrote").length).toBe(2);
   });
@@ -255,7 +255,7 @@ describe("ChangesGroupCard", () => {
     // And a manual open works afterwards and STICKS across re-renders (what
     // the old `hasAutoOpenedRef` guard protected: the user's click, not the
     // status edge, owns the state).
-    fireEvent.click(screen.getByRole("button", { name: /Changes/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Edited/ }));
     expect(container.querySelector(".border-l")).not.toBeNull();
     rerender(
       <ChangesGroupCard
@@ -267,7 +267,7 @@ describe("ChangesGroupCard", () => {
     );
     expect(container.querySelector(".border-l")).not.toBeNull();
     // A manual close sticks too.
-    fireEvent.click(screen.getByRole("button", { name: /Changes/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Edited/ }));
     rerender(
       <ChangesGroupCard
         messages={[

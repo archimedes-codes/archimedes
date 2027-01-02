@@ -190,7 +190,7 @@ describe("MessageList", () => {
       />,
     );
 
-    expect(screen.getByText("Changes")).toBeTruthy();
+    expect(screen.getByText("Edited")).toBeTruthy();
   });
 
   it("renders AskQuestionCard for an anchored main ask request", () => {
