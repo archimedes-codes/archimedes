@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "archimedes-codes-harness"
-version = "0.12.13"
+version = "0.13.0"
 dependencies = [
  "archimedes-codes-harness-codemode",
  "archimedes-codes-harness-coding",
@@ -281,7 +281,7 @@ dependencies = [
 
 [[package]]
 name = "archimedes-codes-harness-codemode"
-version = "0.12.13"
+version = "0.13.0"
 dependencies = [
  "archimedes-codes-harness-core",
  "futures-util",
@@ -295,7 +295,7 @@ dependencies = [
 
 [[package]]
 name = "archimedes-codes-harness-coding"
-version = "0.12.13"
+version = "0.13.0"
 dependencies = [
  "archimedes-codes-harness-core",
  "archimedes-codes-harness-web",
@@ -317,7 +317,7 @@ dependencies = [
 
 [[package]]
 name = "archimedes-codes-harness-core"
-version = "0.12.13"
+version = "0.13.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "archimedes-codes-harness-mcp"
-version = "0.12.13"
+version = "0.13.0"
 dependencies = [
  "archimedes-codes-harness-coding",
  "archimedes-codes-harness-core",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "archimedes-codes-harness-web"
-version = "0.12.13"
+version = "0.13.0"
 dependencies = [
  "archimedes-codes-harness-core",
  "async-trait",
@@ -384,7 +384,7 @@ dependencies = [
 
 [[package]]
 name = "archimedes-codes-harness-worker"
-version = "0.12.13"
+version = "0.13.0"
 dependencies = [
  "archimedes-codes-harness-codemode",
  "archimedes-codes-harness-coding",

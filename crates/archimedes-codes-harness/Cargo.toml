@@ -14,7 +14,7 @@
 
 [package]
 name = "archimedes-codes-harness"
-version = "0.12.13"
+version = "0.13.0"
 edition = "2021"
 description = "Umbrella agent harness crate — re-exports the full desktop coding harness (core, web, coding, codemode, mcp, worker)"
 license = "MIT"
@@ -35,12 +35,12 @@ test-doubles = [
 ]
 
 [dependencies]
-archimedes-codes-harness-core = { version = "0.12.13", path = "../archimedes-codes-harness-core" }
-archimedes-codes-harness-web = { version = "0.12.13", path = "../archimedes-codes-harness-web" }
-archimedes-codes-harness-coding = { version = "0.12.13", path = "../archimedes-codes-harness-coding" }
-archimedes-codes-harness-codemode = { version = "0.12.13", path = "../archimedes-codes-harness-codemode" }
-archimedes-codes-harness-mcp = { version = "0.12.13", path = "../archimedes-codes-harness-mcp" }
-archimedes-codes-harness-worker = { version = "0.12.13", path = "../archimedes-codes-harness-worker" }
+archimedes-codes-harness-core = { version = "0.13.0", path = "../archimedes-codes-harness-core" }
+archimedes-codes-harness-web = { version = "0.13.0", path = "../archimedes-codes-harness-web" }
+archimedes-codes-harness-coding = { version = "0.13.0", path = "../archimedes-codes-harness-coding" }
+archimedes-codes-harness-codemode = { version = "0.13.0", path = "../archimedes-codes-harness-codemode" }
+archimedes-codes-harness-mcp = { version = "0.13.0", path = "../archimedes-codes-harness-mcp" }
+archimedes-codes-harness-worker = { version = "0.13.0", path = "../archimedes-codes-harness-worker" }
 # Referenced in `src/provider_auth.rs`'s desktop-default wrapper signatures
 # (`&reqwest::Client`).
 reqwest = { version = "0.12", default-features = false, features = [
@@ -50,7 +50,7 @@ reqwest = { version = "0.12", default-features = false, features = [
 ] }
 
 [dev-dependencies]
-archimedes-codes-harness-core = { version = "0.12.13", path = "../archimedes-codes-harness-core", features = ["test-support"] }
-archimedes-codes-harness-mcp = { version = "0.12.13", path = "../archimedes-codes-harness-mcp", features = ["test-doubles"] }
-archimedes-codes-harness-worker = { version = "0.12.13", path = "../archimedes-codes-harness-worker", features = ["test-doubles"] }
+archimedes-codes-harness-core = { version = "0.13.0", path = "../archimedes-codes-harness-core", features = ["test-support"] }
+archimedes-codes-harness-mcp = { version = "0.13.0", path = "../archimedes-codes-harness-mcp", features = ["test-doubles"] }
+archimedes-codes-harness-worker = { version = "0.13.0", path = "../archimedes-codes-harness-worker", features = ["test-doubles"] }
 tokio = { version = "1", features = ["macros", "rt"] }
