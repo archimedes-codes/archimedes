@@ -76,6 +76,7 @@ interface ProviderSectionProps {
   providersOnly?: boolean;
   settings: AppSettings | null;
   models: ModelDto[];
+  providerStatuses?: Record<string, boolean>;
   knownProviders: KnownProvider[];
   onSave: (patch: Partial<AppSettings>, onSaved?: (ok: boolean) => void) => void;
   thinkingLevelUnion: string[];
@@ -107,6 +108,7 @@ export default function ProviderSection({
   providersOnly = false,
   settings,
   models,
+  providerStatuses,
   knownProviders,
   onSave,
   thinkingLevelUnion,
@@ -196,6 +198,7 @@ export default function ProviderSection({
                   modelCount={
                     models.filter((m) => m.provider === provider.id).length
                   }
+                  reachable={providerStatuses?.[provider.id]}
                   budget={budgets[provider.id]}
                   onCommitField={(patch) => onCommitField(index, patch)}
                   onRefresh={() => onRefresh(provider.id)}
@@ -453,6 +456,7 @@ export default function ProviderSection({
                 const modelCount = models.filter(
                   (m) => m.provider === provider.id,
                 ).length;
+                const reachable = providerStatuses?.[provider.id];
                 const isRefreshing = Boolean(refreshingIds[provider.id]);
                 const wire = closedSelectValue(
                   provider.api,
@@ -507,8 +511,15 @@ export default function ProviderSection({
                             <SettingsStatusIndicator tone="neutral">
                               checking…
                             </SettingsStatusIndicator>
-                          ) : modelCount > 0 ? (
-                            <SettingsStatusIndicator tone="success">
+                          ) : modelCount > 0 || reachable ? (
+                            <SettingsStatusIndicator
+                              tone="success"
+                              title={
+                                modelCount === 0
+                                  ? "Connected — 0 models available"
+                                  : undefined
+                              }
+                            >
                               {modelCount}{" "}
                               {modelCount === 1 ? "model" : "models"}
                             </SettingsStatusIndicator>
@@ -652,6 +663,7 @@ export default function ProviderSection({
                       models.filter((m) => m.provider === selectedProvider.id)
                         .length
                     }
+                    reachable={providerStatuses?.[selectedProvider.id]}
                     budget={budgets[selectedProvider.id]}
                     onCommitField={(patch) =>
                       onCommitField(selectedProviderIndex, patch)

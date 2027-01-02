@@ -1074,3 +1074,56 @@ async fn the_off_precheck_runs_in_auth_mcp_server_too_before_any_oauth_call() {
         "the pre-check must answer before any network work: {elapsed:?}"
     );
 }
+
+#[tokio::test]
+async fn provider_discovery_statuses_distinguishes_connected_zero_models_from_unreachable() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = crate::test_support::raw_json_server(listener, 200, r#"{"data":[]}"#, None).await;
+
+    let settings: Settings = serde_json::from_value(serde_json::json!({
+        "providers": [
+            {
+                "id": "empty-live",
+                "name": "Empty Live",
+                "baseUrl": format!("http://{addr}/v1"),
+                "apiKey": "",
+                "api": "openai-completions"
+            },
+            {
+                "id": "down",
+                "name": "Down",
+                "baseUrl": "http://127.0.0.1:1/v1",
+                "apiKey": "",
+                "api": "openai-completions"
+            }
+        ]
+    }))
+    .unwrap();
+    write_settings(dir.path(), &settings).unwrap();
+
+    let manager = SessionManager::new(dir.path().to_path_buf());
+    let catalog = manager.effective_catalog(None, false).await;
+    assert!(
+        !catalog.models.iter().any(|m| m.provider == "empty-live"),
+        "connected empty provider contributes 0 models"
+    );
+    assert!(
+        !catalog.models.iter().any(|m| m.provider == "down"),
+        "unreachable provider contributes 0 models"
+    );
+
+    let statuses = provider_discovery_statuses(&manager).await;
+    assert_eq!(
+        statuses.get("empty-live"),
+        Some(&true),
+        "a 200 OK empty /models response must report reachable = true"
+    );
+    assert_eq!(
+        statuses.get("down"),
+        Some(&false),
+        "a refused connection must report reachable = false"
+    );
+    server.abort();
+}

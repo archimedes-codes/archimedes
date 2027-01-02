@@ -15,6 +15,7 @@ vi.mock("@/lib/tauri", async () => {
     getSettings: vi.fn(),
     saveSettings: vi.fn().mockResolvedValue(undefined),
     listModels: vi.fn().mockResolvedValue([]),
+    listProviderStatuses: vi.fn().mockResolvedValue({}),
     listTools: vi.fn().mockResolvedValue([]),
     listKnownProviders: vi.fn().mockResolvedValue([]),
     getProviderBudget: vi.fn().mockResolvedValue([]),

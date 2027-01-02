@@ -13,6 +13,7 @@ import ProviderSection from "@/components/settings/ProviderSection";
 interface OnboardingProviderStepProps {
   settings: AppSettings | null;
   models: ModelDto[];
+  providerStatuses?: Record<string, boolean>;
   knownProviders: KnownProvider[];
   thinkingLevelUnion: string[];
   storedLevelOutsideUnion: string | null;
@@ -27,6 +28,7 @@ interface OnboardingProviderStepProps {
 export default function OnboardingProviderStep({
   settings,
   models,
+  providerStatuses,
   knownProviders,
   thinkingLevelUnion,
   storedLevelOutsideUnion,
@@ -80,6 +82,7 @@ export default function OnboardingProviderStep({
           providersOnly
           settings={settings}
           models={models}
+          providerStatuses={providerStatuses}
           knownProviders={knownProviders}
           onSave={onSave}
           thinkingLevelUnion={thinkingLevelUnion}

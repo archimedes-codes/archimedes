@@ -29,7 +29,6 @@ pub use crate::catalog::merge_catalog;
 /// `supportsReasoningEffort`).
 #[derive(Debug, Deserialize)]
 struct ModelsResponse {
-    #[serde(default)]
     data: Vec<DiscoveredModel>,
 }
 
@@ -198,7 +197,6 @@ async fn discover_anthropic_models(
 /// parsed, the rest is the documented v1 degradation).
 #[derive(Debug, Deserialize)]
 struct AnthropicModelsResponse {
-    #[serde(default)]
     data: Vec<AnthropicDiscoveredModel>,
 }
 
@@ -263,42 +261,37 @@ async fn discover_litellm_models(
     // parse. A 2xx with an EMPTY `data[]` parses to an empty list and falls DOWN
     // at the caller's "usable routes?" test, never as a terminal success).
     let model_info = |path: String| async {
-        let resp = get(path).send().await.ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        resp.json::<LiteLLMModelInfoResponse>()
-            .await
-            .ok()
-            .map(|body| body.data)
+        let r = get(path).send().await.ok()?;
+        r.status().is_success().then_some(())?;
+        Some(r.json::<LiteLLMModelInfoResponse>().await.ok()?.data)
     };
 
     // ── rung 1: `GET {root}/model/info` ─────────────────────────────────
-    let entries = model_info(format!("{root}/model/info"));
     // The deployment ids the rungs MENTIONED but could not turn into a route
     // (rung 4 probes exactly these; a rung that named nothing leaves it empty).
-    let mut mentioned: Vec<String> = Vec::new();
-    if let Some(data) = entries.await {
+    let (mut mentioned, mut answered_empty) = (Vec::new(), false);
+    if let Some(data) = model_info(format!("{root}/model/info")).await {
         collect_mentions(&data, &mut mentioned);
         let routes = group_and_reduce(&client, root, api_key, custom_headers, &data).await;
         if !routes.is_empty() {
             return Ok(routes);
         }
+        answered_empty = true;
     }
 
     // ── rung 2: `GET {root}/v1/models` (the OpenAI shape) ───────────────
     // A NON-admin key cannot read `/model/info` but CAN read the OpenAI-shaped
     // model list; route-advertised ids (`anthropic/claude-…`) become individually
     // selectable here (the wildcard expansion).
-    let rung2 = get(format!("{root}/v1/models")).send().await;
-    let rung2 = match rung2 {
-        Ok(resp) if resp.status().is_success() => {
-            resp.json::<ModelsResponse>().await.ok().map(|b| b.data)
-        }
+    let rung2 = match get(format!("{root}/v1/models")).send().await {
+        Ok(r) if r.status().is_success() => r.json::<ModelsResponse>().await.ok().map(|b| b.data),
         _ => None,
     };
-    if let Some(data) = rung2.filter(|d| !d.is_empty()) {
-        return Ok(expand_v1_models(&data));
+    if let Some(data) = rung2 {
+        if !data.is_empty() {
+            return Ok(expand_v1_models(&data));
+        }
+        answered_empty = true;
     }
 
     // ── rung 3: `GET {root}/v1/model/info` ──────────────────────────────
@@ -310,21 +303,25 @@ async fn discover_litellm_models(
         if !routes.is_empty() {
             return Ok(routes);
         }
+        answered_empty = true;
     }
 
     // ── rung 4: `/health` (liveness gate) + the `?litellm_model_id=` probes ──
     // `/health` answers "is this proxy the LiteLLM kind at all", so a provider
     // row that is really some other OpenAI-compatible gateway does not waste one
     // probe per deployment. It is a GATE, never a model source.
-    let health = get(format!("{root}/health")).send().await;
-    if !matches!(&health, Ok(resp) if resp.status().is_success()) {
-        return Err("litellm discovery: no rung answered".to_string());
-    }
-    // `/health` answered and NO rung ever named a deployment id: the proxy is
-    // the LiteLLM kind, it simply has nothing to serve. That is a real (empty)
-    // answer — it CACHES (ADR 0076 rule 3), it is not a failure to retry.
-    if mentioned.is_empty() {
+    let health_ok = get(format!("{root}/health"))
+        .send()
+        .await
+        .is_ok_and(|r| r.status().is_success());
+    // Any answering rung (2xx empty payload on rungs 1–3, or `/health`) with no
+    // unmapped deployment ids means the proxy is live with 0 models — a real
+    // (empty) answer that caches (ADR 0076 rule 3), not an unreachable error.
+    if mentioned.is_empty() && (health_ok || answered_empty) {
         return Ok(HashMap::new());
+    }
+    if !health_ok {
+        return Err("litellm discovery: no rung answered".to_string());
     }
     let mut probed: HashMap<String, DiscoveredMeta> = HashMap::new();
     for id in mentioned.iter().filter(|id| !id.is_empty()) {
@@ -463,7 +460,6 @@ fn expand_v1_models(data: &[DiscoveredModel]) -> HashMap<String, DiscoveredMeta>
 /// ignored for v1).
 #[derive(Debug, Deserialize)]
 struct LiteLLMModelInfoResponse {
-    #[serde(default)]
     data: Vec<LiteLLMModelInfoEntry>,
 }
 

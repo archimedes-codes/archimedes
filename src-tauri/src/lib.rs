@@ -558,6 +558,7 @@ pub fn run() {
             commands::acp::prepare_codex,
             commands::settings::save_settings,
             commands::settings::list_models,
+            commands::settings::list_provider_statuses,
             commands::settings::list_tools,
             commands::settings::list_known_providers,
             commands::settings::shell_sandbox_available,
