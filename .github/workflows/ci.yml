@@ -75,8 +75,11 @@ concurrency:
 jobs:
   lint-test-build:
     name: Lint, test, and build (${{ matrix.os }})
-    # Paid Windows and macOS runs have separate workflows and review triggers.
-    runs-on: ${{ matrix.os }}
+    # Paid Windows and macOS runs have separate workflows (`windows-ci.yml`,
+    # `macos-ci.yml`). Retain `matrix.os` (`ubuntu-latest`) for the required
+    # status check name while running on Blacksmith Ubuntu 24.04 (matching
+    # `release.yml`'s glibc baseline).
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     strategy:
       matrix:
         os: [ubuntu-latest]

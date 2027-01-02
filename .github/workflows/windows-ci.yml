@@ -25,8 +25,6 @@ on:
       - 'scripts/check-temp-dir-census.sh'
       - 'scripts/check-test-data-dir.sh'
       - '.github/workflows/*-ci.yml'
-  pull_request_review:
-    types: [submitted]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
@@ -36,38 +34,6 @@ jobs:
   lint-test-build-windows:
     name: Lint, test, and build (windows-latest)
     runs-on: blacksmith-4vcpu-windows-2025
-    # Run on main-branch pushes, when a PR is first opened, and when a reviewer
-    # submits a PR review as Comment with the exact body /run-windows for the
-    # current PR head in the same repository. OWNER, MEMBER, and COLLABORATOR
-    # reviewers are trusted, as is danielcherubini only with a CONTRIBUTOR
-    # association. Ordinary conversation comments, other PR lifecycle actions,
-    # non-comment reviews, old-head reviews, all other contributors, and fork
-    # PRs do not run this job.
-    if: >-
-      ${{
-        github.event_name == 'push'
-        || (
-          github.event_name == 'pull_request'
-          && github.event.action == 'opened'
-        )
-        || (
-          github.event_name == 'pull_request_review'
-          && github.event.action == 'submitted'
-          && github.event.review.state == 'commented'
-          && github.event.review.body == '/run-windows'
-          && github.event.review.commit_id == github.event.pull_request.head.sha
-          && (
-            github.event.review.author_association == 'OWNER'
-            || github.event.review.author_association == 'MEMBER'
-            || github.event.review.author_association == 'COLLABORATOR'
-            || (
-              github.event.review.author_association == 'CONTRIBUTOR'
-              && github.event.review.user.login == 'danielcherubini'
-            )
-          )
-          && github.event.pull_request.head.repo.full_name == github.repository
-        )
-      }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4

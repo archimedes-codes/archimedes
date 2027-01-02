@@ -38,7 +38,7 @@ jobs:
   create-release:
     name: Create the draft release
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     # Explicit, not the runner's implicit default: `gh` inside a `run:` step only
     # finds a token when one is in its environment, and the implicit
     # `GITHUB_TOKEN` that `actions/checkout` and the toolkit injects for us is a
@@ -103,9 +103,9 @@ jobs:
     name: Build (${{ matrix.os }})
     needs: create-release
     if: always() && (github.event_name == 'workflow_dispatch' || needs.create-release.result == 'success')
-    # Use Depot only for Windows; retain `matrix.os` for the required job name
-    # and for step conditions that depend on the logical operating system.
-    runs-on: ${{ matrix.os == 'windows-latest' && 'depot-windows-2025-4' || (matrix.os == 'macos-latest' && 'blacksmith-6vcpu-macos-26' || matrix.os) }}
+    # Run all shipping platforms on Blacksmith; retain `matrix.os` for the
+    # required job name and for step conditions that depend on the logical OS.
+    runs-on: ${{ matrix.os == 'windows-latest' && 'blacksmith-4vcpu-windows-2025' || (matrix.os == 'macos-latest' && 'blacksmith-6vcpu-macos-26' || 'blacksmith-4vcpu-ubuntu-2404') }}
     # MEASURED, on two green releases: this job took 19.5 / 27.4 min on macOS,
     # 8.9 / 15.4 on ubuntu and 9.5 / 14.2 on Windows. 60 is a ceiling with room for
     # the 27.4 case to slow down further, so it cannot fire on a legitimately slow
@@ -657,7 +657,7 @@ jobs:
     # `== 'success'` for BOTH jobs: nothing may go public unless the release
     # object exists and every platform's bundles were uploaded.
     if: always() && needs.create-release.result == 'success' && needs.build.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG: ${{ needs.create-release.outputs.tag }}
