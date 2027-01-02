@@ -18,7 +18,9 @@ pub mod chat;
 // `task_tags`/`tasks` pair carries further down.
 pub mod chat_memories;
 pub mod clipboard;
-pub mod execution_directory;
+/// The session CONTEXT directory pull command (metadata-only Git/Sidebar
+/// context directory; never touches `sessions.cwd` or runtime execution cwd).
+pub mod context_directory;
 pub mod files;
 pub mod git;
 pub mod history;
@@ -35,8 +37,9 @@ pub mod open;
 // The remote-switcher controller commands (Task 4): list targets, get active
 // target, connect, disconnect. Alphabetical: `open` < `remote` < `scratchpad`.
 pub mod remote;
-/// C5 transport contracts for execution-directory commands. No Tauri commands
-/// or target routes live here; C5 supplies the proxy implementation later.
+/// C5 transport contracts for the retained remote session Git-summary surface.
+/// No Tauri commands or target routes live here; the Git-summary long-running
+/// POST transport is retained.
 pub mod remote_execution;
 /// The Remote local-data command boundary, separate from the controller
 /// commands so its policy can be tested without Tauri `State` values.

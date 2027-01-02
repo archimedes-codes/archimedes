@@ -1,15 +1,16 @@
 //! Local-only Git worktree creation and safe reuse for an ordinary session.
 //!
-//! This command changes no session row. It answers with a directory; the
-//! renderer must explicitly approve entering it through the existing
-//! execution-directory relocation command.
+//! This module changes no session row. It answers with a directory; the
+//! native host tools (`create_session_worktree` / `list_session_worktrees`)
+//! are the replacement surface for the retired Tauri worktree command.
 //!
 //! The production unit is split by subject: this module owns repository
-//! inspection, validation and the Tauri command; `create.rs` owns creating and
-//! safely reusing a worktree.
+//! inspection, validation and the shared worktree core; `create.rs` owns
+//! creating and safely reusing a worktree.
 
 mod create;
 
+#[cfg(test)]
 use create::create_or_reuse;
 pub(crate) use create::create_or_reuse as create_or_reuse_pub;
 
@@ -42,14 +43,11 @@ pub(crate) fn list_worktrees(identity: &Path) -> Result<Vec<SessionWorktreeEntry
 
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tauri::State;
 
-use crate::agent::{SessionError, SessionManager};
-use crate::lever::remote::controller::ActiveTargetState;
+use crate::agent::SessionError;
 use crate::storage::Db;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -349,6 +347,7 @@ pub(crate) fn canonical_existing(path: &Path) -> Result<PathBuf, SessionError> {
     Ok(canonical)
 }
 
+#[allow(dead_code)] // Retained shared worktree identity helper; its Tauri caller was removed.
 pub(crate) fn ordinary_session(db: &Db, session_id: &str) -> Result<PathBuf, SessionError> {
     let row =
         db.session(session_id)
@@ -385,39 +384,6 @@ fn create_session_worktree_inner(
 ) -> Result<SessionWorktreeResult, SessionError> {
     let identity = ordinary_session(db, session_id)?;
     create_or_reuse(session_id, &identity, name, branch, app_data_dir)
-}
-
-#[tauri::command]
-pub async fn create_session_worktree(
-    active: State<'_, Arc<ActiveTargetState>>,
-    db: State<'_, Arc<Db>>,
-    manager: State<'_, Arc<SessionManager>>,
-    session_id: String,
-    name: String,
-    branch: String,
-) -> Result<SessionWorktreeResult, SessionError> {
-    active
-        .ensure_local("create_session_worktree")
-        .map_err(command_error)?;
-    let app_data_dir = dirs::data_dir()
-        .map(|path| path.join("archimedes"))
-        .ok_or_else(|| command_error("could not resolve the platform data dir"))?;
-    let db = db.inner().clone();
-    let manager = manager.inner().clone();
-    let identity = ordinary_session(&db, &session_id)?;
-    if manager
-        .is_narrowed_tenant(&session_id, &identity, &identity.to_string_lossy(), &db)
-        .await?
-    {
-        return Err(command_error(
-            "narrowed tenants keep their identity execution directory",
-        ));
-    }
-    tauri::async_runtime::spawn_blocking(move || {
-        create_or_reuse(&session_id, &identity, &name, &branch, &app_data_dir)
-    })
-    .await
-    .map_err(io_error)?
 }
 
 #[cfg(test)]
@@ -765,13 +731,6 @@ mod tests {
                 "unsafe branch accepted: {branch}"
             );
         }
-    }
-
-    #[test]
-    fn worktree_remote_policy_refuses_the_command() {
-        assert!(crate::commands::remote_policy::is_local_data_command(
-            "create_session_worktree"
-        ));
     }
 
     #[test]

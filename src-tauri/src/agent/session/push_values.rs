@@ -80,24 +80,14 @@ pub(super) async fn push_values_for(
     chat_ids: &HashSet<String>,
     ids: &[String],
 ) -> HashMap<String, PushValues> {
-    // The cwd map carries the EXECUTION directory for main sessions
-    // (the accepted directory the Worker actually runs at) and the
-    // identity directory for narrowed tenants (whose execution ==
-    // identity). A session with no row gets no entry.
+    // The cwd map carries the live session's identity cwd (the directory the
+    // Worker actually runs at — execution == identity since the retired
+    // relocation feature). A session with no row gets no entry.
     let cwds: HashMap<String, PathBuf> = {
         let sessions = manager.sessions.lock().unwrap_or_else(|p| p.into_inner());
         sessions
             .iter()
-            .filter_map(|(id, row)| {
-                row.live.as_ref().map(|l| {
-                    let exec = row
-                        .directory
-                        .as_ref()
-                        .map(|d| d.execution_cwd.clone())
-                        .unwrap_or_else(|| l.cwd.clone());
-                    (id.clone(), exec)
-                })
-            })
+            .filter_map(|(id, row)| row.live.as_ref().map(|l| (id.clone(), l.cwd.clone())))
             .collect()
     };
     let (task, scratch, memories) = read_tenant_ids(manager).await;

@@ -117,15 +117,8 @@ mod chat_sessions;
 // The forward-reachability BFS (D8/D15) has its own child because its production
 // sibling is its own file — the mirror rule names the file, not the verb.
 mod edges;
-// The execution-directory side table's own production sibling
-// (`db/execution_dirs.rs`), so it gets its own same-named child — ADR 0113's
-// mirror rule names the file, not the verb. Its subject is the SEPARATION of
-// space identity (`sessions.cwd`) from execution directory: the side table, the
-// canonicalizing write, the verbatim read and the identity fallback.
-mod execution_dirs;
 // The context-directory side table's own production sibling
-// (`db/context_dirs.rs`) — the metadata-only Git/Sidebar context directory,
-// deliberately separate from the execution directory side table.
+// (`db/context_dirs.rs`) — the metadata-only Git/Sidebar context directory.
 mod context_dirs;
 // The Lever sync cursor's marker table is its own production sibling
 // (`db/lever_sync.rs`), so it gets its own same-named child — ADR 0113's mirror

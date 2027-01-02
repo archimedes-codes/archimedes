@@ -1,12 +1,12 @@
 //! Tests for `db/context_dirs.rs`: the `session_context_dirs` side table — the
-//! metadata-only Git/Sidebar context directory that is deliberately NOT the
-//! execution directory.
+//! metadata-only Git/Sidebar context directory that is separate from Session
+//! identity and runtime execution cwd.
 //!
 //! The separation this child pins is the whole point of the table: a write here
-//! never moves `sessions.cwd`, never touches `session_execution_dirs`, and never
-//! restarts a runtime. `session_context_dirs` is keyed by session id with
-//! `ON DELETE CASCADE`, canonicalized BEFORE the lock, and initialized through
-//! `init_standalone_schemas` beside `execution_dirs`.
+//! never moves `sessions.cwd`, never restarts a runtime, and never changes the
+//! process execution directory. `session_context_dirs` is keyed by session id
+//! with `ON DELETE CASCADE`, canonicalized BEFORE the lock, and initialized
+//! through `init_standalone_schemas`.
 
 use crate::storage::db::*;
 
@@ -98,22 +98,18 @@ fn no_row_reads_none_with_no_identity_fallback() {
     );
 }
 
-/// Isolation: a context-directory write never moves `sessions.cwd` and never
-/// touches `session_execution_dirs` — the two side tables are independent.
+/// Isolation: a context-directory write never moves `sessions.cwd` or
+/// `session_cwds`; the context row remains metadata only.
 #[test]
-fn context_write_leaves_identity_cwd_and_execution_dirs_untouched() {
+fn context_write_leaves_identity_cwd_untouched() {
     let (dir, db) = fresh("db-context-dirs-");
     let identity = dir.join("identity");
     std::fs::create_dir_all(&identity).expect("identity dir");
     let context = dir.join("context");
     std::fs::create_dir_all(&context).expect("context dir");
-    let execution = dir.join("execution");
-    std::fs::create_dir_all(&execution).expect("execution dir");
     record_at(&db, "s1", &identity);
     let identity_text = identity.to_str().expect("utf8").to_string();
 
-    db.set_session_execution_dir("s1", execution.to_str().expect("utf8"))
-        .expect("execution dir set");
     db.set_session_context_dir("s1", context.to_str().expect("utf8"))
         .expect("context dir set");
 
@@ -127,20 +123,6 @@ fn context_write_leaves_identity_cwd_and_execution_dirs_untouched() {
         cwds,
         vec![("s1".to_string(), identity_text)],
         "session_cwds still reports the identity cwd"
-    );
-    assert!(
-        db.session_execution_dir("s1")
-            .expect("execution read")
-            .is_some(),
-        "the execution side row is untouched by a context write"
-    );
-    assert_eq!(
-        raw_scalar(
-            &db,
-            "SELECT COUNT(*) FROM session_execution_dirs WHERE session_id = 's1'"
-        ),
-        1,
-        "the execution side table still holds exactly its own row"
     );
     assert_eq!(
         raw_scalar(
@@ -296,9 +278,8 @@ fn re_setting_moves_and_clear_removes_the_directory() {
     );
 }
 
-/// The table is initialized through `init_standalone_schemas`, beside
-/// `execution_dirs` — a fresh `Db::open` already has it, and the DDL lives only
-/// in `context_dirs.rs`.
+/// The table is initialized through `init_standalone_schemas` — a fresh `Db::open`
+/// already has it, and the DDL lives only in `context_dirs.rs`.
 #[test]
 fn the_side_table_is_initialized_by_the_standalone_schema_seam() {
     let (_dir, db) = fresh("db-context-dirs-");
@@ -317,14 +298,130 @@ fn the_side_table_is_initialized_by_the_standalone_schema_seam() {
         "the DDL lives in context_dirs.rs"
     );
     let migrations = include_str!("../migrations.rs");
-    let exec = migrations
-        .find("super::execution_dirs::init_schema(conn)")
-        .expect("execution_dirs tail call");
-    let context = migrations
-        .find("super::context_dirs::init_schema(conn)")
-        .expect("context_dirs tail call");
     assert!(
-        exec < context,
-        "context_dirs is initialized AFTER execution_dirs"
+        migrations.contains("super::context_dirs::init_schema(conn)"),
+        "context_dirs is initialized by the standalone schema seam"
+    );
+}
+
+fn legacy_fixture() -> (
+    crate::test_support::ScratchDir,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-legacy-exec-dirs-", "scratch");
+    let path = dir.join("t.db");
+    let identity = dir.join("identity");
+    let context = dir.join("context");
+    let override_dir = dir.join("legacy-override");
+    for path in [&identity, &context, &override_dir] {
+        std::fs::create_dir_all(path).expect("fixture directory");
+    }
+    let conn = Connection::open(&path).expect("raw legacy db");
+    conn.execute_batch(SCHEMA).expect("current main schema");
+    conn.execute_batch(
+        "CREATE TABLE session_execution_dirs (
+             session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+             cwd TEXT NOT NULL
+         );
+         CREATE TABLE session_context_dirs (
+             session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+             cwd TEXT NOT NULL
+         );",
+    )
+    .expect("legacy side tables");
+    conn.execute(
+        "INSERT INTO sessions (id, cwd, created_at, capabilities_json)
+         VALUES ('s1', ?1, 1, '{}')",
+        rusqlite::params![identity.to_string_lossy()],
+    )
+    .expect("identity row");
+    conn.execute(
+        "INSERT INTO session_execution_dirs (session_id, cwd) VALUES ('s1', ?1)",
+        rusqlite::params![override_dir.to_string_lossy()],
+    )
+    .expect("legacy override row");
+    conn.execute(
+        "INSERT INTO session_context_dirs (session_id, cwd) VALUES ('s1', ?1)",
+        rusqlite::params![context.to_string_lossy()],
+    )
+    .expect("context row");
+    drop(conn);
+    (dir, path, identity, context, override_dir)
+}
+
+#[test]
+fn legacy_execution_dirs_are_dropped_without_rewriting_identity_or_context() {
+    let (_dir, path, identity, context, override_dir) = legacy_fixture();
+    let identity_text = identity.to_string_lossy().to_string();
+    let context_text = context.to_string_lossy().to_string();
+    let db = Db::open(&path).expect("legacy database opens");
+    assert_eq!(
+        raw_scalar(
+            &db,
+            "SELECT COUNT(*) FROM sqlite_master \
+             WHERE type = 'table' AND name = 'session_execution_dirs'"
+        ),
+        0
+    );
+    assert_eq!(
+        db.session("s1").expect("session read").expect("row").cwd,
+        identity_text,
+        "the override value is never copied into sessions.cwd"
+    );
+    assert_eq!(
+        db.session_context_dir("s1").expect("context read"),
+        Some(context_text.clone())
+    );
+    assert_eq!(
+        raw_scalar(&db, "SELECT COUNT(*) FROM session_context_dirs"),
+        1
+    );
+    assert!(override_dir.is_dir(), "no directory is deleted");
+
+    drop(db);
+    let db = Db::open(&path).expect("a second open is a no-op");
+    assert_eq!(
+        raw_scalar(
+            &db,
+            "SELECT COUNT(*) FROM sqlite_master \
+             WHERE type = 'table' AND name = 'session_execution_dirs'"
+        ),
+        0
+    );
+    assert_eq!(
+        db.session("s1").expect("session read").expect("row").cwd,
+        identity_text
+    );
+    assert_eq!(
+        db.session_context_dir("s1").expect("context read"),
+        Some(context_text)
+    );
+}
+
+#[test]
+fn fresh_and_already_absent_execution_dirs_databases_stay_absent() {
+    let dir = crate::test_support::ScratchDir::in_env_temp("db-fresh-exec-dirs-", "scratch");
+    let path = dir.join("t.db");
+    let db = Db::open(&path).expect("fresh database opens");
+    assert_eq!(
+        raw_scalar(
+            &db,
+            "SELECT COUNT(*) FROM sqlite_master \
+             WHERE type = 'table' AND name = 'session_execution_dirs'"
+        ),
+        0
+    );
+    drop(db);
+    let db = Db::open(&path).expect("reopen without the legacy table");
+    assert_eq!(
+        raw_scalar(
+            &db,
+            "SELECT COUNT(*) FROM sqlite_master \
+             WHERE type = 'table' AND name = 'session_execution_dirs'"
+        ),
+        0
     );
 }

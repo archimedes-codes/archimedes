@@ -21,6 +21,7 @@ pub(crate) struct PendingAcpPermission {
 }
 
 impl AcpSessionManager {
+    #[allow(dead_code)] // Retained for ACP lifecycle assertions; restart callers were removed.
     pub(crate) fn has_pending_permission(&self, session_id: &str, instance_id: u64) -> bool {
         self.pending_permissions
             .lock()

@@ -1,17 +1,15 @@
 //! The session CONTEXT DIRECTORY side table (`session_context_dirs`) and the
 //! three Db verbs that write and read it.
 //!
-//! WHY A SEPARATE SIDE TABLE AND NOT A COLUMN ON `sessions`, and why not
-//! `session_execution_dirs`: space identity (`sessions.cwd`), execution
-//! directory (`session_execution_dirs`) and Git/Sidebar CONTEXT directory are
-//! THREE different values. The context directory drives what the Git sidebar
-//! shows. Worktree create/list operations use the Session repository from
-//! `sessions.cwd`, not this context value. The context value never changes that
-//! repository or where native tools or ACP actually run. A context change must never
-//! rewrite `sessions.cwd`, `session_execution_dirs`, `StartEnv.execution_cwd`,
-//! the ACP process cwd, or the shell cwd — so the context value lives in its own
-//! table keyed by session id, with `ON DELETE CASCADE` so deleting a session
-//! removes its override.
+//! WHY A SEPARATE SIDE TABLE AND NOT A COLUMN ON `sessions`: space identity
+//! (`sessions.cwd`) and Git/Sidebar CONTEXT directory are different values. The
+//! context directory drives what the Git sidebar shows. Worktree create/list
+//! operations use the Session repository from `sessions.cwd`, not this context
+//! value. The context value never changes that repository or where native tools
+//! or ACP actually run. A context change must never rewrite `sessions.cwd`,
+//! `StartEnv.execution_cwd`, the ACP process cwd, or the shell cwd — so the
+//! context value lives in its own table keyed by session id, with
+//! `ON DELETE CASCADE` so deleting a session removes its override.
 //!
 //! ⚠ CANONICALIZE BEFORE THE LOCK. `set_session_context_dir` runs
 //! `std::fs::canonicalize` BEFORE `self.conn.lock()`: the filesystem probe is the
@@ -25,10 +23,10 @@
 //! panic when the lock guards ONE shared resource).
 //!
 //! The table is initialized through [`super::migrations::init_standalone_schemas`]
-//! AFTER `execution_dirs` — NOT through `SCHEMA` and NOT through a `gate()` entry:
-//! `SCHEMA` is the main batch every existing database already ran, and `gate` is a
-//! COLUMN factory for a table that exists. A brand-new table belongs in the
-//! standalone seam, beside its own verbs.
+//! — NOT through `SCHEMA` and NOT through a `gate()` entry: `SCHEMA` is the main
+//! batch every existing database already ran, and `gate` is a COLUMN factory for
+//! a table that exists. A brand-new table belongs in the standalone seam, beside
+//! its own verbs.
 //!
 //! There is NO identity fallback on this table: `session_context_dir` answers
 //! `None` when no side row exists, for BOTH "no override" and "unknown session".
@@ -40,9 +38,8 @@ use rusqlite::{params, OptionalExtension};
 
 use super::{Db, DbError};
 
-/// Create the side table. Called from `init_standalone_schemas` after
-/// `execution_dirs`; idempotent (`IF NOT EXISTS`) so every open re-runs it
-/// harmlessly.
+/// Create the side table. Called from `init_standalone_schemas`; idempotent
+/// (`IF NOT EXISTS`) so every open re-runs it harmlessly.
 pub(super) fn init_schema(conn: &rusqlite::Connection) -> Result<(), DbError> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS session_context_dirs (
@@ -68,9 +65,8 @@ impl Db {
     /// row behind (the foreign key would reject it anyway, but the transaction
     /// makes the check and the write one atomic unit).
     ///
-    /// THIS WRITES ONLY `session_context_dirs`. It never calls
-    /// `change_execution_directory`, never mutates `sessions.cwd`, and never
-    /// touches `session_execution_dirs`.
+    /// THIS WRITES ONLY `session_context_dirs`. It never mutates `sessions.cwd`
+    /// or the runtime execution cwd.
     ///
     /// NOT MARKED DIRTY: coding sessions are machine-local and never enter the
     /// Lever corpus.
@@ -134,7 +130,7 @@ impl Db {
     /// error, never a silent fallback to identity.
     ///
     /// `None` here means BOTH "no override" and "unknown session" — there is no
-    /// identity fallback on this table (unlike `session_execution_dir_or_identity`).
+    /// identity fallback on this metadata-only table.
     pub fn session_context_dir(&self, session_id: &str) -> Result<Option<String>, DbError> {
         let guard = self.conn.lock().expect("db mutex poisoned");
         let cwd = guard

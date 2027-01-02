@@ -628,18 +628,6 @@ impl RemoteController {
         );
     }
 
-    /// A bounded request that retains the HTTP status and raw body. Used by
-    /// execution-directory proxies, which need typed unknown-session errors.
-    pub async fn execution_request(
-        &self,
-        method: reqwest::Method,
-        path: &str,
-        body: Option<&Value>,
-    ) -> Result<RemoteControllerResponse, RemoteControllerError> {
-        self.request_with_client(&self.client, method, path, body)
-            .await
-    }
-
     /// A long-running request that retains status and body. Git probes may run
     /// repository commands and therefore do not use the finite request bound.
     pub async fn post_json_long_response(

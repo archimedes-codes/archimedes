@@ -118,7 +118,6 @@ pub(crate) struct PreparedAcpSession {
     pub mcp_token: Arc<StdMutex<Option<String>>>,
     pub turn_active: Arc<AtomicBool>,
     pub turn_generation: Arc<AtomicU64>,
-    pub recreated: bool,
     pub sink: Arc<dyn EventSink>,
 }
 
@@ -140,6 +139,7 @@ pub(crate) struct LiveAcpSession {
     pub sink: Arc<dyn EventSink>,
 }
 
+#[allow(dead_code)] // Retained ACP snapshot API; restart callers were removed.
 pub(crate) struct AcpSessionSnapshot {
     pub instance_id: u64,
     pub external_session_id: String,
@@ -448,8 +448,8 @@ impl AcpSessionManager {
         // but the guard is released BEFORE awaiting the turn's completion
         // (`session/prompt`'s response). A turn can block indefinitely on a
         // user-paced permission prompt; holding the transition guard across
-        // that await would make `close`, `change_execution_directory` and
-        // `rewind_session` wait for the whole turn. ACP cancellation does not
+        // that await would make `close` and `rewind_session` wait for the
+        // whole turn. ACP cancellation does not
         // await the transition mutex, and close removes the live registration
         // so `close_and_kill` fails the in-flight prompt with `TransportClosed`.
         let guard = self.transition_guard(session_id);

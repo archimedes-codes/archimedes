@@ -175,6 +175,7 @@ pub(crate) fn handle_elicitation_request(
 }
 
 impl AcpSessionManager {
+    #[allow(dead_code)] // Retained for ACP lifecycle assertions; restart callers were removed.
     pub(crate) fn has_pending_elicitation(&self, session_id: &str, instance_id: u64) -> bool {
         self.pending_elicitations
             .lock()

@@ -302,11 +302,29 @@ pub(super) fn backfill_spaces_from_sessions(conn: &Connection) -> Result<(), DbE
     Ok(())
 }
 
+/// Drop the retired execution-directory override table when a legacy database
+/// still has it. The probe is deliberately not a column `gate()`: existing
+/// override values are discarded, never copied into `sessions.cwd`, and the
+/// session/context rows and directories on disk are untouched.
+pub(super) fn drop_legacy_execution_dirs(conn: &mut Connection) -> Result<(), DbError> {
+    let present: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' \
+         AND name = 'session_execution_dirs'",
+        [],
+        |row| row.get(0),
+    )?;
+    if present > 0 {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch("DROP TABLE session_execution_dirs;")?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
 /// Initialize the standalone schema subjects that are not in the main `SCHEMA` batch.
 pub(super) fn init_standalone_schemas(conn: &Connection) -> Result<(), DbError> {
     super::remote_task_sessions::init_schema(conn)?;
     super::workflow_v2::init_schema(conn)?;
     super::lever_dirty::init_schema(conn)?;
-    super::execution_dirs::init_schema(conn)?;
     super::context_dirs::init_schema(conn)
 }
