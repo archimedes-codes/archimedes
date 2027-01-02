@@ -59,8 +59,6 @@ use crate::types::{ContextUsage, SessionInfo};
 // wiring live in the child module, which sees this module's private items
 // (`driver.db`, `sink`, the `sessions` per-session map) with no widening.
 mod builder;
-mod directory;
-mod directory_context;
 mod idle_reaper;
 mod images;
 
@@ -200,8 +198,6 @@ pub(crate) struct NativeConfigState {
     pub(crate) thinking_level: Option<String>,
 }
 
-pub(crate) use directory_context::SessionDirectoryContext;
-
 /// The Supervisor-side stalled-session bookkeeping (ADR 0025 Task 4 — a
 /// Worker crash marks the session STALLED; the frontend reads the state
 /// from the `session-stalled` event + the `stalled_info` query). There is
@@ -312,6 +308,18 @@ struct LiveWorkerSession {
     pending_modal_ids: StdMutex<HashSet<String>>,
 }
 
+impl LiveWorkerSession {
+    pub(crate) fn fresh(cwd: PathBuf) -> Self {
+        Self {
+            cwd,
+            close_kind: Arc::new(StdMutex::new(None)),
+            pending_turn: Arc::new(StdMutex::new(None)),
+            cancel_requested: Arc::new(StdMutex::new(false)),
+            disposition: Arc::new(StdMutex::new(None)),
+            pending_modal_ids: StdMutex::new(HashSet::new()),
+        }
+    }
+}
 /// The shared session-driver state. `SessionManager` (main sessions)
 /// owns one.
 ///
@@ -640,13 +648,11 @@ pub struct SessionManager {
     /// `send_prompt` / `send_config` / `send_abort` go through it.
     worker_manager: Arc<OnceLock<Arc<WorkerManager>>>,
     /// One deterministic transition mutex PER SESSION, shared by
-    /// `send_prompt` / `close_session` / `rewind_session` /
-    /// `change_execution_directory` / the idle reaper. Lifecycle operations
+    /// `send_prompt` / `close_session` / `rewind_session` / the idle reaper.
+    /// Lifecycle operations
     /// hold it for their critical sections; prompt setup/dispatch holds it only
     /// until the outbound request is sent, then releases it before the response
-    /// or native turn is awaited. A directory change holds it for its entire
-    /// detach → retire → attach → persist sequence, so no prompt setup, close,
-    /// rewind or idle reap can interleave with the restart. The map is grow-only,
+    /// or native turn is awaited. The map is grow-only,
     /// bounded by distinct session ids.
     transition_guards: Arc<StdMutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     /// The `SubagentSessionManager` (the `dispatch_native` home — the
@@ -816,12 +822,6 @@ pub(crate) struct SessionState {
     /// (retained so `rewind_session` can re-attach a live Worker with the
     /// identical tenant settings).
     start_overrides: Option<SessionStartOverrides>,
-    /// The identity / execution directory pair retained across a native
-    /// Worker restart (see [`SessionDirectoryContext`]). `None` until the
-    /// session is established; the facade and the start / resume / rewind
-    /// paths read and write it. Never stored in `SessionStartOverrides` —
-    /// execution state is not a tenant override.
-    directory: Option<SessionDirectoryContext>,
     /// The session-naming bookkeeping (the naming pass runs on every
     /// `agent_end`, so it needs to know "already running / given up").
     naming: Option<naming::NamingState>,
@@ -953,8 +953,8 @@ impl SessionManager {
     }
 
     /// The per-session transition mutex, shared by `send_prompt` /
-    /// `close_session` / `rewind_session` / `change_execution_directory` /
-    /// the idle reaper and every ACP facade operation. Prompt dispatch holds it
+    /// `close_session` / `rewind_session` / the idle reaper and every ACP
+    /// facade operation. Prompt dispatch holds it
     /// only through setup and outbound send; lifecycle operations hold it for
     /// their critical sections. The ACP manager shares this exact map, so the
     /// facade and ACP locked internals cannot serialize on different mutexes.
@@ -1443,11 +1443,30 @@ impl SessionManager {
     async fn resume_native_session(
         &self,
         session_id: &str,
-        cwd: PathBuf,
+        _cwd: PathBuf,
         sink: &Arc<dyn EventSink>,
     ) -> Result<SessionInfo, SessionError> {
-        self.resume_worker_session(session_id, cwd, SessionStartOverrides::default_main(), sink)
-            .await
+        let db = self.driver.db.clone().ok_or_else(|| {
+            SessionError::Io("a native session requires an attached database".to_string())
+        })?;
+        let row =
+            db.session(session_id)
+                .ok()
+                .flatten()
+                .ok_or_else(|| SessionError::NotResumable {
+                    id: session_id.to_string(),
+                })?;
+        let stored_cwd =
+            std::fs::canonicalize(&row.cwd).map_err(|_| SessionError::FolderMissing {
+                path: row.cwd.clone(),
+            })?;
+        self.resume_worker_session(
+            session_id,
+            stored_cwd,
+            SessionStartOverrides::default_main(),
+            sink,
+        )
+        .await
     }
 
     async fn resume_worker_session(
@@ -1586,29 +1605,9 @@ impl SessionManager {
         // (live `/v1/models` discovery) Best-effort refresh the model's metadata
         // (the same as before; a failure degrades to the static metadata).
         let model = self.refresh_model_metadata(&model).await;
-        // The EXECUTION directory: a RESUME reads the C1 side row
-        // (`session_execution_dir_or_identity`) and canonicalizes / stat-checks
-        // it — a missing saved directory is an explicit `FolderMissing`, never
-        // a silent spawn in identity. A FRESH session has no side row yet, so
-        // execution == identity. The identity `cwd` is unchanged on the
-        // envelope; only `execution_cwd` carries the accepted directory.
-        let execution_cwd = if is_resume {
-            let saved = db
-                .session_execution_dir_or_identity(&session_id)
-                .map_err(|e| SessionError::Io(e.to_string()))?
-                .ok_or_else(|| SessionError::NotResumable {
-                    id: session_id.to_string(),
-                })?;
-            std::fs::canonicalize(&saved).map_err(|_| SessionError::FolderMissing {
-                path: saved.clone(),
-            })?
-        } else {
-            cwd.clone()
-        };
-        let directory_context = SessionDirectoryContext {
-            identity_cwd: cwd.clone(),
-            execution_cwd: execution_cwd.clone(),
-        };
+        // The execution directory IS the identity cwd: the retired
+        // relocation feature is gone, so a RESUME runs at the stored
+        // `sessions.cwd` identity and a FRESH session at its supplied cwd.
         // (ADR 0015) The effective thinking level (tenant override > remembered
         // > stored > settings > `None`).
         let thinking_level = resolve_override_thinking_level(
@@ -1702,15 +1701,6 @@ impl SessionManager {
         // pre-Task-4 posture: the receipt policy falls back to a bounded
         // inline excerpt with a save-failure note.
         let env = env.with_app_data_dir(self.app_data_dir.get().cloned());
-        // The execution directory rides the envelope separately from the
-        // identity `cwd`: `execution_root` in the Worker resolves
-        // `execution_cwd` when present, falling back to `cwd`. Narrowed
-        // tenants and fresh sessions keep `execution_cwd == None` (== identity).
-        let env = if is_resume && execution_cwd != cwd {
-            env.with_execution_cwd(Some(execution_cwd.to_string_lossy().to_string()))
-        } else {
-            env
-        };
         // (Fulcrum T3) THE packaging hop for the FIVE desktop-config fields.
         // `settings` above is `load_settings(&self.config_dir)`'s output, so
         // this is the Supervisor reading its own config — the ONE reader left,
@@ -1868,7 +1858,6 @@ impl SessionManager {
             row.enabled_tools = env.enabled_tools.clone();
             row.parked_native_handoff = false;
             row.start_overrides = Some(live_overrides);
-            row.directory = Some(directory_context);
             row.last_activity = Some(std::time::Instant::now());
             row.live = Some(LiveWorkerSession::fresh(cwd.clone()));
         });
@@ -3187,27 +3176,7 @@ fn remembered_thinking_level(levels: &HashMap<String, String>, model: &Model) ->
         .cloned()
 }
 
-/// The test-only ACP liveness probe and the expected-exit teardown entry
-/// point, kept in `#[cfg(test)] impl` blocks at the bottom of this file
-/// (brace depth 0) rather than as `#[cfg(test)]` methods inside the
-/// production `impl SessionManager` block: the layering census refuses a
-/// `#[cfg(test)]` attribute met at brace depth 1, and every live test
-/// attribute in `agent/` sits at depth 0.
-#[cfg(test)]
-impl SessionManager {
-    pub(crate) fn acp_is_live_for_test(&self, session_id: &str) -> bool {
-        self.acp_manager.is_live(session_id)
-    }
-
-    /// The expected-exit teardown, exposed for the router-child test (the
-    /// inline `router.rs` test module would otherwise push the file over
-    /// its size ratchet). The accepted execution directory lives in the
-    /// `session_execution_dirs` side table, so clearing the in-memory
-    /// `directory` slice does not break a later resume.
-    pub(crate) fn test_clear_live_slices_on_stalled_expected_exit(&self, session_id: &str) {
-        self.on_session_exited_expected(session_id);
-    }
-}
-
+/// The expected-exit teardown tests moved with the deleted relocation mirror;
+/// the production teardown path remains in the router implementation.
 #[cfg(test)]
 mod tests;

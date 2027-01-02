@@ -346,7 +346,12 @@ fn invalid_response_keeps_pending_elicitation_open_for_retry() {
         )
         .unwrap_err();
     assert!(err.to_string().contains("integer"), "err={err}");
-    assert!(mgr.has_pending_elicitation("s-val", 1));
+    assert!(mgr
+        .pending_elicitations
+        .lock()
+        .unwrap()
+        .values()
+        .any(|pending| pending.session_id == "s-val" && pending.instance_id == 1));
     assert!(out_rx.try_recv().is_err());
 
     // Valid retry succeeds and closes the request.
@@ -362,7 +367,12 @@ fn invalid_response_keeps_pending_elicitation_open_for_retry() {
         )
         .unwrap();
     assert!(hit);
-    assert!(!mgr.has_pending_elicitation("s-val", 1));
+    assert!(!mgr
+        .pending_elicitations
+        .lock()
+        .unwrap()
+        .values()
+        .any(|pending| pending.session_id == "s-val" && pending.instance_id == 1));
     let line = out_rx.try_recv().unwrap();
     let parsed: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(

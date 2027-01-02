@@ -137,8 +137,6 @@ export type {
   HistoryPage,
   SessionRecency,
   SessionTitledPayload,
-  SessionExecutionDirectoryResult,
-  SessionExecutionDirectoryPayload,
   SessionContextDirectoryPayload,
   SessionSavedPayload,
   InteractiveRequestClosePayload,
@@ -589,13 +587,8 @@ export { getGitSummary, getSessionGitSummary } from "./tauri/commands/git";
 export type { GitDiffStat, GitSummary } from "./tauri/commands/git";
 
 export {
-  changeSessionExecutionDirectory,
-  getSessionExecutionDirectory,
   getSessionContextDirectory,
 } from "./tauri/commands/executionDirectory";
-
-export { createSessionWorktree } from "./tauri/commands/worktree";
-export type { SessionWorktreeResult } from "./tauri/commands/worktree";
 
 export type {
   SessionHandoffMode,
@@ -642,7 +635,6 @@ export {
   listenSessionReceived,
   listenSessionStalled,
   listenSessionTitled,
-  listenSessionExecutionDirectory,
   listenSessionContextDirectory,
   listenSessionSaved,
   listenPermissionRequest,

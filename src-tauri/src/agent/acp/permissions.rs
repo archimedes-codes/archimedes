@@ -21,14 +21,6 @@ pub(crate) struct PendingAcpPermission {
 }
 
 impl AcpSessionManager {
-    pub(crate) fn has_pending_permission(&self, session_id: &str, instance_id: u64) -> bool {
-        self.pending_permissions
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .any(|p| p.session_id == session_id && p.instance_id == instance_id)
-    }
-
     pub fn respond_permission(
         &self,
         request_id: &str,

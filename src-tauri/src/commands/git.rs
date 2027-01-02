@@ -256,10 +256,24 @@ pub async fn get_git_summary(space_path: String) -> Result<Option<GitSummary>, S
         .map_err(|e| format!("git summary task failed: {e}"))
 }
 
-/// Probe the accepted execution directory for a session. The C1 read and
+fn session_identity_directory(db: &Db, session_id: &str) -> Result<Option<PathBuf>, String> {
+    let Some(row) = db.session(session_id).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let identity = row.cwd;
+    let path = std::fs::canonicalize(&identity)
+        .map_err(|_| format!("session identity directory not found: {identity}"))?;
+    if !path.is_dir() {
+        return Err(format!(
+            "session identity directory is not a directory: {identity}"
+        ));
+    }
+    Ok(Some(path))
+}
+
+/// Probe Git at the session's stored identity cwd. The C1 read and path
 /// validation happen before the blocking Git probe; unknown sessions and
-/// non-repositories answer `None`, while a missing saved directory is an
-/// explicit error. Remote transport is supplied by C5 separately.
+/// non-repositories answer `None`. Remote transport is supplied separately.
 #[tauri::command]
 pub async fn get_session_git_summary(
     active: State<'_, Arc<ActiveTargetState>>,
@@ -276,19 +290,9 @@ pub async fn get_session_git_summary(
         return Ok(response.summary);
     }
 
-    let Some(execution) = db
-        .session_execution_dir_or_identity(&session_id)
-        .map_err(|e| e.to_string())?
-    else {
+    let Some(path) = session_identity_directory(&db, &session_id)? else {
         return Ok(None);
     };
-    let path = std::fs::canonicalize(&execution)
-        .map_err(|_| format!("session execution directory not found: {execution}"))?;
-    if !path.is_dir() {
-        return Err(format!(
-            "session execution directory is not a directory: {execution}"
-        ));
-    }
     tokio::task::spawn_blocking(move || git_summary_in(&path))
         .await
         .map_err(|e| format!("session git summary task failed: {e}"))
@@ -315,6 +319,42 @@ mod tests {
             .status()
             .expect("git must be installed");
         assert!(status.success(), "git {args:?} failed");
+    }
+
+    #[test]
+    fn local_session_git_summary_uses_the_stored_identity_cwd() {
+        let dir = TempDir::new().unwrap();
+        let identity = dir.path().join("identity");
+        let nested = identity.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        git(&identity, &["init", "-b", "main"]);
+        fs::write(identity.join("tracked.txt"), "base\n").unwrap();
+        git(&identity, &["add", "tracked.txt"]);
+        git(&identity, &["commit", "-m", "init"]);
+        fs::write(identity.join("tracked.txt"), "changed\n").unwrap();
+
+        let db = Db::open(&dir.path().join("archimedes.db")).expect("test db");
+        db.record_session(&crate::types::SessionInfo {
+            session_id: "session-1".to_string(),
+            cwd: identity.clone(),
+            capabilities: serde_json::json!({}),
+            config_options: None,
+            archived: false,
+            title: None,
+            context_usage: None,
+            cost_usd: None,
+            is_subagent: false,
+        })
+        .expect("session fixture");
+
+        let path = session_identity_directory(&db, "session-1")
+            .expect("identity path")
+            .expect("stored session");
+        let summary = git_summary_in(&path).expect("identity repository summary");
+        assert_eq!(summary.branch, "main");
+        assert_eq!(summary.unstaged.files, 1);
+        assert_eq!(path, identity.canonicalize().expect("canonical identity"));
+        assert_eq!(session_identity_directory(&db, "missing").unwrap(), None);
     }
 
     #[test]

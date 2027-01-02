@@ -21,10 +21,9 @@ use super::{classify_caller, opt_str, ordinary_identity, spawn_host_call, Caller
 /// `change_session_directory` — persist a metadata-only context directory for the
 ///
 /// ONE required parameter — `cwd` — and the subject comes from the frame. The
-/// write goes to `session_context_dirs` ONLY: it never calls
-/// `change_execution_directory`, never mutates `sessions.cwd`, and never touches
-/// `session_execution_dirs`, `StartEnv.execution_cwd`, the ACP process cwd, or the
-/// shell cwd. The answer says so explicitly.
+/// write goes to `session_context_dirs` ONLY: it never mutates `sessions.cwd`
+/// or the runtime execution cwd (`StartEnv.execution_cwd`, the ACP process cwd,
+/// or the shell cwd). The answer says so explicitly.
 pub(super) async fn change_session_directory(
     ctx: &HostToolContext,
     origin: Option<&str>,

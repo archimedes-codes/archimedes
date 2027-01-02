@@ -102,17 +102,6 @@ export interface SessionInfo {
 }
 
 
-/** The accepted execution directory for one session (camelCase over IPC). */
-export interface SessionExecutionDirectoryResult {
-  sessionId: string;
-  cwd: string;
-  outsideSpace: boolean;
-}
-
-/** The `session-execution-directory` event payload. */
-export type SessionExecutionDirectoryPayload = SessionExecutionDirectoryResult;
-
-
 /** The session CONTEXT directory payload (`session-context-directory` event).
  *  Metadata only — this never changes the shell execution directory. */
 export interface SessionContextDirectoryPayload {

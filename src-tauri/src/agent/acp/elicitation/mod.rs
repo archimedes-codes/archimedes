@@ -175,14 +175,6 @@ pub(crate) fn handle_elicitation_request(
 }
 
 impl AcpSessionManager {
-    pub(crate) fn has_pending_elicitation(&self, session_id: &str, instance_id: u64) -> bool {
-        self.pending_elicitations
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .values()
-            .any(|p| p.session_id == session_id && p.instance_id == instance_id)
-    }
-
     pub(crate) fn respond_elicitation_for_session(
         &self,
         session_id: &str,

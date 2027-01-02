@@ -6,7 +6,6 @@ import { sessionFieldOf } from "../lib/sessionLookup";
 import type { Message } from "../lib/sessionTypes";
 import { taskBadgeOf } from "../lib/taskNumber";
 import { useSessions } from "../store/sessions";
-import { useAcceptedExecutionDirectory } from "../store/executionDirectory";
 import { useSessionContextDirectory } from "../store/sessionContextDirectory";
 import { useSidePane } from "../store/sidePane";
 import ChecklistPanel from "./ChecklistPanel";
@@ -243,14 +242,12 @@ export default function SidePane({
           ? basenameOfPath(activeCwd)
           : null;
 
-  const acceptedExecutionDirectory = useAcceptedExecutionDirectory(activeSessionId);
-  const executionCwd = acceptedExecutionDirectory?.cwd ?? activeCwd;
   // The session CONTEXT directory (metadata-only Git/Sidebar context). The Git
-  // summary uses the context directory FIRST, then falls back to the execution
-  // directory for compatibility. The context directory NEVER changes the shell
-  // execution directory — it is a display/metadata concern only.
+  // summary uses the context directory FIRST, then falls back to the session's
+  // identity cwd. The context directory NEVER changes the shell execution
+  // directory — it is a display/metadata concern only.
   const contextDirectory = useSessionContextDirectory(activeSessionId);
-  const gitCwd = contextDirectory ?? executionCwd;
+  const gitCwd = contextDirectory ?? activeCwd;
   const hasContextDirectory = contextDirectory !== null;
 
   if (!open) return null;
@@ -320,7 +317,7 @@ export default function SidePane({
           />
           {/* Git branch / worktree and working-tree diff summary (`+N -M`,
               staged, unstaged, untracked). Uses the session CONTEXT directory
-              (metadata-only) first, then falls back to the execution directory.
+              (metadata-only) first, then falls back to the session's identity cwd.
               Renders nothing outside a git repo. */}
           <SidePaneGitSection
             cwd={gitCwd}

@@ -1,8 +1,6 @@
 use super::*;
 use crate::agent::acp::client::AcpResponder;
-use crate::agent::acp::restart::AcpRestartRequest;
 use serde_json::Value;
-use std::collections::HashMap;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 /// The recording sink shared by the manager tests and by the ACP restart
@@ -50,7 +48,6 @@ async fn expected_close_suppresses_callbacks_and_scopes_on_exit_by_instance_id()
             instance_id: 2,
             harness_id: "h".to_string(),
             external_session_id: "ext-2".to_string(),
-            identity_cwd: PathBuf::from("/tmp"),
             execution_cwd: PathBuf::from("/tmp"),
             supports_images: false,
             model_option_id: "model".to_string(),
@@ -61,7 +58,6 @@ async fn expected_close_suppresses_callbacks_and_scopes_on_exit_by_instance_id()
             mcp_token: Arc::new(StdMutex::new(None)),
             turn_active: Arc::new(AtomicBool::new(false)),
             turn_generation: Arc::new(AtomicU64::new(0)),
-            sink: Arc::clone(&sink),
         },
     );
 
@@ -112,13 +108,12 @@ fn gated_sink_drops_events_after_close() {
 ///
 /// A blocked ACP prompt (`session/prompt` never answers) must NOT hold the
 /// transition guard across the turn: `close` and `cancel` can interrupt the
-/// active turn without waiting for it, while a directory restart is refused
-/// (the `turn_active` flag is set) rather than racing the live session.
+/// active turn without waiting for it.
 ///
 /// The regression this pins: `send_prompt` used to hold the transition guard
 /// for the entire `client.session_prompt(...).await`, so a prompt blocked on
-/// a user-paced permission would make `close_session`,
-/// `change_execution_directory` and `rewind_session` wait for the whole turn.
+/// a user-paced permission would make `close_session` and
+/// `rewind_session` wait for the whole turn.
 #[tokio::test]
 async fn a_blocked_prompt_does_not_hold_the_transition_guard() {
     let mgr = Arc::new(AcpSessionManager::new());
@@ -177,20 +172,14 @@ async fn a_blocked_prompt_does_not_hold_the_transition_guard() {
         stop.to_string().contains("closed") || stop.to_string().contains("Transport"),
         "the interrupted prompt reports the transport close, got {stop}"
     );
-    assert!(
-        mgr.snapshot("session").is_none(),
-        "the session is gone after close"
-    );
+    assert!(!mgr.is_live("session"), "the session is gone after close");
 }
 
-/// A blocked prompt refuses a directory restart (the `turn_active` flag is
-/// set) instead of racing the live session, and `cancel` interrupts the turn
-/// without awaiting the transition guard. The restart primitive is ACTUALLY
-/// invoked (not just a flag reread) and must refuse while the turn is active;
-/// a fake `session/cancel` response then drives the prompt to
+/// A blocked prompt's `cancel` interrupts the turn without awaiting the
+/// transition guard. A fake `session/cancel` response drives the prompt to
 /// `StopReason::Cancelled` and releases the turn claim.
 #[tokio::test]
-async fn a_blocked_prompt_refuses_restart_and_cancel_interrupts() {
+async fn a_blocked_prompt_cancel_interrupts() {
     let mgr = Arc::new(AcpSessionManager::new());
     let (client_read, mut server_write) = tokio::io::duplex(4096);
     let (mut server_read, client_write) = tokio::io::duplex(4096);
@@ -227,52 +216,6 @@ async fn a_blocked_prompt_refuses_restart_and_cancel_interrupts() {
     assert!(
         turn_active.load(Ordering::SeqCst),
         "the prompt marks the session's turn active"
-    );
-
-    // Invoke the ACTUAL restart primitive (test-only guarding entry point).
-    // It must refuse while `turn_active` is set — without blocking the
-    // prompt and without closing the live session.
-    let dir = tempfile::TempDir::new().unwrap();
-    let db = Arc::new(Db::open(&dir.path().join("db.sqlite")).unwrap());
-    let request = AcpRestartRequest {
-        session_id: "session".to_string(),
-        execution_cwd: PathBuf::from("/tmp"),
-        identity_cwd: PathBuf::from("/tmp"),
-        expected_instance_id: mgr.instance_id("session"),
-        spec: AcpSpawnSpec {
-            harness_id: "test".to_string(),
-            command: "unused".to_string(),
-            args: vec![],
-            env: HashMap::new(),
-            auto_approve: false,
-        },
-        initial_model_id: "model".to_string(),
-        initial_thought_level: None,
-        resume_external_id: None,
-        enabled_tools: vec![],
-        db,
-        original_capabilities_json: "{}".to_string(),
-        original_external_id: None,
-        original_execution_dir: None,
-    };
-    let restart = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        mgr.restart_execution_directory(request, |_| Ok(()), |_| {}),
-    )
-    .await
-    .expect("restart refusal must not block behind the prompt")
-    .expect_err("restart must be refused while the turn is active");
-    assert!(
-        restart.to_string().contains("active ACP session"),
-        "{restart}"
-    );
-    assert!(
-        mgr.is_live("session"),
-        "the refused restart leaves the live session alone"
-    );
-    assert!(
-        turn_active.load(Ordering::SeqCst),
-        "the refused restart leaves turn_active set"
     );
 
     // cancel is fire-and-forget and does not await the transition mutex.
@@ -330,7 +273,6 @@ impl AcpSessionManager {
                     instance_id: my_instance_id,
                     harness_id: "test-acp".to_string(),
                     external_session_id: format!("ext-{session_id}"),
-                    identity_cwd: cwd.clone(),
                     execution_cwd: cwd,
                     supports_images,
                     model_option_id: "model".to_string(),
@@ -341,7 +283,6 @@ impl AcpSessionManager {
                     mcp_token: Arc::new(StdMutex::new(None)),
                     turn_active: Arc::clone(&turn_active),
                     turn_generation,
-                    sink: Arc::new(CaptureSink::default()),
                 },
             );
         turn_active
@@ -639,7 +580,12 @@ async fn elicitation_is_never_auto_approved_and_drains_on_close() {
         out_rx.try_recv().is_err(),
         "elicitation must not auto-approve"
     );
-    assert!(mgr.has_pending_elicitation("sess-ask", 1));
+    assert!(mgr
+        .pending_elicitations
+        .lock()
+        .unwrap()
+        .values()
+        .any(|pending| pending.session_id == "sess-ask" && pending.instance_id == 1));
     let events = capture_sink.0.lock().unwrap().clone();
     let ask_req_id = events
         .iter()
@@ -650,7 +596,12 @@ async fn elicitation_is_never_auto_approved_and_drains_on_close() {
     // Draining the instance cancels the pending elicitation and closes the card.
     let drained = drain_elicitations(&mgr.pending_elicitations, "sess-ask", 1);
     assert_eq!(drained, vec![ask_req_id.clone()]);
-    assert!(!mgr.has_pending_elicitation("sess-ask", 1));
+    assert!(!mgr
+        .pending_elicitations
+        .lock()
+        .unwrap()
+        .values()
+        .any(|pending| pending.session_id == "sess-ask" && pending.instance_id == 1));
 
     let reply_line = out_rx.try_recv().expect("cancel response sent");
     let reply: Value = serde_json::from_str(&reply_line).unwrap();

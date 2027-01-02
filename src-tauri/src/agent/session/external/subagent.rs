@@ -343,9 +343,6 @@ impl SessionManager {
             });
             let _ = db.set_session_parent_if_unset(&child_id, &req.parent_session_id);
             let _ = db.set_session_harness(&child_id, Some(&harness.id), None);
-            if execution_cwd != identity_cwd {
-                let _ = db.set_session_execution_dir(&child_id, &req.execution_cwd);
-            }
         }
 
         let (liveness_tx, liveness_rx) = watch::channel(AcpChildLiveness::default());

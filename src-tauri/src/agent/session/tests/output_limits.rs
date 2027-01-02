@@ -31,6 +31,38 @@ fn model_with_output_limit(provider: &str, id: &str, max_output_tokens: Option<u
     }
 }
 
+/// A main native resume uses the stored identity cwd even when the resume
+/// command supplies a different existing directory.
+#[tokio::test]
+async fn native_resume_uses_stored_identity_cwd_not_the_command_cwd() {
+    let dir = temp_config_dir();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let sink: Arc<dyn EventSink> = Arc::new(TestSink { tx });
+    let (manager, wm, _db) = build_worker_manager(&dir, native_test_catalog(), &sink);
+    let identity = dir.join("identity");
+    let other = dir.join("other");
+    std::fs::create_dir(&identity).expect("identity dir");
+    std::fs::create_dir(&other).expect("other dir");
+
+    let info = manager
+        .start_session(identity.clone(), &sink)
+        .await
+        .expect("the native session started");
+    let _ = manager.close_session(&info.session_id).await;
+    let resumed = manager
+        .resume_session(&info.session_id, other, &sink)
+        .await
+        .expect("the native resume succeeded");
+    let canonical_identity = std::fs::canonicalize(&identity).expect("canonical identity");
+    assert_eq!(resumed.cwd, canonical_identity);
+    let env = wm
+        .test_env_for(&info.session_id)
+        .expect("resumed worker envelope");
+    assert_eq!(env.cwd, canonical_identity);
+    assert_eq!(env.execution_cwd, None);
+    let _ = manager.close_session(&info.session_id).await;
+}
+
 /// The global compaction headroom reaches the catalog used to start and
 /// resume a session, without replacing the other compaction settings.
 #[tokio::test]

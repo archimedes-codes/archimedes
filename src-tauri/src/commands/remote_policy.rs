@@ -148,7 +148,6 @@ const LOCAL_DATA_COMMANDS: &[&str] = &[
     "list_space_listing",
     "list_completion_entries",
     "get_git_summary",
-    "create_session_worktree",
     "read_clipboard_image",
     "external_open",
     // Local attention delivery is suppressed on Remote. `attention_disarm`
@@ -334,7 +333,6 @@ mod tests {
             "list_space_listing",
             "list_completion_entries",
             "get_git_summary",
-            "create_session_worktree",
             "read_clipboard_image",
             "external_open",
             "attention_arm",
@@ -362,8 +360,6 @@ mod tests {
             "respond_permission",
             "respond_interactive_request",
             "resume_session",
-            "change_session_execution_directory",
-            "get_session_execution_directory",
             "get_session_git_summary",
             "set_session_config_option",
             "cancel_session",
@@ -437,17 +433,6 @@ mod tests {
                 "registered command {command} is missing from LOCAL_DATA_COMMANDS"
             );
         }
-    }
-
-    #[test]
-    fn worktree_refusal_is_explicit_on_remote() {
-        let error = remote_only_error("create_session_worktree");
-        assert_eq!(error["kind"], "remote_read_only");
-        assert_eq!(error["command"], "create_session_worktree");
-        let message = error["message"].as_str().expect("message");
-        assert!(message.contains("remote target"));
-        assert!(message.contains("disconnect"));
-        assert!(message.contains("local data"));
     }
 
     #[test]

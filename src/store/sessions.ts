@@ -50,7 +50,6 @@ import {
   finalizeSessionMessages,
 } from "../lib/transcript/reducer";
 import { useSubagents } from "./subagents";
-import { retireAcceptedExecutionDirectories } from "./executionDirectoryCleanup";
 import { useInteractive } from "./interactive";
 import { useQueuedPrompts } from "./queuedPrompts";
 import { collectLiveTranscriptIds } from "./transcriptPins";
@@ -2089,7 +2088,6 @@ export const useSessions = create<SessionsState>((set, get) => ({
     if (!isCurrentTargetGeneration(generation)) return;
     useInteractive.getState().applyTodoClear(sessionId);
     useQueuedPrompts.getState().clearSession(sessionId);
-    retireAcceptedExecutionDirectories([sessionId]);
     set(
       clearSessionState(sessionId, {
         maps: [...SESSION_KEYED_FIELDS],

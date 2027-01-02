@@ -24,7 +24,6 @@ import { useInteractive, type ChecklistItem } from "./interactive";
 import { mergeTranscript } from "./transcriptMerge";
 import { registerLiveTranscriptIdProvider } from "./transcriptPins";
 import { useSessions } from "./sessions";
-import { retireAcceptedExecutionDirectories } from "./executionDirectoryCleanup";
 import { clearChatScratchpad } from "./chatScratchpadCleanup";
 import {
   currentTargetGeneration,
@@ -584,7 +583,6 @@ export const useChat = create<ChatState>((set, get) => {
       }
       await deleteSessionCommand(sessionId);
       if (!isCurrentTargetGeneration(generation)) return;
-      retireAcceptedExecutionDirectories([sessionId]);
       useInteractive.getState().applyTodoClear(sessionId);
       configOptionsBySession.delete(sessionId);
       failedResumeIds.delete(sessionId);

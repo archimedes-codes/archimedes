@@ -25,13 +25,10 @@ import {
   chatDeleteMemory,
   chatListMemories,
   chatUpdateMemory,
-  changeSessionExecutionDirectory,
   compactSession,
-  createSessionWorktree,
   editTask,
   externalOpen,
   getSearchProviderKeys,
-  getSessionExecutionDirectory,
   getSessionGitSummary,
   getWindowState,
   leverStatus,
@@ -40,7 +37,6 @@ import {
   leverUnlock,
   leverLock,
   listenAttentionAlertClicked,
-  listenSessionExecutionDirectory,
   listenSessionSaved,
   listenWindowState,
   listAgentDefinitionReports,
@@ -64,43 +60,10 @@ import {
 const mockedInvoke = vi.mocked(invoke);
 const mockedListen = vi.mocked(listen);
 
-describe("session execution-directory IPC wrappers", () => {
+describe("session git-summary and session-saved IPC wrappers", () => {
   beforeEach(() => {
     mockedInvoke.mockReset();
     mockedListen.mockReset();
-  });
-
-  it("invokes change_session_execution_directory with camelCase arguments", async () => {
-    const result = { sessionId: "s1", cwd: "/work", outsideSpace: true };
-    mockedInvoke.mockResolvedValue(result);
-    await expect(
-      changeSessionExecutionDirectory("s1", "/work", true),
-    ).resolves.toEqual(result);
-    expect(mockedInvoke).toHaveBeenCalledWith(
-      "change_session_execution_directory",
-      { sessionId: "s1", cwd: "/work", approvedOutsideSpace: true },
-    );
-  });
-
-  it("invokes a remote directory change with only a target-relative path", async () => {
-    const result = { sessionId: "s1", cwd: "/target/work", outsideSpace: false };
-    mockedInvoke.mockResolvedValue(result);
-    await expect(
-      changeSessionExecutionDirectory("s1", null, false, "nested/work"),
-    ).resolves.toEqual(result);
-    expect(mockedInvoke).toHaveBeenCalledWith("change_session_execution_directory", {
-      sessionId: "s1",
-      approvedOutsideSpace: false,
-      relativePath: "nested/work",
-    });
-  });
-
-  it("invokes get_session_execution_directory with sessionId", async () => {
-    mockedInvoke.mockResolvedValue(null);
-    await expect(getSessionExecutionDirectory("s1")).resolves.toBeNull();
-    expect(mockedInvoke).toHaveBeenCalledWith("get_session_execution_directory", {
-      sessionId: "s1",
-    });
   });
 
   it("invokes get_session_git_summary with sessionId", async () => {
@@ -111,23 +74,6 @@ describe("session execution-directory IPC wrappers", () => {
     });
   });
 
-  it("listens for the unified accepted-directory payload", async () => {
-    const unlisten = vi.fn();
-    let callback: EventCallback<{ sessionId: string; cwd: string; outsideSpace: boolean }> | undefined;
-    mockedListen.mockImplementation((_event, cb) => {
-      callback = cb as typeof callback;
-      return Promise.resolve(unlisten);
-    });
-    const handler = vi.fn();
-    await listenSessionExecutionDirectory(handler);
-    expect(mockedListen).toHaveBeenCalledWith(
-      "session-execution-directory",
-      expect.any(Function),
-    );
-    const payload = { sessionId: "s1", cwd: "/work", outsideSpace: false };
-    callback?.({ event: "session-execution-directory", id: 1, payload });
-    expect(handler).toHaveBeenCalledWith(payload);
-  });
   it("listens for session-saved with its promotion payload", async () => {
     const unlisten = vi.fn();
     let callback: EventCallback<{ sessionId: string; spacePath: string }> | undefined;
@@ -144,45 +90,6 @@ describe("session execution-directory IPC wrappers", () => {
     const payload = { sessionId: "sp-1", spacePath: "/work" };
     callback?.({ event: "session-saved", id: 1, payload });
     expect(handler).toHaveBeenCalledWith(payload);
-  });
-});
-
-describe("createSessionWorktree (the local worktree IPC boundary)", () => {
-  beforeEach(() => {
-    mockedInvoke.mockReset();
-  });
-
-  it("invokes create_session_worktree with sessionId, name and branch", async () => {
-    const result = {
-      sessionId: "s1",
-      cwd: "/tmp/worktrees/repo/session-one",
-      branch: "feature/one",
-      created: true,
-      outsideSpace: true,
-    };
-    mockedInvoke.mockResolvedValue(result);
-    await expect(
-      createSessionWorktree("s1", "session-one", "feature/one"),
-    ).resolves.toBe(result);
-    expect(mockedInvoke).toHaveBeenCalledWith("create_session_worktree", {
-      sessionId: "s1",
-      name: "session-one",
-      branch: "feature/one",
-    });
-  });
-
-  it("returns reused and outsideSpace values unchanged", async () => {
-    const result = {
-      sessionId: "s1",
-      cwd: "/tmp/worktrees/repo/session-one",
-      branch: "feature/one",
-      created: false,
-      outsideSpace: false,
-    };
-    mockedInvoke.mockResolvedValue(result);
-    await expect(
-      createSessionWorktree("s1", "session-one", "feature/one"),
-    ).resolves.toBe(result);
   });
 });
 

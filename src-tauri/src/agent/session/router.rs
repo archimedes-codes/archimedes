@@ -629,7 +629,7 @@ impl SessionManager {
         // user then closes it, so the `detach` removes the `workers` entry first
         // and this teardown runs on a row that HOLDS a `stalled` slice. A
         // blanket "remove the row" here would delete the crash record mid-read,
-        // so the stalled-bearing case clears the three slices IN PLACE and leaves
+        // so the stalled-bearing case clears the live slices IN PLACE and leaves
         // the row (grow-only, bounded by DISTINCT crashed sessions); a
         // stalled-less row goes wholesale — for a plain close the two shapes are
         // indistinguishable, and dropping the row keeps the map from holding
@@ -656,7 +656,6 @@ impl SessionManager {
                 row.config_state = None;
                 row.naming = None;
                 row.enabled_tools = None;
-                row.directory = None; // LIVE state, not resume persistence
             });
         } else {
             self.remove_session(session_id);

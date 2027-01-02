@@ -44,9 +44,6 @@ import { useInteractive, type CostUpdatePayload } from "./interactive";
 // `delete messages[id]` would let the test drift from what production actually
 // removes (it also drops `history[id]` and salvages the recency stamp).
 import { releaseUnseenTranscripts, useSessions } from "./sessions";
-import {
-  subscribeAcceptedExecutionDirectoryRetirement,
-} from "./executionDirectoryCleanup";
 
 const mockStart = vi.mocked(tauri.chatStartSession);
 const mockResume = vi.mocked(tauri.chatResumeSession);
@@ -1326,8 +1323,6 @@ describe("useChat", () => {
   it("deleteSession removes the chat from sessions, history, and active selection", async () => {
     mockClose.mockResolvedValueOnce(undefined);
     mockDelete.mockResolvedValueOnce(undefined);
-    const retired = vi.fn();
-    const unsubscribe = subscribeAcceptedExecutionDirectoryRetirement(retired);
     useChat.setState({
       activeSessionId: "chat_1",
       attachedSessionIds: ["chat_1"],
@@ -1339,12 +1334,10 @@ describe("useChat", () => {
 
     expect(mockClose).toHaveBeenCalledWith("chat_1");
     expect(mockDelete).toHaveBeenCalledWith("chat_1");
-    expect(retired).toHaveBeenCalledWith(["chat_1"]);
     expect(useChat.getState().activeSessionId).toBeNull();
     expect(useChat.getState().attachedSessionIds).toEqual([]);
     expect(useChat.getState().sessions.map((s) => s.sessionId)).toEqual(["chat_2"]);
     expect("chat_1" in useChat.getState().resumedHistory).toBe(false);
-    unsubscribe();
   });
 
   it("stopSession cancels when in turn and closes the worker when idle", async () => {

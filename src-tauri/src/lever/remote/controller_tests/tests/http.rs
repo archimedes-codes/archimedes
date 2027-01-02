@@ -6,9 +6,7 @@ use serde_json::json;
 
 use super::super::ActiveTargetState;
 use super::{dummy_credential, loopback_target, spawn_test_target, StdRecorder};
-use crate::commands::remote_execution::{
-    proxy_change_execution_directory, proxy_get_execution_directory, proxy_get_session_git_summary,
-};
+use crate::commands::remote_execution::proxy_get_session_git_summary;
 use crate::lever::remote::events::{RemoteEventBus, TeeEventSink};
 
 #[tokio::test]
@@ -140,58 +138,29 @@ async fn loopback_start_send_cancel_routes_reach_the_target() {
 }
 
 #[tokio::test]
-async fn loopback_execution_proxies_send_portable_references_and_empty_git_bodies() {
-    use axum::routing::{get, post};
+async fn loopback_git_summary_proxy_sends_an_empty_body() {
+    use axum::routing::post;
     use std::sync::{Arc, Mutex};
 
     let session_id = format!("arch_{}", uuid::Uuid::new_v4());
     let seen = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
-    let seen_for_change = seen.clone();
     let seen_for_git = seen.clone();
     let response_session_id = session_id.clone();
-    let response_session_id_for_get = response_session_id.clone();
-    let response_session_id_for_change = response_session_id.clone();
-    let response_session_id_for_git = response_session_id.clone();
     let addr = spawn_test_target(vec![], move |router| {
-        router
-            .route(
-                "/remote/v1/sessions/{id}/execution-directory",
-                get(move || {
-                    let id = response_session_id_for_get.clone();
-                    async move {
-                        axum::Json(json!({
-                            "sessionId": id,
-                            "cwd": "/target/accepted",
-                            "outsideSpace": false
-                        }))
-                    }
-                })
-                .post(move |axum::Json(body): axum::Json<serde_json::Value>| {
-                    let seen = seen_for_change.clone();
-                    async move {
-                        seen.lock().unwrap().push(body);
-                        axum::Json(json!({
-                            "sessionId": response_session_id_for_change,
-                            "cwd": "/target/accepted",
-                            "outsideSpace": false
-                        }))
-                    }
-                }),
-            )
-            .route(
-                "/remote/v1/sessions/{id}/git-summary",
-                post(move |axum::Json(body): axum::Json<serde_json::Value>| {
-                    let seen = seen_for_git.clone();
-                    async move {
-                        seen.lock().unwrap().push(body);
-                        axum::Json(json!({
-                            "sessionId": response_session_id_for_git,
-                            "cwd": "/target/accepted",
-                            "summary": null
-                        }))
-                    }
-                }),
-            )
+        router.route(
+            "/remote/v1/sessions/{id}/git-summary",
+            post(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let seen = seen_for_git.clone();
+                async move {
+                    seen.lock().unwrap().push(body);
+                    axum::Json(json!({
+                        "sessionId": response_session_id,
+                        "cwd": "/target/identity",
+                        "summary": null
+                    }))
+                }
+            }),
+        )
     })
     .await;
 
@@ -205,34 +174,14 @@ async fn loopback_execution_proxies_send_portable_references_and_empty_git_bodie
         .expect("connect succeeds");
     let controller = state.controller().expect("controller present");
 
-    let directory = proxy_get_execution_directory(&controller, &session_id)
-        .await
-        .expect("GET execution directory");
-    assert_eq!(directory.cwd, "/target/accepted");
-    let changed = proxy_change_execution_directory(&controller, &session_id, "nested", false)
-        .await
-        .expect("POST change");
-    assert_eq!(changed.session_id, session_id);
     let summary = proxy_get_session_git_summary(&controller, &session_id)
         .await
         .expect("POST git summary");
     assert_eq!(summary.session_id, session_id);
+    assert_eq!(summary.cwd, "/target/identity");
 
     let bodies = seen.lock().unwrap().clone();
-    assert_eq!(bodies.len(), 2);
-    assert_eq!(
-        bodies[0],
-        json!({
-            "relativePath": "nested",
-            "approvedOutsideSpace": false
-        })
-    );
-    assert!(!bodies[0].to_string().contains("/target/accepted"));
-    assert_eq!(
-        bodies[1],
-        json!({}),
-        "the Git route sends an explicit empty JSON body"
-    );
+    assert_eq!(bodies, vec![json!({})]);
     state.disconnect();
 }
 
@@ -248,7 +197,7 @@ async fn loopback_invalid_session_id_is_rejected_before_any_request() {
         .await
         .expect("connect succeeds");
     let controller = state.controller().expect("controller present");
-    let error = proxy_get_execution_directory(&controller, "session-1")
+    let error = proxy_get_session_git_summary(&controller, "session-1")
         .await
         .expect_err("invalid ids never become URLs");
     assert!(matches!(

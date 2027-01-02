@@ -98,11 +98,6 @@ async fn change_session_directory_persists_context_metadata_and_leaves_execution
         identity.to_str().unwrap(),
         "sessions.cwd is untouched"
     );
-    assert_eq!(
-        db.session_execution_dir("s1").expect("execution read"),
-        None,
-        "session_execution_dirs is untouched"
-    );
 }
 
 #[tokio::test]
