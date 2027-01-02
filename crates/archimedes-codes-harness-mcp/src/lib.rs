@@ -10,6 +10,7 @@ pub mod config;
 pub mod fixtures;
 pub mod http;
 mod http_support;
+mod http_transport;
 mod identity;
 pub mod manager;
 pub mod oauth;

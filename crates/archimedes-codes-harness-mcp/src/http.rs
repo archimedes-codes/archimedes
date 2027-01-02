@@ -17,6 +17,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
+use super::http_transport::{HttpRequest, HttpTransport, ReqwestTransport};
 use super::types::{extract_tool_call_result, AuthSpec, HttpDef, ToolCallResult, ToolInfo};
 use archimedes_codes_harness_core::ClientIdentity;
 
@@ -83,7 +84,12 @@ pub const NEEDS_AUTH: &str = "needs-auth";
 /// `&self`, and the only mutated state is interior — `next_id` (atomic) and
 /// `session_id` (a lock, held only to read or write the id itself).
 pub struct HttpClient {
-    client: reqwest::Client,
+    /// The owned asynchronous HTTP transport (the Task 2 seam). The
+    /// default is the reqwest-backed adapter wrapping the client built by
+    /// `http_support::build_client(timeout)`; tests inject a scripted
+    /// transport through [`HttpClient::connect_with_transport`] without
+    /// touching any public constructor signature.
+    transport: std::sync::Arc<dyn HttpTransport>,
     url: String,
     /// The `Mcp-Session-Id` (set by the server's `initialize` response —
     /// resent on every subsequent request). Behind a lock because a `&self`
@@ -112,14 +118,6 @@ pub struct HttpClient {
     next_id: std::sync::atomic::AtomicU64,
 }
 
-/// Build the `reqwest` client (the `provider.rs` IDLE-based bounds: a
-/// generous `connect_timeout` + a `read_timeout` = the time BETWEEN bytes
-/// on the body — a stalled server ERRORS `Retryable`-style, a healthy slow
-/// stream that dribbles bytes keeps flowing).
-fn build_client(read_timeout: Duration) -> reqwest::Client {
-    super::http_support::build_client(read_timeout)
-}
-
 impl HttpClient {
     /// Connect: the `initialize` handshake (with `timeout`, raced against
     /// `cancel`), then `notifications/initialized` (no response expected).
@@ -145,6 +143,31 @@ impl HttpClient {
         get_token: Option<TokenProvider>,
         identity: &ClientIdentity,
     ) -> Result<Self, String> {
+        let transport: std::sync::Arc<dyn HttpTransport> = std::sync::Arc::new(
+            ReqwestTransport::new(super::http_support::build_client(timeout)),
+        );
+        Self::connect_with_transport_and_identity(def, cancel, get_token, identity, transport).await
+    }
+
+    /// The internal construction path: identical to
+    /// [`HttpClient::connect_with_identity`], but with an INJECTED
+    /// transport instead of the reqwest default.
+    ///
+    /// Crate-visible — the public [`HttpClient::connect_with_identity`]
+    /// builds the reqwest default and delegates here; tests inject a
+    /// scripted [`HttpTransport`] through [`HttpClient::connect_with_transport`]
+    /// (the `#[cfg(test)]` wrapper below) to drive the handshake (and every
+    /// later request) without a socket, pinning the protocol decisions
+    /// (header construction, session-ID propagation, status mapping,
+    /// JSON-RPC shapes) deterministically. The public constructors are
+    /// UNCHANGED.
+    async fn connect_with_transport_and_identity(
+        def: &HttpDef,
+        cancel: &CancellationToken,
+        get_token: Option<TokenProvider>,
+        identity: &ClientIdentity,
+        transport: std::sync::Arc<dyn HttpTransport>,
+    ) -> Result<Self, String> {
         // The static `Authorization` header: a `Bearer` token (literal or
         // env-resolved — a missing / empty env var is a connect error);
         // `None` for an OAuth server (its token comes from `get_token`).
@@ -169,9 +192,8 @@ impl HttpClient {
             }
             AuthSpec::OAuth { .. } => None,
         };
-        let client = build_client(timeout);
         let http = HttpClient {
-            client,
+            transport,
             url: def.url.clone(),
             session_id: tokio::sync::Mutex::new(None),
             auth_header,
@@ -197,6 +219,19 @@ impl HttpClient {
         // a 4xx/5xx here is not fatal — the server may already be ready).
         let _ = http.send_notification("notifications/initialized").await;
         Ok(http)
+    }
+
+    /// Crate/test-visible convenience over
+    /// [`HttpClient::connect_with_transport_and_identity`] with the default
+    /// client identity — the injection point the transport tests use.
+    #[cfg(test)]
+    pub(crate) async fn connect_with_transport(
+        def: &HttpDef,
+        cancel: &CancellationToken,
+        transport: std::sync::Arc<dyn HttpTransport>,
+    ) -> Result<Self, String> {
+        let identity = super::identity::default_client_identity();
+        Self::connect_with_transport_and_identity(def, cancel, None, &identity, transport).await
     }
 
     /// Attach the refresh seam (an OAuth server's only way to recover from a
@@ -320,15 +355,23 @@ impl HttpClient {
             .next_id
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        let mut req = self.client.post(&self.url);
-        req = req.header("Content-Type", "application/json");
-        req = req.header("Accept", "application/json, text/event-stream");
+        // The owned request shape: header construction order is preserved
+        // exactly (Content-Type, Accept, Mcp-Session-Id, Authorization,
+        // then the static headers) — the adapter applies them in this
+        // order, matching the pre-seam `RequestBuilder` appends.
+        let mut headers: Vec<(String, String)> = vec![
+            ("Content-Type".to_string(), "application/json".to_string()),
+            (
+                "Accept".to_string(),
+                "application/json, text/event-stream".to_string(),
+            ),
+        ];
         {
             // The lock is released before the request is sent (the header is
             // an owned clone by then).
             let session = self.session_id.lock().await;
             if let Some(sid) = session.as_ref() {
-                req = req.header("Mcp-Session-Id", sid);
+                headers.push(("Mcp-Session-Id".to_string(), sid.clone()));
             }
         }
         // The `Authorization` header: the static `Bearer` token, else (an
@@ -344,53 +387,51 @@ impl HttpClient {
                 .or_else(|| self.get_token.as_ref().and_then(|f| f())),
         };
         if let Some(a) = Self::authorization_value(&auth) {
-            req = req.header("Authorization", a);
+            headers.push(("Authorization".to_string(), a));
         }
         for (k, v) in self.static_headers.iter() {
-            req = req.header(k.as_str(), v.as_str());
+            headers.push((k.clone(), v.clone()));
         }
+        let req = HttpRequest {
+            url: self.url.clone(),
+            method: "POST".to_string(),
+            headers,
+            body: serde_json::to_vec(&body).map_err(|e| e.to_string())?,
+        };
         let resp = tokio::select! {
-            r = req.json(&body).send() => r,
+            r = self.transport.post(req) => r,
             _ = cancel.cancelled() => return Err("cancelled".to_string()),
-        }
-        .map_err(|e| e.to_string())?;
+        }?;
         // The `Mcp-Session-Id` response header (stored + resent on every
         // subsequent request). The clone takes the value OUT of the header map
         // so the `session_id` lock is never held across an await.
-        let sid = resp
-            .headers()
-            .get("Mcp-Session-Id")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
+        let sid = resp.header("Mcp-Session-Id").map(str::to_string);
         if let Some(sid) = sid {
             *self.session_id.lock().await = Some(sid);
         }
-        let status = resp.status();
-        if status.as_u16() == 401 {
+        let status = resp.status;
+        let status_text = resp.status_text();
+        if status == 401 {
             if self.is_oauth {
                 // The special `needs-auth` marker (the manager marks the
                 // server `NeedsAuth`; `authenticate`, Task 5, is the fix).
                 return Err("needs-auth".to_string());
             }
-            let text = resp.text().await.unwrap_or_default();
+            let text = resp.body.text().await.unwrap_or_default();
             return Err(format!("HTTP 401: {text}"));
         }
-        if !status.is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(format!("HTTP {status}: {text}"));
+        if !(200..300).contains(&status) {
+            let text = resp.body.text().await.unwrap_or_default();
+            return Err(format!("HTTP {status_text}: {text}"));
         }
-        let ct = resp
-            .headers()
-            .get("Content-Type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default();
+        let ct = resp.header("Content-Type").unwrap_or_default();
         if ct.contains("text/event-stream") {
             // An SSE stream: read until a `message` event whose `data` is a
             // JSON-RPC response for this `id`.
-            return self.read_sse_response(resp, id, cancel).await;
+            return self.read_sse_response(resp.body, id, cancel).await;
         }
         // A JSON response.
-        let v: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let v: Value = resp.body.json().await?;
         Self::response_to_result(&v)
     }
 
@@ -411,22 +452,21 @@ impl HttpClient {
     /// Read the response body (a `text/event-stream` SSE stream — `event:` /
     /// `data:` lines; a `message` event carries the JSON-RPC response; a
     /// `ping` / other event is ignored) and return the JSON-RPC `result` for
-    /// `id`. The body is read whole (`resp.bytes()` — bounded by the
+    /// `id`. The body is read whole (`HttpBody::bytes` — bounded by the
     /// `read_timeout` / a `Content-Length`; a `ping`-only stream that never
     /// delivers the `message` event times out on the `read_timeout`). Raced
     /// against `cancel`.
     async fn read_sse_response(
         &self,
-        resp: reqwest::Response,
+        body: super::http_transport::HttpBody,
         id: u64,
         cancel: &CancellationToken,
     ) -> Result<Value, String> {
         // Read the body (raced against `cancel`).
         let body = tokio::select! {
-            b = resp.bytes() => b,
+            b = body.bytes() => b,
             _ = cancel.cancelled() => return Err("cancelled".to_string()),
-        }
-        .map_err(|e| e.to_string())?;
+        }?;
         let text = String::from_utf8_lossy(&body);
         // Parse the SSE events (`event:` / `data:` lines; an empty line ends
         // an event).
@@ -497,14 +537,21 @@ impl HttpClient {
     /// A notification (NO `id` — no response expected; best-effort).
     pub async fn send_notification(&self, method: &str) -> Result<(), String> {
         let body = json!({ "jsonrpc": "2.0", "method": method });
-        let mut req = self.client.post(&self.url);
-        req = req.header("Content-Type", "application/json");
-        req = req.header("Accept", "application/json, text/event-stream");
+        // The owned request shape — the SAME construction order as
+        // `send_request_inner` (Content-Type, Accept, Mcp-Session-Id,
+        // Authorization, then the static headers).
+        let mut headers: Vec<(String, String)> = vec![
+            ("Content-Type".to_string(), "application/json".to_string()),
+            (
+                "Accept".to_string(),
+                "application/json, text/event-stream".to_string(),
+            ),
+        ];
         {
             // The lock covers only the header read (released before the send).
             let session = self.session_id.lock().await;
             if let Some(sid) = session.as_ref() {
-                req = req.header("Mcp-Session-Id", sid);
+                headers.push(("Mcp-Session-Id".to_string(), sid.clone()));
             }
         }
         if let Some(a) = Self::authorization_value(
@@ -513,12 +560,20 @@ impl HttpClient {
                 .clone()
                 .or_else(|| self.get_token.as_ref().and_then(|f| f())),
         ) {
-            req = req.header("Authorization", a);
+            headers.push(("Authorization".to_string(), a));
         }
         for (k, v) in self.static_headers.iter() {
-            req = req.header(k.as_str(), v.as_str());
+            headers.push((k.clone(), v.clone()));
         }
-        let _resp = req.json(&body).send().await.map_err(|e| e.to_string())?;
+        let req = HttpRequest {
+            url: self.url.clone(),
+            method: "POST".to_string(),
+            headers,
+            body: serde_json::to_vec(&body).map_err(|e| e.to_string())?,
+        };
+        // NO cancellation race here (matching the pre-seam behavior — the
+        // notification send is best-effort and not raced).
+        let _resp = self.transport.post(req).await?;
         // A 2xx/204/202 = success (a notification has no response body); a
         // 4xx/5xx is NOT fatal (best-effort).
         Ok(())

@@ -4,3 +4,4 @@ mod round_trip;
 mod session_and_auth;
 pub(crate) mod support;
 mod timeout_and_cancel;
+mod transport;
