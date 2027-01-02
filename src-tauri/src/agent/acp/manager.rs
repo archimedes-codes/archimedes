@@ -190,6 +190,8 @@ pub struct AcpSessionManager {
     pub(crate) pending_elicitations: Arc<StdMutex<HashMap<String, PendingAcpElicitation>>>,
     pub(crate) mcp_bridge: Arc<tokio::sync::OnceCell<Arc<AcpMcpBridge>>>,
     pub(crate) subagent_bridge: Arc<std::sync::OnceLock<Arc<dyn AcpSubagentBridge>>>,
+    pub(crate) app_data_dir: Arc<std::sync::OnceLock<PathBuf>>,
+    pub(crate) mail_workspace_cwd_keys: Arc<std::sync::OnceLock<Option<Vec<String>>>>,
     /// Per-session cancel/close epoch bumped whenever an ACP parent session is
     /// cancelled, closed, or exits so MCP-dispatched child subagents stop
     /// immediately instead of outliving their parent.
@@ -219,6 +221,8 @@ impl AcpSessionManager {
             pending_elicitations: Arc::new(StdMutex::new(HashMap::new())),
             mcp_bridge: Arc::new(tokio::sync::OnceCell::new()),
             subagent_bridge: Arc::new(std::sync::OnceLock::new()),
+            app_data_dir: Arc::new(std::sync::OnceLock::new()),
+            mail_workspace_cwd_keys: Arc::new(std::sync::OnceLock::new()),
             parent_cancel_signals: Arc::new(StdMutex::new(HashMap::new())),
             next_perm_id: AtomicU64::new(0),
             next_instance_id: AtomicU64::new(0),
@@ -227,6 +231,15 @@ impl AcpSessionManager {
 
     pub(crate) fn set_subagent_bridge(&self, bridge: Arc<dyn AcpSubagentBridge>) {
         let _ = self.subagent_bridge.set(bridge);
+    }
+
+    pub(crate) fn set_app_data_dir(
+        &self,
+        dir: PathBuf,
+        mail_workspace_cwd_keys: Option<Vec<String>>,
+    ) {
+        let _ = self.app_data_dir.set(dir);
+        let _ = self.mail_workspace_cwd_keys.set(mail_workspace_cwd_keys);
     }
 
     /// Subscribe to cancel/close notifications for an ACP parent session.

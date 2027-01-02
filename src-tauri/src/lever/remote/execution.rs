@@ -80,15 +80,29 @@ fn session_row(db: &Db, id: &str) -> Result<crate::storage::SessionRow, Executio
         .ok_or_else(|| ExecutionRouteError::not_found(format!("unknown session: {id}")))
 }
 
-/// Probe Git at the Target session's stored identity cwd.
+/// Probe Git at the Target session's stored context directory (e.g. an active
+/// worktree), falling back to its stored identity cwd (`sessions.cwd`) when no
+/// context directory is recorded or the recorded directory no longer exists.
 pub(crate) async fn get_session_git_summary(
     state: &ServerState,
     id: &str,
 ) -> Result<RemoteSessionGitSummary, ExecutionRouteError> {
     validate_session_id(id).map_err(|_| invalid_session_id(id))?;
-    let identity = canonical_identity_directory(Path::new(&session_row(&state.db, id)?.cwd))?;
-    let response_cwd = identity.to_string_lossy().into_owned();
-    let summary = tokio::task::spawn_blocking(move || git_summary_in(&identity))
+    let row = session_row(&state.db, id)?;
+    let context_dir = state
+        .db
+        .session_context_dir(id)
+        .map_err(|error| ExecutionRouteError::internal(error.to_string()))?;
+    let dir = match context_dir
+        .as_deref()
+        .and_then(|dir| std::fs::canonicalize(dir).ok())
+        .filter(|path| path.is_dir())
+    {
+        Some(path) => path,
+        None => canonical_identity_directory(Path::new(&row.cwd))?,
+    };
+    let response_cwd = dir.to_string_lossy().into_owned();
+    let summary = tokio::task::spawn_blocking(move || git_summary_in(&dir))
         .await
         .map_err(|error| {
             ExecutionRouteError::internal(format!("session git summary task failed: {error}"))

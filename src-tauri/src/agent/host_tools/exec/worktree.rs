@@ -2,10 +2,12 @@
 //!
 //! Both take their subject from the frame (`origin` / `is_subagent`), never from
 //! `params`. They resolve the caller's ordinary Session identity cwd and the
-//! app-data worktree root from the Supervisor context, reuse the hardened
-//! `commands::worktree` helpers (`ordinary_session`, `create_or_reuse`,
-//! `repository_at`), and return a path — they never enter it and never change
-//! session metadata automatically.
+//! app-data worktree root from the Supervisor context and reuse the hardened
+//! `commands::worktree` helpers (`create_or_reuse`, `list_worktrees`).
+//! `create_session_worktree` also persists the new/reused worktree as the
+//! Session's metadata-only context directory (`session_context_dirs`) and emits
+//! `session-context-directory` so the Git sidebar switches to the worktree;
+//! `sessions.cwd` and the shell execution directory stay unchanged.
 
 use serde_json::Value;
 
@@ -18,9 +20,10 @@ use super::{data_content, ordinary_identity, req_str, spawn_host_call, to_detail
 /// `create_session_worktree` — create or reuse a Git worktree for the calling
 /// Session's repository, under the app-data worktree root.
 ///
-/// TWO required parameters — `name` and `branch`. Returns the path; does NOT
-/// enter it and does NOT change session metadata (`sessions.cwd` and
-/// `session_context_dirs` are untouched).
+/// TWO required parameters — `name` and `branch`. Returns the path and updates
+/// the Session's metadata-only `session_context_dirs` row + emits
+/// `session-context-directory` so the Git sidebar immediately displays the
+/// worktree. Does NOT change `sessions.cwd` or the shell execution directory.
 pub(super) async fn create_session_worktree(
     ctx: &HostToolContext,
     origin: Option<&str>,
@@ -65,11 +68,31 @@ pub(super) async fn create_session_worktree(
     })
     .await?;
 
+    let db = ctx.db.clone();
+    let id_for_context = session_id.clone();
+    let cwd_for_context = result.cwd.clone();
+    let canonical = spawn_host_call::<_, HostToolError, _>("create_session_worktree", move || {
+        Ok(db.set_session_context_dir(&id_for_context, &cwd_for_context)?)
+    })
+    .await?;
+
+    if let (Some(sink), Some(canonical)) = (facade.sink, canonical.as_deref()) {
+        sink.emit(
+            "session-context-directory",
+            serde_json::json!({
+                "sessionId": session_id,
+                "cwd": canonical,
+            }),
+        );
+    }
+
+    let reported_cwd = canonical.as_deref().unwrap_or(&result.cwd);
     Ok(ToolResult::ok_text(
         format!(
-            "worktree `{}` is ready at `{}` on branch `{}` — the path is returned, not \
-             entered; the Session's execution directory and context metadata are unchanged",
-            name, result.cwd, result.branch
+            "worktree `{}` is ready at `{}` on branch `{}` — the Session's Git sidebar \
+             context directory has been updated to this worktree; the shell execution \
+             directory and sessions.cwd are unchanged",
+            name, reported_cwd, result.branch
         ),
         Some(to_details("sessionWorktree", &result)?),
     ))

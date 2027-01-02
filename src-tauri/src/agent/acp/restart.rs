@@ -226,6 +226,12 @@ impl AcpSessionManager {
                                 sink: Some(mcp_sink),
                                 is_subagent,
                                 subagent_bridge,
+                                app_data_dir: self.app_data_dir.get().cloned(),
+                                mail_workspace_cwd_keys: self
+                                    .mail_workspace_cwd_keys
+                                    .get()
+                                    .cloned()
+                                    .flatten(),
                             });
                             *mcp_token_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(token);
                             mcp_servers.push(server);

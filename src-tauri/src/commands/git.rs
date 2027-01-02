@@ -260,6 +260,16 @@ fn session_identity_directory(db: &Db, session_id: &str) -> Result<Option<PathBu
     let Some(row) = db.session(session_id).map_err(|e| e.to_string())? else {
         return Ok(None);
     };
+    if let Some(context) = db
+        .session_context_dir(session_id)
+        .map_err(|e| e.to_string())?
+    {
+        if let Ok(canonical) = std::fs::canonicalize(&context) {
+            if canonical.is_dir() {
+                return Ok(Some(canonical));
+            }
+        }
+    }
     let identity = row.cwd;
     let path = std::fs::canonicalize(&identity)
         .map_err(|_| format!("session identity directory not found: {identity}"))?;
@@ -271,9 +281,9 @@ fn session_identity_directory(db: &Db, session_id: &str) -> Result<Option<PathBu
     Ok(Some(path))
 }
 
-/// Probe Git at the session's stored identity cwd. The C1 read and path
-/// validation happen before the blocking Git probe; unknown sessions and
-/// non-repositories answer `None`. Remote transport is supplied separately.
+/// Probe Git at the session's stored context directory (e.g. a worktree),
+/// falling back to its stored identity cwd (`sessions.cwd`). Unknown sessions
+/// and non-repositories answer `None`. Remote transport is supplied separately.
 #[tauri::command]
 pub async fn get_session_git_summary(
     active: State<'_, Arc<ActiveTargetState>>,
@@ -355,6 +365,61 @@ mod tests {
         assert_eq!(summary.unstaged.files, 1);
         assert_eq!(path, identity.canonicalize().expect("canonical identity"));
         assert_eq!(session_identity_directory(&db, "missing").unwrap(), None);
+    }
+
+    #[test]
+    fn local_session_git_summary_prefers_context_directory_and_falls_back_when_removed() {
+        let dir = TempDir::new().unwrap();
+        let identity = dir.path().join("identity");
+        let wt_dir = dir.path().join("local-wt");
+        fs::create_dir_all(&identity).unwrap();
+        git(&identity, &["init", "-b", "main"]);
+        fs::write(identity.join("tracked.txt"), "base\n").unwrap();
+        git(&identity, &["add", "tracked.txt"]);
+        git(&identity, &["commit", "-m", "init"]);
+        git(
+            &identity,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat/local-wt",
+                wt_dir.to_str().unwrap(),
+            ],
+        );
+
+        let db = Db::open(&dir.path().join("archimedes.db")).expect("test db");
+        db.record_session(&crate::types::SessionInfo {
+            session_id: "session-wt".to_string(),
+            cwd: identity.clone(),
+            capabilities: serde_json::json!({}),
+            config_options: None,
+            archived: false,
+            title: None,
+            context_usage: None,
+            cost_usd: None,
+            is_subagent: false,
+        })
+        .expect("session fixture");
+        db.set_session_context_dir("session-wt", wt_dir.to_str().unwrap())
+            .expect("set context dir");
+
+        let path = session_identity_directory(&db, "session-wt")
+            .expect("context path")
+            .expect("stored session");
+        let summary = git_summary_in(&path).expect("worktree summary");
+        assert!(summary.is_worktree);
+        assert_eq!(summary.worktree_name.as_deref(), Some("local-wt"));
+        assert_eq!(summary.branch, "feat/local-wt");
+
+        fs::remove_dir_all(&wt_dir).expect("remove worktree dir");
+        let fallback = session_identity_directory(&db, "session-wt")
+            .expect("fallback path")
+            .expect("stored session");
+        assert_eq!(
+            fallback,
+            identity.canonicalize().expect("canonical identity")
+        );
     }
 
     #[test]

@@ -137,15 +137,93 @@ describe("SidePaneGitSection", () => {
     expect(breakdown.textContent).toContain("1 untracked");
   });
 
-  it("renders Clean and hides worktree/breakdown rows on a main checkout", async () => {
-    const fetchSummary = vi.fn().mockResolvedValue(cleanSummary());
+  it("renders Clean, primary checkout name above branch, and hides breakdown on a main checkout", async () => {
+    const fetchSummary = vi.fn().mockResolvedValue(cleanSummary("/tmp/archimedes"));
+    render(
+      <SidePaneGitSection cwd="/tmp/archimedes" sessionId="s-1" fetchSummary={fetchSummary} />,
+    );
+    const worktree = await screen.findByTestId("side-pane-git-worktree-name");
+    const branch = screen.getByTestId("side-pane-git-branch");
+    expect(worktree.textContent).toBe("archimedes");
+    expect(worktree.getAttribute("title")).toBe("/tmp/archimedes");
+    expect(worktree.compareDocumentPosition(branch)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(screen.getByText("Clean")).toBeTruthy();
+    expect(screen.queryByTestId("side-pane-git-breakdown")).toBeNull();
+  });
+
+  it("extracts the checkout name from Windows repoRoot paths on a primary checkout", async () => {
+    const fetchSummary = vi
+      .fn()
+      .mockResolvedValue(cleanSummary("C:\\Users\\dev\\my-repo"));
+    render(
+      <SidePaneGitSection
+        cwd="C:\\Users\\dev\\my-repo"
+        sessionId="s-1"
+        fetchSummary={fetchSummary}
+      />,
+    );
+    const worktree = await screen.findByTestId("side-pane-git-worktree-name");
+    expect(worktree.textContent).toBe("my-repo");
+    expect(worktree.getAttribute("title")).toBe("C:\\Users\\dev\\my-repo");
+  });
+
+  it("hides the worktree row when not a linked worktree and repoRoot has no folder name", async () => {
+    const fetchSummary = vi.fn().mockResolvedValue(cleanSummary(""));
     render(
       <SidePaneGitSection cwd="/tmp/repo" sessionId="s-1" fetchSummary={fetchSummary} />,
     );
     await waitFor(() => expect(screen.getByTestId("side-pane-git")).toBeTruthy());
-    expect(screen.getByText("Clean")).toBeTruthy();
     expect(screen.queryByTestId("side-pane-git-worktree-name")).toBeNull();
-    expect(screen.queryByTestId("side-pane-git-breakdown")).toBeNull();
+  });
+
+  it("refetches the remote session summary when a remote context directory update arrives", async () => {
+    useRemoteTarget.setState({
+      activeTarget: { kind: "remote", deviceId: "dev-1", name: "Workstation" },
+    });
+    const fetchSummary = vi
+      .fn()
+      .mockResolvedValueOnce(cleanSummary("/remote/repo"))
+      .mockResolvedValueOnce({
+        ...cleanSummary("/remote/worktrees/feat-wt"),
+        branch: "feat/remote-wt",
+        isWorktree: true,
+        worktreeName: "feat-wt",
+      });
+    const fetchPathSummary = vi.fn();
+    const { rerender } = render(
+      <SidePaneGitSection
+        cwd="/remote/repo"
+        sessionId="s-1"
+        fetchSummary={fetchSummary}
+        fetchPathSummary={fetchPathSummary}
+      />,
+    );
+    expect((await screen.findByTestId("side-pane-git-worktree-name")).textContent).toBe(
+      "repo",
+    );
+
+    rerender(
+      <SidePaneGitSection
+        cwd="/remote/worktrees/feat-wt"
+        sessionId="s-1"
+        contextCwd
+        fetchSummary={fetchSummary}
+        fetchPathSummary={fetchPathSummary}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("side-pane-git-worktree-name").textContent).toBe(
+        "feat-wt",
+      ),
+    );
+    expect(screen.getByTestId("side-pane-git-branch").textContent).toBe(
+      "feat/remote-wt",
+    );
+    expect(fetchSummary).toHaveBeenCalledTimes(2);
+    expect(fetchPathSummary).not.toHaveBeenCalled();
   });
 
   it("renders nothing when the session directory is not a git repo", async () => {

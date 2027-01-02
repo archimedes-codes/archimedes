@@ -249,7 +249,9 @@ impl SessionManagerBuilder {
             // `app_data_dir` as `None` (the pre-Task-4 inline-excerpt
             // fallback), which is what every test fixture keeps.
             if let Some(dir) = self.app_data_dir {
-                sm.set_app_data_dir(dir);
+                sm.set_app_data_dir(dir.clone());
+                sm.acp_manager
+                    .set_app_data_dir(dir, sm.mail_workspace_cwd_keys());
             }
             // The Chat tenant's workspace parent (ADR 0135). THIS line is what makes
             // `with_chat_workspace` mean anything: `start_chat_session` resolves
