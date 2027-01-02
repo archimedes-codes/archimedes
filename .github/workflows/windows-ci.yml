@@ -3,10 +3,34 @@ name: CI (Windows)
 on:
   push:
     branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'src-tauri/**'
+      - 'crates/**'
+      - 'scripts/run-platform-tests.sh'
+      - 'scripts/check-temp-dir-census.sh'
+      - 'scripts/check-test-data-dir.sh'
+      - '.github/workflows/*-ci.yml'
   pull_request:
     types: [opened, synchronize, reopened]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'src-tauri/**'
+      - 'crates/**'
+      - 'scripts/run-platform-tests.sh'
+      - 'scripts/check-temp-dir-census.sh'
+      - 'scripts/check-test-data-dir.sh'
+      - '.github/workflows/*-ci.yml'
   pull_request_review:
     types: [submitted]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint-test-build-windows:
@@ -60,38 +84,16 @@ jobs:
         with:
           workspaces: .
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: cargo fmt
-        run: cargo fmt --all -- --check
-
+      # Full-workspace clippy ensures every #[cfg(windows)] production and test
+      # arm type-checks and lints cleanly, while the test step below only links
+      # and runs Windows-specific and OS-sensitive targets. Frontend tests,
+      # frontend builds, and cargo fmt run on Ubuntu (`ci.yml`).
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
 
-      - name: cargo test (no data-dir redirect exists on Windows)
-        timeout-minutes: 30
-        run: cargo test
-
-      - name: pnpm test
-        run: pnpm test --reporter=default --reporter=junit --outputFile=vitest-results.xml
-
-      - name: Upload the vitest junit report
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: vitest-results-windows-latest
-          path: vitest-results.xml
-          retention-days: 7
-
-      - name: pnpm build
-        run: pnpm build
+      # Windows has no data-dir redirect (SHGetKnownFolderPath ignores %APPDATA%),
+      # so `childproc_census` in the scoped integration suite remains its leak guard.
+      - name: Run Windows-scoped Rust tests
+        shell: bash
+        timeout-minutes: 20
+        run: bash scripts/run-platform-tests.sh windows

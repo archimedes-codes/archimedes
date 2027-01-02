@@ -41,11 +41,15 @@ green:
 
 ### Manually running paid Windows and macOS CI
 
-Ubuntu and Shell scripts run on normal PR events. Windows and macOS run on
-PR open and on pushes to main. Later PR commits skip both paid jobs.
-To test the current head, use **Files changed → Review changes → Comment**
-and submit exactly `/run-windows` or `/run-macos`. Use separate reviews to
-request both. The workflow must be on main for review triggers to work.
+Ubuntu and Shell scripts run the full suite (Rust tests, clippy, fmt, Vitest,
+and frontend build) on normal PR events. Windows (`windows-ci.yml`) and macOS
+(`macos-ci.yml`) run on PR open and on pushes to main when Rust/workflow paths
+change, and run `cargo clippy --all-targets` plus platform-scoped Rust tests
+(`scripts/run-platform-tests.sh`) without duplicating frontend tests or `cargo fmt`.
+Later PR commits skip both paid jobs. To test the current head (including on
+non-Rust PRs), use **Files changed → Review changes → Comment** and submit
+exactly `/run-windows` or `/run-macos`. Use separate reviews to request both.
+The workflow must be on main for review triggers to work.
 
 Each manual job runs only for an `OWNER`, `MEMBER`, or `COLLABORATOR` reviewing the
 current PR head in the same repository. As a named-operator exception,
