@@ -41,15 +41,15 @@ green:
 
 ### CI runners and platform-scoped tests
 
-All CI and release jobs run on Blacksmith (`blacksmith-4vcpu-ubuntu-2404`,
-`blacksmith-4vcpu-windows-2025`, `blacksmith-6vcpu-macos-26`). Ubuntu and Shell
-scripts (`ci.yml`) run the full suite (Rust tests, clippy, fmt, Vitest, and
-frontend build) on every PR push and main push. Windows (`windows-ci.yml`) and
-macOS (`macos-ci.yml`) run automatically on every PR push (`opened`,
-`synchronize`, `reopened`) and on pushes to `main` whenever Rust or workflow
-paths change, executing `cargo clippy --all-targets` plus platform-scoped Rust
-tests (`scripts/run-platform-tests.sh`) without duplicating frontend tests or
-`cargo fmt`.
+All Linux/Ubuntu CI and release jobs run on GitHub-hosted `ubuntu-latest`, while
+Windows (`blacksmith-4vcpu-windows-2025`) and macOS (`blacksmith-6vcpu-macos-26`)
+run on Blacksmith. Ubuntu and Shell scripts (`ci.yml`) run the full suite (Rust
+tests, clippy, fmt, Vitest, and frontend build) on every PR push and main push.
+Windows (`windows-ci.yml`) and macOS (`macos-ci.yml`) run automatically on every
+PR push (`opened`, `synchronize`, `reopened`) and on pushes to `main` whenever
+Rust or workflow paths change, executing `cargo clippy --all-targets` plus
+platform-scoped Rust tests (`scripts/run-platform-tests.sh`) without duplicating
+frontend tests or `cargo fmt`.
 
 `pnpm build` is `tsc && vite build`, and `tsconfig.json` sets `noUnusedLocals:
 true` — so an import left behind by deleting its last JSX use is a **build
