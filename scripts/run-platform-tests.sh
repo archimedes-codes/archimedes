@@ -78,35 +78,33 @@ EOF
 # Print the configured specs for a platform (used for auditing and tests).
 print_specs() {
   local platform="$1"
-  local -a lib_specs=()
-  local -a int_specs=()
-  load_platform_specs "$platform" lib_specs int_specs
+  load_platform_specs "$platform"
 
   local spec pkg items
-  for spec in "${lib_specs[@]}"; do
+  for spec in "${PLATFORM_LIB_SPECS[@]}"; do
     pkg="${spec%%|*}"
     items="${spec#*|}"
     printf 'lib\t%s\t%s\n' "$pkg" "$items"
   done
-  for spec in "${int_specs[@]}"; do
+  for spec in "${PLATFORM_INT_SPECS[@]}"; do
     pkg="${spec%%|*}"
     items="${spec#*|}"
     printf 'integration\t%s\t%s\n' "$pkg" "$items"
   done
 }
 
+# Populates global arrays PLATFORM_LIB_SPECS and PLATFORM_INT_SPECS.
+# Avoids `local -n` namerefs so this runs on macOS's stock Bash 3.2.
 load_platform_specs() {
   local platform="$1"
-  local -n out_lib="$2"
-  local -n out_int="$3"
   case "$platform" in
     windows)
-      out_lib=("${WINDOWS_LIB_SPECS[@]}")
-      out_int=("${WINDOWS_INTEGRATION_SPECS[@]}")
+      PLATFORM_LIB_SPECS=("${WINDOWS_LIB_SPECS[@]}")
+      PLATFORM_INT_SPECS=("${WINDOWS_INTEGRATION_SPECS[@]}")
       ;;
     macos)
-      out_lib=("${MACOS_LIB_SPECS[@]}")
-      out_int=("${MACOS_INTEGRATION_SPECS[@]}")
+      PLATFORM_LIB_SPECS=("${MACOS_LIB_SPECS[@]}")
+      PLATFORM_INT_SPECS=("${MACOS_INTEGRATION_SPECS[@]}")
       ;;
     *)
       echo "ERROR: unsupported platform '$platform' (expected 'windows' or 'macos')" >&2
@@ -202,9 +200,14 @@ run_integration_group() {
 
 run_platform() {
   local platform="$1"
-  local -a lib_specs=()
-  local -a int_specs=()
-  load_platform_specs "$platform" lib_specs int_specs
+  load_platform_specs "$platform"
+
+  # On Git Bash / MSYS2 on Windows, `/usr/bin` (GNU coreutils, including GNU
+  # `timeout.exe`) is prepended ahead of `C:\Windows\System32`. Ensure System32
+  # comes first so `cmd.exe` tests resolve Windows' native `timeout.exe`.
+  if [[ "$platform" == "windows" ]] && [[ -d "/c/Windows/System32" ]]; then
+    export PATH="/c/Windows/System32:$PATH"
+  fi
 
   # `cargo test --lib` does not build `[[bin]]` test fixtures, so build the
   # test doubles once up front before running lib tests that spawn them.
@@ -212,13 +215,13 @@ run_platform() {
   "$CARGO_BIN" build -p archimedes --features test-doubles --bin fake_mcp_stdio --bin fake_worker || return 1
 
   local spec pkg items
-  for spec in "${lib_specs[@]}"; do
+  for spec in "${PLATFORM_LIB_SPECS[@]}"; do
     pkg="${spec%%|*}"
     items="${spec#*|}"
     run_lib_group "$pkg" "$items" || return 1
   done
 
-  for spec in "${int_specs[@]}"; do
+  for spec in "${PLATFORM_INT_SPECS[@]}"; do
     pkg="${spec%%|*}"
     items="${spec#*|}"
     run_integration_group "$pkg" "$items" || return 1

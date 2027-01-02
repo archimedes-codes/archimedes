@@ -35,7 +35,7 @@ concurrency:
 jobs:
   lint-test-build-windows:
     name: Lint, test, and build (windows-latest)
-    runs-on: depot-windows-2025-4
+    runs-on: blacksmith-4vcpu-windows-2025
     # Run on main-branch pushes, when a PR is first opened, and when a reviewer
     # submits a PR review as Comment with the exact body /run-windows for the
     # current PR head in the same repository. OWNER, MEMBER, and COLLABORATOR
@@ -94,6 +94,5 @@ jobs:
       # Windows has no data-dir redirect (SHGetKnownFolderPath ignores %APPDATA%),
       # so `childproc_census` in the scoped integration suite remains its leak guard.
       - name: Run Windows-scoped Rust tests
-        shell: bash
         timeout-minutes: 20
         run: bash scripts/run-platform-tests.sh windows

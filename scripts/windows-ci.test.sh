@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.github/workflows"
 
 grep -Fxq '        os: [ubuntu-latest]' ci.yml
-grep -Fxq '    runs-on: depot-windows-2025-4' windows-ci.yml
+grep -Fxq '    runs-on: blacksmith-4vcpu-windows-2025' windows-ci.yml
 grep -Fxq '    name: Lint, test, and build (windows-latest)' windows-ci.yml
 grep -Fxq '    name: Lint, test, and build (macos-latest)' macos-ci.yml
 grep -Fq "'/run-windows'" windows-ci.yml
