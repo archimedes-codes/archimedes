@@ -21,6 +21,8 @@ use crate::http_transport::{
 };
 use crate::types::{AuthSpec, HttpDef};
 
+use super::assert_poll_pending;
+
 /// A `HttpDef` for a transport-injected client (no socket is ever dialed
 /// by the scripted transport).
 fn def() -> HttpDef {
@@ -189,11 +191,12 @@ async fn pending_body_completes_when_released_and_drives_the_sse_path() {
 
     let cancel = cancel_token();
     let args = json!({ "text": "hi" });
-    let call = client.call_tool("echo", &args, &cancel);
+    let mut call = Box::pin(client.call_tool("echo", &args, &cancel));
     // Let the call reach the body read, then release it with an SSE
-    // `message` event. The id counter: initialize=1, the notification does
-    // NOT allocate, tools/call=2 — so the event carries id 2.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // `message` event. Polling first proves the body—not the pre-send
+    // cancellation arm—is the state being completed. The id counter:
+    // initialize=1, the notification does not allocate, tools/call=2.
+    assert_poll_pending(&mut call);
     release.send(
         b"event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\r\n\r\n"
             .to_vec(),

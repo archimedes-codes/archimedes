@@ -30,9 +30,12 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
-use super::support::{
-    handshake_responses, initialize_response, notification_response, scripted_def,
-    unauthorized_response,
+use super::{
+    assert_poll_pending,
+    support::{
+        handshake_responses, initialize_response, notification_response, scripted_def,
+        unauthorized_response,
+    },
 };
 use crate::http::HttpClient;
 use crate::http_transport::{
@@ -358,11 +361,12 @@ async fn a_pending_send_stays_pending_until_released() {
 
     let cancel = cancel_token();
     let args = serde_json::json!({ "text": "hi" });
-    let call = client.call_tool("echo", &args, &cancel);
-    // Give the call time to reach the pending send, then release it with
-    // a JSON-RPC result body (id 2: initialize=1, the notification does
-    // not allocate, tools/call=2).
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let mut call = Box::pin(client.call_tool("echo", &args, &cancel));
+    // Prove the call reached the pending send before releasing it. A sleep
+    // alone does not prove which state the unawaited future reached.
+    assert_poll_pending(&mut call);
+    // Release it with a JSON-RPC result body (id 2: initialize=1, the
+    // notification does not allocate, tools/call=2).
     release.send(
         br#"{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"hi"}]}}"#.to_vec(),
     );

@@ -188,21 +188,21 @@ async fn handle_connection(
                     .map(|v| v.trim().parse::<usize>().unwrap_or(0))
             })
             .unwrap_or(0);
-        let mut body = data[header_end + 4..].to_vec();
-        while body.len() < content_length {
+        // Read headers and body into `data` itself. Bytes read while
+        // completing the body may already contain the next request; keeping
+        // them only in `body` would discard those bytes from `data`.
+        while data.len() < header_end + 4 + content_length {
             let Ok(n) = stream.read(&mut buf).await else {
                 return;
             };
             if n == 0 {
-                break;
+                return;
             }
-            body.extend_from_slice(&buf[..n]);
+            data.extend_from_slice(&buf[..n]);
         }
-        // Consume exactly the headers + body of THIS request; preserve any
-        // leftover bytes for the next iteration.
-        let consumed = (header_end + 4 + content_length).min(data.len());
+        let consumed = header_end + 4 + content_length;
+        let body_str = String::from_utf8_lossy(&data[header_end + 4..consumed]).to_string();
         data = data[consumed..].to_vec();
-        let body_str = String::from_utf8_lossy(&body[..content_length.min(body.len())]).to_string();
         recorded.lock().unwrap().push(headers.clone());
         let (response, dribble) = handler.lock().unwrap()(&headers, &body_str);
         if dribble {
@@ -410,20 +410,21 @@ pub(crate) fn stalled_body_server(
                                 .map(|v| v.trim().parse::<usize>().unwrap_or(0))
                         })
                         .unwrap_or(0);
-                    let mut body = data[header_end + 4..].to_vec();
-                    while body.len() < content_length {
+                    // Keep all reads in `data`: a read completing this body
+                    // can also contain the next request's bytes.
+                    while data.len() < header_end + 4 + content_length {
                         let Ok(n) = stream.read(&mut buf).await else {
                             return;
                         };
                         if n == 0 {
-                            break;
+                            return;
                         }
-                        body.extend_from_slice(&buf[..n]);
+                        data.extend_from_slice(&buf[..n]);
                     }
-                    let consumed = (header_end + 4 + content_length).min(data.len());
+                    let consumed = header_end + 4 + content_length;
+                    let body_str =
+                        String::from_utf8_lossy(&data[header_end + 4..consumed]).to_string();
                     data = data[consumed..].to_vec();
-                    let body_str = String::from_utf8_lossy(&body[..content_length.min(body.len())])
-                        .to_string();
                     recorded.lock().unwrap().push(headers.clone());
                     let v: Value = serde_json::from_str(&body_str).unwrap_or(Value::Null);
                     let method = v["method"].as_str().unwrap_or_default().to_string();
@@ -535,19 +536,19 @@ pub(crate) fn unanswered_call_server(
                             .map(|v| v.trim().parse::<usize>().unwrap_or(0))
                     })
                     .unwrap_or(0);
-                let mut body = data[header_end + 4..].to_vec();
-                while body.len() < content_length {
+                // The final body read can also buffer the next request.
+                while data.len() < header_end + 4 + content_length {
                     let Ok(n) = stream.read(&mut buf).await else {
                         continue 'accept;
                     };
                     if n == 0 {
-                        break;
+                        continue 'accept;
                     }
-                    body.extend_from_slice(&buf[..n]);
+                    data.extend_from_slice(&buf[..n]);
                 }
-                let consumed = (header_end + 4 + content_length).min(data.len());
+                let consumed = header_end + 4 + content_length;
+                let body_str = String::from_utf8_lossy(&data[header_end + 4..consumed]).to_string();
                 data = data[consumed..].to_vec();
-                let body_str = String::from_utf8_lossy(&body).to_string();
                 recorded.lock().unwrap().push(headers);
                 let v: Value = serde_json::from_str(&body_str).unwrap_or(Value::Null);
                 let method = v["method"].as_str().unwrap_or_default().to_string();

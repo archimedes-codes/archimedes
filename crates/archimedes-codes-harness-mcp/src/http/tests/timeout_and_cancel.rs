@@ -4,9 +4,12 @@ use std::time::Duration;
 use serde_json::json;
 
 use super::scripted::ScriptedTransport;
-use super::support::{
-    cancel, http_def, http_server, initialize_response, json_handler, notification_response,
-    slow_handler, stalled_body_server, unanswered_call_server, wait_for_recorded, TestHandler,
+use super::{
+    assert_poll_pending,
+    support::{
+        cancel, http_def, http_server, initialize_response, json_handler, notification_response,
+        slow_handler, stalled_body_server, unanswered_call_server, wait_for_recorded, TestHandler,
+    },
 };
 use crate::http::HttpClient;
 use crate::types::AuthSpec;
@@ -46,7 +49,10 @@ async fn http_deterministic_cancel_during_pending_send_returns_err_cancelled() {
 
     let c = cancel();
     let args = json!({ "text": "never" });
-    let call = client.call_tool("echo", &args, &c);
+    let mut call = Box::pin(client.call_tool("echo", &args, &c));
+    // Drive the call to its controlled pending state. Cancelling an
+    // unpolled future would be indistinguishable from a pre-send cancel.
+    assert_poll_pending(&mut call);
     // The call is now racing a PENDING send against the cancel token. Cancel
     // BEFORE releasing the pending send: the send arm must win and return
     // the exact `"cancelled"` string. No sleep is needed — the pending send
@@ -96,7 +102,11 @@ async fn http_deterministic_cancel_during_pending_sse_body_returns_err_cancelled
 
     let c = cancel();
     let args = json!({ "text": "hi" });
-    let call = client.call_tool("echo", &args, &c);
+    let mut call = Box::pin(client.call_tool("echo", &args, &c));
+    // The first poll runs through the ready response and parks the whole-body
+    // read. Without this pin, an unpolled future could cancel in the send arm
+    // and never exercise the SSE-read arm claimed by this test.
+    assert_poll_pending(&mut call);
     // The response headers have arrived (SSE content type), and the body
     // read is pending. Cancel: the read arm must win with the exact
     // `"cancelled"` string.
@@ -133,7 +143,10 @@ async fn http_pending_sse_body_completes_when_released() {
 
     let c = cancel();
     let args = json!({ "text": "hi" });
-    let call = client.call_tool("echo", &args, &c);
+    let mut call = Box::pin(client.call_tool("echo", &args, &c));
+    // Poll to the pending body read BEFORE releasing it; releasing an
+    // unpolled future would not prove the completion path was exercised.
+    assert_poll_pending(&mut call);
     // The body read is pending. Release it with a complete SSE `message`
     // event (id 2: initialize=1, the notification does not allocate,
     // tools/call=2). The whole body is buffered, then parsed.
@@ -435,6 +448,93 @@ async fn http_a_stalled_sse_body_exceeds_the_idle_read_timeout() {
         }
         Ok(v) => panic!("a stalled body must be an Err (timeout), got Ok({v:?})"),
     }
+}
+
+#[tokio::test]
+async fn http_raw_fixture_preserves_next_request_buffered_after_body() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener binds");
+    let addr = listener.local_addr().expect("the listener has an address");
+    let handler: Arc<Mutex<TestHandler>> = Arc::new(Mutex::new(json_handler("")));
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let server = http_server(listener, handler, recorded.clone());
+    let mut stream = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect the raw fixture client");
+
+    let first_body = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let second_body = br#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#;
+    let second_request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        second_body.len(),
+        String::from_utf8_lossy(second_body)
+    );
+
+    // Split the first body across reads. The final body bytes and the
+    // entire second request are written together, reproducing the read
+    // shape that the old body/data split discarded.
+    let split = first_body.len() - 3;
+    let first_request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        first_body.len(),
+        String::from_utf8_lossy(&first_body[..split])
+    );
+    stream
+        .write_all(first_request.as_bytes())
+        .await
+        .expect("write the first request headers and partial body");
+    let mut buffered = first_body[split..].to_vec();
+    buffered.extend_from_slice(second_request.as_bytes());
+    stream
+        .write_all(&buffered)
+        .await
+        .expect("write the final body bytes and next request together");
+
+    let mut buf = [0u8; 8192];
+    let mut response = Vec::new();
+    for expected_id in [1, 2] {
+        while !response.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
+                .await
+                .expect("the raw fixture services the buffered request")
+                .expect("read the raw fixture response");
+            assert!(n > 0, "the raw fixture closed before a response");
+            response.extend_from_slice(&buf[..n]);
+        }
+        let header_end = response
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("a complete response header");
+        let headers = String::from_utf8_lossy(&response[..header_end + 4]);
+        let content_length = headers
+            .lines()
+            .find_map(|line| {
+                line.to_lowercase()
+                    .strip_prefix("content-length:")
+                    .map(|value| value.trim().parse::<usize>().unwrap())
+            })
+            .expect("the fixture response has a content length");
+        while response.len() < header_end + 4 + content_length {
+            let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf))
+                .await
+                .expect("the raw fixture response body arrives")
+                .expect("read the raw fixture response body");
+            assert!(n > 0, "the raw fixture closed during a response body");
+            response.extend_from_slice(&buf[..n]);
+        }
+        let body: serde_json::Value =
+            serde_json::from_slice(&response[header_end + 4..header_end + 4 + content_length])
+                .expect("the fixture response is JSON");
+        assert_eq!(body["id"], expected_id);
+        response = response[header_end + 4 + content_length..].to_vec();
+    }
+
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "both buffered requests were recorded");
+    server.abort();
 }
 
 /// A deterministic TWO-RAW-CONNECTION test: complete a request on
