@@ -93,6 +93,11 @@ pub(crate) struct HttpResponse {
     /// case-INSENSITIVE (`Mcp-Session-Id`, `Content-Type`) — the adapter
     /// must preserve that, so the owned shape keeps the original names and
     /// the call site compares with `eq_ignore_ascii_case`.
+    ///
+    /// Reqwest-backed lookups use the response's original `HeaderMap` to
+    /// retain opaque-value semantics; this owned snapshot is used by
+    /// scripted responses and diagnostics.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub headers: Vec<(String, String)>,
     pub body: HttpBody,
 }
@@ -100,12 +105,22 @@ pub(crate) struct HttpResponse {
 impl HttpResponse {
     /// A case-insensitive header lookup, returning the FIRST value for the
     /// name — matching `HeaderMap::get` (which returns the first value for
-    /// a name) pre-seam.
+    /// a name) pre-seam. A reqwest-backed response is looked up in its
+    /// original `HeaderMap`, so opaque/non-UTF-8 values have the same
+    /// `to_str().ok()` behavior as the pre-seam call sites.
     pub(crate) fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
+        match &self.body {
+            HttpBody::Reqwest(resp) => resp
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok()),
+            #[cfg(test)]
+            _ => self
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str()),
+        }
     }
 
     /// The status formatted the way `reqwest::StatusCode`'s `Display` does
@@ -281,7 +296,10 @@ pub(crate) struct PendingBodyRelease {
 impl PendingBodyRelease {
     pub(crate) fn send(self, bytes: Vec<u8>) {
         *self.state.lock().unwrap() = Some(bytes);
-        self.notify.notify_waiters();
+        // Each body has one consuming reader. Unlike `notify_waiters`, this
+        // retains a permit when the reader has not registered yet, closing
+        // the gap between the slot check and `notified().await`.
+        self.notify.notify_one();
     }
 }
 
@@ -359,5 +377,30 @@ impl HttpTransport for ReqwestTransport {
                 body: HttpBody::Reqwest(resp),
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    use super::PendingBody;
+
+    #[test]
+    fn release_before_notification_registration_retains_a_permit() {
+        let (release, pending) = PendingBody::new();
+        release.send(b"released".to_vec());
+
+        // Model the race between the slot check and `notified().await`:
+        // release happened before this future was created or polled.
+        let notified = pin!(pending.notify.notified());
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        assert!(
+            matches!(notified.poll(&mut cx), Poll::Ready(())),
+            "a release before registration must not be lost"
+        );
     }
 }

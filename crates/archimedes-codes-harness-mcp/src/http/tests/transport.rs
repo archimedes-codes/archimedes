@@ -340,6 +340,48 @@ async fn reqwest_adapter_maps_a_real_response_into_the_owned_shape() {
 }
 
 #[tokio::test]
+async fn reqwest_header_lookup_preserves_invalid_and_duplicate_value_semantics() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener binds");
+    let addr = listener.local_addr().expect("the listener has an address");
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut stream, _) = listener.accept().await.expect("a connection");
+        let mut buf = [0u8; 4096];
+        let _ = stream.read(&mut buf).await;
+        let mut response = b"HTTP/1.1 200 OK\r\nMcp-Session-Id: ".to_vec();
+        response.extend_from_slice(&[0x80]);
+        response.extend_from_slice(
+            b"\r\nMcp-Session-Id: later-value\r\nContent-Type: application/json\r\nContent-Length: 0\r\n\r\n",
+        );
+        stream
+            .write_all(&response)
+            .await
+            .expect("the response is written");
+    });
+    let transport =
+        ReqwestTransport::new(crate::http_support::build_client(Duration::from_secs(5)));
+    let resp = transport
+        .post(HttpRequest {
+            url: format!("http://{addr}/mcp"),
+            method: "POST".to_string(),
+            headers: vec![],
+            body: b"{}".to_vec(),
+        })
+        .await
+        .expect("the adapter sends");
+
+    assert_eq!(
+        resp.header("Mcp-Session-Id"),
+        None,
+        "an opaque first value is absent, not an empty session id; a later duplicate must not win"
+    );
+    assert_eq!(resp.header("Content-Type"), Some("application/json"));
+    server.abort();
+}
+
+#[tokio::test]
 async fn reqwest_adapter_error_text_is_reqwests_own() {
     // A connection refused maps to reqwest's `e.to_string()` text — the
     // SAME string the pre-seam call sites produced, not a new taxonomy.
