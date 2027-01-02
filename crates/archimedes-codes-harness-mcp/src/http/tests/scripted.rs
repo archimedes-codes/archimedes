@@ -47,8 +47,13 @@ enum ScriptedResponse {
     Ready(HttpResponse),
     /// Record the request, then stay pending until the test releases the
     /// body bytes — the shape for a cancellation test that races a request
-    /// whose response never arrives on its own.
+    /// whose response never arrives on its own (the SEND arm).
     Pending(PendingBody),
+    /// Record the request, return an SSE response IMMEDIATELY (status 200,
+    /// Content-Type: text/event-stream), but the BODY stays pending until
+    /// the test releases it — the shape for a cancellation test that races
+    /// the whole-body read inside `read_sse_response` (the READ arm).
+    PendingSseBody(PendingBody),
 }
 
 /// A handle to release a pending scripted send. The released bytes become
@@ -59,6 +64,17 @@ enum ScriptedResponse {
 pub(crate) struct PendingSendRelease(PendingBodyRelease);
 
 impl PendingSendRelease {
+    pub(crate) fn send(self, body: Vec<u8>) {
+        self.0.send(body);
+    }
+}
+
+/// A handle to release a pending SSE body. The released bytes become the
+/// body of the SSE response (the whole-body read inside `read_sse_response`
+/// completes with these bytes).
+pub(crate) struct PendingSseBodyRelease(PendingBodyRelease);
+
+impl PendingSseBodyRelease {
     pub(crate) fn send(self, body: Vec<u8>) {
         self.0.send(body);
     }
@@ -96,6 +112,26 @@ impl ScriptedTransport {
         )
     }
 
+    /// A convenience: a queue of ready responses followed by ONE SSE
+    /// response whose BODY stays pending until the test releases it,
+    /// returning the transport and its single release handle. The response
+    /// HEADERS arrive immediately (status 200, Content-Type:
+    /// text/event-stream) — this models the SSE-READ cancellation arm,
+    /// where the body read inside `read_sse_response` is what stays pending.
+    pub(crate) fn with_pending_sse_body(ready: Vec<HttpResponse>) -> (Self, PendingSseBodyRelease) {
+        let (release, pending) = PendingBody::new();
+        let mut queued: Vec<ScriptedResponse> =
+            ready.into_iter().map(ScriptedResponse::Ready).collect();
+        queued.push(ScriptedResponse::PendingSseBody(pending));
+        (
+            ScriptedTransport {
+                requests: Mutex::new(Vec::new()),
+                responses: Mutex::new(queued.into()),
+            },
+            PendingSseBodyRelease(release),
+        )
+    }
+
     pub(crate) fn requests(&self) -> Vec<HttpRequest> {
         self.requests.lock().unwrap().clone()
     }
@@ -125,6 +161,18 @@ impl HttpTransport for ScriptedTransport {
                     status: 200,
                     headers: vec![("Content-Type".to_string(), "application/json".to_string())],
                     body: HttpBody::immediate(bytes),
+                })
+            }),
+            ScriptedResponse::PendingSseBody(pending) => Box::pin(async move {
+                // The response arrives IMMEDIATELY (status + SSE content
+                // type), but the BODY is a pending body: the whole-body read
+                // inside `read_sse_response` stays pending until the test
+                // releases it. This models the READ arm of the cancellation
+                // race — the response has arrived, the body read is pending.
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: vec![("Content-Type".to_string(), "text/event-stream".to_string())],
+                    body: HttpBody::pending(pending),
                 })
             }),
         }

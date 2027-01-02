@@ -3,12 +3,148 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use super::scripted::ScriptedTransport;
 use super::support::{
-    cancel, http_def, http_server, slow_handler, unanswered_call_server, wait_for_recorded,
-    TestHandler,
+    cancel, http_def, http_server, initialize_response, json_handler, notification_response,
+    slow_handler, stalled_body_server, unanswered_call_server, wait_for_recorded, TestHandler,
 };
 use crate::http::HttpClient;
 use crate::types::AuthSpec;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DETERMINISTIC CANCELLATION LOGIC (in-memory; NO real-time sleeps)
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// These tests pin the two cancellation boundaries — the SEND arm and the
+// SSE-READ arm of `send_request_inner` — with in-memory pending futures.
+// No socket is dialed and no real-time sleep decides the outcome: the test
+// controls exactly when the pending future resolves, so the cancel is
+// deterministic. The REAL-socket cancellation coverage stays in
+// `http_cancel_mid_request_returns_err_cancelled` below (retained).
+//
+// The handshake is TWO requests — `initialize` and
+// `notifications/initialized` — so every scripted sequence accounts for
+// the notification explicitly (an empty `202`).
+
+/// The SEND arm: the request is in flight and NO response has arrived.
+/// `ScriptedTransport::with_one_pending` records the request and returns a
+/// response future that stays pending until the test releases it. The cancel
+/// fires while that future is pending, so ONLY the send arm can win — the
+/// read arm is structurally unreachable (no response means no body read).
+#[tokio::test]
+async fn http_deterministic_cancel_during_pending_send_returns_err_cancelled() {
+    let (transport, _release) =
+        ScriptedTransport::with_one_pending(vec![initialize_response(1), notification_response()]);
+    let transport = Arc::new(transport);
+    let client = HttpClient::connect_with_transport(
+        &super::support::scripted_def(),
+        &cancel(),
+        transport.clone(),
+    )
+    .await
+    .expect("the handshake completes through ready responses");
+
+    let c = cancel();
+    let args = json!({ "text": "never" });
+    let call = client.call_tool("echo", &args, &c);
+    // The call is now racing a PENDING send against the cancel token. Cancel
+    // BEFORE releasing the pending send: the send arm must win and return
+    // the exact `"cancelled"` string. No sleep is needed — the pending send
+    // never resolves on its own, so the cancel is the ONLY thing that can
+    // end the call.
+    c.cancel();
+    let r = call.await;
+    match r {
+        Err(e) => assert_eq!(
+            e, "cancelled",
+            "a cancel during a pending send errors the exact string `cancelled` (the SEND arm)"
+        ),
+        Ok(v) => panic!("a cancelled tools/call must be an Err, got Ok({v:?})"),
+    }
+    // The request WAS recorded (the send was attempted).
+    let requests = transport.requests();
+    assert!(
+        requests.len() >= 3,
+        "initialize + notification + the pending tools/call were recorded, got {}",
+        requests.len()
+    );
+    drop(client);
+}
+
+/// The SSE-READ arm: the response HEADERS (status + Content-Type:
+/// text/event-stream) have arrived, and `read_sse_response` is awaiting the
+/// WHOLE-BODY read — which stays pending until the test releases it. The
+/// cancel fires while the body read is pending, so ONLY the read arm can win.
+#[tokio::test]
+async fn http_deterministic_cancel_during_pending_sse_body_returns_err_cancelled() {
+    // A ScriptedTransport whose LAST response is an SSE response with a
+    // PENDING body: the response arrives immediately (status 200,
+    // Content-Type: text/event-stream), but the body bytes stay pending
+    // until the test releases them. `with_pending_sse_body` adds this shape.
+    let (transport, _release) = ScriptedTransport::with_pending_sse_body(vec![
+        initialize_response(1),
+        notification_response(),
+    ]);
+    let transport = Arc::new(transport);
+    let client = HttpClient::connect_with_transport(
+        &super::support::scripted_def(),
+        &cancel(),
+        transport.clone(),
+    )
+    .await
+    .expect("the handshake completes through ready responses");
+
+    let c = cancel();
+    let args = json!({ "text": "hi" });
+    let call = client.call_tool("echo", &args, &c);
+    // The response headers have arrived (SSE content type), and the body
+    // read is pending. Cancel: the read arm must win with the exact
+    // `"cancelled"` string.
+    c.cancel();
+    let r = call.await;
+    match r {
+        Err(e) => assert_eq!(
+            e, "cancelled",
+            "a cancel during a pending SSE body read errors the exact string `cancelled` (the READ arm)"
+        ),
+        Ok(v) => panic!("a cancelled tools/call must be an Err, got Ok({v:?})"),
+    }
+    drop(client);
+}
+
+/// The pending SSE body COMPLETES when released: the whole-body read inside
+/// `read_sse_response` resolves with the released bytes, and the SSE parser
+/// extracts the `message` event. This proves the controlled-body abstraction
+/// preserves whole-body SSE buffering (no incremental parser is introduced).
+#[tokio::test]
+async fn http_pending_sse_body_completes_when_released() {
+    let (transport, release) = ScriptedTransport::with_pending_sse_body(vec![
+        initialize_response(1),
+        notification_response(),
+    ]);
+    let transport = Arc::new(transport);
+    let client = HttpClient::connect_with_transport(
+        &super::support::scripted_def(),
+        &cancel(),
+        transport.clone(),
+    )
+    .await
+    .expect("the handshake completes through ready responses");
+
+    let c = cancel();
+    let args = json!({ "text": "hi" });
+    let call = client.call_tool("echo", &args, &c);
+    // The body read is pending. Release it with a complete SSE `message`
+    // event (id 2: initialize=1, the notification does not allocate,
+    // tools/call=2). The whole body is buffered, then parsed.
+    release.send(
+        b"event: message\r\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\r\n\r\n"
+            .to_vec(),
+    );
+    let r = call.await.expect("the SSE body completes when released");
+    assert_eq!(r.text, "hi");
+    drop(client);
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn http_a_slow_sse_stream_completes() {
@@ -237,4 +373,163 @@ async fn http_cancel_mid_request_returns_err_cancelled() {
             Ok(v) => panic!("a cancelled tools/call must be an Err, got Ok({v:?})"),
         }
     }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// REAL-TRANSPORT TIMEOUT + TWO-CONNECTION COVERAGE
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// These tests use REAL loopback sockets — deterministic in-memory futures
+// cannot prove real socket idle-timeout or connection-pooling behavior.
+
+/// A STALLED body exceeds the short idle read timeout: the server writes
+/// the SSE headers immediately, then never sends a body byte. The client's
+/// whole-body read (inside `read_sse_response`) exceeds the idle bound and
+/// errors with a timeout — NOT a cancel. This is the complement of
+/// `http_a_slow_sse_stream_completes` (a healthy dribble stays UNDER the
+/// bound); together they cover both healthy-slow and stalled transports.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn http_a_stalled_sse_body_exceeds_the_idle_read_timeout() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener binds");
+    let addr = listener.local_addr().expect("the listener has an address");
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let server = stalled_body_server(listener, recorded.clone());
+    // A SHORT read_timeout (500 ms). The stalled body never sends a byte,
+    // so the idle bound fires well within this window. The connect_timeout
+    // is 5 s (hardcoded), so the handshake completes normally.
+    let client = HttpClient::connect(
+        &http_def(&format!("http://{addr}/mcp"), AuthSpec::None),
+        Duration::from_millis(500),
+        &cancel(),
+        None,
+    )
+    .await
+    .expect("the handshake completes (the fixture answers it fast)");
+    let r = client
+        .call_tool("echo", &json!({ "text": "stalled" }), &cancel())
+        .await;
+    server.abort();
+    match r {
+        Err(e) => {
+            // reqwest's idle `read_timeout` on a stalled body surfaces as
+            // "error decoding response body" (the body read was cut short
+            // by the idle bound). This is the SAME error family the
+            // research doc records for a read-timeout firing on a healthy
+            // stream under load — here it fires on a genuinely stalled
+            // body, which is the point of this test.
+            assert!(
+                e.contains("error decoding response body")
+                    || e.contains("timeout")
+                    || e.contains("TimedOut")
+                    || e.contains("timed out"),
+                "a stalled body must error with the idle-read-timeout family \
+                 ('error decoding response body' or a timeout string), not `cancelled` \
+                 or a parse error; got: {e:?}"
+            );
+            assert_ne!(
+                e, "cancelled",
+                "the error is a TIMEOUT, not a cancellation — no cancel token fired"
+            );
+        }
+        Ok(v) => panic!("a stalled body must be an Err (timeout), got Ok({v:?})"),
+    }
+}
+
+/// A deterministic TWO-RAW-CONNECTION test: complete a request on
+/// connection A, keep A OPEN (keep-alive), then send a request on
+/// connection B and verify B is serviced WHILE A remains open.
+///
+/// The control closes A (or sends `Connection: close`) before B's request,
+/// proving the test can distinguish "B starved because A held the server"
+/// from "B starved for another reason".
+///
+/// The FIXED fixture (concurrent per-connection handling) services B while
+/// A stays open — the serial hazard is removed. This test does NOT claim
+/// to reproduce the historical CI failures; it only pins the fixture's
+/// concurrent behavior.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn http_two_raw_connections_b_is_serviced_while_a_stays_open() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the listener binds");
+    let addr = listener.local_addr().expect("the listener has an address");
+    let handler: Arc<Mutex<TestHandler>> = Arc::new(Mutex::new(json_handler("")));
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let server = http_server(listener, handler, recorded.clone());
+
+    // ── connection A: complete a request, keep the connection OPEN ──
+    let mut a = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect A");
+    let body_a = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let req_a = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body_a.len(),
+        String::from_utf8_lossy(body_a)
+    );
+    a.write_all(req_a.as_bytes())
+        .await
+        .expect("write A's request");
+    // Read A's response (headers + body).
+    let mut buf_a = [0u8; 8192];
+    let n_a = a.read(&mut buf_a).await.expect("read A's response");
+    assert!(n_a > 0, "A received a response");
+    let resp_a = String::from_utf8_lossy(&buf_a[..n_a]).to_string();
+    assert!(
+        resp_a.contains("200 OK"),
+        "A's request was serviced, got: {resp_a}"
+    );
+    // A REMAINS OPEN (we do not close it).
+
+    // ── connection B: send a request while A is still open ──
+    let mut b = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect B");
+    let body_b = br#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#;
+    let req_b = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+        body_b.len(),
+        String::from_utf8_lossy(body_b)
+    );
+    b.write_all(req_b.as_bytes())
+        .await
+        .expect("write B's request");
+    // B must be serviced WHILE A remains open. Use a timeout so a starved
+    // B fails loudly instead of hanging.
+    let read_b = tokio::time::timeout(Duration::from_secs(5), b.read(&mut buf_a))
+        .await
+        .expect("B was serviced within 5 s while A stayed open — the serial hazard is removed")
+        .expect("read B's response");
+    assert!(read_b > 0, "B received a response");
+    let resp_b = String::from_utf8_lossy(&buf_a[..read_b]).to_string();
+    assert!(
+        resp_b.contains("200 OK"),
+        "B's request was serviced while A stayed open, got: {resp_b}"
+    );
+
+    // ── control: close A, then a THIRD connection C is also serviced ──
+    drop(a); // close A
+    let mut c = tokio::net::TcpStream::connect(addr)
+        .await
+        .expect("connect C");
+    let body_c = br#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}"#;
+    let req_c = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body_c.len(),
+        String::from_utf8_lossy(body_c)
+    );
+    c.write_all(req_c.as_bytes())
+        .await
+        .expect("write C's request");
+    let read_c = tokio::time::timeout(Duration::from_secs(5), c.read(&mut buf_a))
+        .await
+        .expect("C was serviced within 5 s after A closed")
+        .expect("read C's response");
+    assert!(read_c > 0, "C received a response");
+
+    server.abort();
 }

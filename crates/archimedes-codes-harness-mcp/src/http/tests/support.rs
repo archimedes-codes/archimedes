@@ -152,6 +152,12 @@ pub(crate) type TestHandler = Box<dyn Fn(&str, &str) -> (String, bool) + Send>;
 
 /// Handle the requests on a connection (keep-alive — until the client
 /// closes it).
+///
+/// PRESERVES LEFTOVER BYTES between requests: `data` is declared OUTSIDE
+/// the loop and any bytes read beyond the current request's headers+body
+/// are carried into the next iteration. The pre-fix code recreated `data`
+/// on each iteration, silently dropping pipelined or already-buffered
+/// bytes — a fixture defect that could corrupt the request stream.
 async fn handle_connection(
     stream: &mut tokio::net::TcpStream,
     handler: &Mutex<TestHandler>,
@@ -159,9 +165,10 @@ async fn handle_connection(
 ) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut buf = [0u8; 8192];
+    let mut data: Vec<u8> = Vec::new();
     loop {
-        let mut data = Vec::new();
-        // Read the request headers (until `\r\n\r\n`).
+        // Read the request headers (until `\r\n\r\n`), preserving any
+        // bytes already in `data` from a previous iteration.
         while !data.windows(4).any(|w| w == b"\r\n\r\n") {
             let Ok(n) = stream.read(&mut buf).await else {
                 return;
@@ -191,7 +198,11 @@ async fn handle_connection(
             }
             body.extend_from_slice(&buf[..n]);
         }
-        let body_str = String::from_utf8_lossy(&body).to_string();
+        // Consume exactly the headers + body of THIS request; preserve any
+        // leftover bytes for the next iteration.
+        let consumed = (header_end + 4 + content_length).min(data.len());
+        data = data[consumed..].to_vec();
+        let body_str = String::from_utf8_lossy(&body[..content_length.min(body.len())]).to_string();
         recorded.lock().unwrap().push(headers.clone());
         let (response, dribble) = handler.lock().unwrap()(&headers, &body_str);
         if dribble {
@@ -232,7 +243,18 @@ pub(crate) fn http_server(
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
-            handle_connection(&mut stream, &handler, &recorded).await;
+            // Spawn a task PER CONNECTION so a keep-alive connection that
+            // stays open does NOT block the acceptance of a second
+            // connection. The pre-fix serial structure awaited
+            // `handle_connection` inline, which starved any second
+            // connection while the first stayed open — the hazard this
+            // fixture now removes (see the two-connection test in
+            // `timeout_and_cancel.rs`).
+            let handler = handler.clone();
+            let recorded = recorded.clone();
+            tokio::spawn(async move {
+                handle_connection(&mut stream, &handler, &recorded).await;
+            });
         }
     })
 }
@@ -335,6 +357,103 @@ pub(crate) fn slow_handler() -> TestHandler {
                 http_response("HTTP/1.1 200 OK", "Content-Type: application/json", &resp),
                 false,
             )
+        }
+    })
+}
+
+/// A server for the STALLED-BODY timeout test: it answers the `initialize`
+/// handshake and `notifications/initialized` FAST (JSON), then for
+/// `tools/call` it writes the SSE HEADERS immediately (status 200,
+/// Content-Type: text/event-stream) and then NEVER writes a single body
+/// byte — the body read stalls forever, exceeding any idle read timeout.
+///
+/// Why this fixture is test-local rather than a `TestHandler` over
+/// `http_server`: the harness handler is a SYNC
+/// `Box<dyn Fn(&str, &str) -> (String, bool) + Send>` — it cannot
+/// `tokio::time::sleep` (a nested runtime panics) and `std::thread::sleep`
+/// is forbidden here. The stall is an `await` inside the spawned server
+/// task, which means the fixture owns its request read (the same
+/// `\r\n\r\n` + `Content-Length` discipline `handle_connection` uses).
+pub(crate) fn stalled_body_server(
+    listener: tokio::net::TcpListener,
+    recorded: Arc<Mutex<Vec<String>>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let recorded = recorded.clone();
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut stream = stream;
+                let mut buf = [0u8; 8192];
+                let mut data: Vec<u8> = Vec::new();
+                loop {
+                    // Read the request headers (until `\r\n\r\n`).
+                    while !data.windows(4).any(|w| w == b"\r\n\r\n") {
+                        let Ok(n) = stream.read(&mut buf).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return; // the client closed the connection.
+                        }
+                        data.extend_from_slice(&buf[..n]);
+                    }
+                    let header_end = data.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+                    let headers = String::from_utf8_lossy(&data[..header_end + 4]).to_string();
+                    let content_length = headers
+                        .lines()
+                        .find_map(|l| {
+                            l.to_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    let mut body = data[header_end + 4..].to_vec();
+                    while body.len() < content_length {
+                        let Ok(n) = stream.read(&mut buf).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        body.extend_from_slice(&buf[..n]);
+                    }
+                    let consumed = (header_end + 4 + content_length).min(data.len());
+                    data = data[consumed..].to_vec();
+                    let body_str = String::from_utf8_lossy(&body[..content_length.min(body.len())])
+                        .to_string();
+                    recorded.lock().unwrap().push(headers.clone());
+                    let v: Value = serde_json::from_str(&body_str).unwrap_or(Value::Null);
+                    let method = v["method"].as_str().unwrap_or_default().to_string();
+                    if method == "tools/call" {
+                        // Write the SSE HEADERS immediately, then STALL —
+                        // never write a single body byte. The client's
+                        // whole-body read (inside `read_sse_response`)
+                        // exceeds the idle read timeout and errors.
+                        let headers_only =
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+                        if stream.write_all(headers_only.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        // Stall forever — the test's read_timeout will fire.
+                        tokio::time::sleep(Duration::from_secs(60)).await;
+                        return;
+                    }
+                    let resp = json!({
+                        "jsonrpc": "2.0",
+                        "id": v["id"].clone(),
+                        "result": canned_result(&method, &v)
+                    })
+                    .to_string();
+                    let resp =
+                        http_response("HTTP/1.1 200 OK", "Content-Type: application/json", &resp);
+                    if stream.write_all(resp.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
         }
     })
 }
